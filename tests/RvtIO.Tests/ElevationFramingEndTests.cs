@@ -11,7 +11,7 @@ namespace RvtIO.Tests;
 /// <summary>Framing members seen end-on in an elevation.</summary>
 public class ElevationFramingEndTests
 {
-    private const int ViewId = 900, WebStyle = 137, ChordStyle = 800, Subcategory = 801;
+    private const int ViewId = 900, WebStyle = 137, ChordStyle = 800, Subcategory = 801, WebSubcategory = 802;
     private const int Framing = (int)BuiltInCategory.OST_StructuralFraming;
 
     [Theory]
@@ -32,19 +32,26 @@ public class ElevationFramingEndTests
     }
 
     [Theory]
-    [InlineData(2, true)]
+    [InlineData(BuiltInCategory.OST_StructuralFraming, 2, false, true)]
+    [InlineData(BuiltInCategory.OST_StructuralColumns, 2, false, true)]
     // The web line of this member is for Medium detail only.
-    [InlineData(3, false)]
-    public void FramingMemberShowsTheLinesItsFamilyDrawsForTheViewDirection(int detail, bool drawn)
+    [InlineData(BuiltInCategory.OST_StructuralFraming, 3, false, false)]
+    // The view turns off the subcategory of the line.
+    [InlineData(BuiltInCategory.OST_StructuralFraming, 2, true, false)]
+    [InlineData(BuiltInCategory.OST_GenericModel, 2, false, false)]
+    public void MemberShowsTheLinesItsFamilyDrawsForTheViewDirection(BuiltInCategory category, int detail,
+        bool subcategoryHidden, bool drawn)
     {
-        var member = Member(Framing, Face(0, 0.3, 2, 2.1), Face(0, 0.3, 1, 1.1));
+        var member = Member((int)category, Face(0, 0.3, 2, 2.1), Face(0, 0.3, 1, 1.1));
         var web = new ViewFacingLine([0.15, 2, 1.1], [0.15, 2, 2], [0, 1, 0], WebStyle, (3, 2));
         var medium = member.Geometry!;
         member.Geometry = new GeometryData { Faces = medium.Faces, ViewFacingLines = [web] };
         // The Medium body has no lines of its own.
         member.MediumGeometry = medium;
+        var document = Document(member, detail, subcategoryHidden ? WebSubcategory : null);
 
-        var content = Collect(member, detail);
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "south",
+            planeView: document.GetElement(ViewId), viewportScale: 100));
 
         Assert.Equal(drawn, content.Edges.Any(edge => edge.ViewLineStyleId == WebStyle));
     }
@@ -68,14 +75,7 @@ public class ElevationFramingEndTests
         Assert.Equal(ownPen, page.Content.Contains("1.4173 w", StringComparison.Ordinal));
     }
 
-    private static ElevationPrinter.ElevationContent Collect(Element member, int detail)
-    {
-        var document = Document(member, detail);
-        return Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(document, "south",
-            planeView: document.GetElement(ViewId), viewportScale: 100));
-    }
-
-    private static RvtDocument Document(Element member, int detail)
+    private static RvtDocument Document(Element member, int detail, int? hiddenCategory = null)
     {
         var view = new Element
         {
@@ -84,13 +84,14 @@ public class ElevationFramingEndTests
         };
         view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL, "Detail",
             StorageType.Integer, detail));
-        int category = member.CategoryId!.Value;
         return RvtDocument.FromInfo(new RevitFileInfo
         {
             Elements = { view, member },
+            ViewHiddenCategories = hiddenCategory is { } hidden
+                ? new Dictionary<int, HashSet<int>> { [ViewId] = [hidden] } : null,
             GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
             {
-                [WebStyle] = (category, -1, 1, 1, 0, -3000010),
+                [WebStyle] = (WebSubcategory, -1, 1, 1, 0, -3000010),
                 [ChordStyle] = (Subcategory, -1, 1, 3, 0, -3000010),
             },
             PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.2 / 304.8, 0.5 / 304.8] }, []),

@@ -24,6 +24,7 @@ internal static partial class ElementBuilder
     private static void ExpandInstanceGeometry(Element elem, GRepData grep, ParsingState state,
         GeometryDetail detail = GeometryDetail.Fine)
     {
+        AddResolvedBodyViewLines(elem, grep, state);
         if (grep.Instances.Count == 0) return;
         elem.Geometry ??= new GeometryData();
         int ownFaceCount = elem.Geometry.Faces.Count;
@@ -59,6 +60,35 @@ internal static partial class ElementBuilder
         if (unresolvedNested.Value) elem.Geometry.UnresolvedSymbol = true;
         if (ownFaceCount == 0 && expandedTopLevel.Count > 0)
             elem.Geometry.ExactMappedInstances = expandedTopLevel;
+    }
+
+    /// <summary>A joined or cut back instance keeps its own body, so the lines its family draws come from the graphics it
+    /// embeds for that cut, or else from the symbol the body was resolved from.</summary>
+    internal static void AddResolvedBodyViewLines(Element elem, GRepData grep, ParsingState state)
+    {
+        if (grep.ResolvedBodySource is not { } source || elem.Geometry?.ViewFacingLines is { Count: > 0 }
+            || !IsRigidPlacement(source.Transform)) return;
+        var lines = source.ViewFacingLines
+            ?? state.GrepBlocks.GetValueOrDefault((uint)source.SymbolElemId)?.ViewFacingLines;
+        if (lines is { Count: > 0 })
+            (elem.Geometry ??= new GeometryData()).ViewFacingLines =
+                lines.Select(line => PlaceViewLine(line, source.Transform)).ToList();
+    }
+
+    private static ViewFacingLine PlaceViewLine(ViewFacingLine line, double[] t)
+    {
+        double[] Turn(double[] v) =>
+        [
+            v[0] * t[0] + v[1] * t[1] + v[2] * t[2],
+            v[0] * t[3] + v[1] * t[4] + v[2] * t[5],
+            v[0] * t[6] + v[1] * t[7] + v[2] * t[8],
+        ];
+        double[] Move(double[] p)
+        {
+            var turned = Turn(p);
+            return [t[9] + turned[0], t[10] + turned[1], t[11] + turned[2]];
+        }
+        return line with { Start = Move(line.Start), End = Move(line.End), Axis = Turn(line.Axis) };
     }
 
     /// <summary>With <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: an element whose geometry is exactly its symbols placed,
@@ -664,10 +694,7 @@ internal static partial class ElementBuilder
         var outGeo = new GeometryData();
         bool preservesVertical = rigid && Math.Abs(Math.Abs(t[8]) - 1) < 1e-9;
         if (rigid && sym.ViewFacingLines is { Count: > 0 } viewLines)
-            outGeo.ViewFacingLines = viewLines.Select(line => line with
-            {
-                Start = Map(line.Start), End = Map(line.End), Axis = MapAxis(line.Axis),
-            }).ToList();
+            outGeo.ViewFacingLines = viewLines.Select(line => PlaceViewLine(line, t)).ToList();
         var faceMap = sym.BrepSolids is { Count: > 0 } ? new int[sym.Faces.Count] : null;
         for (int sourceFaceIndex = 0; sourceFaceIndex < sym.Faces.Count; sourceFaceIndex++)
         {

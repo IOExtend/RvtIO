@@ -1873,7 +1873,7 @@ internal static partial class GRepParserV2
                     }
                     if (c.RootClass == 2007 && !c.IncludeNonVisible
                         && c.QueueLinks[qi] is (>= 0 and int parentIndex, "m_subNodes")
-                        && c.Queue[parentIndex].Cls == 2015 && c.QueueLinks[parentIndex].ParentQueueIndex < 0)
+                        && c.Queue[parentIndex].Cls == 2015 && IsViewLineOwner(c, c.QueueLinks[parentIndex].ParentQueueIndex))
                     {
                         int style = BitConverter.ToInt32(c.D, c.Pos + 8);
                         uint flags = BitConverter.ToUInt32(c.D, c.Pos + 12);
@@ -2532,7 +2532,13 @@ internal static partial class GRepParserV2
             && Math.Abs(curve.X[0] * curve.Y[0] + curve.X[1] * curve.Y[1]) <= 1e-9;
     }
 
-    internal static List<ViewFacingLine>? ReadViewFacingLines(Cur c)
+    /// <summary>The root, or the graphics a root instance embeds for its own cut of the symbol.</summary>
+    private static bool IsViewLineOwner(Cur c, int owner) => owner < 0
+        || c.QueueLinks[owner] is (>= 0 and int instance, "m_oEmbeddedSymbolGRep")
+            && c.QueueLinks[instance].ParentQueueIndex < 0;
+
+    /// <summary>The lines the filters of <paramref name="owner"/> draw for one viewing direction each.</summary>
+    internal static List<ViewFacingLine>? ReadViewFacingLines(Cur c, int owner = -1)
     {
         if (c.ViewLineCandidates == null) return null;
         // shortcut: require matching opposite elevation filters until asymmetric direction modes are decoded.
@@ -2540,6 +2546,7 @@ internal static partial class GRepParserV2
         foreach (var (index, tag, style, curve) in c.ViewLineCandidates)
         {
             int filter = c.QueueLinks[index].ParentQueueIndex;
+            if (c.QueueLinks[filter].ParentQueueIndex != owner) continue;
             var conditions = c.QueueChildren.GetValueOrDefault(filter)?.Where(i =>
                 i < c.QueueLinks.Count && c.QueueLinks[i].Field == "m_oConditions").ToArray();
             if (conditions is not ({ Length: 1 } or { Length: 2 })) continue;
@@ -2566,18 +2573,43 @@ internal static partial class GRepParserV2
             alternatives.Add((tag, side, new(start, end, unitAxis, style, detailCondition)));
         }
         var result = new List<ViewFacingLine>();
+        // Family lines are often untagged, so one tag and style can hold several pairs, along one view axis or more.
         foreach (var group in alternatives.GroupBy(item => (item.Tag, item.Line.StyleId)))
         {
-            if (group.OrderBy(item => item.Side).ToArray() is not [{ Side: 6, Line: var a }, { Side: 7, Line: var b }]) continue;
-            if (a.DetailCondition != b.DetailCondition || !a.Axis.SequenceEqual(b.Axis)
-                || !SameProjection(a.Start, b.Start, a.Axis, out double startSpacing)
-                || !SameProjection(a.End, b.End, a.Axis, out double endSpacing)
-                || Math.Abs(startSpacing - endSpacing) > 1e-9) continue;
-            var reverse = a.Axis.Select(value => -value).ToArray();
-            result.Add(a with { Axis = startSpacing >= 0 ? reverse : a.Axis });
-            result.Add(b with { Axis = startSpacing >= 0 ? a.Axis : reverse });
+            var others = group.Where(item => item.Side == 7).Select(item => item.Line).ToList();
+            foreach (var a in group.Where(item => item.Side == 6).Select(item => item.Line))
+                for (int i = 0; i < others.Count; i++)
+                {
+                    var b = others[i];
+                    double spacing;
+                    if (a.DetailCondition != b.DetailCondition || !a.Axis.SequenceEqual(b.Axis)
+                        || !(owner < 0 ? SameSpan(a, b, out spacing) : SameRun(a, b, out spacing))) continue;
+                    var reverse = a.Axis.Select(value => -value).ToArray();
+                    result.Add(a with { Axis = spacing >= 0 ? reverse : a.Axis });
+                    result.Add(b with { Axis = spacing >= 0 ? a.Axis : reverse });
+                    others.RemoveAt(i);
+                    break;
+                }
         }
-        return result.Count == 0 ? null : result;
+        // An instance with lines that do not pair gets an empty list: the symbol's uncut lines must not stand in for them.
+        return result.Count > 0 || owner >= 0 && alternatives.Count > 0 ? result : null;
+
+        static bool SameSpan(ViewFacingLine a, ViewFacingLine b, out double spacing) =>
+            SameProjection(a.Start, b.Start, a.Axis, out spacing)
+            && SameProjection(a.End, b.End, a.Axis, out double endSpacing) && Math.Abs(spacing - endSpacing) <= 1e-9;
+
+        // A cut back instance ends each side where its own face ends, so only the run of the two lines has to match.
+        static bool SameRun(ViewFacingLine a, ViewFacingLine b, out double spacing)
+        {
+            spacing = 0;
+            if (Normalize([a.End[0] - a.Start[0], a.End[1] - a.Start[1], a.End[2] - a.Start[2]]) is not { } u) return false;
+            double Along(double[] p) => (p[0] - a.Start[0]) * u[0] + (p[1] - a.Start[1]) * u[1] + (p[2] - a.Start[2]) * u[2];
+            double[] Foot(double at) => [a.Start[0] + at * u[0], a.Start[1] + at * u[1], a.Start[2] + at * u[2]];
+            double from = Along(b.Start), to = Along(b.End);
+            return Math.Min(Along(a.End), Math.Max(from, to)) > Math.Max(0, Math.Min(from, to))
+                && SameProjection(Foot(from), b.Start, a.Axis, out spacing)
+                && SameProjection(Foot(to), b.End, a.Axis, out double endSpacing) && Math.Abs(spacing - endSpacing) <= 1e-9;
+        }
 
         static bool SameProjection(double[] a, double[] b, double[] axis, out double spacing)
         {
@@ -5005,6 +5037,16 @@ internal static partial class GRepParserV2
         {
             target.SymbolElemId = primary.SymbolElemId;
             target.InstanceTransform = primary.Transform;
+        }
+        if (hasCompleteResolvedBody && rootMappedInstanceCount == 1)
+        {
+            var source = physicalInstances.First(x => c.QueueLinks[x.OwnerQueueIndex].ParentQueueIndex < 0);
+            int embedded = c.QueueLinks.IndexOf((source.OwnerQueueIndex, "m_oEmbeddedSymbolGRep"));
+            target.ResolvedBodySource = new()
+            {
+                SymbolElemId = source.SymbolElemId, Transform = (double[])source.Transform.Clone(),
+                ViewFacingLines = embedded < 0 ? null : ReadViewFacingLines(c, embedded),
+            };
         }
     }
 

@@ -31,9 +31,9 @@ public partial class GRepPlanSymbolReaderTests
             return index;
         }
 
-        public int Filter(uint flags = 0)
+        public int Filter(uint flags = 0, int parent = -1)
         {
-            int filter = Node(2015, -1, "m_subNodes");
+            int filter = Node(2015, parent, "m_subNodes");
             Cur.ObjectGInfo[Cur.Queue[filter].V] = (0, 0, 0, flags);
             return filter;
         }
@@ -328,6 +328,83 @@ public partial class GRepPlanSymbolReaderTests
         frame.ViewLine(filter, 11, 4, Line([0, 0, 0], [1, 0, 0]));
 
         Assert.Null(GRepParserV2.ReadViewFacingLines(frame.Cur));
+    }
+
+    [Fact]
+    public void ViewFacingLines_ReadSeveralPairsOfOneTagAndStyle()
+    {
+        // Two pairs along y, one above the other, and one pair along z, all untagged and of one style.
+        var frame = new Frame();
+        foreach (var (comparison, axis, origin) in new[]
+        {
+            (6, new[] { 0d, 1, 0 }, new[] { 0d, 0.5, 1 }), (6, new[] { 0d, 1, 0 }, new[] { 0d, 0.5, -1 }),
+            (7, new[] { 0d, 1, 0 }, new[] { 0d, 0, 1 }), (7, new[] { 0d, 1, 0 }, new[] { 0d, 0, -1 }),
+            (6, new[] { 0d, 0, 1 }, new[] { 0d, 0, 2 }), (7, new[] { 0d, 0, 1 }, new[] { 0d, 0, -2 }),
+        })
+        {
+            int filter = frame.Filter();
+            frame.Direction(filter, comparison, axis);
+            frame.ViewLine(filter, -1, 4, Line(origin, [1, 0, 0]));
+        }
+
+        var lines = GRepParserV2.ReadViewFacingLines(frame.Cur)!;
+
+        Assert.Equal(new[] { 1d, 1, -1, -1, 2, -2 }, lines.Select(line => line.Start[2]));
+        Assert.Equal(new[] { -1d, 1, -1, 1, 0, 0 }, lines.Select(line => line.Axis[1]));
+        Assert.Equal(new[] { 0d, 0, 0, 0, -1, 1 }, lines.Select(line => line.Axis[2]));
+    }
+
+    /// <summary>The graphics a root instance embeds for its own cut of the symbol.</summary>
+    private static int EmbeddedGraphics(Frame frame) =>
+        frame.Node(2007, frame.Node(1976, -1, "m_subNodes"), "m_oEmbeddedSymbolGRep");
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ViewFacingLines_KeepTheEndsOfEachSideOnlyForTheGraphicsOfAnInstance(bool embedded)
+    {
+        var frame = new Frame();
+        int owner = embedded ? EmbeddedGraphics(frame) : -1;
+        foreach (var (comparison, offset, start) in new[] { (6, 0.5, 0.25), (7, 0d, 0d) })
+        {
+            int filter = frame.Filter(parent: owner);
+            frame.Direction(filter, comparison, [0, 1, 0]);
+            frame.ViewLine(filter, -1, 4, Line([start, offset, 0], [1, 0, 0]));
+        }
+
+        var lines = GRepParserV2.ReadViewFacingLines(frame.Cur, owner);
+
+        if (!embedded)
+        {
+            Assert.Null(lines);
+            return;
+        }
+        Assert.Equal(new[] { 0.25, 0 }, lines!.Select(line => line.Start[0]));
+        Assert.Equal(new[] { -1d, 1 }, lines!.Select(line => line.Axis[1]));
+        // The lines of the instance's graphics are not lines of its own root.
+        Assert.Null(GRepParserV2.ReadViewFacingLines(frame.Cur));
+    }
+
+    [Theory]
+    [InlineData(3d, 0d, 0d)] // starts past the end of the other line
+    [InlineData(0d, 0.25, 0d)] // at another height
+    [InlineData(0d, 0d, 0.25)] // not parallel
+    public void ViewFacingLines_OfAnInstanceDropLinesThatDoNotRunTogether(double start, double height, double slope)
+    {
+        var frame = new Frame();
+        int owner = EmbeddedGraphics(frame);
+        foreach (var (comparison, line) in new[]
+        {
+            (6, Line([0, 0.5, 0], [1, 0, 0])), (7, Line([start, 0, height], [1, slope, 0])),
+        })
+        {
+            int filter = frame.Filter(parent: owner);
+            frame.Direction(filter, comparison, [0, 1, 0]);
+            frame.ViewLine(filter, -1, 4, line);
+        }
+
+        // Empty, not null: the instance has lines, so the symbol's do not stand in for them.
+        Assert.Empty(GRepParserV2.ReadViewFacingLines(frame.Cur, owner)!);
     }
 
     // ---- ReadDoorPlanSymbols ----

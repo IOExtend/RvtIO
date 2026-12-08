@@ -166,6 +166,10 @@ internal record GRepData
     /// symbols contain many independent mapped children; retaining only one loses solids.</summary>
     public List<GRepInstance> Instances { get; set; } = new();
 
+    /// <summary>The sole root GInstance left out of <see cref="Instances"/> because the body resolved from it is stored beside
+    /// it; the family lines of the symbol are not repeated in that body.</summary>
+    public GRepInstance? ResolvedBodySource { get; set; }
+
     /// <summary>Authored projection strokes with view filters, in the representation's own frame.</summary>
     public List<ViewFacingLine>? ViewFacingLines { get; set; }
     public List<StyledModelLine>? CoarseStrokes { get; set; }
@@ -223,6 +227,10 @@ internal record GRepInstance
 
     /// <summary>Where the GInstance node stands in the depth-first walk of the nodes (see GRepParserV2.ComputeNodeOrders).</summary>
     public long NodeOrder { get; set; }
+
+    /// <summary>The family lines of the graphics the instance embeds, in symbol coordinates. Set only on
+    /// <see cref="GRepData.ResolvedBodySource"/>.</summary>
+    public List<ViewFacingLine>? ViewFacingLines { get; set; }
 }
 
 internal sealed record ModelFacePattern(int PatternId, double[] Origin, double[] U, double[] V, int Color = 0);

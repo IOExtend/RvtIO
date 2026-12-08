@@ -2541,7 +2541,8 @@ public static partial class ElevationPrinter
                 }
             }
             if (planeOrigin.Length == 3 && firstFace < faces.Count
-                && (isInsert || categoryId == (int)BuiltInCategory.OST_StructuralFraming)
+                && (isInsert || categoryId is (int)BuiltInCategory.OST_StructuralFraming
+                    or (int)BuiltInCategory.OST_StructuralColumns)
                 && !element.IsDiscovered && element.NativeIsSymbol != true && !element.RootClassIs("FamilySymbol")
                 && element.SerializedUnplacedOwnerId is not > 0
                 // The lines carry their own detail condition, and the Medium body of a member does not repeat them.
@@ -2552,6 +2553,10 @@ public static partial class ElevationPrinter
                     if (Project(line.Axis, D, 1) < 1 - 1e-9 || line.DetailCondition is { } detail
                         && (viewDetail is not (>= 1 and <= 3)
                             || !Parsing.GRepParserV2.CompareSerializedInteger(viewDetail.Value, detail.Comparison, detail.Level))) continue;
+                    // The view can turn off the family subcategory the line is drawn with.
+                    if (hiddenCategories != null
+                        && document.RawData.GraphicsStylePens?.TryGetValue(line.StyleId, out var lineStyle) == true
+                        && hiddenCategories.Contains(lineStyle.CategoryId)) continue;
                     double startDepth = Project(line.Start, D), endDepth = Project(line.End, D);
                     if (Math.Min(startDepth, endDepth) < viewPlaneDepth - 1e-6
                         || Math.Max(startDepth, endDepth) > farClipDepth + 1e-6) continue;
@@ -4676,7 +4681,8 @@ public static partial class ElevationPrinter
                 // shortcut: a tessellated surface inks facet joints wherever the steep facets beside them never become
                 // edges, and only the midpoint rule hides some of those strokes. Structural framing, the round braces,
                 // is clipped; the rest can follow once such a surface inks its silhouette only.
-                && (edge.CategoryId == (int)BuiltInCategory.OST_StructuralFraming
+                // A line the family draws is no facet joint, whatever face of its element it names.
+                && (edge.CategoryId == (int)BuiltInCategory.OST_StructuralFraming || edge.ViewLineStyleId > 0
                     || columnUpright || edge.EdgeDepth != null || !IsMeshFacet(edge.FaceA) && !IsMeshFacet(edge.FaceB));
             if (!clipsToStretches)
             {

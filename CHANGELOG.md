@@ -40,6 +40,9 @@ API between minor releases.
   the level heads, not at the annotation crop.
 - End the line of a section that runs past an edge of a section view one inch of paper outside that edge, and keep the
   ends of a section line that were moved in the view.
+- Print the lines that structural columns and cut back or joined framing members draw for their hidden webs and flanges
+  in elevations and sections, each ending where its own side of the member ends, and leave out those of a line
+  subcategory the view hides.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.
