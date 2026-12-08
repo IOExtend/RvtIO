@@ -8,6 +8,40 @@ namespace RvtIO.Tests;
 public class DerivedInstanceParamsTests
 {
     [Fact]
+    public void CategoryInheritanceFollowsTheChainWhileTypeNamesUseTheOriginalNames()
+    {
+        var type = new Element { Id = 301, Name = "Type", CategoryId = -2000011, Category = "OST_Walls" };
+        var middle = new Element { Id = 302, TypeId = type.Id, Name = "Middle" };
+        var instance = new Element { Id = 303, TypeId = middle.Id };
+        var referenced = new Element { Id = 304, References = [instance.Id] };
+
+        ElementBuilder.PostProcess(new RevitFileInfo { Elements = [type, middle, instance, referenced] });
+
+        Assert.Equal(type.CategoryId, instance.CategoryId);
+        Assert.Equal(type.Category, referenced.Category);
+        Assert.Equal("Type", middle.Name);
+        Assert.Equal("Middle", instance.Name);
+    }
+
+    [Fact]
+    public void RecomputingShellsOnACopyPreservesTheOriginalDetailLevels()
+    {
+        var original = new Element();
+        Assert.Equal(new[] { 0, 0, 0 }, original.LevelSolidCounts);
+        Assert.Equal(new SolidQuantities.Shell?[3], original.LevelShells);
+        original.LevelSolidCounts = [1, 0, 0];
+        original.LevelShells = [new SolidQuantities.Shell(1, 2, 3), null, null];
+        var copy = original.ShallowCopy();
+
+        ElementBuilder.ApplyShellQuantities(new RevitFileInfo { Elements = [copy] }, new ParsingState());
+
+        Assert.Equal(new[] { 0, 0, 0 }, copy.LevelSolidCounts);
+        Assert.Equal(new SolidQuantities.Shell?[3], copy.LevelShells);
+        Assert.Equal(1, original.LevelSolidCounts[0]);
+        Assert.Equal(new SolidQuantities.Shell(1, 2, 3), original.LevelShells[0]);
+    }
+
+    [Fact]
     public void RoomSeparationLineDoesNotUseItsNeighborAsAType()
     {
         var line = new Element { Id = 1, CategoryId = -2000066, TypeId = -1, References = [2] };
@@ -20,6 +54,30 @@ public class DerivedInstanceParamsTests
 
     private static Parameter P(int id, StorageType storage, object value) => BipHelpers.MakeBipParam(id, id.ToString(), storage, value);
     private static object? Value(Element e, int id) => e.Parameters.FirstOrDefault(p => p.Id == id)?.Value;
+
+    /// <summary>Each of the three estimates is added when the element has no parameter of that id, whatever the other two are.</summary>
+    [Fact]
+    public void BoundingBoxEstimatesAreAddedForEachDimensionTheElementLacks()
+    {
+        // width is the longer horizontal side, height the vertical one, thickness the shorter horizontal side
+        (int Id, double Value)[] estimates = [(-1001301, 3.0), (-1001300, 1.0), (-1001302, 2.0)];
+        for (int present = 0; present < 8; present++)
+        {
+            var element = new Element { Id = 1, Category = "Generic Models", BoundingBox = [0, 0, 0, 3, 2, 1] };
+            element.Parameters.Add(P(-1001361, StorageType.Double, 0.5));
+            for (int k = 0; k < 3; k++)
+                if ((present & 1 << k) != 0) element.Parameters.Add(P(estimates[k].Id, StorageType.Double, 9.0));
+            int[] before = [.. element.Parameters.Select(p => p.Id)];
+
+            ElementBuilder.AddBboxDimensionsIfMissing(element, new ParsingState());
+
+            int[] added = [.. Enumerable.Range(0, 3).Where(k => (present & 1 << k) == 0).Select(k => estimates[k].Id)];
+            Assert.Equal(before.Concat(added), element.Parameters.Select(p => p.Id));
+            for (int k = 0; k < 3; k++)
+                Assert.Equal((present & 1 << k) != 0 ? 9.0 : estimates[k].Value, Value(element, estimates[k].Id));
+            Assert.Equal(added.Length == 0 ? null : added.ToHashSet(), element.BoundingBoxDimensionParamIds);
+        }
+    }
 
     [Fact]
     public void TypeVotesCountEachOwnerOnceAndKeepTheFirstReferenceOnATie()

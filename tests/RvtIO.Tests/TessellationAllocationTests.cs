@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Parsing;
 using Xunit;
 
@@ -49,6 +50,174 @@ public class TessellationAllocationTests
         Assert.Equal(new[] { 1.0, 0, 10 }, point(1e6 + 0.5, 3 + 1e-8));
         // The large edge raises the pruning bound, while the small edge keeps its own tolerance.
         Assert.Equal(new[] { 0.5, 1e-9, -1 }, point(0.5, 1e-9));
+    }
+
+    /// <summary>The two ends of a trim edge are evaluated when a vertex on the edge first asks for them, and never again; the
+    /// vertices are the points they were, each an array of its own.</summary>
+    [Fact]
+    public void TrimBoundaryEvaluator_evaluates_the_ends_of_an_edge_once_and_gives_the_same_points()
+    {
+        static double[] Surface(double u, double v) => [3 * u + v / 3, u - 0.1 * v, u * v + 0.7];
+        (double, double, double, double)[] edges = [(0, 0, 1, 0), (1, 0, 1, 2)];
+        int calls = 0;
+        var point = GRepParserV2.TrimBoundaryEvaluator(edges, (u, v) => { calls++; return Surface(u, v); });
+
+        foreach (double u in new[] { 0.25, 0.5, 0.75, 1.0 / 3 })
+        {
+            double[] first = Surface(0, 0), second = Surface(1, 0), actual = point(u, 0);
+            for (int k = 0; k < 3; k++) Assert.Equal(Bits(first[k] + (second[k] - first[k]) * u), Bits(actual[k]));
+        }
+        Assert.Equal(2, calls);
+        Assert.NotSame(point(0.25, 0), point(0.25, 0));
+        Assert.Equal(2, calls);
+
+        // the other edge has ends of its own
+        double[] start = Surface(1, 0), end = Surface(1, 2), onTheOther = point(1, 0.5);
+        for (int k = 0; k < 3; k++) Assert.Equal(Bits(start[k] + (end[k] - start[k]) * 0.25), Bits(onTheOther[k]));
+        Assert.Equal(4, calls);
+
+        // a point on no edge is evaluated where it is
+        Assert.Equal(Surface(0.5, 0.5).Select(Bits), point(0.5, 0.5).Select(Bits));
+        Assert.Equal(5, calls);
+
+        // the ends belong to the evaluator that asked for them: one over another surface evaluates its own
+        static double[] Other(double u, double v) => [u - 5, 2 * v + 1, u + v];
+        int otherCalls = 0;
+        var otherPoint = GRepParserV2.TrimBoundaryEvaluator(edges, (u, v) => { otherCalls++; return Other(u, v); });
+        double[] otherFirst = Other(0, 0), otherSecond = Other(1, 0), onTheOtherSurface = otherPoint(0.25, 0);
+        for (int k = 0; k < 3; k++) Assert.Equal(Bits(otherFirst[k] + (otherSecond[k] - otherFirst[k]) * 0.25), Bits(onTheOtherSurface[k]));
+        Assert.Equal(2, otherCalls);
+        Assert.Equal(5, calls);
+    }
+
+    /// <summary>The refined samples are the ones a growing list held, and the list is made at the length it ends with.</summary>
+    [Fact]
+    public void RefineAngularSamples_matches_the_growing_list_and_is_sized_exactly()
+    {
+        const double chordTolerance = 0.25 / 304.8;
+        var random = new Random(31);
+        int refined = 0, kept = 0;
+        for (int iteration = 0; iteration < 4000; iteration++)
+        {
+            // angles of a few turns: sorted or not, with repeats, sometimes not a number (no infinity: a segment count without bound)
+            var source = Enumerable.Range(0, random.Next(0, 7))
+                .Select(_ => random.Next(20) == 0 ? double.NaN : random.Next(4) == 0 ? random.Next(-8, 9) * 0.25 : (random.NextDouble() - 0.5) * 20).ToList();
+            if (random.Next(2) == 0) source.Sort();
+            double radius = random.Next(10) == 0 ? Number(random, 0.6) : Math.Pow(10, random.Next(-13, 3)) * (0.5 + random.NextDouble());
+
+            var expected = TessellationReference.RefineAngularSamples(source, radius, chordTolerance);
+            var actual = GRepParserV2.RefineAngularSamples(source, radius);
+
+            Assert.Equal(ReferenceEquals(expected, source), ReferenceEquals(actual, source));
+            Assert.Equal(expected.Select(Bits), actual.Select(Bits));
+            if (ReferenceEquals(actual, source)) kept++;
+            else
+            {
+                Assert.Equal(actual.Count, actual.Capacity);
+                refined++;
+            }
+        }
+        Assert.True(refined > 1000 && kept > 300, $"refined {refined}, kept {kept}");
+    }
+
+    [Fact]
+    public void IsWithinSerializedBounds_matches_the_query_it_replaced()
+    {
+        var random = new Random(4);
+        int within = 0, outside = 0;
+        for (int iteration = 0; iteration < 100_000; iteration++)
+        {
+            double rate = iteration % 3 == 0 ? 0.0 : iteration % 3 == 1 ? 0.05 : 0.5;
+            List<double[]> Ring() => Enumerable.Range(0, random.Next(0, 6))
+                .Select(_ => Enumerable.Range(0, random.Next(8) == 0 ? 2 : random.Next(3, 5)).Select(_ => Number(random, rate)).ToArray()).ToList();
+            double[]? bounds = random.Next(12) switch
+            {
+                0 => null,
+                1 => [1, 2, 3],
+                < 7 => [-10, -10, -10, 10, 10, 10, 0],
+                _ => Enumerable.Range(0, random.Next(6, 9)).Select(_ => Number(random, rate)).ToArray(),
+            };
+            var face = new GRepFace
+            {
+                Vertices = random.Next(6) == 0 ? null : Ring(),
+                InnerVertices = random.Next(3) == 0 ? null : Enumerable.Range(0, random.Next(0, 3)).Select(_ => Ring()).ToList(),
+            };
+
+            bool expected = TessellationReference.IsWithinSerializedBounds(face, bounds);
+            Assert.Equal(expected, GRepParserV2.IsWithinSerializedBounds(face, bounds));
+            if (expected) within++; else outside++;
+        }
+        Assert.True(within > 10_000 && outside > 10_000, $"within {within}, outside {outside}");
+    }
+
+    [Fact]
+    public void ResampleCircularEdge_matches_the_closure_and_linq_implementation()
+    {
+        var random = new Random(9);
+        int notCircular = 0, authored = 0, resampled = 0;
+        for (int iteration = 0; iteration < 20_000; iteration++)
+        {
+            double rate = iteration % 3 == 0 ? 0.0 : iteration % 3 == 1 ? 0.02 : 0.3;
+            double angle = random.NextDouble() * 6;
+            var cylinder = new GRepParserV2.SurfaceRec
+            {
+                Kind = random.Next(20) == 0 ? GRepParserV2.SurfKind.Plane : GRepParserV2.SurfKind.Cylinder,
+                O = [Number(random, rate), Number(random, rate), Number(random, rate)],
+                X = [Math.Cos(angle), Math.Sin(angle), 0], Y = [-Math.Sin(angle), Math.Cos(angle), 0], Z = [0, 0, 1],
+                R = random.Next(15) == 0 ? Number(random, 0.5) : 0.05 + random.NextDouble() * Math.Pow(10, random.Next(-1, 3)),
+            };
+            var plane = new GRepParserV2.SurfaceRec
+            {
+                Kind = random.Next(20) == 0 ? GRepParserV2.SurfKind.Cylinder : GRepParserV2.SurfKind.Plane,
+                O = [Number(random, rate), Number(random, rate), Number(random, rate)],
+                X = [1, 0, random.Next(10) == 0 ? Number(random, rate) : 0], Y = random.Next(10) == 0 ? [1, 0, 0] : [0.3, 1, 0],
+            };
+            bool cylinderA = random.Next(2) == 0;
+            double first = random.Next(4) == 0 ? Number(random, rate) : (random.NextDouble() - 0.5) * 5;
+            double last = random.Next(4) == 0 ? Number(random, rate) : (random.NextDouble() - 0.5) * 7;
+            double height = random.Next(8) == 0 ? Number(random, rate) : random.NextDouble() * 3;
+            var points = new List<GRepParserV2.EdgeUV>();
+            for (int i = 0, n = random.Next(0, 5) + 2; i < n; i++)
+            {
+                double u = i == 0 ? first : i == n - 1 ? last : first + (last - first) * (i + (random.Next(10) == 0 ? -3 : 0)) / (n - 1);
+                // an interior angle that is no number passes the test of the order, so only the test of each point rejects it
+                if (i > 0 && i < n - 1 && random.Next(15) == 0) u = Number(random, rate);
+                double v = random.Next(15) == 0 ? Number(random, rate) : height;
+                double other = Number(random, rate * 0.3);
+                points.Add(cylinderA ? new() { UA = u, VA = v, UB = other, VB = other / 3 } : new() { UA = other, VA = other / 3, UB = u, VB = v });
+            }
+            bool resample = random.Next(5) != 0;
+            byte flags = random.Next(15) == 0 ? (byte)2 : (byte)6;
+
+            GRepParserV2.EdgeRec Edge() => new()
+            {
+                Handle = 77, Flags = flags, HasEndpoints = true,
+                Start = points[0], EndP = points[^1], Interior = points.GetRange(1, points.Count - 2),
+            };
+            var expectedEdge = Edge(); var actualEdge = Edge();
+            var (a, b) = cylinderA ? (cylinder, plane) : (plane, cylinder);
+
+            var expected = TessellationReference.ResampleCircularEdge(expectedEdge, a, b, resample);
+            var actual = GRepParserV2.ResampleCircularEdge(actualEdge, a, b, resample);
+
+            Assert.Equal(expected == null, actual == null);
+            if (expected == null) notCircular++;
+            else
+            {
+                Assert.Equal(expected.Edge, actual!.Edge);
+                foreach (var (e, g) in new[] { (expected.Centre, actual.Centre), (expected.X, actual.X), (expected.Y, actual.Y) })
+                    Assert.Equal(e.Select(Bits), g.Select(Bits));
+                Assert.Equal(new[] { expected.Radius, expected.First, expected.Last }.Select(Bits), new[] { actual.Radius, actual.First, actual.Last }.Select(Bits));
+            }
+            Assert.Equal(expectedEdge.AuthoredStart.HasValue, actualEdge.AuthoredStart.HasValue);
+            Assert.Equal(Describe(expectedEdge), Describe(actualEdge));
+            if (expectedEdge.AuthoredStart.HasValue) resampled++; else if (expected != null) authored++;
+        }
+        Assert.True(notCircular > 1000 && authored > 1000 && resampled > 1000, $"not circular {notCircular}, kept {authored}, resampled {resampled}");
+
+        static string Describe(GRepParserV2.EdgeRec edge) => string.Join(";", new[] { edge.Start }.Concat(edge.Interior).Append(edge.EndP)
+            .Concat(edge.AuthoredStart is { } s ? [s] : []).Concat(edge.AuthoredEndP is { } t ? [t] : []).Concat(edge.AuthoredInterior ?? [])
+            .Select(p => $"{Bits(p.UA)},{Bits(p.VA)},{Bits(p.UB)},{Bits(p.VB)}"));
     }
 
     [Fact]
@@ -262,5 +431,55 @@ public class TessellationAllocationTests
 
         Assert.Collection(ring, p => Assert.Same(c, p), p => Assert.Same(d, p),
             p => Assert.Same(a, p), p => Assert.Same(b, p));
+    }
+
+    [Fact]
+    public void Edge_point_view_reads_the_same_points_in_the_same_order_as_the_copying_lists()
+    {
+        // the default configuration is the one under test: the stored-point switches are read once per process
+        var random = new Random(20260607);
+        int raw = 0, shared = 0, authored = 0, plain = 0;
+        GRepParserV2.EdgeUV Point() => new() { UA = Number(random, 0.2), VA = Number(random, 0.2), UB = Number(random, 0.2), VB = Number(random, 0.2) };
+        List<GRepParserV2.EdgeUV> Points() => Enumerable.Range(0, random.Next(0, 6)).Select(_ => Point()).ToList();
+        for (int trial = 0; trial < 2000; trial++)
+        {
+            var edge = new GRepParserV2.EdgeRec { Start = Point(), EndP = Point(), Interior = Points() };
+            if (random.Next(2) == 0) { edge.RawStart = Point(); edge.RawEndP = Point(); edge.RawInterior = Points(); }
+            if (random.Next(2) == 0) { edge.AuthoredStart = Point(); edge.AuthoredEndP = Point(); edge.AuthoredInterior = Points(); }
+            edge.FreeformShared = random.Next(2) == 0;
+            if (edge.RawInterior != null && !edge.FreeformShared) raw++;
+            else if (edge.FreeformShared) shared++;
+            else if (edge.AuthoredInterior != null) authored++;
+            else plain++;
+
+            var expected = TessellationReference.AuthoredPoints(edge);
+            var copy = edge.AuthoredPoints();
+            var view = edge.AuthoredView();
+            Assert.Equal(expected.Count, copy.Count);
+            Assert.Equal(expected.Count, view.Count);
+            for (int i = 0; i < expected.Count; i++)
+            {
+                AssertSame(expected[i], copy[i]);
+                AssertSame(expected[i], view[i]);
+            }
+            var freeform = TessellationReference.FreeformPoints(edge);
+            Assert.Equal(freeform.Count, edge.FreeformPoints().Count);
+            Assert.Equal(freeform.Count, edge.FreeformView().Count);
+            for (int i = 0; i < freeform.Count; i++)
+            {
+                AssertSame(freeform[i], edge.FreeformPoints()[i]);
+                AssertSame(freeform[i], edge.FreeformView()[i]);
+            }
+            Assert.Throws<ArgumentOutOfRangeException>(() => view[expected.Count]);
+        }
+        Assert.True(raw > 0 && shared > 0 && authored > 0 && plain > 0, $"raw={raw} shared={shared} authored={authored} plain={plain}");
+
+        static void AssertSame(GRepParserV2.EdgeUV a, GRepParserV2.EdgeUV b)
+        {
+            Assert.Equal(BitConverter.DoubleToInt64Bits(a.UA), BitConverter.DoubleToInt64Bits(b.UA));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(a.VA), BitConverter.DoubleToInt64Bits(b.VA));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(a.UB), BitConverter.DoubleToInt64Bits(b.UB));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(a.VB), BitConverter.DoubleToInt64Bits(b.VB));
+        }
     }
 }

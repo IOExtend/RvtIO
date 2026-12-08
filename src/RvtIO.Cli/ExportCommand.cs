@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using RvtIO.Internal;
 using RvtIO;
 using RvtIO.Compact;
+using RvtIO.Csv;
 using RvtIO.BuiltIns;
 using RvtIO.Ifc;
 using RvtIO.Gltf;
@@ -11,7 +12,7 @@ using RvtIO.Model;
 internal static partial class Program
 {
     /// <summary>The values of the command line that decide the export.</summary>
-    private sealed record ExportArguments(string[] Args, string RvtPath, string? IfcPath, string? GlbPath, string? CompactJsonPath, string? FullJsonPath, string? ScenePath,
+    private sealed record ExportArguments(string[] Args, string RvtPath, string? IfcPath, string? GlbPath, string? CsvPath, string? CompactJsonPath, string? FullJsonPath, string? ScenePath,
         string? ExternalDumpPath, string? ExternalDumpClassPrefix,
         IfcProfile Profile, string JsonClassPrefix,
         IfcExportConfiguration MergedIfcConfiguration, string? SaveIfcConfigPath);
@@ -21,7 +22,7 @@ internal static partial class Program
 
     private static ExportInput ReadExportInput(string path, RvtReaderOptions options, bool compact, bool dumpSolids, bool debugNative)
     {
-        var reader = new RvtFileReader(options);
+        var reader = new RvtFileReader(options) { ReleaseExportPartitions = compact && !debugNative && !dumpSolids };
         var model = reader.Read(path);
         var state = reader.LastParsingState ?? throw new InvalidOperationException("The reader kept no parsing state.");
         var json = reader.WideModel ?? model;
@@ -32,15 +33,16 @@ internal static partial class Program
         return new(model, json, names, reader.WideState is { } wide ? new JsonReadFacts(wide, compact, debugNative) : names, quantities, state.ElemTable.Keys);
     }
 
-    // The export: reads the file and writes the requested formats (IFC, GLB, scene JSON, compact JSON, full JSON).
+    // The export: reads the file and writes the requested formats (IFC, GLB, element CSV, scene JSON, compact JSON, full JSON).
     private static int Export(ExportArguments arguments)
     {
-        var (args, rvtPath, ifcPath, glbPath, compactJsonPath, fullJsonPath, scenePath, externalDumpPath, externalDumpClassPrefix, profile, jsonClassPrefix, mergedIfcConfig, saveIfcConfigPath) = arguments;
+        var (args, rvtPath, ifcPath, glbPath, csvPath, compactJsonPath, fullJsonPath, scenePath, externalDumpPath, externalDumpClassPrefix, profile, jsonClassPrefix, mergedIfcConfig, saveIfcConfigPath) = arguments;
         WarnIfRevitLocalization(args);
 
         var exportOutputs = new List<(string Option, string Path)>();
         if (ifcPath != null) exportOutputs.Add(("--ifc", ifcPath));
         if (glbPath != null) exportOutputs.Add(("--glb", glbPath));
+        if (csvPath != null) exportOutputs.Add(("--csv", csvPath));
         if (compactJsonPath != null) exportOutputs.Add(("--compact-json", compactJsonPath));
         if (fullJsonPath != null) exportOutputs.Add(("--full-json", fullJsonPath));
         if (scenePath != null) exportOutputs.Add(("--scene", scenePath));
@@ -71,7 +73,7 @@ internal static partial class Program
             }
         }
 
-        bool needIfcLayout = ifcPath != null || scenePath != null || glbPath != null;
+        bool needIfcLayout = ifcPath != null || scenePath != null || glbPath != null || csvPath != null;
         bool multiJson = compactJsonPath != null && fullJsonPath != null;
         bool needR22 = needIfcLayout || multiJson;
         bool hasJsonOutput = compactJsonPath != null || fullJsonPath != null;
@@ -84,7 +86,7 @@ internal static partial class Program
             ExternalDumpClassPrefix = externalDumpClassPrefix,
             SystemFamilyNameLocale = profile == RvtIO.Ifc.IfcProfile.Current ? "ENU" : null,
             SeparateFacesWithDistinctOpenings = profile == RvtIO.Ifc.IfcProfile.Current,
-            // IFC, Scene, and multi-JSON exports decode geometry with the Revit 2022 readers; --no-r22-layout keeps the 64-bit schema path alone
+            // CSV uses the same element layout as GLB; --no-r22-layout keeps the 64-bit schema path alone.
             R22Layout = (needR22 && !noR22) || explicitR22,
             PreserveWideLayout = (needIfcLayout || multiJson) && hasJsonOutput && !explicitR22 && !noR22,
             ResolveCurrentCopies = RvtIO.Cli.CurrentCopiesOption.Resolve(args),
@@ -165,10 +167,12 @@ internal static partial class Program
         var jsonState = input.JsonFacts;
         var ifcModel = input.Geometry;
         GlbExportResult? glbResult = null;
+        var sceneDocument = scenePath != null || glbPath != null || csvPath != null
+            ? RvtDocument.ForSceneExport(ifcModel) : null;
 
         if (scenePath != null || glbPath != null)
         {
-            var doc = RvtDocument.ForSceneExport(ifcModel);
+            var doc = sceneDocument!;
             var sharedMeshes = RvtIO.Meshes.ElementMeshes.Extract(doc);
             if (scenePath != null)
             {
@@ -204,6 +208,14 @@ internal static partial class Program
                 Console.Error.WriteLine($"Timing: glb {swGlb.Elapsed.TotalSeconds:F1}s");
                 Console.Error.WriteLine($"GLB written to {glbPath} ({glbResult.ElementCount} elements, {glbResult.MeshCount} meshes)");
             }
+        }
+
+        if (csvPath != null)
+        {
+            var swCsv = System.Diagnostics.Stopwatch.StartNew();
+            int count = ElementCsvExporter.Export(sceneDocument!, csvPath);
+            Console.Error.WriteLine($"Timing: csv {swCsv.Elapsed.TotalSeconds:F1}s");
+            Console.Error.WriteLine($"CSV written to {csvPath} ({count} elements)");
         }
 
         if (ifcPath != null)

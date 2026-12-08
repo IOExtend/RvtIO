@@ -1,0 +1,184 @@
+namespace RvtIO.Families;
+
+/// <summary>What a dimension or an alignment measures: an element, a tag of its geometry and a sub tag. The sub tag is -1
+/// for a whole face, edge or line, and 0 or 1 for an end of a line or an edge.</summary>
+internal readonly record struct FamilyReference(int ElementId, int GeometryTag, int SubTag);
+
+/// <summary>A linear dimension or an alignment. Segment i lies between references i and i + 1 along <c>Axis</c>.
+/// <c>ParameterIds</c> holds -1 for a segment without a label; <c>DrivenSegments</c> are those the family's dimension
+/// manager computes from others.</summary>
+internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] Axis, long Flags,
+    IReadOnlyList<long> SegmentFlags, IReadOnlyList<FamilyReference> References, IReadOnlyList<long> ParameterIds,
+    IReadOnlyList<double> SegmentValues, IReadOnlySet<int> DrivenSegments)
+{
+    /// <summary>An unlocked, unlabelled dimension that is no equality only shows a distance and holds nothing.</summary>
+    public bool OnlyShows => !IsAlignment && FamilyRules.IsKnownDimensionFlags(false, Flags)
+        && (Flags & FamilyRules.EqualityDimensionFlag) == 0 && ParameterIds.All(parameter => parameter == -1)
+        && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag);
+
+    // Revit 2022 writes the equality bit on some labelled lengths of one segment and drives them as any other length:
+    // 136 and 137 on locked ones, 140 on unlocked ones that the dimension manager does not compute from others.
+    private bool IsLengthWithEqualityBit => !IsAlignment && ParameterIds is [not -1]
+        && (Flags is 136 or 137 && SegmentFlags is [FamilyRules.LockedSegmentFlag]
+            || Flags is 140 && SegmentFlags is [FamilyRules.UnlockedSegmentFlag] && DrivenSegments.Count == 0);
+
+    /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
+    public bool HasKnownFlags => IsLengthWithEqualityBit || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+
+    /// <summary>A dimension whose segments keep equal lengths.</summary>
+    public bool IsEquality => !IsAlignment && !IsLengthWithEqualityBit && (Flags & FamilyRules.EqualityDimensionFlag) != 0;
+}
+
+/// <summary>The circle or arc a curve is: its centre, the unit axes of its plane, its radius, and the angles of its ends
+/// (a point of it is the centre plus the radius times the cosine of the angle along <c>XAxis</c> and the sine along
+/// <c>YAxis</c>).</summary>
+internal sealed record FamilyArc(double[] Center, double[] XAxis, double[] YAxis, double Radius, double StartAngle,
+    double EndAngle);
+
+/// <summary>A radius or diameter dimension of an arc: the arc it measures, its label (-1 for none), the value it holds,
+/// its flags and the kind of its dimension style (<c>DimensionStyle.m_dimensionStyleType</c>; -1 when not read).</summary>
+internal sealed record FamilyRadialDimension(int Id, FamilyReference Arc, long ParameterId, double Value, long Flags,
+    long SegmentFlags, bool Driven, long StyleType);
+
+/// <summary>A segment of an angular dimension: the two lines or planes it measures between, its label (-1 for none), the
+/// angle it holds in radians, the flags of the dimension and of the segment, and whether the family's dimension manager
+/// computes it from others. A dimension of several segments is one such record for each, all with its id.</summary>
+internal sealed record FamilyAngularDimension(int Id, IReadOnlyList<FamilyReference> References, long ParameterId, double Value,
+    long Flags, long SegmentFlags, bool Driven);
+
+/// <summary>A constraint of a sketch that holds the end <c>End</c> (0 or 1) of the arc curve <c>ArcLineId</c> at an
+/// angle of its own.</summary>
+internal sealed record FamilyArcEndAngle(int SketchId, int ArcLineId, int End);
+
+/// <summary>A curve element: a line of a sketch, or one in no sketch (<c>SketchId</c> 0). <c>Arc</c> is set for an arc; its
+/// ends are in <c>Start</c> and <c>End</c> as for a line. A circle that is one closed arc of the sketch is two half arcs in
+/// the profile of an extrusion; each half is a line of its own, with an id no element has, and <c>CircleId</c> names the
+/// closed arc whose centre and radius it shares. <c>IsRevolutionAxis</c> marks the line a revolution turns about
+/// (<c>RevolutionCurveData.m_axis</c>), which is no part of its profile.</summary>
+internal sealed record FamilySketchLine(int Id, int SketchId, bool IsStraight, double[] Start, double[] End,
+    FamilyArc? Arc = null, int? CircleId = null, bool IsRevolutionAxis = false);
+
+/// <summary>End <c>End</c> of a curve joins end <c>OtherEnd</c> of another; <c>OtherEnd</c> -1: it lies on that curve.</summary>
+internal sealed record FamilySketchJoint(int LineId, int End, int OtherLineId, int OtherEnd);
+
+/// <summary>The class of a constraint object of the solver of a sketch.</summary>
+internal sealed record FamilySketchConstraint(int SketchId, string ClassName);
+
+/// <summary>A reference plane, a level or a host element. A host has no plane of its own: <c>Origin</c> and <c>Normal</c>
+/// are empty, and <c>Faces</c> are the planar faces of its stored geometry.</summary>
+internal sealed record FamilyPlaneRecord(int ElementId, string ClassName, long ReferenceName, double[] Origin,
+    double[] Normal, bool Pinned = false, bool DefinesOrigin = false, IReadOnlyList<FamilyHostFace>? Faces = null)
+{
+    /// <summary>A plane that stays where it is whatever the parameters are: a level, a pinned plane, a plane that defines the
+    /// origin or one of the centre planes.</summary>
+    public bool Stays => Origin.Length > 0
+        && (ClassName == "Level" || Pinned || DefinesOrigin || FamilyRules.IsCentreReferenceName(ReferenceName));
+}
+
+/// <summary>The sketch line a profile curve copies; <c>Reversed</c> when the curve runs from the line's end to its
+/// start.</summary>
+internal readonly record struct FamilyProfileCurve(int LineId, bool Reversed);
+
+/// <summary>An extrusion: its start and end offsets from the sketch plane along its normal, what the sketch plane follows
+/// (null when nothing), its profile loops as keys of <c>ProfileCurves</c> in order, and the history of its faces and
+/// edges by their geometry tags. <c>FaceMaterials</c> gives the stored material of each face tag, and <c>FaceFacets</c> how
+/// many faces the file stores for it (a curved side is stored as a row of flat ones).</summary>
+internal sealed record FamilyExtrusionRecord(int Id, int SketchId, double Start, double End, double[] PlaneOrigin,
+    double[] PlaneNormal, FamilyReference? PlaneHost, IReadOnlyList<IReadOnlyList<int>> Loops,
+    IReadOnlyDictionary<int, FamilyProfileCurve> ProfileCurves, IReadOnlyDictionary<int, int[]> FaceHistory,
+    IReadOnlyDictionary<int, int[]> EdgeHistory, IReadOnlyDictionary<int, int> FaceMaterials,
+    IReadOnlyDictionary<int, int>? FaceFacets = null);
+
+/// <summary>A revolution: its start and end angles (from the sketch plane, about the axis), what the sketch plane follows
+/// (null when nothing), the closed loops of lines and arcs that are its profile (each curve a sketch line, with the way it is
+/// run) and the sketch line it turns about.</summary>
+internal sealed record FamilyRevolutionRecord(int Id, int SketchId, double StartAngle, double EndAngle, double[] PlaneOrigin,
+    double[] PlaneNormal, FamilyReference? PlaneHost, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, int AxisLineId);
+
+/// <summary>The side face of a sweep that a profile curve makes along a curve of the path: the sketch lines of the two.</summary>
+internal readonly record struct FamilySideFace(int ProfileLine, int PathLine);
+
+/// <summary>A sweep of a sketched profile along a path of straight lines of a sketch: the sketch plane of the path (where it is,
+/// and what it follows), its curves in order, closed or not; the profile sketch plane and its closed loops of lines and arcs;
+/// <c>ProfileLine</c>, the path curve the profile stands on; <c>ProfilePlanes</c>, the planes the profile is drawn from, the one
+/// across the path first and the two along it after; the side faces by their geometry tags; and the faces at the ends of a path
+/// that does not close, by their geometry tags (false for the one at its start, true for the one at its end); and <c>FaceFacets</c>,
+/// how many faces the file stores for each face tag (a curved side is a row of flat faces). A sweep whose profile is a profile
+/// family (<c>Loaded</c>) has no profile sketch, loops or side faces of its own, and only the plane across the path.</summary>
+internal sealed record FamilySweepRecord(int Id, int PathSketchId, double[] PathOrigin, double[] PathNormal, FamilyReference? PathHost,
+    IReadOnlyList<FamilyProfileCurve> Path, bool Closed, int ProfileSketchId, double[] ProfileOrigin, double[] ProfileNormal,
+    IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, int ProfileLine, IReadOnlyList<FamilyPlaneRecord> ProfilePlanes,
+    IReadOnlyDictionary<int, FamilySideFace> SideFaces, IReadOnlyDictionary<int, bool>? EndFaces = null,
+    IReadOnlyDictionary<int, int>? FaceFacets = null)
+{
+    public FamilyLoadedProfile? Loaded { get; init; }
+}
+
+/// <summary>The profile of a sweep that a loaded profile family draws. <c>Records</c> are what the document of that family says
+/// of the one sketch it holds, <c>SketchId</c> that sketch and <c>Loops</c> its closed loops. The origin of the document goes to
+/// the point <c>Origin</c> of the path, and its x and y to <c>PlaneX</c> and <c>PlaneY</c> there: mirrored across y when
+/// <c>Flipped</c>, or turned by <c>Angle</c> (radians) from <c>PlaneX</c> towards <c>PlaneY</c>. <c>Parameters</c> names the host
+/// parameter of each parameter of the profile the host drives, and <c>Values</c> the value the host holds for each parameter of
+/// the profile in the type it was saved at.</summary>
+internal sealed record FamilyLoadedProfile(FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops,
+    double[] Origin, double[] PlaneX, double[] PlaneY, bool Flipped, double Angle, IReadOnlyDictionary<long, long> Parameters,
+    IReadOnlyDictionary<long, double> Values);
+
+/// <summary>The face of a member of a combination that a face of the combination is: the member, and the tag its face has in it.</summary>
+internal readonly record struct FamilyFaceOrigin(int Member, int Tag);
+
+/// <summary>A combination of forms ("Joined Solid Geometry"): the solid forms it joins into one shape. <c>Faces</c> says which
+/// face of which member each face of the combination is, by the tag of the face of the combination; null when the steps that
+/// add the members do not read the way the files seen so far do.</summary>
+internal sealed record FamilyCombinationRecord(int Id, IReadOnlyList<int> Members,
+    IReadOnlyDictionary<int, FamilyFaceOrigin>? Faces = null);
+
+/// <summary>A field of a record of the family that refers to another element.</summary>
+internal sealed record FamilyReferrer(int RecordId, string ClassName, string Field, int TargetId);
+
+/// <summary>A property of an element that a family parameter drives.</summary>
+internal sealed record FamilyAssociation(int ElementId, long ElementPropertyId, long FamilyParameterId);
+
+/// <summary>A planar face of the stored geometry of a host: its tag, a point on it and its normal.</summary>
+internal sealed record FamilyHostFace(int Tag, double[] Origin, double[] Normal);
+
+/// <summary>A plane of a symbol in the frame of the symbol: a point on it and its unit normal.</summary>
+internal sealed record FamilyLocalPlane(double[] Origin, double[] Normal);
+
+/// <summary>A family loaded into the family and placed in it: its element and symbol (keys), and where it stands in the frame of
+/// the family: the image of the origin, and of each of the three axes of the symbol. <c>HostId</c> is the element the instance
+/// stands on (-1 for none); when it is a work plane, <c>Host</c> is what that plane follows (null when nothing) and
+/// <c>HostNormal</c> its normal. <c>Shown</c>: the family shows it in some type.</summary>
+internal sealed record FamilyInstanceRecord(int Id, int SymbolId, int MasterSymbolId, double[] Origin, double[][] Basis, int HostId,
+    FamilyReference? Host = null, double[]? HostNormal = null, bool Shown = false);
+
+/// <summary>A symbol of a loaded family: the id of its family in the file, the host parameters its parameters are associated
+/// with (<c>ElementPropertyId</c> is the id of the parameter in the file, <c>FamilyParameterId</c> the key of the host
+/// parameter), and its reference planes by geometry tag.</summary>
+internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<FamilyAssociation> Associations,
+    IReadOnlyDictionary<int, FamilyLocalPlane> Planes)
+{
+    /// <summary>The numbers the symbol holds for its parameters, by the id of each parameter in the file.</summary>
+    public IReadOnlyDictionary<long, double> Values { get; init; } = new Dictionary<long, double>();
+}
+
+/// <summary>What the records of a family say about the placing of its forms, as plain values.
+/// <c>UnsupportedContent</c> names what is shown and cannot be recomputed. <c>FormulaParameterIds</c> are the parameters a
+/// formula or a measurement sets: the value a type stores for one is the value it has, so it is used as stored.
+/// <c>ControlIconIds</c> are the control icons (the arrows that flip an element) of the family. <c>UndrawnForms</c> are the
+/// forms no type draws. <c>Imports</c> are the imported drawings the family shows in some type.</summary>
+internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimensions,
+    IReadOnlyList<FamilySketchLine> Lines, IReadOnlyList<FamilySketchJoint> Joints,
+    IReadOnlyList<FamilySketchConstraint> Constraints, IReadOnlyList<FamilyPlaneRecord> Planes,
+    IReadOnlyList<FamilyExtrusionRecord> Extrusions, IReadOnlyList<FamilyReferrer> Referrers,
+    IReadOnlyList<FamilyAssociation> Associations, IReadOnlySet<long> FormulaParameterIds,
+    IReadOnlyList<string> UnsupportedContent, IReadOnlyList<FamilyRadialDimension>? RadialDimensions = null,
+    IReadOnlyList<FamilyArcEndAngle>? ArcEndAngles = null, IReadOnlySet<int>? ControlIconIds = null,
+    IReadOnlyList<FamilyRevolutionRecord>? Revolutions = null, IReadOnlyList<FamilyCombinationRecord>? Combinations = null,
+    IReadOnlyList<FamilyInstanceRecord>? Instances = null, IReadOnlyList<FamilySymbolRecord>? Symbols = null,
+    IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null, IReadOnlySet<int>? UndrawnForms = null,
+    IReadOnlySet<int>? Imports = null, IReadOnlyList<FamilySweepRecord>? Sweeps = null)
+{
+    /// <summary>The lines of the sketch are the shape itself: those of a profile family that a sweep carries.</summary>
+    public bool LinesAreShape { get; init; }
+}

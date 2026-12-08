@@ -11,7 +11,7 @@ RvtIO exports BIM geometry, spatial structure, materials, openings, distribution
 
 ### Default Schema Invariance
 
-`IFC2X3` remains the default schema for both `new IfcExporter()` and `rvtio --ifc`. Exporting with `IFC2X3` and a fixed header timestamp (`IfcExporter.Timestamp` / `--ifc-timestamp`) preserves exact `IFC2X3` output across releases.
+`IFC2X3` remains the default schema for both `new IfcExporter()` and `rvtio --ifc`. Exporting with `IFC2X3` and a fixed header timestamp (`IfcExporter.Timestamp` / `--ifc-timestamp`) preserves exact `IFC2X3` output across releases, apart from the output changes and fixes listed in the [changelog](https://github.com/IOExtend/RvtIO/blob/main/CHANGELOG.md).
 
 ### Exact IFC4 Edition and Exchange Scenarios
 
@@ -112,11 +112,15 @@ Calling `configuration.Validate()`, `configuration.Resolve()`, or running an exp
 | `quantities.openingQuantityFrame` | `Supported` | `HostAxes`, `LegacyOpeningAxes` | `HostAxes` | Selects opening Width/Height axes frame. |
 | `propertySets.exportIfcCommonPropertySets` | `SchemaOrViewScoped` | `true` | `true` | Standard `Pset_*Common` property sets are always emitted. |
 | `propertySets.exportRevitPropertySets` | `Supported` | `true`, `false` | `false` | Opt-in export of Revit parameters. |
-| `propertySets.groupRevitParametersByGroup` | `Supported` | `true`, `false` | `false` | Groups Revit parameter sets per group (implies `exportRevitPropertySets`). |
+| `propertySets.groupRevitParametersByGroup` | `Supported` | `true`, `false` | `false` | Groups Revit parameter sets per group (implies `exportRevitPropertySets`). Property names are unique within a set. Parameters of one group that share a name and a value are first merged into one property, which keeps the first parameter's ID. A name left with one property stays plain. When several are left because their values differ, each gets ` [parameter id]` appended, then ` #2`, ` #3`, … if that name is still taken (one parameter ID with several values). With `revitParameterNames` set, its own rule applies and nothing is merged. |
+| `propertySets.revitParameterUnits` | `Supported` | `internal`, `ifc` | `internal` (untyped) | Converts length, area, volume, and angle to IFC units and other physical specs to SI units when `ifc`, and assigns the project unit of each converted measure. A parameter whose spec neither the file nor the API definitions give keeps its stored number as `IfcReal`; `IfcMonetaryMeasure` has no currency unit. |
+| `propertySets.revitParameterNames` | `Supported` | `builtin`, `display` | `builtin` (untyped) | Uses parameter display names (with `BuiltInParameter` in `Description`) and resolves user parameter names when `display`. Property names are unique within a set: when two parameters share a name, each gets ` [parameter id]` appended (also with an explicit `builtin`), then ` #2`, ` #3`, … if that name is still taken. The CLI options for names and units turn the Revit property sets on, with `--ifc-config` too. |
 | `propertySets.exportSchedulesAsPropertySets` | `Unsupported` | `false` | `false` | Schedule Psets are not implemented; `true` fails validation. |
 | `mappings.useRevitIfcExportAsParameters` | `Supported` | `true` | `true` | Reads `IfcExportAs` / `IfcExportType`; `false` fails validation. |
 | `mappings.familyMappingTablePath` | `Unsupported` | `null` | `null` | External mapping files fail validation if non-empty. |
 | `mappings.parameterMappingTablePath` | `Unsupported` | `null` | `null` | External mapping files fail validation if non-empty. |
+| `mappings.splitRebarSets` | `Supported` | `true`, `false` | `false` | `true` (`--ifc-split-rebar-sets`) writes each bar of a Rebar of several bar positions as its own `IfcReinforcingBar` (name suffix `: n`, GlobalId of sub-element n+4 of the Rebar) with an `IfcGroup` per set that carries the Rebar's GlobalId, as Revit 2021's exporter does. Current profile only. |
+| `mappings.bracesAsBeams` | `Supported` | `true`, `false` | `false` | `true` (`--ifc-braces-as-beams`) writes structural framing whose structural type is Brace as `IfcBeam` with `Pset_BeamCommon`, as Revit 2021's exporter does, instead of `IfcMember` with `Pset_MemberCommon`. Current profile only. |
 
 ---
 

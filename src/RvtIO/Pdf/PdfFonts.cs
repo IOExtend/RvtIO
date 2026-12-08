@@ -47,10 +47,46 @@ public static class PdfFonts
     public static PdfTrueTypeFont? TryFind(out string? path) =>
         TryFind(Environment.GetEnvironmentVariable, out path);
 
-    internal static PdfTrueTypeFont? TryFind(Func<string, string?> getEnv, out string? path)
+    internal static PdfTrueTypeFont? TryFind(Func<string, string?> getEnv, out string? path) =>
+        TryFind(CandidateFiles(getEnv), out path);
+
+    internal static PdfTrueTypeFont? TryFindBold() => TryFind(
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            @"C:\Windows\Fonts\arialbd.ttf",
+            @"C:\Windows\Fonts\segoeuib.ttf",
+            @"C:\Windows\Fonts\tahomabd.ttf"
+        ], out _);
+
+    internal static PdfTrueTypeFont? TryFindNamed(string name, bool bold = false, bool italic = false)
+    {
+        string[] files = (name.ToUpperInvariant(), bold, italic) switch
+        {
+            ("ARIAL NARROW", false, false) => ["ARIALN.TTF", "arialn.ttf", "Arial Narrow.ttf"],
+            ("ARIAL BLACK", _, false) => ["ariblk.ttf", "Arial Black.ttf"],
+            ("ARIAL", false, false) => ["arial.ttf", "Arial.ttf"],
+            ("ARIAL", true, false) => ["arialbd.ttf", "Arial Bold.ttf"],
+            ("ARIAL", false, true) => ["ariali.ttf", "Arial Italic.ttf"],
+            ("ARIAL", true, true) => ["arialbi.ttf", "Arial Bold Italic.ttf"],
+            ("COURIER NEW", false, false) => ["cour.ttf", "Courier New.ttf"],
+            ("COURIER NEW", true, false) => ["courbd.ttf", "Courier New Bold.ttf"],
+            ("COURIER NEW", false, true) => ["couri.ttf", "Courier New Italic.ttf"],
+            ("COURIER NEW", true, true) => ["courbi.ttf", "Courier New Bold Italic.ttf"],
+            _ => [],
+        };
+        if (files.Length == 0) return null;
+        string[] folders = [.. ExtraDirectories(Environment.GetEnvironmentVariable),
+            @"C:\Windows\Fonts", "/System/Library/Fonts/Supplemental", "/usr/share/fonts/truetype/msttcorefonts"];
+        return TryFind(folders.SelectMany(folder => files.Select(file => Path.Combine(folder, file))), out _);
+    }
+
+    private static PdfTrueTypeFont? TryFind(IEnumerable<string> candidates, out string? path)
+
     {
         path = null;
-        foreach (string candidate in CandidateFiles(getEnv))
+        foreach (string candidate in candidates)
         {
             if (!File.Exists(candidate)) continue;
             try
@@ -74,7 +110,12 @@ public static class PdfFonts
     /// <see cref="FontsEnvVar"/> folders first, then <see cref="Candidates"/>.</summary>
     internal static IReadOnlyList<string> CandidateFiles(Func<string, string?> getEnv)
     {
-        var files = new List<string>();
+        return [.. ExtraDirectories(getEnv).SelectMany(folder => ExtraFileNames.Select(name => Path.Combine(folder, name))),
+            .. Candidates];
+    }
+
+    private static string[] ExtraDirectories(Func<string, string?> getEnv)
+    {
         string? extra = null;
         try
         {
@@ -84,15 +125,6 @@ public static class PdfFonts
         {
             // No extra folders then; the machine candidates still stand.
         }
-        if (!string.IsNullOrWhiteSpace(extra))
-        {
-            foreach (string folder in extra.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                foreach (string name in ExtraFileNames)
-                    files.Add(Path.Combine(folder, name));
-            }
-        }
-        files.AddRange(Candidates);
-        return files;
+        return extra?.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
     }
 }

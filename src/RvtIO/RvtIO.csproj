@@ -16,7 +16,7 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(BuildNativeCoreOnly)' == 'true'">
-    <Compile Remove="Compact/**/*.cs;Export/**/*.cs;Gltf/**/*.cs;Ifc/**/*.cs;Pdf/**/*.cs;Print/**/*.cs" />
+    <Compile Remove="Compact/**/*.cs;Csv/**/*.cs;Export/**/*.cs;Gltf/**/*.cs;Ifc/**/*.cs;Pdf/**/*.cs;Print/**/*.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -32,6 +32,7 @@
     <EmbeddedResource Include="Resources\api_parameter_definitions_2022.json" />
     <EmbeddedResource Include="Resources\english_category_names.tsv" />
     <EmbeddedResource Include="Resources\revit_ui_names.tsv" />
+    <EmbeddedResource Include="Resources\family_types.js" />
   </ItemGroup>
 
   <ItemGroup>

@@ -9,6 +9,116 @@ internal static class TessellationReference
 {
     private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v) && Math.Abs(v) < 1e7;
 
+    /// <summary>The query that <see cref="GRepParserV2.IsWithinSerializedBounds"/> was written as.</summary>
+    internal static bool IsWithinSerializedBounds(RvtIO.Internal.GRepFace face, double[]? bounds)
+    {
+        if (bounds is not { Length: >= 6 }) return true;
+        const double MachineEpsilon = 2.2204460492503131e-16;
+        double scale = Math.Max(1.0, bounds.Take(6).Select(Math.Abs).Max());
+        double roundoff = 64 * MachineEpsilon * scale;
+        return (face.Vertices ?? []).Concat((face.InnerVertices ?? []).SelectMany(x => x))
+            .All(point => point.Length >= 3
+                && point[0] >= bounds[0] - roundoff && point[0] <= bounds[3] + roundoff
+                && point[1] >= bounds[1] - roundoff && point[1] <= bounds[4] + roundoff
+                && point[2] >= bounds[2] - roundoff && point[2] <= bounds[5] + roundoff);
+    }
+
+    /// <summary>The method that <see cref="GRepParserV2.ResampleCircularEdge"/> was written as (a closure and LINQ for the early returns and the points).</summary>
+    internal static RvtIO.Internal.Arc? ResampleCircularEdge(GRepParserV2.EdgeRec edge, GRepParserV2.SurfaceRec a, GRepParserV2.SurfaceRec b, bool resample = true)
+    {
+        if (!edge.HasEndpoints || (edge.Flags & 6) != 6) return null;
+        bool cylinderA = a.Kind == GRepParserV2.SurfKind.Cylinder;
+        var cylinder = cylinderA ? a : b;
+        var plane = cylinderA ? b : a;
+        if (cylinder.Kind != GRepParserV2.SurfKind.Cylinder || plane.Kind != GRepParserV2.SurfKind.Plane
+            || Math.Abs(Dot(plane.X, cylinder.Z)) > 1e-10
+            || Math.Abs(Dot(plane.Y, cylinder.Z)) > 1e-10) return null;
+        var source = new List<GRepParserV2.EdgeUV> { edge.Start }; source.AddRange(edge.Interior); source.Add(edge.EndP);
+        double U(GRepParserV2.EdgeUV p) => cylinderA ? p.UA : p.UB;
+        double V(GRepParserV2.EdgeUV p) => cylinderA ? p.VA : p.VB;
+        double first = U(source[0]), last = U(source[^1]), height = V(source[0]);
+        if (!double.IsFinite(first) || !double.IsFinite(last) || !double.IsFinite(height)
+            || Math.Abs(last - first) > 2 * Math.PI || first == last
+            || source.Any(p => !double.IsFinite(U(p)) || !double.IsFinite(V(p)) || Math.Abs(V(p) - height) > 1e-10)) return null;
+        for (int i = 1; i < source.Count; i++)
+            if ((U(source[i]) - U(source[i - 1])) * (last - first) < 0) return null;
+        double radius = Math.Abs(cylinder.R);
+        if (!double.IsFinite(radius) || radius <= 0) return null;
+        var circle = new RvtIO.Internal.Arc(
+            Enumerable.Range(0, 3).Select(k => cylinder.O[k] + height * cylinder.Z[k]).ToArray(),
+            (double[])cylinder.X.Clone(), (double[])cylinder.Y.Clone(), cylinder.R, first, last, edge.Handle);
+        if (!resample) return circle;
+        double ratio = (0.09998 - 0.2 * 0.1998) * 0.5 / radius;
+        double angle = ratio < 0.000005 ? 0.006283185307179587
+            : ratio >= 2 ? Math.PI / 2 : Math.Min(Math.PI / 4, 2 * Math.Acos(1 - ratio));
+        double count = Math.Ceiling(Math.Abs(last - first) / angle);
+        double minimumPoints = Math.Abs(last - first) > 5.654866776461628 ? 6 : 4;
+        if (count + 1 < minimumPoints) count = minimumPoints - 1;
+        if (!double.IsFinite(count) || count < 1 || count > 10000) return circle;
+        double xx = Dot(plane.X, plane.X), yy = Dot(plane.Y, plane.Y), xy = Dot(plane.X, plane.Y);
+        double determinant = xx * yy - xy * xy;
+        if (!double.IsFinite(determinant) || determinant <= 0) return circle;
+        var sampled = new List<GRepParserV2.EdgeUV>();
+        for (int i = 0; i <= (int)count; i++)
+        {
+            double u = first + (last - first) * i / count;
+            var world = Enumerable.Range(0, 3).Select(k => cylinder.O[k]
+                + cylinder.R * (Math.Cos(u) * cylinder.X[k] + Math.Sin(u) * cylinder.Y[k])
+                + height * cylinder.Z[k] - plane.O[k]).ToArray();
+            double px = Dot(world, plane.X), py = Dot(world, plane.Y);
+            double pu = (px * yy - py * xy) / determinant, pv = (py * xx - px * xy) / determinant;
+            if (!double.IsFinite(pu) || !double.IsFinite(pv)) return circle;
+            sampled.Add(cylinderA ? new() { UA = u, VA = height, UB = pu, VB = pv }
+                : new() { UA = pu, VA = pv, UB = u, VB = height });
+        }
+        edge.AuthoredStart ??= edge.Start; edge.AuthoredEndP ??= edge.EndP; edge.AuthoredInterior ??= edge.Interior;
+        edge.Start = sampled[0]; edge.EndP = sampled[^1]; edge.Interior = sampled.Skip(1).SkipLast(1).ToList();
+        return circle;
+        static double Dot(double[] x, double[] y) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    }
+
+    internal static List<GRepParserV2.EdgeUV> AuthoredPoints(GRepParserV2.EdgeRec edge)
+    {
+        if (edge.RawInterior != null && !edge.FreeformShared)
+        {
+            var raw = new List<GRepParserV2.EdgeUV>(edge.RawInterior.Count + 2) { edge.RawStart };
+            raw.AddRange(edge.RawInterior);
+            raw.Add(edge.RawEndP);
+            return raw;
+        }
+        return FreeformPoints(edge);
+    }
+
+    /// <summary>The list that <see cref="GRepParserV2.EdgeRec.FreeformPoints"/> built before it became a copy of the view, with the
+    /// switches of the stored points at their defaults.</summary>
+    internal static List<GRepParserV2.EdgeUV> FreeformPoints(GRepParserV2.EdgeRec edge)
+    {
+        var points = new List<GRepParserV2.EdgeUV>(edge.Interior.Count + 2) { edge.AuthoredStart ?? edge.Start };
+        points.AddRange(edge.AuthoredInterior ?? edge.Interior);
+        points.Add(edge.AuthoredEndP ?? edge.EndP);
+        return points;
+    }
+
+    /// <summary>The method that <see cref="GRepParserV2.RefineAngularSamples"/> was written as: the list grows as it is filled.</summary>
+    internal static List<double> RefineAngularSamples(List<double> source, double radius, double chordTolerance)
+    {
+        if (source.Count < 2 || !IsFinite(radius) || radius <= 1e-12) return source;
+        double cosine = Math.Clamp(1 - chordTolerance / radius, -1, 1);
+        double maxStep = 2 * Math.Acos(cosine);
+        maxStep = Math.Min(maxStep, Math.PI / 2);
+        if (!IsFinite(maxStep) || maxStep <= 1e-12) return source;
+
+        var refined = new List<double> { source[0] };
+        for (int i = 0; i + 1 < source.Count; i++)
+        {
+            double a = source[i], b = source[i + 1];
+            int segments = Math.Max(1, (int)Math.Ceiling(Math.Abs(b - a) / maxStep));
+            for (int j = 1; j <= segments; j++)
+                refined.Add(a + (b - a) * j / segments);
+        }
+        return refined;
+    }
+
     internal static double MaxAbs(double u, double v, double a, double b, double c, double d)
         => new[] { u, v, a, b, c, d }.Select(Math.Abs).Max();
 

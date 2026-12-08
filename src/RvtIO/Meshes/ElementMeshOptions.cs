@@ -12,4 +12,9 @@ public sealed class ElementMeshOptions
 
     /// <summary>Includes the finite reference lines of grids and levels for native cache export.</summary>
     public bool IncludeDatumGeometry { get; set; }
+
+    /// <summary>For a family file, shows the round faces round: cylinders, cones and surfaces of revolution are cut finer on the
+    /// surfaces the file gives them and carry their normals. Other documents are not changed; default false, which keeps the flat
+    /// patches the file stores.</summary>
+    public bool SmoothFamilySurfaces { get; set; }
 }

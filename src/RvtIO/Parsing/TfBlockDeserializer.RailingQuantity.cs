@@ -3,7 +3,7 @@ namespace RvtIO.Parsing;
 internal static partial class TfBlockDeserializer
 {
     internal sealed record OwnRailingQuantityInput(ushort ClassId, int OwnerId,
-        int? SymbolId, int? RailingId, double? LengthFeet);
+        int? SymbolId, int? RailingId, double? LengthFeet, SavedRailingPlanLoop[]? PlanLoops = null);
 
     internal static OwnRailingQuantityInput? ExtractOwnRailingQuantityInput(byte[] data,
         int start, uint size, ushort classId)
@@ -21,6 +21,7 @@ internal static partial class TfBlockDeserializer
         var cursor = new Cursor { D = data, Pos = start + 14, End = start + 12 + (int)size, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         int? owner = null, symbol = null, railing = null; double? length = null;
+        int loopStart = 0, loopCount = 0;
         try
         {
             foreach (var field in fields)
@@ -47,15 +48,20 @@ internal static partial class TfBlockDeserializer
                         }
                     continue;
                 }
+                int first = queue.Count;
                 ReadField(cursor, field, queue, 0, null);
                 if (field is { Declaring: 37, Name: "m_id" }) owner = BitConverter.ToInt32(data, position);
                 if (field is { Declaring: 485, Name: "m_baseRailingSymbolId" }) symbol = BitConverter.ToInt32(data, position);
                 if (field is { Declaring: 492, Name: "m_baseRailingId" }) railing = BitConverter.ToInt32(data, position);
                 if (field is { Declaring: 492, Name: "m_approxLength" }) length = BitConverter.ToDouble(data, position);
+                if (field is { Declaring: 492, Name: "m_GRepLoops", Type: 14, Mods: 81 }
+                    && cursor.Pos - position >= 4 && BitConverter.ToUInt32(data, position) == queue.Count - first)
+                    (loopStart, loopCount) = (first, queue.Count - first);
             }
         }
         catch (DecodeFail) { return null; }
         return owner is > 0 && owner == BitConverter.ToInt32(data, start)
-            ? new(classId, owner.Value, symbol, railing, length) : null;
+            ? new(classId, owner.Value, symbol, railing, length,
+                loopCount > 0 ? ReadRailingPlanLoops(cursor, queue, loopStart, loopCount) : null) : null;
     }
 }

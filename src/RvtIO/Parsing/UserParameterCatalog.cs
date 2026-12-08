@@ -22,12 +22,15 @@ internal sealed record UserParameterDefinition(
     string? SpecTypeId, bool ReadOnly, bool UserVisible, bool? Instance, string? GroupTypeId = null)
 {
     /// <summary>Storage kind of the values, from the class of the owned ParamDef (None for a class that is not validated).</summary>
-    public StorageType Storage => DefinitionClass switch
+    public StorageType Storage => StorageOf(DefinitionClass, SpecTypeId != null);
+
+    /// <summary>The storage kind of a ParamDef class (2022 numbering); a number class needs its measurable spec.</summary>
+    internal static StorageType StorageOf(int definitionClass, bool measured) => definitionClass switch
     {
         606 or 2852 or 2848 => StorageType.String,
         2866 or 2756 or 2786 or 3200 => StorageType.Integer,
         2781 or 2737 or 2814 or 2752 or 1291 => StorageType.ElementId,
-        612 or 2742 when SpecTypeId != null => StorageType.Double,
+        612 or 2742 when measured => StorageType.Double,
         _ => StorageType.None,
     };
 

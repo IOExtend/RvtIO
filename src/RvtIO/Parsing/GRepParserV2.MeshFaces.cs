@@ -57,11 +57,12 @@ internal static partial class GRepParserV2
             // the uv of the points of an edge on this Face and their 3D points: the Face's own
             // surface, then the Edge's first active Face, then the shared vertices; null for a
             // point that is not finite
-            (List<double[]> Uv, List<double[]> Points)? EdgePointsOf(EdgeRec e, bool sideA, List<EdgeUV> uvs)
+            (List<double[]> Uv, List<double[]> Points)? EdgePointsOf(EdgeRec e, bool sideA, EdgePointView uvs)
             {
                 var uv = new List<double[]>(uvs.Count);
-                foreach (var p in uvs)
+                for (int k = 0; k < uvs.Count; k++)
                 {
+                    var p = uvs[k];
                     double u = sideA ? p.UA : p.UB, v = sideA ? p.VA : p.VB;
                     if (!double.IsFinite(u) || !double.IsFinite(v)) return null;
                     uv.Add([u, v]);
@@ -101,7 +102,6 @@ internal static partial class GRepParserV2
                 return (uv, points);
             }
         var loops = new List<Loop>();
-        double outerArea = double.NaN;
         // a planar loop made of closed-curve halves (no end decides its direction) runs the way its
         // nesting depth says: an outer loop counter-clockwise in the plane of an unflipped face, a
         // hole the other way round
@@ -122,11 +122,11 @@ internal static partial class GRepParserV2
                     return null;
                 }
                 bool sideA = e.FaceA == face;
-                if (EdgePointsOf(e, sideA, e.AuthoredPoints()) is not { } built) return null;
+                if (EdgePointsOf(e, sideA, e.AuthoredView()) is not { } built) return null;
                 var (uv, points) = built;
                 Func<List<double[]>?>? legacy = MeshLegacyCylinderSplines && e.RawInterior != null && !e.FreeformShared
                     && (surfaces.TryGetValue(e.FaceA, out var sa) && sa.Kind == SurfKind.Cylinder || surfaces.TryGetValue(e.FaceB, out var sb) && sb.Kind == SurfKind.Cylinder)
-                    ? () => EdgePointsOf(e, sideA, e.FreeformPoints())?.Points : null;
+                    ? () => EdgePointsOf(e, sideA, e.FreeformView())?.Points : null;
                 if (MeshPointsDump)
                     DiagnosticSink.WriteLine($"[meshpts] eid={c.ElementId} face={face} kind={surface.Kind} edge={e.Handle} flags={e.Flags} other={(sideA ? e.FaceB : e.FaceA)} sideA={sideA} pts="
                         + string.Join(";", points.Select(q => string.Join(",", q.Select(x => x.ToString("R", System.Globalization.CultureInfo.InvariantCulture))))));
@@ -276,23 +276,6 @@ internal static partial class GRepParserV2
                     UvFit = revolved ? DistinctUv(uv) : null, ParamCurve = paramCurve,
                 });
             }
-            if (double.IsNaN(outerArea))
-            {
-                // signed uv area of the first (outer) loop in walking order: negative = the face
-                // normal is opposite the surface normal
-                var walk = new List<double[]>();
-                for (int i = 0; i < raw.Count; i++)
-                {
-                    var part = forward[i] ? raw[i].Uv : Enumerable.Reverse(raw[i].Uv).ToList();
-                    walk.AddRange(part.Skip(walk.Count == 0 ? 0 : 1));
-                }
-                outerArea = 0;
-                for (int i = 0; i < walk.Count; i++)
-                {
-                    var p = walk[i]; var q = walk[(i + 1) % walk.Count];
-                    outerArea += p[0] * q[1] - q[0] * p[1];
-                }
-            }
             loops.Add(new Loop { Coedges = coedges });
         }
         if (freeform)
@@ -349,8 +332,14 @@ internal static partial class GRepParserV2
             {
                 if (!edges.TryGetValue(current, out var e) || e == null || !e.HasEndpoints) return null;
                 bool sideA = e.FaceA == face;
-                var uvs = e.AuthoredPoints();
-                chains.Add(uvs.Select(p => sideA ? new[] { p.UA, p.VA } : new[] { p.UB, p.VB }).ToList());
+                var uvs = e.AuthoredView();
+                var chain = new List<double[]>(uvs.Count);
+                for (int k = 0; k < uvs.Count; k++)
+                {
+                    var p = uvs[k];
+                    chain.Add(sideA ? new[] { p.UA, p.VA } : new[] { p.UB, p.VB });
+                }
+                chains.Add(chain);
                 current = sideA ? e.NextA : e.NextB;
             }
             if (chains.Count == 0) return null;

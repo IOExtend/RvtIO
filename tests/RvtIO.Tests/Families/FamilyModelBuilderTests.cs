@@ -1,0 +1,738 @@
+using RvtIO.Families;
+using RvtIO.Model;
+using Xunit;
+
+namespace RvtIO.Tests.Families;
+
+public class FamilyModelBuilderTests
+{
+    private const long Width = 100, Height = 101;
+
+    private static Dictionary<long, double> Values(double width = 3, double height = 2) =>
+        new() { [Width] = width, [Height] = height };
+
+    private static FamilyModel Model(FamilyRecords records)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        Assert.Null(refusal);
+        return model!;
+    }
+
+    private static FamilySolution Solve(FamilyRecords records, double width = 3, double height = 2) =>
+        FamilySolver.Solve(Model(records), Values(width, height));
+
+    /// <summary>The corners of the first loop of the only extrusion, and its two ends.</summary>
+    private static (List<(double X, double Y)> Corners, double Start, double End) Shape(FamilyRecords records,
+        double width = 3, double height = 2)
+    {
+        var model = Model(records);
+        var solution = FamilySolver.Solve(model, Values(width, height));
+        Assert.Null(solution.Refusal);
+        var positions = solution.Positions!;
+        var extrusion = Assert.Single(model.Extrusions);
+        Assert.Equal(2, extrusion.Axis);
+        return (extrusion.Loops[0].Select(v => (Math.Round(positions[v.X], 9), Math.Round(positions[v.Y], 9))).ToList(),
+            positions[extrusion.Start], positions[extrusion.End]);
+    }
+
+    [Fact]
+    public void TheLeafBuildsAndSolvesToANewWidth()
+    {
+        var (corners, start, end) = Shape(SyntheticFamily.Leaf(), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    [Fact]
+    public void TheStoredValuesGiveTheStoredShape()
+    {
+        var (corners, start, end) = Shape(SyntheticFamily.Leaf());
+
+        Assert.Equal([(-1.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-1.5, 0.5)], corners);
+        Assert.Equal((0, 2), (start, end));
+    }
+
+    // With the alignment to the top plane the end follows it; without it the end keeps its stored offset.
+    [Fact]
+    public void ACapWithoutAStrongRelationKeepsItsOffset()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var (_, _, end) = Shape(leaf.Without(34), 3, 5);
+
+        Assert.Equal(2, end, 1e-12);
+    }
+
+    [Fact]
+    public void AnUnlockedDimensionDoesNotMoveACap()
+    {
+        var leaf = SyntheticFamily.Leaf().Without(34);
+        var unlocked = SyntheticFamily.Linear(35, 2, 28, [(8, 0, -1), (SyntheticFamily.Extrusion, 0, -1)], [0], [-1], [0]);
+        var (_, _, end) = Shape(leaf with { Dimensions = [.. leaf.Dimensions, unlocked] }, 3, 5);
+
+        Assert.Equal(2, end, 1e-12);
+    }
+
+    [Fact]
+    public void AParameterBoundEndFollowsTheParameter()
+    {
+        var leaf = SyntheticFamily.Leaf().Without(34);
+        var bound = leaf with { Associations = [new(SyntheticFamily.Extrusion, -1001801, Height)] };
+
+        var (_, start, end) = Shape(bound, 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    // The parameter of an extrusion end is an offset from the sketch plane: zero or below is a valid place for it, while
+    // the same value of a labelled dimension would collapse a segment.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-0.5)]
+    public void AParameterBoundStartMayBeAtOrBelowTheSketchPlane(double offset)
+    {
+        const long Offset = 102;
+        var leaf = SyntheticFamily.Leaf().Without(34);
+        var model = Model(leaf with { Associations = [new(SyntheticFamily.Extrusion, -1001800, Offset)] });
+        var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Offset] = offset };
+
+        var solution = FamilySolver.Solve(model, values);
+
+        Assert.Null(solution.Refusal);
+        Assert.Null(FamilyContourChecks.Check(model, solution.Positions!, values));
+        Assert.Equal(offset, solution.Positions![model.Extrusions[0].Start], 1e-12);
+    }
+
+    // A dimension runs along its axis from each reference to the next: the only thing that tells which way a segment the
+    // file saves without a length grows. The family is saved so, which is why a type may give that segment none.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void ASegmentSavedWithoutALengthRunsTheWayOfItsDimension(int way)
+    {
+        const long Apron = 102;
+        var model = Model(SyntheticFamily.Apron(Apron, way));
+
+        foreach (var (apron, code) in new (double, string?)[] { (0.5, null), (0, null), (-0.5, "degenerate-geometry") })
+        {
+            var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Apron] = apron };
+            var solution = FamilySolver.Solve(model, values);
+
+            Assert.Null(solution.Refusal);
+            Assert.Equal(apron * way, solution.Positions![model.Extrusions[0].Start], 1e-12);
+            Assert.Equal(code, FamilyContourChecks.Check(model, solution.Positions!, values)?.Code);
+        }
+    }
+
+    [Fact]
+    public void ADownwardSketchPlaneSwapsTheCapsOfTheModel()
+    {
+        var leaf = SyntheticFamily.Leaf().Without(34);
+        var (_, start, end) = Shape(leaf.WithExtrusion(e => e with { PlaneNormal = [0, 0, -1] }));
+
+        Assert.Equal((-2, 0), (start, end));
+    }
+
+    // Edge 6 is the edge of the first profile curve on the cap j: 0 the end cap, 1 the start cap. The right side plane
+    // aligned to the end of that edge holds only when that end is read as the right one; the left one contradicts the width.
+    // The profile curve runs to the right either way, also when the sketch line is drawn the other way.
+    [Theory]
+    [InlineData(0, 1, false)]
+    [InlineData(1, 0, false)]
+    [InlineData(0, 1, true)]
+    [InlineData(1, 0, true)]
+    public void AnEdgeEndFollowsItsProfileCurve(int cap, int sub, bool reversed)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        if (reversed) leaf = leaf.WithFirstCurveReversed();
+        var aligned = leaf.WithExtrusion(e => e with { EdgeHistory = new Dictionary<int, int[]> { [6] = [1, 0, cap] } })
+            .Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (SyntheticFamily.Extrusion, 6, sub)));
+
+        Assert.Null(Solve(aligned).Refusal);
+        Assert.Null(Solve(aligned, 4).Refusal);
+    }
+
+    [Fact]
+    public void AWholeCapEdgeAlongTheExtrusionIsItsCap()
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with
+        {
+            EdgeHistory = new Dictionary<int, int[]> { [6] = [1, 0, 0], [7] = [1, 0, 1] },
+        });
+        // The labelled height now runs from the edge on the start cap to the edge on the end cap, and the level holds the
+        // lower one.
+        var labelled = leaf.Without(24).Without(34)
+            .Add(SyntheticFamily.Linear(24, 2, 8,
+                [(SyntheticFamily.Extrusion, 7, -1), (SyntheticFamily.Extrusion, 6, -1)], [0], [Height], [2]))
+            .Add(SyntheticFamily.Alignment(36, 2, (7, 0, -1), (SyntheticFamily.Extrusion, 7, -1)));
+
+        var (_, start, end) = Shape(labelled, 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    [Fact]
+    public void ASideEdgeTakesTheCurveAcrossTheAxis()
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with
+        {
+            EdgeHistory = new Dictionary<int, int[]> { [8] = [2, 0, 1] },
+        });
+        var aligned = leaf.Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (SyntheticFamily.Extrusion, 8, -1)));
+
+        Assert.Null(Solve(aligned, 4).Refusal);
+    }
+
+    [Fact]
+    public void AnArcInTheProfileIsUnsupported() =>
+        AssertRefused(SyntheticFamily.Leaf().WithLine(41, line => line with { IsStraight = false }),
+            "unsupported-construct", "41");
+
+    [Fact]
+    public void ASlantedLineIsUnsupported() =>
+        AssertRefused(SyntheticFamily.Leaf().WithLine(41, line => line with { End = [1.5, -0.4, 0] }),
+            "unsupported-construct", "41");
+
+    [Fact]
+    public void ASlantedDimensionIsUnsupported()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        AssertRefused(leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 21 ? d with { Axis = [0.6, 0.8, 0] } : d).ToList(),
+        }, "unsupported-construct", "21");
+    }
+
+    [Theory]
+    [InlineData(Width)]
+    [InlineData(Height)]
+    public void AFormulaOnADrivingParameterTakesTheValueTheTypeStores(long parameter)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var (corners, start, end) = Shape(leaf, 4, 3);
+
+        var (formulaCorners, formulaStart, formulaEnd) =
+            Shape(leaf with { FormulaParameterIds = new HashSet<long> { parameter } }, 4, 3);
+
+        Assert.Equal(corners, formulaCorners);
+        Assert.Equal((start, end), (formulaStart, formulaEnd));
+    }
+
+    [Fact]
+    public void VisibleUnsupportedContentRefuses() =>
+        AssertRefused(SyntheticFamily.Leaf() with { UnsupportedContent = ["FamilyInstance 70"] },
+            "unsupported-construct", "FamilyInstance 70");
+
+    [Theory]
+    [InlineData(false, 4)]
+    [InlineData(false, 14)]
+    [InlineData(true, 8)]
+    public void UnknownDimensionFlagsRefuse(bool alignment, long flags)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        int id = alignment ? 30 : 21;
+        AssertRefused(leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == id ? d with { Flags = flags } : d).ToList(),
+        }, "unrecognized-reference", id.ToString());
+    }
+
+    [Fact]
+    public void AnUnlockedAlignmentRefuses()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        AssertRefused(leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 30 ? d with { SegmentFlags = [0] } : d).ToList(),
+        }, "unrecognized-reference", "30");
+    }
+
+    [Fact]
+    public void AnUnknownReferrerRefuses() =>
+        AssertRefused(SyntheticFamily.Leaf().Add(new FamilyReferrer(60, "AngularDimString",
+            "GeomSegInPlaneRef.GeomRef.m_elemId", 2)), "unrecognized-reference", "AngularDimString");
+
+    [Fact]
+    public void ReferrersOfNoEffectAreAccepted() =>
+        Model(SyntheticFamily.Leaf()
+            .Add(new FamilyReferrer(60, "DBViewPlan", "PlanViewRange2.PlanViewRange2.m_levelIds", 7))
+            .Add(new FamilyReferrer(61, "ConnectorElem", "GeomOnPlaneRef.GeomRef.m_elemId", SyntheticFamily.Extrusion))
+            .Add(new FamilyReferrer(62, "FamilyInstance", "Element.m_assocLevelId", 7))
+            .Add(new FamilyReferrer(63, "RadialDim", "ArcRef.GeomRef.m_elemId", 999))
+            .Add(new FamilyReferrer(64, "FilledRegion", "SketchedRegion.m_sketchId", 40)));
+
+    // A line that follows a form edge is placed by that edge, which nothing here models.
+    [Fact]
+    public void AProfileLineThatFollowsAnEdgeRefuses() =>
+        AssertRefused(SyntheticFamily.Leaf().Add(new FamilyReferrer(41, "CurveElem",
+            "EdgeRefCurveData.GeomRef.m_elemId", SyntheticFamily.Extrusion)), "unrecognized-reference", "CurveElem");
+
+    // A line that the end of another lies on records that join on its side; the other records it as the join of its end.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASideJoinNeedsTheJoinOfTheOtherEnd(bool recorded)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var sided = (leaf with
+        {
+            Joints = [.. leaf.Joints, .. recorded ? [new FamilySketchJoint(42, 0, 41, -1)] : Array.Empty<FamilySketchJoint>()],
+        }).Add(new FamilyReferrer(41, "CurveElem", "CDJoinInfo.EndInfo.m_elemId", 42));
+
+        if (recorded) Model(sided);
+        else AssertRefused(sided, "unrecognized-reference", "CurveElem 41");
+    }
+
+    // Two lines of one side that meet at an end and keep their axis are collinear already: the alignment of their sides moves
+    // nothing. Joined lines of two axes, or lines of one axis that do not meet, are another matter.
+    [Theory]
+    [InlineData(42)] // joined to 41 at its end, along the other axis
+    [InlineData(43)] // along the same axis as 41, joined to nothing of it
+    public void ASideAlignmentOfLinesThatAreNotCollinearHalvesOfOneSideRefuses(int other) =>
+        AssertRefused(SyntheticFamily.Leaf().Add(new FamilyReferrer(41, "CurveElem",
+            "CurveElemDriver.std::pair< ElementId, SideAlignment >.first", other)), "unrecognized-reference", "CurveElem 41");
+
+    [Fact]
+    public void AnUnknownAssociationRefuses() =>
+        AssertRefused(SyntheticFamily.Leaf() with { Associations = [new(SyntheticFamily.Extrusion, -1234, Width)] },
+            "unrecognized-reference", "-1234");
+
+    // A line of a sketch is never part of the shape, so a parameter that shows or hides it changes nothing of the forms.
+    [Fact]
+    public void AParameterThatShowsALineOfASketchChangesNothing()
+    {
+        var records = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(41, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 201)],
+        };
+
+        var (corners, start, end) = Shape(records, 5, 4);
+
+        Assert.Equal(Shape(SyntheticFamily.Leaf(), 5, 4).Corners, corners);
+        Assert.Equal((0, 4), (start, end));
+    }
+
+    [Fact]
+    public void AnyOtherAssociationOfALineRefuses() =>
+        AssertRefused(SyntheticFamily.Leaf() with { Associations = [new(41, -1234, Width)] },
+            "unrecognized-reference", "association -1234 of element 41");
+
+    [Fact]
+    public void AnUnknownSketchConstraintRefuses() =>
+        AssertRefused(SyntheticFamily.Leaf() with { Constraints = [new(40, "VarSketchEqualRadiusConstrObj")] },
+            "unrecognized-reference", "VarSketchEqualRadiusConstrObj");
+
+    // A helper sketch no extrusion uses holds the end of one line on another; the join says where.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APointOnLineConstraintNeedsItsJoin(bool joined)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var helper = leaf with
+        {
+            Lines = [.. leaf.Lines, new(61, 60, true, [-1.5, 0, 0], [1.5, 0, 0]),
+                new(62, 60, true, [1.5, -1, 0], [1.5, 1, 0])],
+            Joints = [.. leaf.Joints, .. joined ? [new FamilySketchJoint(61, 1, 62, -1)] : Array.Empty<FamilySketchJoint>()],
+            Constraints = [.. leaf.Constraints, new(60, "VarSketchPtOnLSegConstrObj")],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(35, 0, (3, 0, -1), (62, 0, -1))],
+        };
+
+        if (joined) Assert.Null(Solve(helper, 4).Refusal);
+        else AssertRefused(helper, "unrecognized-reference", "VarSketchPtOnLSegConstrObj");
+    }
+
+    // The X group is held by the centre plane, the oldest in it; without that setting no anchor of a checked kind holds it.
+    [Fact]
+    public void AnUnverifiedAnchorRefuses()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        AssertRefused(leaf with
+        {
+            Planes = leaf.Planes.Select(p => p.ElementId == 1 ? p with { ReferenceName = 12 } : p).ToList(),
+        }, "unverified-anchor", "1");
+    }
+
+    [Fact]
+    public void APinnedPlaneAnchorsAGroupWithOlderElements()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var pinned = leaf with
+        {
+            Planes = leaf.Planes.Select(p => p.ElementId switch
+            {
+                1 => p with { ReferenceName = 12 },
+                3 => p with { Pinned = true },
+                _ => p,
+            }).ToList(),
+        };
+
+        var (corners, _, _) = Shape(pinned, 4);
+
+        // The right side stays; the centre and the left side move.
+        Assert.Equal([(-2.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-2.5, 0.5)], corners);
+    }
+
+    [Fact]
+    public void AnUnlockedSegmentHoldsUnlessDriven()
+    {
+        var leaf = SyntheticFamily.Leaf().Without(22);
+        var unlocked = SyntheticFamily.Linear(35, 1, 28, [(4, 0, -1), (5, 0, -1)], [0], [-1], [0.5]);
+
+        var (corners, _, _) = Shape(leaf.Add(unlocked));
+        Assert.Equal((-1.5, -0.5), corners[0]);
+
+        var driven = leaf.Add(unlocked with { DrivenSegments = new HashSet<int> { 0 } });
+        AssertRefused(driven, "unverified-anchor", "5");
+    }
+
+    // A joint is what makes two curves share a corner: equal coordinates alone do not.
+    [Fact]
+    public void AMissingJointLeavesTheShapeUnderdetermined()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var solution = Solve(leaf with { Joints = leaf.Joints.Where(j => j.LineId != 41).ToList() }, 4);
+
+        Assert.Equal("underdetermined", solution.Refusal!.Code);
+    }
+
+    // At the saved values, joined ends that are apart show that the records are not read right.
+    [Fact]
+    public void AJointBetweenEndsThatAreApartIsInconsistent() =>
+        AssertRefused(SyntheticFamily.Leaf().WithLine(42, line => line with { Start = [1.5, -0.6, 0] }),
+            "inconsistent", "41");
+
+    [Fact]
+    public void AReferenceToAnUnknownElementRefuses() =>
+        AssertRefused(SyntheticFamily.Leaf().Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (999, 0, -1))),
+            "unrecognized-reference", "999");
+
+    [Fact]
+    public void AHostFaceTakesItsPlaceFromAnAlignment()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        // The level goes; the host, older than the top plane, holds the Z group instead.
+        var hosted = leaf with
+        {
+            Planes = [.. leaf.Planes.Where(p => p.ElementId != 7), new(7, "SWall", 0, [], [])],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(35, 2, (7, 3, -1), (SyntheticFamily.Extrusion, 1, -1))],
+        };
+        var bottom = hosted.WithExtrusion(e => e with { PlaneHost = null });
+        var records = bottom with
+        {
+            Dimensions = bottom.Dimensions.Select(d => d.Id == 24
+                ? d with { References = [new(7, 3, -1), new(8, 0, -1)] } : d).ToList(),
+        };
+
+        var (_, start, end) = Shape(records, 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    // Revit 2022 writes the flags of an equality on some locked labelled lengths of one segment, and drives them as any
+    // other: there is nothing to keep equal in one segment.
+    [Theory]
+    [InlineData(136)]
+    [InlineData(137)]
+    public void ALockedLabelledLengthWithTheEqualityBitHoldsItsLength(long flags)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with { Dimensions = leaf.Dimensions.Select(d => d.Id == 24 ? d with { Flags = flags, SegmentFlags = [1] } : d).ToList() };
+
+        var (_, start, end) = Shape(records, 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    [Theory]
+    [InlineData(0, Height)]
+    [InlineData(1, -1)]
+    [InlineData(0, -1)]
+    public void AnyOtherLengthWithTheFlags137Refuses(long segment, long parameter)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24
+                ? d with { Flags = 137, SegmentFlags = [segment], ParameterIds = [parameter] } : d).ToList(),
+        };
+
+        AssertRefused(records, "unrecognized-reference", "flags 137 of dimension 24");
+    }
+
+    // Revit 2022 writes the flags 140 on some unlocked labelled lengths of one segment too: no equality either.
+    [Fact]
+    public void AnUnlockedLabelledLengthWithTheFlags140HoldsItsLength()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with { Dimensions = leaf.Dimensions.Select(d => d.Id == 24 ? d with { Flags = 140, SegmentFlags = [0] } : d).ToList() };
+
+        var (_, start, end) = Shape(records, 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    [Theory]
+    [InlineData(140, 1, Height, false)]
+    [InlineData(140, 0, -1, false)]
+    [InlineData(140, 0, Height, true)]
+    [InlineData(136, 0, Height, false)]
+    public void AnyOtherLengthWithTheEqualityBitRefuses(long flags, long segment, long parameter, bool driven)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24
+                ? d with { Flags = flags, SegmentFlags = [segment], ParameterIds = [parameter], DrivenSegments = new HashSet<int>(driven ? [0] : []) }
+                : d).ToList(),
+        };
+
+        AssertRefused(records, "unrecognized-reference", "segments of dimension 24");
+    }
+
+    /// <summary>The box with its height measured from a face of a host, element 60, newer than the top plane: nothing but
+    /// the length tells where the face is. <paramref name="faces"/> are the stored faces of the host across the height, by
+    /// their tags from 1; the one measured from has the tag 1.</summary>
+    private static FamilyRecords Hosted(bool hostFirst, params double[] faces)
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with { PlaneHost = null });
+        var host = new FamilyPlaneRecord(60, "SWall", 0, [], [],
+            Faces: [.. faces.Select((at, i) => new FamilyHostFace(i + 1, [0, 0, at], [0, 0, 1]))]);
+        FamilyReference face = new(60, 1, -1), top = new(8, 0, -1);
+        return leaf with
+        {
+            Planes = [.. leaf.Planes.Where(p => p.ElementId != 7), host],
+            Referrers = [.. leaf.Referrers.Where(r => r.TargetId != 7)],
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24
+                ? d with { Axis = [0, 0, hostFirst ? 1 : -1], References = hostFirst ? [face, top] : [top, face] } : d).ToList(),
+        };
+    }
+
+    // The file stores no plane for a face of a host. The saved length and the way of its dimension say where the face is,
+    // and the host stays there in every type.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHostFaceTakesItsPlaceFromASavedLength(bool hostFirst)
+    {
+        var (_, start, end) = Shape(Hosted(hostFirst, 0, 10), 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    // The face referred to must be stored there, and be the first or the last along the axis: one inside the host can be
+    // a side of an opening, which goes with the family.
+    [Theory]
+    [InlineData()]
+    [InlineData(-1.0, 10.0)]
+    [InlineData(0.0, -1.0, 10.0)]
+    [InlineData(10.0, 0.0)]
+    public void AHostFaceWithoutItsOuterStoredFaceThereRefuses(params double[] faces) =>
+        AssertRefused(Hosted(true, faces), "unrecognized-reference", "host face measured by 24");
+
+    [Fact]
+    public void AHostReferenceToAPartOfAFaceIsNotPlacedByALength()
+    {
+        var hosted = Hosted(true, 0, 10);
+        var records = hosted with
+        {
+            Dimensions = hosted.Dimensions.Select(d => d.Id == 24 ? d with { References = [new(60, 1, 0), new(8, 0, -1)] } : d).ToList(),
+        };
+
+        AssertRefused(records, "unrecognized-reference", "host face measured by 24");
+    }
+
+    // The host stays, but a centre plane that holds its group stays too: a type that changes what is between them is not
+    // computed, as nothing shows which of the two Revit moves.
+    [Fact]
+    public void ASavedLengthToAHostFaceDoesNotLoosenACentrePlane()
+    {
+        var hosted = Hosted(true, -1, 10);
+        var records = hosted with
+        {
+            Planes = [.. hosted.Planes, new(7, "RefPlane", 7, [0, 0, 0], [0, 0, 1])],
+            Dimensions = [.. hosted.Dimensions.Select(d => d.Id == 24 ? d with { SegmentValues = [3] } : d),
+                SyntheticFamily.Linear(25, 2, 12, [(7, 0, -1), (8, 0, -1)], [1], [-1], [2])],
+        };
+
+        var (_, start, end) = Shape(records, 3, 3);
+        Assert.Equal((0, 2), (start, end));
+        Assert.Equal("inconsistent", Solve(records, 3, 5).Refusal!.Code);
+    }
+
+    // A node the element does not take its shape from, a curved face and a face without a tag are no faces of a host that
+    // a length can be read from.
+    [Fact]
+    public void TheFacesOfAHostAreItsTaggedPlanarOnes()
+    {
+        static GeoFace Face(int tag, bool planar = true, uint? flags = 0, int node = 1) => new()
+        {
+            Origin = [0, 0, tag], Normal = [0, 0, 1], GInfoTag = tag, GInfoFlags = flags, PlaneSurface = planar, GeometryNode = node,
+        };
+
+        var faces = FamilyRelationReader.HostFaces([Face(1), Face(2, planar: false), Face(3, flags: null), Face(4, node: -1)]);
+
+        Assert.Equal([1], faces.Select(face => face.Tag));
+    }
+
+    [Fact]
+    public void AMaterialOfAFaceIsKeptForItsSide()
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with
+        {
+            FaceMaterials = new Dictionary<int, int> { [0] = 11, [1] = 12, [3] = 13 },
+        });
+        var materials = Assert.Single(Model(leaf).Extrusions).Materials;
+
+        Assert.Equal(12, materials[new(FamilyFaceKind.StartCap, 0)]);
+        Assert.Equal(11, materials[new(FamilyFaceKind.EndCap, 0)]);
+        Assert.Equal(13, materials[new(FamilyFaceKind.Side, 0, 1)]);
+    }
+
+    [Fact]
+    public void MaterialAndVisibilityParametersAreCarried()
+    {
+        var model = Model(SyntheticFamily.Leaf() with
+        {
+            Associations = [new(SyntheticFamily.Extrusion, -1002107, 200), new(SyntheticFamily.Extrusion, -1006205, 201)],
+        });
+
+        Assert.Equal((200L, 201L), (model.Extrusions[0].MaterialParameterId, model.Extrusions[0].VisibilityParameterId));
+    }
+
+    [SkippableFact]
+    public void EveryPrivateFamilyBuildsOrRefuses()
+    {
+        foreach (string path in FamilyFiles.All())
+        {
+            var document = RvtDocument.Open(path);
+            if (document.RawData.Family is not { Types.Types.Count: > 0 } family) continue;
+            Assert.True(family.Records is not null, $"{path}: the records of a family with types");
+            var records = family.Records!;
+            var (model, refusal) = FamilyModelBuilder.Build(records);
+            Assert.True(model != null ^ refusal != null, $"{path}: a model or a refusal");
+            if (refusal != null)
+                Assert.Contains(refusal.Code, new[] { "unsupported-construct", "unrecognized-reference",
+                    "unverified-anchor", "inconsistent", "underdetermined" });
+        }
+    }
+
+    private static void AssertRefused(FamilyRecords records, string code, string detail)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(model);
+        Assert.Equal(code, refusal!.Code);
+        Assert.Contains(detail, refusal.Detail);
+    }
+}
+
+/// <summary>A box 3 wide, 1 deep and 2 high, made as a family template makes one: sides held by reference planes, equally
+/// far from centre planes, a labelled width, a locked depth, and a labelled height from the level to a top plane that the
+/// end of the extrusion is aligned to.</summary>
+internal static class SyntheticFamily
+{
+    public const int Extrusion = 50;
+    private const long Width = 100, Height = 101;
+
+    public static FamilyRecords Leaf()
+    {
+        // Planes: 1 centre left/right, 2 left, 3 right, 4 centre front/back, 5 front, 6 back, 7 level, 8 top.
+        FamilyPlaneRecord[] planes =
+        [
+            new(1, "RefPlane", 1, [0, 0, 0], [1, 0, 0]), new(2, "RefPlane", 12, [-1.5, 0, 0], [1, 0, 0]),
+            new(3, "RefPlane", 12, [1.5, 0, 0], [1, 0, 0]), new(4, "RefPlane", 4, [0, 0, 0], [0, 1, 0]),
+            new(5, "RefPlane", 3, [0, -0.5, 0], [0, 1, 0]), new(6, "RefPlane", 5, [0, 0.5, 0], [0, 1, 0]),
+            new(7, "Level", 0, [0, 0, 0], [0, 0, 1]), new(8, "RefPlane", 8, [0, 0, 2], [0, 0, 1]),
+        ];
+        FamilyDimensionRecord[] dimensions =
+        [
+            Linear(20, 0, 136, [(2, 0, -1), (1, 0, -1), (3, 0, -1)], [2, 2], [-1, -1], [1.5, 1.5]),
+            Linear(21, 0, 8, [(2, 0, -1), (3, 0, -1)], [0], [Width], [3]),
+            Linear(22, 1, 140, [(5, 0, -1), (4, 0, -1), (6, 0, -1)], [2, 2], [-1, -1], [0.5, 0.5]),
+            Linear(23, 1, 12, [(5, 0, -1), (6, 0, -1)], [1], [-1], [1]),
+            Linear(24, 2, 8, [(7, 0, -1), (8, 0, -1)], [0], [Height], [2]),
+            Alignment(30, 1, (5, 0, -1), (41, 0, -1)), Alignment(31, 0, (3, 0, -1), (42, 0, -1)),
+            Alignment(32, 1, (6, 0, -1), (43, 0, -1)), Alignment(33, 0, (2, 0, -1), (44, 0, -1)),
+            Alignment(34, 2, (8, 0, -1), (Extrusion, 0, -1)),
+        ];
+        // Lines 41-44: front, right, back and left, drawn counter-clockwise on the level.
+        FamilySketchLine[] lines =
+        [
+            new(41, 40, true, [-1.5, -0.5, 0], [1.5, -0.5, 0]), new(42, 40, true, [1.5, -0.5, 0], [1.5, 0.5, 0]),
+            new(43, 40, true, [1.5, 0.5, 0], [-1.5, 0.5, 0]), new(44, 40, true, [-1.5, 0.5, 0], [-1.5, -0.5, 0]),
+        ];
+        FamilySketchJoint[] joints = [new(41, 1, 42, 0), new(42, 1, 43, 0), new(43, 1, 44, 0), new(44, 1, 41, 0)];
+        var extrusion = new FamilyExtrusionRecord(Extrusion, 40, 0, 2, [0, 0, 0], [0, 0, 1], new(7, 0, -1), [[0, 1, 2, 3]],
+            new Dictionary<int, FamilyProfileCurve>
+            {
+                [0] = new(41, false), [1] = new(42, false), [2] = new(43, false), [3] = new(44, false),
+            },
+            new Dictionary<int, int[]> { [1] = [1], [0] = [2], [2] = [3, 0], [3] = [3, 1], [4] = [3, 2], [5] = [3, 3] },
+            new Dictionary<int, int[]>(), new Dictionary<int, int>());
+        return new FamilyRecords(dimensions, lines, joints,
+            [new(40, "VarSketchPPConstrObj"), new(40, "VarSketchHorVerConstrObj")], planes, [extrusion],
+            [
+                new(20, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 2),
+                new(30, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", 41),
+                new(51, "SketchPlane", "OnDatumPlaneRef.OneElementMovablePlaneRef.m_datumPlaneId", 7),
+                new(Extrusion, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", 40),
+                new(41, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 42),
+                new(40, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 41),
+            ], [], new HashSet<long>(), []);
+    }
+
+    public static FamilyDimensionRecord Linear(int id, int axis, long flags, (int, int, int)[] references,
+        long[] segmentFlags, long[] parameters, double[] values) =>
+        new(id, false, Axis(axis), flags, segmentFlags, References(references), parameters, values, new HashSet<int>());
+
+    public static FamilyDimensionRecord Alignment(int id, int axis, params (int, int, int)[] references) =>
+        new(id, true, Axis(axis), 14, [1], References(references), [-1], [0], new HashSet<int>());
+
+    private static double[] Axis(int axis) => [axis == 0 ? 1 : 0, axis == 1 ? 1 : 0, axis == 2 ? 1 : 0];
+
+    private static FamilyReference[] References((int Element, int Tag, int Sub)[] references) =>
+        references.Select(r => new FamilyReference(r.Element, r.Tag, r.Sub)).ToArray();
+
+    /// <summary>The box with the start of its extrusion on a plane at the level, which a dimension along
+    /// <paramref name="way"/>, labelled and saved without a length, holds to the level.</summary>
+    public static FamilyRecords Apron(long parameter, int way)
+    {
+        var leaf = Leaf();
+        return (leaf with { Planes = [.. leaf.Planes, new(9, "RefPlane", 12, [0, 0, 0], [0, 0, 1])] })
+            .Add(Linear(35, 2, 8, [(7, 0, -1), (9, 0, -1)], [0], [parameter], [0]) with { Axis = [0, 0, way] })
+            .Add(Alignment(36, 2, (9, 0, -1), (Extrusion, 1, -1)));
+    }
+
+    public static FamilyRecords Without(this FamilyRecords records, int dimension) =>
+        records with { Dimensions = records.Dimensions.Where(d => d.Id != dimension).ToList() };
+
+    public static FamilyRecords Add(this FamilyRecords records, FamilyDimensionRecord dimension) =>
+        records with { Dimensions = [.. records.Dimensions, dimension] };
+
+    public static FamilyRecords Add(this FamilyRecords records, FamilyReferrer referrer) =>
+        records with { Referrers = [.. records.Referrers, referrer] };
+
+    public static FamilyRecords WithExtrusion(this FamilyRecords records,
+        Func<FamilyExtrusionRecord, FamilyExtrusionRecord> change) =>
+        records with { Extrusions = [change(records.Extrusions[0])] };
+
+    public static FamilyRecords WithLine(this FamilyRecords records, int id,
+        Func<FamilySketchLine, FamilySketchLine> change) =>
+        records with { Lines = records.Lines.Select(line => line.Id == id ? change(line) : line).ToList() };
+
+    /// <summary>Line 41 drawn from right to left, so that its profile curve runs against it.</summary>
+    public static FamilyRecords WithFirstCurveReversed(this FamilyRecords records) =>
+        records.WithLine(41, line => line with { Start = line.End, End = line.Start }) with
+        {
+            Joints = [new(41, 0, 42, 0), new(42, 1, 43, 0), new(43, 1, 44, 0), new(44, 1, 41, 1)],
+            Extrusions = [records.Extrusions[0] with
+            {
+                ProfileCurves = new Dictionary<int, FamilyProfileCurve>(records.Extrusions[0].ProfileCurves)
+                {
+                    [0] = new(41, true),
+                },
+            }],
+        };
+}

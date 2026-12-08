@@ -15,12 +15,17 @@ internal static class ProductRules
     /// reach the body.</summary>
     internal const uint FaceFillFlag = 0x00000200;
 
+    /// <summary>Bit 0x80000 of the GInfo flags of a serialized Face: the Face is an active one. A Face without it
+    /// (0x8204 is what remains of a Face after a cut) is an earlier state of the solid, and no view of Revit draws it.</summary>
+    internal const uint FaceActiveFlag = 0x00080000;
+
     /// <summary>Whether every decoded Face of the element lacks <see cref="FaceFillFlag"/>. The current IFC profile writes no such instance:
     /// an instance whose own geometry is null is not exported (for example the floor-hosted family
     /// "Assignment - Rectangular opening (floor)"). Faces whose flags are not known (placed from a nested symbol) count as filled.</summary>
     internal static bool HasOnlyUnfilledFaces(Element element) =>
-        element.Geometry?.Faces is { Count: > 0 } faces
-        && faces.All(face => face.GInfoFlags is uint flags && (flags & FaceFillFlag) == 0);
+        element.Geometry?.FacesOnDemand is { } left ? left.Count > 0 && left.OnlyUnfilled
+        : element.Geometry?.Faces is { Count: > 0 } faces
+            && faces.All(face => face.GInfoFlags is uint flags && (flags & FaceFillFlag) == 0);
 
     /// <summary>Whether the element names its created phase (PHASE_CREATED) in its own record graph. Preview and type records
     /// inherit the parameter during parameter propagation without referencing that phase.</summary>
@@ -94,6 +99,13 @@ internal static class ProductRules
         && elementsById.TryGetValue(element.FamilyTypeId, out var type)
         && type.Id == element.FamilyTypeId && type.CategoryId == -2003500
         && type.IsSerializedStackedWallType;
+
+    /// <summary>A wall whose own geometry carries no decoded faces or BRep solids, no location curve, and only an unresolved or unexpanded symbol placement.</summary>
+    internal static bool IsGeometrylessUnresolvedWall(Element element) =>
+        element.Location is not { CurveType: "Line" or "Arc" }
+        // faces left to demand are faces: asked first, so that the question does not build them
+        && element.Geometry is { FacesOnDemand: null, Faces.Count: 0, BrepSolids: not { Count: > 0 } } geometry
+        && (geometry.UnresolvedSymbol || geometry.Instances is { Count: > 0 });
 
     /// <summary>The last project phase of the authored phase order that is a phase element of the document, null when there is none.</summary>
     internal static int? LastProjectPhase(RevitFileInfo info)

@@ -35,20 +35,31 @@ internal static class BlockParser
 
     /// <summary>Decodes the collected GRep blocks in parallel and applies them in collection order (the merge
     /// rules depend on arrival order).</summary>
-    internal static void ApplyPendingGReps(ParsingState state, List<PendingGRep> pending, HashSet<GRepRange>? unreadable = null)
+    internal static void ApplyPendingGReps(ParsingState state, List<PendingGRep> pending, HashSet<GRepRange>? unreadable = null,
+        Func<uint, bool>? ofOwner = null)
     {
+        // The blocks of one owner keep their order, and the merge of an owner reads no other owner.
+        if (ofOwner != null) pending = pending.Where(job => ofOwner(job.Eid)).ToList();
         if (pending.Count == 0) return;
         if (OperatingSystem.IsBrowser())
         {
             foreach (var job in pending)
             {
-                var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size);
+                PlanFixtureGraphics? jobFixtures = null;
+                DetailGraphics? jobDetails = null;
+                var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices,
+                    keepSource: state.KeepBlockSources && !job.IsFamilyCut, fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces,
+                    collectPlanFixtures: job.IsFamilyCut ? null : graphics => jobFixtures = graphics,
+                    collectDetailGraphics: job.IsFamilyCut ? null : fills => jobDetails = fills);
+                if (geometry != null && !job.IsFamilyCut) ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, job.Chunk, job.Start, job.Size);
                 if (geometry == null) unreadable?.Add(new(job.Chunk, job.Start, job.Size));
-                ApplyPendingGRep(state, job, geometry);
+                ApplyPendingGRep(state, job, geometry, jobFixtures, jobDetails);
             }
             return;
         }
         var decoded = new GRepData?[Math.Min(pending.Count, PendingGRepBatchSize)];
+        var planFixtures = new PlanFixtureGraphics?[decoded.Length];
+        var detailGraphics = new DetailGraphics?[decoded.Length];
         int offset = 0;
         while (offset < pending.Count)
         {
@@ -57,21 +68,32 @@ internal static class BlockParser
             {
                 var job = pending[offset + index];
                 if (unreadable?.Contains(new GRepRange(job.Chunk, job.Start, job.Size)) != true)
-                    decoded[index] = GRepParserV2.Parse(job.Chunk, job.Start, job.Size);
+                {
+                    var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices,
+                        keepSource: state.KeepBlockSources && !job.IsFamilyCut, fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces,
+                        collectPlanFixtures: job.IsFamilyCut ? null : graphics => planFixtures[index] = graphics,
+                        collectDetailGraphics: job.IsFamilyCut ? null : fills => detailGraphics[index] = fills);
+                    if (geometry != null && !job.IsFamilyCut) ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, job.Chunk, job.Start, job.Size);
+                    decoded[index] = geometry;
+                }
             });
             for (int index = 0; index < count; index++)
             {
                 var job = pending[offset + index];
                 var geometry = decoded[index];
+                var graphics = planFixtures[index];
                 decoded[index] = null;
+                planFixtures[index] = null;
                 if (geometry == null) unreadable?.Add(new GRepRange(job.Chunk, job.Start, job.Size));
-                ApplyPendingGRep(state, job, geometry);
+                ApplyPendingGRep(state, job, geometry, graphics, detailGraphics[index]);
+                detailGraphics[index] = null;
             }
             offset += count;
         }
     }
 
-    internal static void ApplyPendingGRep(ParsingState state, PendingGRep job, GRepData? geometry)
+    internal static void ApplyPendingGRep(ParsingState state, PendingGRep job, GRepData? geometry,
+        PlanFixtureGraphics? planFixtures = null, DetailGraphics? detailGraphics = null)
     {
         if (job.IsFamilyCut)
         {
@@ -79,7 +101,29 @@ internal static class BlockParser
                 && IsAuthoredFamilyComplexCutter(familyCut))
                 state.FamilyCutGreps[job.Eid] = familyCut;
         }
-        else ApplyGRepBlock(state, job.Eid, geometry);
+        else
+        {
+            ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Chunk, job.Start, job.Size);
+            if (planFixtures is { } graphics)
+                state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
+            if (detailGraphics != null) state.DetailGraphicsByElement.TryAdd(job.Eid, detailGraphics);
+            ApplyGRepBlock(state, job.Eid, geometry);
+        }
+    }
+
+    internal static void ReadCurveOnlyDisplayGraphics(ParsingState state, uint owner, byte[] bytes, int start, uint size)
+    {
+        string? root = state.NativeRootClassNames.GetValueOrDefault(owner)
+            ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(owner));
+        if (root is "MasterImportSymbol" or "SlaveImportSymbol"
+            && BitConverter.ToUInt16(bytes, start + 12) == 2007
+            && !state.ImportedCadGraphics.ContainsKey((int)owner)
+            && GRepParserV2.ReadImportedCadGraphics(bytes, start, size) is { } graphics)
+            state.ImportedCadGraphics.Add((int)owner, graphics);
+        else if (root is "AnalyticalModelBeam" or "AnalyticalModelColumn" or "AnalyticalModelBrace"
+            && !state.AnalyticalMemberGraphics.ContainsKey((int)owner)
+            && GRepParserV2.ReadAnalyticalMemberGraphics(bytes, start, size) is { } lines)
+            state.AnalyticalMemberGraphics.Add((int)owner, lines);
     }
 
     /// <summary>Decodes <paramref name="count"/> blocks and applies each result on the calling thread in index order.
@@ -188,7 +232,7 @@ internal static class BlockParser
     /// <summary>Reads one block [elemId:4][hash:4][dataSize:4][classIdx:4][data] whose header the caller accepted: the block inventory, the
     /// category of its owner and every fact the block parser takes from a block. False when the class is 0 (no block).</summary>
     internal static bool ParseBlock(byte[] chunk, int pos, uint eid, uint dataSize, bool knownOwner, ParsingState state,
-        bool collectBlockOnlyIds, List<PendingGRep> pendingAll)
+        bool collectBlockOnlyIds, List<PendingGRep> pendingAll, bool textAlreadyScanned = false)
     {
         int dataStart = pos + 16;
         int dataEnd = dataStart + (int)dataSize;
@@ -238,6 +282,10 @@ internal static class BlockParser
             // early categorization changes downstream pass behavior and needs per-row validation first.
         }
 
+        if (tfClassId == 4065 && !state.FilledRegionSketches.ContainsKey(eid)
+            && TfBlockDeserializer.ReadFilledRegionSketch(chunk, pos, dataSize) is { } sketch)
+            state.FilledRegionSketches.Add(eid, sketch);
+
         if (tfClassId == 480 && !state.BasePointCoordinates.ContainsKey(eid))
         {
             var coordinates = TfBlockDeserializer.ExtractBasePointCoordinates(
@@ -260,7 +308,7 @@ internal static class BlockParser
             if (TfBlockDeserializer.ExtractLevelElevation(
                 chunk, pos, dataSize, tfClassId) is double levelElevation)
                 np.DoubleFields["__levelElevation"] = levelElevation;
-            state.NativeParams[eid] = np;
+            state.NativeParams[eid] = np.Stored(state.NativeFieldLayouts);
         }
 
         // An image symbol's own block (class 0x089A) holds the pixel size of the image: two u32 at data+0x80.
@@ -287,7 +335,8 @@ internal static class BlockParser
 
         if (state.AllKnownIds.Contains(eid))
         {
-            ExtractBlockStrings(chunk, dataStart, dataEnd, eid, state.ElemStrings);
+            if (!textAlreadyScanned)
+                ExtractBlockStrings(chunk, dataStart, dataEnd, eid, state.ElemStrings);
 
             // Blocks with high classIdx word = 0xFFFF contain BIP key->double pairs at stride 12
             if ((classIdx >> 16) == 0xFFFF)
@@ -338,6 +387,9 @@ internal static class BlockParser
             // (name + simple-graphics color, shininess, transparency, smoothness).
             if ((classIdx & 0xFFFF) == 0x09B6 && !state.MaterialAppearances.ContainsKey(eid))
                 ExtractMaterialAppearance(chunk, dataStart, dataEnd, eid, state.MaterialAppearances, state.MaterialFinishes);
+            if ((classIdx & 0xFFFF) == 0x09B6 && !state.MaterialAssetColors.ContainsKey(eid)
+                && TryReadMaterialAssetColor(chunk, dataStart, dataEnd, out int assetColor))
+                state.MaterialAssetColors[eid] = assetColor;
 
             // HVAC load energy defaults (heat gains, lighting/power loads, air changes, set
             // points) at fixed offsets. 0x085A = HVACLoadSpaceType, 0x0857 = HVACLoadBuildingType
@@ -358,7 +410,7 @@ internal static class BlockParser
                 ExtractSheetInfo(chunk, dataStart, dataEnd, eid, state.SheetInfo);
 
             // View display name: name-field signature in the element's own block.
-            if (!state.ViewNames.ContainsKey(eid))
+            if (!textAlreadyScanned && !state.ViewNames.ContainsKey(eid))
                 ExtractViewName(chunk, dataStart, dataEnd, eid, state.ViewNames);
 
             // classIdx=0x0E17 blocks (R22): Level class-specific data.
@@ -1711,6 +1763,8 @@ internal static class BlockParser
         dims[eid] = data;
     }
 
+    private static readonly byte[] SketchCurveFlags = BitConverter.GetBytes(0x01080004u);
+
     /// <summary>
     /// Decode an OST_SketchLines (0x0346) curve. Sketch lines store their geometry in the
     /// same GInfoBlob form as wall location curves: a 16-byte header
@@ -1726,6 +1780,9 @@ internal static class BlockParser
     {
         for (int i = start; i + 16 <= end; i++)
         {
+            int skip = d.AsSpan(i + 12, end - i - 12).IndexOf(SketchCurveFlags);
+            if (skip < 0) return;
+            i += skip;
             int tag = BitConverter.ToInt32(d, i);
             if (tag != 0 && tag != 1) continue;
             if (BitConverter.ToInt32(d, i + 4) != 0) continue;             // CtrlCmd
@@ -1733,7 +1790,6 @@ internal static class BlockParser
             // detail/model lines (which reuse the same GInfoBlob encoding).
             int gStyle = BitConverter.ToInt32(d, i + 8);
             if (gStyle != -1 && (gStyle <= 0 || gStyle >= 0x01400000)) continue;
-            if (BitConverter.ToUInt32(d, i + 12) != 0x01080004) continue;  // Flags
 
             int pos = i + 16;
             if (pos + 16 > end) return;
@@ -1932,6 +1988,51 @@ internal static class BlockParser
 
     /// <summary>The first string of the appearance asset of a material; the text fields end before it.</summary>
     private const string MaterialAssetHeader = "assetlibrary_base.fbx";
+
+    /// <summary>The property that holds the colour of an appearance asset, one per schema of the asset (Generic, Metal, Plastic/Vinyl,
+    /// Concrete, Wall Paint, Ceramic, Metallic Paint). The schemas whose colour is a tint of a texture (Hardwood, Stone, Masonry) or a
+    /// transmittance (glass, water) are not listed: what Revit draws there is not this colour.</summary>
+    private static readonly string[] MaterialAssetColorProperties =
+    [
+        "generic_diffuse", "metal_color", "plasticvinyl_color", "concrete_color", "wallpaint_color", "ceramic_color",
+        "metallicpaint_base_color",
+    ];
+
+    /// <summary>The colour of the appearance asset in the 0x09B6 block of a material (Revit 0x00BBGGRR), the colour a Realistic view
+    /// draws. A property is stored as its name (a length-prefixed UTF-16 string), eight zero bytes and the value; a colour is four
+    /// doubles, red, green, blue and alpha, each a byte over 255. A colour with an image linked to it has [0][1][FFFFFFFF][0x0157]
+    /// in place of the zero bytes, and is not the colour Revit draws (the image is), so it is not read.</summary>
+    internal static bool TryReadMaterialAssetColor(byte[] d, int start, int end, out int color)
+    {
+        color = 0;
+        int header = IndexOfText(d, start, end, MaterialAssetHeader);
+        if (header < 0) return false;
+        foreach (string property in MaterialAssetColorProperties)
+        {
+            int at = IndexOfText(d, header, end, property);
+            if (at < 0) continue;
+            int value = at + 4 + 2 * property.Length;
+            if (value + 8 + 32 > end || d.AsSpan(value, 8).IndexOfAnyExcept((byte)0) >= 0) continue;
+            double red = BitConverter.ToDouble(d, value + 8), green = BitConverter.ToDouble(d, value + 16),
+                blue = BitConverter.ToDouble(d, value + 24), alpha = BitConverter.ToDouble(d, value + 32);
+            if (!(red is >= 0 and <= 1 && green is >= 0 and <= 1 && blue is >= 0 and <= 1 && alpha == 1)) continue;
+            color = Channel(red) | Channel(green) << 8 | Channel(blue) << 16;
+            return true;
+        }
+        return false;
+
+        static int Channel(double fraction) => (int)Math.Round(fraction * 255);
+    }
+
+    /// <summary>The offset of the first length-prefixed UTF-16 string equal to <paramref name="text"/> in [start, end), or -1.</summary>
+    private static int IndexOfText(byte[] d, int start, int end, string text)
+    {
+        byte[] pattern = new byte[4 + 2 * text.Length];
+        BitConverter.GetBytes(text.Length).CopyTo(pattern, 0);
+        System.Text.Encoding.Unicode.GetBytes(text, 0, text.Length, pattern, 4);
+        int at = d.AsSpan(start, end - start).IndexOf(pattern);
+        return at < 0 ? -1 : start + at;
+    }
 
     private static bool IsTextRun(byte[] d, int offset, int length)
     {
@@ -2226,6 +2327,98 @@ internal static class BlockParser
     }
 
     /// <summary>
+    /// Scans chunks for viewer crop boxes (m_boundedSpace): 3 origin doubles, 9 basis doubles (three unit rows,
+    /// mutually perpendicular), 6 m_boundOffset doubles ([max, min] per axis, at most 10001 in magnitude) and
+    /// 7 flag bytes (the six m_boundActive flags and m_isOn, each 0 or 1). The 18 doubles are contiguous; the
+    /// orthonormal basis rows identify the pattern, so no class index is trusted: the file assigns those per schema.
+    /// </summary>
+    internal static void CollectViewCrops(byte[] chunk, ParsingState state) => CollectViewCrops(chunk, state.ViewCropBlocks);
+
+    /// <summary>Searches the chunks in parallel and merges them in their order, so an id keeps its first box.</summary>
+    internal static void CollectViewCrops(IReadOnlyList<byte[]> chunks, ParsingState state)
+    {
+        var found = new Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)>[chunks.Count];
+        Parallel.For(0, chunks.Count, index => CollectViewCrops(chunks[index], found[index] = new()));
+        foreach (var crops in found)
+            foreach (var (id, crop) in crops)
+                state.ViewCropBlocks.TryAdd(id, crop);
+    }
+
+    private static void CollectViewCrops(byte[] chunk,
+        Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)> crops)
+    {
+        int pos = 0;
+        while (pos + 16 <= chunk.Length)
+        {
+            uint eid = BitConverter.ToUInt32(chunk, pos);
+            int size = BitConverter.ToInt32(chunk, pos + 8);
+            if (eid == 0 || eid > 50_000_000 || size <= 0 || size > MaxBlockSize || pos + 16 + size > chunk.Length)
+            {
+                pos++;
+                continue;
+            }
+            if (!crops.ContainsKey(eid))
+                TryFindViewCrop(chunk, pos + 16, pos + 16 + size, eid, crops);
+            pos += 16 + size;
+        }
+    }
+
+    private static void TryFindViewCrop(byte[] d, int start, int end, uint eid,
+        Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)> crops)
+    {
+        static bool Unit(double x, double y, double z)
+        {
+            double n = Math.Sqrt(x * x + y * y + z * z);
+            return n is >= 0.999 and <= 1.001;
+        }
+        for (int i = start; i + 151 <= end; i++)
+        {
+            // The seven flag bytes go first: they are the cheapest test, and a byte above 1 also rules out
+            // every later start whose flags still cover it.
+            int bad = 6;
+            while (bad >= 0 && d[i + 144 + bad] <= 1) bad--;
+            if (bad >= 0) { i += bad; continue; }
+            double ox = BitConverter.ToDouble(d, i), oy = BitConverter.ToDouble(d, i + 8),
+                oz = BitConverter.ToDouble(d, i + 16);
+            if (!double.IsFinite(ox) || !double.IsFinite(oy) || !double.IsFinite(oz)
+                || Math.Abs(ox) > 1e6 || Math.Abs(oy) > 1e6 || Math.Abs(oz) > 1e6) continue;
+            double r0x = BitConverter.ToDouble(d, i + 24), r0y = BitConverter.ToDouble(d, i + 32),
+                r0z = BitConverter.ToDouble(d, i + 40);
+            if (!Unit(r0x, r0y, r0z)) continue;
+            double r1x = BitConverter.ToDouble(d, i + 48), r1y = BitConverter.ToDouble(d, i + 56),
+                r1z = BitConverter.ToDouble(d, i + 64);
+            double r2x = BitConverter.ToDouble(d, i + 72), r2y = BitConverter.ToDouble(d, i + 80),
+                r2z = BitConverter.ToDouble(d, i + 88);
+            if (!Unit(r1x, r1y, r1z) || !Unit(r2x, r2y, r2z)) continue;
+            if (Math.Abs(r0x * r1x + r0y * r1y + r0z * r1z) > 0.02
+                || Math.Abs(r0x * r2x + r0y * r2y + r0z * r2z) > 0.02
+                || Math.Abs(r1x * r2x + r1y * r2y + r1z * r2z) > 0.02) continue;
+            var offsets = new double[6];
+            bool sane = true;
+            for (int k = 0; k < 6; k++)
+            {
+                double v = BitConverter.ToDouble(d, i + 96 + k * 8);
+                if (!double.IsFinite(v) || Math.Abs(v) > 10001) { sane = false; break; }
+                offsets[k] = v;
+            }
+            if (!sane || offsets[0] < offsets[1] || offsets[2] < offsets[3] || offsets[4] < offsets[5]) continue;
+            var active = new bool[6];
+            for (int k = 0; k < 6; k++) active[k] = d[i + 144 + k] != 0;
+            // The viewed element id follows the bounded space after a fixed run (a pointer, two point triples
+            // and a double): all 24 viewers of the sample file carry it exactly there. The join below keeps it
+            // only when it names a real view, so a wrong offset degrades to no crop.
+            if (i + 217 > end) continue;
+            int rawViewId = BitConverter.ToInt32(d, i + 213);
+            if (rawViewId <= 0 || rawViewId > 50_000_000) continue;
+            crops[eid] = (
+                [ox, oy, oz],
+                [[r0x, r0y, r0z], [r1x, r1y, r1z], [r2x, r2y, r2z]],
+                offsets, active, rawViewId);
+            return;
+        }
+    }
+
+    /// <summary>
     /// Scans a chunk for text-note blocks (class 0x0F83, little-endian 83 0F at the class field) and records the text
     /// and position of every note whose block the block walk did not reach. The two class bytes are rare in text, so
     /// the scan follows them instead of stepping through every byte.
@@ -2271,6 +2464,15 @@ internal static class BlockParser
         double reciprocal = BitConverter.ToDouble(d, payload + 0x87);
         if (double.IsFinite(reciprocal) && reciprocal is > 0.0005 and < 0.6)
             state.ViewportScales[eid] = (int)Math.Round(1 / reciprocal);
+        // The view title's extension line: its origin on the sheet (feet) and its length in feet
+        // (m_labelOrigin, m_labelLength), the line Revit's own export draws under each viewport title.
+        double lx = BitConverter.ToDouble(d, payload + 0x5F);
+        double ly = BitConverter.ToDouble(d, payload + 0x67);
+        double lz = BitConverter.ToDouble(d, payload + 0x6F);
+        double ll = BitConverter.ToDouble(d, payload + 0x7F);
+        if (double.IsFinite(lx) && double.IsFinite(ly) && double.IsFinite(lz) && double.IsFinite(ll)
+            && Math.Abs(lx) < 1e4 && Math.Abs(ly) < 1e4 && Math.Abs(lz) < 1e4 && ll > 0 && ll < 100)
+            state.ViewportLabels[eid] = ([lx, ly, lz], ll);
     }
 
     /// <summary>
@@ -2413,7 +2615,9 @@ internal static class BlockParser
             if (dataSize == 0) { pos++; continue; }
             if (pos + 16 + (int)dataSize > d.Length) break;
 
-            if (ElementIdEncoding.IsSupported(eid))
+            // A block repeats its size at its end. Without that copy the bytes only read as a header, and the strings behind
+            // them are not those of the id they happen to hold.
+            if (ElementIdEncoding.IsSupported(eid) && BitConverter.ToUInt32(d, pos + 12 + (int)dataSize) == dataSize)
             {
                 int ds = pos + 16, de = ds + (int)dataSize;
                 int limit = de - 9;

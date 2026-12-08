@@ -9,7 +9,7 @@ namespace RvtIO.Tests;
 /// stream, and the removal of the records that are not the current copy.</summary>
 public class RecordRoutingTests
 {
-    private static byte[] Schema(bool emptyRows = false)
+    internal static byte[] Schema(bool emptyRows = false)
     {
         var stream = new MemoryStream();
         var w = new BinaryWriter(stream);
@@ -39,7 +39,7 @@ public class RecordRoutingTests
     }
 
     /// <summary>One increment: greatest episode, element count, versions as (cause, count).</summary>
-    private static byte[] Table(IEnumerable<(int Greatest, int Total, (int Cause, int Count)[] Versions)> rows, string user = "u")
+    internal static byte[] Table(IEnumerable<(int Greatest, int Total, (int Cause, int Count)[] Versions)> rows, string user = "u", int? localCount = null)
     {
         var stream = new MemoryStream();
         var w = new BinaryWriter(stream);
@@ -47,8 +47,9 @@ public class RecordRoutingTests
         var list = rows.ToList();
         for (int pass = 0; pass < 2; pass++)
         {
-            w.Write((uint)list.Count);
-            foreach (var (greatest, total, versions) in list)
+            int rowCount = pass == 1 ? localCount ?? list.Count : list.Count;
+            w.Write((uint)rowCount);
+            foreach (var (greatest, total, versions) in list.TakeLast(rowCount))
             {
                 w.Write((uint)versions.Length);
                 foreach (var (cause, count) in versions) { w.Write(cause); w.Write(count); }
@@ -111,6 +112,21 @@ public class RecordRoutingTests
         var table = new DocumentIncrementTable.Table(
             [new DocumentIncrementTable.Increment(10, 0, 0, [new DocumentIncrementTable.Version(4294967296L, 0)])], [], []);
         Assert.Null(DocumentIncrementTable.Route(table, 1));
+    }
+
+    [Fact]
+    public void ReadsTheActiveLocalIncrementWhenCentralHistoryHasMoreRows()
+    {
+        var schema = FormatsSchema.TryParse(Schema())!;
+        var data = Table(Rows, localCount: 1);
+
+        Assert.Null(DocumentIncrementTable.TryParse(data, schema, out var routingFailure));
+        Assert.Equal("global/local row count", routingFailure);
+        var table = DocumentIncrementTable.TryParse(data, schema, out var failure, allowUnpairedHistory: true);
+        Assert.Null(failure);
+        Assert.Equal(Rows.Length, table!.Increments.Count);
+        Assert.Equal(847, Assert.Single(table.Local).Greatest);
+        Assert.Null(DocumentIncrementTable.TryParse(data[..^6], schema, out _, allowUnpairedHistory: true));
     }
 
     [Fact]
@@ -256,5 +272,74 @@ public class RecordRoutingTests
         // the records dropped are exactly the copies of the other partitions, three channels each
         int stale = new[] { 0, 1, 3, 4, 5 }.Sum(p => RecordRouting.Stale(census, current, p).Count);
         Assert.Equal(census.Items.Count(i => current.ContainsKey(i.Owner)) - 3 * current.Count, stale);
+    }
+
+    /// <summary>The bytes of the stale ranges leave the chunks: a range inside a chunk, a range that runs from one chunk into
+    /// the next, a range at the very end. A chunk no range reaches is the same array.</summary>
+    [Fact]
+    public void Prune_RemovesTheRangesFromTheChunks_AlsoARangeThatRunsIntoTheNextChunk()
+    {
+        byte[][] chunks = [.. Enumerable.Range(0, 4).Select(chunk => Enumerable.Range(10 * chunk, 10).Select(value => (byte)value).ToArray())];
+
+        var pruned = RecordRouting.Prune(chunks, [10, 10, 10, 10], [(2, 3), (8, 4), (15, 1), (38, 2)]);
+
+        Assert.NotNull(pruned);
+        Assert.Equal(new byte[] { 0, 1, 5, 6, 7 }, pruned[0]);
+        Assert.Equal(new byte[] { 12, 13, 14, 16, 17, 18, 19 }, pruned[1]);
+        Assert.Same(chunks[2], pruned[2]);
+        Assert.Equal(new byte[] { 30, 31, 32, 33, 34, 35, 36, 37 }, pruned[3]);
+        // chunks that are not the segments the ranges were measured in are left alone
+        Assert.Null(RecordRouting.Prune(chunks, [10, 10, 10, 9], [(2, 3)]));
+    }
+
+    /// <summary>After the pruning the framing reads every record that stays from the pruned chunks, at the offset it has there:
+    /// a record behind removed ones, one that runs from a chunk into the next, a record of a family document, and a record
+    /// behind a chunk that was removed whole.</summary>
+    [Fact]
+    public void OnPruned_ReadsEveryRecordThatStays_FromThePrunedChunks()
+    {
+        // every byte holds its offset in the stream
+        List<byte[]> chunks = [.. Enumerable.Range(0, 4).Select(chunk => Enumerable.Range(10 * chunk, 10).Select(value => (byte)value).ToArray())];
+        (long Start, int Length)[] stale = [(2, 3), (8, 4), (38, 2)];
+        var framed = new PartitionFraming.Framed(chunks,
+            [new(101, 1, 0, 2), new(101, 2, 2, 3), new(101, 3, 5, 3), new(101, 4, 8, 4), new(101, 5, 12, 6), new(102, 6, 18, 5), new(101, 7, 30, 8), new(101, 8, 38, 2)],
+            4, 3)
+        {
+            FamilyEntityCandidates = [new("key", new(102, 9, 23, 4))],
+            FamilyKeys = new HashSet<string> { "key" },
+            FamilyAnnotationItems = [("note", new(102, 10, 30, 3))],
+        };
+
+        RecordRouting.Drop(framed.Items, stale);
+        var pruned = RecordRouting.Prune(chunks, [10, 10, 10, 10], stale)!;
+        var onPruned = RecordRouting.OnPruned(framed, pruned, stale);
+
+        Assert.Same(pruned, onPruned.Segments);
+        Assert.Equal((3, 4), (onPruned.Partition, onPruned.IdWidth));
+        Assert.Same(framed.FamilyKeys, onPruned.FamilyKeys);
+        Assert.Equal([1UL, 3UL, 5UL, 6UL, 7UL], onPruned.Items.Select(item => item.Owner));
+        Assert.Equal([0L, 2L, 5L, 11L, 23L], onPruned.Items.Select(item => item.Offset));
+        // the bytes are those the record had at its offset before the pruning
+        Assert.Equal(new byte[][] { [0, 1], [5, 6, 7], [12, 13, 14, 15, 16, 17], [18, 19, 20, 21, 22], [30, 31, 32, 33, 34, 35, 36, 37] },
+            onPruned.Items.Select(item => BytesOf(onPruned, item)));
+        var family = Assert.Single(onPruned.FamilyEntityCandidates);
+        Assert.Equal("key", family.ContentKey);
+        Assert.Equal(new byte[] { 23, 24, 25, 26 }, BytesOf(onPruned, family.Item));
+        // the graphics a tag family draws (the title of a viewport, a room tag) are read from these records by the print
+        var annotation = Assert.Single(onPruned.FamilyAnnotationItems!);
+        Assert.Equal("note", annotation.Key);
+        Assert.Equal(new byte[] { 30, 31, 32 }, BytesOf(onPruned, annotation.Item));
+
+        // a chunk removed whole leaves an empty chunk; the record behind it is read from the next one
+        List<byte[]> three = [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]];
+        var whole = new PartitionFraming.Framed(three, [new(101, 1, 2, 2), new(101, 2, 8, 3)], 4);
+        var cut = RecordRouting.OnPruned(whole, RecordRouting.Prune(three, [4, 4, 4], [(4, 4)])!, [(4, 4)]);
+        Assert.Equal(new byte[][] { [2, 3], [8, 9, 10] }, cut.Items.Select(item => BytesOf(cut, item)));
+
+        static byte[] BytesOf(PartitionFraming.Framed frame, PartitionFraming.ProjectItem item)
+        {
+            var (data, start, _) = frame.Bytes(item);
+            return data[start..(start + item.Length)];
+        }
     }
 }

@@ -45,7 +45,8 @@ internal static class RecordRouting
     }
 
     /// <summary>Walks one partition stream into the census; false (with the reason) when its framing does not hold.</summary>
-    internal static bool Collect(Census census, int partition, byte[] raw, out string? failure)
+    internal static bool Collect(Census census, int partition, byte[] raw, out string? failure,
+        Action<PartitionFraming.Record>? visit = null)
     {
         var lengths = new List<int>();
         var holders = new List<(ulong Owner, long Offset, int Length)>();
@@ -58,6 +59,7 @@ internal static class RecordRouting
             {
                 if (r.Owner == (census.IdWidth == 8 ? ulong.MaxValue : uint.MaxValue)) return;
                 if (r.Block != 0) { if (r.Channel == 101) keyed++; return; }
+                visit?.Invoke(r);
                 holders.Add((r.Owner, r.Offset, r.Item.Length));
                 if (!hashers.TryGetValue(r.Owner, out var hasher))
                     hashers[r.Owner] = hasher = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
@@ -128,6 +130,37 @@ internal static class RecordRouting
         items.RemoveAll(i => staleAt.Contains(i.Offset));
     }
 
+    /// <summary>The framing of a partition stream on the chunks <see cref="Prune"/> left of it. The records that stay lie where
+    /// they did in the stream without the removed ranges: every one moves back by the bytes removed before it. The chunks the
+    /// pruning changed are then held once, by the stream and by its framing alike. <paramref name="removed"/> is in stream order
+    /// and holds whole records, none of them a record of <paramref name="framed"/>.</summary>
+    internal static PartitionFraming.Framed OnPruned(PartitionFraming.Framed framed, IReadOnlyList<byte[]> pruned,
+        IReadOnlyList<(long Start, int Length)> removed)
+    {
+        var starts = new long[removed.Count];
+        var before = new long[removed.Count + 1];   // the bytes the first ranges removed
+        for (int index = 0; index < removed.Count; index++)
+        {
+            starts[index] = removed[index].Start;
+            before[index + 1] = before[index] + removed[index].Length;
+        }
+        long Moved(long offset)
+        {
+            int at = Array.BinarySearch(starts, offset);
+            return offset - before[at < 0 ? ~at : at];
+        }
+        for (int index = 0; index < framed.Items.Count; index++)
+            framed.Items[index] = framed.Items[index] with { Offset = Moved(framed.Items[index].Offset) };
+        return new PartitionFraming.Framed(pruned, framed.Items, framed.IdWidth, framed.Partition)
+        {
+            FamilyEntityCandidates = [.. framed.FamilyEntityCandidates.Select(candidate =>
+                candidate with { Item = candidate.Item with { Offset = Moved(candidate.Item.Offset) } })],
+            FamilyKeys = framed.FamilyKeys,
+            FamilyAnnotationItems = framed.FamilyAnnotationItems?.Select(entry =>
+                (entry.Key, Item: entry.Item with { Offset = Moved(entry.Item.Offset) })).ToList(),
+        };
+    }
+
     /// <summary>The chunks of one partition stream without the given byte ranges of its inflated stream. Null when the chunks are
     /// not the segments of the framing (same count, same lengths), so a range could not be placed exactly.</summary>
     internal static List<byte[]>? Prune(IReadOnlyList<byte[]> chunks, IReadOnlyList<int> segmentLengths, IReadOnlyList<(long Start, int Length)> ranges)
@@ -148,19 +181,35 @@ internal static class RecordRouting
                 chunkStart = chunkEnd;
                 continue;
             }
-            var kept = new MemoryStream(chunk.Length);
-            long position = chunkStart;
-            while (next < ranges.Count && ranges[next].Start < chunkEnd)
+            // The ranges of the chunk are walked twice, for the length that stays and for the copy: no buffer in between.
+            byte[]? kept = null;
+            int written = 0;
+            for (int pass = 0; pass < 2; pass++)
             {
-                var (start, length) = ranges[next];
-                long from = Math.Max(start, chunkStart), to = Math.Min(start + length, chunkEnd);
-                if (from > position) kept.Write(chunk, (int)(position - chunkStart), (int)(from - position));
-                position = Math.Max(position, to);
-                if (start + length <= chunkEnd) next++; else break; // a range that continues into the next chunk stays current
+                int at = next;
+                long position = chunkStart;
+                written = 0;
+                while (at < ranges.Count && ranges[at].Start < chunkEnd)
+                {
+                    var (start, length) = ranges[at];
+                    long from = Math.Max(start, chunkStart), to = Math.Min(start + length, chunkEnd);
+                    if (from > position) Keep(position, from);
+                    position = Math.Max(position, to);
+                    if (start + length <= chunkEnd) at++; else break; // a range that continues into the next chunk stays current
+                }
+                if (position < chunkEnd) Keep(position, chunkEnd);
+                if (pass == 0) kept = new byte[written];
+                else next = at;
             }
-            if (position < chunkEnd) kept.Write(chunk, (int)(position - chunkStart), (int)(chunkEnd - position));
-            result.Add(kept.ToArray());
+            result.Add(kept!);
             chunkStart = chunkEnd;
+
+            void Keep(long from, long to)
+            {
+                int count = (int)(to - from);
+                if (kept != null) Array.Copy(chunk, (int)(from - chunkStart), kept, written, count);
+                written += count;
+            }
         }
         return result;
     }
