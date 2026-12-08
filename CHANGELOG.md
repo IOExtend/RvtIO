@@ -10,6 +10,8 @@ API between minor releases.
 
 - Give the text of a dimension type with an opaque background a white box, so that lines behind it do not show through,
   and set every dimension label in whole half points.
+- Set the "UP" label of a sketched stair in the text of its stair type: its height, its place above the foot of the
+  stair and whether it hides what is behind it.
 - Print the "UP" label of a stair that was dragged from its default place in a plan, at the saved position; it was
   left out before.
 - Hide the floor pattern under the cut flight of a stair with stringers that turns higher up, as for a straight stair.

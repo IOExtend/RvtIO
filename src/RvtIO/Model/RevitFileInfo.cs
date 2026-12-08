@@ -299,6 +299,8 @@ namespace RvtIO.Model
             Parsing.TfBlockDeserializer.LegacyStairSymbol Symbol);
         internal IReadOnlyDictionary<int, Parsing.TfBlockDeserializer.SavedRailingPlanLoop[]>? LegacyRailingPlans { get; set; }
         internal IReadOnlyDictionary<int, LegacyStairPlan>? LegacyStairPlans { get; set; }
+        /// <summary>By stair type id: the cap height in feet of the up label and whether it hides what is behind it.</summary>
+        internal IReadOnlyDictionary<int, (double CapHeight, bool Opaque)>? LegacyStairTextStyles { get; set; }
         internal sealed record PlanStairPath(int Id, int HostId, double ArrowSize, double ArrowAngle,
             string? DownText, double CapHeight, double TextX, double TextY, bool OpaqueText);
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenElements { get; set; }

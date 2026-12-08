@@ -183,6 +183,46 @@ public class LegacyStairPlanTests
         Assert.Equal(hideArrow ? arrows.Length : -arrows.Length, delta);
     }
 
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LowerPlanSetsTheUpLabelInTheTextOfItsStairType(bool opaque)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+        const int levelId = 10, stairId = 42, typeId = 44, viewId = 30;
+        const double capHeight = 3d / 32 / 12;
+        var level = new Element { Id = levelId, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "Elevation", StorageType.Double, 0.0));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [level, new Element { Id = viewId },
+                new Element { Id = stairId, CategoryId = (int)BuiltInCategory.OST_Stairs, TypeId = typeId }],
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 12, 0], [levelId, levelId, levelId]) },
+            LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
+            {
+                [stairId] = new(new(levelId, 11, 43, 0.5, new(false, "RISE", 1, 10, 11)), new(stairId,
+                    Enumerable.Range(0, 11).Select(y => new TfBlockDeserializer.StairPlanLine(0, y, 4, y, 0)).ToArray(),
+                    [new(0, 0, 0, 10, 0), new(4, 0, 4, 10, 0)], 1.5)),
+            },
+            LegacyStairTextStyles = new Dictionary<int, (double, bool)> { [typeId] = (capHeight, opaque) },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+
+        Assert.Equal(new PlanPrinter.LegacyStairLabel((2 * 304.8, 0), "RISE", capHeight, opaque),
+            Assert.Single(content.LegacyStairLabels!));
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            drawFallbackDimensions: false);
+        string encoded = string.Concat("RISE".Select(c => font.GlyphOf(c).ToString("X4", System.Globalization.CultureInfo.InvariantCulture)));
+        var text = System.Text.RegularExpressions.Regex.Match(page.Content, $@"(\S+) Tf [^\n]*<{encoded}> Tj");
+        Assert.True(text.Success);
+        Assert.Equal(SheetComposer.SymbolLabelTextSize(font, 0, capHeight) * 72 / 25.4,
+            double.Parse(text.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 3);
+        Assert.Equal(opaque, page.Content.Contains(" re f\n", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(50)]
     [InlineData(100)]

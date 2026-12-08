@@ -18,7 +18,8 @@ public static partial class PlanPrinter
     {
         internal LegacyStairCover? RiserCover { get; init; }
     }
-    internal readonly record struct LegacyStairLabel(Point Anchor, string Text);
+    internal readonly record struct LegacyStairLabel(Point Anchor, string Text, double CapHeight = 0,
+        bool Opaque = true);
     internal sealed record LegacyStairCover(double FirstRise, Point LeftFoot, Point RightFoot,
         Point LeftCut, Point RightCut, LegacyStairStroke Cut)
     {
@@ -156,8 +157,12 @@ public static partial class PlanPrinter
         {
             Point start = Mid(first);
             if (up.Text is { } text)
+            {
+                var textStyle = document.RawData.LegacyStairTextStyles?.TryGetValue(stair.TypeId, out var found) == true
+                    ? found : (CapHeight: 0d, Opaque: true);
                 label = new(((start.X + up.TextOffsetX) * FeetToMillimetres, (start.Y + up.TextOffsetY) * FeetToMillimetres),
-                    text);
+                    text, textStyle.CapHeight, textStyle.Opaque);
+            }
             if (up.Arrow && ArrowPath(up) is { } path)
             {
                 var (tail, tip) = path;

@@ -6588,6 +6588,7 @@ internal static partial class ElementBuilder
             rvtInfo.PlanNotes = ReadPlanNotes(state);
             rvtInfo.PlanStairPaths = ReadPlanStairPaths(state);
             rvtInfo.LegacyStairPlans = StairComponentSource.LegacyPlans(state);
+        rvtInfo.LegacyStairTextStyles = ReadLegacyStairTextStyles(state);
             rvtInfo.LegacyRailingPlans = ReadSavedRailingPlans(state);
             rvtInfo.SiteContours = state.NativeParams.Where(entry => entry.Value.SiteContours != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.SiteContours!);

@@ -2385,16 +2385,24 @@ public static partial class PlanPrinter
 
         if (page != null && content.LegacyStairLabels is { Count: > 0 } stairLabels)
         {
-            // Revit centers the legacy label over the first riser. Its opaque backing and text
-            // stay at paper size even when the stair's model geometry changes scale.
-            const double size = 10 * 25.4 / 72;
-            foreach (var (anchor, text) in stairLabels)
+            // Revit centers the legacy label over the first riser. Its backing and text stay at
+            // paper size even when the stair's model geometry changes scale.
+            foreach (var (anchor, text, capHeight, opaque) in stairLabels)
             {
                 if (clipRect is { } clip && (anchor.X < clip.X0 || anchor.X > clip.X1 || anchor.Y < clip.Y0 || anchor.Y > clip.Y1)
                     || page.Owner.Font == null && text.Any(character => character is < ' ' or > '~')) continue;
-                double x = ToX(anchor.X), y = ToY(anchor.Y) + 1.5;
+                double size = 10 * 25.4 / 72, rise = 1.5;
+                if (capHeight > 0 && page.Owner.Font is { } font
+                    && SheetComposer.SymbolLabelTextSize(font, 0, capHeight) is > 0 and var typed)
+                {
+                    // The type's text. The label rises with its height: the reference puts the baseline
+                    // about 0.58 cap heights above the anchor, for 2.38 mm and 2.5 mm text.
+                    size = typed;
+                    rise = 0.58 * capHeight * FeetToMillimetres;
+                }
+                double x = ToX(anchor.X), y = ToY(anchor.Y) + rise;
                 double width = page.MeasureText(text, size);
-                page.DrawRectangle(x - width / 2, y - 0.225 * size, width, 1.125 * size, 0, 1);
+                if (opaque) page.DrawRectangle(x - width / 2, y - 0.225 * size, width, 1.125 * size, 0, 1);
                 page.DrawStyledText(text, x, y, size, PdfTextAlignment.Center, 0, useBold: false,
                     ContextInk(LegacyStairUpCategory, false, useSavedStyle: true));
             }

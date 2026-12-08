@@ -805,6 +805,23 @@ public class PlanAnnotationReaderTests
         Assert.Equal(new RevitFileInfo.PlanStairPath((int)Path, (int)Stair, 0.008, 0.4, "UP", 0.009, 0.1, 0.2, opaque), path);
     }
 
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void SketchedStairType_IsReadWithTheTextOfItsUpLabel(int background, bool opaque)
+    {
+        var state = PathsWithText();
+        // The sketched stair type carries the same text attributes as a text type, next to its own version field.
+        Int(state, PathTextType, "625:m_background", background);
+        Assert.Empty(ElementBuilder.ReadLegacyStairTextStyles(state));
+        Int(state, PathTextType, "3669:m_stairsAttrVersion", 4);
+
+        var style = Assert.Single(ElementBuilder.ReadLegacyStairTextStyles(state));
+
+        Assert.Equal((int)PathTextType, style.Key);
+        Assert.Equal((0.009, opaque), style.Value);
+    }
+
     [Fact]
     public void StairPath_TakesTheFontNameWithoutRegardToCase()
     {
