@@ -4740,6 +4740,46 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_EdgeSlab)]
+    [InlineData(BuiltInCategory.OST_StructuralFraming)]
+    public void Collect_FineSectionCoversTheSoilAndHatchesACutSlabEdgeOrBeam(BuiltInCategory category)
+    {
+        const int terrain = (int)BuiltInCategory.OST_Topography, material = 102, pattern = 103;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -4, 5, 5, true);
+        var body = new Element
+        {
+            Id = 901, CategoryId = (int)category,
+            Geometry = ZoneBox(-1, 0, 1, 2), BoundingBox = [8, 1, -1, 12, 2, 0],
+        };
+        foreach (var face in body.Geometry!.Faces) face.NestedRenderStyleId = material;
+        var soil = QuadWall(902, [[9, -4, -0.5], [11, -4, -0.5], [11, 4, -0.5], [9, 4, -0.5]], [0, 0, 1], terrain);
+        // With a cut floor in the view, only the cut shapes cover the soil.
+        var floor = new Element
+        {
+            Id = 903, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = ZoneBox(-1, 0, 3, 3.5), BoundingBox = [8, 3, -1, 12, 3.5, 0],
+        };
+        var document = Document(view, body, soil, floor);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [pattern] = ("Test", [new(0, 0, 0, 0, 0.01, [0.01, 0.02], Target: 0)]) };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (pattern, -1, null) };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var spans = content.Edges.Where(edge => edge.CategoryId == terrain && edge.IsCut)
+            .Select(edge => (From: Math.Round(Math.Min(edge.X1, edge.X2) / FeetToMillimetres, 6),
+                To: Math.Round(Math.Max(edge.X1, edge.X2) / FeetToMillimetres, 6)))
+            .OrderBy(span => span.From);
+
+        Assert.Equal([(-4d, 1d), (2d, 3d), (3.5, 4d)], spans);
+        Assert.Same(document.RawData.FillPatterns[pattern].Grids, Assert.Single(content.LayerHatches!).Grids);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Collect_PrintsAPadSideOverTheFaceOfASlabInADetailView(bool detail)

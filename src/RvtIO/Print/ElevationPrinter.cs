@@ -1339,7 +1339,11 @@ public static partial class ElevationPrinter
             List<List<(double X, double Y)>>? wallCutRings = null;
             List<List<(double X, double Y)>>? roofCutRings = null;
             bool hasClosedWallCut = false;
-            if ((layeredRoofCut || drawGround && categoryId is ((int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors
+            // A cut slab edge or beam covers the soil and takes the cut pattern of its material, as a floor does.
+            // A detail view paints them with the other detail cuts.
+            bool cutSweptBody = opaqueSection && drawGround && !paintDetailCuts
+                && categoryId is (int)BuiltInCategory.OST_EdgeSlab or (int)BuiltInCategory.OST_StructuralFraming;
+            if ((layeredRoofCut || cutSweptBody || drawGround && categoryId is ((int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors
                 or (int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_StructuralFoundation))
                 && element.BoundingBox is { Length: 6 } bounds
                 && Enumerable.Range(0, 3).Sum(i => bounds[D[i] < 0 ? i + 3 : i] * D[i]) * FeetToMillimetres < viewPlaneDepth
@@ -1371,6 +1375,13 @@ public static partial class ElevationPrinter
                             DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V,
                                 floorViewOrigin, layerBoundaries, penWidth: 0.1, halftone: halftoneCutPatterns);
                 }
+                if (cutSweptBody && sectionTerrainCrop.HasValue && viewDetail == 3 && layerHatches != null
+                    && planeView?.ViewOrigin is { Length: 3 } sweptViewOrigin && !HasNestedSectionRings(rings)
+                    && (geometry.Faces[0].RenderStyleId ?? geometry.Faces[0].NestedRenderStyleId) is > 0 and int sweptMaterial
+                    && geometry.Faces.All(face => (face.RenderStyleId ?? face.NestedRenderStyleId) == sweptMaterial))
+                    foreach (var ring in rings)
+                        DetailAnnotations.AddMaterialCutHatch(layerHatches, document, sweptMaterial, ring, H, V,
+                            sweptViewOrigin, penWidth: 0.1, halftone: halftoneCutPatterns);
                 // An engineering section hides what stands behind a cut slab, with openings in the slab or without.
                 if (engineeringHiddenLine && cutFaces != null && categoryId == (int)BuiltInCategory.OST_Floors
                     && ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V, allowUncutCurvedPatches: true)
@@ -1403,7 +1414,8 @@ public static partial class ElevationPrinter
                 foreach (var ring in rings)
                 {
                     if (!layeredRoofCut || paintDetailCuts) terrainSectionMasks.Add(ring);
-                    if (regularFineSection && categoryId is (int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_Floors)
+                    if (regularFineSection && (cutSweptBody
+                        || categoryId is (int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_Floors))
                         modelSectionMasks?.Add(ring);
                     if (cut) continue;
                     if (categoryId == (int)BuiltInCategory.OST_Floors) elevationFloorCuts?.Add(ring);

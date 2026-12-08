@@ -951,6 +951,8 @@ Nearer model cuts cover coincident spans of the terrain side. A detail view prin
 of the floor or slab edge that it runs along, as the reference does.
 In opaque hidden-line construction sections, closed wall, floor, foundation, pad and layered roof cut
 profiles use a white base. The base covers projected surfaces and clips the spans of model edges behind the cut.
+Closed cuts of slab edges and beams cover the soil in the same way. At 1:100 and coarser, Fine sections with
+surface patterns enabled also fill them with the cut pattern of their material.
 In Fine sections the verified closed cuts of ceilings and curtain mullions also mask projected geometry.
 The ceiling profile is traced around decoded openings, so those openings leave farther geometry visible.
 In opaque fine and overview sections, an oblique wall face also covers coplanar floor-side edges that run
