@@ -2422,8 +2422,12 @@ public static partial class ElevationPrinter
                             stairViewOrigin, fineOverviewSection ? fillPatternWidth : null);
                 }
             }
+            // A Coarse view replaces the layers of a compound host with its coarse fill. A footing without layers keeps
+            // the cut pattern of its material at every detail level.
             if ((paintDetailCuts || unshadedCutSection && categoryId == (int)BuiltInCategory.OST_Floors)
-                && viewDetail is 2 or 3 && layerHatches != null && rawChords.Count > firstChord
+                && (viewDetail is 2 or 3 || categoryId == (int)BuiltInCategory.OST_StructuralFoundation
+                    && document.GetElement(element.TypeId)?.SerializedHostTypeLayers is null or { Length: 0 })
+                && layerHatches != null && rawChords.Count > firstChord
                 && planeView?.ViewOrigin is { Length: 3 } detailCutOrigin
                 && categoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_EdgeSlab
                     or (int)BuiltInCategory.OST_StructuralFraming or (int)BuiltInCategory.OST_StructuralFoundation)

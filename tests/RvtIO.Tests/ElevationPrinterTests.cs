@@ -1036,8 +1036,11 @@ public class ElevationPrinterTests
     [InlineData(BuiltInCategory.OST_StructuralFoundation, false, 2, false)]
     [InlineData(BuiltInCategory.OST_Floors, true, 1, true)]
     [InlineData(BuiltInCategory.OST_Floors, true, 3, true)]
+    // A Coarse view keeps the material of a footing, but not of a foundation slab built of layers.
+    [InlineData(BuiltInCategory.OST_StructuralFoundation, true, 1, false)]
+    [InlineData(BuiltInCategory.OST_StructuralFoundation, true, 1, false, true)]
     public void Collect_CroppedDetailPrintsTheMaterialOfAClosedConcreteCut(
-        BuiltInCategory category, bool closed, int detailLevel, bool engineering)
+        BuiltInCategory category, bool closed, int detailLevel, bool engineering, bool layered = false)
     {
         const int material = 102, pattern = 103;
         var view = SectionView(900, [10, 0, 0]);
@@ -1046,7 +1049,7 @@ public class ElevationPrinterTests
         var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 3, 3, true);
         view.ViewCrop = crop;
         var type = new Element { Id = 105 };
-        if (category == BuiltInCategory.OST_Floors)
+        if (category == BuiltInCategory.OST_Floors || layered)
             type.SerializedHostTypeLayers = [new(BitConverter.DoubleToInt64Bits(1), 1, -1, material, -1, 0, 1)];
         var host = new Element
         {
@@ -1070,7 +1073,7 @@ public class ElevationPrinterTests
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
             cropWindow: SheetComposer.CropContentRect(crop), viewportScale: 10)!;
-        if (!closed || detailLevel == 1)
+        if (!closed || detailLevel == 1 && (category != BuiltInCategory.OST_StructuralFoundation || layered))
         {
             Assert.Empty(content.LayerHatches ?? []);
             return;
