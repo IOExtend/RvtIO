@@ -36,10 +36,72 @@ internal static class FamilyCombine
         public bool Void;
         public GeoFace? Style; // a face of the material all faces of the form have; null where they differ
         public readonly List<Polygon> Faces = [];
-        // The triangles of the faces, each with its box seen along the first ray.
-        public readonly List<(double[] A, double[] B, double[] C, double Left, double Right, double Down, double Up)> Triangles = [];
+        public readonly List<(double[] A, double[] B, double[] C)> Triangles = []; // of the faces
+        // The boxes of the faces in space, and those of the triangles seen along the first ray.
+        public Boxes FaceBoxes = null!, TriangleBoxes = null!;
         public readonly double[] Low = [double.MaxValue, double.MaxValue, double.MaxValue];
         public readonly double[] High = [double.MinValue, double.MinValue, double.MinValue];
+    }
+
+    /// <summary>Boxes kept in a tree, so that those a test holds for are found without trying each: a form can have tens of
+    /// thousands of faces. The test must hold for a box around one it holds for.</summary>
+    internal sealed class Boxes
+    {
+        private readonly double[][] _low, _high;
+        private readonly int[] _order;
+        // A branch is around the boxes _order[From..To]. Its first half is the branch after it, its second the branch at
+        // Second; Second is 0 where it is not halved.
+        private readonly List<(double[] Low, double[] High, int From, int To, int Second)> _branches = [];
+
+        public Boxes(double[][] low, double[][] high)
+        {
+            (_low, _high) = (low, high);
+            _order = [.. Enumerable.Range(0, low.Length)];
+            if (low.Length > 0) Grow(0, low.Length);
+        }
+
+        private void Grow(int from, int to)
+        {
+            var (low, high) = ((double[])_low[_order[from]].Clone(), (double[])_high[_order[from]].Clone());
+            foreach (int box in _order.AsSpan(from, to - from))
+                for (int axis = 0; axis < low.Length; axis++)
+                    (low[axis], high[axis]) = (Math.Min(low[axis], _low[box][axis]), Math.Max(high[axis], _high[box][axis]));
+            int branch = _branches.Count;
+            _branches.Add((low, high, from, to, 0));
+            if (to - from <= 8) return;
+            // Halved across the longest side.
+            int longest = 0;
+            for (int axis = 1; axis < low.Length; axis++)
+                if (high[axis] - low[axis] > high[longest] - low[longest]) longest = axis;
+            _order.AsSpan(from, to - from).Sort((a, b) => (_low[a][longest] + _high[a][longest]).CompareTo(_low[b][longest] + _high[b][longest]));
+            int half = (from + to) / 2;
+            Grow(from, half);
+            _branches[branch] = (low, high, from, to, _branches.Count);
+            Grow(half, to);
+        }
+
+        /// <summary>The numbers of the boxes the test holds for, rising.</summary>
+        public List<int> Find(Func<double[], double[], bool> holds)
+        {
+            var found = new List<int>();
+            if (_branches.Count > 0) Visit(0);
+            found.Sort();
+            return found;
+
+            void Visit(int branch)
+            {
+                var (low, high, from, to, second) = _branches[branch];
+                if (!holds(low, high)) return;
+                if (second > 0)
+                {
+                    Visit(branch + 1);
+                    Visit(second);
+                    return;
+                }
+                foreach (int box in _order.AsSpan(from, to - from))
+                    if (holds(_low[box], _high[box])) found.Add(box);
+            }
+        }
     }
 
     private readonly record struct Point((double X, double Y) Flat, double[] Space);
@@ -139,6 +201,7 @@ internal static class FamilyCombine
     private static Body Read(IReadOnlyList<GeoFace> faces, bool isVoid, Func<GeoFace, int> materialOf)
     {
         var body = new Body { Void = isVoid };
+        var (seenLow, seenHigh) = (new List<double[]>(), new List<double[]>());
         foreach (var face in faces)
         {
             if (face.OuterVertices is not { Count: >= 3 } outer) continue;
@@ -183,10 +246,13 @@ internal static class FamilyCombine
             foreach (var (a, b, c) in Triangles(polygon.Flat))
             {
                 var (p, q, r) = (Seen(corners[a]), Seen(corners[b]), Seen(corners[c]));
-                body.Triangles.Add((corners[a], corners[b], corners[c], Math.Min(p.X, Math.Min(q.X, r.X)), Math.Max(p.X, Math.Max(q.X, r.X)),
-                    Math.Min(p.Y, Math.Min(q.Y, r.Y)), Math.Max(p.Y, Math.Max(q.Y, r.Y))));
+                body.Triangles.Add((corners[a], corners[b], corners[c]));
+                seenLow.Add([Math.Min(p.X, Math.Min(q.X, r.X)), Math.Min(p.Y, Math.Min(q.Y, r.Y))]);
+                seenHigh.Add([Math.Max(p.X, Math.Max(q.X, r.X)), Math.Max(p.Y, Math.Max(q.Y, r.Y))]);
             }
         }
+        body.FaceBoxes = new([.. body.Faces.Select(face => face.Low)], [.. body.Faces.Select(face => face.High)]);
+        body.TriangleBoxes = new([.. seenLow], [.. seenHigh]);
         if (body.Faces.Count > 0 && body.Faces.TrueForAll(face => materialOf(face.Source) == materialOf(body.Faces[0].Source)))
             body.Style = body.Faces[0].Source;
         return body;
@@ -268,8 +334,8 @@ internal static class FamilyCombine
         for (int other = 0; other < bodies.Count; other++)
         {
             if (other == own || !Overlap(face.Low, face.High, bodies[other].Low, bodies[other].High)) continue;
-            foreach (var candidate in bodies[other].Faces)
-                if (Overlap(face.Low, face.High, candidate.Low, candidate.High)) near.Add((other, candidate));
+            foreach (int candidate in bodies[other].FaceBoxes.Find((low, high) => Overlap(face.Low, face.High, low, high)))
+                near.Add((other, bodies[other].Faces[candidate]));
         }
         // The face whose styles a piece takes that looks to a side from a point of the face.
         GeoFace? Style(double[] point, int side) => !bodies[own].Void && side > 0 ? face.Source : StyleAt(bodies,
@@ -409,11 +475,13 @@ internal static class FamilyCombine
         foreach (var ray in Rays)
         {
             bool odd = false, told = true;
-            foreach (var triangle in body.Triangles)
+            // Most triangles are nowhere near the first ray.
+            foreach (int number in ray == Rays[0]
+                         ? body.TriangleBoxes.Find((low, high) => !(x < low[0] - Aside || x > high[0] + Aside || y < low[1] - Aside
+                             || y > high[1] + Aside))
+                         : Enumerable.Range(0, body.Triangles.Count))
             {
-                // Most triangles are nowhere near the first ray.
-                if (ray == Rays[0] && (x < triangle.Left - Aside || x > triangle.Right + Aside || y < triangle.Down - Aside
-                        || y > triangle.Up + Aside)) continue;
+                var triangle = body.Triangles[number];
                 var (a, e1, e2) = (triangle.A, Minus(triangle.B, triangle.A), Minus(triangle.C, triangle.A));
                 var p = Cross(ray, e2);
                 double det = Dot(e1, p);
