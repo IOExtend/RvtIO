@@ -113,6 +113,90 @@ public class SheetComposerTests
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(null, false)]
+    public void Render_DraftingViewportDrawsItsDetailItemsInTheStoredOrder(bool? lineFirst, bool maskOverLine)
+    {
+        var sheet = Sheet(100, "S203", "Details");
+        var view = View(30, "Drafting", 0);
+        view.NativeRootClassName = "DBViewAnonDrafting";
+        view.ViewCrop = new(2, 3, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 4, 3, true);
+        var line = new Element
+        {
+            Id = 40, SerializedOwnerDbViewId = view.Id, NativeRootClassName = "CurveElem",
+            CategoryId = (int)BuiltInCategory.OST_Lines, Location = new() { StartPoint = [2, 3, 0], EndPoint = [4, 4, 0] },
+        };
+        var mask = new Element
+        {
+            Id = 41, SerializedOwnerDbViewId = view.Id, CategoryId = (int)BuiltInCategory.OST_DetailComponents,
+            Transform = new() { Origin = [2, 3, 0], BasisX = [1, 0, 0], BasisY = [0, 1, 0], BasisZ = [0, 0, 1] },
+            DetailSymbolFills = [new([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], -1, 0, 0, Masking: true)],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), view,
+                Viewport(31, sheet.Id, view.Id, 100, 120), line, mask],
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>(),
+            ViewDrawOrder = lineFirst is bool first
+                ? new Dictionary<int, IReadOnlyList<int>> { [view.Id] = first ? [line.Id, mask.Id] : [mask.Id, line.Id] }
+                : null,
+        });
+
+        string content = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages).Content;
+
+        int stroke = content.IndexOf("283.4646 340.1575 m 300.7446 348.7975 l S", StringComparison.Ordinal);
+        int fill = content.IndexOf("283.4646 340.1575 m 292.1046 340.1575 l 283.4646 348.7975 l", StringComparison.Ordinal);
+        Assert.True(stroke >= 0 && fill >= 0);
+        Assert.Equal(maskOverLine, fill > stroke);
+    }
+
+    [Fact]
+    public void Render_DraftingViewportWithOnlyADetailComponentKeepsItsTitle()
+    {
+        var sheet = Sheet(100, "S203", "Details");
+        var view = View(30, "Masked", 0);
+        view.Name = "Masked";
+        view.NativeRootClassName = "DBViewLegend";
+        view.ViewCrop = new(2, 3, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 4, 3, false);
+        var mask = new Element
+        {
+            Id = 41, SerializedOwnerDbViewId = view.Id, CategoryId = (int)BuiltInCategory.OST_DetailComponents,
+            Transform = new() { Origin = [2, 3, 0], BasisX = [1, 0, 0], BasisY = [0, 1, 0], BasisZ = [0, 0, 1] },
+            DetailSymbolFills = [new([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], -1, 0, 0, Masking: true)],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), view,
+                Viewport(31, sheet.Id, view.Id, 100, 120), mask],
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>(),
+        });
+
+        var pdf = SheetComposer.Render(document, sheet.Id);
+
+        if (pdf.Font is { } font)
+        {
+            string name = string.Concat("Masked".Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+            Assert.Contains($"<{name}> Tj ET", Assert.Single(pdf.Pages).Content);
+        }
+    }
+
+    [SkippableFact]
+    public void Read_LegendViewRetainsItsDetailDrawOrder()
+    {
+        const string file = "rme_advanced_sample_project.rvt";
+        string path = TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file);
+        var document = RvtDocument.Open(path);
+
+        var order = Assert.Contains(617787, document.RawData.ViewDrawOrder!);
+
+        // The view's lines come first and its six break lines, which mask the ends of those lines, come last.
+        Assert.Equal(58, order.Count);
+        Assert.Equal(618043, order[0]);
+        Assert.Equal([618108, 618109, 618110, 618111, 618112, 618113], order.TakeLast(6));
+    }
+
+    [Theory]
     [InlineData(false, false, 100, true)]
     [InlineData(true, false, 100, false)]
     [InlineData(false, true, 100, false)]

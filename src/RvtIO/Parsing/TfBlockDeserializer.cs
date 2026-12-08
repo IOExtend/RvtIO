@@ -119,6 +119,7 @@ internal static partial class TfBlockDeserializer
         internal List<PlanNoteLeader>? PlanNoteLeaders { get; set; }
         internal HashSet<int>? ViewHiddenElements { get; set; }
         internal HashSet<int>? ViewHiddenCategories { get; set; }
+        internal List<int>? ViewDrawOrder { get; set; }
         internal List<ViewFilterSetting>? ViewFilters { get; set; }
         internal ParameterFilter? ParameterFilter { get; set; }
         internal List<(int, int)>? ViewDesignOptions { get; set; }
@@ -810,11 +811,13 @@ internal static partial class TfBlockDeserializer
         var queue = new List<(ushort Cls, uint Id)>();
         cur.RootQueue = queue;
         var res = new NativeParams();
+        // A sheet is a drafting view; neither it nor a legend has model graphics of its own.
+        bool modelView = classId is 986 or 1005 or 1016, draftingView = classId is 993 or 995 or 1004;
         int breakFaces = -1, breakPlanes = -1;
         int propertyCurve = -1, dimensionLine = -1, linearFormat = -1, alternateLinearFormat = -1;
         int noteRtf = -1, noteLeaderStart = -1, noteLeaderEnd = -1;
         int viewHiddenElements = -1, viewHiddenCategories = -1, viewDisplay = -1, planRange = -1, viewDesignOptions = -1;
-        int viewFilterOverrides = -1;
+        int viewFilterOverrides = -1, viewDrawOrder = -1;
         HashSet<int>? viewFilterSettings = null;
         var parameterFilter = classId == 2892 ? new ParameterFilterReader() : null;
         int contourLabels = -1;
@@ -825,12 +828,12 @@ internal static partial class TfBlockDeserializer
         }
         try
         {
-            if (classId is 986 or 1005 or 1016 or 1829 or 3070 or 837 or 2335 or 174 or 3971 or 3927)
+            if (modelView || draftingView || classId is 1829 or 3070 or 837 or 2335 or 174 or 3971 or 3927)
             {
                 foreach (var f in fields)
                 {
                     int next = queue.Count;
-                    if (classId is 986 or 1005 or 1016
+                    if ((modelView || draftingView)
                         && f is { Declaring: 108, Name: "m_explicitlyHiddenElements", Type: 14, Mods: 80, Ref: 20 })
                         res.ViewHiddenElements = ReadViewIdSet(cur);
                     else
@@ -863,11 +866,14 @@ internal static partial class TfBlockDeserializer
                         noteLeaderStart = next;
                         noteLeaderEnd = queue.Count;
                     }
-                    if (classId is 986 or 1005 or 1016 && queue.Count == next + 1)
+                    if ((modelView || draftingView) && queue.Count == next + 1
+                        && f is { Declaring: 108, Name: "m_oHiddenElementsViewSettings" } && queue[next].Cls == 2160)
+                        viewHiddenElements = next;
+                    if (draftingView && queue.Count == next + 1 && queue[next].Cls == 1216
+                        && f is { Declaring: 108, Name: "m_pDetailDrawOrderMgr" })
+                        viewDrawOrder = next;
+                    if (modelView && queue.Count == next + 1)
                     {
-                        if (f is { Declaring: 108, Name: "m_oHiddenElementsViewSettings" }
-                            && queue[next].Cls == 2160)
-                            viewHiddenElements = next;
                         if (f is { Declaring: 108, Name: "m_oDesignOptionViewSettings" } && queue[next].Cls == 1083)
                             viewDesignOptions = next;
                         if (f is { Declaring: 108, Name: "m_oFilterOverrides" } && queue[next].Cls == 1886)
@@ -878,7 +884,7 @@ internal static partial class TfBlockDeserializer
                             && queue[next].Cls == 2974)
                             planRange = next;
                     }
-                    if (classId is 986 or 1005 or 1016
+                    if ((modelView || draftingView)
                         && f is { Declaring: 108, Name: "m_oaDrawFilters", Type: 14, Mods: 81 })
                     {
                         for (int i = next; i < queue.Count; i++)
@@ -997,6 +1003,17 @@ internal static partial class TfBlockDeserializer
                             {
                                 if (field is { Declaring: 2160, Name: "m_hiddenElements", Type: 14, Mods: 80, Ref: 20 })
                                     (res.ViewHiddenElements ??= []).UnionWith(ReadViewIdSet(cur));
+                                else
+                                    ReadField(cur, field, queue, 1, null);
+                            }
+                            continue;
+                        }
+                        if (qi == viewDrawOrder)
+                        {
+                            foreach (var field in qf)
+                            {
+                                if (field is { Declaring: 1216, Name: "m_aDrawOrder", Type: 14, Mods: 80, Ref: 20 })
+                                    res.ViewDrawOrder = ReadViewIdList(cur);
                                 else
                                     ReadField(cur, field, queue, 1, null);
                             }

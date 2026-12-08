@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Print the filled regions and detail components of drafting and legend viewports, in the draw order the view stores, so
+  that masking regions hide the lines under them.
 - End every printed line with a round cap, as Revit's PDF export does: line ends and corners close, and the short strokes
   of a hatch read as dots of the right size.
 - Draw the center lines of pipes in Fine sections and elevations in their saved line style, and a cross on a pipe seen

@@ -14,20 +14,26 @@ internal static class FilledRegions
     internal static void Draw(PdfPage page, RvtDocument document, Element view, double scale,
         double originX, double originY, double minX, double minY,
         (double X0, double Y0, double X1, double Y1)? crop = null,
-        IReadOnlyList<DetailAnnotations.BreakLine>? breaks = null)
+        IReadOnlyList<DetailAnnotations.BreakLine>? breaks = null, ViewCropFrame? plane = null,
+        IReadOnlyList<Element>? only = null, Action<double, double>? drawn = null)
     {
-        if (view.ViewOrigin is not { Length: 3 } origin || view.ViewHorizontalDirection is not { Length: 3 } right
-            || view.ViewVerticalDirection is not { Length: 3 } up || document.RawData.FillPatterns is not { } patterns)
+        // A drafting view stores no directions of its own, so its crop frame gives the plane.
+        double[]? planeOrigin = plane == null ? view.ViewOrigin : [plane.OriginX, plane.OriginY, plane.OriginZ];
+        if (planeOrigin is not { Length: 3 } origin
+            || (plane?.Right ?? view.ViewHorizontalDirection) is not { Length: 3 } right
+            || (plane?.Up ?? view.ViewVerticalDirection) is not { Length: 3 } up
+            || document.RawData.FillPatterns is not { } patterns)
             return;
 
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
         double anchorX = ToX(origin), anchorY = ToY(origin);
         int clips = 0;
-        foreach (var element in document.Elements)
+        IEnumerable<Element> source = (IEnumerable<Element>?)only ?? document.Elements;
+        foreach (var element in source)
             if (element.RepeatingDetail is { } detail && Visible(element))
                 DrawRepeatingDetail(detail);
 
-        foreach (var element in document.Elements)
+        foreach (var element in source)
         {
             if (element.FilledRegionSketch is not { } region || !Visible(element)
                 || document.GetElement(element.TypeId)?.FilledRegionStyle is not { } style
@@ -42,6 +48,7 @@ internal static class FilledRegions
             if (rings == null) continue;
 
             EnsureClips();
+            Report(rings);
 
             if (style.Masking) page.FillPolygons(rings, new(1, 1, 1), evenOdd: true);
             if (background != null) DrawHatch(rings, background, Color(style.BackgroundColor));
@@ -56,7 +63,7 @@ internal static class FilledRegions
             }
         }
 
-        foreach (var element in document.Elements)
+        foreach (var element in source)
         {
             if (element.DetailSymbolFills == null && element.DetailSymbolLines == null || !Visible(element)
                 || breaks?.Any(detail => detail.ElementId == element.Id) == true
@@ -155,6 +162,7 @@ internal static class FilledRegions
                 {
                     var translated = rings.Select(ring => (IReadOnlyList<(double X, double Y)>)ring.Select(p =>
                         (p.X + copy * dx, p.Y + copy * dy)).ToArray()).ToList();
+                    Report(translated);
                     if (fill.Masking) page.FillPolygons(translated, new(1, 1, 1), evenOdd: true);
                     if (grids != null) DrawHatch(translated, grids, color);
                 }
@@ -200,8 +208,17 @@ internal static class FilledRegions
             for (int i = 1; i < points.Length; i++)
                 length += Math.Sqrt(Math.Pow(points[i].X - points[i - 1].X, 2) + Math.Pow(points[i].Y - points[i - 1].Y, 2));
             EnsureClips();
+            Report([points]);
             page.DrawRoundDashedPolyline(points, width,
                 dashes.Length == 0 ? dashes : LinePatterns.FitEndpointDashes(length * 72 / 25.4, dashes), Color(style.Color));
+        }
+
+        void Report(IEnumerable<IReadOnlyList<(double X, double Y)>> outlines)
+        {
+            if (drawn == null) return;
+            foreach (var outline in outlines)
+                foreach (var (x, y) in outline)
+                    drawn(x, y);
         }
 
         void DrawHatch(List<IReadOnlyList<(double X, double Y)>> rings,

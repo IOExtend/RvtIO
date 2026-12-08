@@ -309,6 +309,8 @@ namespace RvtIO.Model
             string? DownText, double CapHeight, double TextX, double TextY, bool OpaqueText);
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenElements { get; set; }
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenCategories { get; set; }
+        /// <summary>The detail items of each drafting or legend view from back to front, as the view stores them.</summary>
+        internal IReadOnlyDictionary<int, IReadOnlyList<int>>? ViewDrawOrder { get; set; }
         /// <summary>The filters each view lists, in the stored order, with whether the view shows what they select.</summary>
         internal IReadOnlyDictionary<int, IReadOnlyList<ViewFilterSetting>>? ViewFilters { get; set; }
         /// <summary>The view filters of the file (ParameterFilterElement) by element id, those whose stored rules were read completely.</summary>

@@ -137,6 +137,11 @@ Filled polylines and planar fills use their saved colors. Continuous CAD hatches
 saved grid spacing and origin and are clipped to the face boundaries, including holes.
 Nested CAD blocks keep their saved transforms when placed in the viewport.
 
+A drafting or legend viewport also prints its filled regions and the fills and lines of its detail components.
+They and the detail lines are drawn from back to front in the order the view stores, so a masking region of a
+component hides the lines drawn before it. Without a stored order the filled items go under the lines.
+Elements and categories that the drafting or legend view hides are left out.
+
 ## Legends and sheet notes
 
 Placed legend views print their detail curves and supported text notes using the viewport offset, model scale

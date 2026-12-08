@@ -40,10 +40,26 @@ public static partial class SheetComposer
             || !double.IsFinite(frame.X + frame.Y + frame.Width + frame.Height))) return null;
         bool clipping = false;
 
-        foreach (var element in document.Elements)
+        // The view stores its detail items from back to front, so that a masking region hides the lines before it.
+        // An item the list does not name goes under the others when it is filled and over them when it is a line.
+        var drawOrder = new Dictionary<int, int>();
+        foreach (var id in document.RawData.ViewDrawOrder?.GetValueOrDefault(view.Id) ?? [])
+            drawOrder.TryAdd(id, drawOrder.Count);
+        var owned = document.Elements.Where(element => element.OwnerViewId == view.Id)
+            .OrderBy(element => drawOrder.TryGetValue(element.Id, out int place) ? place
+                : IsDetailItem(element) ? -1 : int.MaxValue);
+
+        foreach (var element in owned)
         {
-            if (element.OwnerViewId != view.Id || hiddenElements?.Contains(element.Id) == true
+            if (hiddenElements?.Contains(element.Id) == true
                 || element.CategoryId is int category && hiddenCategories?.Contains(category) == true) continue;
+            if (!sheetOwned && IsDetailItem(element))
+            {
+                FilledRegions.Draw(page, document, view, scale, paperX, paperY, 0, 0,
+                    crop.Active ? CropContentRect(crop) : null, plane: crop, only: [element],
+                    drawn: (x, y) => Include(x, y, 0));
+                continue;
+            }
             if (element.RootClassName == "ImportInstance")
             {
                 DrawDraftingImport(page, document, element, scale, Project, BeginCurve, Include, hiddenCategories);
@@ -235,5 +251,8 @@ public static partial class SheetComposer
         }
 
         static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+        static bool IsDetailItem(Element element) => element.FilledRegionSketch != null
+            || element.RepeatingDetail != null || element.DetailSymbolFills != null || element.DetailSymbolLines != null;
     }
 }

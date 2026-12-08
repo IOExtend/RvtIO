@@ -6635,6 +6635,8 @@ internal static partial class ElementBuilder
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenElements!);
             rvtInfo.ViewHiddenCategories = state.NativeParams.Where(entry => entry.Value.ViewHiddenCategories != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenCategories!);
+            rvtInfo.ViewDrawOrder = state.NativeParams.Where(entry => entry.Value.ViewDrawOrder is { Count: > 0 })
+                .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<int>)entry.Value.ViewDrawOrder!);
             rvtInfo.ViewFilters = state.NativeParams.Where(entry => entry.Value.ViewFilters is { Count: > 0 })
                 .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<ViewFilterSetting>)entry.Value.ViewFilters!);
             rvtInfo.ParameterFilters = state.NativeParams.Where(entry => entry.Value.ParameterFilter != null)
