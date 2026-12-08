@@ -117,7 +117,8 @@ after checking it against the file. The overload that accepts a `MeshSet` uses t
 The members of a combination keep the 18 facets Revit itself draws them with. Faces are checked against the facets stored
 in the file.
 
-A family is computed only when it is made of extrusions whose profiles are straight sides along the axes of the family and
+A family is computed only when it is made of extrusions whose profiles are straight sides in the plane of the sketch (the ends
+of a side that runs along no axis of the family must each be held, and no angular dimension may measure it) and
 arcs whose ends lie on the axes through their centre, a whole number of quarter turns, and whose centre and radius the family fixes (a circle is two such arcs, or one closed arc),
 and of revolutions of a whole turn whose profile is closed loops of straight lines about a line of the sketch along an axis of
 its plane (each surface is cut into 18 facets; a revolution of an arc or a part of a turn is not computed),

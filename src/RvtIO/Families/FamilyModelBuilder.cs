@@ -64,6 +64,12 @@ internal static class FamilyModelBuilder
     private static int? Direction(FamilySketchLine line) =>
         line.IsStraight ? AxisOf([.. Enumerable.Range(0, 3).Select(axis => line.End[axis] - line.Start[axis])]) : null;
 
+    /// <summary>Whether a line of a sketch square to <paramref name="normal"/> is straight, runs along no axis and stays in the
+    /// plane of the sketch.</summary>
+    private static bool Slants(FamilySketchLine line, int normal) => line.IsStraight && Direction(line) == null
+        && Math.Abs(line.End[normal] - line.Start[normal]) <= Tolerance
+        && Math.Abs(line.End[(normal + 1) % 3] - line.Start[(normal + 1) % 3]) > Tolerance;
+
     /// <summary>The way a path that is one arc leaves the end the sketch holds at an angle, and the way to the centre of the arc
     /// across that, for an arc in a plane square to <paramref name="normal"/>. <paramref name="turn"/> is the sign of the normal of
     /// its frame (x crossed with y) along that axis, <paramref name="runs"/> the sign of its end angle less its start angle,
@@ -151,7 +157,7 @@ internal static class FamilyModelBuilder
             (records.Revolutions ?? []).ToDictionary(revolution => revolution.Id);
         private readonly Dictionary<int, FamilyCombinationRecord> _combinations =
             (records.Combinations ?? []).ToDictionary(combination => combination.Id);
-        // Lines of the profile of a revolution that run along no axis: their ends are places the joins of the profile fix.
+        // Lines of the profiles that run along no axis: their ends are places the joins of the profile fix.
         private HashSet<int> _slanted = [];
         private readonly List<Node> _nodes = [];
         private readonly Dictionary<object, int> _keys = [];
@@ -197,8 +203,9 @@ internal static class FamilyModelBuilder
                 if (sweep.PathHost is { } host && _profilePlanes.ContainsKey(host.ElementId)) throw Unsupported($"sketch plane of {sweep.Id}");
             CheckCombinations();
             CheckImports();
-            _slanted = _revolutions.Values.SelectMany(revolution => revolution.Loops.SelectMany(loop => loop))
-                .Select(curve => _lines[curve.LineId]).Where(line => Direction(line) == null).Select(line => line.Id).ToHashSet();
+            _slanted = _extrusions.Values.SelectMany(Curves).Concat(_revolutions.Values.SelectMany(Curves))
+                .Concat(_sweeps.Values.SelectMany(Curves)).Where(line => line.Arc == null && Direction(line) == null)
+                .Select(line => line.Id).ToHashSet();
             // An arc of the path of a sweep holds its ends where they join, as an arc of a profile does.
             var arcs = _extrusions.Values.SelectMany(Curves).Concat(_revolutions.Values.SelectMany(Curves))
                 .Concat(_sweeps.Values.SelectMany(Curves)).Concat(_sweeps.Values.SelectMany(PathCurves))
@@ -271,8 +278,8 @@ internal static class FamilyModelBuilder
                 throw Unsupported($"curve {_equations[assumed].Source}");
         }
 
-        /// <summary>The axis of an extrusion whose profile is straight lines along the two other axes and quarter-turn arcs
-        /// about points of the plane of the sketch.</summary>
+        /// <summary>The axis of an extrusion whose profile is straight lines in the plane of the sketch and quarter-turn arcs
+        /// about points of that plane.</summary>
         private int CheckProfile(FamilyExtrusionRecord extrusion)
         {
             if (AxisOf(extrusion.PlaneNormal) is not int axis) throw Unsupported($"sketch plane of {extrusion.Id}");
@@ -305,7 +312,7 @@ internal static class FamilyModelBuilder
                             _unheldEnds.Add((line.Id, HeldEnds(line)[0] ? 1 : 0));
                         }
                     }
-                    else if (Direction(line) is not int along || along == axis) throw Unsupported($"curve {line.Id}");
+                    else if (Direction(line) is int along ? along == axis : !Slants(line, axis)) throw Unsupported($"curve {line.Id}");
                 }
             }
             if (extrusion.Loops.Count == 0) throw Unsupported($"profile of {extrusion.Id}");
@@ -697,7 +704,7 @@ internal static class FamilyModelBuilder
             .Select(j => (First: (j.LineId, j.End), Second: (j.OtherLineId, j.OtherEnd)))
             .Select(pair => pair.First.CompareTo(pair.Second) < 0 ? pair : (pair.Second, pair.First)).Distinct().Count();
 
-        // A curve of the profile of a sweep: a line along an axis of its plane, or a quarter arc that the sketch cannot turn.
+        // A curve of the profile of a sweep: a straight line in its plane, or a quarter arc that the sketch cannot turn.
         private void CheckSwept(FamilySweepRecord sweep, FamilySketchLine line, int across)
         {
             if (!(Math.Abs(line.Start[across] - sweep.ProfileOrigin[across]) <= Tolerance
@@ -705,7 +712,7 @@ internal static class FamilyModelBuilder
                 throw Unsupported($"curve {line.Id}");
             if (line.Arc == null)
             {
-                if (Direction(line) is not int along || along == across) throw Unsupported($"curve {line.Id}");
+                if (Direction(line) is int along ? along == across : !Slants(line, across)) throw Unsupported($"curve {line.Id}");
                 return;
             }
             Shape(line, across);
@@ -1316,7 +1323,7 @@ internal static class FamilyModelBuilder
                 }
                 if (_slanted.Contains(line.Id) || _slanted.Contains(other.Id))
                 {
-                    // The ends of a slanted line of a revolution are the places its neighbours put them.
+                    // The ends of a slanted line are the places its neighbours put them.
                     if (joint.End is not (0 or 1) || joint.OtherEnd is not (0 or 1)) throw Unsupported($"join of curve {line.Id}");
                     for (int axis = 0; axis < 3; axis++)
                         Merge(Slot(line, joint.End, axis), Slot(other, joint.OtherEnd, axis), line.Id);
@@ -1560,15 +1567,22 @@ internal static class FamilyModelBuilder
         {
             var profiles = FormSketches();
             var sketches = profiles.Concat(modelLines.Select(id => _lines[id].SketchId)).ToHashSet();
+            // The profiles of extrusions and sweeps that have a slanted line.
+            var slanted = _extrusions.Values.SelectMany(Curves).Concat(_sweeps.Values.SelectMany(Curves))
+                .Where(line => _slanted.Contains(line.Id)).Select(line => line.SketchId).ToHashSet();
             foreach (var group in records.Constraints.Where(c => sketches.Contains(c.SketchId))
                 .GroupBy(c => (c.SketchId, c.ClassName)))
             {
                 var (sketch, name) = group.Key;
                 // Why each may stay: point-point is the join of two curves (read in Join), horizontal/vertical is the axis a
                 // line keeps (Direction), perpendicular lines is the corner of two axis lines; an arc end angle holds the end
-                // of an arc where it is, and each arc of a profile is checked for it in CheckProfile.
-                bool known = name is "VarSketchPPConstrObj" or "VarSketchHorVerConstrObj" or "VarSketchArcEndAngleConstrObj"
-                    or "VarSketchLSegPerpToLSegConstrObj"
+                // of an arc where it is, and each arc of a profile is checked for it in CheckProfile. Beside a slanted line
+                // that corner may be of slanted lines, which the model does not keep, and a horizontal/vertical one must name
+                // a line along an axis.
+                bool known = name is "VarSketchPPConstrObj" or "VarSketchArcEndAngleConstrObj"
+                    || name == "VarSketchLSegPerpToLSegConstrObj" && !slanted.Contains(sketch)
+                    || name == "VarSketchHorVerConstrObj" && (!slanted.Contains(sketch)
+                        || group.All(c => c.CurveId is int id && _lines.TryGetValue(id, out var held) && Direction(held) != null))
                     // Each holds the end of an arc of a path tangent to a line, which CheckPathArc has looked at. A constraint names
                     // no line, so they are known to hold those ends only where every join of an arc to a line has one of its own.
                     || name == TangentJoin && _tangentSketches.Contains(sketch) && group.Count() == TangentJoins(sketch)

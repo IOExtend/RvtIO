@@ -61,8 +61,9 @@ internal sealed record FamilySketchLine(int Id, int SketchId, bool IsStraight, d
 /// <summary>End <c>End</c> of a curve joins end <c>OtherEnd</c> of another; <c>OtherEnd</c> -1: it lies on that curve.</summary>
 internal sealed record FamilySketchJoint(int LineId, int End, int OtherLineId, int OtherEnd);
 
-/// <summary>The class of a constraint object of the solver of a sketch.</summary>
-internal sealed record FamilySketchConstraint(int SketchId, string ClassName);
+/// <summary>The class of a constraint object of the solver of a sketch. <c>CurveId</c> is the curve a horizontal or vertical
+/// one holds, where it is read (null for any other, and for a sketch with points).</summary>
+internal sealed record FamilySketchConstraint(int SketchId, string ClassName, int? CurveId = null);
 
 /// <summary>A reference plane, a level or a host element. A host has no plane of its own: <c>Origin</c> and <c>Normal</c>
 /// are empty, and <c>Faces</c> are the planar faces of its stored geometry.</summary>

@@ -190,9 +190,45 @@ public class FamilyModelBuilderTests
             "unsupported-construct", "41");
 
     [Fact]
-    public void ASlantedLineIsUnsupported() =>
-        AssertRefused(SyntheticFamily.Leaf().WithLine(41, line => line with { End = [1.5, -0.4, 0] }),
-            "unsupported-construct", "41");
+    public void ASlantedSideFollowsWhatHoldsItsEnds()
+    {
+        var (corners, _, _) = Shape(Trapezoid(), 4, 2);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (1.5, 0.5), (-2, 0.5)], corners);
+    }
+
+    [Fact]
+    public void ASlantedSideNothingHoldsAtAnEndLeavesTheShapeUnderdetermined() =>
+        Assert.Equal("underdetermined", Solve(Trapezoid().Without(36), 4).Refusal?.Code);
+
+    // A right angle, or a horizontal or vertical constraint that does not name a line along an axis, would hold the slanted
+    // side in a way the model does not keep.
+    [Theory]
+    [InlineData("VarSketchLSegPerpToLSegConstrObj", null)]
+    [InlineData("VarSketchHorVerConstrObj", null)]
+    [InlineData("VarSketchHorVerConstrObj", 42)]
+    public void AConstraintThatMayHoldASlantedSideIsRefused(string name, int? curve)
+    {
+        var records = Trapezoid();
+
+        AssertRefused(records with { Constraints = [.. records.Constraints, new(40, name, curve)] },
+            "unrecognized-reference", $"{name} of sketch 40");
+    }
+
+    [Fact]
+    public void ALineThatLeavesThePlaneOfTheSketchIsUnsupported() =>
+        AssertRefused(SyntheticFamily.Leaf().WithLine(42, line => line with { End = [1.5, 0.5, 0.2] }),
+            "unsupported-construct", "42");
+
+    // The leaf with its back side shorter at the right: the end of the lower side stays on the right plane, and the end of the
+    // upper side is half a foot from it, so the side between them is slanted.
+    internal static FamilyRecords Trapezoid() => SyntheticFamily.Leaf().Without(31)
+        .WithLine(42, line => line with { End = [1.0, 0.5, 0] }).WithLine(43, line => line with { Start = [1.0, 0.5, 0] })
+        .Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (41, 0, 1)))
+        .Add(SyntheticFamily.Linear(36, 0, 12, [(43, 0, 0), (3, 0, -1)], [1], [-1], [0.5])) with
+        {
+            Constraints = [new(40, "VarSketchPPConstrObj"), new(40, "VarSketchHorVerConstrObj", 41)],
+        };
 
     [Fact]
     public void ASlantedDimensionIsUnsupported()

@@ -763,7 +763,7 @@
 
   // The faces that pieces of one plane make: the sides two of them share, run both ways, go, and what is left runs round the
   // faces and their holes.
-  const joinedFaces = ({ axis, way, pieces }) => {
+  const joinedFaces = ({ normal, pieces }) => {
     const sides = [];
     for (const piece of pieces) {
       for (let i = 0; i < piece.length; i++) {
@@ -785,6 +785,9 @@
       }
       rings.push(ring);
     }
+    // Seen along the largest part of the normal the plane is flattened, not folded.
+    const axis = [1, 2].reduce((best, i) => (Math.abs(normal[i]) > Math.abs(normal[best]) ? i : best), 0);
+    const way = Math.sign(normal[axis]);
     const flat = rings.map((ring) => ring.map((point) => [point[(axis + 1) % 3], point[(axis + 2) % 3]]));
     const areas = flat.map(areaOfProfile);
     const inside = nesting(flat);
@@ -792,8 +795,6 @@
     // A hole is of the smallest face round it.
     const holeOf = rings.map((_, ring) => ring).filter((ring) => !outer.includes(ring))
       .map((hole) => [hole, outer.filter((ring) => inside[ring][hole]).sort((a, b) => Math.abs(areas[a]) - Math.abs(areas[b]))[0]]);
-    const normal = [0, 0, 0];
-    normal[axis] = way;
     return outer.map((ring) => {
       const holes = holeOf.filter(([, of]) => of === ring).map(([hole]) => rings[hole]);
       return { key: SWEEP_KEY, outer: rings[ring], inner: holes.length > 0 ? holes : null, normal };
@@ -856,18 +857,19 @@
           const length = Math.sqrt(a * a + b * b);
           const quad = [sweepEnd(sweep, positions, segment, true, p), sweepEnd(sweep, positions, segment, true, q),
             sweepEnd(sweep, positions, segment, false, q), sweepEnd(sweep, positions, segment, false, p)];
+          const normal = [0, 0, 0];
+          // Across a side along an axis the part of the normal stays +0, not -0.
+          if (b !== 0) normal[side] = way * b / length;
+          if (a !== 0) normal[sweep.normal] = -a / length;
           if (sweep.arcs !== null && sweep.arcs[loop][segments[i]] !== null) {
-            const normal = [0, 0, 0];
-            normal[side] = way * b / length;
-            normal[sweep.normal] = -a / length;
             curved.push({ key: SWEEP_KEY, outer: quad, inner: null, normal });
             continue;
           }
-          // A line of the profile along one of its axes sweeps a plane across the other.
-          const [axis, facing, at] = Math.abs(b) <= Math.abs(a)
-            ? [sweep.normal, -Math.sign(a), p[1]] : [side, way * Math.sign(b), quad[0][side]];
-          let plane = planes.find((held) => held.axis === axis && held.way === facing && Math.abs(held.at - at) <= TOLERANCE);
-          if (plane === undefined) planes.push(plane = { axis, way: facing, at, pieces: [] });
+          // A line of the profile sweeps a plane along each leg: the one it sweeps level with the plane of the path is the
+          // same along all of them.
+          const at = normal[0] * quad[0][0] + normal[1] * quad[0][1] + normal[2] * quad[0][2];
+          let plane = planes.find((held) => samePoint(held.normal, normal) && Math.abs(held.at - at) <= TOLERANCE);
+          if (plane === undefined) planes.push(plane = { normal, at, pieces: [] });
           plane.pieces.push(quad);
         }
       });
