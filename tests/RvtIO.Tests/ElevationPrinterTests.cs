@@ -11020,6 +11020,42 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(2, true, false, 6)]
+    [InlineData(3, true, false, 6)]
+    [InlineData(3, false, false, 0)]
+    [InlineData(3, true, true, 0)]
+    public void Collect_CrossesACableTrayThatAMediumOrFineSectionCuts(
+        int detail, bool crossesPlane, bool hidden, int strokes)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int rise = (int)BuiltInCategory.OST_CableTrayRiseDrop;
+        double x = crossesPlane ? 11 : 9;
+        var tray = QuadWall(601, [[x, -1, 1], [x, 1, 1], [x, 1, 2], [x, -1, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_CableTray);
+        tray.Geometry!.Faces[0].PlaneSurface = true;
+        tray.CarrierStrokes = [new([x, 0, 1.5], [8, 0, 1.5], -1)];
+        var document = Document(view, tray, QuadWall(602, [[7, -3, 0], [7, 3, 0], [7, 3, 5], [7, -3, 5]], [1, 0, 0]));
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = (rise, -1, 1, 1, 0x7f00, -3000010),
+        };
+        if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [rise] };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        // The outline and both diagonals, in the rise symbol's own line style.
+        var marks = content.Edges.Where(edge => edge.CategoryId == rise).ToList();
+        Assert.Equal(strokes, marks.Count);
+        Assert.All(marks, edge => Assert.Equal(70, edge.ViewLineStyleId));
+        Assert.Equal(strokes == 0 ? 0 : 2, marks.Count(edge =>
+            Math.Abs(Math.Abs(edge.X2 - edge.X1) - 2 * FeetToMillimetres) < 1e-6
+            && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - FeetToMillimetres) < 1e-6));
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_DuctTerminal, true, 4)]
     // Seen from behind, the face is not drawn; other categories keep dropping a face seen this steeply.
     [InlineData(BuiltInCategory.OST_DuctTerminal, false, 0)]

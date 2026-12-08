@@ -761,6 +761,9 @@ rectangular branch draw from the host axis using the saved branch width and fitt
 Flexible ducts in these views use the Hermite spline of their saved drive curve, with the
 Flex Ducts projection pen. The spline follows the near and far planes of the view and its
 projected strokes remain visible through the halftone architectural context.
+Medium and Fine sections keep the bodies and mark the cut end of a rectangular duct with its diagonals. The
+cut end of a cable tray prints its outline and both diagonals in the line style and color of the tray's rise
+symbol subcategory.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than their pens (in an elevation the mean of the projection pens of their
