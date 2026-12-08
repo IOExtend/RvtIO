@@ -10277,14 +10277,19 @@ public class ElevationPrinterTests
     [InlineData(8, true, true)]
     [InlineData(8, false, false)]
     [InlineData(32, true, false)]
-    public void DrawContent_FadesEngineeringContextOnlyInHiddenLineSections(int discipline, bool hiddenLine, bool faded)
+    [InlineData(4, true, true, BuiltInCategory.OST_StairsRailing)]
+    [InlineData(4, true, true, BuiltInCategory.OST_RailingTopRail)]
+    [InlineData(4, true, true, BuiltInCategory.OST_GenericModel)]
+    [InlineData(4, false, false, BuiltInCategory.OST_GenericModel)]
+    public void DrawContent_FadesEngineeringContextOnlyInHiddenLineSections(int discipline, bool hiddenLine, bool faded,
+        BuiltInCategory context = BuiltInCategory.OST_Walls)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
-        const int wallCategory = (int)BuiltInCategory.OST_Walls;
+        int wallCategory = (int)context;
         const int fixtureCategory = (int)BuiltInCategory.OST_LightingFixtures;
-        var wall = QuadWall(600, [[9, -4, 0], [9, -1, 0], [9, -1, 4], [9, -4, 4]], [1, 0, 0]);
+        var wall = QuadWall(600, [[9, -4, 0], [9, -1, 0], [9, -1, 4], [9, -4, 4]], [1, 0, 0], wallCategory);
         var fixture = QuadWall(601, [[9, 1, 0], [9, 4, 0], [9, 4, 4], [9, 1, 4]],
             [1, 0, 0], fixtureCategory);
         var document = Document(view, wall, fixture);
@@ -10303,7 +10308,8 @@ public class ElevationPrinterTests
         ElevationPrinter.DrawContent(page, content, 50, 10, 10, 0.82, document, unshadedHiddenLine: hiddenLine);
 
         Assert.Equal(faded, page.Content.Contains("1.25 w\n0 G\n1 0.6667 0.6667 RG", StringComparison.Ordinal));
-        Assert.Matches(@"(?m)^1\.25 w\n0 G\n[0-9.]+ [0-9.]+ m ", page.Content);
+        // The fixture stays black: a stroke with no colour of its own after the black state.
+        Assert.Matches(@"(?m)^[0-9.]+ w\n0 G\n[0-9.]+ [0-9.]+ m ", page.Content);
     }
 
     [Theory]
@@ -11291,6 +11297,39 @@ public class ElevationPrinterTests
             Add(element, BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, StorageType.Integer, 1);
             return element;
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Collect_HidesWhatStandsBehindACutSlabWithAnOpeningInAnEngineeringSection(bool detail)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 3, 3, true);
+        view.ViewCrop = crop;
+        var slab = new Element
+        {
+            Id = 901, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = ZoneBox(-1, 0, -2, 2), BoundingBox = [8, -2, -1, 12, 2, 0],
+        };
+        // An opening behind the section plane, clear of the cut.
+        slab.Geometry.Faces[0].InnerVertices = [[[8.5, -0.5, -1], [8.5, 0.5, -1], [9.5, 0.5, -1], [9.5, -0.5, -1]]];
+        slab.Geometry.Faces[1].InnerVertices = [[[8.5, -0.5, 0], [9.5, -0.5, 0], [9.5, 0.5, 0], [8.5, 0.5, 0]]];
+        // A post standing on the slab behind the cut, its foot let into it.
+        var post = QuadWall(902, [[9, 1, -0.5], [9, 1.5, -0.5], [9, 1.5, 1], [9, 1, 1]], [1, 0, 0],
+            (int)BuiltInCategory.OST_StairsRailing);
+        var document = Document(view, slab, post);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: detail,
+            cropWindow: detail ? SheetComposer.CropContentRect(crop) : null, viewportScale: 50)!;
+
+        var edges = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_StairsRailing).ToList();
+        Assert.NotEmpty(edges);
+        Assert.Equal(0, edges.Min(edge => Math.Min(edge.Y1, edge.Y2)), 6);
     }
 
     private static GeometryData ZoneBox(double bottom, double top, double a, double b)

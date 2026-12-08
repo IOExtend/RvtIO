@@ -11,6 +11,8 @@ API between minor releases.
 - Draw the center lines of pipes in Fine sections and elevations in their saved line style, and a cross on a pipe seen
   end-on, as long each way as its nominal diameter. A shaded view prints the line over a pipe as a hairline.
 - Leave the pipe and duct symbols out of a view that does not display the model.
+- Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
+  sections, like the walls and floors, and hide what stands behind a cut floor there, openings in the floor or not.
 - Keep the surface pattern of a wall that runs at an angle to an elevation: its far side no longer paints over the
   side towards the view.
 - Keep the edges of a round duct, pipe or fixture that its own facets used to hide in a section or elevation, such as

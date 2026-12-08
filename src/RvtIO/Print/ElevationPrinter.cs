@@ -1362,6 +1362,11 @@ public static partial class ElevationPrinter
                             DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V,
                                 floorViewOrigin, layerBoundaries, penWidth: 0.1);
                 }
+                // An engineering section hides what stands behind a cut slab, with openings in the slab or without.
+                if (engineeringHiddenLine && cutFaces != null && categoryId == (int)BuiltInCategory.OST_Floors
+                    && ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V, allowUncutCurvedPatches: true)
+                        is { } slabCaps)
+                    cutFaces.AddRange(slabCaps);
                 if (rings.Count > 0)
                 {
                     if (layeredRoofCut) roofCutRings = rings;
@@ -7389,9 +7394,10 @@ public static partial class ElevationPrinter
                 page.ResetDash();
                 continue;
             }
-            bool halftone = content.EngineeringHiddenLine && edge.CategoryId is ((int)BuiltInCategory.OST_Walls
-                    or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_StructuralColumns
-                    or (int)BuiltInCategory.OST_CurtainWallPanels or (int)BuiltInCategory.OST_CurtainWallMullions)
+            // An engineering view prints the building around the services in halftone.
+            bool halftone = content.EngineeringHiddenLine && (IsShadedElectricalBackground(edge.CategoryId)
+                    || IsRailingCategory(edge.CategoryId) || IsStairBodyCategory(edge.CategoryId)
+                    || edge.CategoryId == (int)BuiltInCategory.OST_StairsRailingBaluster)
                 || content.ShadedElectricalView && IsShadedElectricalBackground(edge.CategoryId);
             if (halftone || content.ShadedElectricalView)
             {
