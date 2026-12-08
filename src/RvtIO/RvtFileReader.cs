@@ -3212,8 +3212,17 @@ public partial class RvtFileReader
             RecordFillPattern(state, seg, bs, ds, cls, eid);
             if (cls == 1471 && TfBlockDeserializer.ExtractViewDatumExtents(seg, bs, ds, cls) is { } datumExtents)
             {
-                var previous = state.DatumExtents.GetValueOrDefault(datumExtents.ViewId);
-                state.DatumExtents[datumExtents.ViewId] = (previous.BlockCount + 1, datumExtents);
+                // Counted apart: a record that only moves section line ends says nothing about the view's datums.
+                if (datumExtents.EmptyPlanMap || datumExtents.Datums.Count > 0 || datumExtents.Sections?.Count > 0)
+                {
+                    var previous = state.DatumExtents.GetValueOrDefault(datumExtents.ViewId);
+                    state.DatumExtents[datumExtents.ViewId] = (previous.BlockCount + 1, datumExtents);
+                }
+                if (datumExtents.SectionEnds is { Count: > 0 } sectionEnds)
+                {
+                    var previous = state.SectionViewEnds.GetValueOrDefault(datumExtents.ViewId);
+                    state.SectionViewEnds[datumExtents.ViewId] = (previous.BlockCount + 1, sectionEnds);
+                }
             }
             if (cls is 2109 or 2301)
                 state.DatumHeads[(int)eid] = state.DatumHeads.ContainsKey((int)eid)

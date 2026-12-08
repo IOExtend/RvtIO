@@ -38,6 +38,8 @@ API between minor releases.
   like the other levels.
 - Put the grid heads of a section at 1:50 or finer with an annotation crop at the same distance from the cropped view as
   the level heads, not at the annotation crop.
+- End the line of a section that runs past an edge of a section view one inch of paper outside that edge, and keep the
+  ends of a section line that were moved in the view.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.

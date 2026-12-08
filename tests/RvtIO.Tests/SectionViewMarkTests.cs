@@ -54,6 +54,30 @@ public class SectionViewMarkTests
         Assert.Contains(Segments(page), s => Near(s, x, OriginY + 12 * Feet / Scale, x, OriginY + 2 * Feet / Scale));
     }
 
+    // The view runs from 0 to 20 ft; one inch of paper is 4 1/6 ft of the model at 1:50. An end the view moved is
+    // saved as feet down from the saved cut, which stands at height 0 here; zero leaves the end where it was.
+    [SkippableTheory]
+    [InlineData(-2, 12, 0, 0, 12, -4.166666666666667)]
+    [InlineData(2, 22, 0, 0, 24.166666666666668, 2)]
+    [InlineData(-30, 40, 0, -3, 24.166666666666668, 3)]
+    [InlineData(-30, 40, -15, 0, 15, -4.166666666666667)]
+    public void DrawSectionViewMarks_EndsPastTheEdgeItCrossesUnlessTheViewMovedTheEnd(
+        double sectionBottom, double sectionTop, double head, double tail, double top, double bottom)
+    {
+        var (document, view) = Build([1, 0, 0], [[5, -5, 0], [5, 30, 0]], sectionBottom, sectionTop);
+        document.RawData.SectionViewEnds = new Dictionary<int, IReadOnlyDictionary<int, (double Head, double Tail)>>
+        {
+            [ViewId] = new Dictionary<int, (double Head, double Tail)> { [800] = (head, tail) },
+        };
+        var page = NewPage();
+
+        ElevationPrinter.DrawSectionViewMarks(page, document, view, view.ViewCrop!, Scale, OriginX, OriginY, 0, 0);
+
+        double x = OriginX + 5 * Feet / Scale;
+        Assert.Contains(Segments(page),
+            s => Near(s, x, OriginY + top * Feet / Scale, x, OriginY + bottom * Feet / Scale));
+    }
+
     [SkippableFact]
     public void DrawSectionViewMarks_StandsAMarkOffSquareWhereItMeetsThePlaneOfTheView()
     {

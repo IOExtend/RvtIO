@@ -166,6 +166,10 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, Parsing.TfBlockDeserializer.ViewDatumExtents>? DatumExtents { get; set; }
         internal IReadOnlyDictionary<int, (double X, double Y)>? SectionTraceOrigins { get; set; }
 
+        /// <summary>Upright view id -> section annotation id -> the ends of that section line the view moved.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, IReadOnlyDictionary<int, (double Head, double Tail)>>? SectionViewEnds { get; set; }
+
         /// <summary>Section annotation element id -> the view the section was drawn in, which keeps a section line of
         /// its own there.</summary>
         [System.Text.Json.Serialization.JsonIgnore]

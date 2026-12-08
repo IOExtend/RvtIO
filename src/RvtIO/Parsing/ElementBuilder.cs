@@ -6576,6 +6576,8 @@ internal static partial class ElementBuilder
         rvtInfo.PropertyBearingFormat = state is { PropertyBearingFormatCount: 1 } ? state.PropertyBearingFormat : null;
         rvtInfo.DatumExtents = state?.DatumExtents
             .Where(p => p.Value.BlockCount == 1).ToDictionary(p => p.Key, p => p.Value.Extents);
+        rvtInfo.SectionViewEnds = state?.SectionViewEnds
+            .Where(p => p.Value.BlockCount == 1).ToDictionary(p => p.Key, p => p.Value.Ends);
         rvtInfo.DatumHeads = state?.DatumHeads.Where(p => p.Value != null).ToDictionary(p => p.Key, p => p.Value!);
         rvtInfo.MaterialPatterns = state?.MaterialPatterns
             .Where(pair => pair.Value is { SurfacePatternId: not -1 } or { CutPatternId: not -1 })

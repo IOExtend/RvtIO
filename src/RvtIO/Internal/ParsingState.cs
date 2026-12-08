@@ -581,6 +581,7 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.LevelDatum? Datum)> LevelDatums { get; } = new();
 
     public Dictionary<int, (int BlockCount, Parsing.TfBlockDeserializer.ViewDatumExtents Extents)> DatumExtents { get; } = new();
+    public Dictionary<int, (int BlockCount, IReadOnlyDictionary<int, (double Head, double Tail)> Ends)> SectionViewEnds { get; } = new();
     public Dictionary<int, Parsing.TfBlockDeserializer.DatumHead?> DatumHeads { get; } = new();
 
     /// <summary>GridAttributes block (class 2109) -> the center-segment category id whose projection

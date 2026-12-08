@@ -15,9 +15,9 @@ public static partial class ElevationPrinter
 
     /// <summary>Draws the marks of the other sections that cross a vertical view: a straight section whose plane is
     /// square to the view direction, whose width crosses the line the view is cut along, in a view no coarser than
-    /// the section allows and at heights the view covers. It shows as a filled head and tail line standing the crop
-    /// height plus one inch of paper past each edge, narrowed to the heights of the section itself. The head is at
-    /// the top and looks the way the other section looks.</summary>
+    /// the section allows and at heights the view covers. It shows as a filled head and tail line over the heights of
+    /// the other section, ending one inch of paper outside the view where that section runs past its edge, or where
+    /// the view moved the end. The head is at the top and looks the way the other section looks.</summary>
     internal static void DrawSectionViewMarks(PdfPage page, RvtDocument document, Element view, ViewCropFrame crop,
         double scale, double originX, double originY, double minX, double minY)
     {
@@ -27,6 +27,7 @@ public static partial class ElevationPrinter
                 ?.Contains((int)BuiltInCategory.OST_Sections) == true) return;
 
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
+        var savedEnds = document.RawData.SectionViewEnds?.GetValueOrDefault(view.Id);
         double pen = PenWidths.TryGetAnnotationWidth(document, (int)BuiltInCategory.OST_Sections, out double width)
             ? width : 0.1;
         double viewBottom = crop.OriginZ + Math.Min(crop.Y0, crop.Y1), viewTop = crop.OriginZ + Math.Max(crop.Y0, crop.Y1);
@@ -86,7 +87,15 @@ public static partial class ElevationPrinter
             double otherTop = otherCrop.OriginZ + Math.Max(otherCrop.Y0, otherCrop.Y1);
             if (otherTop < viewBottom || otherBottom > viewTop) continue;
 
-            double top = Math.Min(viewTop + overshoot, otherTop), bottom = Math.Max(viewBottom - overshoot, otherBottom);
+            // A section that runs past an edge of the view ends one inch of paper outside it.
+            double top = otherTop > viewTop ? viewTop + overshoot : otherTop;
+            double bottom = otherBottom < viewBottom ? viewBottom - overshoot : otherBottom;
+            // An end moved in this view stays there: feet down from the point of the section's saved cut.
+            if (crop.Active && savedEnds?.TryGetValue(viewerId, out var saved) == true)
+            {
+                if (saved.Head != 0) top = cut[0][2] - saved.Head;
+                if (saved.Tail != 0) bottom = cut[0][2] - saved.Tail;
+            }
             double x = originX + (across + crop.OriginX * crop.Right[0] + crop.OriginY * crop.Right[1])
                 * FeetToMillimetres / scale - minX / scale;
             double side = direction[0] * crop.Right[0] + direction[1] * crop.Right[1];

@@ -163,6 +163,53 @@ public sealed class DatumExtentTests
         else Assert.Null(extent);
     }
 
+    // An upright view moved the tail of a section line only; a plan keeps no such ends.
+    [Theory]
+    [InlineData(0, 1, 0, true)]
+    [InlineData(0, 0, -1, false)]
+    public void ExtractViewDatumExtents_KeepsTheSectionLineEndsAnUprightViewMoved(
+        double normalX, double normalY, double normalZ, bool kept)
+    {
+        const int owner = 100, view = 200, section = 300;
+        const ushort extentClass = 1471, sectionClass = 886;
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        buffer.Position = 0x2e;
+        writer.Write(1);
+        writer.Write(owner);
+        foreach (int id in new[] { -1, -1, -1, view, -1, -1, -1 }) writer.Write(id);
+        writer.Write(new byte[3]);
+        foreach (double value in new[] { normalX, normalY, normalZ }) writer.Write(value);
+        writer.Write(view);
+        writer.Write(1);
+        writer.Write(section);
+        writer.Write(uint.MaxValue);
+        writer.Write(sectionClass);
+        writer.Write(1);
+        writer.Write(-1.0);
+        writer.Write(-1.0);
+        foreach (double value in new double[] { -11, -9, 0, 10, 0, -9 }) writer.Write(value);
+        writer.Write(1);
+        writer.Write(2);
+        writer.Write(false);
+        uint size = (uint)buffer.Position - 12;
+        writer.Write(size);
+        buffer.Position = 0;
+        writer.Write(owner);
+        writer.Write(0);
+        writer.Write(size);
+        writer.Write(extentClass);
+
+        var extent = TfBlockDeserializer.ExtractViewDatumExtents(buffer.ToArray(), 0, size, extentClass);
+        if (kept)
+        {
+            Assert.NotNull(extent);
+            Assert.Empty(extent.Sections!);
+            Assert.Equal((0d, -9d), extent.SectionEnds![section]);
+        }
+        else Assert.Null(extent);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
