@@ -489,10 +489,16 @@ internal static class DowngradePartitionRewriter
                 WriteRecord(owner, edit);
                 _replacedRecords.Add((owner, record.Channel));
             }
-            else if (!converted.IsEmpty)
-                WriteRecord(owner, converted);
             else
             {
+                bool mustConvert = MustConvert(record);
+                // A worker reply is the payload or the unknown-tag copy; the copy of a record that must convert is decided here.
+                if (!converted.IsEmpty && !(mustConvert
+                    && BinaryPrimitives.ReadUInt16LittleEndian(converted.Span) == R22Transcoder.UnknownTag))
+                {
+                    WriteRecord(owner, converted);
+                    return;
+                }
                 byte[]? cached = null;
                 if (reusable != null && cache is { Failed: false })
                 {
@@ -500,9 +506,35 @@ internal static class DowngradePartitionRewriter
                     if (_nextCached < reusable.Count && reusable[_nextCached].SourceOffset == record.Offset)
                         cached = cache.Read(reusable[_nextCached++].Payload);
                 }
-                WriteRecord(owner, DowngradeRecordBatch.RewritePayload(rawBody, transcoder, tagFixer, cached));
+                var payload = cached ?? DowngradeRecordBatch.ConvertPayload(rawBody, transcoder);
+                if (payload is null && mustConvert) throw NotLeftOut(record);
+                WriteRecord(owner, DowngradeRecordBatch.FinishPayload(rawBody, payload, tagFixer));
             }
         }
+
+        /// <summary>
+        /// Whether the record falls under the rule that leaves its owner out when it cannot be rewritten: a data or
+        /// geometry record of a declared class. Header records and geometry of an undeclared class keep the unknown-tag copy.
+        /// </summary>
+        private bool MustConvert(PartitionFraming.Record record)
+        {
+            if (record.Channel is not (102 or 103) || record.Owner == sourceTerminator || record.Body.Length < 2) return false;
+            int tag = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
+            bool isElement = record.Channel == 102;
+            if (!transcoder.HasSourceClass(tag))
+            {
+                if (isElement) throw NotLeftOut(record);
+                return false;
+            }
+            if (!transcoder.CanWriteRecord(tag, isElement)) throw NotLeftOut(record);
+            return true;
+        }
+
+        // Planning should have left the owner out; its other records may already be written, so the block cannot be fixed here.
+        private static DowngradeRefusedException NotLeftOut(PartitionFraming.Record record) =>
+            new("partition-transcode-failed",
+                $"The record of element {record.Owner} on channel {record.Channel} cannot be written to the target release, " +
+                "but the element was not planned to be left out.");
 
         private void WriteRecord(ulong owner, ReadOnlyMemory<byte> body, uint? checksum = null)
         {

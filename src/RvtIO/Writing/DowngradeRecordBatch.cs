@@ -86,9 +86,15 @@ internal static class DowngradeRecordBatch
     }
 
     internal static byte[] RewritePayload(ReadOnlyMemory<byte> raw, R22Transcoder transcoder,
-        Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer, byte[]? cached = null)
+        Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer, byte[]? cached = null) =>
+        FinishPayload(raw, cached ?? ConvertPayload(raw, transcoder), tagFixer);
+
+    internal static byte[]? ConvertPayload(ReadOnlyMemory<byte> raw, R22Transcoder transcoder) =>
+        raw.Length >= sizeof(ushort) ? transcoder.Payload(raw) : null;
+
+    internal static byte[] FinishPayload(ReadOnlyMemory<byte> raw, byte[]? converted,
+        Func<ReadOnlyMemory<byte>, byte[], byte[]?>? tagFixer)
     {
-        var converted = cached ?? (raw.Length >= sizeof(ushort) ? transcoder.Payload(raw) : null);
         if (converted != null) return tagFixer?.Invoke(raw, converted) ?? converted;
 
         // Keep opaque bytes behind the unknown class tag when the object cannot be translated.

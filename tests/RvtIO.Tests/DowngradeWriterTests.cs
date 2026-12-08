@@ -559,6 +559,131 @@ public sealed class DowngradeWriterTests : IDisposable
         }
     }
 
+    public enum PayloadSource { Inline, Queue, Cache }
+
+    [Theory]
+    [InlineData("data", PayloadSource.Inline)]
+    [InlineData("data", PayloadSource.Queue)]
+    [InlineData("data", PayloadSource.Cache)]
+    [InlineData("class", PayloadSource.Inline)]
+    [InlineData("class", PayloadSource.Queue)]
+    [InlineData("class", PayloadSource.Cache)]
+    [InlineData("geometry", PayloadSource.Inline)]
+    [InlineData("geometry", PayloadSource.Queue)]
+    [InlineData("geometry", PayloadSource.Cache)]
+    public void RewriteRefusesARecordThatShouldHaveLeftItsOwnerOut(string failing, PayloadSource payloads)
+    {
+        var setup = UnwritableRecordSetup(failing);
+        // Planning leaves the owner out; the writer below is given no omissions, as a disagreeing queue or cache would.
+        Assert.Equal(new ulong[] { 2 }, setup.Plan());
+
+        var refusal = Assert.Throws<DowngradeRefusedException>(() => setup.Rewrite(payloads));
+        Assert.Equal("partition-transcode-failed", refusal.Kind);
+    }
+
+    [Theory]
+    [InlineData(PayloadSource.Inline)]
+    [InlineData(PayloadSource.Queue)]
+    [InlineData(PayloadSource.Cache)]
+    public void RewriteKeepsUntranslatedHeaderAndUnknownGeometryRecordsBehindTheUnknownTag(PayloadSource payloads)
+    {
+        var setup = UnwritableRecordSetup("header");
+        Assert.Empty(setup.Plan());
+
+        byte[] written = setup.Rewrite(payloads);
+        Assert.Equal(setup.Rewrite(PayloadSource.Inline), written);
+        var unknown = new List<(int Channel, ulong Owner)>();
+        Assert.True(PartitionFraming.Walk(written, setup.TargetTags, 4, record =>
+        {
+            if (record.Body.Length >= 2 && BitConverter.ToUInt16(record.Body.Span) == R22Transcoder.UnknownTag)
+                unknown.Add((record.Channel, record.Owner));
+        }, out string? failure, out _), failure);
+        Assert.Contains((101, 2ul), unknown);
+        Assert.Equal(3, unknown.Count(record => record.Channel == 103));
+        Assert.DoesNotContain(unknown, record => record.Channel == 102);
+    }
+
+    private sealed record UnwritableRecords(
+        Func<ulong[]> Plan, Func<PayloadSource, byte[]> Rewrite, PartitionFraming.Tags TargetTags);
+
+    /// <summary>Three owners of one project block; owner 2 has a record of the named kind that cannot be rewritten.</summary>
+    private UnwritableRecords UnwritableRecordSetup(string failing)
+    {
+        using var source = RootStorage.OpenRead(Synthetic(2026, $"unwritable-{failing}-source.rvt"));
+        using var profile = RootStorage.OpenRead(Synthetic(2023, $"unwritable-{failing}-profile.rvt"));
+        byte[] sourceSchema = PagedGzipStream.Read(source, "Formats", "Latest")!;
+        byte[] targetSchema = PagedGzipStream.Read(profile, "Formats", "Latest")!;
+        var sourceDoc = TfSchemaReader.Parse(sourceSchema);
+        var targetDoc = TfSchemaReader.Parse(targetSchema);
+        var sourceTags = PartitionFraming.TagsOf(new FormatsSchema(sourceDoc))!.Value;
+        var targetTags = PartitionFraming.TagsOf(new FormatsSchema(targetDoc))!.Value;
+        ushort item = (ushort)sourceDoc.Classes.Single(c => c.Name == "SyntheticItem").Id;
+        const ushort undeclared = 5;
+        Assert.DoesNotContain(sourceDoc.Classes, c => c.Id == undeclared);
+        // A trailing byte after the object: the class is known, but the body cannot be rewritten.
+        byte[] trailing = PartitionStreamEditorTests.TaggedBody(item, [1, 0, 0, 0, 9]);
+
+        var owners = new ulong[] { 1, 2, 3 };
+        PartitionStreamEditorTests.SpecRecord[] Chain(Func<ulong, byte[]> body) =>
+            [.. owners.Select(owner => new PartitionStreamEditorTests.SpecRecord(owner, body(owner))),
+                new PartitionStreamEditorTests.SpecRecord(ulong.MaxValue, [])];
+        var block = new PartitionStreamEditorTests.SpecBlock(false,
+        [
+            new(101, Chain(owner => owner == 2 && failing == "header" ? trailing : PartitionStreamEditorTests.TaggedBody(1, [(byte)owner]))),
+            new(102, Chain(owner => owner != 2 ? PartitionStreamEditorTests.TaggedBody(item, BitConverter.GetBytes((int)owner)) : failing switch
+            {
+                "data" => trailing,
+                "class" => PartitionStreamEditorTests.TaggedBody(undeclared, [2, 0, 0, 0]),
+                _ => PartitionStreamEditorTests.TaggedBody(item, [2, 0, 0, 0]),
+            })),
+            // Geometry of an undeclared class is copied through behind the unknown tag.
+            new(103, Chain(owner => owner == 2 && failing == "geometry" ? trailing : PartitionStreamEditorTests.TaggedBody(3, [9, 8, 7]))),
+        ]);
+        byte[] stored = PartitionStreamEditorTests.BuildPartitionStream(8, sourceTags, block);
+
+        return new(Plan, Rewrite, targetTags);
+
+        R22Transcoder NewTranscoder() => new(sourceDoc, targetDoc, 8, downgradeRelease: 2023);
+
+        ulong[] Plan()
+        {
+            using var input = new MemoryStream(stored);
+            using var scratch = new MemoryStream();
+            return [.. DowngradePartitionRewriter.Inspect(input, sourceTags, 8, NewTranscoder(), scratch).Order()];
+        }
+
+        byte[] Rewrite(PayloadSource payloads)
+        {
+            var transcoder = NewTranscoder();
+            TestRecordQueue? queue = null;
+            if (payloads == PayloadSource.Queue)
+            {
+                queue = new TestRecordQueue(corruptReply: false);
+                Assert.True(queue.Configure(sourceSchema, targetSchema, [], [], 8, 2023));
+            }
+            using var cache = payloads == PayloadSource.Cache ? new DowngradePayloadCache(new MemoryStream(), 1 << 20) : null;
+            List<DowngradePayloadCache.Entry>? reusable = null;
+            if (cache != null)
+            {
+                var evidence = new DowngradePartitionRewriter.InspectionResults(new R22Transcoder.DropReferenceLog(1000), 1000, cache);
+                using var planned = new MemoryStream(stored);
+                using var planScratch = new MemoryStream();
+                DowngradePartitionRewriter.Inspect(planned, sourceTags, 8, transcoder, planScratch, previousInspection: evidence);
+                reusable = evidence.KeepUnaffectedPayloads(new HashSet<ulong>());
+                Assert.NotNull(reusable);
+            }
+            using var input = new MemoryStream(stored);
+            using var output = new MemoryStream();
+            using var scratch = new MemoryStream();
+            DowngradePartitionRewriter.Rewrite(input, output, scratch, sourceTags, 8, targetTags, 4, transcoder,
+                new HashSet<ulong>(), new Dictionary<int, uint>(), tagFixer: null, projectEdits: null,
+                releaseSourceBuffer: true, cache: cache, reusable: reusable, recordQueue: queue);
+            if (queue != null) Assert.True(queue.Collections > 0);
+            if (cache != null) Assert.True(cache.Hits > 0);
+            return output.ToArray();
+        }
+    }
+
     private sealed class TestRecordQueue(bool corruptReply) : DowngradeRecordBatch.IQueue
     {
         private DowngradeRecordBatch.Converter? _converter;

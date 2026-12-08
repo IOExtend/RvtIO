@@ -173,6 +173,42 @@ public class R22TranscoderTests
         });
         Assert.Equal(expected, transcoder.Payload(record, 0, record.Length));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PayloadDoesNotCopyLargeArraysThatHoldElementIds(bool nested)
+    {
+        // Same-width ids: ElementId reduces to one 4-byte number, so the item layout alone looks numeric.
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(1, "Identifier", 0, 1, [Field("m_id", 4)], []),
+                new(2, "ElementId", 0, 1, [Field("m_id", 14, 0, 1)], []),
+                new(3, "Link", 0, 1, [Field("m_kind", 4), Field("m_target", 14, 0, 2)], []),
+                new(30, "Holder", 0, 1, [Field("m_members", 14, 0x50, nested ? 3 : 2)], []),
+            ],
+        };
+        const int count = (int)FixedNumericArrayLayout.IteratedItemLimit + 1;
+        int itemBytes = nested ? 8 : 4;
+        var record = new byte[sizeof(ushort) + sizeof(uint) + (long)count * itemBytes];
+        BinaryPrimitives.WriteUInt16LittleEndian(record, 30);
+        BinaryPrimitives.WriteInt32LittleEndian(record.AsSpan(2), count);
+        BinaryPrimitives.WriteInt32LittleEndian(record.AsSpan(record.Length - 4), 7);
+
+        var transcoder = new R22Transcoder(schema, schema, 4);
+        transcoder.SetDroppedElementIds(new HashSet<ulong> { 7 });
+        Assert.False(transcoder.CanRewritePayload(record));
+        Assert.Null(transcoder.Payload(record, 0, record.Length, out var failure));
+        Assert.Contains("count", failure);
+
+        // The reference log of the payload cache must not report such a record free of dropped ids.
+        var references = new R22Transcoder.DropReferenceLog(8);
+        Assert.Null(new R22Transcoder(schema, schema, 4).PayloadWithDropReferences(record, references, out var proof));
+        Assert.Null(proof);
+    }
+
     [Fact]
     public void Payload_RenumbersCutsInsertsAndLeavesOutUnknownObjects()
     {

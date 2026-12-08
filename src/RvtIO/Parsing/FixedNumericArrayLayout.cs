@@ -22,8 +22,10 @@ internal static class FixedNumericArrayLayout
         {
             if (depth >= 40) return 0;
             if (!widths.TryAdd((leftId, rightId), 0)) return widths[(leftId, rightId)];
+            // An ElementId item reduces to a number when both releases store 4-byte ids, but it is still an element id:
+            // the transcoder must clear or log each one, so such an array is not copied as numbers.
             if (!source.TryGetValue(leftId, out var before) || !target.TryGetValue(rightId, out var after) ||
-                before.Name != after.Name || before.Base != 0 || after.Base != 0)
+                before.Name != after.Name || before.Base != 0 || after.Base != 0 || before.Name == "ElementId")
                 return 0;
 
             var left = before.Fields.Where(f => f.Stored).ToArray();
