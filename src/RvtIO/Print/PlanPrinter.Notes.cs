@@ -38,7 +38,7 @@ public static partial class PlanPrinter
         double pen = PlanAnnotationWidth(document, note.CategoryId, 0.1);
         foreach (var leader in note.Leaders)
             DrawPlanNoteLeader(page, Point(leader.End), Point(leader.Elbow), Point(leader.Anchor),
-                note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, pen);
+                note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, note.ArrowFilled, pen);
         if (note.Opaque && !note.Centered)
             page.DrawRectangle(left, y - height, width, height, 0, 1);
 
@@ -98,7 +98,7 @@ public static partial class PlanPrinter
             ? savedPen : PlanAnnotationWidth(document, note.CategoryId, 0.1);
         foreach (var leader in note.Leaders)
             DrawPlanNoteLeader(page, Point(leader.End), Point(leader.Elbow), Point(leader.Anchor),
-                note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, pen);
+                note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, note.ArrowFilled, pen);
 
         double x = toX(note.X), top = toY(note.Y) + height * (anchor.Bottom ? 1 : 0.5);
         var lines = note.Wrap ? WrapDraftingNoteText(note.Text, width, Measure) : note.Text.Split('\n');
@@ -190,7 +190,7 @@ public static partial class PlanPrinter
     }
 
     private static void DrawPlanNoteLeader(PdfPage page, (double X, double Y) end, (double X, double Y) elbow,
-        (double X, double Y) anchor, bool arc, double arrowSize, double arrowAngle, double pen)
+        (double X, double Y) anchor, bool arc, double arrowSize, double arrowAngle, bool arrowFilled, double pen)
     {
         double ux = elbow.X - end.X, uy = elbow.Y - end.Y;
         double vx = anchor.X - end.X, vy = anchor.Y - end.Y;
@@ -215,6 +215,15 @@ public static partial class PlanPrinter
         }
 
         if (arrowSize <= 0) return;
+        if (arrowFilled)
+        {
+            // The size of a filled arrowhead runs along the leader, and the width angle sets the base across it.
+            double wing = arrowSize * Math.Tan(arrowAngle / 2);
+            double cos = Math.Cos(direction), sin = Math.Sin(direction);
+            double x = end.X + arrowSize * cos, y = end.Y + arrowSize * sin;
+            page.DrawPolyline([end, (x - wing * sin, y + wing * cos), (x + wing * sin, y - wing * cos)], pen, true, 0);
+            return;
+        }
         double a = direction - arrowAngle / 2, b = direction + arrowAngle / 2;
         page.DrawLine(end.X, end.Y, end.X + arrowSize * Math.Cos(a), end.Y + arrowSize * Math.Sin(a), pen);
         page.DrawLine(end.X, end.Y, end.X + arrowSize * Math.Cos(b), end.Y + arrowSize * Math.Sin(b), pen);

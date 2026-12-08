@@ -365,6 +365,7 @@ namespace RvtIO.Model
             internal SpatialNoteLayout? SpatialLayout { get; init; }
             internal DraftingNoteAnchor? DraftingAnchor { get; init; }
             internal bool RegularArial { get; init; }
+            internal bool ArrowFilled { get; init; }
         }
 
         internal sealed record SpatialNoteLayout(double[] Origin, double[] Base, double[] Up, bool RightAligned,

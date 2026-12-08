@@ -106,6 +106,7 @@ internal static partial class ElementBuilder
             if (!(Math.Abs(x) < 1_000_000 && Math.Abs(y) < 1_000_000) || !(width is > 0 and < 20)
                 || !(height is > 0 and < 20) || !(padding is >= 0 and < 1) || category <= 0) continue;
             double arrowSize = 0, arrowAngle = 0;
+            bool arrowFilled = false;
             var arrowId = style.ElementIds.FirstOrDefault(entry => entry.ParamId == (int)BuiltInParameter.LEADER_ARROWHEAD).Value;
             if (arrowId > 0 && state.NativeParams.TryGetValue((uint)arrowId, out var arrow)
                 && arrow.Fields.GetValueOrDefault("2295:m_tickType") == 8)
@@ -116,6 +117,7 @@ internal static partial class ElementBuilder
                 {
                     arrowSize = size;
                     arrowAngle = angle;
+                    arrowFilled = arrow.Fields.GetValueOrDefault("2295:m_arrowFilled") == 1;
                 }
             }
             if (!byView.TryGetValue(view, out var notes)) byView.Add(view, notes = new());
@@ -125,7 +127,10 @@ internal static partial class ElementBuilder
                 style.Fields.GetValueOrDefault("625:m_background", -1) == 0, padding, category,
                 fields.GetValueOrDefault("3971:m_bArcLeaders") == 1, note.PlanNoteLeaders ?? [],
                 arrowSize, arrowAngle, (int)id, draftingLayout, centered, bold, note.PlanNoteUnderlined)
-                { SpatialLayout = spatialLayout, DraftingAnchor = draftingAnchor, RegularArial = regularArial });
+            {
+                SpatialLayout = spatialLayout, DraftingAnchor = draftingAnchor, RegularArial = regularArial,
+                ArrowFilled = arrowFilled,
+            });
 
             double[]? StoredVector(string name)
             {

@@ -244,6 +244,22 @@ public class SheetComposerTests
     }
 
     [SkippableFact]
+    public void Read_TextNoteLeadersRetainTheArrowheadOfTheirType()
+    {
+        const string file = "rst_advanced_sample_project.rvt";
+        string path = TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file);
+        var document = RvtDocument.Open(path);
+
+        var filled = document.RawData.PlanNotes!.Values.SelectMany(view => view)
+            .Where(note => note.Leaders.Count > 0 && note.ArrowSizeFeet > 0)
+            .ToDictionary(note => note.ElementId, note => note.ArrowFilled);
+
+        // One text type ends its leaders with an open arrow, the others with a filled one.
+        Assert.False(filled[171632]);
+        Assert.Equal(2, filled.Values.Count(value => value));
+    }
+
+    [SkippableFact]
     public void Read_LegendViewRetainsItsDetailDrawOrder()
     {
         const string file = "rme_advanced_sample_project.rvt";
@@ -783,6 +799,33 @@ public class SheetComposerTests
             @"BT /F\d+ [\d.]+ Tf (?:\S+ \S+ \S+ \S+ )?(\S+) (\S+) T[dm] <"));
         Assert.InRange(Math.Abs(left / millimetresPerPoint - double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)),
             0, 0.001);
+    }
+
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Render_TextNoteLeaderEndsWithTheArrowheadOfItsStyle(bool filled)
+    {
+        if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+        static double Feet(double millimetres) => millimetres / FeetToMillimetres;
+        var note = new RevitFileInfo.PlanNote("Note", 10, Feet(30), Feet(20), 0.05, 0.01, false, false, false, 0, 71,
+            false, [new([Feet(10), Feet(10), 0], [Feet(20), Feet(10), 0], [Feet(30), Feet(20), 0])],
+            Feet(3), 2 * Math.Atan(0.5), 100)
+            { ArrowFilled = filled };
+
+        Assert.True(PlanPrinter.DrawTextNote(page, RvtDocument.FromInfo(new RevitFileInfo()), note,
+            feet => feet * FeetToMillimetres, feet => feet * FeetToMillimetres));
+
+        // The tip is at 10 mm, 10 mm. A filled head is 3 mm along the leader and 1.5 mm to each side of it.
+        const string triangle = "28.3465 28.3465 m 36.8504 32.5984 l 36.8504 24.0945 l h B";
+        if (filled) Assert.Contains(triangle, page.Content);
+        else
+        {
+            Assert.DoesNotContain(triangle, page.Content);
+            Assert.Contains("28.3465 28.3465 m 35.9526 24.5434 l S", page.Content);
+            Assert.Contains("28.3465 28.3465 m 35.9526 32.1495 l S", page.Content);
+        }
     }
 
     [SkippableFact]

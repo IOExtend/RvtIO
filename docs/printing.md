@@ -128,7 +128,8 @@ On a sheet, a drafting viewport prints its owned straight detail lines and circu
 view origin, scale and crop. Line styles supply the model pen weight, color and pattern. The sheet also prints
 the supported text notes and circular family annotations at their saved locations. Horizontal notes with
 bottom-left, middle-left or middle-right anchors retain their saved frames, wrapping, opaque backgrounds,
-uniform underlining and decoded leaders. On Windows, regular Arial notes use the 384 dpi layout metrics
+uniform underlining and decoded leaders. A leader of a text note, here or in a model view, ends with the filled
+or open arrow that its text type names. On Windows, regular Arial notes use the 384 dpi layout metrics
 for their baselines, line widths and wrapping. An embedded CAD import
 prints the supported lines, circular arcs, polylines and labels from its saved symbol, with the
 import instance's transform and layer styles. Plain multiline labels keep their saved lines and pitch.

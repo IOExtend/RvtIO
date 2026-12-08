@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Fill the arrowheads of text note leaders whose type names a filled arrow. They printed as two open strokes before.
 - Print generic annotation symbols of drafting viewports, such as weld symbols, with the lines their type shows, their
   leaders and filled arrowheads.
 - Print the filled regions and detail components of drafting and legend viewports, in the draw order the view stores, so
