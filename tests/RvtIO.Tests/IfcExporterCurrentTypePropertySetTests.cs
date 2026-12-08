@@ -71,6 +71,36 @@ public class IfcExporterCurrentTypePropertySetTests
         Assert.Single(Regex.Matches(beamIfc, @"=IFCBEAMTYPE\("));
     }
 
+    [Theory]
+    // by default a brace is a member, whatever release saved the file
+    [InlineData("2020", IfcProfile.Current, false, true)]
+    [InlineData("2021", IfcProfile.Current, false, true)]
+    [InlineData("2024", IfcProfile.Current, false, true)]
+    [InlineData(null, IfcProfile.Current, false, true)]
+    // asked for, a beam in the current profile, whatever release saved the file
+    [InlineData("2021", IfcProfile.Current, true, false)]
+    [InlineData("2024", IfcProfile.Current, true, false)]
+    [InlineData(null, IfcProfile.Current, true, false)]
+    // never in the legacy profile
+    [InlineData("2021", IfcProfile.Legacy, true, true)]
+    [InlineData("2021", IfcProfile.Legacy, false, true)]
+    public void Brace_IsAMemberByDefault_AndABeamInTheCurrentProfileWhenAskedFor(string? release, IfcProfile profile, bool bracesAsBeams, bool member)
+    {
+        var brace = Product(100, -2001320, 500, 500);
+        brace.NativeStructuralType = 2;
+        var braceType = Type(500, "HSS 114", "Brace family");
+        braceType.CategoryId = -2001320;
+        var configuration = bracesAsBeams ? new IfcExportConfiguration { Mappings = new IfcMappingConfiguration { BracesAsBeams = true } } : null;
+        string ifc = Export(profile, release, configuration, braceType, brace);
+        Assert.Contains(member ? "=IFCMEMBER(" : "=IFCBEAM(", ifc);
+        Assert.DoesNotContain(member ? "=IFCBEAM(" : "=IFCMEMBER(", ifc);
+        if (profile == IfcProfile.Current)
+        {
+            Assert.Contains(member ? "'Pset_MemberCommon'" : "'Pset_BeamCommon'", ifc);
+            Assert.DoesNotContain(member ? "'Pset_BeamCommon'" : "'Pset_MemberCommon'", ifc);
+        }
+    }
+
     [Fact]
     public void NonStructuralFramingType_IsAProxyTypeWithTheProxyCommonSet_OnlyInTheCurrentProfile()
     {
@@ -273,14 +303,20 @@ public class IfcExporterCurrentTypePropertySetTests
         };
     }
 
-    private static string Export(IfcProfile version, params Element[] elements)
+    private static string Export(IfcProfile version, params Element[] elements) => Export(version, null, elements);
+
+    private static string Export(IfcProfile version, string? revitRelease, params Element[] elements) => Export(version, revitRelease, null, elements);
+
+    private static string Export(IfcProfile version, string? revitRelease, IfcExportConfiguration? configuration, params Element[] elements)
     {
         var info = new RevitFileInfo();
+        if (revitRelease != null)
+            info.Metadata = new FileMetadata { RevitVersion = revitRelease };
         info.Elements.AddRange(elements);
         string path = Path.Combine(Path.GetTempPath(), $"revitreader-currentProfile-types-{Guid.NewGuid():N}.ifc");
         try
         {
-            new IfcExporter { Profile = version }.Export(info, path);
+            new IfcExporter { Profile = version, Configuration = configuration }.Export(info, path);
             return File.ReadAllText(path);
         }
         finally

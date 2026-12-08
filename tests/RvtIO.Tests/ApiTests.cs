@@ -258,8 +258,8 @@ public class ApiTests : IClassFixture<TestFileFixture>
     public void Proxy289128_BoundingBox_Max()
     {
         var elem = _doc.GetElement(289128)!;
-        Assert.NotNull(elem.BoundingBox);
-        var bb = elem.BoundingBox!;
+        Assert.NotNull(elem.Geometry?.BoundingBox);
+        var bb = elem.Geometry!.BoundingBox!;
         // The decoded GRep tight box (the solid's own extent). The Revit API box (max 2.654414019,
         // -32.118067624, 12.385170604) is the root box m_bBox, asserted in RootBoundingBox_MatchesRevitApi.
         Assert.Equal(1.998246040, bb[3], 3);    // maxX
@@ -271,7 +271,7 @@ public class ApiTests : IClassFixture<TestFileFixture>
     public void Proxy289128_BoundingBox_Min()
     {
         var elem = _doc.GetElement(289128)!;
-        var bb = elem.BoundingBox!;
+        var bb = elem.Geometry!.BoundingBox!;
         // Tight box; the Revit API box (min -0.035874695, -34.452753211, 0) is the root box, see RootBoundingBox_MatchesRevitApi.
         Assert.Equal(0.620293, bb[0], 3);       // minX
         Assert.Equal(-34.452753211, bb[1], 3);  // minY
@@ -393,7 +393,7 @@ public class ApiTests : IClassFixture<TestFileFixture>
     public void Proxy289128_Centroid()
     {
         var elem = _doc.GetElement(289128)!;
-        var bb = elem.BoundingBox!;
+        var bb = elem.Geometry!.BoundingBox!;
         double cx = (bb[0] + bb[3]) / 2;
         double cy = (bb[1] + bb[4]) / 2;
         double cz = (bb[2] + bb[5]) / 2;
@@ -405,7 +405,8 @@ public class ApiTests : IClassFixture<TestFileFixture>
     }
 
     // Revit API BoundingBox of the walls and of the opening instance 289128: the root box m_bBox of the GRep
-    // (feet), which can be larger than the tight box returned by Element.BoundingBox.
+    // (feet). Element.BoundingBox, the outline of the element header, is the same box on these elements; the tight
+    // box on Element.Geometry.BoundingBox can be smaller.
     [SkippableTheory]
     [InlineData(263584, -36.086900, 8.183259, 0.0, 34.123074, 32.030766, 13.123360)]
     [InlineData(263597, -36.086900, -33.796585, 0.0, -35.102648, 31.353413, 13.123360)]
@@ -413,10 +414,16 @@ public class ApiTests : IClassFixture<TestFileFixture>
     [InlineData(289128, -0.035875, -34.452753, 0.0, 2.654414, -32.118068, 12.385171)]
     public void RootBoundingBox_MatchesRevitApi(int id, double minX, double minY, double minZ, double maxX, double maxY, double maxZ)
     {
-        var root = _doc.GetElement(id)!.Geometry!.RootBoundingBox;
+        var element = _doc.GetElement(id)!;
+        var root = element.Geometry!.RootBoundingBox;
         Assert.NotNull(root);
+        Assert.NotNull(element.BoundingBox);
         double[] expected = [minX, minY, minZ, maxX, maxY, maxZ];
-        for (int i = 0; i < 6; i++) Assert.Equal(expected[i], root![i], 3);
+        for (int i = 0; i < 6; i++)
+        {
+            Assert.Equal(expected[i], root![i], 3);
+            Assert.Equal(expected[i], element.BoundingBox![i], 3);
+        }
     }
 
     // Wall 263623 (two opening instances): the stored root box and the tight box coincide, but their Z range
@@ -648,11 +655,12 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
     public void Level355_Name()
     {
         var elem = _doc.GetElement(355)!;
-        // The level's own name is LEVEL_NAME (Revit API Level.Name); Element.Name resolves to the name of its
-        // type, as for walls (the exported storey has the ObjectType "Уровень:Верхний брус 8 мм").
+        // A level keeps its own name, as Revit API Level.Name does (also LEVEL_NAME). The name of its type stays on
+        // the type element; the exported storey takes its ObjectType from it.
         Assert.Equal("Уровень 1", elem.LookupParameter("LEVEL_NAME")!.AsString());
         Assert.Equal("Уровень 1", elem.LookupParameter("DATUM_TEXT")!.AsString());
-        Assert.Equal("Верхний брус 8 мм", elem.Name);
+        Assert.Equal("Уровень 1", elem.Name);
+        Assert.Equal("Верхний брус 8 мм", _doc.GetTypeElement(elem)!.Name);
     }
 
     [SkippableFact]
@@ -1017,7 +1025,7 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
         foreach (int id in new[] { 263584, 263597, 263610, 263623, 263733, 263865 })
             Assert.Equal(1757, _doc.GetElement(id)!.TypeId);
         Assert.Equal(100907, _doc.GetElement(290112)!.TypeId);
-        Assert.Equal(16, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Фундамент")));
+        Assert.Equal(12, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Фундамент")));
         Assert.Equal([6844], Enumerable.Range(6840, 11).Where(id => _doc.GetElement(id) != null));
 
         var e6844 = _doc.GetElement(6844);
@@ -1086,12 +1094,14 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
     [SkippableFact]
     public void SearchBetonString()
     {
-        // both counts include id 172544, a load case by its header that Revit does not return as an element
-        Assert.Equal(46, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Бетон")));
-        Assert.Equal(55,_doc.Elements.Count(e => e.Name != null && e.Name.Contains("300")));
+        // both counts include id 172544, a load case by its header that Revit does not return as an element; a graphic
+        // style and a category element have no name of their own here and are in neither, and a material keeps its own
+        // name instead of the name of the element that its type link guessed
+        Assert.Equal(38, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Бетон")));
+        Assert.Equal(48, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("300")));
         var material = _doc.GetElement(100935)!;
         Assert.Equal("OST_Materials", material.Category);
-        Assert.Equal("Бетон", material.Name);
+        Assert.Equal("Бетон - Железобетон", material.Name);
         var legend = _doc.GetElement(158904)!;
         Assert.Equal("OST_PreviewLegendComponents", legend.Category);
         Assert.Equal("Фундамент - Бетон 300мм", legend.Name);
@@ -1881,8 +1891,9 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
         Assert.Equal(TypeName, type.Name);
         Assert.Equal("OST_Walls", type.Category);
         Assert.Equal([100907, 100928, 100935, 100940, 100941, 159011, 105725], type.References!);
-        Assert.Equal("Бетон", _doc.GetElement(100935)!.Name);
-        Assert.Equal("Гипсовый штукатурный раствор", _doc.GetElement(100941)!.Name);
+        // the names that the materials of the wall layers store, not the names of the elements that their type links guessed
+        Assert.Equal("Бетон - Железобетон", _doc.GetElement(100935)!.Name);
+        Assert.Equal("Штукатурка", _doc.GetElement(100941)!.Name);
 
         var wall = _doc.GetElement(290112);
         Console.WriteLine($"Wall 290112: Name={wall?.Name ?? "NULL"}, Cat={wall?.Category}, TypeId={wall?.TypeId}");

@@ -19,6 +19,10 @@ public sealed class StreamInputTests
         try
         {
             CliExitCodeTests.WriteSyntheticRvt(path, [1, 2, 3]);
+            // Keep the fixed read limits inside the container even when the page trailers are short.
+            using (var root = OpenMcdf.RootStorage.Open(path, FileMode.Open))
+            using (var padding = root.CreateStream("ReadBudget"))
+                padding.Write(new byte[64 * 1024]);
             return File.ReadAllBytes(path);
         }
         finally { File.Delete(path); }

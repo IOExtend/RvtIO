@@ -20,10 +20,17 @@ public partial class IfcExporter
     private const int FoundationWidthParameterId = -1001568;
     private const int PipeInsulationCategoryId = -2008122, DuctInsulationCategoryId = -2008123, DuctLiningCategoryId = -2008124;
 
+    private bool? _baseQuantities;
+    private bool? _openingQuantitiesSwapped;
+
     /// <summary>Whether every product that the current profile gives a quantity set receives an IfcElementQuantity
-    /// "BaseQuantities". On by default for the current profile; products without a quantity description (pipes, fittings,
+    /// "BaseQuantities" (or <c>Qto_*BaseQuantities</c> in IFC4). On by default for the current profile; products without a quantity description (pipes, fittings,
     /// valves, equipment, cables) are unaffected. Set it to false (CLI: --ifc-no-base-quantities) to leave the sets out.</summary>
-    public bool BaseQuantities { get; init; } = true;
+    public bool BaseQuantities
+    {
+        get => _baseQuantities ?? _resolvedConfig.ExportBaseQuantities;
+        init => _baseQuantities = value;
+    }
 
     /// <summary>Write the legacy (swapped) Width and Height quantities of the opening of a door or window: Height the side of the cut
     /// loop along the wall and Width the vertical side, named by the frame they are measured in, so a door 0.8 wide and 2.1 high
@@ -32,12 +39,20 @@ public partial class IfcExporter
     /// Height) and Depth across the wall, whatever the direction of the wall in the model; an opening of a door or window that holds
     /// no dimension is measured as the extents of its solid in the frame of the wall. Unfilled straight-wall openings use the same
     /// geometric frame by default; true keeps their former model-frame quantities too (CLI: --ifc-opening-legacy-axes).</summary>
-    public bool OpeningQuantitiesSwapped { get; init; }
+    public bool OpeningQuantitiesSwapped
+    {
+        get => _openingQuantitiesSwapped ?? !_resolvedConfig.OpeningQuantitiesInHostAxes;
+        init => _openingQuantitiesSwapped = value;
+    }
 
     /// <summary>The opposite of <see cref="OpeningQuantitiesSwapped"/>, kept so that code written against the earlier opt-in keeps
     /// compiling. True by default; set it to false to get the legacy swapped quantities (CLI: --ifc-opening-host-axes is accepted
     /// and does nothing).</summary>
-    public bool OpeningQuantitiesInHostAxes { get => !OpeningQuantitiesSwapped; init => OpeningQuantitiesSwapped = !value; }
+    public bool OpeningQuantitiesInHostAxes
+    {
+        get => !OpeningQuantitiesSwapped;
+        init => _openingQuantitiesSwapped = !value;
+    }
 
     internal enum QuantityKind { Length, Area, Volume }
 
@@ -1214,8 +1229,10 @@ public partial class IfcExporter
     {
         var result = new List<QuantityValue>();
         Element? type = TypeOfCurrent(element, context.Elements);
+        // A wall standing as a panel of a curtain wall is exported as one, but to its own doors and windows it is still a wall.
         bool inCurtainWall = element.SerializedHostId is { } hostId
-            && context.Products.TryGetValue(hostId, out var host) && host.ifcType == "IFCCURTAINWALL";
+            && context.Products.TryGetValue(hostId, out var host) && host.ifcType == "IFCCURTAINWALL"
+            && !(context.Elements.TryGetValue(hostId, out var hostElement) && IsCurtainPanelWall(hostElement, host.ifcType));
         double? height = ExactNamedParameterFeetCurrent(element, type, "Height", true, -1001300, -1010300) * FeetToMetres
             ?? (inCurtainWall ? InstanceFrameExtentMetresCurrent(element, 2) : null);
         // Without a parameter of its own (a panel of a curtain wall holds only a bounding-box estimate) the width is the extent of
@@ -1403,7 +1420,8 @@ public partial class IfcExporter
         double? topArea = surfaceArea > 1e-9 ? surfaceArea : ComputedHostAreaCurrent(element) ?? profileArea;
         // A foundation without a vertical extrusion (a pile) takes the area of its cap face, and its volume from all the geometry:
         // the measured nodes, the closed shells of the solids that have no measure, and the open straight prisms of the others.
-        double? netVolume = totals?.Volume;
+        // The sum over the polygons of an open shell depends on where the model origin is; the surface integrals of the nodes do not.
+        double? netVolume = (shells.Any(shell => !shell.Closed) ? NodeSolidTotalsCurrent(element.Geometry)?.Volume : null) ?? totals?.Volume;
         if (element.CategoryId == CurrentFoundationCategoryId && prism == null)
         {
             // the cap of a node below zero, or of a cutting node (a negative measure), is not part of the foundation
@@ -1632,11 +1650,15 @@ public partial class IfcExporter
     private List<QuantityValue> ColumnQuantitiesCurrent(Element element, ProfileExtrusion? body)
     {
         var result = new List<QuantityValue>();
-        var shells = ShellsOfCurrent(element.Geometry);
-        var totals = SolidTotalsCurrent(shells);
+        // Most written extrusions already carry their section and have a stored volume.
+        // Orienting and measuring the whole shell is only needed by the fallback.
+        List<ShellInfo>? shells = null;
+        List<ShellInfo> Shells() => shells ??= ShellsOfCurrent(element.Geometry);
+        (double Volume, double Area)? totals = null;
+        (double Volume, double Area)? Totals() => totals ??= SolidTotalsCurrent(Shells());
         // The measures of the node with the end faces stand for the solid of a round column (a vertical cylinder) only.
-        var capTotals = RoundCylinderCurrent(element.Geometry) != null ? CapNodeTotalsCurrent(element.Geometry) : null;
-        if ((ExtrusionDataCurrent(body, shells) ?? RoundExtrusionDataCurrent(element.Geometry)) is { } extrusion)
+        (double Volume, double Area)? CapTotals() => RoundCylinderCurrent(element.Geometry) != null ? CapNodeTotalsCurrent(element.Geometry) : null;
+        if ((ExtrusionDataCurrent(body, body == null ? Shells() : []) ?? RoundExtrusionDataCurrent(element.Geometry)) is { } extrusion)
         {
             double length = extrusion.Depth, area = extrusion.Area;
             // The outer surface counts the loops of the holes as well (outer + inner perimeter).
@@ -1653,14 +1675,15 @@ public partial class IfcExporter
             double? netVolume = element.MediumSolidTotals?.Volume
                 ?? (extrusion.NominalArea is { } nomArea && (element.HasMediumAlternatives || NodeSolidTotalsCurrent(element.Geometry) == null)
                     ? length * nomArea
-                    : (ComputedHostVolumeCurrent(element) ?? NodeSolidTotalsCurrent(element.Geometry)?.Volume ?? capTotals?.Volume ?? totals?.Volume));
+                    : (ComputedHostVolumeCurrent(element) ?? NodeSolidTotalsCurrent(element.Geometry)?.Volume ?? CapTotals()?.Volume ?? Totals()?.Volume));
             AddIfPositive(result, QuantityKind.Volume, "NetVolume", netVolume);
         }
         else
         {
-            AddIfPositive(result, QuantityKind.Area, "CrossSectionArea", ComputedHostAreaCurrent(element) ?? (capTotals?.Area ?? totals?.Area) / 2);
+            var capTotals = CapTotals();
+            AddIfPositive(result, QuantityKind.Area, "CrossSectionArea", ComputedHostAreaCurrent(element) ?? (capTotals?.Area ?? Totals()?.Area) / 2);
             AddIfPositive(result, QuantityKind.Volume, "NetVolume",
-                ComputedHostVolumeCurrent(element) ?? NodeSolidTotalsCurrent(element.Geometry)?.Volume ?? capTotals?.Volume ?? totals?.Volume);
+                ComputedHostVolumeCurrent(element) ?? NodeSolidTotalsCurrent(element.Geometry)?.Volume ?? capTotals?.Volume ?? Totals()?.Volume);
         }
         return result;
     }
@@ -1704,9 +1727,10 @@ public partial class IfcExporter
     /// the riser indices of the run (a sketched run without an end riser keeps all of it), and only where the risers agree with those stored
     /// for its stair. It is not the NumberOfTreads attribute of the flight, which counts the risers of such a run one less, as the file does:
     /// an assembled run whose attribute is set still takes no Length. Null without a run input or when the counts do not agree.</summary>
-    internal static int? RunLengthTreadsCurrent(Element run, IReadOnlyDictionary<int, Element> elementsById) =>
+    internal static int? RunLengthTreadsCurrent(Element run, IReadOnlyDictionary<int, Element> elementsById,
+        Dictionary<int, List<Element>>? stairRuns = null) =>
         run.SerializedStairRunInput is { Numbers: { } numbers } input && input.OwnerId == run.Id
-            && StairRunRisers(run, numbers) > 0 && StairRunCountsAgree(run, elementsById, numbers)
+            && StairRunRisers(run, numbers) > 0 && StairRunCountsAgree(run, elementsById, numbers, current: false, stairRuns)
             && StairRunTreads(run, numbers) is int treads && treads > 0 ? treads : null;
 
     /// <summary>The inputs of the Length surrogate of a run are the ones it was calibrated on: the family of the run before its type was

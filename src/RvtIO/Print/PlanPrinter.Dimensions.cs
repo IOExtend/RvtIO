@@ -1,0 +1,183 @@
+using RvtIO.BuiltIns;
+using RvtIO.Compact;
+using RvtIO.Ifc;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Pdf;
+
+namespace RvtIO.Print;
+
+public static partial class PlanPrinter
+{
+    internal sealed record PrintedDimension(RevitFileInfo.PlanDimension Dimension,
+        RevitFileInfo.PlanDimensionStyle Style, string[] Labels, string[]? AlternateLabels, double LineWidth, double TickWidth);
+
+    private static bool PlanDimensionCategoryHidden(RevitFileInfo data, int viewId) =>
+        data.ViewHiddenCategories?.GetValueOrDefault(viewId)?.Contains((int)BuiltInCategory.OST_Dimensions) == true;
+
+    internal static bool HasVisiblePlanDimensions(RvtDocument document, int viewId)
+    {
+        var data = document.RawData;
+        return !PlanDimensionCategoryHidden(data, viewId)
+            && document.Collector().OfCategory(BuiltInCategory.OST_Dimensions).WhereElementIsNotElementType().Any(element =>
+                element.OwnerViewId == viewId && !ViewPhaseVisibility.Hides(data, viewId, element.Id));
+    }
+
+    internal static List<PrintedDimension> CollectPlanDimensions(RvtDocument document, int viewId, ViewCropFrame crop)
+        => crop.Right is [1, 0, 0] && crop.Up is [0, 1, 0] ? CollectDimensions(document, viewId) : [];
+
+    private static List<PrintedDimension> CollectDimensions(RvtDocument document, int viewId, ViewCropFrame? projection = null)
+    {
+        var data = document.RawData;
+        if (PlanDimensionCategoryHidden(data, viewId)
+            || data.PlanDimensions?.GetValueOrDefault(viewId) is not { Count: > 0 } dimensions
+            || data.PlanDimensionStyles == null)
+            return [];
+        var result = new List<PrintedDimension>(dimensions.Count);
+        foreach (var saved in dimensions)
+        {
+            var d = projection == null ? saved.Direction : Project(saved.Direction, projection);
+            if (Math.Abs(d[2]) > 1e-8 || Math.Abs(d[0] * d[0] + d[1] * d[1] - 1) > 1e-8
+                || ViewPhaseVisibility.Hides(data, viewId, saved.ElementId)
+                || !data.PlanDimensionStyles.TryGetValue(saved.StyleId, out var style))
+                continue;
+            string?[] labels;
+            string[]? alternateLabels = null;
+            if (saved.EqualityText is { } equal)
+                labels = Enumerable.Repeat(equal, saved.Values.Count).ToArray();
+            else if (data.SerializedFormatSettings is { } formatting)
+            {
+                labels = saved.Values.Select(value =>
+                    CompactValueFormatter.Format(value, ProjectLengthUnits.LengthSpecName, formatting)).ToArray();
+                if (style.AlternateFormatBelow is { } option)
+                {
+                    var formatted = saved.Values.Select(value => CompactValueFormatter.Format(value, option, formatting)).ToArray();
+                    if (formatted.Any(string.IsNullOrEmpty)) continue;
+                    alternateLabels = formatted.Select(label => label!).ToArray();
+                }
+            }
+            else continue;
+            if (labels.Any(string.IsNullOrEmpty)) continue;
+            var dimension = projection == null ? saved : saved with
+            {
+                Direction = d, Origin = Project(saved.Origin, projection),
+                References = saved.References.Select(point => Project(point, projection)).ToArray(),
+            };
+            result.Add(new(dimension, style, labels.Select(label => label!).ToArray(), alternateLabels,
+                PlanAnnotationWidth(document, style.LineCategory, 0.1), PlanAnnotationWidth(document, style.TickCategory, 0.5)));
+        }
+        return result;
+
+        static double[] Project(double[] value, ViewCropFrame frame) =>
+            [Dot(value, frame.Right), Dot(value, frame.Up), Dot(value, frame.Look)];
+        static double Dot(double[] value, double[] axis) => value[0] * axis[0] + value[1] * axis[1] + value[2] * axis[2];
+    }
+
+    internal static double PlanAnnotationWidth(RvtDocument document, int category, double fallback)
+    {
+        if (document.RawData.GraphicsStylePens?.Values.FirstOrDefault(pen =>
+                pen.CategoryId == category && pen.GStyleType == 1) is { PenNumber: > 0 } pen
+            && PenWidths.TryAnnotationWidth(document, pen.PenNumber, out double width))
+            return width;
+        return fallback;
+    }
+
+    internal static void DrawPlanDimensions(PdfPage page, List<PrintedDimension> dimensions, PlanContent content,
+        double scale, double originX, double originY)
+        => DrawDimensions(page, dimensions, content.MinX, content.MinY, scale, originX, originY);
+
+    internal static void DrawSectionDimensions(PdfPage page, RvtDocument document, Element view, ViewCropFrame crop,
+        double scale, double originX, double originY, double minX, double minY)
+    {
+        var dimensions = CollectDimensions(document, view.Id, crop);
+        if (dimensions.Count == 0) return;
+        bool clip = SheetComposer.BeginViewportAnnotationClip(page, view, crop,
+            x => originX + (x - minX) / scale, y => originY + (y - minY) / scale);
+        DrawDimensions(page, dimensions, minX, minY, scale, originX, originY);
+        if (clip) page.EndClip();
+    }
+
+    private static void DrawDimensions(PdfPage page, List<PrintedDimension> dimensions, double minX, double minY,
+        double scale, double originX, double originY)
+    {
+        double modelToPaper = FeetToMillimetres / scale;
+        double X(double feet) => feet * modelToPaper - minX / scale + originX;
+        double Y(double feet) => feet * modelToPaper - minY / scale + originY;
+        foreach (var printed in dimensions)
+        {
+            var (dimension, style, labels, alternateLabels, lineWidth, tickWidth) = printed;
+            double dx = dimension.Direction[0], dy = dimension.Direction[1];
+            double ox = dimension.Origin[0], oy = dimension.Origin[1];
+            var along = dimension.References.Select(point => ((point[0] - ox) * dx + (point[1] - oy) * dy)
+                * modelToPaper).ToArray();
+            double first = along[0], last = along[^1];
+            double extension = style.LineExtensionFeet * FeetToMillimetres;
+            Line(Math.Min(first, last) - extension, 0, Math.Max(first, last) + extension, 0, lineWidth);
+            double tick = style.TickSizeFeet * FeetToMillimetres / 2;
+            for (int i = 0; i < along.Length; i++)
+            {
+                var reference = dimension.References[i];
+                double distance = (-(reference[0] - ox) * dy + (reference[1] - oy) * dx) * modelToPaper;
+                double side = Math.Sign(distance);
+                double gap = (dimension.WitnessGaps?.GetValueOrDefault(i, style.WitnessGapFeet)
+                    ?? style.WitnessGapFeet) * FeetToMillimetres;
+                double nearReference = distance - side * gap;
+                if (nearReference * side > 0) Line(along[i], 0, along[i], nearReference, lineWidth);
+                if (side != 0) Line(along[i], 0, along[i], -side * style.WitnessExtensionFeet * FeetToMillimetres, lineWidth);
+                Line(along[i] - tick, -tick, along[i], 0, tickWidth);
+                Line(along[i], 0, along[i] + tick, tick, tickWidth);
+            }
+
+            if (page.Owner.Font is not { } font) continue;
+            double inkHeight = style.TextHeightFeet * FeetToMillimetres;
+            double textHeight = inkHeight / (font.CapHeight > 0 ? (double)font.CapHeight / font.UnitsPerEm : 0.7);
+            if ((dimension.EqualityText != null || alternateLabels != null) && font.CapHeight > 0
+                && SheetComposer.SymbolLabelTextSize(font, inkHeight, style.TextHeightFeet) is > 0 and double roundedSize)
+                textHeight = roundedSize;
+            double textGap = style.TextGapFeet * FeetToMillimetres - textHeight * font.Descent / font.UnitsPerEm;
+            double rotation = Math.Atan2(dy, dx) * 180 / Math.PI;
+            double textSide = 1;
+            if (rotation < -89.999) { rotation += 180; textSide = -1; }
+            else if (rotation > 90.001) { rotation -= 180; textSide = -1; }
+            for (int i = 0; i < labels.Length; i++)
+            {
+                var placement = dimension.Labels?.GetValueOrDefault(i) ?? default;
+                double middle = (along[i] + along[i + 1]) / 2;
+                double offset = placement.Along * modelToPaper;
+                double labelX = middle + offset, normalOffset = placement.Across * modelToPaper;
+                double labelY = normalOffset + textSide * textGap;
+                if (dimension.LeaderEnabled && style.CurvedLeaderForMovedText && (offset != 0 || normalOffset != 0))
+                {
+                    double halfWidth = labels[i].Sum(c => font.AdvanceOf(font.GlyphOf(c)))
+                        * textHeight / (2 * font.UnitsPerEm);
+                    // The leader is a quarter ellipse from the dimension line to the near edge of the label.
+                    double du = Math.CopySign(Math.Max(0, Math.Abs(offset) - halfWidth), offset);
+                    double dv = labelY + textSide * inkHeight / 2;
+                    var angles = GRepParserV2.RefineAngularSamples([0, Math.PI / 2],
+                        Math.Max(Math.Abs(du), Math.Abs(dv)) / FeetToMillimetres);
+                    page.DrawPolyline(angles.Select(a => Position(middle + du * (1 - Math.Cos(a)), dv * Math.Sin(a))).ToList(),
+                        lineWidth);
+                }
+                Text(labels[i], labelX, labelY);
+                if ((alternateLabels?[i] ?? placement.Below) is { Length: > 0 } below)
+                    Text(below, labelX, normalOffset - textSide * (textGap + inkHeight));
+            }
+
+            (double X, double Y) Position(double u, double v) =>
+                (X(ox) + u * dx - v * dy, Y(oy) + u * dy + v * dx);
+
+            void Text(string text, double u, double v)
+            {
+                var point = Position(u, v);
+                page.DrawTextRotated(text, point.X, point.Y, textHeight, rotation, PdfTextAlignment.Center);
+            }
+
+            void Line(double u0, double v0, double u1, double v1, double width)
+            {
+                var a = Position(u0, v0);
+                var b = Position(u1, v1);
+                page.DrawLine(a.X, a.Y, b.X, b.Y, width);
+            }
+        }
+    }
+}

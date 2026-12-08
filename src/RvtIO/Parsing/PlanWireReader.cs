@@ -1,0 +1,73 @@
+namespace RvtIO.Parsing;
+
+/// <param name="StartClearance">Half extent in feet of the device symbol the wire's first end is attached to: the wire stops
+/// where it leaves that square. Zero when the end runs to its saved point.</param>
+/// <param name="EndClearance">The same for the last end.</param>
+internal sealed record PlanWire((double X, double Y)[] Points, bool Circular, double StartClearance = 0, double EndClearance = 0);
+internal readonly record struct MatchlineSegment(double X0, double Y0, double X1, double Y1);
+
+internal static class PlanWireReader
+{
+    private const string Points = "all:RbsFigureCurve.m_rgPoints";
+    private const string WiringType = "RbsWireCurve.m_eType";
+    private const string Circular = "RbsWireCurve.m_bDrawCircularArc";
+    private const string StartOffset = "RbsWireCurve.m_startOffsetVector";
+    private const string EndOffset = "RbsWireCurve.m_endOffsetVector";
+    private const string DynamicEnds = "RbsWireCurve.m_bDynamicUpdateEnds";
+
+    // An offset shorter than this is a connector-local offset, not the extent of a device symbol.
+    private const double MinimumExtent = 0.25;
+
+    internal static string? Key(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
+    {
+        ("RbsFigureCurve", "m_rgPoints") => Points,
+        ("RbsWireCurve", "m_bDrawCircularArc") => Circular,
+        ("RbsWireCurve", "m_eType") => WiringType,
+        ("RbsWireCurve", "m_startOffsetVector") => StartOffset,
+        ("RbsWireCurve", "m_endOffsetVector") => EndOffset,
+        ("RbsWireCurve", "m_bDynamicUpdateEnds") => DynamicEnds,
+        _ => null,
+    };
+
+    internal static PlanWire? Read(WideBlockWalker.Walk walk)
+    {
+        if (!walk.Exact) return null;
+
+        var fields = walk.Captures.Where(c => c.QueueIndex == -1).ToArray();
+        var count = fields.FirstOrDefault(c => c.Key == Points + "#" && c.Kind == WideBlockWalker.CaptureKind.Integer);
+        var circular = fields.FirstOrDefault(c => c.Key == Circular && c.Kind == WideBlockWalker.CaptureKind.Integer);
+        if (!fields.Any(c => c.Key == WiringType && c is { Kind: WideBlockWalker.CaptureKind.Integer, Integer: 0 })
+            || count.Integer is not (2 or 3)
+            || circular.Key == null || circular.Integer is not (0 or 1) || circular.Integer == 1 && count.Integer != 3)
+            return null;
+
+        var points = new (double X, double Y)[(int)count.Integer];
+        var coordinates = fields.Where(c => c.Kind == WideBlockWalker.CaptureKind.Real
+            && c.Key.StartsWith(Points + "@", StringComparison.Ordinal)).ToArray();
+        if (coordinates.Length != points.Length * 3) return null;
+        for (int i = 0; i < points.Length; i++)
+        {
+            var x = coordinates[i * 3];
+            var y = coordinates[i * 3 + 1];
+            if (x.Key != $"{Points}@{i}/0" || y.Key != $"{Points}@{i}/1"
+                || !double.IsFinite(x.Real) || !double.IsFinite(y.Real))
+                return null;
+            points[i] = (x.Real, y.Real);
+        }
+        return new(points, circular.Integer == 1, Clearance(fields, 0, StartOffset), Clearance(fields, 1, EndOffset));
+    }
+
+    /// <summary>The half extent of the symbol at one end: the larger planar component of the saved offset, kept only for an end
+    /// that follows its device (its dynamic-update flag is set).</summary>
+    private static double Clearance(WideBlockWalker.Capture[] fields, int end, string offsetKey)
+    {
+        if (!fields.Any(c => c.Key == $"{DynamicEnds}@{end}" && c is { Kind: WideBlockWalker.CaptureKind.Integer, Integer: 1 }))
+            return 0;
+
+        double Component(int axis) => fields.Where(c => c.Key == $"{offsetKey}@{axis}" && c.Kind == WideBlockWalker.CaptureKind.Real
+            && double.IsFinite(c.Real)).Select(c => Math.Abs(c.Real)).DefaultIfEmpty(0).First();
+
+        double extent = Math.Max(Component(0), Component(1));
+        return extent >= MinimumExtent ? extent : 0;
+    }
+}

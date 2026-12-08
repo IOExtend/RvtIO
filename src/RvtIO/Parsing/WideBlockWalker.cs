@@ -24,10 +24,16 @@ namespace RvtIO.Parsing;
 internal sealed partial class WideBlockWalker
 {
     internal readonly record struct Capture(string Key, CaptureKind Kind, long Integer, double Real, string? Text, bool AtRoot, int QueueIndex,
-        string DeclaringClass, string Field, int ValueOffset = -1, int QueuePosition = -1);
-
+        string DeclaringClass, string Field, int ValueOffset = -1, int QueuePosition = -1,
+        int? TargetQueueIndex = null, bool IsElementId = false)
+    {
+        internal int Offset => Kind != CaptureKind.PointerClass ? ValueOffset :
+            TargetQueueIndex.HasValue ? ValueOffset + sizeof(uint) : -1;
+    }
 
     internal enum CaptureKind { Integer, Real, Text, PointerClass }
+
+    internal readonly record struct ArchiveKey(int Offset, uint Key, bool Owned);
 
     internal sealed partial class Walk
     {
@@ -36,6 +42,7 @@ internal sealed partial class WideBlockWalker
         public string? Error;
         public int Position;
         public readonly List<int> Queue = [];
+        internal List<ArchiveKey>? ArchiveKeys;
         public readonly List<Capture> Captures = [];
         public Dictionary<string, int>? RootPointers;
         /// <summary>Per queued object (same index as <see cref="Queue"/>) the first position of its fields, -1 when not reached.</summary>
@@ -85,7 +92,7 @@ internal sealed partial class WideBlockWalker
     internal const string AllItemsKeyPrefix = "all:";
 
     private readonly Dictionary<int, SchemaClass> _classes;
-    private readonly ConcurrentDictionary<int, (SchemaClass Declaring, SchemaField Field)[]> _chains = new();
+    private readonly ConcurrentDictionary<int, StoredField[]> _chains = new();
     private readonly Func<SchemaClass, SchemaField, string?> _keyOf;
     private readonly HashSet<int> _recordClasses;
     private readonly ConcurrentDictionary<(int, string), string?> _keys = new();
@@ -140,18 +147,38 @@ internal sealed partial class WideBlockWalker
 
     private readonly ElementIdMap? _ids;
 
-    private (SchemaClass Declaring, SchemaField Field)[] Chain(int classId) => _chains.GetOrAdd(classId, id =>
+    private sealed class StoredField(SchemaClass declaring, SchemaField field)
+    {
+        internal readonly SchemaClass Declaring = declaring;
+        internal readonly SchemaField Field = field;
+        internal readonly string QualifiedName = declaring.Name + "." + field.Name;
+        private string? _key;
+        private volatile bool _resolved;
+
+        // Resolve only fields the walk reaches. Different chains can inherit the same field.
+        internal string? Key(WideBlockWalker walker)
+        {
+            if (!_resolved)
+            {
+                _key = walker.KeyOf(Declaring, Field);
+                _resolved = true;
+            }
+            return _key;
+        }
+    }
+
+    private StoredField[] Chain(int classId) => _chains.GetOrAdd(classId, static (id, classes) =>
     {
         var order = new List<SchemaClass>();
         for (int guard = 0; id != 0 && guard < 64; guard++)
         {
-            if (!_classes.TryGetValue(id, out var c)) throw new Fail("class " + id + " has no schema");
+            if (!classes.TryGetValue(id, out var c)) throw new Fail("class " + id + " has no schema");
             order.Add(c);
             id = c.Base;
         }
         order.Reverse();
-        return order.SelectMany(c => c.Fields.Where(f => f.Stored).Select(f => (c, f))).ToArray();
-    });
+        return order.SelectMany(c => c.Fields.Where(f => f.Stored).Select(f => new StoredField(c, f))).ToArray();
+    }, _classes);
 
     /// <summary>True when the class derives from (or is) the named class.</summary>
     internal bool IsA(int classId, string baseName)
@@ -170,14 +197,19 @@ internal sealed partial class WideBlockWalker
     /// behind it can be read, inside the payload, from exactly one start position and <paramref name="tailValid"/> (walk, index of the first
     /// object read again) accepts what was read there (RebarShape: the constraints of the edges lie behind the ESEntityCell of the shape;
     /// their values tell a real start from a misaligned one).</summary>
-    internal Walk Run(byte[] data, int offset, int size, int classId, Func<Walk, int, bool>? tailValid = null, bool rootOnly = false)
+    internal Walk Run(byte[] data, int offset, int size, int classId, Func<Walk, int, bool>? tailValid = null,
+        bool rootOnly = false, bool captureArchiveKeys = false)
     {
-        var walk = new Walk();
+        var walk = new Walk { ArchiveKeys = captureArchiveKeys ? [] : null };
         var ctx = new Context(data, offset + 2, offset + size, walk);
         int failedAt = -1;
         try
         {
-            foreach (var (declaring, field) in Chain(classId)) { ctx.RootField = declaring.Name + "." + field.Name; ReadField(ctx, declaring, field, 0, null); }
+            foreach (var field in Chain(classId))
+            {
+                ctx.RootField = field.QualifiedName;
+                ReadField(ctx, field.Declaring, field.Field, field.Key(this), 0, null);
+            }
             walk.RootRead = true;
             if (!rootOnly)
             {
@@ -230,7 +262,8 @@ internal sealed partial class WideBlockWalker
         if (first >= walk.Queue.Count) return false;
         int failPos = ctx.Pos;
         int queue = walk.Queue.Count, captures = walk.Captures.Count, records = walk.Records.Count, starts = walk.QueueStart.Count,
-            ends = walk.QueueEnd.Count, counts = walk.QueueCountAtStart.Count;
+            ends = walk.QueueEnd.Count, counts = walk.QueueCountAtStart.Count,
+            keys = walk.ArchiveKeys?.Count ?? 0;
         void Rollback()
         {
             walk.Queue.RemoveRange(queue, walk.Queue.Count - queue);
@@ -239,6 +272,7 @@ internal sealed partial class WideBlockWalker
             walk.QueueStart.RemoveRange(starts, walk.QueueStart.Count - starts);
             walk.QueueEnd.RemoveRange(ends, walk.QueueEnd.Count - ends);
             walk.QueueCountAtStart.RemoveRange(counts, walk.QueueCountAtStart.Count - counts);
+            if (walk.ArchiveKeys is { } archiveKeys) archiveKeys.RemoveRange(keys, archiveKeys.Count - keys);
         }
         bool TryAt(int position)
         {
@@ -307,7 +341,7 @@ internal sealed partial class WideBlockWalker
         Dictionary<string, object?>? record = entityCell ? new EntityFields() : entityFields;
         if (record == null && _recordClasses.Contains(classId)) record = new();
         if (record != null && c.AtRoot) record[RootFieldKey] = c.RootField;
-        foreach (var (declaring, field) in Chain(classId)) ReadField(c, declaring, field, depth, record);
+        foreach (var field in Chain(classId)) ReadField(c, field.Declaring, field.Field, field.Key(this), depth, record);
         if (entityCell)
             (c.Walk.EntityCells ??= [])[c.QueueIndex] = record!.GetValueOrDefault("m_entityMap");
         else if (record != null && entityFields == null)
@@ -321,7 +355,7 @@ internal sealed partial class WideBlockWalker
         EntityFields? values = c.Walk.EntityPayloads?.GetValueOrDefault(c.QueueIndex);
         foreach (var field in _entityLayouts[-1 - queued]!)
         {
-            ReadField(c, _entityBlob, field, depth, values);
+            ReadField(c, _entityBlob, field, KeyOf(_entityBlob, field), depth, values);
             values?.TryAdd(field.Name, UnavailableEntityValue);
         }
     }
@@ -351,12 +385,11 @@ internal sealed partial class WideBlockWalker
         return true;
     }
 
-    private void ReadField(Context c, SchemaClass declaring, SchemaField f, int depth, Dictionary<string, object?>? record)
+    private void ReadField(Context c, SchemaClass declaring, SchemaField f, string? key, int depth, Dictionary<string, object?>? record)
     {
         int hi = f.Mods >> 4;
         c.Declaring = declaring;
         c.Field = f;
-        string? key = KeyOf(declaring, f);
         if (hi == 6)
         {
             Scalar(c, declaring, f, key, depth, record, null);
@@ -397,8 +430,11 @@ internal sealed partial class WideBlockWalker
         Scalar(c, declaring, f, key, depth, record, null);
     }
 
-    private string? KeyOf(SchemaClass declaring, SchemaField f) =>
-        _keys.GetOrAdd((declaring.Id, f.Name), _ => _keyOf(declaring, f));
+    private string? KeyOf(SchemaClass declaring, SchemaField f)
+    {
+        var key = (declaring.Id, f.Name);
+        return _keys.TryGetValue(key, out var value) ? value : _keys.GetOrAdd(key, _keyOf(declaring, f));
+    }
 
     private void Scalar(Context c, SchemaClass declaring, SchemaField f, string? key, int depth, Dictionary<string, object?>? record, object? unused)
     {
@@ -440,7 +476,7 @@ internal sealed partial class WideBlockWalker
             {
                 int p = Take(c, 4);
                 int v = BitConverter.ToInt32(c.D, p);
-                Note(CaptureKind.Integer, v, 0, null);
+                Note(CaptureKind.Integer, v, 0, null, p);
                 if (record != null) record[f.Name] = (long)v;
                 return;
             }
@@ -516,6 +552,7 @@ internal sealed partial class WideBlockWalker
         {
             int offset = c.Pos;
             uint back = U32(c);
+            if (back is > 2 and < uint.MaxValue) walk.ArchiveKeys?.Add(new(c.Pos - sizeof(uint), back, Owned: false));
             if (key != null) walk.Captures.Add(new(key, CaptureKind.Integer, back, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, offset));
             if (record != null) record[f.Name] = (long)back;
             return;
@@ -553,8 +590,9 @@ internal sealed partial class WideBlockWalker
                 }
             }
             if (key != null) walk.Captures.Add(new(key, CaptureKind.PointerClass, handle == 0 ? 0 : tag == 0 ? -1 : tag, 0, null,
-                c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, handleAt, queuePosition));
+                c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, handleAt, queuePosition, TargetQueueIndex: tag != 0 ? walk.Queue.Count - 1 : null));
             if (record != null) record[f.Name] = record is EntityFields ? UnavailableEntityValue : (long)tag;
+            if (handle is > 2 and < uint.MaxValue) walk.ArchiveKeys?.Add(new(handleAt, handle, Owned: tag != 0));
             return;
         }
         if (f.Ref is int reference)
@@ -566,7 +604,7 @@ internal sealed partial class WideBlockWalker
                 long id = _idWidth == 8 ? BitConverter.ToInt64(c.D, p) : BitConverter.ToInt32(c.D, p);
                 if (record is EntityFields) { record[f.Name] = ExactEntityInteger(id); return; }
                 if (_ids != null) id = _ids.Key(id);
-                if (key != null) walk.Captures.Add(new(key, CaptureKind.Integer, id, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, p));
+                if (key != null) walk.Captures.Add(new(key, CaptureKind.Integer, id, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, p, IsElementId: true));
                 if (record != null) record[f.Name] = id;
                 return;
             }
@@ -602,6 +640,7 @@ internal sealed partial class WideBlockWalker
             return;
         }
         {
+            int handleAt = c.Pos;
             uint handle = U32(c);
             int tag = 0;
             if (handle == 0xFFFFFFFF)
@@ -611,7 +650,10 @@ internal sealed partial class WideBlockWalker
                 if (walk.Queue.Count >= 1_000_000) throw new Fail("queue");
                 walk.Queue.Add(tag);
             }
-            if (key != null) walk.Captures.Add(new(key, CaptureKind.PointerClass, handle == 0 ? 0 : tag == 0 ? -1 : tag, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name));
+            if (key != null) walk.Captures.Add(new(key, CaptureKind.PointerClass, handle == 0 ? 0 : tag == 0 ? -1 : tag, 0, null,
+                c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, ValueOffset: handleAt,
+                TargetQueueIndex: tag != 0 ? walk.Queue.Count - 1 : null));
+            if (handle is > 2 and < uint.MaxValue) walk.ArchiveKeys?.Add(new(handleAt, handle, Owned: false));
         }
     }
 }

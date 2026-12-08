@@ -88,9 +88,10 @@ internal static class DocumentIncrementTable
     }
 
     /// <summary>The table of a decoded Global/DocumentIncrementTable stream, or null unless the stream is exactly this
-    /// schema's DocumentIncrementTable (class id first, every field consumed, only zero padding after) and its global and
-    /// local rows have the same count. <paramref name="failure"/> names the violated expectation.</summary>
-    internal static Table? TryParse(byte[] data, FormatsSchema schema, out string? failure)
+    /// schema's DocumentIncrementTable (class id first, every field consumed, only zero padding after). Routing requires
+    /// paired global and local rows. A workshared local file may retain more central history than local increments.
+    /// <paramref name="failure"/> names the violated expectation.</summary>
+    internal static Table? TryParse(byte[] data, FormatsSchema schema, out string? failure, bool allowUnpairedHistory = false)
     {
         failure = null;
         if (schema.Get("DocumentIncrementTable") is not { } def) { failure = "no DocumentIncrementTable class"; return null; }
@@ -102,7 +103,7 @@ internal static class DocumentIncrementTable
             if (data.Skip(reader.Position).Any(b => b != 0)) { failure = "trailing bytes"; return null; }
             var increments = Rows(root["m_increments"]);
             var local = Rows(root["m_localIncrements"]);
-            if (increments.Count != local.Count) { failure = "global/local row count"; return null; }
+            if (!allowUnpairedHistory && increments.Count != local.Count) { failure = "global/local row count"; return null; }
             var permutation = ((List<object>)root["m_permutation"]).Cast<Dictionary<string, object>>()
                 .Select(p => ((long)((Dictionary<string, object>)p["first"])["m_id"], (long)p["second"]))
                 .ToList();

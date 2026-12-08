@@ -373,7 +373,10 @@ internal static class NativeFieldParameters
         new(-1006630, StorageType.Integer, "3703:m_showArrowheadToCutMark", ["3703"], null), // Show Arrowhead to Cut Mark
         new(-1006625, StorageType.Double, "3703:m_distanceToCutMark", ["3703"], null), // Distance to Cut Mark
         new(-1006623, StorageType.ElementId, "3703:m_arrowheadTypeId", ["3703"], null), // Arrowhead Type
+        new(-1006621, StorageType.Double, "974:m_cutMarkSymbolSize", ["974"], null), // Cut Mark Symbol Size
         new(-1006620, StorageType.Integer, "974:m_cutLineType", ["974"], null), // Cut Line Type
+        new(-1006619, StorageType.Double, "974:m_rotationAngle", ["974"], null), // Cut Line Angle
+        new(-1006618, StorageType.Double, "974:m_extensionDistanceToBoundary", ["974"], null), // Cut Line Extension
         new(-1006616, StorageType.Integer, "974:m_cutMarkSymbol", ["974"], null), // Cut Mark Symbol
         new(-1006525, StorageType.String, "174:m_prefix", ["174/-2000150", "174/None"], null), // Dimension Prefix
         new(-1006523, StorageType.Integer, "174:m_interiorTickMarkDisplay", ["174/-2000150", "174/None"], null), // Interior Tick Mark Display
@@ -519,22 +522,31 @@ internal static class NativeFieldParameters
     internal static void CollectPresentRows(TfBlockDeserializer.NativeParams native, List<int> rows, object?[] valuesByRow)
     {
         rows.Clear();
-        Collect(native.Fields, IntegerRows, rows, valuesByRow);
-        Collect(native.DoubleFields, DoubleRows, rows, valuesByRow);
-        Collect(native.StringFields, StringRows, rows, valuesByRow);
+        CollectFields(native.Fields, IntegerRows, rows, valuesByRow);
+        Collect(native.CapturedDoubleFields, DoubleRows, rows, valuesByRow);
+        Collect(native.CapturedStringFields, StringRows, rows, valuesByRow);
         // Several rows can set the same parameter, so replay the table's original order.
         rows.Sort();
 
-        static void Collect<T>(Dictionary<string, T> fields, Dictionary<string, int[]> index,
+        // Two loops, one for each kind of store: each uses the enumerator of its store, which is a value.
+        static void CollectFields(NativeFieldMap<int> fields, Dictionary<string, int[]> index, List<int> rows, object?[] valuesByRow)
+        {
+            foreach (var field in fields) Add(field.Key, field.Value, index, rows, valuesByRow);
+        }
+
+        static void Collect<T>(Dictionary<string, T>? fields, Dictionary<string, int[]> index,
             List<int> rows, object?[] valuesByRow)
         {
-            foreach (var field in fields)
-            {
-                if (!index.TryGetValue(field.Key, out var matches)) continue;
-                var value = Parameter.BoxParsedValue(field.Value);
-                rows.AddRange(matches);
-                foreach (int row in matches) valuesByRow[row] = value;
-            }
+            if (fields == null) return;
+            foreach (var field in fields) Add(field.Key, field.Value, index, rows, valuesByRow);
+        }
+
+        static void Add<T>(string key, T fieldValue, Dictionary<string, int[]> index, List<int> rows, object?[] valuesByRow)
+        {
+            if (!index.TryGetValue(key, out var matches)) return;
+            var value = Parameter.BoxParsedValue(fieldValue);
+            rows.AddRange(matches);
+            foreach (int row in matches) valuesByRow[row] = value;
         }
     }
 

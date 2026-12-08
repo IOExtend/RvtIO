@@ -576,15 +576,13 @@ public class IfcLengthUnitChoiceOptionTests
         return entities;
     }
 
-    // The bar is one line of 1 foot and a quarter circle. Its directrix end parameter is the line length in file units plus the arc
-    // in degrees, the convention of the millimetre, metre and foot output (RebarReaderTests pins 304.8 + 90 for millimetres). That is
-    // not the parameter span of the composite curve, which would be 1 + 90; centimetres and inches keep the convention because
-    // there is no reference in those units to justify another. The expected line parameter is the foot in the unit of the file.
+    // The bar is one line of 1 foot and a quarter circle. Its directrix end parameter is the number of polylines plus the arc in
+    // degrees (1 + 90), the parameter span of the composite curve, in every unit: only the radius and the points follow the unit.
     [Theory]
-    [InlineData(IfcUnitFamily.Centimetre, 0.01, 30.48)]
-    [InlineData(IfcUnitFamily.Inch, 0.0254, 12.0)]
-    public void Export_ScalesRebarRadiusAndLineParameterButKeepsTheArcAngle(
-        IfcUnitFamily family, double metresPerUnit, double lineParameter)
+    [InlineData(IfcUnitFamily.Centimetre, 0.01)]
+    [InlineData(IfcUnitFamily.Inch, 0.0254)]
+    public void Export_ScalesRebarRadiusButKeepsTheDirectrixParameterInEveryUnit(
+        IfcUnitFamily family, double metresPerUnit)
     {
         var info = new RevitFileInfo();
         info.Elements.Add(RebarReaderTests.Bar(500, 0));
@@ -598,22 +596,21 @@ public class IfcLengthUnitChoiceOptionTests
             foreach (Match disk in disks)
             {
                 Assert.Equal(0.004, double.Parse(disk.Groups[1].Value, CultureInfo.InvariantCulture) * metresPerUnit, 12);
-                Assert.Equal(lineParameter + 90, double.Parse(disk.Groups[2].Value, CultureInfo.InvariantCulture), 12);
+                Assert.Equal(91, double.Parse(disk.Groups[2].Value, CultureInfo.InvariantCulture), 12);
             }
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
 
-    // Every unit follows the one convention: the end parameter is the straight length measured on the polyline points of the
-    // file itself plus the degrees of the trimmed arc, so a unit whose parameter scale drifts from its coordinates fails here.
+    // Every unit follows the one convention: the end parameter is the number of polylines plus the degrees of the trimmed arc. The bar is
+    // open, so every transition of the composite curve but the last is continuous and the last one is discontinuous.
     [Theory]
-    [InlineData(IfcUnitFamily.Millimetre, 304.8)]
-    [InlineData(IfcUnitFamily.Centimetre, 30.48)]
-    [InlineData(IfcUnitFamily.Metre, 0.3048)]
-    [InlineData(IfcUnitFamily.Inch, 12.0)]
-    [InlineData(IfcUnitFamily.Foot, 1.0)]
-    public void Export_RebarEndParameterIsTheStraightLengthInFileUnitsPlusTheArcDegreesInEveryUnit(
-        IfcUnitFamily family, double footInFileUnits)
+    [InlineData(IfcUnitFamily.Millimetre)]
+    [InlineData(IfcUnitFamily.Centimetre)]
+    [InlineData(IfcUnitFamily.Metre)]
+    [InlineData(IfcUnitFamily.Inch)]
+    [InlineData(IfcUnitFamily.Foot)]
+    public void Export_RebarEndParameterIsThePolylineCountPlusTheArcDegreesInEveryUnit(IfcUnitFamily family)
     {
         var info = new RevitFileInfo();
         info.Elements.Add(RebarReaderTests.Bar(500, 0));
@@ -628,7 +625,8 @@ public class IfcLengthUnitChoiceOptionTests
             {
                 string[] diskArgs = IfcExporter.SplitStepArguments(disk.Args);
                 Assert.True(TryParseRef(diskArgs[0], out int compositeId));
-                double lines = 0, degrees = 0;
+                int lines = 0;
+                double degrees = 0;
                 Assert.True(TryParseRefList(IfcExporter.SplitStepArguments(entities[compositeId].Args)[0], out var segmentIds));
                 foreach (int segmentId in segmentIds)
                 {
@@ -637,10 +635,7 @@ public class IfcLengthUnitChoiceOptionTests
                     string[] curveArgs = IfcExporter.SplitStepArguments(args);
                     if (type == "IFCPOLYLINE")
                     {
-                        Assert.True(TryParseRefList(curveArgs[0], out var pointIds));
-                        var points = pointIds.Select(id => entities[id].Args.Trim('(', ')').Split(',')
-                            .Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToArray()).ToList();
-                        lines += Math.Sqrt(points[0].Zip(points[1], (a, b) => (a - b) * (a - b)).Sum());
+                        lines++;
                     }
                     else
                     {
@@ -650,8 +645,10 @@ public class IfcLengthUnitChoiceOptionTests
                         degrees += Math.Abs(parameters[1] - parameters[0]);
                     }
                 }
-                Assert.Equal(footInFileUnits, lines, 9);
+                Assert.Equal(1, lines);
                 Assert.Equal(90.0, degrees, 9);
+                Assert.All(segmentIds.Take(segmentIds.Count - 1), id => Assert.StartsWith(".CONTINUOUS.", entities[id].Args));
+                Assert.StartsWith(".DISCONTINUOUS.", entities[segmentIds[^1]].Args);
                 Assert.Equal(lines + degrees, double.Parse(diskArgs[4], CultureInfo.InvariantCulture), 9);
             }
         }

@@ -32,7 +32,7 @@ public static class ViewPrinter
         {
             if (plans.TryGetValue(viewId, out var plan))
             {
-                PlanPrinter.AddPlanPage(pdf, document, plan.LevelId, plan.Scale, plan.Name, options);
+                PlanPrinter.AddPlanPage(pdf, document, plan.LevelId, plan.Scale, plan.Name, options, plan.ViewId);
                 continue;
             }
             if (elevations.TryGetValue(viewId, out var elevation))
@@ -96,6 +96,7 @@ public static class ViewPrinter
             width = height * aspect;
         }
         PdfPage page = pdf.AddPage(paper);
+        if (!string.IsNullOrEmpty(view.Name)) page.OutlineTitle = view.Name;
         page.DrawImage(image, (paper.WidthMillimetres - width) / 2, (paper.HeightMillimetres - height) / 2, width,
             height);
         if (pdf.Font != null)

@@ -9,6 +9,10 @@ public sealed class RvtSceneResult
     /// <summary>The scene: one model, its elements, geometries, instances, materials and property sets, in metres.</summary>
     public required SceneDocument Document { get; init; }
 
+    /// <summary>The types of the family of a family document; null for a project and when the type table was not read, which a
+    /// <c>family-types-unreadable</c> diagnostic then says.</summary>
+    public RvtSceneFamilyTypes? FamilyTypes { get; init; }
+
     /// <summary>What the conversion could not carry over: an error when the geometry of the file was not decoded or the read was
     /// cut by a reader limit, and a warning for every element whose geometry is incomplete or missing. Empty when nothing was lost.
     /// <c>SourceId</c> names the element (its Revit UniqueId) where there is one.</summary>

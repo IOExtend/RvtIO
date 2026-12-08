@@ -133,6 +133,42 @@ public class MultiOutputExportTests
     }
 
     [Fact]
+    public void ElementCsv_StandaloneAndCombinedExportsMatchAndCollisionsAreRefused()
+    {
+        string rvt = TestFiles.Scratch("csv-model.rvt");
+        string standalone = TestFiles.Scratch("standalone.csv");
+        string combined = TestFiles.Scratch("combined.csv");
+        string glb = TestFiles.Scratch("csv-model.glb");
+        string report = TestFiles.Scratch("csv-report.json");
+        CliExitCodeTests.WriteSyntheticRvt(rvt);
+        try
+        {
+            var (singleExit, singleError, _) = Run(rvt, "--csv", standalone, "--report", report);
+            Assert.True(singleExit == 0, singleError);
+            byte[] csv = File.ReadAllBytes(standalone);
+            Assert.StartsWith("elementId,uniqueId,ifcGuid,", File.ReadAllText(standalone));
+            using var reportDocument = JsonDocument.Parse(File.ReadAllText(report));
+
+            var (combinedExit, combinedError, _) = Run(rvt, "--csv", combined, "--glb", glb);
+            Assert.True(combinedExit == 0, combinedError);
+            Assert.Equal(csv, File.ReadAllBytes(combined));
+            Assert.True(File.Exists(glb));
+
+            byte[] model = File.ReadAllBytes(rvt);
+            Assert.Equal(1, Run(rvt, "--csv", rvt).ExitCode);
+            Assert.Equal(model, File.ReadAllBytes(rvt));
+            Assert.Equal(1, Run(rvt, "--csv", standalone, "--glb", standalone).ExitCode);
+            Assert.Equal(1, Run(rvt, "--csv", standalone, "--report", standalone).ExitCode);
+            Assert.Equal(csv, File.ReadAllBytes(standalone));
+        }
+        finally
+        {
+            foreach (string path in new[] { rvt, standalone, combined, glb, report })
+                File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void MultiOutput_InputCollision_ExitsWithCode1()
     {
         string directory = Path.Combine(Path.GetTempPath(), "rvtio-multi-incoll-" + Guid.NewGuid().ToString("N"));
@@ -180,6 +216,7 @@ public class MultiOutputExportTests
 
     [Theory]
     [InlineData("--ifc")]
+    [InlineData("--csv")]
     [InlineData("--scene")]
     [InlineData("--full-json")]
     [InlineData("--json")]
@@ -213,8 +250,10 @@ public class MultiOutputExportTests
         }
     }
 
-    [Fact]
-    public void MultiOutput_RvtDocumentFromInfo_DoesNotMutateSourceInfo()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MultiOutput_DocumentPreparationDoesNotMutateSourceInfo(bool sceneOnly)
     {
         var info = new RvtIO.Model.RevitFileInfo
         {
@@ -254,7 +293,7 @@ public class MultiOutputExportTests
         string originalName = info.Elements[0].Name;
         object? originalSymbolValue = info.Elements[0].Parameters[0].Value;
 
-        var doc = RvtDocument.FromInfo(info);
+        var doc = sceneOnly ? RvtDocument.ForSceneExport(info) : RvtDocument.FromInfo(info);
         Assert.NotNull(doc);
 
         // Document element has synthesized params and resolved names
@@ -268,6 +307,25 @@ public class MultiOutputExportTests
         Assert.Equal(originalParamCount, info.Elements[0].Parameters.Count);
         Assert.Equal(originalName, info.Elements[0].Name);
         Assert.Equal(originalSymbolValue, info.Elements[0].Parameters[0].Value);
+    }
+
+    [Fact]
+    public void SceneExport_ResolvesZeroAndWideReferencesOnlyInTheSceneView()
+    {
+        const long wideId = (long)int.MaxValue + 1;
+        var ids = new RvtIO.Parsing.ElementIdMap([]);
+        var phase = new RvtIO.Model.Parameter { Id = -1012100, StorageType = RvtIO.Model.StorageType.ElementId, Value = 0 };
+        var wide = new RvtIO.Model.Parameter { StorageType = RvtIO.Model.StorageType.ElementId, Value = ids.Key(wideId) };
+        var info = new RvtIO.Model.RevitFileInfo
+        {
+            ElementIds = ids,
+            Elements = [new() { Id = 0, CategoryId = -2000112 }, new() { Id = 1, Parameters = [phase, wide] }],
+        };
+        var parameters = RvtDocument.ForSceneExport(info).GetElement(1)!.Parameters;
+        Assert.True(parameters[0].HasResolvedZeroElementId);
+        Assert.Equal(wideId, parameters[1].AsElementId64());
+        Assert.False(phase.HasResolvedZeroElementId);
+        Assert.Null(wide.SourceElementId);
     }
 
     [Fact]

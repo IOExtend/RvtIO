@@ -11,11 +11,64 @@ namespace RvtIO.Model
     /// and X / Y vectors, feet.</summary>
     internal sealed record GridPlaneData(double[] Envelope, double[] Origin, double[] XVector, double[] YVector);
 
+    // A null Storage with Created == false means a later explicit rule owns the parameter.
+    internal readonly record struct NativeTableOriginal(bool Created, StorageType? Storage = null,
+        object? Value = null, bool HasNoRevitValue = false);
+
+    internal readonly record struct NativeTableRow(int ParamId, string[] Domains, StorageType Storage,
+        object Value, bool HasNoRevitValue, NativeTableOriginal Original = default);
+
     /// <summary>A Revit element: an instance or a type, with its identity, parameters and geometry.</summary>
     public class Element
     {
-        /// <summary>A copy that shares all members with this element; the caller replaces what it changes.</summary>
-        internal Element ShallowCopy() => (Element)MemberwiseClone();
+        private sealed record StairData
+        {
+            internal int? RailingAttrId;
+            internal int? BaseRailingSymbolId;
+            internal double? RailingTopHeightFeet;
+            internal int? TypeId;
+            internal int? BaseLevelId;
+            internal bool TypeLinkIsResolved;
+            internal ushort? TypeClassId;
+            internal Internal.StairComponentSource.CoreComponent[]? Core;
+            internal int[]? CopyLevelIds;
+            internal Parsing.TfBlockDeserializer.StairRunInput? RunInput;
+            internal string? OccurrenceName;
+            internal List<Parameter>? NameParameters;
+            internal int? RailingHostId;
+            internal double? MinInsideTreadFeet;
+            internal double? NosingFeet;
+            internal int? ActualNumberOfRisers;
+            internal double? ActualRiserHeightFeet;
+            internal double? ActualTreadDepthFeet;
+            internal string? ComponentTypeName;
+        }
+
+        private StairData? _stairs;
+
+        // Clearing fields during validation must not allocate storage on unrelated elements.
+        private StairData? StairDataForWrite(bool create) =>
+            _stairs ?? (create ? LazyInitializer.EnsureInitialized(ref _stairs, static () => new StairData()) : null);
+
+        internal void ClearSerializedStairTypeAndDimensions()
+        {
+            if (_stairs is not { } stairs) return;
+            stairs.TypeId = null;
+            stairs.TypeLinkIsResolved = false;
+            stairs.BaseLevelId = null;
+            stairs.TypeClassId = null;
+            stairs.ActualNumberOfRisers = null;
+            stairs.ActualRiserHeightFeet = null;
+            stairs.ActualTreadDepthFeet = null;
+        }
+
+        /// <summary>Copies the element's property values and shares their reference-valued contents.</summary>
+        internal Element ShallowCopy()
+        {
+            var copy = (Element)MemberwiseClone();
+            if (_stairs is { } stairs) copy._stairs = stairs with { };
+            return copy;
+        }
 
         /// <summary>The document-local element key used by the existing 32-bit APIs. Use <see cref="ElementId"/>
         /// for the ID as stored in the RVT.</summary>
@@ -114,18 +167,10 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? FamilyLevelRefs { get; set; }
 
-        /// <summary>Parameters set by the NativeFieldParameters table with their validated presence domains, the
-        /// parameter's state before the table set it (null: it did not exist) and the value the table left.</summary>
+        /// <summary>Domain-checked field rows in application order. The first row for each id also
+        /// records whether to remove or restore that parameter when no row matches its final domain.</summary>
         [JsonIgnore]
-        internal List<(int ParamId, string[] Domains, StorageType Storage, object Value, bool HasNoRevitValue)>? NativeTableAddedParams { get; set; }
-
-        /// <summary>Parameter ids the NativeFieldParameters table created (they did not exist before it).</summary>
-        [JsonIgnore]
-        internal HashSet<int>? NativeTableCreatedParams { get; set; }
-
-        /// <summary>Values the table's domain rows replaced (first touch per parameter id).</summary>
-        [JsonIgnore]
-        internal Dictionary<int, (object? Value, StorageType Storage, bool HasNoRevitValue)>? NativeTablePrevious { get; set; }
+        internal NativeTableRow[]? NativeTableAddedParams { get; set; }
 
         /// <summary>StructCurveDriverBase.m_rotation as stored.</summary>
         [JsonIgnore]
@@ -155,6 +200,11 @@ namespace RvtIO.Model
         /// corners at the Medium level and with round ones at the Fine level); without them the Medium solids are the Fine ones.</summary>
         [JsonIgnore]
         internal bool HasMediumAlternatives { get; set; }
+
+        /// <summary>The geometry of a structural framing member or column at the Medium detail level, for a view drawn at that level;
+        /// null when the element has no alternatives for it, so the Medium geometry is <see cref="Geometry"/> (the Fine one).</summary>
+        [JsonIgnore]
+        internal GeometryData? MediumGeometry { get; set; }
 
         /// <summary>The volume (cubic metres) and surface (square metres) of the taken solids of a column at the Medium level when it
         /// differs from the Fine one; null when the element has no alternatives or its Medium solids have no surface integrals.</summary>
@@ -263,6 +313,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal int? SerializedOwnerDbViewId { get; set; }
 
+        /// <summary>Exact serialized DBView.m_viewerId value: the section annotation element of a
+        /// section/elevation view, null when the reader decoded none.</summary>
+        [JsonIgnore]
+        internal int? SectionViewerId { get; set; }
+
         /// <summary>
         /// The id of the view that owns this element, as stored in the element's <c>m_ownerDBViewId</c>: the sheet or
         /// drawing view whose annotations and view-specific graphics hold it (a text note placed on a sheet names the
@@ -326,9 +381,60 @@ namespace RvtIO.Model
         [JsonIgnore]
         public double[]? ViewportOffset { get; set; }
 
+        /// <summary>For a viewport: the origin of the view title's extension line on the sheet (feet), [x, y, z];
+        /// null when the reader did not decode it.</summary>
+        [JsonIgnore]
+        public double[]? ViewportLabelOrigin { get; set; }
+
+        /// <summary>For a viewport: the length of the view title's extension line (feet); null when the reader
+        /// did not decode it.</summary>
+        [JsonIgnore]
+        public double? ViewportLabelLength { get; set; }
+
+        /// <summary>For a view: the crop frame of its viewer (the crop region Revit prints), in view feet: the
+        /// origin and the right/up axes of the view, and the crop rectangle. Null when the reader did not decode
+        /// it; <see cref="ViewCropFrame.Active"/> is false when no side is active (Revit prints the whole model)
+        /// or the rectangle runs past ±10000 feet.</summary>
+        [JsonIgnore]
+        public ViewCropFrame? ViewCrop { get; set; }
+
+        internal ViewModelBounds? OrthographicModelBounds { get; set; }
+        internal bool HasSavedOrthographicProjection { get; set; }
+        internal ViewModelDisplay? OrthographicDisplay { get; set; }
+        internal ViewModelDisplay? SectionDisplay { get; set; }
+        internal ViewSolarStudy? SolarStudy { get; set; }
+
+        internal bool? ViewAnnotationCropActive { get; set; }
+
+        // Annotation crop offsets are in paper feet, relative to the model crop.
+        internal (double Left, double Right, double Top, double Bottom)? ViewAnnotationCrop { get; set; }
+
+        internal (int ParentId, double[] Head, double[]? Elbow)? SectionCallout { get; set; }
+        internal (int ParentId, int TargetViewId, ViewCropFrame Boundary, double[] Head, double[]? Elbow)?
+            ReferenceCallout { get; set; }
+
+        internal (double Width, double Scale, bool Mirrored)? DetailInsulation { get; set; }
+        internal Parsing.TfBlockDeserializer.BreakLineProfile? DetailBreak { get; set; }
+        internal Parsing.TfBlockDeserializer.RegionSketch? FilledRegionSketch { get; set; }
+        internal IReadOnlyList<Internal.DetailSymbolFill>? DetailSymbolFills { get; set; }
+        internal Internal.PlacedRepeatingDetail? RepeatingDetail { get; set; }
+        internal (int ForegroundId, int BackgroundId, int BackgroundColor, int CategoryId, bool Masking)? FilledRegionStyle { get; set; }
+        internal (double X, double Y, double Radius)? DetailCircle { get; set; }
+        internal (double Width, double Height)? ImagePaperSize { get; set; }
+        internal int? ImageHolderId { get; set; }
+        internal (double X, double Y)? RoomLegendOrigin { get; set; }
+        internal (double Width, double Height)? ColorLegendSwatch { get; set; }
+        internal (double Width, double Height)? ImageInstanceScale { get; set; }
+        internal IReadOnlyList<(double X, double Y)>? SitePropertyCurve { get; set; }
+        internal (double X, double Y)? SitePropertyArcCenter { get; set; }
+
         /// <summary>Exact BaseRailing.m_baseRailingSymbolId stored by this occurrence.</summary>
         [JsonIgnore]
-        internal int? SerializedBaseRailingSymbolId { get; set; }
+        internal int? SerializedBaseRailingSymbolId
+        {
+            get => _stairs?.BaseRailingSymbolId;
+            set => StairDataForWrite(value is not null)?.BaseRailingSymbolId = value;
+        }
 
         /// <summary>Own unique InstanceInfo.m_symbolId resolving to a FamilySymbol
         /// with known semantic kind/owner prefix. The original symbol,
@@ -345,6 +451,14 @@ namespace RvtIO.Model
         /// only a unique, non-inplace family with no nested instances is admitted.</summary>
         [JsonIgnore]
         internal (int SymbolId, int HostId, double[] Transform, FamilyCutLoopData Loop)? OwnSingleFamilyCutout { get; set; }
+        internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnDoorPlanSymbols { get; set; }
+        internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics { get; set; }
+        internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? MechanicalPlanStrokes { get; set; }
+        /// <summary>Saved Hermite nodes: parameter, position in feet, and tangent.</summary>
+        internal double[][]? FlexDuctAxisNodes { get; set; }
+        internal RvtIO.Internal.CoarseDuctTap? MechanicalPlanTap { get; set; }
+        internal RvtIO.Internal.CoarsePipeElbow? MechanicalPlanPipeElbow { get; set; }
+        internal RvtIO.Internal.PlacedPipeFitting? PipeFitting { get; set; }
 
         /// <summary>Own phase-4 cutout instance IDs in source order, not inferred inverse hosts.</summary>
         [JsonIgnore]
@@ -370,31 +484,55 @@ namespace RvtIO.Model
 
         /// <summary>Exact BaseRailing.m_stairsRailingAttrId stored by this occurrence.</summary>
         [JsonIgnore]
-        internal int? SerializedStairsRailingAttrId { get; set; }
+        internal int? SerializedStairsRailingAttrId
+        {
+            get => _stairs?.RailingAttrId;
+            set => StairDataForWrite(value is not null)?.RailingAttrId = value;
+        }
 
         /// <summary>Exact BaseRailingAttr.m_topRailHeight reached through
         /// <see cref="SerializedStairsRailingAttrId"/>, in Revit internal feet.</summary>
         [JsonIgnore]
-        internal double? SerializedRailingTopHeightFeet { get; set; }
+        internal double? SerializedRailingTopHeightFeet
+        {
+            get => _stairs?.RailingTopHeightFeet;
+            set => StairDataForWrite(value is not null)?.RailingTopHeightFeet = value;
+        }
 
         /// <summary>Exact StairsElement.m_typeId from this occurrence's unique complete
         /// class-3681 root, after resolving one unique class-3742 StairsType target.</summary>
         [JsonIgnore]
-        internal int? SerializedStairTypeId { get; set; }
+        internal int? SerializedStairTypeId
+        {
+            get => _stairs?.TypeId;
+            set => StairDataForWrite(value is not null)?.TypeId = value;
+        }
 
         /// <summary>Exact StairsElement.m_baseLevelId of the same class-3681 root (STAIRS_BASE_LEVEL_PARAM).</summary>
         [JsonIgnore]
-        internal int? SerializedStairBaseLevelId { get; set; }
+        internal int? SerializedStairBaseLevelId
+        {
+            get => _stairs?.BaseLevelId;
+            set => StairDataForWrite(value is not null)?.BaseLevelId = value;
+        }
 
         /// <summary>True only while <see cref="SerializedStairTypeId"/> resolves to the
         /// unique materialized stair type validated by its own exact class-3742 root.</summary>
         [JsonIgnore]
-        internal bool SerializedStairTypeLinkIsResolved { get; set; }
+        internal bool SerializedStairTypeLinkIsResolved
+        {
+            get => _stairs?.TypeLinkIsResolved ?? false;
+            set => StairDataForWrite(value)?.TypeLinkIsResolved = value;
+        }
 
         /// <summary>Exact raw Tf class of this materialized StairsType target. Kept after
         /// public TypeId normalization so the exporter can revalidate the raw boundary.</summary>
         [JsonIgnore]
-        internal ushort? SerializedStairsTypeClassId { get; set; }
+        internal ushort? SerializedStairsTypeClassId
+        {
+            get => _stairs?.TypeClassId;
+            set => StairDataForWrite(value is not null)?.TypeClassId = value;
+        }
 
         /// <summary>Own semantic class from a single validated Element base prefix;
         /// not the first geometry frame or the public normalized TypeId.</summary>
@@ -422,6 +560,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal int? NativeHeaderDesignOptionId { get; set; }
 
+        /// <summary>PhaseFilterElem.m_phaseStatusPresentation: how a phase filter presents each element status
+        /// (Revit's ElementOnPhaseStatus order; 0 = not displayed). Null for another element.</summary>
+        [JsonIgnore]
+        internal int[]? SerializedPhaseStatusPresentation { get; set; }
+
         /// <summary>DesignOptionSet.m_mainDesignOption of a design option set (class 1080): the primary option; null when not decoded.</summary>
         [JsonIgnore]
         internal int? NativePrimaryDesignOptionId { get; set; }
@@ -446,6 +589,8 @@ namespace RvtIO.Model
         /// <summary>The bars of a reinforcement element (Rebar, RebarInSystem), null for every other element.</summary>
         [JsonIgnore]
         internal Parsing.RebarBars? RebarBars { get; set; }
+        internal Parsing.PlanWire? PlanWire { get; set; }
+        internal IReadOnlyList<Parsing.MatchlineSegment>? Matchline { get; set; }
 
         [JsonIgnore]
         internal Parsing.AreaSketchPlane? AreaReinforcementPlane { get; set; }
@@ -486,30 +631,54 @@ namespace RvtIO.Model
         /// <summary>Own helper core, reciprocally owned and equal to the native typed
         /// inverse ownership set. Ordering is not an API naming ordinal.</summary>
         [JsonIgnore]
-        internal Internal.StairComponentSource.CoreComponent[]? SerializedStairCore { get; set; }
+        internal Internal.StairComponentSource.CoreComponent[]? SerializedStairCore
+        {
+            get => _stairs?.Core;
+            set => StairDataForWrite(value is not null)?.Core = value;
+        }
         /// <summary>Levels a multistory stair is repeated on, in stored order.</summary>
         [JsonIgnore]
-        internal int[]? SerializedStairCopyLevelIds { get; set; }
+        internal int[]? SerializedStairCopyLevelIds
+        {
+            get => _stairs?.CopyLevelIds;
+            set => StairDataForWrite(value is not null)?.CopyLevelIds = value;
+        }
 
         /// <summary>Single complete own run graph's native style and cached API path
         /// directions, with independent semantic class and reciprocal ElemRec owner.</summary>
         [JsonIgnore]
-        internal Parsing.TfBlockDeserializer.StairRunInput? SerializedStairRunInput { get; set; }
+        internal Parsing.TfBlockDeserializer.StairRunInput? SerializedStairRunInput
+        {
+            get => _stairs?.RunInput;
+            set => StairDataForWrite(value is not null)?.RunInput = value;
+        }
 
         /// <summary>Native IDS_STAIR instance name from the saved locale's resource,
         /// admitted only for a complete own native stair/type/core. Not the type Name.</summary>
         [JsonIgnore]
-        internal string? ValidatedStairOccurrenceName { get; set; }
+        internal string? ValidatedStairOccurrenceName
+        {
+            get => _stairs?.OccurrenceName;
+            set => StairDataForWrite(value is not null)?.OccurrenceName = value;
+        }
 
         /// <summary>Own complete parameter-store scope for native instance naming;
         /// null is unvalidated, an empty list is validated absence. Never public heuristics.</summary>
         [JsonIgnore]
-        internal List<Parameter>? SerializedStairNameParameters { get; set; }
+        internal List<Parameter>? SerializedStairNameParameters
+        {
+            get => _stairs?.NameParameters;
+            set => StairDataForWrite(value is not null)?.NameParameters = value;
+        }
 
         /// <summary>Own single class-485 BaseRailing.m_stairsId, separately from
         /// ElemRec ownership, registered lists, and the adjustment start component.</summary>
         [JsonIgnore]
-        internal int? SerializedRailingStairHostId { get; set; }
+        internal int? SerializedRailingStairHostId
+        {
+            get => _stairs?.RailingHostId;
+            set => StairDataForWrite(value is not null)?.RailingHostId = value;
+        }
 
         /// <summary>Material.m_name from this material's own single MaterialElem root.</summary>
         [JsonIgnore]
@@ -519,6 +688,15 @@ namespace RvtIO.Model
         /// is the integer percent 97); null when the block did not give it.</summary>
         [JsonIgnore]
         internal double? SerializedMaterialTransparency { get; set; }
+
+        /// <summary>Whether the material uses the appearance asset in place of its stored shading colour.</summary>
+        [JsonIgnore]
+        internal bool? SerializedMaterialUsesRenderAppearance { get; set; }
+
+        /// <summary>The colour (Revit 0x00BBGGRR) of the material's appearance asset, the one a Realistic view draws; null when the
+        /// asset holds no plain colour (a texture, or an asset the file does not store).</summary>
+        [JsonIgnore]
+        internal int? SerializedMaterialAssetColor { get; set; }
 
         /// <summary>The lowest and highest elevation (feet) at which a Grid is shown in plan views
         /// (the V envelope of its DatumPlane surface).</summary>
@@ -534,6 +712,16 @@ namespace RvtIO.Model
         /// legacy public Layers so source cannot change geometry or material contents.</summary>
         [JsonIgnore]
         internal Internal.RawCompoundStructureLayer[]? SerializedHostTypeLayers { get; set; }
+        internal (int Exterior, int Interior)? SerializedHostTypeShellLayers { get; set; }
+
+        /// <summary>Fill pattern element id and colour (BGR) the wall type's cut is drawn with in a
+        /// coarse-detail view, from the single exact BasicWallType's compound structure.</summary>
+        [JsonIgnore]
+        internal (int PatternId, int Color)? SerializedHostTypeCoarseFill { get; set; }
+
+        /// <summary>Index of the layer of variable thickness a roof or floor type names in its compound structure.</summary>
+        [JsonIgnore]
+        internal int? SerializedVariableLayerIndex { get; set; }
 
         /// <summary>Own thick CompoundCeilingType's original getter result, in internal feet.
         /// Only the validated null-vertical-structure branch; not a public parameter override.</summary>
@@ -591,11 +779,19 @@ namespace RvtIO.Model
 
         /// <summary>StairsType.m_minTreadWidthOnInsideBoundary in feet (own stairs type root).</summary>
         [JsonIgnore]
-        internal double? SerializedStairsTypeMinInsideTreadFeet { get; set; }
+        internal double? SerializedStairsTypeMinInsideTreadFeet
+        {
+            get => _stairs?.MinInsideTreadFeet;
+            set => StairDataForWrite(value is not null)?.MinInsideTreadFeet = value;
+        }
 
         /// <summary>StairsRunType.m_nosingLength in feet (own stairs run type root).</summary>
         [JsonIgnore]
-        internal double? SerializedStairRunTypeNosingFeet { get; set; }
+        internal double? SerializedStairRunTypeNosingFeet
+        {
+            get => _stairs?.NosingFeet;
+            set => StairDataForWrite(value is not null)?.NosingFeet = value;
+        }
 
         /// <summary>Family instance connectors in stored order: Connector.m_nIndex, the stored hvac (2381) or
         /// piping (2382) connector calculation direction and its system type (null when the domains are mixed
@@ -661,6 +857,9 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal bool? SerializedWallJoinedToTop { get; set; }
 
+        /// <summary>Targets from this wall's verified native top-attachment geometry steps.</summary>
+        internal int[]? SerializedWallTopAttachmentTargets { get; set; }
+
         /// <summary>The export id of the element: its episode GUID with the last
         /// 32 bits XORed with the original element id (Global/History and Global/ElemTable);
         /// null when either table is not read exactly.</summary>
@@ -689,15 +888,27 @@ namespace RvtIO.Model
 
         /// <summary>Exact StairsElement.m_actualNumberOfRisers occurrence value.</summary>
         [JsonIgnore]
-        internal int? SerializedActualNumberOfRisers { get; set; }
+        internal int? SerializedActualNumberOfRisers
+        {
+            get => _stairs?.ActualNumberOfRisers;
+            set => StairDataForWrite(value is not null)?.ActualNumberOfRisers = value;
+        }
 
         /// <summary>Exact StairsElement.m_actualRiserHeight in Revit internal feet.</summary>
         [JsonIgnore]
-        internal double? SerializedActualRiserHeightFeet { get; set; }
+        internal double? SerializedActualRiserHeightFeet
+        {
+            get => _stairs?.ActualRiserHeightFeet;
+            set => StairDataForWrite(value is not null)?.ActualRiserHeightFeet = value;
+        }
 
         /// <summary>Exact StairsElement.m_actualTreadDepth in Revit internal feet.</summary>
         [JsonIgnore]
-        internal double? SerializedActualTreadDepthFeet { get; set; }
+        internal double? SerializedActualTreadDepthFeet
+        {
+            get => _stairs?.ActualTreadDepthFeet;
+            set => StairDataForWrite(value is not null)?.ActualTreadDepthFeet = value;
+        }
 
         /// <summary>Exact WallType.m_function serialized by this element's own
         /// NewCurtainWallType root block (0=Interior, 1=Exterior, ...).</summary>
@@ -900,7 +1111,11 @@ namespace RvtIO.Model
         /// <summary>THIS stair component type's own SymbolInfo name, independent of
         /// the public Name/TypeId propagation. Never a borrowed level or occurrence name.</summary>
         [JsonIgnore]
-        internal string? ValidatedStairComponentTypeName { get; set; }
+        internal string? ValidatedStairComponentTypeName
+        {
+            get => _stairs?.ComponentTypeName;
+            set => StairDataForWrite(value is not null)?.ComponentTypeName = value;
+        }
 
         /// <summary>THIS CorniceAttr type's own SymbolInfo name. Never a borrowed
         /// public Name; used only with its original system family for IFC type naming.</summary>
@@ -944,14 +1159,26 @@ namespace RvtIO.Model
         /// (<see cref="RvtIO.Parsing.NativeTypePointers"/>), so type guesses must not replace it.</summary>
         internal bool TypeFromNativePointer { get; set; }
 
+        /// <summary>The id of the graphic style or the category element that a guess of this element's type named (0: none did).
+        /// Neither is a type: the element has none through that guess, and no other guess puts a type in its place.</summary>
+        internal int TypeGuessOnNoType { get; set; }
+
+        /// <summary>The id of the graphic style or the category element that the guess of <see cref="TypeId"/> named (0: none did),
+        /// which leaves the element without a type id.</summary>
+        internal int TypeIdOnNoType { get; set; }
+
         /// <summary>Closed-shell quantities of the solids at the Coarse, Medium and Fine detail levels (index 0, 1, 2); null at a level whose
         /// solids are not all closed shells of plane faces. See <c>ElementBuilder.ApplyInstanceQuantities</c>.</summary>
         [JsonIgnore]
-        internal Parsing.SolidQuantities.Shell?[] LevelShells { get; set; } = new Parsing.SolidQuantities.Shell?[3];
+        internal IReadOnlyList<Parsing.SolidQuantities.Shell?> LevelShells { get; set; } = EmptyLevelShells;
+
+        private static readonly IReadOnlyList<Parsing.SolidQuantities.Shell?> EmptyLevelShells = [null, null, null];
 
         /// <summary>Number of solids at Coarse, Medium and Fine.</summary>
         [JsonIgnore]
-        internal int[] LevelSolidCounts { get; set; } = new int[3];
+        internal IReadOnlyList<int> LevelSolidCounts { get; set; } = EmptyLevelSolidCounts;
+
+        private static readonly IReadOnlyList<int> EmptyLevelSolidCounts = [0, 0, 0];
 
         /// <summary>Revit BuiltInCategory ID (e.g. -2000011 = OST_Walls).</summary>
         public int? CategoryId { get; set; }
@@ -1058,6 +1285,7 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal GridPlaneData? GridPlane { get; set; }
 
+        /// <summary>For a level: its datum plane (envelope, origin, X / Y vectors, feet).</summary>
         [JsonIgnore]
         internal GridPlaneData? LevelPlane { get; set; }
 
@@ -1090,6 +1318,8 @@ namespace RvtIO.Model
         /// </summary>
         public int? SerializedHostId { get; set; }
 
+        internal (int SurfaceId, int BoundaryElementId)? SerializedSiteBoundary { get; set; }
+
         /// <summary>
         /// The workset ID of the element as returned by Autodesk.Revit.DB.Element.WorksetId.
         /// Revit 2027 uses 0 for the default workset of a non-workshared file and -1 for its ELEM_PARTITION_PARAM.
@@ -1108,6 +1338,13 @@ namespace RvtIO.Model
         /// symbol (for example louvers whose own geometry is the box they fill). Null for any other element.</summary>
         [JsonIgnore]
         internal GeometryData? SerializedComputedSymbolGeometry { get; set; }
+
+        /// <summary>The solids of the Light Source of the element, alone (Revit's exporter writes the Light Source subcategory of a
+        /// lighting fixture family as part of the body): closed shells made of faces whose graphics style has the category
+        /// OST_LightingFixtureSource. The current profile exports the element with them appended to a copy of its full
+        /// <see cref="Geometry"/> (see IfcExporter.UseLightSourceGeometryCurrent); null when the element has none.</summary>
+        [JsonIgnore]
+        internal GeometryData? LightSourceGeometry { get; set; }
 
         /// <summary>The panels of a curtain wall in the order its CurtainGrid stores them (m_panelIds, the grids of its
         /// drivers one after the other): the order they are exported in. Null for any other element and for a wall whose

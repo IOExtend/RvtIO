@@ -100,7 +100,7 @@ public partial class IfcExporter
 
     internal readonly record struct CircularExtrusion(
         double[] StartCentreFt, double[] Axis, double[] ProfileX,
-        double RadiusFt, double LengthFt);
+        double RadiusFt, double LengthFt, double InnerRadiusFt = 0);
 
     /// <summary>What the geometry writer actually materialized for one Body.</summary>
     internal readonly record struct BodyRepresentationWriteOutcome(
@@ -225,42 +225,94 @@ public partial class IfcExporter
     private static readonly Guid HostedOpeningDepthParameterGuid =
         Guid.Parse("e140a591-7a59-4036-b7e4-074fbd8222ff");
 
+    private int? _exportPhaseId;
+    private bool? _exportAllPhases;
+    private int? _roomExportPhaseId;
+    private bool? _exportRoomsOfAllPhases;
+    private IfcProfile? _profile;
+    private bool? _revitParameterGroups;
+    private IfcRevitParameterUnits? _revitParameterUnits;
+    private IfcRevitParameterNames? _revitParameterNames;
+    private Parsing.UserParameterCatalog? _userParameters;
+    private DateTimeOffset? _timestamp;
+    private IfcUnitFamily? _lengthUnit;
+    private IfcSchema? _schema;
+    private IfcModelView? _modelView;
+    private bool? _exportRoomsAsSpaces;
+    private readonly bool _revitPropertySetsExplicit;
+    private ResolvedIfcExportConfiguration _resolvedConfig = new IfcExportConfiguration().Resolve();
+
+    /// <summary>Creates an exporter driven by a unified <see cref="IfcExportConfiguration"/>.</summary>
+    public IfcExporter(IfcExportConfiguration configuration, TextWriter? diagnosticOutput)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        _diag = diagnosticOutput;
+        Configuration = configuration;
+    }
+
     /// <summary>Creates an exporter that writes diagnostics to <paramref name="diagnosticOutput"/> (null for none) and, with <paramref name="includeRevitPropertySets"/>, the Revit parameters as property sets.</summary>
     public IfcExporter(TextWriter? diagnosticOutput = null, bool includeRevitPropertySets = false)
     {
         _diag = diagnosticOutput;
         _includeRevitPropertySets = includeRevitPropertySets;
+        _revitPropertySetsExplicit = includeRevitPropertySets;
     }
 
     /// <summary>Receives the diagnostic messages of the export and of the parsers it runs; null (the default) is silent.</summary>
     public TextWriter? DiagnosticOutput { get => _diag; set => _diag = value; }
 
+    /// <summary>Optional unified configuration preset or serialized setup.</summary>
+    public IfcExportConfiguration? Configuration { get; init; }
+
+    /// <summary>Target IFC schema release (<see cref="IfcSchema.Ifc2x3"/> by default).</summary>
+    public IfcSchema Schema
+    {
+        get => _schema ?? Configuration?.Schema.Schema ?? (Configuration?.Preset is { } p && Enum.IsDefined(p) ? IfcExportConfiguration.FromPreset(p).Schema.Schema : null) ?? IfcSchema.Ifc2x3;
+        init => _schema = value;
+    }
+
+    /// <summary>Target IFC Model View Definition (<see cref="IfcModelView.Default"/> by default).</summary>
+    public IfcModelView ModelView
+    {
+        get => _modelView ?? Configuration?.Schema.ModelView ?? (Configuration?.Preset is { } p && Enum.IsDefined(p) ? IfcExportConfiguration.FromPreset(p).Schema.ModelView : null) ?? IfcModelView.Default;
+        init => _modelView = value;
+    }
+
+    /// <summary>Optional override controlling whether rooms export as <c>IfcSpace</c>.</summary>
+    public bool? ExportRoomsAsSpaces { get => _exportRoomsAsSpaces; init => _exportRoomsAsSpaces = value; }
+
     /// <summary>The phase whose state is exported: a project phase ID of the known phase order. Elements demolished at or before it, or
     /// created after it, are left out, and rooms follow it unless <see cref="RoomExportPhaseId"/> names another one. Null keeps the
     /// default of the profile: the last phase of the project for <see cref="IfcProfile.Current"/> (see <see cref="ResolveActivePhase"/>),
     /// no phase selection for <see cref="IfcProfile.Legacy"/>.</summary>
-    public int? ExportPhaseId { get; init; }
+    public int? ExportPhaseId { get => _exportPhaseId ?? _resolvedConfig.ExportPhaseId; init => _exportPhaseId = value; }
 
     /// <summary>Exports the elements and the rooms of every phase, whatever the default of the profile (the elements of a demolished
     /// phase included). Ignored when <see cref="ExportPhaseId"/> is set.</summary>
-    public bool ExportAllPhases { get; init; }
+    public bool ExportAllPhases { get => _exportAllPhases ?? (_resolvedConfig.PhaseScope == IfcPhaseScope.AllPhases); init => _exportAllPhases = value; }
 
     /// <summary>Optional native project phase ID for room selection only.</summary>
-    public int? RoomExportPhaseId { get; init; }
+    public int? RoomExportPhaseId { get => _roomExportPhaseId ?? _resolvedConfig.RoomExportPhaseId; init => _roomExportPhaseId = value; }
 
     /// <summary>
     /// Keeps the rooms of every phase for the current profile, whose default is the rooms of the
     /// last phase of the project (see <see cref="ResolveActiveRoomPhase"/>).
     /// </summary>
-    public bool ExportRoomsOfAllPhases { get; init; }
+    public bool ExportRoomsOfAllPhases { get => _exportRoomsOfAllPhases ?? (_resolvedConfig.RoomPhaseScope == IfcRoomPhaseScope.AllPhases); init => _exportRoomsOfAllPhases = value; }
 
     /// <summary>
     /// The IFC output dialect (see <see cref="IfcProfile"/>); <see cref="IfcProfile.Current"/> is
     /// the default and the primary target.
     /// </summary>
-    public IfcProfile Profile { get; init; } = IfcProfile.Current;
+    public IfcProfile Profile
+    {
+        get => _profile ?? Configuration?.Schema.Profile ?? (Configuration?.Preset is { } p && Enum.IsDefined(p) ? IfcExportConfiguration.FromPreset(p).Schema.Profile : null) ?? IfcProfile.Current;
+        init => _profile = value;
+    }
 
     private bool CurrentProfile => Profile == IfcProfile.Current;
+
+    private bool EffectiveIncludeRevitPropertySets => _revitPropertySetsExplicit || (_resolvedConfig.ExportRevitPropertySets || Configuration?.PropertySets.ExportRevitPropertySets == true || Configuration?.PropertySets.GroupRevitParametersByGroup == true);
 
     /// <summary>
     /// RVTIO_X_FBSM=0 keeps the IfcShellBasedSurfaceModel of open shells in the current profile.
@@ -272,7 +324,92 @@ public partial class IfcExporter
     /// Definition.Name in one property set per parameter group instead of the single
     /// RevitParameters set.
     /// </summary>
-    public bool RevitParameterGroups { get; init; }
+    public bool RevitParameterGroups { get => _revitParameterGroups ?? _resolvedConfig.RevitParameterGroups; init => _revitParameterGroups = value; }
+
+    /// <summary>
+    /// Unit system used for numeric Revit parameters when exporting Revit property sets
+    /// (<see cref="IfcRevitParameterUnits.Internal"/> preserves raw internal units;
+    /// <see cref="IfcRevitParameterUnits.Ifc"/> converts length, area, volume, and angle to IFC units
+    /// and other known physical spec types to SI units).
+    /// </summary>
+    public IfcRevitParameterUnits? RevitParameterUnits { get => _revitParameterUnits ?? _resolvedConfig.RevitParameterUnits; init => _revitParameterUnits = value; }
+
+    /// <summary>
+    /// Property naming convention used when exporting Revit parameters
+    /// (<see cref="IfcRevitParameterNames.BuiltIn"/> keeps built-in/definition names;
+    /// <see cref="IfcRevitParameterNames.Display"/> uses display names with built-in names in <c>Description</c>).
+    /// </summary>
+    public IfcRevitParameterNames? RevitParameterNames { get => _revitParameterNames ?? _resolvedConfig.RevitParameterNames; init => _revitParameterNames = value; }
+
+    private ResolvedIfcExportConfiguration BuildEffectiveConfiguration()
+    {
+        IfcExportConfiguration baseConfig = Configuration ?? new IfcExportConfiguration();
+        IfcPhaseScope? phaseScope = _exportPhaseId.HasValue
+            ? IfcPhaseScope.SpecificPhase
+            : _exportAllPhases == true ? IfcPhaseScope.AllPhases : null;
+        IfcRoomPhaseScope? roomScope = _roomExportPhaseId.HasValue
+            ? IfcRoomPhaseScope.SpecificPhase
+            : _exportRoomsOfAllPhases == true ? IfcRoomPhaseScope.AllPhases : null;
+
+        var apiOverrides = new IfcExportConfiguration
+        {
+            Schema = new IfcSchemaConfiguration
+            {
+                Schema = _schema,
+                ModelView = _modelView,
+                Profile = _profile,
+            },
+            Phases = new IfcPhaseConfiguration
+            {
+                Scope = phaseScope,
+                PhaseId = _exportPhaseId,
+                RoomScope = roomScope,
+                RoomPhaseId = _roomExportPhaseId,
+            },
+            UnitsAndCoordinates = new IfcCoordinateAndUnitConfiguration
+            {
+                LengthUnit = _lengthUnit,
+                HeaderTimestamp = _timestamp,
+            },
+            Spatial = new IfcSpatialAndRoomConfiguration
+            {
+                ExportRoomsAsSpaces = _exportRoomsAsSpaces,
+            },
+            Quantities = new IfcQuantityConfiguration
+            {
+                ExportBaseQuantities = _baseQuantities,
+                OpeningQuantityFrame = _openingQuantitiesSwapped.HasValue
+                    ? (_openingQuantitiesSwapped.Value ? IfcOpeningQuantityFrame.LegacyOpeningAxes : IfcOpeningQuantityFrame.HostAxes)
+                    : null,
+            },
+            PropertySets = new IfcPropertySetConfiguration
+            {
+                ExportRevitPropertySets = _revitPropertySetsExplicit ? true : null,
+                GroupRevitParametersByGroup = _revitParameterGroups,
+                RevitParameterUnits = _revitParameterUnits,
+                RevitParameterNames = _revitParameterNames,
+            },
+        };
+
+        return baseConfig.Merge(apiOverrides).Resolve();
+    }
+
+    private void ValidateExplicitApiOverrides(RevitFileInfo info)
+    {
+        if (_lengthUnit is { } explicitUnit && !Enum.IsDefined(explicitUnit))
+            throw new ArgumentOutOfRangeException(nameof(LengthUnit), explicitUnit, "Unsupported IFC length unit family.");
+        if (_revitParameterUnits is { } explicitParamUnits && !Enum.IsDefined(explicitParamUnits))
+            throw new ArgumentOutOfRangeException(nameof(RevitParameterUnits), explicitParamUnits, "Unsupported Revit parameter unit system.");
+        if (_revitParameterNames is { } explicitParamNames && !Enum.IsDefined(explicitParamNames))
+            throw new ArgumentOutOfRangeException(nameof(RevitParameterNames), explicitParamNames, "Unsupported Revit parameter naming convention.");
+        if (_exportPhaseId != null && info.SerializedProjectPhaseIds?.Contains(_exportPhaseId.Value) != true)
+            throw new InvalidOperationException("The requested export phase is not in a validated project phase order.");
+        if (_roomExportPhaseId == null) return;
+        if (_roomExportPhaseId < 0)
+            throw new ArgumentOutOfRangeException(nameof(RoomExportPhaseId), "A room export phase ID must not be negative.");
+        if (info.SerializedProjectPhaseIds?.Contains(_roomExportPhaseId.Value) != true)
+            throw new InvalidOperationException("The requested room export phase is not in a validated project phase order.");
+    }
 
     private void ValidateRoomExportPhase(RevitFileInfo info)
     {
@@ -289,12 +426,12 @@ public partial class IfcExporter
     public SkipLog? SkipLog { get; init; }
 
     /// <summary>UTC timestamp written into the STEP <c>FILE_NAME</c> header (<c>yyyy-MM-ddTHH:mm:ss</c>). Null (the default) uses the current UTC time.</summary>
-    public DateTimeOffset? Timestamp { get; init; }
+    public DateTimeOffset? Timestamp { get => _timestamp ?? _resolvedConfig.HeaderTimestamp; init => _timestamp = value; }
 
     /// <summary>The length unit family written to the IFC file. Null keeps the stored-unit mapping in
     /// <see cref="IfcProfile.Current"/> and millimetres in <see cref="IfcProfile.Legacy"/>.
     /// Centimetres and inches are only selected explicitly.</summary>
-    public IfcUnitFamily? LengthUnit { get; init; }
+    public IfcUnitFamily? LengthUnit { get => _lengthUnit ?? _resolvedConfig.LengthUnit; init => _lengthUnit = value; }
 
     /// <summary>Products written by the last export, as counted in the "IFC export:" diagnostic line.</summary>
     public int ExportedProducts { get; private set; }
@@ -308,6 +445,8 @@ public partial class IfcExporter
     /// <summary>Writes the IFC file for <paramref name="info"/> to <paramref name="outputPath"/>.</summary>
     public void Export(RevitFileInfo info, string outputPath)
     {
+        ValidateExplicitApiOverrides(info);
+        _resolvedConfig = BuildEffectiveConfiguration();
         ValidateRoomExportPhase(info); // Reject invalid options before touching an existing output.
         using var fs = new StreamWriter(outputPath, false, System.Text.Encoding.ASCII);
         Export(info, fs);
@@ -318,6 +457,9 @@ public partial class IfcExporter
     /// <summary>Writes the IFC file for <paramref name="info"/> to <paramref name="output"/>.</summary>
     public void Export(RevitFileInfo info, TextWriter output)
     {
+        ValidateExplicitApiOverrides(info);
+        _resolvedConfig = BuildEffectiveConfiguration();
+        ValidateRoomExportPhase(info);
         using var diagnosticScope = DiagnosticSink.Use(_diag);
         s_keepNonPlanarPolygons = CurrentProfile && GRepParserV2.MeshEnabled;
         Parameter.ResolveZeroElementIds(info);
@@ -325,41 +467,50 @@ public partial class IfcExporter
         // geometry of its computed symbol (Element.SerializedComputedSymbolGeometry); the elements
         // get their own geometry back after the export.
         var computedSymbolGeometry = CurrentProfile ? UseComputedSymbolGeometryCurrent(info.Elements) : [];
-        // Revit's IFC export holds the main model and the primary option of each design option set: the elements of another option are left out
+        var lightSourceGeometry = CurrentProfile ? UseLightSourceGeometryCurrent(info.Elements) : [];
         var allElements = info.Elements;
-        var designOptions = DesignOptions.Of(allElements);
-        // ... and the elements that do not exist in the export phase (demolished before it, created after it)
-        var phaseFilter = BuildExportPhaseFilter(info);
-        info.Elements = allElements.Where(element => designOptions.InNonPrimaryOption(element) != true
-            && phaseFilter?.Excludes(element) != true).ToList();
-        // The elements these two filters leave out never reach the product loop: they are listed here.
-        if (SkipLog != null)
-            foreach (var element in allElements)
-                if (designOptions.InNonPrimaryOption(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "non-primary-design-option");
-                else if (phaseFilter?.Excludes(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "outside-export-phase");
-        if (CurrentProfile) info.Elements = RelinkRampTypes(info.Elements);
-        if (phaseFilter != null)
-            _diag?.WriteLine($"IFC export phase filter: {allElements.Count(phaseFilter.Excludes)} elements outside the export phase left out");
-        try { ExportDocument(info, output); }
+        try
+        {
+            // Revit's IFC export holds the main model and the primary option of each design option set: the elements of another option are left out
+            var designOptions = DesignOptions.Of(allElements);
+            // ... and the elements that do not exist in the export phase (demolished before it, created after it)
+            var phaseFilter = BuildExportPhaseFilter(info);
+            info.Elements = allElements.Where(element => designOptions.InNonPrimaryOption(element) != true
+                && phaseFilter?.Excludes(element) != true).ToList();
+            // The elements these two filters leave out never reach the product loop: they are listed here.
+            if (SkipLog != null)
+                foreach (var element in allElements)
+                    if (designOptions.InNonPrimaryOption(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "non-primary-design-option");
+                    else if (phaseFilter?.Excludes(element) == true) SkipLog.Add(element.Id, RvtIO.SkipLog.ClassOf(element), "outside-export-phase");
+            if (CurrentProfile) info.Elements = RelinkRampTypes(info.Elements);
+            if (phaseFilter != null)
+                _diag?.WriteLine($"IFC export phase filter: {allElements.Count(phaseFilter.Excludes)} elements outside the export phase left out");
+            ExportDocument(info, output);
+        }
         finally
         {
             info.Elements = allElements;
+            foreach (var (element, original) in lightSourceGeometry) element.Geometry = original;
             foreach (var (element, original) in computedSymbolGeometry) element.Geometry = original;
             _facetedPlans.Clear(); // plans nobody asked for must not outlive the export
+            _userParameters = null;
         }
     }
     /// <summary>Whether any of the elements holds a decoded body: a solid or a face.</summary>
     private static bool AnyElementHoldsABody(IEnumerable<Element> elements) =>
         elements.Any(e => e.Geometry is { } geometry && (geometry.BrepSolids is { Count: > 0 } || geometry.Faces is { Count: > 0 }));
 
+    /// <summary>The quality of the geometry an element is written from. <paramref name="bodyFromMappedSymbols"/>: the body written
+    /// is the full geometry of the symbols the element maps, so the cut of the instance's own placed faces (a flag of the faces
+    /// the instance holds, which are not written) does not make it approximated; the symbols' own flags still count.</summary>
     private static GeometryQualityClass ClassifyDecodedGeometryQuality(
-        Element elem, IReadOnlyDictionary<int, Element> elemById)
+        Element elem, IReadOnlyDictionary<int, Element> elemById, bool bodyFromMappedSymbols = false)
     {
         if (elem.Geometry is not { } geo)
             return GeometryQualityClass.Approximated;
         if (geo.PlacedSymbolBox)
             return GeometryQualityClass.BoxOnly;
-        bool approximated = geo.PlacedSymbolClipped || geo.UnresolvedSymbol || geo.GhostNodes is { Count: > 0 }
+        bool approximated = geo.PlacedSymbolClipped && !bodyFromMappedSymbols || geo.UnresolvedSymbol || geo.GhostNodes is { Count: > 0 }
             || geo.UntriangulatedFaces > 0;
         if (geo.ExactMappedInstances is { Count: > 0 } mapped)
         {
@@ -410,6 +561,8 @@ public partial class IfcExporter
     private void ExportDocument(RevitFileInfo info, TextWriter output)
     {
         ValidateRoomExportPhase(info);
+        _userParameters = info.UserParameters;
+        _revitParameterMeasures.Clear();
         _geometryUndecoded = info.GeometryUndecoded;
         _exportedElementQualities.Clear();
         _usedExportIds.Clear();
@@ -523,10 +676,7 @@ public partial class IfcExporter
         var elementByIdForTerrain = info.Elements.GroupBy(element => element.Id)
             .ToDictionary(group => group.Key, group => group.First());
         var groupDefinitionTopographyIds = info.Elements
-            .Where(element => element.CategoryId == -2001340
-                && (element.References ?? Enumerable.Empty<int>()).Any(referenceId =>
-                    elementByIdForTerrain.TryGetValue(referenceId, out var referenced)
-                    && referenced.CategoryId == -2000095))
+            .Where(element => ProductRules.IsGroupDefinitionTopography(element, elementByIdForTerrain))
             .Select(element => element.Id).ToHashSet();
         var placedTopographies = info.Elements
             .Where(element => element.CategoryId == -2001340
@@ -736,12 +886,17 @@ public partial class IfcExporter
 
 
         var elemById = new Dictionary<int, Element>();
+        var stairRuns = new Dictionary<int, List<Element>>();
         var elementIdOccurrenceCounts = new Dictionary<int, int>();
         var elementOrderById = new Dictionary<int, int>();
         for (int elementIndex = 0; elementIndex < info.Elements.Count; elementIndex++)
         {
             var e = info.Elements[elementIndex];
-            elemById.TryAdd(e.Id, e);
+            if (elemById.TryAdd(e.Id, e) && e.SerializedStairRunInput is { } run)
+            {
+                if (!stairRuns.TryGetValue(run.StairsId, out var group)) stairRuns.Add(run.StairsId, group = []);
+                group.Add(e);
+            }
             elementIdOccurrenceCounts.TryGetValue(e.Id, out int occurrenceCount);
             elementIdOccurrenceCounts[e.Id] = occurrenceCount + 1;
             elementOrderById.TryAdd(e.Id, elementIndex);
@@ -819,7 +974,8 @@ public partial class IfcExporter
             .Where(candidate => candidate.CategoryId == -2000011
                 && visibleWallIds.Contains(candidate.Id)
                 && !(curtainWallIds.Contains(candidate.Id)
-                    && candidate.Layers is not { Count: > 0 })
+                    && candidate.Layers is not { Count: > 0 }
+                    || curtainPanelWallIds.Contains(candidate.Id))
                 && ShouldSuppressPhantomStoreyWallProduct(
                     "IFCWALLSTANDARDCASE", IntParam(candidate, -1001952), storeyIds)
                 // A project Level that is not a building story is a real level, not a phantom.
@@ -1701,6 +1857,9 @@ public partial class IfcExporter
         // A 64-bit-id file read without the R22 layout decodes no geometry at all, and then a wall without a body is the rule, not a
         // finding: the bodies of the file count as decoded when any element holds one.
         bool bodiesDecoded = info.GeometryUndecoded && AnyElementHoldsABody(info.Elements);
+        // Revit 2021's exporter writes a Rebar of several bars as one IfcReinforcingBar per bar, later ones (the Revit 2023 and later references) one per
+        // Rebar. The release that saved a file does not tell which exporter a reference came from, so the per-bar form is asked for, never inferred.
+        bool splitRebarSets = _resolvedConfig.SplitRebarSets;
         var exportClock = System.Diagnostics.Stopwatch.StartNew();
         _diag?.WriteLine("Timing: product loop starts");
         foreach (var elem in productLoopElements)
@@ -1721,7 +1880,7 @@ public partial class IfcExporter
             if (CurrentProfile && elem.RebarBars is { IsFreeForm: false })
             {
                 if (!WriteRebarProduct(w, elem, elemById, ownerHistId, axisId, bldgLocalPlacementId, bodySubCtxId, propertySingleValueIds,
-                        int.TryParse(info.Metadata?.RevitVersion, out int revitRelease) && revitRelease >= 2026, storeyIds, storeyResolver, storeyContents))
+                        int.TryParse(info.Metadata?.RevitVersion, out int revitRelease) && revitRelease >= 2026, splitRebarSets, storeyIds, storeyResolver, storeyContents))
                     Skip(elem, "rebar-product-not-written");
                 else
                 {
@@ -1766,8 +1925,6 @@ public partial class IfcExporter
 
             if (elem.CategoryId == -2000011 && !visibleWallIds.Contains(elem.Id))
             { Skip(elem, "wall-not-visible"); continue; }
-            if (curtainPanelWallIds.Contains(elem.Id))
-            { Skip(elem, "curtain-panel-wall"); continue; }
 
             if (elem.CategoryId is -2000171 or -2000170)
             {
@@ -1791,21 +1948,27 @@ public partial class IfcExporter
                 ? "IFCOPENINGELEMENT"
                 // A serialized CompoundStructure is the defining body of a basic/stacked system
                 // wall.
-                : elem.CategoryId == -2000011 && curtainWallIds.Contains(elem.Id)
+                : elem.CategoryId == -2000011 && (curtainWallIds.Contains(elem.Id)
                     && elem.Layers is not { Count: > 0 }
+                    || curtainPanelWallIds.Contains(elem.Id))
                     ? "IFCCURTAINWALL"
                 : elem.CategoryId == -2000011 && ShouldExportAsIfcWall(elem, CurrentProfile)
                     ? "IFCWALL"
                 : CurrentProfile && elem.CategoryId == RampCategoryId
                     ? "IFCRAMP"
-                : MapCategoryToIfcType(elem.CategoryId)
+                : CurrentProfile && elem.CategoryId == VerticalCirculationCategoryId
+                    ? "IFCTRANSPORTELEMENT"
+                : MapCategoryToIfcTypeForSchema(elem.CategoryId, _resolvedConfig.Schema)
                     ?? (elem.CategoryId == null && elem.Transform != null && elem.TypeId > 0
                         ? "IFCBUILDINGELEMENTPROXY"
                         : null);
+            ifcType = NormalizeIfcClassForSchema(ifcType, _resolvedConfig.Schema);
             if (ifcType == "IFCBEAM")
                 ifcType = elem.NativeStructuralType switch
                 {
-                    2 => "IFCMEMBER",
+                    // A brace is an IfcMember, as Revit 2022 and later export it. Revit 2021's own export keeps braces IfcBeam (measured on
+                    // one sample); the release that saved a file does not tell which exporter a reference came from, so that is asked for.
+                    2 when !(CurrentProfile && _resolvedConfig.BracesAsBeams) => "IFCMEMBER",
                     // A non-structural framing element is a proxy; measured on one Revit 2021 file only, so the current profile only.
                     0 when CurrentProfile => "IFCBUILDINGELEMENTPROXY",
                     _ => ifcType,
@@ -1934,6 +2097,7 @@ public partial class IfcExporter
                 ? outline : elem.DecodedBox ?? elem.Geometry?.BoundingBox;
             int shapeId = 0;
             GeometryQualityClass? explicitQuality = null;
+            bool bodyFromMappedSymbols = false;
             List<(int ShapeId, bool IsLanding)>? rampPartBodies = null;
             var rampLayout = RampLayout.Single;
             int rampAxisId = 0;
@@ -4430,6 +4594,7 @@ public partial class IfcExporter
                         elem, ifcType, elemById, elementIdOccurrenceCounts, CurrentProfile))))
             {
                 elemPlacementId = w.Add("IFCLOCALPLACEMENT", $"{R(elemStoreyPlacementId)},{R(axisId)}");
+                bodyFromMappedSymbols = CurrentProfile;
                 withFaces++;
             }
             else if (richFaces > 0)
@@ -4488,6 +4653,21 @@ public partial class IfcExporter
                 {
                     // The container of a monolithic ramp sits at the lowest vertex of its body.
                 }
+                else if (CurrentProfile && CircularExtrusionBodyApplies(ifcType, elem)
+                    && TryGetExactCircularExtrusion(geoForBrep, out var columnCircle))
+                {
+                    // A round column, a straight round pipe, conduit or duct, or a round pile whose own body is an analytic
+                    // cylinder is a circle profile extruded over its length.
+                    int columnRepresentationId = CreateCircularExtrusionRepresentation(w, columnCircle, bodySubCtxId,
+                        OthersCurrentProfileName(ResolveProductFamilyAndTypeName(
+                            elem, ifcType, elemById, elementIdOccurrenceCounts, CurrentProfile)));
+                    shapeId = w.Add("IFCPRODUCTDEFINITIONSHAPE", $"$,$,{StepWriter.List(R(columnRepresentationId))}");
+                    bodyWriteOutcome = new BodyRepresentationWriteOutcome(
+                        HasSurfaceModel: false,
+                        HasClosedBrepOrSweptSolidBody: true,
+                        OpenShellCount: 0,
+                        OpenShellFaceCount: 0);
+                }
                 else
                 {
                     var facetedShape = CreateFacetedBrepWithOutcome(
@@ -4498,7 +4678,8 @@ public partial class IfcExporter
                 elemPlacementId = w.Add("IFCLOCALPLACEMENT", $"{R(elemStoreyPlacementId)},{R(rampAxisId > 0 ? rampAxisId : axisId)}");
                 withFaces++;
             }
-            else if (ifcType is "IFCWALLSTANDARDCASE" or "IFCWALL")
+            else if (ifcType is "IFCWALLSTANDARDCASE" or "IFCWALL"
+                && !ProductRules.IsGeometrylessUnresolvedWall(elem))
             {
                 // Walls: SweptSolid with profile from bottom face or GeoSolid
                 (shapeId, elemPlacementId) = CreateWallSweptSolid(
@@ -4636,7 +4817,7 @@ public partial class IfcExporter
                 elem, ifcType, elemById, elementIdOccurrenceCounts, CurrentProfile);
             string elemName = elemTypeName.Length == 0 ? elem.Id.ToString() : $"{elemTypeName}:{elem.Id}";
             if (CurrentProfile && IsRunLengthRuleCurrent(elem, ifcType, elemById, elementIdOccurrenceCounts)
-                && RunLengthTreadsCurrent(elem, elemById) is int lengthTreads)
+                && RunLengthTreadsCurrent(elem, elemById, stairRuns) is int lengthTreads)
                 LengthRuleRunsCurrent[elem.Id] = lengthTreads;
             if (ifcType == "IFCSTAIR")
                 elemName = ResolveNativeStairName(elem, elemById, elementIdOccurrenceCounts, CurrentProfile) ?? elemName;
@@ -4695,8 +4876,10 @@ public partial class IfcExporter
                     $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},.{ResolveNativeStairShape(elem, referenceElementType, elemById, elementIdOccurrenceCounts, CurrentProfile)}.",
                 "IFCRAMP" =>
                     $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},.NOTDEFINED.",
+                "IFCTRANSPORTELEMENT" =>
+                    $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},$,$,$",
                 "IFCSTAIRFLIGHT" =>
-                    $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},{(CurrentProfile ? StairFlightAttributes(elem, elemById) : "$,$,$,$")}",
+                    $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},{(CurrentProfile ? StairFlightAttributes(elem, elemById, stairRuns) : "$,$,$,$")}",
                 "IFCCOLUMN" or "IFCBEAM" or "IFCMEMBER" or "IFCPLATE"
                     or "IFCRAMPFLIGHT"
                     or "IFCCURTAINWALL" or "IFCFURNISHINGELEMENT" or "IFCFLOWSEGMENT"
@@ -4869,6 +5052,13 @@ public partial class IfcExporter
                         w, elem, elemEntityId, ownerHistId,
                         quantityTakeOffReferenceValueId.Value);
                 }
+                if (quantityTakeOffReferenceValueId.HasValue
+                    && ifcType == "IFCTRANSPORTELEMENT")
+                {
+                    ExportCommonReferencePropertySet(
+                        w, elem, elemEntityId, ownerHistId, quantityTakeOffReferenceValueId.Value,
+                        "Pset_TransportElementCommon", "transport-element-common");
+                }
                 // The current profile has no such description (its sources never create
                 // Pset_ProvisionForVoid).
                 if (ifcType == "IFCBUILDINGELEMENTPROXY" && !CurrentProfile
@@ -4908,7 +5098,7 @@ public partial class IfcExporter
                         w, elem, elemEntityId, ownerHistId, ifcType,
                         quantityTakeOffReferenceValueId.Value,
                         elemById, elementIdOccurrenceCounts,
-                        propertySingleValueIds, CurrentProfile);
+                        propertySingleValueIds, stairRuns, CurrentProfile);
                 }
                 if (quantityTakeOffReferenceValueId.HasValue && CurrentProfile && ifcType == "IFCRAMP")
                 {
@@ -5004,14 +5194,14 @@ public partial class IfcExporter
             }
 
             // Raw Revit parameters are intentionally opt-in.
-            if (_includeRevitPropertySets && elem.Parameters.Count > 0)
+            if (EffectiveIncludeRevitPropertySets && elem.Parameters.Count > 0)
             {
                 ExportPropertySets(w, elem, elemEntityId, ownerHistId, elemById);
             }
 
             GeometryQualityClass emittedQuality = shapeId <= 0 && rampPartBodies == null
                 ? GeometryQualityClass.None
-                : explicitQuality ?? ClassifyDecodedGeometryQuality(elem, elemById);
+                : explicitQuality ?? ClassifyDecodedGeometryQuality(elem, elemById, bodyFromMappedSymbols);
             _exportedElementQualities.Add(new ElementGeometryQuality(elem.Id, RvtIO.SkipLog.ClassOf(elem), emittedQuality));
             exportedCount++;
         }
@@ -5134,7 +5324,7 @@ public partial class IfcExporter
                 ExportQuantityTakeOffPropertySet(w, parent, entity, ownerHistId, quantityReference, propertySingleValueIds);
                 ExportCurtainWallCommonPropertySet(w, parent, type, entity, ownerHistId, propertySingleValueIds);
             }
-            if (_includeRevitPropertySets && parent.Parameters.Count > 0)
+            if (EffectiveIncludeRevitPropertySets && parent.Parameters.Count > 0)
                 ExportPropertySets(w, parent, entity, ownerHistId, elemById);
             if (pending.CountedSuppressed)
             {
@@ -5929,6 +6119,7 @@ public partial class IfcExporter
             bool agrees = (type.SerializedSystemTypeClassId, element.CategoryId, ifcType) switch
             {
                 (512, -2000011, "IFCWALL" or "IFCWALLSTANDARDCASE") => true,
+                (512, -2000011, "IFCCURTAINWALL") when element.SerializedCurtainHostId is > 0 => true,
                 (1915, -2000032, "IFCSLAB") => true,
                 (1915, -2001300, "IFCSLAB" or "IFCROOF") => true,
                 (646, -2000038, "IFCCOVERING") => true,
@@ -6044,7 +6235,8 @@ public partial class IfcExporter
             var associated = CurrentProfile ? group.Where(item => item.Product.ifcType != "IFCWALL").ToList() : group.ToList();
             if (associated.Count == 0) continue;
 
-            bool wallLayers = first.Product.ifcType is "IFCWALL" or "IFCWALLSTANDARDCASE";
+            bool wallLayers = first.Product.ifcType is "IFCWALL" or "IFCWALLSTANDARDCASE"
+                || IsCurtainPanelWall(first.Element, first.Product.ifcType);
             bool directLayerSet = first.Native != null && (CurrentProfile
                 ? first.Element.CategoryId == -2000035
                 : first.Element.CategoryId == -2001300);
@@ -6507,10 +6699,12 @@ public partial class IfcExporter
         int storeyRelIdx = 0;
         var spaceEntityIdByRoomId = new Dictionary<int, int>();
         var storeySpaceEntityIds = new Dictionary<int, List<int>>();
-        var spaceTypeGuids = WriteSpaces(
-            w, ownerHistId, exportableElements, storeyIds, storeyPlacements,
-            storeyElevationsMetres, bodySubCtxId, propertySingleValueIds, ResolveActiveRoomPhase(info), spaceEntityIdByRoomId,
-            storeySpaceEntityIds);
+        var spaceTypeGuids = _resolvedConfig.ExportRoomsAsSpaces
+            ? WriteSpaces(
+                w, ownerHistId, exportableElements, storeyIds, storeyPlacements,
+                storeyElevationsMetres, bodySubCtxId, propertySingleValueIds, ResolveActiveRoomPhase(info), spaceEntityIdByRoomId,
+                storeySpaceEntityIds)
+            : [];
         // A space is styled like any family body: each solid of its boundary takes its best
         // material.
         var mepSpaceEntities = spaceEntityIdByRoomId
@@ -6627,9 +6821,9 @@ public partial class IfcExporter
             foreach (var (stairId, bodyEntityId) in stairBodyParts)
                 typedProducts[-stairId] = (bodyEntityId, 0, "IFCSTAIR");
         }
-        var exactTypeGuids = WriteTypeObjectsAndRelDefinesByTypeCore(
+        var exactTypeGuids = WriteTypeObjectsAndRelDefinesByTypeCoreForSchema(
             w, ownerHistId, elemById, typedProducts, propertySingleValueIds,
-            registeredTypeCommonValues, CurrentProfile);
+            registeredTypeCommonValues, CurrentProfile, _resolvedConfig.Schema);
         // The sub-elements of a curtain wall are exported inside the call of the wall
         // (the curtain-wall export), in the order of its grid, and share the material state of the
         // body export.
@@ -6653,7 +6847,7 @@ public partial class IfcExporter
                 typeOnlyMaterialProducts.Values.SelectMany(products => products).ToHashSet()) : null,
             CurrentProfile ? directRelationByRelating : null);
         _diag?.WriteLine($"Timing: relations and types done at {exportClock.Elapsed.TotalSeconds:F1}s");
-        var systemMembers = WriteDistributionPorts(w, ownerHistId, elemById, exportedIfcElements, CurrentProfile);
+        var systemMembers = WriteDistributionPortsForSchema(w, ownerHistId, elemById, exportedIfcElements, CurrentProfile, _resolvedConfig.Schema, _diag);
         if (CurrentProfile) AddCircuitBaseEquipment(elemById, exportedIfcElements, systemMembers);
         WriteMepSystems(w, ownerHistId, buildingId, elemById, systemMembers);
         if (CurrentProfile) WriteHvacZones(w, ownerHistId, elemById, spaceEntityIdByRoomId, propertySingleValueIds);
@@ -6664,11 +6858,8 @@ public partial class IfcExporter
         foreach (var (typeId, globalId) in spaceTypeGuids)
             exactTypeGuids.Add(typeId, globalId);
 
-        // Write output The current profile (initHeader): Coordination View 2.0, with the take-off
-        // add-on view when base quantities are exported; the file is named after the project number
-        // and the organization is the project's.
-        string desc = CurrentProfile ? $"ViewDefinition [CoordinationView_V2.0{(BaseQuantities ? ", QuantityTakeOffAddOnView" : "")}]"
-            : "ViewDefinition [CoordinationView]";
+        // Write output header and Model View Declaration.
+        string desc = FormatFileDescription(_resolvedConfig);
         string headerFileName = CurrentProfile && ProjectInformationTextCurrent(info, ProjectNumberParameterId, info.ProjectInfo?.Number) is { Length: > 0 } projectNumberText
             ? projectNumberText : "output.ifc";
         string headerOrganization = CurrentProfile ? ProjectInformationTextCurrent(info, ProjectOrganizationNameParameterId, info.ProjectInfo?.OrganizationName) ?? "" : "";
@@ -6704,7 +6895,7 @@ public partial class IfcExporter
             WriteThermalDiagCurrent(thermalDiag, elemById);
         int exactPropertySets = ApplyPropertySetGlobalIds(w, exactGlobalIds);
         _diag?.WriteLine($"Property set GlobalIds from exact product GlobalIds: {exactPropertySets}");
-        var exactTypes = ApplyTypeGlobalIds(w, exactTypeGuids);
+        var exactTypes = ApplyTypeGlobalIdsForSchema(w, exactTypeGuids, allowSharedSegmentGuids: _resolvedConfig.Schema != IfcSchema.Ifc4);
         _diag?.WriteLine($"Type GlobalIds from validated native sources: {exactTypes.Types}; exact type relationship GlobalIds: {exactTypes.Relationships}");
         int exactTypePropertySets = ApplyTypePropertySetGlobalIds(w, exactTypeGuids);
         _diag?.WriteLine($"Type property set GlobalIds from exact written type GlobalIds: {exactTypePropertySets}");
@@ -6769,8 +6960,22 @@ public partial class IfcExporter
             _diag?.WriteLine($"The current profile string property byte limits: {limitedStrings} values shortened");
             FinalizeUnitAssignmentCurrent(w, unitsCurrent!);
         }
+        DeclareRevitParameterUnits(w);
         if (CurrentProfile) ApplyCurrentOpeningOrder(w, openingOrderKeys);
-        w.RewriteArguments(IfcLengthUnit.Converter(_unitFamily, CurrentProfile));
+        if (_resolvedConfig.Schema == IfcSchema.Ifc4)
+        {
+            ApplyIfc4SchemaAndMvdCompliance(w, _resolvedConfig, out var ifc4Summary);
+            _diag?.WriteLine($"IFC4 compliance ({FormatModelView(_resolvedConfig.EffectiveModelView)}): updated={ifc4Summary.UpdatedEntities}, tessellated={ifc4Summary.TessellatedItems}, downgradedWalls={ifc4Summary.DowngradedWalls}, suppressedSpaceMaterials={ifc4Summary.SuppressedSpaceMaterials}, prunedOrphanShapes={ifc4Summary.PrunedOrphanShapes}");
+        }
+        var unitConverter = IfcLengthUnit.Converter(_unitFamily, CurrentProfile);
+        if (_resolvedConfig.Schema == IfcSchema.Ifc4)
+        {
+            var baseConverter = unitConverter;
+            unitConverter = (entityType, entityArgs) => entityType == "IFCCARTESIANPOINTLIST3D"
+                ? ConvertCartesianPointList3D(entityArgs, _unitFamily)
+                : baseConverter(entityType, entityArgs);
+        }
+        w.RewriteArguments(unitConverter);
         if (sourceProductTags != null)
         {
             for (int i = 0; i < w.EntityCount; i++)
@@ -6783,7 +6988,7 @@ public partial class IfcExporter
                 w.ReplaceArgs(i, string.Join(",", attributes));
             }
         }
-        w.WriteTo(output, headerFileName, "IFC2X3", desc, appName, headerOrganization, Timestamp);
+        w.WriteTo(output, headerFileName, FormatIfcSchemaName(_resolvedConfig.Schema), desc, appName, headerOrganization, Timestamp);
 
         ExportedProducts = exportedCount;
         _diag?.WriteLine($"IFC export: {exportedCount} elements exported, {skippedCount} skipped (faces:{withFaces}, bbox:{withBbox}, no-geom:{noGeom})");
@@ -6907,6 +7112,9 @@ public partial class IfcExporter
         return true;
     }
 
+    private static bool IsCurtainPanelWall(Element element, string ifcType) =>
+        ifcType == "IFCCURTAINWALL" && element.CategoryId == -2000011 && element.SerializedCurtainHostId is > 0;
+
     /// <summary>
     /// The layer-set cache keys native HostObjAttr sets by the own type, not by identical
     /// material/thickness contents.
@@ -6915,7 +7123,9 @@ public partial class IfcExporter
         Element element, string ifcType, IReadOnlyDictionary<int, Element> elements,
         IReadOnlyDictionary<int, int> counts)
     {
-        string direction = ifcType is "IFCWALL" or "IFCWALLSTANDARDCASE" ? "AXIS2" : "AXIS3";
+        // A curtain panel wall has its own groups: the first member of a group names and orients the layers of all of them.
+        string direction = IsCurtainPanelWall(element, ifcType) ? "AXIS2|curtain-panel"
+            : ifcType is "IFCWALL" or "IFCWALLSTANDARDCASE" ? "AXIS2" : "AXIS3";
         string layers = string.Join(';', (element.Layers ?? [])
             .OrderBy(layer => layer.LayerIndex)
             .Select(layer => $"{layer.MaterialId}:{layer.ThicknessMm.ToString("R", CultureInfo.InvariantCulture)}"));
@@ -6949,6 +7159,7 @@ public partial class IfcExporter
             bool agrees = (type.SerializedSystemTypeClassId, element.CategoryId, ifcType) switch
             {
                 (512, -2000011, "IFCWALL" or "IFCWALLSTANDARDCASE") => true,
+                (512, -2000011, "IFCCURTAINWALL") when element.SerializedCurtainHostId is > 0 => true,
                 (1915, -2000032 or -2001300, "IFCSLAB") => true,
                 (646, -2000038, "IFCCOVERING") => true,
                 _ => false,
@@ -8233,7 +8444,7 @@ public partial class IfcExporter
         bool extrudeSymbols = CurrentProfile && profileName != null && ifcType != "IFCFLOWCONTROLLER" && instances.All(instance =>
             elementsById.TryGetValue(instance.SymbolId, out var candidate) && candidate.Geometry?.Faces is { Count: > 0 }
             && (symbolAxes != null && OthersCurrentGetPlan(candidate.Geometry, symbolAxes) != null
-                || TryGetExactCircularExtrusion(candidate.Geometry, out _)));
+                || TryGetExactCircularExtrusion(candidate.Geometry, out _, allowTessellated: CurrentProfile)));
         var mappedItems = new List<int>();
         foreach (var instance in instances)
         {
@@ -8252,10 +8463,11 @@ public partial class IfcExporter
                         allowCoaxialCurvedFaces: true))
                     symbolWrite = sweptSymbolWrite;
                 else if ((!CurrentProfile || extrudeSymbols) && TryGetExactCircularExtrusion(
-                        symbol.Geometry, out var circularExtrusion))
+                        symbol.Geometry, out var circularExtrusion, allowTessellated: CurrentProfile))
                     symbolWrite = new FacetedShapeWriteResult(
                         [CreateCircularExtrusionRepresentation(
-                            w, circularExtrusion, subCtxId)],
+                            w, circularExtrusion, subCtxId,
+                            CurrentProfile && profileName != null ? profileName() : null)],
                         new BodyRepresentationWriteOutcome(
                             HasSurfaceModel: false,
                             HasClosedBrepOrSweptSolidBody: true,
@@ -8290,8 +8502,27 @@ public partial class IfcExporter
         if (mappedItems.Count == 0) return false;
         int mappedRepresentationId = w.Add("IFCSHAPEREPRESENTATION",
             $"{R(subCtxId)},{S("Body")},{S("MappedRepresentation")},{StepWriter.List(mappedItems.Select(R))}");
+        var representationIds = new List<int> { mappedRepresentationId };
+        // The Light Source solids the instance owns (UseLightSourceGeometryCurrent appended them to its geometry, which the maps do
+        // not write) go beside the mapped body, as a Body representation of their own. A symbol that has a Light Source of its own
+        // holds it in its map already: a solid of the instance that is a copy of it, placed where the map places it, is not
+        // written a second time; any other solid is.
+        if (CurrentProfile && element.SerializedComputedSymbolGeometry == null
+            && element.LightSourceGeometry is { Faces.Count: > 0 } ownLight
+            && LightSourceBesideMappedBody(ownLight, instances.Select(instance =>
+                (elementsById.TryGetValue(instance.SymbolId, out var owner) ? owner.LightSourceGeometry : null,
+                    instance.Transform))) is { Faces.Count: > 0 } light)
+        {
+            var lightWrite = CreateFacetedShapeRepresentations(w, light, subCtxId);
+            representationIds.AddRange(lightWrite.RepresentationIds);
+            outcome = new BodyRepresentationWriteOutcome(
+                outcome.HasSurfaceModel || lightWrite.Outcome.HasSurfaceModel,
+                outcome.HasClosedBrepOrSweptSolidBody || lightWrite.Outcome.HasClosedBrepOrSweptSolidBody,
+                outcome.OpenShellCount + lightWrite.Outcome.OpenShellCount,
+                outcome.OpenShellFaceCount + lightWrite.Outcome.OpenShellFaceCount);
+        }
         productShapeId = w.Add("IFCPRODUCTDEFINITIONSHAPE",
-            $"$,$,{StepWriter.List(R(mappedRepresentationId))}");
+            $"$,$,{StepWriter.List(representationIds.Select(R))}");
         return true;
     }
 
@@ -8315,9 +8546,16 @@ public partial class IfcExporter
 
     /// <summary>
     /// Recovers an analytic circular extrusion only when serialized GSurface provenance and the
-    /// complete BRep topology independently agree.
+    /// complete BRep topology independently agree: one quad per side segment and two cap polygons,
+    /// or side and cap faces that are split or triangulated (see TryGetTessellatedCircularExtrusion).
     /// </summary>
     internal static bool TryGetExactCircularExtrusion(
+        GeometryData geometry, out CircularExtrusion extrusion, bool allowTessellated = true) =>
+        TryGetQuadCircularExtrusion(geometry, out extrusion)
+        || (allowTessellated && TryGetTessellatedCircularExtrusion(geometry, out extrusion))
+        || (allowTessellated && TryGetTessellatedHollowCircularExtrusion(geometry, out extrusion));
+
+    private static bool TryGetQuadCircularExtrusion(
         GeometryData geometry, out CircularExtrusion extrusion)
     {
         extrusion = default;
@@ -8527,13 +8765,29 @@ public partial class IfcExporter
             first.CompareTo(second) <= 0 ? (first, second) : (second, first);
     }
 
+    /// <summary>
+    /// The current profile writes a circle extrusion for the products Revit exports that way: a round column, a straight
+    /// pipe, conduit or round duct segment (never a flex duct or flex pipe, whose body bends), and a structural foundation exported as
+    /// a slab (a steel pipe pile).
+    /// </summary>
+    private static bool CircularExtrusionBodyApplies(string ifcType, Element element) =>
+        ifcType == "IFCCOLUMN"
+        || ifcType == "IFCFLOWSEGMENT" && element.CategoryId is not (-2008020 or -2008050)
+        || ifcType == "IFCSLAB" && element.CategoryId == -2001300;
+
     private static int CreateCircularExtrusionRepresentation(
-        StepWriter w, CircularExtrusion extrusion, int subCtxId)
+        StepWriter w, CircularExtrusion extrusion, int subCtxId, string? profileName = null)
     {
         int profileOriginId = w.Add("IFCCARTESIANPOINT", StepWriter.List("0.", "0."));
         int profilePlacementId = w.Add("IFCAXIS2PLACEMENT2D", $"{R(profileOriginId)},$");
-        int profileId = w.Add("IFCCIRCLEPROFILEDEF",
-            $".AREA.,$,{R(profilePlacementId)},{D(extrusion.RadiusFt * FeetToMetres)}");
+        string name = string.IsNullOrEmpty(profileName) ? "$" : S(profileName);
+        // A tube is the hollow circle profile: outer radius and wall thickness.
+        int profileId = extrusion.InnerRadiusFt > 0
+            ? w.Add("IFCCIRCLEHOLLOWPROFILEDEF",
+                $".AREA.,{name},{R(profilePlacementId)},{D(extrusion.RadiusFt * FeetToMetres)},"
+                + D((extrusion.RadiusFt - extrusion.InnerRadiusFt) * FeetToMetres))
+            : w.Add("IFCCIRCLEPROFILEDEF",
+                $".AREA.,{name},{R(profilePlacementId)},{D(extrusion.RadiusFt * FeetToMetres)}");
 
         int positionPointId = w.Add("IFCCARTESIANPOINT", StepWriter.List(
             D(extrusion.StartCentreFt[0] * FeetToMetres),
@@ -8608,11 +8862,12 @@ public partial class IfcExporter
             StepWriter w, GeometryData geo, int subCtxId,
             double offX = 0, double offY = 0, double offZ = 0,
             bool preserveValidatedPlanarFaces = false,
-            Func<double[], double[]>? localFrame = null)
+            Func<double[], double[]>? localFrame = null,
+            bool keepClosedComponentsSeparate = false)
     {
         var result = CreateFacetedShapeRepresentations(
             w, geo, subCtxId, offX, offY, offZ, preserveValidatedPlanarFaces,
-            localFrame: localFrame);
+            localFrame: localFrame, keepClosedComponentsSeparate: keepClosedComponentsSeparate);
         int shapeId = result.RepresentationIds.Count == 0 ? 0
             : w.Add("IFCPRODUCTDEFINITIONSHAPE",
                 $"$,$,{StepWriter.List(result.RepresentationIds.Select(R))}");
@@ -8763,8 +9018,10 @@ public partial class IfcExporter
                     continue;
                 }
 
-                if (!TryOrientExactFacetedShell(geo.Faces, facetedIndices,
-                        out var orientedFaces,
+                List<GeoFace> orientedFaces;
+                if (exactShells is [var complete] && complete.Indices.Count == facetedIndices.Count)
+                    orientedFaces = complete.Faces;
+                else if (!TryOrientExactFacetedShell(geo.Faces, facetedIndices, out orientedFaces,
                         triangulateNonPlanarFaces: !preserveValidatedPlanarFaces))
                     orientedFaces = facetedIndices.Select(index => geo.Faces[index]).ToList();
                 // Two independently authored BReps may share source faces.
@@ -8790,7 +9047,8 @@ public partial class IfcExporter
         bool preserveValidatedPlanarFaces = false,
         bool preserveValidatedCoordinates = false,
         Func<double[], double[]>? localFrame = null,
-        List<ClosedComponentCurrent>? precomputedComponents = null)
+        List<ClosedComponentCurrent>? precomputedComponents = null,
+        bool keepClosedComponentsSeparate = false)
     {
         var closedComponents = precomputedComponents
             ?? ComputeClosedComponents(geo, preserveValidatedPlanarFaces, CurrentProfile);
@@ -9008,7 +9266,8 @@ public partial class IfcExporter
         if (dropUntakenNodes)
             for (int faceIndex = 0; faceIndex < geo.Faces.Count; faceIndex++)
                 if (geo.Faces[faceIndex].GeometryNode < 0) assignedFaces.Add(faceIndex);
-        var referenceWritten = WriteTriangleNodes(w, geo, offX, offY, offZ, localFrame, shellItems);
+        var referenceWritten = keepClosedComponentsSeparate
+            ? [] : WriteTriangleNodes(w, geo, offX, offY, offZ, localFrame, shellItems);
         if (referenceWritten.Count > 0)
             for (int faceIndex = 0; faceIndex < geo.Faces.Count; faceIndex++)
                 if (referenceWritten.Contains(Math.Abs(geo.Faces[faceIndex].GeometryNode))) assignedFaces.Add(faceIndex);
@@ -9029,7 +9288,7 @@ public partial class IfcExporter
             if (solidFaces.Count < 4)
                 continue;
             foreach (int faceIndex in component.ConsumedIndices) assignedFaces.Add(faceIndex);
-            if (perNode)
+            if (perNode && !keepClosedComponentsSeparate)
             {
                 // The current profile writes one IfcFacetedBrep per Geometry node with all its
                 // faces in one closed shell, however many disjoint shells the node holds
@@ -9093,6 +9352,7 @@ public partial class IfcExporter
             var openShellIds = new List<int>();
             var surfaceFaces = new HashSet<int>();
             var surfaceNodes = new HashSet<int>();
+            var looseSetIds = new List<int>();
             // ExportBodyAsBRep: a body whose volume cannot be computed (an open shell) is one
             // IfcFaceBasedSurfaceModel of connected face sets, not an IfcShellBasedSurfaceModel of
             // open shells; beside solid items the shell stays an open shell
@@ -9113,6 +9373,19 @@ public partial class IfcExporter
                     emittedOpenShellFaceCount += component.Count;
                     foreach (int faceIndex in component) { surfaceFaces.Add(faceIndex); surfaceNodes.Add(geo.Faces[faceIndex].GeometryNode); }
                 }
+                if (CurrentProfile && LooseMeshFaces(geo, faceEntityByIndex.Keys.Where(index => !assignedFaces.Contains(index) && !surfaceFaces.Contains(index))) is { Count: > 0 } looseFaces)
+                {
+                    // Revit's exporter writes the open mesh of a family (faces that belong to no Geometry node and to no solid) as a
+                    // surface of its own beside the solids (an IfcFaceBasedSurfaceModel of connected face sets, as Revit writes a
+                    // body it cannot close); the explicit topology does not hold these faces. A face set holds faces that are
+                    // connected, so each group of faces that share vertices is a set of its own
+                    foreach (var component in ConnectedFaceGroups(geo, looseFaces))
+                        looseSetIds.Add(w.Add("IFCCONNECTEDFACESET", StepWriter.List(component.Select(index => R(faceEntityByIndex[index])))));
+                    emittedOpenShellCount++;
+                    emittedOpenShellFaceCount += looseFaces.Count;
+                    foreach (int faceIndex in looseFaces) surfaceFaces.Add(faceIndex);
+                    surfaceNodes.Add(0);
+                }
             }
             // Once a serialized BRep topology exists, only its components are authoritative.
             var ungroupedFaceIds = hasExplicitTopology
@@ -9130,15 +9403,22 @@ public partial class IfcExporter
                     surfaceNodes.Add(geo.Faces[faceIndex].GeometryNode);
             }
 
-            if (openShellIds.Count > 0)
+            if (openShellIds.Count > 0 || looseSetIds.Count > 0)
             {
                 hasSurfaceModel = true;
-                int surfaceId = w.Add(faceBasedSurface ? "IFCFACEBASEDSURFACEMODEL" : "IFCSHELLBASEDSURFACEMODEL",
-                    StepWriter.List(openShellIds.Select(R)));
-                if (CurrentProfile && brepIds.Count == 0 && surfaceNodes.Count == 1 && surfaceNodes.Single() is > 0 and int surfaceNode)
-                    _bodyItemOrigins[surfaceId] = (geo, surfaceNode);
+                var surfaceItems = new List<int>();
+                if (openShellIds.Count > 0)
+                {
+                    int surfaceId = w.Add(faceBasedSurface ? "IFCFACEBASEDSURFACEMODEL" : "IFCSHELLBASEDSURFACEMODEL",
+                        StepWriter.List(openShellIds.Select(R)));
+                    if (CurrentProfile && brepIds.Count == 0 && surfaceNodes.Count == 1 && surfaceNodes.Single() is > 0 and int surfaceNode)
+                        _bodyItemOrigins[surfaceId] = (geo, surfaceNode);
+                    surfaceItems.Add(surfaceId);
+                }
+                if (looseSetIds.Count > 0)
+                    surfaceItems.Add(w.Add("IFCFACEBASEDSURFACEMODEL", StepWriter.List(looseSetIds.Select(R))));
                 representationIds.Add(w.Add("IFCSHAPEREPRESENTATION",
-                    $"{R(subCtxId)},{S("Body")},{S("SurfaceModel")},{StepWriter.List(R(surfaceId))}"));
+                    $"{R(subCtxId)},{S("Body")},{S("SurfaceModel")},{StepWriter.List(surfaceItems.Select(R))}"));
             }
         }
 
@@ -9149,6 +9429,50 @@ public partial class IfcExporter
                 HasClosedBrepOrSweptSolidBody: brepIds.Count > 0,
                 OpenShellCount: emittedOpenShellCount,
                 OpenShellFaceCount: emittedOpenShellFaceCount));
+    }
+
+    /// <summary>The faces of <paramref name="faces"/> (indices into the faces of <paramref name="geo"/>) grouped by connectivity: two
+    /// faces are in one group when a chain of faces joins them, each sharing a vertex (at the precision the points are written
+    /// with) with the next. Groups are ordered by their lowest face index, faces within a group by index.</summary>
+    internal static List<List<int>> ConnectedFaceGroups(GeometryData geo, IReadOnlyList<int> faces)
+    {
+        var parent = faces.ToDictionary(index => index, index => index);
+        int Find(int index)
+        {
+            while (parent[index] != index) { parent[index] = parent[parent[index]]; index = parent[index]; }
+            return index;
+        }
+        var owner = new Dictionary<(long X, long Y, long Z), int>();
+        foreach (int index in faces)
+        {
+            var face = geo.Faces[index];
+            foreach (var vertex in (face.OuterVertices ?? []).Concat((face.InnerVertices ?? []).SelectMany(loop => loop)))
+            {
+                if (vertex.Length < 3) continue;
+                var key = IfcPrecisionKeyFeet(vertex);
+                if (owner.TryGetValue(key, out int other))
+                {
+                    int a = Find(index), b = Find(other);
+                    if (a != b) parent[Math.Max(a, b)] = Math.Min(a, b);
+                }
+                else owner[key] = index;
+            }
+        }
+        return faces.OrderBy(index => index).GroupBy(Find).OrderBy(group => group.Min()).Select(group => group.ToList()).ToList();
+    }
+
+    /// <summary>The faces among <paramref name="candidates"/> (indices into the faces of <paramref name="geo"/>) that the explicit
+    /// topology of the geometry leaves out: they have no Geometry node, are in no solid and are not hidden (the triangles of an
+    /// open mesh). Without any Geometry node in the geometry a face of no node says nothing, so none is taken; a face whose
+    /// GInfo flags carry a visibility bit (0x1E0, as <c>ResolveGeometryNodes</c> reads them) is not drawn.</summary>
+    internal static List<int> LooseMeshFaces(GeometryData geo, IEnumerable<int> candidates)
+    {
+        const uint visibilityBits = 0x1E0;
+        if (!geo.Faces.Any(face => face.GeometryNode != 0)) return [];
+        var inSolid = new HashSet<int>((geo.BrepSolids ?? []).SelectMany(solid => solid.FaceIndices));
+        return candidates.Where(index => geo.Faces[index].GeometryNode == 0 && !inSolid.Contains(index)
+                && ((geo.Faces[index].GInfoFlags ?? 0) & visibilityBits) == 0)
+            .OrderBy(index => index).ToList();
     }
 
     /// <summary>
@@ -9416,6 +9740,7 @@ public partial class IfcExporter
 
         var parent = new Dictionary<(long X, long Y, long Z),
             (long X, long Y, long Z)>();
+        static bool Finite(double[] p) => p.Length >= 3 && double.IsFinite(p[0]) && double.IsFinite(p[1]) && double.IsFinite(p[2]);
         IEnumerable<IReadOnlyList<double[]>> Rings(GeoFace face)
         {
             if (face.OuterVertices is { Count: > 0 } outer) yield return outer;
@@ -9424,7 +9749,7 @@ public partial class IfcExporter
         foreach (int faceIndex in indices)
             foreach (var ring in Rings(faces[faceIndex]))
                 foreach (var point in ring)
-                    if (point.Length >= 3 && point.Take(3).All(double.IsFinite))
+                    if (Finite(point))
                     {
                         var key = IfcPrecisionKeyFeet(point);
                         parent.TryAdd(key, key);
@@ -9473,7 +9798,7 @@ public partial class IfcExporter
         {
             double[] Point(double[] point)
             {
-                if (point.Length < 3 || !point.Take(3).All(double.IsFinite))
+                if (!Finite(point))
                     return (double[])point.Clone();
                 var key = IfcPrecisionKeyFeet(point);
                 // Alternative display rings are copied for metadata fidelity but do not participate
@@ -9497,16 +9822,14 @@ public partial class IfcExporter
             changed = false;
             foreach (int faceIndex in indices)
             {
-                if (!FaceCollapsesAtIfcPrecision(Materialize(faces[faceIndex]))) continue;
+                bool? collapsed = null;
                 foreach (var ring in Rings(faces[faceIndex]))
                 {
                     for (int edgeIndex = 0; edgeIndex < ring.Count; edgeIndex++)
                     {
                         var first = ring[edgeIndex];
                         var second = ring[(edgeIndex + 1) % ring.Count];
-                        if (first.Length < 3 || second.Length < 3
-                            || !first.Take(3).All(double.IsFinite)
-                            || !second.Take(3).All(double.IsFinite))
+                        if (!Finite(first) || !Finite(second))
                             continue;
                         double dx = second[0] - first[0];
                         double dy = second[1] - first[1];
@@ -9517,7 +9840,11 @@ public partial class IfcExporter
                             continue;
                         var firstKey = IfcPrecisionKeyFeet(first);
                         var secondKey = IfcPrecisionKeyFeet(second);
-                        if (firstKey != secondKey && Union(firstKey, secondKey))
+                        // Only a short edge between distinct bins can change this face's unions.
+                        // Test collapse once, before the first such union changes the current mapping.
+                        if (firstKey != secondKey
+                            && (collapsed ??= FaceCollapsesAtIfcPrecision(Materialize(faces[faceIndex])))
+                            && Union(firstKey, secondKey))
                         {
                             contracted = true;
                             changed = true;
@@ -9566,6 +9893,7 @@ public partial class IfcExporter
                         if (dxFeet * dxFeet + dyFeet * dyFeet + dzFeet * dzFeet
                             <= precisionSquared)
                             return true;
+                        if (boundaryRoots.Count == 0) continue;
                         var first = IfcPrecisionKeyFeet(firstPoint);
                         var second = IfcPrecisionKeyFeet(secondPoint);
                         var dx = (System.Numerics.BigInteger)second.X - first.X;
@@ -9602,9 +9930,10 @@ public partial class IfcExporter
 
         // A collapsed strip can leave a sub-precision boundary cycle even when none of its
         // surviving facets is itself degenerate.
+        (List<int> Sources, List<GeoFace> Faces) prepared;
         while (true)
         {
-            var prepared = PrepareFaces();
+            prepared = PrepareFaces();
             var faceMap = Enumerable.Range(0, prepared.Faces.Count)
                 .ToDictionary(index => index, index => prepared.Faces[index]);
             var preparedIndices = Enumerable.Range(0, prepared.Faces.Count).ToList();
@@ -9703,9 +10032,8 @@ public partial class IfcExporter
         }
         if (!contracted) return false;
 
-        var finalFaces = PrepareFaces();
-        retainedSourceIndices.AddRange(finalFaces.Sources);
-        var contractedFaces = finalFaces.Faces;
+        retainedSourceIndices.AddRange(prepared.Sources);
+        var contractedFaces = prepared.Faces;
         bool oriented = contractedFaces.Count >= 4
             && TryOrientExactFacetedShell(contractedFaces,
                 Enumerable.Range(0, contractedFaces.Count).ToList(), out orientedFaces);
@@ -11759,15 +12087,13 @@ public partial class IfcExporter
                 .Select(parameter => (double)parameter.Value!)
                 .Cast<double?>()
                 .FirstOrDefault();
-            double locationBaseFt = Math.Min(loc.StartPoint[2], loc.EndPoint[2]);
-            double exactBaseOffsetFt = baseOffsetFt ?? 0;
-            z0 = (locationBaseFt + exactBaseOffsetFt) * FeetToMetres;
             double bboxHeightFt = bbox[5] - bbox[2];
             dz = bboxHeightFt * FeetToMetres;
             double hFt = 0;
             foreach (var p in elem.Parameters)
                 if (p.Id == -1001105 && p.Value is double hv && hv > 0.1 && hv < 10000) { hFt = hv; break; }
             if (hFt > 0) dz = hFt * FeetToMetres;
+            z0 = ResolveStraightWallBaseFeet(elem, loc, baseOffsetFt ?? 0, hFt) * FeetToMetres;
             if (useBoundaryOwnedVerticalDefinition
                 || useBoundaryOwnedTrimmedPlan)
             {
@@ -38878,8 +39204,7 @@ public partial class IfcExporter
             : authoredBaseParameters.Count == 1
                 ? (double)authoredBaseParameters[0].Value! : 0;
         double baseZFt = hasBaseParameter
-            ? Math.Min(location.StartPoint[2], location.EndPoint[2])
-                + baseOffsetFt
+            ? ResolveStraightWallBaseFeet(wall, location, baseOffsetFt, heightFt)
             : grossDefinitionBounds[2];
         double coordinateScale = Math.Max(1.0,
             grossDefinitionBounds.Take(6)
@@ -41245,8 +41570,7 @@ public partial class IfcExporter
             ? preferredBaseOffsets[0]
             : fallbackBaseOffsets.Count == 1
                 ? fallbackBaseOffsets[0] : 0;
-        baseZFt = Math.Min(
-            location.StartPoint[2], location.EndPoint[2]) + baseOffsetFt;
+        baseZFt = ResolveStraightWallBaseFeet(wall, location, baseOffsetFt, heightValues[0]);
         topZFt = baseZFt + heightValues[0];
         const double MachineEpsilon = 2.2204460492503131e-16;
         double scale = Math.Max(1.0, bounds.Take(6)
@@ -45335,19 +45659,36 @@ public partial class IfcExporter
             .Select(parameter => (double)parameter.Value!)
             .Cast<double?>()
             .FirstOrDefault() ?? 0;
-        double baseZFt = Math.Min(location.StartPoint[2], location.EndPoint[2])
-            + baseOffsetFt;
         double heightFt = element.Parameters
             .Where(parameter => parameter.Id == -1001105
                 && parameter.Value is double value && double.IsFinite(value)
                 && value > 0.1 && value < 10000)
             .Select(parameter => (double)parameter.Value!)
             .FirstOrDefault();
+        double baseZFt = ResolveStraightWallBaseFeet(element, location, baseOffsetFt, heightFt);
         if (!(heightFt > 0)) heightFt = bounds[5] - bounds[2];
         double toleranceFt = IfcDeclaredPrecisionMetres / FeetToMetres;
         return double.IsFinite(baseZFt) && double.IsFinite(heightFt)
             && Math.Abs(baseZFt - bounds[2]) <= toleranceFt
             && Math.Abs(baseZFt + heightFt - bounds[5]) <= toleranceFt;
+    }
+
+    private static double ResolveStraightWallBaseFeet(
+        Element wall, LocationCurve location, double offsetFt, double heightFt)
+    {
+        double lineBaseFt = Math.Min(location.StartPoint[2], location.EndPoint[2]);
+        double offsetBaseFt = lineBaseFt + offsetFt;
+        const double toleranceFt = IfcDeclaredPrecisionMetres / FeetToMetres;
+        // Some constrained walls store a location line at the already offset base.
+        if (heightFt > 0
+            && wall.Geometry?.BoundingBox is { Length: 6 } bodyBounds
+            && Math.Abs(offsetBaseFt - bodyBounds[2]) > toleranceFt
+            && Math.Abs(location.StartPoint[2] - location.EndPoint[2]) <= toleranceFt
+            && Math.Abs(lineBaseFt - bodyBounds[2]) <= toleranceFt
+            && Math.Abs(lineBaseFt + heightFt - bodyBounds[5]) <= toleranceFt
+            && wall.Parameters.Any(p => p.Id == -1001103 && p.Value is int topLevel && topLevel > 0))
+            return lineBaseFt;
+        return offsetBaseFt;
     }
 
     /// <summary>
@@ -63093,7 +63434,7 @@ public partial class IfcExporter
             or "IFCFLOWCONTROLLER" or "IFCFLOWFITTING" or "IFCFLOWSEGMENT" or "IFCFLOWTERMINAL"
             or "IFCFOOTING" or "IFCFURNISHINGELEMENT" or "IFCMEMBER" or "IFCOPENINGELEMENT"
             or "IFCPLATE" or "IFCRAILING" or "IFCRAMP" or "IFCRAMPFLIGHT"
-            or "IFCROOF" or "IFCSLAB" or "IFCSTAIR" or "IFCSTAIRFLIGHT" or "IFCREINFORCINGMESH"
+            or "IFCROOF" or "IFCSLAB" or "IFCSTAIR" or "IFCSTAIRFLIGHT" or "IFCTRANSPORTELEMENT" or "IFCREINFORCINGMESH"
             or "IFCWALL" or "IFCWALLSTANDARDCASE" or "IFCWINDOW" => true,
         // IFCSITE, IFCBUILDING, IFCBUILDINGSTOREY, IFCSPACE (IfcSpatialStructureElement),
         // IFCDISTRIBUTIONPORT (IfcPort), IFCANNOTATION, IFCGRID - IfcProducts, NOT IfcElements.
@@ -63108,7 +63449,7 @@ public partial class IfcExporter
         string ifcType,
         BodyRepresentationWriteOutcome bodyOutcome,
         bool hasMaterializedHostedOpeningOperand) =>
-        ifcType == "IFCBUILDINGELEMENTPROXY"
+        ifcType is "IFCBUILDINGELEMENTPROXY" or "IFCTRANSPORTELEMENT"
         && bodyOutcome.HasSurfaceModel
         && !bodyOutcome.HasClosedBrepOrSweptSolidBody
         && bodyOutcome.OpenShellCount == 1
@@ -63199,7 +63540,7 @@ public partial class IfcExporter
     private int? ExportQuantityTakeOffPropertySet(
         StepWriter w, Element elem, int elemEntityId, int ownerHistId,
         string? referenceValue, Dictionary<(string PropertyName, string ValueExpr), int> valuePool,
-        int additionalEntityId = 0)
+        int additionalEntityId = 0, int subIndex = -1)
     {
         if (referenceValue == null)
         {
@@ -63208,12 +63549,14 @@ public partial class IfcExporter
         }
         int valueId = GetOrAddPropertySingleValue(
             w, valuePool, "Reference", $"IFCIDENTIFIER({S(referenceValue)})");
+        // subIndex: one of several bars of one element, each with a set of its own
+        string suffix = subIndex < 0 ? "" : $":{subIndex.ToString(CultureInfo.InvariantCulture)}";
         int psetId = w.Add("IFCPROPERTYSET",
-            $"{S(IfcGuid.FromName($"qto-pset:{elem.Id}"))},{R(ownerHistId)},{S("Pset_QuantityTakeOff")},$,{StepWriter.List(R(valueId))}");
+            $"{S(IfcGuid.FromName($"qto-pset:{elem.Id}{suffix}"))},{R(ownerHistId)},{S("Pset_QuantityTakeOff")},$,{StepWriter.List(R(valueId))}");
         // The slab of a roof shares the set of the roof (the current profile: one
         // IfcRelDefinesByProperties for both).
         w.Add("IFCRELDEFINESBYPROPERTIES",
-            $"{S(IfcGuid.FromName($"qto-rel:{elem.Id}"))},{R(ownerHistId)},$,$,"
+            $"{S(IfcGuid.FromName($"qto-rel:{elem.Id}{suffix}"))},{R(ownerHistId)},$,$,"
             + $"{(additionalEntityId > 0 ? StepWriter.List(R(elemEntityId), R(additionalEntityId)) : StepWriter.List(R(elemEntityId)))},{R(psetId)}");
         return valueId;
     }
@@ -63300,19 +63643,26 @@ public partial class IfcExporter
         return floor.CuttingElementIds?.Contains(elem.Id) != true;
     }
 
+    private static void ExportCommonReferencePropertySet(
+        StepWriter w, Element elem, int elemEntityId, int ownerHistId,
+        int referenceValueId, string propertySetName, string guidSeedPrefix)
+    {
+        int psetId = w.Add("IFCPROPERTYSET",
+            $"{S(IfcGuid.FromName($"{guidSeedPrefix}-pset:{elem.Id}"))},{R(ownerHistId)},{S(propertySetName)},$,{StepWriter.List(R(referenceValueId))}");
+        w.Add("IFCRELDEFINESBYPROPERTIES",
+            $"{S(IfcGuid.FromName($"{guidSeedPrefix}-rel:{elem.Id}"))},{R(ownerHistId)},$,$,{StepWriter.List(R(elemEntityId))},{R(psetId)}");
+    }
+
     /// <summary>
     /// Attaches the one-property occurrence-only Pset_BuildingElementProxyCommon to a selected
     /// proxy that already emitted QTO.
     /// </summary>
     private static void ExportBuildingElementProxyCommonPropertySet(
         StepWriter w, Element elem, int elemEntityId, int ownerHistId,
-        int referenceValueId)
-    {
-        int psetId = w.Add("IFCPROPERTYSET",
-            $"{S(IfcGuid.FromName($"building-element-proxy-common-pset:{elem.Id}"))},{R(ownerHistId)},{S("Pset_BuildingElementProxyCommon")},$,{StepWriter.List(R(referenceValueId))}");
-        w.Add("IFCRELDEFINESBYPROPERTIES",
-            $"{S(IfcGuid.FromName($"building-element-proxy-common-rel:{elem.Id}"))},{R(ownerHistId)},$,$,{StepWriter.List(R(elemEntityId))},{R(psetId)}");
-    }
+        int referenceValueId) =>
+        ExportCommonReferencePropertySet(
+            w, elem, elemEntityId, ownerHistId, referenceValueId,
+            "Pset_BuildingElementProxyCommon", "building-element-proxy-common");
 
     /// <summary>Dimensions in millimetres; null when the symbol is no box.</summary>
     internal static (double Width, double Height, double Depth)? ResolveProvisionForVoidDimensions(
@@ -63625,7 +63975,7 @@ public partial class IfcExporter
         string ifcType, int referenceValueId,
         IReadOnlyDictionary<int, Element> elementsById,
         IReadOnlyDictionary<int, int> elementIdOccurrenceCounts,
-        Dictionary<(string PropertyName, string ValueExpr), int> valuePool, bool currentProfile = false)
+        Dictionary<(string PropertyName, string ValueExpr), int> valuePool, Dictionary<int, List<Element>> stairRuns, bool currentProfile)
     {
         (string psetName, string seedPrefix) = ifcType switch
         {
@@ -63694,9 +64044,9 @@ public partial class IfcExporter
             }
         }
         if (ifcType == "IFCSTAIRFLIGHT")
-            AddStairFlightProperties(w, elem, elementsById, valueIds, currentProfile);
+            AddStairFlightProperties(w, elem, elementsById, valueIds, currentProfile, stairRuns);
         else if (ifcType == "IFCSTAIR" && stairType != null)
-            AddStairTreadCount(w, elem, elementsById, stairType, valueIds, currentProfile);
+            AddStairTreadCount(w, elem, elementsById, stairType, valueIds, stairRuns, currentProfile);
         int psetId = w.Add("IFCPROPERTYSET",
             $"{S(IfcGuid.FromName($"{seedPrefix}-pset:{elem.Id}"))},{R(ownerHistId)},{S(psetName)},$,{StepWriter.List(valueIds.Select(R))}");
         w.Add("IFCRELDEFINESBYPROPERTIES",
@@ -63712,12 +64062,13 @@ public partial class IfcExporter
         StairRunIndexSpan(numbers) - (current && run.SerializedStairRunInput?.Style == TfBlockDeserializer.StairRunStyle.Sketched && numbers.EndWithRiser == 0 ? 1 : 0);
 
     private static bool StairRunCountsAgree(Element run, IReadOnlyDictionary<int, Element> elementsById,
-        TfBlockDeserializer.StairRunNumbers numbers, bool current = false)
+        TfBlockDeserializer.StairRunNumbers numbers, bool current, Dictionary<int, List<Element>>? stairRuns)
     {
         int stairsId = run.SerializedStairRunInput!.StairsId;
         if (!elementsById.TryGetValue(stairsId, out var stairs) || stairs.SerializedActualNumberOfRisers is not int stored)
             return true;
-        int runsOfStairs = elementsById.Values.Count(other => other.SerializedStairRunInput?.StairsId == stairsId);
+        int runsOfStairs = stairRuns == null ? elementsById.Values.Count(other => other.SerializedStairRunInput?.StairsId == stairsId)
+            : stairRuns.GetValueOrDefault(stairsId)?.Count ?? 0;
         return runsOfStairs != 1 || stored == StairRunRisers(run, numbers, current);
     }
 
@@ -63730,14 +64081,15 @@ public partial class IfcExporter
     /// Pset_StairCommon.NumberOfTreads of a stair: the sum of the tread counts of its runs.
     /// </summary>
     private static void AddStairTreadCount(StepWriter w, Element stair,
-        IReadOnlyDictionary<int, Element> elementsById, Element stairType, List<int> valueIds, bool current = false)
+        IReadOnlyDictionary<int, Element> elementsById, Element stairType, List<int> valueIds, Dictionary<int, List<Element>> stairRuns, bool current)
     {
         if (HasStairCommonOverrideCandidate(stair, stairType, "NumberOfTreads", "Pset_StairCommon")) return;
         int treads = 0, runs = 0;
-        foreach (var run in elementsById.Values)
+        if (!stairRuns.TryGetValue(stair.Id, out var owned)) return;
+        foreach (var run in owned)
         {
             if (run.SerializedStairRunInput is not { Numbers: { } numbers } input || input.StairsId != stair.Id) continue;
-            if (!StairRunCountsAgree(run, elementsById, numbers, current) || StairRunTreads(run, numbers, current) is not int runTreads) return;
+            if (!StairRunCountsAgree(run, elementsById, numbers, current, stairRuns) || StairRunTreads(run, numbers, current) is not int runTreads) return;
             treads += runTreads; runs++;
         }
         if (runs == 0 || treads <= 0) return;
@@ -63767,7 +64119,7 @@ public partial class IfcExporter
     /// run type, the walking line offset (half the run width.
     /// </summary>
     private static void AddStairFlightProperties(StepWriter w, Element run,
-        IReadOnlyDictionary<int, Element> elementsById, List<int> valueIds, bool currentProfile = false)
+        IReadOnlyDictionary<int, Element> elementsById, List<int> valueIds, bool currentProfile, Dictionary<int, List<Element>> stairRuns)
     {
         if (run.SerializedStairRunInput is not { Numbers: { } numbers } input || input.OwnerId != run.Id
             || !elementsById.TryGetValue(run.FamilyTypeId > 0 ? run.FamilyTypeId : run.TypeId, out var runType)
@@ -63781,7 +64133,7 @@ public partial class IfcExporter
         string Length(string measure, double millimetres) => $"{measure}({D17(millimetres)})";
 
         int risers = StairRunIndexSpan(numbers), countedRisers = StairRunRisers(run, numbers, currentProfile);
-        bool countsAgree = StairRunCountsAgree(run, elementsById, numbers, currentProfile);
+        bool countsAgree = StairRunCountsAgree(run, elementsById, numbers, currentProfile, stairRuns);
         if (countsAgree && countedRisers > 0 && Free("NumberOfRiser")) Add("NumberOfRiser", $"IFCCOUNTMEASURE({D17(countedRisers)})");
         if (countsAgree && Free("NumberOfTreads") && StairRunTreads(run, numbers, currentProfile) is int treads && treads > 0)
             Add("NumberOfTreads", $"IFCCOUNTMEASURE({D17(treads)})");
@@ -64054,9 +64406,10 @@ public partial class IfcExporter
     {
         "IFCWALL", "IFCWALLSTANDARDCASE", "IFCCURTAINWALL", "IFCSLAB", "IFCROOF", "IFCFOOTING",
         "IFCDOOR", "IFCWINDOW", "IFCBUILDINGELEMENTPROXY", "IFCRAILING", "IFCCOVERING",
-        "IFCSTAIR", "IFCSTAIRFLIGHT", "IFCRAMP", "IFCCOLUMN", "IFCBEAM", "IFCMEMBER", "IFCPLATE",
+        "IFCSTAIR", "IFCSTAIRFLIGHT", "IFCRAMP", "IFCTRANSPORTELEMENT", "IFCCOLUMN", "IFCBEAM", "IFCMEMBER", "IFCPLATE",
         "IFCFURNISHINGELEMENT", "IFCFLOWSEGMENT", "IFCFLOWTERMINAL", "IFCFLOWFITTING",
-        "IFCFLOWCONTROLLER", "IFCDISTRIBUTIONFLOWELEMENT", "IFCSITE", "IFCREINFORCINGMESH",
+        "IFCFLOWCONTROLLER", "IFCDISTRIBUTIONFLOWELEMENT", "IFCELECTRICDISTRIBUTIONBOARD",
+        "IFCOUTLET", "IFCSWITCHINGDEVICE", "IFCSITE", "IFCREINFORCINGMESH",
     };
 
     /// <summary>
@@ -64219,7 +64572,12 @@ public partial class IfcExporter
     /// collisions keep legacy IDs.
     /// </summary>
     internal static (int Types, int Relationships) ApplyTypeGlobalIds(
-        StepWriter w, IReadOnlyDictionary<int, string> exactTypeGuids)
+        StepWriter w, IReadOnlyDictionary<int, string> exactTypeGuids) =>
+        ApplyTypeGlobalIdsForSchema(w, exactTypeGuids, allowSharedSegmentGuids: true);
+
+    internal static (int Types, int Relationships) ApplyTypeGlobalIdsForSchema(
+        StepWriter w, IReadOnlyDictionary<int, string> exactTypeGuids,
+        bool allowSharedSegmentGuids)
     {
         if (exactTypeGuids.Count == 0) return (0, 0);
         var globalIdCounts = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -64251,10 +64609,12 @@ public partial class IfcExporter
 
         var typeClasses = TypeClassByProductClass.Values.ToHashSet(StringComparer.Ordinal);
         typeClasses.UnionWith(CategoryRefinedTypeClasses);
-        var sharedSegmentGuids = exactTypeGuids.GroupBy(pair => pair.Value, StringComparer.Ordinal)
-            .Where(group => group.Count() > 1 && group.All(pair =>
-                typeClassById.GetValueOrDefault(pair.Key) is "IFCPIPESEGMENTTYPE" or "IFCDUCTSEGMENTTYPE" or "IFCTYPEPRODUCT"))
-            .Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        var sharedSegmentGuids = allowSharedSegmentGuids
+            ? exactTypeGuids.GroupBy(pair => pair.Value, StringComparer.Ordinal)
+                .Where(group => group.Count() > 1 && group.All(pair =>
+                    typeClassById.GetValueOrDefault(pair.Key) is "IFCPIPESEGMENTTYPE" or "IFCDUCTSEGMENTTYPE" or "IFCTYPEPRODUCT"))
+                .Select(group => group.Key).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
         var rewrites = new List<(int TypeIndex, int RelationIndex, string TypeGuid, string RelationGuid)>();
         foreach (var (typeId, typeGlobalId) in exactTypeGuids)
         {
@@ -65143,6 +65503,7 @@ public partial class IfcExporter
     private const int RoofCategoryId = -2000035;
     private const int RoofSoffitCategoryId = -2001393;
     private const int GutterCategoryId = -2001391;
+    private const int VerticalCirculationCategoryId = -2001052;
     private const int CurtainSystemCategoryId = -2000090;
     private const int MassExteriorWallCategoryId = -2003413;
     private const int MassInteriorWallCategoryId = -2003412;
@@ -66210,7 +66571,7 @@ public partial class IfcExporter
     /// name="angleInDegrees"/> (the The current profile plane angle unit).
     /// </summary>
     internal static string? TypedApiParameterValue(Element elem, Parameter p, string dataType,
-        IReadOnlyDictionary<int, Element> elemById, bool angleInDegrees = false)
+        IReadOnlyDictionary<int, Element> elemById, bool angleInDegrees = false, bool convertAllSpecs = false)
     {
         // Element references and the type-derived identity parameters are written as the referenced
         // text, as Revit's parameter display does.
@@ -66246,6 +66607,8 @@ public partial class IfcExporter
         switch (p.StorageType)
         {
             case StorageType.Double when p.Value is double d && double.IsFinite(d):
+                if (convertAllSpecs)
+                    return ConvertDoubleToIfcOrSi(d, dataType, angleInDegrees);
                 return dataType switch
                 {
                     "autodesk.spec.aec:length" => $"IFCLENGTHMEASURE({D17(d * 304.8)})",
@@ -66269,55 +66632,67 @@ public partial class IfcExporter
         IReadOnlyDictionary<int, Element> elemById)
     {
         // Group parameters by a common property set name Revit params -> "PSet_Revit_Parameters"
+        var properties = new List<(string Group, string Name, string? Description, string Value, int ParameterId)>();
         var propIds = new List<int>();
         var propIdsByGroup = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        bool useDisplayNames = RevitParameterNames == IfcRevitParameterNames.Display;
+        bool useBuiltInNames = RevitParameterNames == IfcRevitParameterNames.BuiltIn;
+        bool useIfcUnits = RevitParameterUnits == IfcRevitParameterUnits.Ifc;
+        bool useInternalUnits = RevitParameterUnits == IfcRevitParameterUnits.Internal;
 
         foreach (var p in elem.Parameters)
         {
             if (!p.HasRevitValue) continue;
 
-            string propValue;
+            string apiName = "";
+            int apiGroupId = -1;
+            string apiDataType = "";
+            bool hasApiDef = p.Id < 0 && Parsing.ApiParameterDefinitions.TryGet(
+                p.Id, out apiName, out apiGroupId, out apiDataType);
 
-            switch (p.StorageType)
-            {
-                case StorageType.Double:
-                    if (p.Value is double dv && double.IsFinite(dv))
-                    {
-                        propValue = $"IFCREAL({(CurrentProfile ? D17(dv) : D(dv))})";
-                    }
-                    else continue;
-                    break;
-                case StorageType.String:
-                    propValue = $"IFCLABEL({S(p.Value?.ToString() ?? "")})";
-                    break;
-                case StorageType.Integer:
-                    propValue = p.Value is bool bv
-                        ? $"IFCINTEGER({(bv ? 1 : 0)})"
-                        : $"IFCINTEGER({p.Value})";
-                    break;
-                case StorageType.ElementId:
-                    propValue = $"IFCINTEGER({p.Value})";
-                    break;
-                default:
-                    continue;
-            }
+            string? propValue = FormatRevitParameterValue(
+                elem, p, hasApiDef ? apiDataType : null, elemById,
+                useIfcUnits, useInternalUnits, RevitParameterGroups);
+            if (propValue == null) continue;
+            if (useIfcUnits) _revitParameterMeasures.Add(propValue[..propValue.IndexOf('(')]);
 
-            string paramName = p.DefinitionName ?? $"Param_{p.Id}";
+            var (paramName, paramDescription) = ResolveRevitParameterNameAndDescription(
+                p, hasApiDef, apiName, useDisplayNames, useBuiltInNames, RevitParameterGroups);
+
             string groupName = "Other";
-            if (RevitParameterGroups && Parsing.ApiParameterDefinitions.TryGet(
-                    p.Id, out string apiName, out int apiGroupId, out string apiDataType))
+            if (RevitParameterGroups && hasApiDef
+                && BuiltIns.BuiltInParameterGroupLabels.ToEnglishLabel((BuiltIns.BuiltInParameterGroup)apiGroupId, out string label))
             {
-                paramName = p.Id switch
-                {
-                    -1002502 => "Classification Number",
-                    -1002503 => "Classification Title",
-                    _ => apiName,
-                };
-                if (BuiltIns.BuiltInParameterGroupLabels.ToEnglishLabel((BuiltIns.BuiltInParameterGroup)apiGroupId, out string label))
-                    groupName = label;
-                propValue = TypedApiParameterValue(elem, p, apiDataType, elemById, CurrentProfile) ?? propValue;
+                groupName = label;
             }
-            int propId = w.Add("IFCPROPERTYSINGLEVALUE", $"{S(paramName)},$,{propValue},$");
+
+            properties.Add((groupName, paramName, paramDescription, propValue, p.Id));
+        }
+
+        // Grouped sets name parameters as Revit's UI does, where two entries that also share a description
+        // and a value cannot be told apart: they are one property.
+        if (RevitParameterGroups && RevitParameterNames == null)
+            properties = properties.DistinctBy(x => (x.Group, x.Name, x.Description, x.Value)).ToList();
+
+        // IfcPropertySet requires unique property names, and distinct parameters can share one: in grouped
+        // sets and in the requested naming modes every member of a remaining clash gets its parameter id.
+        // The default flat sets are left as they were.
+        var clashes = !RevitParameterGroups && RevitParameterNames == null
+            ? null
+            : properties.GroupBy(x => (x.Group, x.Name)).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        var takenNames = new HashSet<(string, string)>();
+        foreach (var (groupName, paramName, paramDescription, propValue, parameterId) in properties)
+        {
+            string name = paramName;
+            if (clashes != null)
+            {
+                if (clashes.Contains((groupName, paramName))) name = $"{paramName} [{parameterId}]";
+                string unique = name;
+                for (int n = 2; !takenNames.Add((groupName, unique)); n++) unique = $"{name} #{n}";
+                name = unique;
+            }
+            string descToken = paramDescription != null ? S(paramDescription) : "$";
+            int propId = w.Add("IFCPROPERTYSINGLEVALUE", $"{S(name)},{descToken},{propValue},$");
             if (RevitParameterGroups)
             {
                 if (!propIdsByGroup.TryGetValue(groupName, out var groupIds))
@@ -66502,6 +66877,7 @@ public partial class IfcExporter
         ["IFCCURTAINWALL"] = "IFCCURTAINWALLTYPE",
         ["IFCBUILDINGELEMENTPROXY"] = "IFCBUILDINGELEMENTPROXYTYPE",
         ["IFCREINFORCINGMESH"] = "IFCTYPEPRODUCT",
+        ["IFCTRANSPORTELEMENT"] = "IFCTRANSPORTELEMENTTYPE",
         ["IFCFURNISHINGELEMENT"] = "IFCFURNITURETYPE",
         ["IFCSTAIRFLIGHT"] = "IFCSTAIRFLIGHTTYPE",
         ["IFCDOOR"] = "IFCDOORSTYLE",
@@ -66516,10 +66892,12 @@ public partial class IfcExporter
     [
         "IFCWALLTYPE", "IFCSLABTYPE", "IFCMEMBERTYPE", "IFCPLATETYPE", "IFCCOLUMNTYPE",
         "IFCBEAMTYPE", "IFCCOVERINGTYPE", "IFCRAILINGTYPE", "IFCCURTAINWALLTYPE",
-        "IFCBUILDINGELEMENTPROXYTYPE", "IFCSTAIRFLIGHTTYPE", "IFCLIGHTFIXTURETYPE",
-        "IFCDUCTSEGMENTTYPE", "IFCPIPESEGMENTTYPE", "IFCCABLECARRIERSEGMENTTYPE", "IFCPIPEFITTINGTYPE",
+        "IFCBUILDINGELEMENTPROXYTYPE", "IFCSTAIRFLIGHTTYPE", "IFCSTAIRTYPE", "IFCRAMPTYPE", "IFCROOFTYPE",
+        "IFCTRANSPORTELEMENTTYPE",
+        "IFCLIGHTFIXTURETYPE", "IFCDUCTSEGMENTTYPE", "IFCPIPESEGMENTTYPE", "IFCCABLECARRIERSEGMENTTYPE", "IFCPIPEFITTINGTYPE",
         "IFCCABLECARRIERFITTINGTYPE", "IFCVALVETYPE", "IFCDUCTFITTINGTYPE", "IFCAIRTERMINALTYPE",
         "IFCELECTRICAPPLIANCETYPE", "IFCFIRESUPPRESSIONTERMINALTYPE",
+        "IFCELECTRICDISTRIBUTIONBOARDTYPE", "IFCOUTLETTYPE", "IFCSWITCHINGDEVICETYPE", "IFCUNITARYEQUIPMENTTYPE",
     ];
 
     /// <summary>The subtype takes the place of the legacy IfcDistributionElementType fallback.</summary>
@@ -66537,6 +66915,8 @@ public partial class IfcExporter
     private static readonly string[] CategoryRefinedTypeClasses =
     [
         "IFCSPACETYPE", "IFCLIGHTFIXTURETYPE", "IFCDUCTSEGMENTTYPE", "IFCSYSTEMFURNITUREELEMENTTYPE", "IFCTYPEPRODUCT",
+        "IFCDOORTYPE", "IFCWINDOWTYPE", "IFCSTAIRTYPE", "IFCRAMPTYPE", "IFCROOFTYPE",
+        "IFCELECTRICDISTRIBUTIONBOARDTYPE", "IFCOUTLETTYPE", "IFCSWITCHINGDEVICETYPE",
         .. MepTypeClassesByCategory,
     ];
 
@@ -66871,7 +67251,13 @@ public partial class IfcExporter
     /// <summary>Writes the distribution ports of the MEP hosts.</summary>
     private static SortedDictionary<int, SortedSet<int>> WriteDistributionPorts(
         StepWriter w, int ownerHistId, IReadOnlyDictionary<int, Element> elemById,
-        IReadOnlyDictionary<int, (int entityId, int placementId, string ifcType)> products, bool currentProfile)
+        IReadOnlyDictionary<int, (int entityId, int placementId, string ifcType)> products, bool currentProfile) =>
+        WriteDistributionPortsForSchema(w, ownerHistId, elemById, products, currentProfile, IfcSchema.Ifc2x3, null);
+
+    private static SortedDictionary<int, SortedSet<int>> WriteDistributionPortsForSchema(
+        StepWriter w, int ownerHistId, IReadOnlyDictionary<int, Element> elemById,
+        IReadOnlyDictionary<int, (int entityId, int placementId, string ifcType)> products, bool currentProfile,
+        IfcSchema schema, TextWriter? diag)
     {
         var hostEntityIds = products.Values.Select(product => product.entityId).ToHashSet();
         var hostGlobalIds = new Dictionary<int, string>();
@@ -66879,7 +67265,7 @@ public partial class IfcExporter
             if (w.EntityAt(index) is var entity && hostEntityIds.Contains(entity.Id)
                 && SplitStepArguments(entity.Args)[0] is { Length: > 2 } hostGlobalId)
                 hostGlobalIds[entity.Id] = hostGlobalId[1..^1];
-        if (currentProfile) return WriteConnectorGraphPorts(w, ownerHistId, elemById, products, hostGlobalIds);
+        if (currentProfile) return WriteConnectorGraphPortsForSchema(w, ownerHistId, elemById, products, hostGlobalIds, schema, diag);
         // The flow direction is a property of the family type's connector.
         static (string prefix, string flow)? PortKind(int direction, int systemType) => (direction, systemType) switch
         {
@@ -66896,6 +67282,7 @@ public partial class IfcExporter
                 foreach (var (index, direction, systemType) in typedConnectors)
                     if (PortKind(direction, systemType) is { } known)
                         portKindByTypeAndIndex.TryAdd((typed.FamilyTypeId, index), known);
+        int skippedLegacyPorts = 0;
         foreach (var (id, product) in products.OrderBy(pair => pair.Key))
         {
             // Only products of the MEP exporters get ports; furnishing elements with connectors do
@@ -66903,6 +67290,12 @@ public partial class IfcExporter
             if (product.ifcType is "IFCFURNISHINGELEMENT"
                 || !elemById.TryGetValue(id, out var elem) || elem.SerializedMepConnectors is not { Count: > 0 } connectors)
                 continue;
+            if (schema == IfcSchema.Ifc4 && !IsIfc4DistributionElementClass(product.ifcType))
+            {
+                skippedLegacyPorts += connectors.Count;
+                continue;
+            }
+            List<(int Index, int PortId)>? fixedPorts = schema == IfcSchema.Ifc4 ? [] : null;
             foreach (var (index, direction, systemType) in connectors)
             {
                 (string prefix, string flow)? kind = PortKind(direction, systemType)
@@ -66914,15 +67307,31 @@ public partial class IfcExporter
                 int portId = w.Add("IFCDISTRIBUTIONPORT",
                     $"{S(portGuid)},{R(ownerHistId)},{S($"{port.prefix}{id.ToString(CultureInfo.InvariantCulture)}_{index.ToString(CultureInfo.InvariantCulture)}")},"
                     + $"{S("Flow")},{(currentProfile ? "''" : "$")},$,$,.{port.flow}.");
+                if (fixedPorts != null)
+                {
+                    fixedPorts.Add((index, portId));
+                    continue;
+                }
                 string relGuid = IfcGuid.FromMd5($"IfcRelConnectsPortToElement:{index.ToString(CultureInfo.InvariantCulture)}:{portGuid}");
-                // The current profile names the relation after its own GlobalId, the legacy profile
-                // after the port's.
                 w.Add("IFCRELCONNECTSPORTTOELEMENT",
                     $"{S(relGuid)},{R(ownerHistId)},"
-                    + $"{S($"{id.ToString(CultureInfo.InvariantCulture)}|{(currentProfile ? relGuid : portGuid)}")},{S("Flow")},{R(portId)},{R(product.entityId)}");
+                    + $"{S($"{id.ToString(CultureInfo.InvariantCulture)}|{portGuid}")},{S("Flow")},{R(portId)},{R(product.entityId)}");
             }
+            if (fixedPorts is { Count: > 0 })
+                WriteFixedPortNest(w, ownerHistId, product.entityId, hostGlobalIds.GetValueOrDefault(product.entityId)
+                    ?? id.ToString(CultureInfo.InvariantCulture), fixedPorts);
         }
+        if (skippedLegacyPorts > 0)
+            diag?.WriteLine($"IFC4 port filter skipped {skippedLegacyPorts} legacy distribution port(s) on non-IfcDistributionElement hosts.");
         return [];
+    }
+
+    private static void WriteFixedPortNest(StepWriter w, int ownerHistId, int hostId, string hostKey,
+        List<(int Index, int PortId)> ports)
+    {
+        string guid = IfcGuid.FromMd5($"IfcRelNests:DistributionPorts:{hostKey}");
+        w.Add("IFCRELNESTS", $"{S(guid)},{R(ownerHistId)},$,$,{R(hostId)},"
+            + StepWriter.List(ports.OrderBy(port => port.Index).Select(port => R(port.PortId))));
     }
 
     private static readonly HashSet<string> PortHostClasses = new(StringComparer.Ordinal)
@@ -66930,7 +67339,8 @@ public partial class IfcExporter
         "IFCDISTRIBUTIONELEMENT", "IFCDISTRIBUTIONCONTROLELEMENT", "IFCDISTRIBUTIONFLOWELEMENT", "IFCDISTRIBUTIONCHAMBERELEMENT",
         "IFCENERGYCONVERSIONDEVICE", "IFCFLOWCONTROLLER", "IFCFLOWFITTING", "IFCFLOWMOVINGDEVICE", "IFCFLOWSEGMENT",
         "IFCFLOWSTORAGEDEVICE", "IFCFLOWTERMINAL", "IFCFLOWTREATMENTDEVICE", "IFCELECTRICDISTRIBUTIONPOINT",
-        "IFCBUILDINGELEMENTPROXY",
+        "IFCELECTRICDISTRIBUTIONBOARD", "IFCOUTLET", "IFCSWITCHINGDEVICE", "IFCSENSOR", "IFCUNITARYEQUIPMENT",
+        "IFCBUILDINGELEMENTPROXY", "IFCTRANSPORTELEMENT",
     };
 
     private static void DumpConnectorGraph(
@@ -66961,17 +67371,31 @@ public partial class IfcExporter
     private static SortedDictionary<int, SortedSet<int>> WriteConnectorGraphPorts(
         StepWriter w, int ownerHistId, IReadOnlyDictionary<int, Element> elemById,
         IReadOnlyDictionary<int, (int entityId, int placementId, string ifcType)> products,
-        IReadOnlyDictionary<int, string> hostGlobalIds)
+        IReadOnlyDictionary<int, string> hostGlobalIds) =>
+        WriteConnectorGraphPortsForSchema(w, ownerHistId, elemById, products, hostGlobalIds, IfcSchema.Ifc2x3, null);
+
+    private static SortedDictionary<int, SortedSet<int>> WriteConnectorGraphPortsForSchema(
+        StepWriter w, int ownerHistId, IReadOnlyDictionary<int, Element> elemById,
+        IReadOnlyDictionary<int, (int entityId, int placementId, string ifcType)> products,
+        IReadOnlyDictionary<int, string> hostGlobalIds,
+        IfcSchema schema,
+        TextWriter? diag)
     {
         var graph = new SortedDictionary<int, List<(int Index, int Direction, int System, List<(int Id, int Index, int Type)> Refs)>>();
         if (Environment.GetEnvironmentVariable("RVTIO_PORT_GRAPH_DUMP") is { Length: > 0 } dumpPath)
             DumpConnectorGraph(dumpPath, elemById, products);
+        int skippedIfc4NonDistributionHosts = 0;
         foreach (var (id, product) in products)
             if (PortHostClasses.Contains(product.ifcType)
                 && elemById.TryGetValue(id, out var host) && !host.IsDiscovered
                 && host.SerializedConnectorGraph is { Count: > 0 } connectors
                 && hostGlobalIds.ContainsKey(product.entityId))
             {
+                if (schema == IfcSchema.Ifc4 && !IsIfc4DistributionElementClass(product.ifcType))
+                {
+                    skippedIfc4NonDistributionHosts++;
+                    continue;
+                }
                 // Only the connectors of mode 1 and 2 get ports (connectors of mode 4, 16 and 32 get no port in the reference output);
                 // a walk that does not know the mode keeps every connector.
                 var exported = connectors.Select((connector, position) => (connector, position))
@@ -66995,6 +67419,20 @@ public partial class IfcExporter
         const int DirectionIn = 1, DirectionOut = 2;
         var connected = new HashSet<(int, int)>();
         var systemMembers = new SortedDictionary<int, SortedSet<int>>();
+        // The connectors defined by the host are fixed ports. IFC4 nests them in connector order.
+        SortedDictionary<int, List<(int Index, int PortId)>>? fixedPortsByHost = schema == IfcSchema.Ifc4 ? [] : null;
+
+        void AttachPort(int hostId, int index, int portId, string legacyRelGuid)
+        {
+            if (fixedPortsByHost != null)
+            {
+                if (!fixedPortsByHost.TryGetValue(hostId, out var ports)) fixedPortsByHost[hostId] = ports = [];
+                ports.Add((index, portId));
+                return;
+            }
+            w.Add("IFCRELCONNECTSPORTTOELEMENT",
+                $"{S(legacyRelGuid)},{R(ownerHistId)},{S($"{Invariant(hostId)}|{legacyRelGuid}")},{S("Flow")},{R(portId)},{R(products[hostId].entityId)}");
+        }
         void Join(int system, params int[] entityIds)
         {
             if (system <= 0) return;
@@ -67050,8 +67488,7 @@ public partial class IfcExporter
             int portId = w.Add("IFCDISTRIBUTIONPORT",
                 $"{S(portGuid)},{R(ownerHistId)},{S(PortName(flow, hostId, index))},{S("Flow")},'',$,$,.{flow}.");
             string relGuid = IfcGuid.FromMd5($"IfcRelConnectsPortToElement:{Invariant(index)}:{portGuid}");
-            w.Add("IFCRELCONNECTSPORTTOELEMENT",
-                $"{S(relGuid)},{R(ownerHistId)},{S($"{Invariant(hostId)}|{relGuid}")},{S("Flow")},{R(portId)},{R(entityId)}");
+            AttachPort(hostId, index, portId, relGuid);
             Join(system, entityId, portId);
         }
 
@@ -67067,16 +67504,16 @@ public partial class IfcExporter
             int portIn = w.Add("IFCDISTRIBUTIONPORT",
                 $"{S(portInGuid)},{R(ownerHistId)},{S(PortName(inFlow, inHost, index))},{S("Flow")},'',$,$,.{inFlow}.");
             string relInGuid = IfcGuid.FromMd5($"InPortRelConnects{Invariant(index)}{inGlobalId}{outGlobalId}");
-            w.Add("IFCRELCONNECTSPORTTOELEMENT",
-                $"{S(relInGuid)},{R(ownerHistId)},{S($"{Invariant(inHost)}|{relInGuid}")},{S("Flow")},{R(portIn)},{R(inEntity)}");
+            AttachPort(inHost, index, portIn, relInGuid);
             int portOut = w.Add("IFCDISTRIBUTIONPORT",
                 $"{S(portOutGuid)},{R(ownerHistId)},{S(PortName(outFlow, outHost, index))},{S("Flow")},'',$,$,.{outFlow}.");
             string relOutGuid = IfcGuid.FromMd5($"OutPortRelConnects{Invariant(index)}{outGlobalId}{inGlobalId}");
-            w.Add("IFCRELCONNECTSPORTTOELEMENT",
-                $"{S(relOutGuid)},{R(ownerHistId)},{S($"{Invariant(outHost)}|{relOutGuid}")},{S("Flow")},{R(portOut)},{R(outEntity)}");
+            AttachPort(outHost, index, portOut, relOutGuid);
+            // In IFC4 a directed connection relates the source to the sink.
+            var (relatingPort, relatedPort) = schema == IfcSchema.Ifc4 && !bidirectional ? (portOut, portIn) : (portIn, portOut);
             w.Add("IFCRELCONNECTSPORTS",
                 $"{S(IfcGuid.FromMd5($"IfcRelConnectsPorts:{portInGuid}{portOutGuid}"))},{R(ownerHistId)},"
-                + $"{S($"{portInGuid}|{portOutGuid}")},{S("Flow")},{R(portIn)},{R(portOut)},$");
+                + $"{S($"{portInGuid}|{portOutGuid}")},{S("Flow")},{R(relatingPort)},{R(relatedPort)},$");
             connected.Add((inHost, outHost));
             // A fitting stores no system of its own: the pair then belongs to the system of the connector it is paired with.
             Join(inSystem > 0 ? inSystem : outSystem, inEntity, outEntity, portIn, portOut);
@@ -67159,6 +67596,14 @@ public partial class IfcExporter
             }
         foreach (var (host, index, direction, system) in unpaired)
             if (!withPort.Contains((host, index))) Standalone(host, index, direction, system);
+        if (fixedPortsByHost != null)
+            foreach (var (host, ports) in fixedPortsByHost)
+            {
+                int entityId = products[host].entityId;
+                WriteFixedPortNest(w, ownerHistId, entityId, hostGlobalIds[entityId], ports);
+            }
+        if (skippedIfc4NonDistributionHosts > 0)
+            diag?.WriteLine($"IFC4 port compliance: skipped connector graph ports on {skippedIfc4NonDistributionHosts} non-IfcDistributionElement product(s)");
         return systemMembers;
     }
 
@@ -67167,14 +67612,23 @@ public partial class IfcExporter
         Dictionary<int, (int entityId, int placementId, string ifcType)> exportedProducts,
         Dictionary<(string PropertyName, string ValueExpr), int> propertySingleValueIds,
         IReadOnlyDictionary<int, bool?> componentTypeIsExternalValues) =>
-        WriteTypeObjectsAndRelDefinesByTypeCore(w, ownerHistId, elemById, exportedProducts,
-            propertySingleValueIds, componentTypeIsExternalValues, currentProfile: false);
+        WriteTypeObjectsAndRelDefinesByTypeCoreForSchema(w, ownerHistId, elemById, exportedProducts,
+            propertySingleValueIds, componentTypeIsExternalValues, currentProfile: false, schema: IfcSchema.Ifc2x3);
 
     private static Dictionary<int, string> WriteTypeObjectsAndRelDefinesByTypeCore(
         StepWriter w, int ownerHistId, Dictionary<int, Element> elemById,
         Dictionary<int, (int entityId, int placementId, string ifcType)> exportedProducts,
         Dictionary<(string PropertyName, string ValueExpr), int> propertySingleValueIds,
-        IReadOnlyDictionary<int, bool?> componentTypeIsExternalValues, bool currentProfile)
+        IReadOnlyDictionary<int, bool?> componentTypeIsExternalValues, bool currentProfile) =>
+        WriteTypeObjectsAndRelDefinesByTypeCoreForSchema(w, ownerHistId, elemById, exportedProducts,
+            propertySingleValueIds, componentTypeIsExternalValues, currentProfile, schema: IfcSchema.Ifc2x3);
+
+    private static Dictionary<int, string> WriteTypeObjectsAndRelDefinesByTypeCoreForSchema(
+        StepWriter w, int ownerHistId, Dictionary<int, Element> elemById,
+        Dictionary<int, (int entityId, int placementId, string ifcType)> exportedProducts,
+        Dictionary<(string PropertyName, string ValueExpr), int> propertySingleValueIds,
+        IReadOnlyDictionary<int, bool?> componentTypeIsExternalValues, bool currentProfile,
+        IfcSchema schema)
     {
         var exactTypeGuids = new Dictionary<int, string>();
         var firstInstanceIfcType = new Dictionary<(int typeId, int symbolId, string typeClass, int ownerId, int systemTypeId), string>();
@@ -67185,6 +67639,8 @@ public partial class IfcExporter
         var typeGroupOrder = new List<(int typeId, int symbolId, string typeClass, int ownerId, int systemTypeId)>();
         var predefinedTypes = new Dictionary<(int typeId, int symbolId, string typeClass, int ownerId, int systemTypeId), string>();
         var exactSystemTypeGroups = new HashSet<(int typeId, int symbolId, string typeClass, int ownerId, int systemTypeId)>();
+        // Groups with a member that is not a wall standing as a panel of a curtain wall.
+        var nonPanelGroups = new HashSet<(int typeId, int symbolId, string typeClass, int ownerId, int systemTypeId)>();
         var firstMemberElementId = new Dictionary<(int typeId, int symbolId, string typeClass, int ownerId, int systemTypeId), int>();
         var connectedSystemTypes = currentProfile ? ResolveConnectedSystemTypes(elemById) : null;
         var stairShapes = currentProfile ? ReadProductAttributes(w, exportedProducts,
@@ -67203,10 +67659,22 @@ public partial class IfcExporter
                 && instElem.Geometry?.Faces is not { Count: > 0 }
                 && (instElem.DecodedBox ?? instElem.Geometry?.BoundingBox) is not { Length: >= 6 };
             string? typeClass = null;
-            if (roofContainer) typeClass = "IFCCURTAINWALLTYPE";
-            // IFC2X3 has no IfcStairType: the current profile types a stair by the generic
-            // IfcTypeProduct.
-            else if (currentProfile && product.ifcType is "IFCSTAIR" or "IFCRAMP") typeClass = "IFCTYPEPRODUCT";
+            if (roofContainer) typeClass = schema == IfcSchema.Ifc4 ? "IFCROOFTYPE" : "IFCCURTAINWALLTYPE";
+            // IFC2X3 has no IfcStairType/IfcRampType: the current profile types a stair or ramp by IfcTypeProduct; IFC4 requires IfcStairType / IfcRampType.
+            else if (product.ifcType == "IFCSTAIR" && (schema == IfcSchema.Ifc4 || currentProfile))
+                typeClass = schema == IfcSchema.Ifc4 ? "IFCSTAIRTYPE" : "IFCTYPEPRODUCT";
+            else if (product.ifcType == "IFCRAMP" && (schema == IfcSchema.Ifc4 || currentProfile))
+                typeClass = schema == IfcSchema.Ifc4 ? "IFCRAMPTYPE" : "IFCTYPEPRODUCT";
+            else if (product.ifcType == "IFCROOF" && schema == IfcSchema.Ifc4)
+                typeClass = "IFCROOFTYPE";
+            else if (product.ifcType == "IFCELECTRICDISTRIBUTIONBOARD" && schema == IfcSchema.Ifc4)
+                typeClass = "IFCELECTRICDISTRIBUTIONBOARDTYPE";
+            else if (product.ifcType == "IFCOUTLET" && schema == IfcSchema.Ifc4)
+                typeClass = "IFCOUTLETTYPE";
+            else if (product.ifcType == "IFCSWITCHINGDEVICE" && schema == IfcSchema.Ifc4)
+                typeClass = "IFCSWITCHINGDEVICETYPE";
+            else if (product.ifcType == "IFCDISTRIBUTIONFLOWELEMENT" && schema == IfcSchema.Ifc4)
+                typeClass = "IFCDISTRIBUTIONELEMENTTYPE";
             else if (!TypeClassByProductClass.TryGetValue(product.ifcType, out typeClass)
                 && product.ifcType is not ("IFCFLOWFITTING" or "IFCFLOWCONTROLLER"))
                 continue;
@@ -67256,7 +67724,7 @@ public partial class IfcExporter
                     originalSymbolId = ownSymbolId;
             }
             if ((product.ifcType is "IFCMEMBER" or "IFCPLATE" or "IFCCOLUMN"
-                or "IFCBUILDINGELEMENTPROXY" or "IFCREINFORCINGMESH" or "IFCFURNISHINGELEMENT"
+                or "IFCBUILDINGELEMENTPROXY" or "IFCTRANSPORTELEMENT" or "IFCREINFORCINGMESH" or "IFCFURNISHINGELEMENT"
                 or "IFCFLOWTERMINAL" or "IFCFLOWSEGMENT" or "IFCFLOWFITTING" or "IFCFLOWCONTROLLER"
                 or "IFCSLAB" or "IFCSTAIRFLIGHT" || currentProfile && product.ifcType == "IFCBEAM")
                 && instElem.Geometry?.ExactMappedInstances is { Count: > 0 } mapped
@@ -67273,7 +67741,7 @@ public partial class IfcExporter
                     && originalSymbol.Id == mappedSymbol.SymbolId)
                 {
                     originalSymbolId = originalSymbol.Id;
-                    if (product.ifcType == "IFCBUILDINGELEMENTPROXY" && (currentProfile
+                    if (product.ifcType is "IFCBUILDINGELEMENTPROXY" or "IFCTRANSPORTELEMENT" && (currentProfile
                             ? UsesInstanceGeometryOfSymbolCurrent(instElem, originalSymbol)
                             : UsesInstanceGeometry(instElem, originalSymbol)))
                         ownerId = instElem.Id;
@@ -67283,7 +67751,7 @@ public partial class IfcExporter
             }
             // A beam, column, and a proxy or furnishing element without a GInstance, is keyed by
             // its type element and gets a type of its own when it carries geometry of its own.
-            if (currentProfile && originalSymbolId == 0 && product.ifcType is "IFCBEAM" or "IFCCOLUMN" or "IFCBUILDINGELEMENTPROXY" or "IFCFURNISHINGELEMENT"
+            if (currentProfile && originalSymbolId == 0 && product.ifcType is "IFCBEAM" or "IFCCOLUMN" or "IFCBUILDINGELEMENTPROXY" or "IFCFURNISHINGELEMENT" or "IFCTRANSPORTELEMENT"
                 && UsesInstanceGeometryOfTypeCurrent(instElem, canonicalType))
                 ownerId = instElem.Id;
             // Each gutter has a type of its own.
@@ -67329,14 +67797,16 @@ public partial class IfcExporter
                 if (!exactSystemType) exactSystemTypeGroups.Remove(key);
             }
             members.Add(product.entityId);
+            if (!IsCurtainPanelWall(instElem, product.ifcType))
+                nonPanelGroups.Add(key);
             firstInstanceIfcType.TryAdd(key, product.ifcType);
             firstMemberElementId[key] = firstMemberElementId.TryGetValue(key, out int earlier)
                 ? Math.Min(earlier, elementId) : elementId;
         }
 
         // A native type may govern both walls and curtain walls.
-        var classCounts = typeGroupOrder.GroupBy(key => (key.typeId, key.symbolId, key.ownerId, key.systemTypeId))
-            .ToDictionary(group => group.Key, group => group.Select(key => key.typeClass).Distinct().Count());
+        var identities = typeGroupOrder.GroupBy(key => (key.typeId, key.symbolId, key.ownerId, key.systemTypeId))
+            .ToDictionary(group => group.Key, group => (Classes: group.Count(), NonPanelClasses: group.Count(nonPanelGroups.Contains)));
         var guidClaimant = typeGroupOrder.Where(key => key.symbolId > 0)
             .GroupBy(key => (key.symbolId, key.ownerId))
             .ToDictionary(group => group.Key, group => group.MinBy(key => firstMemberElementId[key]));
@@ -67367,7 +67837,11 @@ public partial class IfcExporter
                 : $"{typeElemId.ToString(CultureInfo.InvariantCulture)}:symbol:{originalSymbolId.ToString(CultureInfo.InvariantCulture)}";
             if (ownerId > 0) identityKey += $":instance:{ownerId.ToString(CultureInfo.InvariantCulture)}";
             if (systemTypeId > 0) identityKey += $":system:{systemTypeId.ToString(CultureInfo.InvariantCulture)}";
-            if (classCounts[(typeElemId, originalSymbolId, ownerId, systemTypeId)] > 1)
+            // The IfcCurtainWallType made for wall panels is an extra object beside the type of the other walls: it takes
+            // neither the identity nor the native GlobalId from them.
+            var (classes, nonPanelClasses) = identities[(typeElemId, originalSymbolId, ownerId, systemTypeId)];
+            bool extraPanelType = !nonPanelGroups.Contains(key) && classes > 1;
+            if (extraPanelType || nonPanelClasses > 1)
                 identityKey += $":{typeClass}";
             string guidArg = S(IfcGuid.FromName($"type:{identityKey}"));
             int firstElementId = firstMemberElementId[key];
@@ -67408,7 +67882,7 @@ public partial class IfcExporter
 
             // The GlobalId rule uses the original symbol's own ExportId for mapped types, except
             // overrides/collisions.
-            bool typeElementGuid = exactSystemTypeGroups.Contains(key)
+            bool typeElementGuid = exactSystemTypeGroups.Contains(key) && !extraPanelType
                 || typeClass is "IFCPIPESEGMENTTYPE" or "IFCCABLECARRIERSEGMENTTYPE"
                 || currentProfile && (typeClass is "IFCDUCTSEGMENTTYPE" or "IFCSTAIRFLIGHTTYPE" or "IFCTYPEPRODUCT" or "IFCRAILINGTYPE"
                     || typeClass == "IFCSLABTYPE" && typeElem.CategoryId == StairsLandingsCategoryId);
@@ -68310,19 +68784,23 @@ public partial class IfcExporter
     private const int AreaSchemeIdParam = -1012704;      // RoomElem.m_areaSchemeId
 
     /// <summary>The phase whose rooms the current profile exports.</summary>
-    private int? ResolveActiveRoomPhase(RevitFileInfo info)
+    private int? ResolveActiveRoomPhase(RevitFileInfo info) => _resolvedConfig.RoomPhaseScope switch
     {
-        if (RoomExportPhaseId != null) return RoomExportPhaseId;
-        return ExportRoomsOfAllPhases ? null : ResolveActivePhase(info);
-    }
+        IfcRoomPhaseScope.SpecificPhase => _resolvedConfig.RoomExportPhaseId,
+        IfcRoomPhaseScope.AllPhases => null,
+        IfcRoomPhaseScope.LastPhase => ProductRules.LastProjectPhase(info),
+        _ => ResolveActivePhase(info),
+    };
 
     /// <summary>The export phase of the elements: <see cref="ExportPhaseId"/>, else (current profile without <see cref="ExportAllPhases"/>)
     /// the last project phase that is a phase element of the document.</summary>
-    private int? ResolveActivePhase(RevitFileInfo info)
+    private int? ResolveActivePhase(RevitFileInfo info) => _resolvedConfig.PhaseScope switch
     {
-        if (ExportPhaseId != null) return ExportPhaseId;
-        return CurrentProfile && !ExportAllPhases ? ProductRules.LastProjectPhase(info) : null;
-    }
+        IfcPhaseScope.SpecificPhase => _resolvedConfig.ExportPhaseId,
+        IfcPhaseScope.AllPhases => null,
+        IfcPhaseScope.LastPhase => ProductRules.LastProjectPhase(info),
+        _ => CurrentProfile ? ProductRules.LastProjectPhase(info) : null,
+    };
 
     private void WriteAreaSchemeGroups(
         StepWriter w, int ownerHistId, List<Element> allElements, SortedDictionary<int, List<int>> areaSchemeSpaces)
@@ -68571,6 +69049,7 @@ public partial class IfcExporter
     {
         if (Environment.GetEnvironmentVariable("RVTIO_WALL_DIAG") is { Length: > 0 } diagPath) AppendWallDiag(diagPath, elem);
         if (elem.Location is not { CurveType: "Line" or "Arc" }) return true;
+        if (currentProfile && HasSeparatedFullHeightWallPieces(elem)) return true;
         // The current profile writes IfcWallStandardCase only for a body it can reproduce as a
         // vertical extrusion; a body it cannot judge (no decoded BRep) keeps the earlier rule
         // below.

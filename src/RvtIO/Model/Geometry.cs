@@ -6,6 +6,14 @@ namespace RvtIO.Model
     /// </summary>
     public class GeometryData
     {
+        /// <summary>A geometry with every value of this one, whose lists are shared with it: a caller that changes one replaces it
+        /// by a list of its own. The faces are read first, so that a geometry left to demand is the one that is copied.</summary>
+        internal GeometryData ShallowCopy()
+        {
+            _ = Faces;
+            return (GeometryData)MemberwiseClone();
+        }
+
         /// <summary>GStyle element ID (material/graphics style reference).</summary>
         public int GStyleElemId { get; set; }
 
@@ -19,16 +27,108 @@ namespace RvtIO.Model
         internal double[]? RootBoundingBox { get; set; }
 
         /// <summary>List of geometry nodes (GGroups containing faces/edges).</summary>
-        public List<GeoFace> Faces { get; set; } = new();
+        public List<GeoFace> Faces
+        {
+            get => Volatile.Read(ref _facesOnDemand) == null ? _faces : BuildFacesOnDemand();
+            set
+            {
+                if (Volatile.Read(ref _facesOnDemand) is not { } build) { _faces = value; return; }
+                // behind a reader that is building the faces left to demand, so that the list set here is the one that stays
+                lock (build)
+                {
+                    // the lists that were dropped with the faces come back first: they are not what the caller sets
+                    if (_restOnDemand && ReferenceEquals(Volatile.Read(ref _facesOnDemand), build)) build();
+                    _faces = value;
+                    _factsOnDemand = null;
+                    Volatile.Write(ref _facesOnDemand, null);
+                }
+            }
+        }
+
+        private List<GeoFace> _faces = new();
+        private Func<List<GeoFace>>? _facesOnDemand;
+        private FaceFacts? _factsOnDemand;
+
+        /// <summary>What a reader learns of the faces without reading them: their number, whether one belongs to a taken Geometry
+        /// node, whether none of them is filled, and the single closed shell they bound.</summary>
+        internal sealed record FaceFacts(int Count, bool AnyTakenNode, bool OnlyUnfilled, RvtIO.Parsing.SolidQuantities.Shell? Shell)
+        {
+            /// <summary>False when the shell was not measured before the faces were dropped: a reader that asks for it has the
+            /// faces built and measures them.</summary>
+            internal bool ShellMeasured { get; init; } = true;
+        }
+
+        /// <summary>The facts of the faces while they are left to be built on demand; null when the faces are there.</summary>
+        internal FaceFacts? FacesOnDemand => Volatile.Read(ref _facesOnDemand) == null ? null : _factsOnDemand;
+
+        /// <summary>Drops the faces: <paramref name="build"/> gives the same list again when <see cref="Faces"/> is read, and until
+        /// then <paramref name="facts"/> answer what the readers on the way to a scene ask of them.</summary>
+        internal void LeaveFacesToDemand(FaceFacts facts, Func<List<GeoFace>> build)
+        {
+            _factsOnDemand = facts;
+            _faces = [];
+            Volatile.Write(ref _facesOnDemand, build);
+        }
+
+        /// <summary>Drops the faces and, with them, the lists of the decoded block that the geometry holds besides them
+        /// (<see cref="InactiveFaces"/>, <see cref="MeshNodes"/>, <see cref="NodeMeasures"/>): <paramref name="rebuild"/> gives the
+        /// geometry of the block again, and a read of any of the four takes them from it.</summary>
+        internal void LeaveGeometryToDemand(FaceFacts facts, Func<GeometryData?> rebuild)
+        {
+            _inactiveFaces = null;
+            _meshNodes = null;
+            _nodeMeasures = null;
+            _restOnDemand = true;
+            LeaveFacesToDemand(facts, () =>
+            {
+                // The faces counted before they went are the faces that come back; anything else is a block that did not decode
+                // the second time as it did the first, and is not passed off as the geometry.
+                if (rebuild() is not { } again || again._faces.Count != facts.Count)
+                    throw new InvalidOperationException("The geometry block of an element could not be decoded again to the faces it gave.");
+                _inactiveFaces = again._inactiveFaces;
+                _meshNodes = again._meshNodes;
+                _nodeMeasures = again._nodeMeasures;
+                return again._faces;
+            });
+        }
+
+        // Set when the three lists below were dropped with the faces; they are there again once the faces are. A list set by a
+        // caller while they are dropped stays: the dropped ones come back first.
+        private bool _restOnDemand;
+        private List<GeoFace>? _inactiveFaces;
+        private List<RvtIO.Parsing.GeometryNode>? _meshNodes;
+        private List<RvtIO.Parsing.MeshNodeMeasure>? _nodeMeasures;
+
+        private void BuildRestOnDemand()
+        {
+            if (_restOnDemand && Volatile.Read(ref _facesOnDemand) != null) BuildFacesOnDemand();
+        }
+
+        private List<GeoFace> BuildFacesOnDemand()
+        {
+            var build = Volatile.Read(ref _facesOnDemand);
+            if (build == null) return _faces;
+            // one reader builds, the others wait for its list
+            lock (build)
+            {
+                if (ReferenceEquals(Volatile.Read(ref _facesOnDemand), build))
+                {
+                    _faces = build();
+                    _factsOnDemand = null;
+                    Volatile.Write(ref _facesOnDemand, null);
+                }
+            }
+            return _faces;
+        }
 
         /// <summary>Classifier-only faces: no boundary and no rendered geometry.</summary>
-        internal List<GeoFace>? InactiveFaces { get; set; }
+        internal List<GeoFace>? InactiveFaces { get { BuildRestOnDemand(); return _inactiveFaces; } set { BuildRestOnDemand(); _inactiveFaces = value; } }
 
         /// <summary>The Geometry nodes written as triangle sets, in the frame of <see cref="Faces"/> (see GRepParserV2.BuildNodes).</summary>
-        internal List<RvtIO.Parsing.GeometryNode>? MeshNodes { get; set; }
+        internal List<RvtIO.Parsing.GeometryNode>? MeshNodes { get { BuildRestOnDemand(); return _meshNodes; } set { BuildRestOnDemand(); _meshNodes = value; } }
 
         /// <summary>The surface integrals of the Geometry nodes (see GRepData.NodeMeasures), under the node ids of <see cref="Faces"/>.</summary>
-        internal List<RvtIO.Parsing.MeshNodeMeasure>? NodeMeasures { get; set; }
+        internal List<RvtIO.Parsing.MeshNodeMeasure>? NodeMeasures { get { BuildRestOnDemand(); return _nodeMeasures; } set { BuildRestOnDemand(); _nodeMeasures = value; } }
 
         /// <summary>A Geometry node written as a triangle set has a face that is not a plane (a round end, a hole): the body is the face meshes,
         /// whatever the dense polygons of the planar faces close into.</summary>
@@ -37,6 +137,8 @@ namespace RvtIO.Model
 
         /// <summary>List of edges with 3D coordinates.</summary>
         public List<GeoEdge>? Edges { get; set; }
+
+        internal List<RvtIO.Internal.ViewFacingLine>? ViewFacingLines { get; set; }
 
         /// <summary>Unique vertices [x, y, z] in feet, deduplicated across all faces.</summary>
         public List<double[]>? Vertices { get; set; }
@@ -117,50 +219,142 @@ namespace RvtIO.Model
     public class GeoFace
     {
         /// <summary>Creates a face with zeroed plane vectors.</summary>
-        public GeoFace() : this(new double[3], new double[3]) { }
+        public GeoFace() : this(new double[3], new double[3])
+        {
+            _xVector = new double[3];
+            _yVector = new double[3];
+        }
 
         internal GeoFace(double[] origin, double[] normal, bool includePlaneAxes = true)
         {
             Origin = origin;
             Normal = normal;
-            XVector = includePlaneAxes ? new double[3] : [];
-            YVector = includePlaneAxes ? new double[3] : [];
+            _xVector = includePlaneAxes ? DeferredAxis : [];
+            _yVector = includePlaneAxes ? DeferredAxis : [];
         }
+
+        // Faces are the most numerous objects of a document. Few of them hold what a planar face of the file carries besides
+        // its polygon, or the envelope, the area, the inner loops and the edge indices that only a face made by a caller
+        // has: a face holds those in an object of its own, made when the first of them is given a value, and the other
+        // faces are that much smaller. What every placed face is given (the mesh marker, the nested material) stays here.
+        private RareFields? _rare;
+        private RareFields Rare => _rare ?? Interlocked.CompareExchange(ref _rare, new RareFields(), null) ?? _rare!;
+
+        private sealed class RareFields
+        {
+            public double[]? Envelope;
+            public double? Area;
+            public List<double[]>? InnerLoops;
+            public List<List<double[]>>? InnerVertices;
+            public List<double[]>? AlternativeOuterVertices;
+            public double[]? MeshPlaneEnvelopeCorners;
+            public IReadOnlyList<RvtIO.Internal.Arc>? MeshArcs;
+            public double? QuadratureArea;
+            public double[]? PlaneXAxis, PlaneYAxis;
+            public IReadOnlyList<double[]>? FirstSourceLoop;
+            public IReadOnlyList<List<double[]>>? SourceLoops;
+            public List<int>? EdgeIndices;
+            public RvtIO.Internal.ExactSurface? Surface;
+
+            internal RareFields Copy() => (RareFields)MemberwiseClone();
+        }
+
+        /// <summary>The curved surface of the file a patch lies on; read only for the faces of a family document.</summary>
+        internal RvtIO.Internal.ExactSurface? Surface
+        {
+            get => _rare?.Surface;
+            set { if (value != null || _rare != null) Rare.Surface = value; }
+        }
+
+        /// <summary>A face with every value of this one: giving the copy a value leaves this face as it is.</summary>
+        internal GeoFace Copy()
+        {
+            var copy = (GeoFace)MemberwiseClone();
+            copy._rare = _rare?.Copy();
+            return copy;
+        }
+
+        // Placed polygon faces expose writable zero axes, which a mesh export rarely reads.
+        private static readonly double[] DeferredAxis = new double[0];
+        private double[] _xVector;
+        private double[] _yVector;
+
+        private static double[] GetAxis(ref double[] field)
+        {
+            var axis = Volatile.Read(ref field);
+            if (!ReferenceEquals(axis, DeferredAxis)) return axis;
+            var zero = new double[3];
+            var previous = Interlocked.CompareExchange(ref field, zero, DeferredAxis);
+            return ReferenceEquals(previous, DeferredAxis) ? zero : previous;
+        }
+
+        // A saved direction filter excludes this face along the vertical axis of its current frame.
+        internal bool ExcludedFromTopPlan { get; set; }
 
         /// <summary>GFace.m_renderStyleId: the material element id of the face (internal; not serialized).</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal int? RenderStyleId { get; set; }
+        internal RvtIO.Internal.ModelFacePattern? ModelPattern { get; set; }
+        internal IReadOnlyList<RvtIO.Internal.SurfaceMaterialRegion>? SurfaceRegions { get; set; }
 
         /// <summary>Plane origin [x, y, z] in feet.</summary>
         public double[] Origin { get; set; }
 
         /// <summary>Plane X direction vector [x, y, z].</summary>
-        public double[] XVector { get; set; }
+        public double[] XVector
+        {
+            get => GetAxis(ref _xVector);
+            set => Volatile.Write(ref _xVector, value);
+        }
 
         /// <summary>Plane Y direction vector [x, y, z].</summary>
-        public double[] YVector { get; set; }
+        public double[] YVector
+        {
+            get => GetAxis(ref _yVector);
+            set => Volatile.Write(ref _yVector, value);
+        }
 
         /// <summary>Normal = XVector x YVector (computed).</summary>
         public double[] Normal { get; set; }
 
         /// <summary>2D envelope of the face in parametric space [minU, minV, maxU, maxV].</summary>
-        public double[]? Envelope { get; set; }
+        public double[]? Envelope
+        {
+            get => _rare?.Envelope;
+            set { if (value != null || _rare != null) Rare.Envelope = value; }
+        }
 
         /// <summary>Net face area in ft^2 = envelope area minus inner-loop (opening) areas.</summary>
-        public double? Area { get; set; }
+        public double? Area
+        {
+            get => _rare?.Area;
+            set { if (value != null || _rare != null) Rare.Area = value; }
+        }
 
         /// <summary>Inner loop envelopes (openings/holes). Each = [minU, minV, maxU, maxV].</summary>
-        public List<double[]>? InnerLoops { get; set; }
+        public List<double[]>? InnerLoops
+        {
+            get => _rare?.InnerLoops;
+            set { if (value != null || _rare != null) Rare.InnerLoops = value; }
+        }
 
         /// <summary>Outer boundary vertices [x,y,z] computed from envelope + plane. 4 corners CCW.</summary>
         public List<double[]>? OuterVertices { get; set; }
 
         /// <summary>Inner loop (opening) vertices. Each list = 4 corners CCW for one opening.</summary>
-        public List<List<double[]>>? InnerVertices { get; set; }
+        public List<List<double[]>>? InnerVertices
+        {
+            get => _rare?.InnerVertices;
+            set { if (value != null || _rare != null) Rare.InnerVertices = value; }
+        }
 
         /// <summary>Alternative containing cycle from the same exact GRep edge graph.
         /// Internal because it is validation input, not an additional rendered face.</summary>
-        internal List<double[]>? AlternativeOuterVertices { get; set; }
+        internal List<double[]>? AlternativeOuterVertices
+        {
+            get => _rare?.AlternativeOuterVertices;
+            set { if (value != null || _rare != null) Rare.AlternativeOuterVertices = value; }
+        }
 
         /// <summary>Serialized analytic-cylinder source for this tessellated patch.
         /// Internal provenance used to recover semantic IFC swept solids without
@@ -172,24 +366,50 @@ namespace RvtIO.Model
 
         /// <summary>Bounds of this source Face's authored Edge points in the same frame as the vertices.</summary>
         internal double[]? MeshEdgeBounds { get; set; }
-        internal double[]? MeshPlaneEnvelopeCorners { get; set; }
+        internal double[]? MeshPlaneEnvelopeCorners
+        {
+            get => _rare?.MeshPlaneEnvelopeCorners;
+            set { if (value != null || _rare != null) Rare.MeshPlaneEnvelopeCorners = value; }
+        }
 
         /// <summary>The circular edges of a planar face with their stored parameter spans (see <c>Internal.Arc</c>).</summary>
-        internal IReadOnlyList<RvtIO.Internal.Arc>? MeshArcs { get; set; }
+        internal IReadOnlyList<RvtIO.Internal.Arc>? MeshArcs
+        {
+            get => _rare?.MeshArcs;
+            set { if (value != null || _rare != null) Rare.MeshArcs = value; }
+        }
 
         /// <summary>The area of the serialized Face of this region (see GRepFace.QuadratureArea); null: the polygon area.</summary>
-        internal double? QuadratureArea { get; set; }
+        internal double? QuadratureArea
+        {
+            get => _rare?.QuadratureArea;
+            set { if (value != null || _rare != null) Rare.QuadratureArea = value; }
+        }
 
         /// <summary>True for a tessellated patch of a non-planar surface.</summary>
         internal bool CurvedSurface { get; set; }
+
+        /// <summary>Triangle supplied directly by a serialized polygon mesh.</summary>
+        internal bool PolygonMesh { get; set; }
+
+        /// <summary>The graphics style (GStyleElem id) of the polygon mesh node of a mesh face; -1 for none.</summary>
+        internal int PolyMeshStyle { get; set; } = -1;
 
         /// <summary>The face lies on a plane surface of the file (GRepFace.PlaneSurface); kept through placing and copying of
         /// the geometry.</summary>
         internal bool PlaneSurface { get; set; }
 
         /// <summary>The u/v frame axes of the serialized planar surface (the face envelope is evaluated in this frame).</summary>
-        internal double[]? PlaneXAxis { get; set; }
-        internal double[]? PlaneYAxis { get; set; }
+        internal double[]? PlaneXAxis
+        {
+            get => _rare?.PlaneXAxis;
+            set { if (value != null || _rare != null) Rare.PlaneXAxis = value; }
+        }
+        internal double[]? PlaneYAxis
+        {
+            get => _rare?.PlaneYAxis;
+            set { if (value != null || _rare != null) Rare.PlaneYAxis = value; }
+        }
 
         /// <summary>Handle of the serialized Face this region came from (0 when unknown); one face per handle.</summary>
         internal uint SourceFace { get; set; }
@@ -197,11 +417,19 @@ namespace RvtIO.Model
         /// <summary>The handle of the serialized Face of a face that was placed from a symbol (the placed copies drop <see cref="SourceFace"/>): the
         /// key of the face meshes of the node the face belongs to.</summary>
         internal uint MeshMarker { get; set; }
-        internal IReadOnlyList<double[]>? FirstSourceLoop { get; set; }
+        internal IReadOnlyList<double[]>? FirstSourceLoop
+        {
+            get => _rare?.FirstSourceLoop;
+            set { if (value != null || _rare != null) Rare.FirstSourceLoop = value; }
+        }
 
         /// <summary>All the loops of the serialized Face this region came from, in the order of the file (shared by the regions of
         /// one Face); the bounds of an IfcFace are written in that order.</summary>
-        internal IReadOnlyList<List<double[]>>? SourceLoops { get; set; }
+        internal IReadOnlyList<List<double[]>>? SourceLoops
+        {
+            get => _rare?.SourceLoops;
+            set { if (value != null || _rare != null) Rare.SourceLoops = value; }
+        }
 
         /// <summary>The Geometry node that owns the face in its GRep (0 when not known). Each Geometry
         /// node is exported as one solid, however many disjoint shells it holds; ids are unique within one GeometryData.</summary>
@@ -219,22 +447,39 @@ namespace RvtIO.Model
         /// or not read (see <see cref="ProductRules.HasOnlyUnfilledFaces"/>).</summary>
         internal uint? GInfoFlags { get; set; }
 
+        /// <summary>GInfo tag of that face, the number its element's geometry history gives it; meaningful only with
+        /// <see cref="GInfoFlags"/>.</summary>
+        internal int GInfoTag { get; set; }
+
+        /// <summary>Whether the serialized Face is an earlier state of its solid (see <see cref="ProductRules.FaceActiveFlag"/>).
+        /// False for a face whose flags are not known.</summary>
+        internal bool Retired => GInfoFlags is uint flags && (flags & ProductRules.FaceActiveFlag) == 0;
+
         /// <summary>The material of a face that was placed here from a nested symbol (GInstance); RenderStyleId is
         /// left unset for such faces. The solids of nested instances are collected like the instance's own.</summary>
         internal int? NestedRenderStyleId { get; set; }
 
         /// <summary>Edge indices belonging to this face.</summary>
-        public List<int>? EdgeIndices { get; set; }
+        public List<int>? EdgeIndices
+        {
+            get => _rare?.EdgeIndices;
+            set { if (value != null || _rare != null) Rare.EdgeIndices = value; }
+        }
     }
 
     /// <summary>An edge connecting two 3D points.</summary>
     public class GeoEdge
     {
+        /// <summary>Creates an edge with two independent zero-valued points.</summary>
+        public GeoEdge() : this(new double[3], new double[3]) { }
+
+        internal GeoEdge(double[] start, double[] end) => (Start, End) = (start, end);
+
         /// <summary>Start point [x, y, z] in feet.</summary>
-        public double[] Start { get; set; } = new double[3];
+        public double[] Start { get; set; }
 
         /// <summary>End point [x, y, z] in feet.</summary>
-        public double[] End { get; set; } = new double[3];
+        public double[] End { get; set; }
     }
 
     /// <summary>

@@ -44,8 +44,13 @@ The final reader update, `complete`, marks the end of the file read. Mesh extrac
 
 Set `RvtSceneOptions.IncludeModelLinesAndReinforcement` to include straight model lines as line primitives and reinforcement with decoded bar paths as triangles. The native RVT-to-NWC tool enables this option.
 
+Set `RvtSceneOptions.FineCircularEdges` to draw the circular edges of cylinders with the points the file stores. By default a circle
+is sampled as Revit's low detail level samples it, about eight points for a pipe of the size of a hand, so the scene equals what the IFC
+export builds; with the option the circle looks round and more triangles are built. A viewer of one family file sets it.
+
 `RvtSceneResult` holds the `Document`, the `Diagnostics` and counts: elements, elements with geometry, elements by
-coverage, geometries, instances and symbol placements.
+coverage, geometries, instances and symbol placements. For a family file it also holds `FamilyTypes` (see
+[Families](#families)).
 
 ### Command Line
 
@@ -80,6 +85,65 @@ rvtio project.rvt --ifc project.ifc --compact-json project.compact.json --scene 
 | `ScenePropertySet` | `revit:instance`: the parameters of the element. `revit:type`: the parameters of its type, one set shared by every element of the type. A parameter that carries no value in Revit (`!parameter.HasRevitValue`, covering unset sentinels such as `Double` `>= 1e29`, `ElementId` `-1` or uninitialized `0` without a resolved id-0 target, and unhosted host-id pointers, as well as unstored default placeholders synthesized by the reader) is left out, and so is one whose value the reader only estimates (`Parameter.IsApproximate`), such as the fixed thermal values of a wall; stored `0`, `0.0`, `""`, valid resolved id-0 references such as project phase `0`, and valid negative `ElementId` option or category values are kept. |
 | `SceneProperty` | Name: `Definition.Name` (for a built-in parameter its enum name, such as `WALL_USER_HEIGHT_PARAM`). Key: `revit:bip:<id>` for a built-in parameter, none for the others. Value: text, the display string of the public parameter API (see below). |
 
+### Families
+
+The scene of a family file (`.rfa`) is the family at its saved type, as a 3D view at the Fine detail level shows it: its
+solid forms and nested families. The hosts of the family template, reference planes and lines, openings, void forms, and
+annotations and detail items nested in the family are not part of it. A form that the family parameter driving its
+visibility hides in the saved type is an element without instances. A combination of forms is shown in place of the forms
+it combines. A family scene has no levels or grids, and its elements have no `LevelId`; `SourceFormat` stays `rvt`.
+
+When something the saved type may show cannot be shown as Revit shows it, the scene has the `family-incomplete`
+diagnostic. A family file whose owner family is not found, such as one whose records the reader cannot read, is read as a
+project and is marked too.
+
+`RvtSceneResult.FamilyTypes` lists the types of the family, next to the scene and not inside it: the scene holds the saved
+type only, and a consumer that ignores the list has a correct scene. Each type has its name and all parameter values it
+stores. The type Revit keeps without a name for a family without named types is listed only when the file was saved at
+it. A family that stores no types has no list. The list is an `RvtSceneFamilyTypes`: `SavedIndex`, `Types`, and the
+`Geometries` and `Materials` of the computed types that the scene does not hold. A type is an `RvtSceneFamilyType` with
+`Name`, `Parameters` (each an `RvtSceneFamilyValue` of `Name` and `Text`), and `Instances` or `Refusal`.
+
+A type that is not the saved one is computed from the relations of the family (`ElementMeshes.ComputeFamilyType`): it has
+`Instances`, each over a geometry of the scene or of the list and over an element of the scene, or a `Refusal` that says
+why it has none. A form a type hides has no instances in it. The geometries and materials of the list are those the scene
+does not hold; their ids follow those of the scene.
+
+What is drawn of a family is smoother than what the file stores: where the file keeps a circle or a round surface as a few flat
+faces (eight facets for the circles of the flanges of the valve, 18 for a revolution), the scene and the computed types cut it
+into 720 facets (`ElementMeshes.SmoothFacets`), so that the volume drawn differs from the exact one by 1.3e-5, where the file's
+own facets leave it about a tenth below. When the scene reader extracts meshes for the saved type, it smooths the shape
+after checking it against the file. The overload that accepts a `MeshSet` uses the supplied meshes for the saved type.
+The members of a combination keep the 18 facets Revit itself draws them with. Faces are checked against the facets stored
+in the file.
+
+A family is computed only when it is made of extrusions whose profiles are straight sides along the axes of the family and
+arcs whose ends lie on the axes through their centre, a whole number of quarter turns, and whose centre and radius the family fixes (a circle is two such arcs, or one closed arc),
+and of revolutions of a whole turn whose profile is closed loops of straight lines about a line of the sketch along an axis of
+its plane (each surface is cut into 18 facets; a revolution of an arc or a part of a turn is not computed),
+and of combinations of such forms (drawn as the faces of their members, whole; the trimmed faces the file stores for the joined
+shape are compared by their box only), and of instances of a family loaded into it (each solved from the document of the loaded
+family with the values its associations take from the type, and placed by the origin and basis of the instance),
+placed by reference planes, dimensions, radius and diameter dimensions, alignments and joined sketch lines the reader
+recognizes, with no cuts, and no formula on a parameter that moves the shape, and only when what
+is computed for the saved type is what the file stores for it. A control icon (the arrow that flips a form) of the family
+is not a relation; a dimension to it that no parameter labels is ignored. The code of a refusal says what stands in the way:
+
+| Code | The type |
+|---|---|
+| `unsupported-construct` | The family has a construct that is not computed, or its saved shape is incomplete. |
+| `unrecognized-reference` | An element or a record refers to the forms or their relations in a way that is not recognized, or the records were not read. |
+| `unverified-anchor` | Nothing recognized holds the family in place. |
+| `underdetermined` | The relations and the values of the type leave a part of the shape free. No nearest shape is chosen. |
+| `inconsistent` | The values of the type contradict each other in the relations. |
+| `saved-state-mismatch` | What is computed for the saved type is not what the file stores: no type of the family is computed. |
+| `degenerate-geometry` | The profile of a form is not a valid one in this type, as when a hole no longer fits inside it. |
+| `not-computed` | The meshes the scene was made from leave out an element of the type. |
+
+The text of a value is, in order: the name of a referenced material; the property text below; for a length without a
+property text (a parameter whose spec is length, and the family width, height and default elevation) its millimetres,
+the conversion from feet being exact; otherwise none, and the parameter is still listed.
+
 ### Property text
 
 A value is written as the text `Parameter.AsValueString` shows, with the invariant culture, and only when that text is
@@ -108,6 +172,8 @@ The text a value is written with under a key is frozen with the key: changing it
 | `partial-geometry` | warning | Faces that could not be triangulated, or a placed symbol or Geometry node without a decoded polygon. |
 | `box-substitute` | warning | A rescaled symbol drawn as its bounding box. |
 | `no-source-id` | warning | Elements without a UniqueId; they cannot be identified outside the scene. |
+| `family-incomplete` | warning | The shape of a family may be incomplete. The message lists the reasons: the codes of `MeshSet.FamilyGaps` and of the element diagnostics of this table. One per scene. |
+| `family-types-unreadable` | warning | The type table of a family was not read exactly; the scene has no list of types. The message says why. One per scene. |
 
 ## Limits
 

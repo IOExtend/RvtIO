@@ -1,0 +1,97 @@
+using RvtIO.BuiltIns;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using RvtIO.Pdf;
+
+namespace RvtIO.Print;
+
+public static partial class PlanPrinter
+{
+    private sealed record StairPatternCover(double FirstRise, (double X, double Y)[] Ring);
+
+    private static bool ClipPatternAtStairs(PdfPage page, IReadOnlyList<(double X, double Y)> outline, double height,
+        StairPatternCover[]? covers, bool clipOpen)
+    {
+        if (covers is not { Length: > 0 }) return false;
+        double left = outline.Min(p => p.X), right = outline.Max(p => p.X);
+        double bottom = outline.Min(p => p.Y), top = outline.Max(p => p.Y);
+        bool clipped = false;
+        foreach (var cover in covers)
+        {
+            if (cover.FirstRise <= height || cover.Ring.Min(p => p.X) >= right || cover.Ring.Max(p => p.X) <= left
+                || cover.Ring.Min(p => p.Y) >= top || cover.Ring.Max(p => p.Y) <= bottom) continue;
+            if (clipOpen || clipped) page.IntersectPolygonClip([outline, cover.Ring]);
+            else page.BeginPolygonClip([outline, cover.Ring]);
+            clipped = true;
+        }
+        return clipped;
+    }
+
+    private static void DrawPlanFloorPatterns(PdfPage page, RvtDocument document, int viewId, int levelId,
+        double scale, Func<double, double> toX, Func<double, double> toY,
+        (double X0, double Y0, double X1, double Y1)? clip, bool underlay,
+        StairPatternCover[]? stairCovers)
+    {
+        const int floors = (int)BuiltInCategory.OST_Floors;
+        const int surface = (int)BuiltInCategory.OST_FloorsSurfacePattern;
+        var categories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId);
+        if (categories?.Contains(floors) == true || categories?.Contains(surface) == true
+            || GetPlanRange(document, levelId, viewId) is not { } range) return;
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
+        double fade = underlay ? (document.RawData.HalftoneUnderlay?.Brightness ?? 0) / 100d : 0;
+        PenWidths.TryGetPenNumber(document, surface, false, out int projectionPen);
+        int patternPen = underlay && document.RawData.HalftoneUnderlay?.PenNumber is > 0 and int overridePen
+            ? overridePen : projectionPen;
+        double pen = PenWidths.TryAnnotationWidth(document, patternPen, out double saved) ? saved : 0.1;
+        (double X, double Y)[]? paper = underlay && clip is { } frame
+            ? [(toX(frame.X0), toY(frame.Y0)), (toX(frame.X1), toY(frame.Y0)),
+                (toX(frame.X1), toY(frame.Y1)), (toX(frame.X0), toY(frame.Y1))]
+            : null;
+        double factor = FeetToMillimetres / scale;
+        (double X, double Y) Point(double[] point) => (toX(point[0] * FeetToMillimetres), toY(point[1] * FeetToMillimetres));
+        (double X, double Y) Vector(double[] point) => (point[0] * factor, point[1] * factor);
+        foreach (var element in document.Elements)
+        {
+            if (element.CategoryId != floors || hidden?.Contains(element.Id) == true
+                || element.Geometry is not { Faces.Count: > 0 } geometry) continue;
+            foreach (var face in geometry.Faces)
+            {
+                if (face is not { PlaneSurface: true, ExcludedFromTopPlan: false, Normal: [_, _, >= 0.99999999],
+                        ModelPattern: { } placement, OuterVertices: { Count: >= 3 } boundary }
+                    || boundary[0][2] < range.Bottom || boundary[0][2] > range.Cut
+                    || document.RawData.FillPatterns?.TryGetValue(placement.PatternId, out var pattern) != true
+                    || pattern.Grids.Count == 0 || !pattern.Grids.All(grid =>
+                        grid is { Target: 1, Orientation: 0 } && (!underlay || grid.Segments.Length == 0))) continue;
+
+                var outer = boundary.Select(InPlan).ToList();
+                if (clip is { } crop)
+                    outer = ElevationPrinter.ClipToWindow(outer, crop.X0, crop.X1, crop.Y0, crop.Y1);
+                if (outer.Count < 3) continue;
+                var outline = new List<IReadOnlyList<(double X, double Y)>>
+                    { outer.Select(p => (toX(p.X), toY(p.Y))).ToArray() };
+                outline.AddRange((face.InnerVertices ?? []).Select(hole => hole.Select(Point).ToArray()));
+                int rgb = placement.Color;
+                var color = new PdfColor(Channel(rgb & 255), Channel((rgb >> 8) & 255), Channel((rgb >> 16) & 255));
+                var origin = Point(placement.Origin);
+                var u = Vector(placement.U);
+                var v = Vector(placement.V);
+                page.BeginPolygonClip(outline);
+                ClipPatternAtStairs(page, outline[0], boundary[0][2], stairCovers, clipOpen: true);
+                foreach (var grid in pattern.Grids)
+                {
+                    if (FillHatch.ProjectGrid(grid, origin, u, v) is not { } projection) continue;
+                    if (!underlay && (projection.Spacing <= pen || projection.Segments?.Sum() <= pen)) continue;
+                    var paperGrid = new TfBlockDeserializer.PatternGrid(projection.Angle, 0, 0,
+                        projection.Shift / FeetToMillimetres, projection.Spacing / FeetToMillimetres,
+                        projection.Segments?.Select(length => length / FeetToMillimetres).ToArray() ?? []);
+                    foreach (var line in FillHatch.Strokes([paper ?? outline[0]], [paperGrid],
+                        projection.X, projection.Y, continuousLines: true))
+                        page.DrawLine(line.X1, line.Y1, line.X2, line.Y2, pen, color);
+                }
+                page.EndClip();
+            }
+        }
+
+        double Channel(int value) => fade + (1 - fade) * value / 255d;
+    }
+}

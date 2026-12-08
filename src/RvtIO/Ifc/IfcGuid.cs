@@ -1,5 +1,9 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using RvtIO.BuiltIns;
+using RvtIO.Model;
+using RvtIO.Parsing;
 
 namespace RvtIO.Ifc;
 
@@ -11,6 +15,25 @@ namespace RvtIO.Ifc;
 internal static class IfcGuid
 {
     private const string Chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
+
+    internal static string? FromElement(Element element)
+    {
+        foreach (var parameter in element.Parameters)
+        {
+            if (parameter.Id == (int)BuiltInParameter.IFC_GUID
+                && parameter.Value is string stored
+                && Parse(stored) != null)
+                return stored;
+        }
+
+        if (element.UniqueId is { Length: 45 } uniqueId && uniqueId[36] == '-'
+            && Guid.TryParseExact(uniqueId.AsSpan(0, 36), "D", out var episode)
+            && uint.TryParse(uniqueId.AsSpan(37), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint originalId))
+        {
+            return ToIfcGuid(ElementExportIds.ExportId(episode, originalId));
+        }
+        return null;
+    }
 
     /// <summary>Convert a .NET Guid to IFC GlobalId (22 chars).</summary>
     public static string ToIfcGuid(Guid guid)

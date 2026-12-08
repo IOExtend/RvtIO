@@ -35,6 +35,9 @@ internal sealed partial class WideNativeParams
     /// <summary>Revit's internal names ("SecretInternal..." styles) are not the names Revit prints.</summary>
     private const string InternalNamePrefix = "SecretInternal";
 
+    private static readonly Dictionary<string, int> NameFieldOrder = NameFields
+        .Select((name, index) => (name, index)).ToDictionary(field => field.name, field => field.index, StringComparer.Ordinal);
+
     internal const string GroupTypeKey = "301:m_groupTypeId";
 
     private const string ParamDefPointerKey = "2870:m_pParamDef.class";
@@ -66,7 +69,6 @@ internal sealed partial class WideNativeParams
     private const string DiscriminatorKey = "sys:discriminator";
 
     private readonly WideBlockWalker _walker;
-    private readonly HashSet<string> _nameFields = new(NameFields, StringComparer.Ordinal);
     private readonly SchemaDocument _schema;
     private readonly Dictionary<string, int> _r22ByName;
     private readonly Dictionary<int, TfBlockDeserializer.TfClass> _r22;
@@ -93,7 +95,7 @@ internal sealed partial class WideNativeParams
         _walker = new WideBlockWalker(schema, KeyOf,
             ["ParamValueDouble", "ParamValueInt", "ParamValueAString", "ParamValueElementId", "NamedParam", "ForgeTypeId", "FormatOptions", "AUnits",
                 "CompoundStructureLayer", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
-                "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical"], ids: ids);
+                "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical", "SegmentConnectorPosition"], ids: ids);
     }
 
     /// <summary>The class number of the Revit 2022 table for a class of the file, 0 when that class has none.</summary>
@@ -129,7 +131,7 @@ internal sealed partial class WideNativeParams
         if (Revit2027ApiValues.RootFields.Contains(key)) return key;
         bool keyed = r22 != 0 && _r22[r22].Fields.Any(f => f.Name == field.Name) && _bases.Contains(key);
         bool rootName = TfBlockDeserializer.CapturedFieldNames.Contains(field.Name);
-        bool name = field.Type == 8 && _nameFields.Contains(declaring.Name + "." + field.Name);
+        bool name = field.Type == 8 && NameFieldOrder.ContainsKey(declaring.Name + "." + field.Name);
         if (keyed || rootName || name) return key;
         // the origin of the plane a datum plane (a Level) stands on, read by LevelElevation
         if (declaring.Name == "Plane" && field.Name == "m_origin") return PlaneOriginKey;
@@ -142,6 +144,8 @@ internal sealed partial class WideNativeParams
         // the phases of the project in their authored order and the phase of a room, read by ProjectPhaseOrder and RoomPhase
         if (declaring.Name == "AllProjectPhases" && field.Name == "m_phaseIds") return WideBlockWalker.AllItemsKeyPrefix + "phases";
         if (declaring.Name == "RoomElem" && field.Name == "m_phaseId") return RoomPhaseKey;
+        if (declaring.Name == "PhaseFilterElem" && field.Name == "m_phaseStatusPresentation")
+            return WideBlockWalker.AllItemsKeyPrefix + "phaseStatus";
         return SystemDiscriminatorFields.Contains(field.Name) ? DiscriminatorKey : null;
     }
 
@@ -178,17 +182,22 @@ internal sealed partial class WideNativeParams
     {
         // the SymbolInfo name of a leader or dimension style is not always the name Revit prints
         if (_walker.IsA(rootClassId, "LeaderStyle") || _walker.IsA(rootClassId, "DimensionStyle")) return null;
-        foreach (string field in NameFields)
+        Span<bool> seen = stackalloc bool[NameFields.Length];
+        seen.Clear();
+        int best = NameFields.Length;
+        string? name = null;
+        foreach (var c in walk.Captures)
         {
-            if (field == "ParamDef.m_caption" && !_walker.IsA(rootClassId, "ParamElem")) continue;
-            foreach (var c in walk.Captures)
-            {
-                if (c.Kind != WideBlockWalker.CaptureKind.Text || c.DeclaringClass + "." + c.Field != field) continue;
-                if (c.Text is { Length: > 0 } text && !text.StartsWith(InternalNamePrefix, StringComparison.Ordinal)) return text;
-                break;      // the first object of that class decides
-            }
+            if (c.Kind != WideBlockWalker.CaptureKind.Text || !NameFieldOrder.TryGetValue(c.DeclaringClass + "." + c.Field, out int rank)
+                || rank >= best || seen[rank]) continue;
+            seen[rank] = true; // The first text for a given field decides, even when it cannot name the element.
+            if (c.Text is not { Length: > 0 } text || text.StartsWith(InternalNamePrefix, StringComparison.Ordinal)
+                || (NameFields[rank] == "ParamDef.m_caption" && !_walker.IsA(rootClassId, "ParamElem"))) continue;
+            if (rank == 0) return text;
+            best = rank;
+            name = text;
         }
-        return null;
+        return name;
     }
 
     /// <summary>The elevation (feet) of a Level: the Z of the origin of its datum plane, which the Revit 2022 reader takes from the
@@ -212,6 +221,19 @@ internal sealed partial class WideNativeParams
                 && c.Integer is >= 0 and <= int.MaxValue)
                 ids[int.Parse(c.Key[prefix.Length..], CultureInfo.InvariantCulture)] = (int)c.Integer;
         return ids.Count == 0 ? null : ids.Values.ToArray();
+    }
+
+    /// <summary>How a phase filter presents each element status (PhaseFilterElem.m_phaseStatusPresentation); null for another class.</summary>
+    internal int[]? PhaseStatusPresentation(WideBlockWalker.Walk walk, int rootClassId)
+    {
+        if (!_walker.IsA(rootClassId, "PhaseFilterElem")) return null;
+        var values = new SortedDictionary<int, int>();
+        string prefix = WideBlockWalker.AllItemsKeyPrefix + "phaseStatus@";
+        foreach (var c in walk.Captures)
+            if (c.Key.StartsWith(prefix, StringComparison.Ordinal) && c.Kind == WideBlockWalker.CaptureKind.Integer
+                && c.Integer is >= 0 and <= int.MaxValue)
+                values[int.Parse(c.Key[prefix.Length..], CultureInfo.InvariantCulture)] = (int)c.Integer;
+        return values.Count == 0 ? null : values.Values.ToArray();
     }
 
     /// <summary>The phase of a room (RoomElem.m_phaseId); null for another class or a room without one.</summary>
@@ -477,6 +499,9 @@ internal sealed partial class WideNativeParams
                 continue;
             }
             int r22 = R22Id(classId);
+            if (r22 == 3558 && ownerOfQueued.TryGetValue(queueIndex, out int segmentConnector)
+                && values.GetValueOrDefault("m_paramOnCurve") is double parameter && double.IsFinite(parameter))
+                np.DoubleFields[$"771#{segmentConnector}:m_paramOnCurve"] = parameter;
             if (r22 is not (3556 or 2380 or 2381 or 2382)) continue;
             int occurrence = occurrences.GetValueOrDefault(name);
             occurrences[name] = occurrence + 1;

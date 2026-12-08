@@ -8,7 +8,9 @@ RvtIO is a .NET library and command line tool that reads Autodesk Revit projects
 
 - Reads elements, parameters, geometry, file metadata and project information.
 - Queries elements through `FilteredElementCollector`.
-- Exports IFC2X3 coordination view, with optional Revit parameters as property sets.
+- Exports IFC2X3 coordination view (default) and IFC4 (ISO 16739-1:2018 / ADD2 TC1; `ReferenceView_V1.2` and `DesignTransferView_V1.0`), with shared JSON/API configuration presets and optional Revit parameters as property sets.
+- Exports binary glTF 2.0 (`.glb`) directly via `GlbExporter` / `--glb` in Y-up metres with shared family symbol meshes, PBR colors/transparency, and element/material metadata in `extras`.
+- Exports element CSV with identifiers shared with GLB and quantities in SI units.
 - Writes compact JSON or a full JSON dump with every parameter and geometry.
 - Returns the triangle meshes of the model elements, with one shared mesh per family symbol for repeated instances (`ElementMeshes`).
 - Lists the sheets of a file and the viewports placed on them (`SheetCatalog`), with the sheet number, name, issue date, by-lines, the viewports of each sheet and the elements each sheet owns. Page size, view placement and 2D content are not decoded yet; the catalog reports each limit.
@@ -60,19 +62,36 @@ Export full JSON, including every parameter and geometry:
 rvtio project.rvt project.full.json --json-full
 ```
 
-Export IFC with Revit parameters as property sets:
+Export IFC with Revit parameters as property sets (optionally converting values to IFC/SI units and using display names):
 
 ```sh
 rvtio project.rvt project.parameters.ifc --ifc-revit-parameters
+rvtio project.rvt project.parameters.ifc --ifc-revit-parameters --ifc-revit-parameter-units ifc --ifc-revit-parameter-names display
+```
+
+Export IFC4 (`ReferenceView_V1.2` by default, or `DesignTransferView_V1.0`) independently of `Current`/`Legacy` profiles, or drive exports through a shared JSON configuration preset (`--ifc-preset`, `--ifc-config`, `--ifc-save-config`, `--ifc-capabilities`):
+
+```sh
+rvtio project.rvt project-rv12.ifc --ifc-schema ifc4
+rvtio project.rvt project-dtv.ifc --ifc-schema ifc4 --ifc-mvd design-transfer-view-1.0 --ifc-profile legacy
+rvtio --ifc-capabilities
+```
+
+See [IFC export and configuration](docs/ifc-export.md) for the exact IFC4 edition details, supported MVD exchange scenarios, precedence rules, validation checks, and capability matrix.
+
+Export a project to binary glTF 2.0 (GLB):
+
+```sh
+rvtio project.rvt project.glb
 ```
 
 Export multiple formats in a single read:
 
 ```sh
-rvtio project.rvt --ifc project.ifc --compact-json project.compact.json --scene project.scene.json
+rvtio project.rvt --ifc project.ifc --glb project.glb --csv elements.csv --compact-json project.compact.json --scene project.scene.json
 ```
 
-A `.ifc` output path selects IFC. Any other output path selects JSON, which is compact by default. When `--ifc`, `--compact-json`, `--full-json`, or `--scene` are specified, the model is read once and each requested format is exported sequentially. Positional output arguments remain fully backward compatible. Single-output and multi-output exports produce byte-identical files. On Revit 2023+ (own-schema) models, JSON formats retain their wide-schema representation by default (use `--r22-layout` to export JSON in Revit 2022 layout too), while IFC and Scene exports use the Revit 2022 geometry layout, sharing decoded quantities without reading the model again. If no output path is given, the tool writes `output.json`. Diagnostics go to standard error.
+A `.ifc` output path selects IFC and a `.glb` output path selects binary glTF 2.0 (GLB). Any other positional output path selects JSON, which is compact by default. With explicit output options, the model is read once and each requested format is exported sequentially. Single-output and multi-output exports produce byte-identical files. On Revit 2023+ (own-schema) models, JSON formats retain their wide-schema representation by default (use `--r22-layout` to export JSON in Revit 2022 layout too), while IFC, GLB, CSV, and Scene exports use the Revit 2022 layout. If no output path is given, the tool writes `output.json`. Diagnostics go to standard error. See [GLB export and element CSV](docs/glb-export.md).
 
 List the sheets and the viewports placed on them:
 
@@ -82,10 +101,41 @@ rvtio sheets project.rvt sheets.json
 
 The catalog has the sheet number, name, issue date, by-lines and scale, the viewports of each sheet and the elements each sheet owns, plus the text and whole-number project/shared parameters of each sheet (`--params`, `--csv`, `--where NAME=VALUE` with `!=`/`~` and `*`/`?` wildcards). Page size, view placement, the displayed view and 2D content are not decoded; every limit is reported in the catalog itself. See [sheets and viewports](docs/sheets.md).
 
-Print the plan of a level to PDF — walls with their stored width, column footprints and grids, on the smallest paper that holds the drawing at the scale:
+Compare a model's shared parameter definitions against a Revit shared parameter file by GUID.
+
+```sh
+rvtio audit-shared-parameters project.rvt shared-parameters.txt --report shared-parameter-audit.json
+```
+
+The command reads both inputs and lists missing definitions, metadata differences, incompatible types and collisions.
+See the [audit report format](docs/shared-parameter-audit.md).
+
+Inspect file metadata or inventory a folder recursively without reading geometry or `Partitions`:
+
+```sh
+rvtio info project.rvt
+rvtio info projects/ --csv --output inventory.csv --redact
+rvtio info projects/ --jsonl --no-recursive
+```
+
+`rvtio info` supports `.rvt`, `.rfa`, `.rte`, and `.rft` files (including templates and `.NNNN` backup files), reports Revit release/build, file type, worksharing state, and available save fields, keeps missing fields unknown (`null` in JSON/JSONL, empty in CSV), emits error rows with a non-zero exit code when any file in a folder is damaged, and redacts usernames and sensitive path segments across all report fields when `--redact` is passed.
+
+Folder inventories skip directory symlinks and junctions. The output path must differ from every input model.
+`--redact` also scrubs sensitive names and path segments from read and write diagnostics.
+
+Compare two revisions of a project by persistent identity (`UniqueId`). The report covers additions, removals, parameter, type, placement, geometry, relationship, and link changes, plus instances affected by type changes.
+
+```sh
+rvtio diff rev1.rvt rev2.rvt --json changes.json
+```
+
+See [revision comparison](docs/diff.md) for matching rules, tolerances, coordinate frames, partial decoding, and version upgrades.
+
+Print the plan of a level to PDF or SVG — walls with their stored width, column footprints and grids, on the smallest paper that holds the drawing at the scale:
 
 ```sh
 rvtio print project.rvt plan.pdf --level "Уровень 1" --scale 100
+rvtio print project.rvt plan.svg --level "Уровень 1" --scale 100
 ```
 
 `--list-levels` prints the levels that can be printed. A sheet prints from its decoded linework (page border, title block frame, rules) on the paper it spans:
@@ -139,26 +189,37 @@ A file saved in several increments can hold an element in more than one partitio
 | 2 | The input cannot be read: it is missing, empty, not a compound file, or cut or damaged. One line on standard error, no stack trace. |
 | 3 | A stream exceeded a limit of the reader and the read was cut. Nothing is exported unless `--allow-partial` is given. |
 | 4 | The file is readable but a decoder failed on its content. |
-| 5 | `downgrade --check` refused the request, for example because the source is newer than release 2026, the profile is not older than the source, the saving release of a file does not match its class table, or a class name occurs twice in a table. One line on standard error. |
+| 5 | `downgrade` refused the requested conversion, for example because the profile is not older than the source or the file does not match its class table. |
 | 6 | `--strict` was given and the read was partial without hitting a limit (a member failed to decode, was rebuilt by structural recovery, or decoded without a matching checksum, or the element table decoded no row). Nothing is exported; the report lists the streams and the reason. |
 
 `--report project.report.json` writes a machine-readable report: the fraction of each partition stream and of the element table that decoded, the streams cut by a limit, the elements the export left out with their class and reason, and the exported fraction. `--strict` makes partial reads that did not hit a limit fail with exit code 6 instead of exporting with exit code 0. `--raise-limits` raises the limits for a very large model. A complete export without these options behaves as before. The report format and the limits are described in [the export report](docs/export-report.md).
 
-### Plan a downgrade to an older release (experimental)
+### Downgrade a project to an older release (experimental)
 
 ```powershell
-rvtio downgrade project2026.rvt --target-profile project2025.rvt --check --report downgrade.json
+rvtio downgrade project2027.rvt --target-profile profile2026.rvt --check --report plan.json
+rvtio downgrade project2027.rvt --target-profile profile2026.rvt --output project2026.rvt --allow-loss --report downgrade.json
 ```
 
-`downgrade --check` compares the class table of a project (the stream `Formats/Latest`) with the class table of a project or family saved by an older release, the profile, and reports what editing the first table to fit the second would change. It writes nothing but the report. Nothing is embedded in RvtIO: the profile is read from the file you give. The report lists:
+Use a profile saved by the target release. `--check` compares class versions,
+stored fields, and upgrade identifiers and writes only the optional report.
+When writing a project for Revit 2020 or 2021, use a complete `.rvt` saved by
+that release. The writer uses project unit formats for 2020 and unit schema
+catalogs for 2021. A profile containing only a class table is usable with
+`--check`.
+`--guid-rule exact` is the default. `--guid-rule minimal` keeps identifiers that
+both tables declare. `--output` writes a separate RVT and leaves the original
+and profile intact. For a chain across multiple releases, use the output of
+each step as the input for the next one.
 
-- the classes only the source defines, with the number of elements the file holds in each (counted from the partition streams); in an earlier trial with one 2026 sample project edited by hand and opened in Revit 2025, the 64 elements of such classes were not in the file that Revit 2025 then saved;
-- the classes only the profile defines;
-- the classes whose version is higher in the source (the version is lowered to the profile's);
-- per class, the stored fields that exist in one table only, matched by name (the command only lists them; what an older release does with them was compared in that one trial only, where one element out of 13872 kept in both files differed in the values of a property);
-- the classes whose list of upgrade identifiers changes, with the number added and removed. `--guid-rule exact` (the default) makes the list the profile's list of the same class; `--guid-rule minimal` only removes the identifiers the profile does not list. A list is empty after the edit only when the rule yields no identifier for that class.
-
-Limits: the plan is computed from the bytes of the two files. This version cannot write a converted file, and no application opened a converted file as part of this change. The tested source release is 2026; a source of a newer release, a source whose saving release differs from the release of its class table, and a profile that is not older than the source are refused with exit code 5 and one line on standard error. A file that cannot be read, or whose partition stream is damaged, exits with code 2; a wrong command line, including an empty or unusable path, exits with code 1. Without `--check` the command refuses to run.
+Older Revit releases cannot represent every newer record. A conversion with
+known omitted record owners requires `--allow-loss` and a JSON `--report`.
+The report lists affected record owners and known project and analytical omissions.
+When a report is requested, the CLI publishes the RVT after saving the report.
+Review the report and open the output in the target Revit release before relying
+on it. `--restore-legacy-analytics` applies only when writing Revit 2022 from a
+Revit 2023 or later project. It requires an earlier Revit 2022 revision of the
+same project as the profile and restores supported analytical records.
 
 ### Measure how much of a file is decoded
 
@@ -232,7 +293,7 @@ Wide creation IDs are available as `Element.OriginalElementId`. The Revit Unique
 - Geometry coverage is partial for some element kinds.
 - Revit 2027 support is partial.
 - Parameter editing supports single assignments and atomic batches of verified assignments and clears in local Revit 2020–2027 projects and standalone families. See the [writing guide](docs/writing.md).
-- IFC output is limited to IFC2X3 coordination view.
+- IFC output supports IFC2X3 coordination view (default) and IFC4 (`ReferenceView_V1.2` and `DesignTransferView_V1.0`); see [IFC export and configuration](docs/ifc-export.md) for declared schema/MVD coverage and unsupported options.
 - Output was compared with an independent reference exporter on the tested samples. Byte equality with Revit's own IFC export is not claimed.
 
 ## Build from source and tests
@@ -247,6 +308,14 @@ dotnet test
 ```
 
 Tests requiring real Revit files are skipped with a message unless `RVTIO_TEST_FILES` points to a folder containing the private fixtures. The repository includes no Revit models.
+
+To run the reproducible RE1 IFC comparison against Autodesk Revit's reference exports across two RvtIO commits (`origin/main` vs `HEAD`):
+
+```sh
+python tools/measure/measure_re1.py --base origin/main --head HEAD
+```
+
+See [RE1 reproducible comparison](docs/measure.md) for pinned SHA-256 checksums, Revit export settings, tolerances, and manual CI dispatch.
 
 ## Contributing
 

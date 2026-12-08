@@ -13,6 +13,14 @@ public class WallThermalFallbackProvenanceTests
     private static void Enrich(RevitFileInfo info, ParsingState? state) =>
         ElementBuilder.EnrichTypeLevelBips(info, state, info.Elements.ToDictionary(element => element.Id));
 
+    // the file stores the material of the model as a material element (class 2486)
+    private static ParsingState StateWithMaterial()
+    {
+        var state = new ParsingState();
+        state.ElemClassIdx[20] = 2486;
+        return state;
+    }
+
     private static (RevitFileInfo Info, Element Wall) Model()
     {
         var wall = new Element { Id = 10, CategoryId = -2000011, References = [20],
@@ -29,7 +37,7 @@ public class WallThermalFallbackProvenanceTests
         var second = BipHelpers.MakeBipParam(-1005500, "STRUCTURAL_MATERIAL_PARAM", StorageType.ElementId, -2);
         wall.Parameters.AddRange([first, second]);
 
-        Enrich(info, new ParsingState());
+        Enrich(info, StateWithMaterial());
 
         Assert.Equal(20, first.Value);
         Assert.Equal(-2, second.Value);
@@ -43,7 +51,7 @@ public class WallThermalFallbackProvenanceTests
         var stored = BipHelpers.MakeBipParam(-1010104, "ALL_MODEL_URL", StorageType.String, "stored");
         wall.Parameters.Add(stored);
 
-        Enrich(info, new ParsingState());
+        Enrich(info, StateWithMaterial());
 
         Assert.Same(stored, Assert.Single(wall.Parameters, parameter => parameter.Id == -1010104));
         Assert.Equal("stored", stored.Value);
@@ -58,7 +66,7 @@ public class WallThermalFallbackProvenanceTests
     public void CommonDefaultDefinitionsCanBeEditedIndependently()
     {
         var (info, wall) = Model();
-        Enrich(info, new ParsingState());
+        Enrich(info, StateWithMaterial());
 
         const int descriptionId = -1010103;
         var wallDescription = Assert.Single(wall.Parameters, parameter => parameter.Id == descriptionId);
@@ -124,7 +132,7 @@ public class WallThermalFallbackProvenanceTests
     public void NewThermalFallbackRetainsLegacyValueButIsNotExact(int id, object expected, StorageType storage)
     {
         var (info, wall) = Model();
-        Enrich(info, new ParsingState());
+        Enrich(info, StateWithMaterial());
         var parameter = Assert.Single(wall.Parameters, p => p.Id == id);
         Assert.Equal(expected, parameter.Value);
         Assert.Equal(storage, parameter.StorageType);
@@ -132,7 +140,7 @@ public class WallThermalFallbackProvenanceTests
         Assert.Null(parameter.SpecType);
         Assert.Null(parameter.ConversionFactor);
         string serialized = JsonSerializer.Serialize(parameter);
-        Enrich(info, new ParsingState());
+        Enrich(info, StateWithMaterial());
         Assert.Same(parameter, Assert.Single(wall.Parameters, p => p.Id == id));
         Assert.Equal(serialized, JsonSerializer.Serialize(parameter));
         Assert.True(parameter.IsApproximate);
@@ -152,7 +160,7 @@ public class WallThermalFallbackProvenanceTests
             SpecType = "own-spec", UnitSymbol = "own-unit", ConversionFactor = 2.5 };
         wall.Parameters.Add(parameter);
         string before = JsonSerializer.Serialize(parameter);
-        Enrich(info, new ParsingState());
+        Enrich(info, StateWithMaterial());
         Assert.Same(parameter, Assert.Single(wall.Parameters, p => p.Id == id));
         Assert.Equal(before, JsonSerializer.Serialize(parameter));
         Assert.Equal(approximate, parameter.IsApproximate);
@@ -180,7 +188,7 @@ public class WallThermalFallbackProvenanceTests
             case "unresolved_material": wall.References = [21]; break;
             case "wrong_material_category": info.Elements[1].CategoryId = -2000023; break;
         }
-        Enrich(info, mutation == "null_state" ? null : new ParsingState());
+        Enrich(info, mutation == "null_state" ? null : StateWithMaterial());
         Assert.DoesNotContain(wall.Parameters, p => ThermalIds.Contains(p.Id));
     }
 
@@ -192,7 +200,7 @@ public class WallThermalFallbackProvenanceTests
         var (info, wall) = Model();
         wall.Parameters[0].Value = width;
         wall.Parameters[0].StorageType = storage;
-        Enrich(info, new ParsingState());
+        Enrich(info, StateWithMaterial());
         Assert.DoesNotContain(wall.Parameters, p => p.Id == -1005431);
         Assert.All(wall.Parameters.Where(p => ThermalIds.Contains(p.Id)), p => Assert.True(p.IsApproximate));
     }

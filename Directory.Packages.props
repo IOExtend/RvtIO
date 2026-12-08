@@ -17,7 +17,7 @@
 
   <ItemGroup>
     <!-- Used only by the optional RVT-to-NWC tool. -->
-    <PackageVersion Include="NwcIO" Version="[0.17.0]" />
+    <PackageVersion Include="NwcIO" Version="[0.18.0]" />
   </ItemGroup>
 
   <ItemGroup>
@@ -29,7 +29,7 @@
     <!-- Test-only packages, pinned to exact versions (no floating ranges). -->
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
-    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
 
 </Project>

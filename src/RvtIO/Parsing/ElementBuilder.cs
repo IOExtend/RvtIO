@@ -1,4 +1,6 @@
+using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using RvtIO.Geometry;
 using RvtIO.Internal;
 using RvtIO.Lookup;
@@ -8,6 +10,10 @@ namespace RvtIO.Parsing;
 
 internal static partial class ElementBuilder
 {
+    private static readonly FrozenDictionary<string, int> ListFactFieldOrder =
+        TfBlockDeserializer.ListFactFieldKeys.Select((key, index) => (key, index))
+            .ToFrozenDictionary(pair => pair.key, pair => pair.index, StringComparer.Ordinal);
+
     internal enum GeometryDetail { Fine, Coarse, Medium, CoarseQuantities }
 
     /// <summary>
@@ -55,6 +61,68 @@ internal static partial class ElementBuilder
             elem.Geometry.ExactMappedInstances = expandedTopLevel;
     }
 
+    /// <summary>With <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: an element whose geometry is exactly its symbols placed,
+    /// whole, gives up the faces it was just given. They are built again by the same two placements, from the same blocks, when
+    /// <see cref="GeometryData.Faces"/> is read; the facts kept are what the readers on the way to a scene ask of the faces.
+    /// Symbols clipped to the box of the element are drawn from these faces, so they stay, unless the element is never drawn
+    /// (see <see cref="FacesAreNeverRead"/>): the same placements clip them the same when they are read.</summary>
+    private static void LeavePlacedFacesToDemand(Element elem, uint elemId, GRepData? grep, ParsingState state, bool transformOnly)
+    {
+        if (state.PlacedFaces is not { } source
+            || elem.Geometry is not { ExactMappedInstances.Count: > 0, PlacedSymbolBox: false } geometry
+            || geometry.PlacedSymbolClipped && !FacesAreNeverRead(elem, elemId, state)
+            || geometry.FacesOnDemand != null || geometry.Faces is not { Count: > 0 } faces)
+            return;
+
+        // what the two placements read: the block of the element and, through every nested instance, the blocks of the symbols
+        var roots = new List<uint>(2);
+        if (grep != null) roots.Add(elemId);
+        if (transformOnly && state.FamilyInstanceTransforms.TryGetValue(elemId, out var placement) && placement.SymbolId > 0)
+            roots.Add((uint)placement.SymbolId);
+        // A symbol cut down to a few faces would have its whole block held for those few: clipped faces are given up only
+        // when they are at least as many as the faces of the blocks that build them again. Every block counts, also one
+        // that another element holds already, so that the answer does not depend on the order the elements are built in.
+        if (geometry.PlacedSymbolClipped)
+        {
+            var read = new HashSet<uint>();
+            long held = 0;
+            void Count(uint owner)
+            {
+                if (!state.GrepBlocks.TryGetValue(owner, out var block) || !read.Add(owner)) return;
+                held += block.FaceCount;
+                foreach (var instance in block.Instances)
+                    if (instance.SymbolElemId > 0) Count((uint)instance.SymbolElemId);
+            }
+            foreach (uint root in roots) Count(root);
+            if (held > faces.Count) return;
+        }
+        foreach (uint root in roots) Keep(root, state.GrepBlocks, source.Blocks);
+        static void Keep(uint owner, Dictionary<uint, GRepData> decoded, System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> kept)
+        {
+            if (!decoded.TryGetValue(owner, out var block) || !kept.TryAdd(owner, block)) return;
+            foreach (var instance in block.Instances)
+                if (instance.SymbolElemId > 0) Keep((uint)instance.SymbolElemId, decoded, kept);
+        }
+
+        if (geometry.PlacedSymbolClipped) Interlocked.Increment(ref source.LeftClipped.Value);
+        geometry.LeaveFacesToDemand(FactsOf(geometry, faces), PlacedFacesOf(source, grep, elemId, elem.Id, transformOnly));
+    }
+
+    // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read.
+    private static Func<List<GeoFace>> PlacedFacesOf(ParsingState.PlacedFaceSource source, GRepData? grep, uint elemId, int id, bool transformOnly) => () =>
+    {
+        Interlocked.Increment(ref source.Rebuilt.Value);
+        var again = new Element { Id = id };
+        var from = source.State;
+        if (grep != null)
+        {
+            again.Geometry = new GeometryData();
+            ExpandInstanceGeometry(again, grep, from);
+        }
+        if (transformOnly) ExpandTransformOnlyInstanceGeometry(again, elemId, from);
+        return again.Geometry?.Faces ?? [];
+    };
+
     /// <summary>
     /// Some FamilyInstance records carry their placement transform but no instance GRep block. In
     /// that layout the mesh is owned directly by SymbolId/typeId.
@@ -62,7 +130,7 @@ internal static partial class ElementBuilder
     private static void ExpandTransformOnlyInstanceGeometry(
         Element elem, uint elemId, ParsingState state, GeometryDetail detail = GeometryDetail.Fine)
     {
-        if ((elem.Geometry?.Faces?.Count ?? 0) >= 3) return;
+        if (FaceCountOf(elem.Geometry) >= 3) return;
         if (!state.FamilyInstanceTransforms.TryGetValue(elemId, out var fi)) return;
         if (fi.SymbolId <= 0 || fi.SymbolId == elem.Id) return;
         var placedBox = new StrongBox<bool>();
@@ -76,7 +144,7 @@ internal static partial class ElementBuilder
             return;
         }
         elem.Geometry ??= new GeometryData();
-        bool hadOwnFaces = elem.Geometry.Faces.Count > 0;
+        bool hadOwnFaces = FaceCountOf(elem.Geometry) > 0;
         AppendPlacedGeometry(elem.Geometry, placed);
         if (placedBox.Value) elem.Geometry.PlacedSymbolBox = true;
         if (unresolvedNested.Value) elem.Geometry.UnresolvedSymbol = true;
@@ -138,7 +206,7 @@ internal static partial class ElementBuilder
     {
         if (SymbolDiagPath == null) return;
         string block = state.GrepBlocks.TryGetValue((uint)symbolId, out var symbol)
-            ? $"present faces={symbol.Faces.Count} instances={symbol.Instances.Count} "
+            ? $"present faces={symbol.FaceCount} instances={symbol.Instances.Count} "
                 + $"box=[{string.Join(',', symbol.BoundingBox ?? [])}]"
             : "absent";
         File.AppendAllText(SymbolDiagPath,
@@ -219,12 +287,65 @@ internal static partial class ElementBuilder
         return geometry;
     }
 
-    private static double[] TransformGeometryPoint(double[] point, double[] t) =>
+    internal static double[] TransformGeometryPoint(double[] point, double[] t) =>
     [
         t[9] + point[0] * t[0] + point[1] * t[1] + point[2] * t[2],
         t[10] + point[0] * t[3] + point[1] * t[4] + point[2] * t[5],
         t[11] + point[0] * t[6] + point[1] * t[7] + point[2] * t[8],
     ];
+
+    internal static void ApplyPlanFixtureGraphics(IReadOnlyList<Element> elements, ParsingState state)
+    {
+        foreach (var element in elements)
+        {
+            bool siteProjection = element.CategoryId is (int)BuiltIns.BuiltInCategory.OST_ElectricalEquipment
+                or (int)BuiltIns.BuiltInCategory.OST_Site or (int)BuiltIns.BuiltInCategory.OST_PlumbingFixtures;
+            bool lighting = element.CategoryId == (int)BuiltIns.BuiltInCategory.OST_LightingFixtures;
+            if (!siteProjection && !lighting && element.CategoryId != (int)BuiltIns.BuiltInCategory.OST_Furniture
+                || element.ValidatedOriginalFamilySymbolId is not int symbolId
+                || state.GrepBlocks.GetValueOrDefault((uint)element.Id)?.Instances is not [var placement]
+                || placement.SymbolElemId != symbolId
+                || !IsRigidPlacement(placement.Transform)
+                // A ceiling-hosted light can place the horizontal family symbol with local Z facing down.
+                || Math.Abs((lighting ? Math.Abs(placement.Transform[8]) : placement.Transform[8]) - 1) > 1e-9
+                || !state.PlanFixtureGraphicsBySymbol.TryGetValue((uint)symbolId, out var source))
+                continue;
+
+            var medium = lighting && placement.Transform[8] < 0
+                ? source.MediumUndersideProjection ?? source.MediumProjection
+                : source.MediumProjection;
+            if (element.Geometry is { Faces.Count: > 0 } && medium == null && (!siteProjection || source.CoarseProjection == null))
+                continue;
+
+            (double Bottom, double Top)? heightRange = null;
+            if (lighting && state.GrepBlocks.GetValueOrDefault((uint)symbolId)?.BoundingBox is { Length: 6 } bounds
+                && bounds.All(double.IsFinite) && bounds[0] <= bounds[3] && bounds[1] <= bounds[4] && bounds[2] <= bounds[5])
+            {
+                // The symbol's tight bounds omit the light distribution outside the body.
+                var transform = placement.Transform;
+                double bottom = transform[11], top = transform[11];
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    double a = transform[6 + axis] * bounds[axis], b = transform[6 + axis] * bounds[axis + 3];
+                    bottom += Math.Min(a, b);
+                    top += Math.Max(a, b);
+                }
+                heightRange = (bottom, top);
+            }
+
+            double[] Place(double[] point) => TransformGeometryPoint(point, placement.Transform);
+            element.PlacedPlanFixtureGraphics = new(
+                source.Lines.Select(line => line with { Start = Place(line.Start), End = Place(line.End) }).ToList(),
+                source.Masks.Select(ring => ring.Select(Place).ToList()).ToList(),
+                PlaceProjection(medium), siteProjection ? PlaceProjection(source.CoarseProjection) : null)
+                { PlacedHeightRange = heightRange };
+
+            PlanFixtureProjection? PlaceProjection(PlanFixtureProjection? projection) => projection == null ? null : new(
+                projection.Lines.Select(line => line with { Start = Place(line.Start), End = Place(line.End) }).ToList(),
+                projection.Masks.Select(ring => ring.Select(Place).ToList()).ToList())
+                { CircularRims = projection.CircularRims?.Select(rim => (Place(rim.Centre), rim.Radius)).ToList() };
+        }
+    }
 
     /// <param name="placedBox">Set to true when this symbol or a nested one is replaced by its tight box.</param>
     /// <param name="unresolvedNested">Set to true when a symbol nested in this one, at any depth, placed nothing.</param>
@@ -238,15 +359,9 @@ internal static partial class ElementBuilder
         {
             if (!state.GrepBlocks.TryGetValue((uint)symbolId, out var symbol)) return null;
             symbol = SelectDetailGeometry(symbol, detail)!;
-            if (symbol.Faces.Count > scaledComponentFaceBudget && IsRescaledPlacement(transform))
+            if (symbol.FaceCount > scaledComponentFaceBudget && IsRescaledPlacement(transform))
             {
-                // The most frequent face material and graphics style of the replaced component (the
-                // smaller id on a tie).
-                static int MostFrequent(IEnumerable<int> values) => values.GroupBy(value => value)
-                    .OrderByDescending(group => group.Count()).ThenBy(group => group.Key)
-                    .Select(group => group.Key).FirstOrDefault(-1);
-                int material = MostFrequent(symbol.Faces.Select(face => face.RenderStyleId ?? 0).Where(id => id > 0));
-                int style = MostFrequent(symbol.Faces.Select(face => face.GeometryStyle).Where(id => id > 0));
+                var (material, style) = MostFrequentMaterialAndStyle(symbol);
                 if (placedBox != null) placedBox.Value = true;
                 return BuildPlacedBox(symbol.BoundingBox, transform, material > 0 ? material : null, style);
             }
@@ -254,16 +369,14 @@ internal static partial class ElementBuilder
 
             var cache = state.SymbolPlacementGeometry;
             GeometryData? own;
-            if (cache == null) own = BuildLocalFaces();
+            if (symbol.FaceCount == 0) own = null;
+            else if (cache == null) own = BuildGeometryData(symbol, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: false);
             else
             {
-                // Concurrent placements share the same local faces. Transforms run outside the lock.
-                lock (cache)
-                    if (!cache.TryGetValue(symbol, out own))
-                    {
-                        own = BuildLocalFaces();
-                        cache.Add(symbol, own);
-                    }
+                // Only placements of the same representation wait for its local faces.
+                own = cache.GetOrAdd(symbol, static (block, separate) => new Lazy<GeometryData?>(
+                    () => BuildGeometryData(block, separate, includeEdgesAndInstances: false)),
+                    state.SeparateFacesWithDistinctOpenings).Value;
             }
             if (own?.Faces is { Count: > 0 })
             {
@@ -284,9 +397,6 @@ internal static partial class ElementBuilder
             if (detail != GeometryDetail.CoarseQuantities) SetGeometryBoundsFromFaces(result);
             return result;
 
-            GeometryData? BuildLocalFaces() => symbol.Faces.Count > 0
-                ? BuildGeometryData(symbol, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: false)
-                : null;
         }
         finally
         {
@@ -344,17 +454,28 @@ internal static partial class ElementBuilder
         if (geometry.BrepSolids is not { Count: > 0 }) return;
         var solidKeys = new HashSet<string>(StringComparer.Ordinal);
         var uniqueSolids = new List<GeoBrepSolid>();
+        var taken = new HashSet<int>();
         foreach (var solid in geometry.BrepSolids)
         {
-            var mapped = solid.FaceIndices
-                .Where(index => (uint)index < oldToNew.Length)
-                .Select(index => oldToNew[index]).Distinct().OrderBy(index => index).ToList();
+            var mapped = new List<int>(solid.FaceIndices.Count);
+            taken.Clear();
+            foreach (int index in solid.FaceIndices)
+                if ((uint)index < oldToNew.Length && taken.Add(oldToNew[index])) mapped.Add(oldToNew[index]);
+            Ordering.Ascending(CollectionsMarshal.AsSpan(mapped));
             if (mapped.Count < 4) continue;
             string key = $"{solid.IsClosed}:{string.Join(',', mapped)}";
             if (solidKeys.Add(key))
-                uniqueSolids.Add(new GeoBrepSolid { FaceIndices = mapped, IsClosed = solid.IsClosed });
+                uniqueSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
         }
         geometry.BrepSolids = uniqueSolids.Count > 0 ? uniqueSolids : null;
+    }
+
+    /// <summary>The list without the room it was given for the numbers that were then left out: a model keeps one such
+    /// list for every solid.</summary>
+    private static List<int> Exact(List<int> list)
+    {
+        list.Capacity = list.Count;
+        return list;
     }
 
     private sealed class ExactFaceComparer : IEqualityComparer<GeoFace>
@@ -484,7 +605,7 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>Compose two GInstance placements: outer o inner (apply inner first).</summary>
-    private static double[] ComposeTransforms(double[] o, double[] i)
+    internal static double[] ComposeTransforms(double[] o, double[] i)
     {
         // rows: basisX(0..2), basisY(3..5), basisZ(6..8), origin(9..11); world = O + x*bX + y*bY +
         // z*bZ
@@ -521,7 +642,7 @@ internal static partial class ElementBuilder
     /// Apply a GInstance placement (rows: basisX, basisY, basisZ, origin - 12 doubles) to a
     /// symbol's geometry, producing world-space faces for the instance.
     /// </summary>
-    private static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly)
+    internal static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly = false)
     {
         if (t.Length < 12) return null;
         double[] MapCoordinates(double x, double y, double z) =>
@@ -532,9 +653,21 @@ internal static partial class ElementBuilder
                 t[11] + x * t[6] + y * t[7] + z * t[8],
             };
         double[] Map(double[] p) => MapCoordinates(p[0], p[1], p.Length > 2 ? p[2] : 0);
+        double[] MapAxis(double[] axis) =>
+        [
+            axis[0] * t[0] + axis[1] * t[1] + axis[2] * t[2],
+            axis[0] * t[3] + axis[1] * t[4] + axis[2] * t[5],
+            axis[0] * t[6] + axis[1] * t[7] + axis[2] * t[8],
+        ];
         var mappedOrigin = areaOnly ? [] : MapCoordinates(0, 0, 0);
         bool rigid = IsRigidPlacement(t);
         var outGeo = new GeometryData();
+        bool preservesVertical = rigid && Math.Abs(Math.Abs(t[8]) - 1) < 1e-9;
+        if (rigid && sym.ViewFacingLines is { Count: > 0 } viewLines)
+            outGeo.ViewFacingLines = viewLines.Select(line => line with
+            {
+                Start = Map(line.Start), End = Map(line.End), Axis = MapAxis(line.Axis),
+            }).ToList();
         var faceMap = sym.BrepSolids is { Count: > 0 } ? new int[sym.Faces.Count] : null;
         for (int sourceFaceIndex = 0; sourceFaceIndex < sym.Faces.Count; sourceFaceIndex++)
         {
@@ -567,11 +700,19 @@ internal static partial class ElementBuilder
                 InnerVertices = inner is { Count: > 0 } ? inner : null,
                 Area = f.Area,
                 PlaneSurface = f.PlaneSurface,
+                Surface = rigid ? f.Surface?.Placed(t) : f.Surface?.Scaled(t),
+                ExcludedFromTopPlan = preservesVertical && f.ExcludedFromTopPlan,
+                ModelPattern = f.ModelPattern is { } pattern
+                    ? pattern with { Origin = Map(pattern.Origin), U = MapAxis(pattern.U), V = MapAxis(pattern.V) }
+                    : null,
+                PolygonMesh = f.PolygonMesh,
+                PolyMeshStyle = f.PolyMeshStyle,
                 NestedRenderStyleId = f.NestedRenderStyleId ?? f.RenderStyleId,
                 GeometryNode = f.GeometryNode,
                 NodeOrder = f.NodeOrder,
                 GeometryStyle = f.GeometryStyle,
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
+                MeshArcs = rigid ? f.MeshArcs?.Select(arc => arc.Transformed(Map, MapAxis, 1) with { Edge = arc.Edge }).ToArray() : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
             });
             if (faceMap != null) faceMap[sourceFaceIndex] = outGeo.Faces.Count;
@@ -590,13 +731,15 @@ internal static partial class ElementBuilder
         if (faceMap != null && sym.BrepSolids is { } solids)
         {
             outGeo.BrepSolids = new();
+            var taken = new HashSet<int>();
             foreach (var solid in solids)
             {
-                var mapped = solid.FaceIndices
-                    .Where(i => (uint)i < (uint)faceMap.Length && faceMap[i] > 0)
-                    .Select(i => faceMap[i] - 1).Distinct().ToList();
+                var mapped = new List<int>(solid.FaceIndices.Count);
+                taken.Clear();
+                foreach (int i in solid.FaceIndices)
+                    if ((uint)i < (uint)faceMap.Length && faceMap[i] > 0 && taken.Add(faceMap[i] - 1)) mapped.Add(faceMap[i] - 1);
                 if (mapped.Count >= 4)
-                    outGeo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = mapped, IsClosed = solid.IsClosed });
+                    outGeo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
             }
             if (outGeo.BrepSolids.Count == 0) outGeo.BrepSolids = null;
         }
@@ -626,11 +769,15 @@ internal static partial class ElementBuilder
             || bounds[0] > bounds[3] || bounds[1] > bounds[4] || bounds[2] > bounds[5])
             return source;
 
+        // The stored box and the stored corners of what lies on it differ in their last bits: a corner this close to a plane, in
+        // feet, is on it.
+        const double OnPlane = 1e-9;
+
         static bool Inside(double[] point, double[] box)
             => point.Length >= 3
-                && point[0] >= box[0] && point[0] <= box[3]
-                && point[1] >= box[1] && point[1] <= box[4]
-                && point[2] >= box[2] && point[2] <= box[5];
+                && point[0] >= box[0] - OnPlane && point[0] <= box[3] + OnPlane
+                && point[1] >= box[1] - OnPlane && point[1] <= box[4] + OnPlane
+                && point[2] >= box[2] - OnPlane && point[2] <= box[5] + OnPlane;
 
         foreach (var face in source.Faces)
             if (face.InnerVertices is { Count: > 0 }
@@ -649,9 +796,12 @@ internal static partial class ElementBuilder
             List<double[]> polygon, int axis, double limit, bool keepGreater, ref bool changed)
         {
             if (polygon.Count == 0) return polygon;
-            bool IsInside(double[] point) => keepGreater ? point[axis] >= limit : point[axis] <= limit;
+            bool IsInside(double[] point) => keepGreater ? point[axis] >= limit - OnPlane : point[axis] <= limit + OnPlane;
             double[] Intersect(double[] a, double[] b)
             {
+                // A side that leaves from a corner on the plane meets it at that corner.
+                if (Math.Abs(a[axis] - limit) <= OnPlane) return a;
+                if (Math.Abs(b[axis] - limit) <= OnPlane) return b;
                 double denominator = b[axis] - a[axis];
                 double t = denominator == 0 ? 0 : (limit - a[axis]) / denominator;
                 var point = new[]
@@ -698,6 +848,7 @@ internal static partial class ElementBuilder
             Solids = source.Solids,
             MeshNodes = source.MeshNodes,
             UntriangulatedFaces = source.UntriangulatedFaces,
+            ViewFacingLines = source.ViewFacingLines?.ToList(),
         };
         var oldToNew = new Dictionary<int, int>();
         var clippedFaces = new HashSet<int>();
@@ -734,6 +885,8 @@ internal static partial class ElementBuilder
                 face.OuterVertices = polygon;
                 face.Envelope = null;
                 face.QuadratureArea = null;
+                // The corners a cut makes are on the box, not on the surface of the face.
+                if (faceChanged) { face.MeshArcs = null; face.Surface = null; }
                 result.Faces.Add(face);
             }
             else
@@ -749,6 +902,12 @@ internal static partial class ElementBuilder
                         ring.Select(point => (double[])point.Clone()).ToList()).ToList(),
                     Area = face.Area,
                     PlaneSurface = face.PlaneSurface,
+                    Surface = faceChanged ? null : face.Surface,
+                    MeshArcs = faceChanged ? null : face.MeshArcs,
+                    ExcludedFromTopPlan = face.ExcludedFromTopPlan,
+                    ModelPattern = face.ModelPattern,
+                    PolygonMesh = face.PolygonMesh,
+                    PolyMeshStyle = face.PolyMeshStyle,
                     NestedRenderStyleId = face.NestedRenderStyleId ?? face.RenderStyleId,
                     GeometryNode = face.GeometryNode,
                     NodeOrder = face.NodeOrder,
@@ -774,16 +933,19 @@ internal static partial class ElementBuilder
         if (source.BrepSolids is { Count: > 0 })
         {
             result.BrepSolids = new();
+            var taken = new HashSet<int>();
             foreach (var solid in source.BrepSolids)
             {
-                var mapped = solid.FaceIndices.Where(oldToNew.ContainsKey)
-                    .Select(index => oldToNew[index]).Distinct().ToList();
+                var mapped = new List<int>(solid.FaceIndices.Count);
+                taken.Clear();
+                bool anyClipped = false;
+                foreach (int index in solid.FaceIndices)
+                {
+                    if (oldToNew.TryGetValue(index, out int newIndex) && taken.Add(newIndex)) mapped.Add(newIndex);
+                    anyClipped |= clippedFaces.Contains(index);
+                }
                 if (mapped.Count >= 4)
-                    result.BrepSolids.Add(new GeoBrepSolid
-                    {
-                        FaceIndices = mapped,
-                        IsClosed = solid.IsClosed && !solid.FaceIndices.Any(clippedFaces.Contains),
-                    });
+                    result.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed && !anyClipped });
             }
             if (result.BrepSolids.Count == 0) result.BrepSolids = null;
         }
@@ -797,15 +959,73 @@ internal static partial class ElementBuilder
     /// </summary>
     private static readonly bool GhostTriangleNodes = Environment.GetEnvironmentVariable("RVTIO_X_GHOSTNODE") != "0";
 
-    /// <summary>Key of a face by its quantized corners, independent of corner order. Used for equality only, so the parts are sorted ordinally
-    /// (the culture sort of strings costs far more and a key is never read for its order).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct QuantizedCorner(long X, long Y, long Z) : IComparable<QuantizedCorner>
+    {
+        public int CompareTo(QuantizedCorner other) =>
+            X != other.X ? X.CompareTo(other.X) : Y != other.Y ? Y.CompareTo(other.Y) : Z.CompareTo(other.Z);
+    }
+
+    /// <summary>Equality key of the quantized corner multiset. Base64 keeps the opening separators outside the ring alphabet.</summary>
     internal static string FaceCornerKey(List<double[]> cs)
     {
-        var parts = new string[cs.Count];
-        for (int i = 0; i < cs.Count; i++)
-            parts[i] = $"{(long)Math.Round(cs[i][0] * 1e4)},{(long)Math.Round(cs[i][1] * 1e4)},{(long)Math.Round(cs[i][2] * 1e4)}";
-        Array.Sort(parts, StringComparer.Ordinal);
-        return string.Join(";", parts);
+        Span<QuantizedCorner> corners = cs.Count <= 32 ? stackalloc QuantizedCorner[cs.Count] : new QuantizedCorner[cs.Count];
+        for (int i = 0; i < corners.Length; i++)
+        {
+            var p = cs[i];
+            corners[i] = new((long)Math.Round(p[0] * 1e4), (long)Math.Round(p[1] * 1e4), (long)Math.Round(p[2] * 1e4));
+        }
+        // not Span.Sort: see Ordering
+        Ordering.Ascending(corners);
+        return Convert.ToBase64String(MemoryMarshal.AsBytes(corners));
+    }
+
+    /// <summary>The category of the Light Source subcategory of a lighting fixture (OST_LightingFixtureSource): the category of the
+    /// graphics style the solid of the light source is drawn with.</summary>
+    internal const int LightSourceCategoryId = -2001121;
+
+    /// <summary>The solids of the Light Source of the block, alone (not added to the body of the block: Revit's exporter writes them
+    /// as part of the body of a lighting fixture, and <c>IfcExporter.UseLightSourceGeometryCurrent</c> appends them to the
+    /// full geometry of the element, nested symbols included, when the current profile exports it); null when it has none. The
+    /// block keeps them apart (GRepData.LightSourceFaces) because they carry bit 0x40000000 of the GInfo, which is also what other
+    /// geometry that is no body carries. A face is a light source when the graphics style of its Geometry node has the category
+    /// <see cref="LightSourceCategoryId"/>; only the closed shells made entirely of such faces are kept.</summary>
+    internal static GeometryData? BuildLightSourceGeometry(GRepData grep, ParsingState state)
+    {
+        if (grep.LightSourceFaces is not { Count: > 0 } candidates || grep.LightSourceSolids is not { Count: > 0 } shells) return null;
+        bool IsLight(GRepFace face) => face.GeometryNode > 0 && face.GeometryStyle > 0
+            && state.GraphicsStyles.TryGetValue((uint)face.GeometryStyle, out var style)
+            && style is { BlockCount: 1, CategoryId: LightSourceCategoryId };
+        var light = new List<GRepFace>();
+        var lightIndex = new Dictionary<int, int>();
+        var solids = new List<GRepSolid>();
+        foreach (var shell in shells)
+        {
+            if (!shell.IsClosed || shell.FaceIndices.Count < 4
+                || shell.FaceIndices.Any(index => (uint)index >= (uint)candidates.Count || !IsLight(candidates[index]))) continue;
+            var indices = new List<int>(shell.FaceIndices.Count);
+            foreach (int index in shell.FaceIndices)
+            {
+                if (!lightIndex.TryGetValue(index, out int mapped))
+                {
+                    mapped = light.Count;
+                    lightIndex[index] = mapped;
+                    light.Add(candidates[index]);
+                }
+                indices.Add(mapped);
+            }
+            solids.Add(new GRepSolid { FaceIndices = indices, IsClosed = true });
+        }
+        if (solids.Count == 0) return null;
+        double[] bounds = [double.MaxValue, double.MaxValue, double.MaxValue, double.MinValue, double.MinValue, double.MinValue];
+        foreach (var point in light.SelectMany(face => face.Vertices ?? []))
+            for (int axis = 0; axis < 3; axis++)
+            {
+                bounds[axis] = Math.Min(bounds[axis], point[axis]);
+                bounds[axis + 3] = Math.Max(bounds[axis + 3], point[axis]);
+            }
+        return BuildGeometryData(new GRepData { Faces = light, Solids = solids, BoundingBox = bounds },
+            state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: false);
     }
 
     public static GeometryData? BuildGeometryData(GRepData grep, bool separateFacesWithDistinctOpenings = false) =>
@@ -828,9 +1048,11 @@ internal static partial class ElementBuilder
                 SourceFace = face.SourceFace, GeometryNode = face.GeometryNode,
                 Normal = face.XVector, CurvedSurface = face.CurvedSurface,
             }).ToList(),
-            MeshNodes = grep.MeshNodes,
+            // Copies: what is placed into this geometry is appended to these two lists, and others read the block as decoded.
+            MeshNodes = grep.MeshNodes?.ToList(),
             UntriangulatedFaces = grep.UntriangulatedFaces,
-            NodeMeasures = grep.NodeMeasures,
+            ViewFacingLines = grep.ViewFacingLines?.ToList(),
+            NodeMeasures = grep.NodeMeasures?.ToList(),
             Transform = grep.Transform,
             Instances = includeEdgesAndInstances && grep.Instances.Count > 0
                 ? grep.Instances.Select(instance => new GeoInstance
@@ -864,11 +1086,7 @@ internal static partial class ElementBuilder
         int AddEdge(int v0, int v1)
         {
             int idx = geo.Edges!.Count;
-            geo.Edges.Add(new GeoEdge
-            {
-                Start = geo.Vertices![v0],
-                End = geo.Vertices[v1],
-            });
+            geo.Edges.Add(new GeoEdge(geo.Vertices![v0], geo.Vertices[v1]));
             return idx;
         }
 
@@ -900,7 +1118,6 @@ internal static partial class ElementBuilder
         var grepFaceToGeoFace = new int[grep.Faces.Count];
         bool indexSourcePolygons = !grep.PreserveSourceFaceIdentity
             || grep.Faces.Any(face => face.Vertices is not { Count: >= 3 } && face.Envelope is { Length: 4 });
-        static string CornerKey(List<double[]> cs) => FaceCornerKey(cs);
 
         for (int grepFaceIndex = 0; grepFaceIndex < grep.Faces.Count; grepFaceIndex++)
         {
@@ -914,8 +1131,8 @@ internal static partial class ElementBuilder
                 // with different openings).
                 if (indexSourcePolygons)
                 {
-                    var key = CornerKey(poly) + (separateFacesWithDistinctOpenings && fp.InnerVertices is { Count: > 0 } innerRings
-                        ? "#" + string.Join("|", innerRings.Select(CornerKey).Order(StringComparer.Ordinal)) : "");
+                    var key = FaceCornerKey(poly) + (separateFacesWithDistinctOpenings && fp.InnerVertices is { Count: > 0 } innerRings
+                        ? "#" + string.Join("|", innerRings.Select(FaceCornerKey).Order(StringComparer.Ordinal)) : "");
                     if (!grep.PreserveSourceFaceIdentity && seenFaces.TryGetValue(key, out int existing))
                     {
                         grepFaceToGeoFace[grepFaceIndex] = existing;
@@ -923,10 +1140,8 @@ internal static partial class ElementBuilder
                     }
                     seenFaces[key] = geo.Faces.Count;
                 }
-                var gf = new GeoFace
+                var gf = new GeoFace(fp.Origin, fp.XVector) // V2 stores the polygon normal in XVector.
                 {
-                    Origin = fp.Origin,
-                    Normal = fp.XVector, // V2 stashes the polygon normal here
                     OuterVertices = poly,
                     InnerVertices = fp.InnerVertices,
                     AlternativeOuterVertices = fp.AlternativeOuterVertices,
@@ -940,17 +1155,24 @@ internal static partial class ElementBuilder
                     MeshArcs = fp.MeshArcs,
                     QuadratureArea = fp.QuadratureArea,
                     CurvedSurface = fp.CurvedSurface,
+                    Surface = fp.Surface,
                     PlaneSurface = fp.PlaneSurface,
+                    ExcludedFromTopPlan = fp.ExcludedFromTopPlan,
+                    PolygonMesh = fp.PolygonMesh,
+                    PolyMeshStyle = fp.PolyMeshStyle,
                     PlaneXAxis = fp.PlaneX,
                     PlaneYAxis = fp.PlaneY,
                     SourceFace = fp.SourceFace,
                     FirstSourceLoop = fp.FirstSourceLoop,
                     SourceLoops = fp.SourceLoops,
                     RenderStyleId = fp.RenderStyleId,
+                    ModelPattern = fp.ModelPattern,
+                    SurfaceRegions = fp.SurfaceRegions,
                     GeometryNode = fp.GeometryNode,
                     NodeOrder = fp.NodeOrder,
                     GeometryStyle = fp.GeometryStyle,
                     GInfoFlags = fp.GInfoFlags,
+                    GInfoTag = fp.GInfoTag ?? 0,
                 };
                 int added = geo.Faces.Count;
                 geo.Faces.Add(gf);
@@ -962,7 +1184,7 @@ internal static partial class ElementBuilder
             if (fp.Envelope is { Length: 4 } envK)
             {
                 corners = EnvelopeToCorners(envK, fp.Origin, fp.XVector, fp.YVector);
-                var ck = CornerKey(corners);
+                var ck = FaceCornerKey(corners);
                 if (seenFaces.TryGetValue(ck, out int existing))
                 {
                     grepFaceToGeoFace[grepFaceIndex] = existing;
@@ -977,18 +1199,18 @@ internal static partial class ElementBuilder
                 fp.XVector[2] * fp.YVector[0] - fp.XVector[0] * fp.YVector[2],
                 fp.XVector[0] * fp.YVector[1] - fp.XVector[1] * fp.YVector[0],
             };
-            var geoFace = new GeoFace
+            var geoFace = new GeoFace(fp.Origin, normal, includePlaneAxes: false)
             {
-                Origin = fp.Origin,
                 XVector = fp.XVector,
                 YVector = fp.YVector,
-                Normal = normal,
                 Envelope = fp.Envelope,
+                ExcludedFromTopPlan = fp.ExcludedFromTopPlan,
                 RenderStyleId = fp.RenderStyleId,
                 GeometryNode = fp.GeometryNode,
                 NodeOrder = fp.NodeOrder,
                 GeometryStyle = fp.GeometryStyle,
                 GInfoFlags = fp.GInfoFlags,
+                GInfoTag = fp.GInfoTag ?? 0,
             };
             if (fp.Envelope is { Length: 4 } env2)
             {
@@ -1031,7 +1253,9 @@ internal static partial class ElementBuilder
         }
 
         // Revit exports every Geometry node as a solid.
-        var nodesWithPolygons = geo.Faces.Select(face => face.GeometryNode).Where(node => node > 0).ToHashSet();
+        var nodesWithPolygons = new HashSet<int>();
+        foreach (var polygonFace in geo.Faces)
+            if (polygonFace.GeometryNode > 0) nodesWithPolygons.Add(polygonFace.GeometryNode);
         var ghostNodes = grep.Faces.Where(face => face.GeometryNode > 0 && !nodesWithPolygons.Contains(face.GeometryNode))
             .GroupBy(face => face.GeometryNode)
             .Where(group => group.Select(face => face.SourceFace).Distinct().Count() >= GRepParserV2.MinSolidFaces)
@@ -1051,13 +1275,15 @@ internal static partial class ElementBuilder
         if (grep.Solids.Count > 0)
         {
             geo.BrepSolids = new();
+            var taken = new HashSet<int>();
             foreach (var solid in grep.Solids)
             {
-                var mapped = solid.FaceIndices
-                    .Where(i => (uint)i < (uint)grepFaceToGeoFace.Length)
-                    .Select(i => grepFaceToGeoFace[i]).Distinct().ToList();
+                var mapped = new List<int>(solid.FaceIndices.Count);
+                taken.Clear();
+                foreach (int i in solid.FaceIndices)
+                    if ((uint)i < (uint)grepFaceToGeoFace.Length && taken.Add(grepFaceToGeoFace[i])) mapped.Add(grepFaceToGeoFace[i]);
                 if (mapped.Count >= 4)
-                    geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = mapped, IsClosed = solid.IsClosed });
+                    geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
             }
             if (geo.BrepSolids.Count == 0) geo.BrepSolids = null;
         }
@@ -1111,7 +1337,7 @@ internal static partial class ElementBuilder
 
     public static void AddComputedBipsFromGeometry(Element elem, GRepData grep, ParsingState state)
     {
-        if (grep.Faces.Count == 0) return;
+        if (grep.FaceCount == 0) return;
         // Face-derived quantities hold only for slab-like categories (floors/ceilings/roofs/foundations).
         bool slabLike = elem.CategoryId is -2000032 or -2000038 or -2000035 or -2001300;
         if (!slabLike) return;
@@ -1240,7 +1466,6 @@ internal static partial class ElementBuilder
             && !cat.Contains("Specialty") && !cat.Contains("Entourage"))
             return;
 
-        var existingBips = new HashSet<int>(elem.Parameters.Select(p => p.Id));
         double dx = box[3] - box[0];
         double dy = box[4] - box[1];
         double dz = box[5] - box[2];
@@ -1257,11 +1482,17 @@ internal static partial class ElementBuilder
             elem.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.Double, value));
             (elem.BoundingBoxDimensionParamIds ??= new HashSet<int>()).Add(id);
         }
-        if (!existingBips.Contains(-1001301) && width > 1e-6) // GENERIC_WIDTH
+        // Each id is tested once, before its own add, so a live scan sees what a snapshot of the ids would.
+        bool Has(int id)
+        {
+            foreach (var p in elem.Parameters) if (p.Id == id) return true;
+            return false;
+        }
+        if (!Has(-1001301) && width > 1e-6) // GENERIC_WIDTH
             AddApproximate(-1001301, "GENERIC_WIDTH", width);
-        if (!existingBips.Contains(-1001300) && height > 1e-6) // GENERIC_HEIGHT
+        if (!Has(-1001300) && height > 1e-6) // GENERIC_HEIGHT
             AddApproximate(-1001300, "GENERIC_HEIGHT", height);
-        if (!existingBips.Contains(-1001302) && thickness > 1e-6) // GENERIC_THICKNESS
+        if (!Has(-1001302) && thickness > 1e-6) // GENERIC_THICKNESS
             AddApproximate(-1001302, "GENERIC_THICKNESS", thickness);
     }
 
@@ -1299,10 +1530,17 @@ internal static partial class ElementBuilder
     {
         if (state.ElementNameTable.TryGetValue(eid, out var tableName))
             return tableName;
+        // the class stores no name, so only the name table can have one for it
+        if (state.IsGraphicStyle(eid)) return null;
+        // a category element has the name its Category stores
+        if (state.CategoryNames.TryGetValue(eid, out var category) && category is { BlockCount: 1, Name: not null })
+            return category.Name.Length > 0 ? category.Name : null;
         if (state.NativeElementNames.TryGetValue(eid, out var nativeName))
             return nativeName;
         if (state.WideNames.TryGetValue(eid, out var wideName) && !string.IsNullOrWhiteSpace(wideName))
             return wideName;
+        // what is left is a string found near the id of a category element: that of another element
+        if (state.IsCategoryElement(eid)) return null;
         string? foundName = null;
         if (state.ElemStrings.TryGetValue(eid, out var blkStrs))
             foundName = blkStrs.FirstOrDefault(StringScanner.IsValidElementName);
@@ -1323,6 +1561,8 @@ internal static partial class ElementBuilder
         elem.NativeHeaderDesignOptionId = state.HeaderDesignOptions.GetValueOrDefault(elemId);
         elem.NativeRootClassName = state.NativeRootClassNames.GetValueOrDefault(elemId);
         elem.RebarBars = state.RebarBars.GetValueOrDefault(elemId);
+        elem.PlanWire = state.PlanWires?.GetValueOrDefault(elemId);
+        elem.Matchline = state.Matchlines?.GetValueOrDefault(elemId);
         elem.AreaReinforcementPlane = state.AreaReinforcementPlanes.GetValueOrDefault(elemId);
         elem.JoistSystem = state.JoistSystems.GetValueOrDefault(elemId);
         if (elem.NativeRootClassName is { } rootName) elem.NativeRootClassChain = state.WideSchema?.ChainOf(rootName);
@@ -1410,7 +1650,8 @@ internal static partial class ElementBuilder
         {
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
-            elem.Geometry = BuildGeometryData(grepDataForElem, state.SeparateFacesWithDistinctOpenings);
+            elem.Geometry = OwnGeometry(elemId, grepDataForElem, state);
+            elem.LightSourceGeometry = BuildLightSourceGeometry(grepDataForElem, state);
             ExpandInstanceGeometry(elem, grepDataForElem, state);
         }
 
@@ -1434,6 +1675,8 @@ internal static partial class ElementBuilder
         AttachSketchCurve(elem, elemId, state);
 
         ApplyOwnWallPlanarBody(elem, state);
+        LeavePlacedFacesToDemand(elem, elemId, grepDataForElem, state, transformOnly: true);
+        LeaveUndrawnFacesToDemand(elem, elemId, state);
         return elem;
     }
 
@@ -1489,8 +1732,21 @@ internal static partial class ElementBuilder
     /// Resolve ELEM_TYPE_PARAM / ELEM_FAMILY_AND_TYPE_PARAM / SYMBOL_ID_PARAM to the real type
     /// element id for instances whose binary body didn't carry it.
     /// </summary>
-    internal static void ResolveTypeParams(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId)
+    internal static void ResolveTypeParams(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId, ParsingState? state = null)
     {
+        // A graphic style and a category element are no type: a guess that lands on one makes none. The type parameters then follow
+        // the type id of the element where that names a type of its category and the guess is of another one, as the later fix of
+        // the type parameters (EnrichTypeLevelBips) makes them follow it; otherwise the element has none.
+        bool NoType(int id) => state?.StoresNoType((uint)id) == true;
+        int TypeOfGuess(Element e, int guess)
+        {
+            if (!NoType(guess)) return guess;
+            if (e.TypeId > 0 && byId.TryGetValue(e.TypeId, out var typeOfId) && typeOfId.CategoryId == e.CategoryId
+                && byId.TryGetValue(guess, out var landedOn) && landedOn.CategoryId != e.CategoryId) return e.TypeId;
+            e.TypeGuessOnNoType = guess;
+            return -1;
+        }
+
         // Weak (automatic) dimensions reference their dim style FIRST - a small built-in element id
         // (e.g. 277), below the >1000 cutoff of the voting heuristic underneath.
         foreach (var e in info.Elements)
@@ -1498,6 +1754,8 @@ internal static partial class ElementBuilder
             if (e.CategoryId != -2000261 || e.References is not { Count: > 0 }) continue;
             int t = e.References[0];
             if (t <= 0 || TypeParamOf(e) > 0) continue;
+            t = TypeOfGuess(e, t);
+            if (t <= 0) continue;
             AddBipIfMissing(e, -1002050, "ELEM_TYPE_PARAM", t);
             AddBipIfMissing(e, -1002052, "ELEM_FAMILY_AND_TYPE_PARAM", t);
             AddBipIfMissing(e, -1002000, "SYMBOL_ID_PARAM", t);
@@ -1516,8 +1774,9 @@ internal static partial class ElementBuilder
         {
             int t = TypeParamOf(e);
             if (t > 0) seed.Add(t);
+            if (e.TypeGuessOnNoType > 1000) seed.Add(e.TypeGuessOnNoType);
             if (e.References is not { Count: > 0 }) continue;
-            if (t <= 0) unresolved.Add(e);
+            if (t <= 0 && e.TypeGuessOnNoType == 0 && !NoType(e.Id)) unresolved.Add(e); // a style or a category element has no type
             if (e.CategoryId is not int c) continue;
             seenRefs.Clear();
             foreach (var r in e.References)
@@ -1564,6 +1823,8 @@ internal static partial class ElementBuilder
             }
 
             if (chosen < 0) continue;
+            chosen = TypeOfGuess(e, chosen);
+            if (chosen <= 0) continue;
             AddBipIfMissing(e, -1002050, "ELEM_TYPE_PARAM", chosen);
             AddBipIfMissing(e, -1002052, "ELEM_FAMILY_AND_TYPE_PARAM", chosen);
             AddBipIfMissing(e, -1002000, "SYMBOL_ID_PARAM", chosen);
@@ -1614,13 +1875,13 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>Start/end z of the FamInstCurveDriver drive line: origin + dirVec * endParam.</summary>
-    private static bool TryCurveDriverLineZ(TfBlockDeserializer.NativeParams np, out (double StartZ, double EndZ) z)
+    private static bool TryCurveDriverLineZ(Dictionary<string, double>? fields, out (double StartZ, double EndZ) z)
     {
         z = default;
-        if (!np.DoubleFields.TryGetValue("87:m_pCrv.origin@2", out double originZ)
-            || !np.DoubleFields.TryGetValue("87:m_pCrv.dirVec@2", out double directionZ)
-            || !np.DoubleFields.TryGetValue("87:m_pCrv.endParams@0", out double start)
-            || !np.DoubleFields.TryGetValue("87:m_pCrv.endParams@1", out double end))
+        if (fields == null || !fields.TryGetValue("87:m_pCrv.origin@2", out double originZ)
+            || !fields.TryGetValue("87:m_pCrv.dirVec@2", out double directionZ)
+            || !fields.TryGetValue("87:m_pCrv.endParams@0", out double start)
+            || !fields.TryGetValue("87:m_pCrv.endParams@1", out double end))
             return false;
         z = (originZ + directionZ * start, originZ + directionZ * end);
         return double.IsFinite(z.StartZ) && double.IsFinite(z.EndZ);
@@ -1945,7 +2206,7 @@ internal static partial class ElementBuilder
             }
             if (np.Fields.TryGetValue("3471:m_zoneElementId", out int spaceZone) && spaceZone > 0)
                 e.SerializedSpaceZoneId = spaceZone;
-            if (np.StringFields.TryGetValue("3170:m_strName", out string? ownName))
+            if (np.CapturedStringFields?.TryGetValue("3170:m_strName", out string? ownName) == true)
             {
                 SetParam(e, -1140324, "RBS_SYSTEM_NAME_PARAM", StorageType.String, ownName);
                 e.SerializedMepSystem = (ownName, np.Fields.GetValueOrDefault("3170:m_typeId"));
@@ -2190,9 +2451,11 @@ internal static partial class ElementBuilder
         if (classByElement == null) return;
         var byParameter = new Dictionary<int, (int First, int Last, int Matching)>();
         var domainNames = new Dictionary<(ushort? Class, int? Category), (string Root, string Domain)>();
+        var removeIds = new HashSet<int>();
+        Predicate<Parameter> removeParameter = parameter => removeIds.Contains(parameter.Id);
         foreach (var e in info.Elements)
         {
-            if (e.NativeTableAddedParams is not { Count: > 0 } added) continue;
+            if (e.NativeTableAddedParams is not { Length: > 0 } added) continue;
             var domainKey = (Class: classByElement.TryGetValue((uint)e.Id, out var cls) ? (ushort?)cls : null, Category: e.CategoryId);
             if (!domainNames.TryGetValue(domainKey, out var names))
             {
@@ -2202,7 +2465,8 @@ internal static partial class ElementBuilder
                 domainNames.Add(domainKey, names);
             }
             byParameter.Clear();
-            for (int i = 0; i < added.Count; i++)
+            removeIds.Clear();
+            for (int i = 0; i < added.Length; i++)
             {
                 var row = added[i];
                 ref var indices = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(
@@ -2216,7 +2480,7 @@ internal static partial class ElementBuilder
                     && (Array.IndexOf(row.Domains, names.Domain) >= 0 || Array.IndexOf(row.Domains, names.Root) >= 0))
                     indices.Matching = i;
             }
-            for (int i = 0; i < added.Count; i++)
+            for (int i = 0; i < added.Length; i++)
             {
                 int paramId = added[i].ParamId;
                 var indices = byParameter[paramId];
@@ -2227,14 +2491,15 @@ internal static partial class ElementBuilder
                     // No row of the table applies to this element: drop what the table created,
                     // give back what it overwrote (unless a later pass already replaced the table's
                     // value).
-                    if (e.NativeTableCreatedParams?.Contains(paramId) == true) e.Parameters.RemoveAll(p => p.Id == paramId);
-                    else if (e.NativeTablePrevious != null && e.NativeTablePrevious.TryGetValue(paramId, out var previous))
+                    var previous = added[i].Original;
+                    if (previous.Created) removeIds.Add(paramId);
+                    else if (previous.Storage is { } previousStorage)
                     {
                         var overwritten = FindParameterById(e.Parameters, paramId);
                         if (overwritten != null && Equals(overwritten.Value, last.Value))
                         {
                             overwritten.Value = previous.Value;
-                            overwritten.StorageType = previous.Storage;
+                            overwritten.StorageType = previousStorage;
                             overwritten.HasNoRevitValue = previous.HasNoRevitValue;
                         }
                     }
@@ -2251,9 +2516,8 @@ internal static partial class ElementBuilder
                     parameter.HasNoRevitValue = matching.HasNoRevitValue;
                 }
             }
+            if (removeIds.Count != 0) e.Parameters.RemoveAll(removeParameter);
             e.NativeTableAddedParams = null;
-            e.NativeTableCreatedParams = null;
-            e.NativeTablePrevious = null;
         }
     }
 
@@ -2263,7 +2527,7 @@ internal static partial class ElementBuilder
     /// parameter span, Area the surface.
     /// </summary>
     internal static void ApplyMepCurveGeometry(TfBlockDeserializer.NativeParams np, ushort curveClass,
-        Action<int, StorageType, object, bool> apply)
+        Action<int, StorageType, object, bool> apply, Element? element = null)
     {
         var d = np.DoubleFields;
         double[] origin = new double[3], direction = new double[3];
@@ -2277,6 +2541,13 @@ internal static partial class ElementBuilder
         double length = Math.Abs(endParam1 - endParam0) * directionLength;
         double horizontal = Math.Sqrt(direction[0] * direction[0] + direction[1] * direction[1]) / directionLength;
         double zStart = origin[2] + direction[2] * endParam0, zEnd = origin[2] + direction[2] * endParam1;
+        if (element != null && curveClass is 3148 or 3210 && double.IsFinite(length) && length > 0)
+        {
+            double[] start = [origin[0] + direction[0] * endParam0, origin[1] + direction[1] * endParam0, zStart];
+            double[] end = [origin[0] + direction[0] * endParam1, origin[1] + direction[1] * endParam1, zEnd];
+            if (start.All(double.IsFinite) && end.All(double.IsFinite))
+                element.MechanicalPlanStrokes = [new(start, end, -1)];
+        }
         apply(-1004005, StorageType.Double, length, true); // CURVE_ELEM_LENGTH
         if (!d.TryGetValue("602:m_dOffsetStart", out double offsetStart) || !d.TryGetValue("602:m_dOffsetEnd", out double offsetEnd)
             || !d.TryGetValue("602:m_dWidthOrDiameter", out double width)) return;
@@ -2321,27 +2592,38 @@ internal static partial class ElementBuilder
 
     /// <summary>Flexible duct (3177) and flexible pipe (3180): Length is the arc length of the drive spline.</summary>
     internal static void ApplyFlexCurveGeometry(TfBlockDeserializer.NativeParams np, ushort curveClass,
-        Action<int, StorageType, object, bool> apply)
+        Action<int, StorageType, object, bool> apply, Element? element = null)
     {
-        if (curveClass is 3177 or 3180 && FlexCurveLength(np) is double length)
-            apply(-1004005, StorageType.Double, length, true); // CURVE_ELEM_LENGTH
+        if (curveClass is not (3177 or 3180) || ReadFlexCurveNodes(np) is not { } nodes) return;
+        if (curveClass == 3177 && element != null) element.FlexDuctAxisNodes = nodes;
+        apply(-1004005, StorageType.Double, FlexCurveLength(nodes), true); // CURVE_ELEM_LENGTH
     }
 
     /// <summary>
     /// Length (feet) of a flexible duct or pipe curve: the arc length of its drive curve, a piecewise cubic
     /// Hermite spline through the stored nodes.
     /// </summary>
-    internal static double? FlexCurveLength(TfBlockDeserializer.NativeParams np)
+    internal static double? FlexCurveLength(TfBlockDeserializer.NativeParams np) =>
+        ReadFlexCurveNodes(np) is { } nodes ? FlexCurveLength(nodes) : null;
+
+    private static double[][]? ReadFlexCurveNodes(TfBlockDeserializer.NativeParams np)
     {
         var d = np.DoubleFields;
-        if (!d.TryGetValue("87:m_pCrv.nodes", out double count) || count < 2 || count > 10_000) return null;
+        if (!d.TryGetValue("87:m_pCrv.nodes", out double count) || count < 2 || count > 10_000
+            || count != (int)count) return null;
         var nodes = new double[(int)count][];
         for (int i = 0; i < nodes.Length; i++)
         {
             nodes[i] = new double[7];
             for (int k = 0; k < 7; k++)
                 if (!d.TryGetValue($"87:m_pCrv.node{i}@{k}", out nodes[i][k]) || !double.IsFinite(nodes[i][k])) return null;
+            if (i > 0 && nodes[i][0] <= nodes[i - 1][0]) return null;
         }
+        return nodes;
+    }
+
+    private static double FlexCurveLength(double[][] nodes)
+    {
         // 16-point Gauss-Legendre on [-1, 1].
         double[] abscissas = [0.0950125098376374, 0.2816035507792589, 0.4580167776572274, 0.6178762444026438,
             0.7554044083550030, 0.8656312023878318, 0.9445750230732326, 0.9894009349916499];
@@ -2352,7 +2634,6 @@ internal static partial class ElementBuilder
         {
             double[] a = nodes[segment], b = nodes[segment + 1];
             double span = b[0] - a[0];
-            if (!(span > 0)) return null;
             double Speed(double t)
             {
                 double h00 = 6 * t * t - 6 * t, h10 = 3 * t * t - 4 * t + 1, h01 = -h00, h11 = 3 * t * t - 2 * t;
@@ -2707,9 +2988,11 @@ internal static partial class ElementBuilder
             // in ExtractMaterialAppearance.
             Add(-1002551, "MATERIAL_PARAM_TRANSPARENCY", StorageType.Integer, Math.Max(0, m.Transparency));
             if (m.TransparencyFraction >= 0) e.SerializedMaterialTransparency = m.TransparencyFraction;
-            // Smoothness: decoded value when the integer-percent guard passed and non-zero, else
-            // the Revit default 50 ( materials in the export are 50).
-            Add(-1002553, "MATERIAL_PARAM_SMOOTHNESS", StorageType.Integer, m.Smoothness > 0 ? m.Smoothness : 50);
+            if (state.NativeParams.GetValueOrDefault(eid)?.Fields.TryGetValue("2479:m_bUseRenderAppearance", out int useRender) == true
+                && useRender is 0 or 1)
+                e.SerializedMaterialUsesRenderAppearance = useRender == 1;
+            // Both finish properties are decoded together. Zero smoothness is a saved matte finish.
+            Add(-1002553, "MATERIAL_PARAM_SMOOTHNESS", StorageType.Integer, m.Transparency >= 0 ? m.Smoothness : 50);
             if (!string.IsNullOrEmpty(m.Name))
                 Add(-1140355, "MATERIAL_NAME", StorageType.String, m.Name);
             Add(-1002552, "MATERIAL_PARAM_GLOW", StorageType.Integer, 0);
@@ -2724,6 +3007,9 @@ internal static partial class ElementBuilder
                 if (BuiltInCategoryNames.Lookup.TryGetValue(-2000700, out var cn)) e.Category = cn;
             }
         }
+
+        foreach (var (assetId, assetColor) in state.MaterialAssetColors)
+            if (byId.TryGetValue((int)assetId, out var assetMaterial)) assetMaterial.SerializedMaterialAssetColor = assetColor;
 
         // A material whose own block holds a transparency but no shading entry (the colour of those
         // comes from the native record or the holder vote below) keeps that transparency.
@@ -3125,13 +3411,152 @@ internal static partial class ElementBuilder
     /// <summary>The view a viewport displays and the offset of that view on the sheet, from the 0x07C6 blocks.</summary>
     private static void ApplyViewports(RevitFileInfo info, ParsingState? state)
     {
-        if (state == null || state.ViewportPlacements.Count == 0) return;
+        if (state == null) return;
+        info.GraphicalColumnSchedules = state.GraphicalColumnSchedules;
+        info.GraphicalColumnPlacements = state.GraphicalColumnPlacements;
+        if (state.ViewportPlacements.Count == 0 && state.GraphicalColumnPlacements is not { Count: > 0 }) return;
         foreach (var element in info.Elements)
         {
+            if (state.GraphicalColumnPlacements?.GetValueOrDefault(element.Id) is { } graphical)
+            {
+                element.ViewportViewId = graphical.ViewId;
+                element.ViewportOffset = graphical.Offset;
+                element.ViewportLabelOrigin = graphical.LabelOrigin;
+                element.ViewportLabelLength = graphical.LabelLength;
+                continue;
+            }
             if (!state.ViewportPlacements.TryGetValue((uint)element.Id, out var placement)) continue;
             element.ViewportViewId = placement.ViewId;
             element.ViewportOffset = [placement.X, placement.Y, placement.Z];
+            if (state.ViewportLabels.TryGetValue((uint)element.Id, out var label))
+            {
+                element.ViewportLabelOrigin = label.Origin;
+                element.ViewportLabelLength = label.Length;
+            }
         }
+    }
+
+    /// <summary>The crop frame of every view whose viewer record held a bounded space: the viewer's crop box joined
+    /// to its view through the viewed element id stored after the box. Sides whose bound is inactive fall back to
+    /// ±10000 feet (rvt-prt's NO_CROP); a rectangle reaching there counts as off and keeps drawing the whole model,
+    /// as does a crop region switched off with live bounds (the flags word is not decoded yet). A view without a
+    /// crop frame keeps drawing the whole model in its viewport, as before.</summary>
+    internal static void ApplyViewCrops(RevitFileInfo info, ParsingState? state)
+    {
+        if (state == null || (state.ViewCropBlocks.Count == 0 && state.SectionViews.Count == 0)) return;
+        var views = new Dictionary<int, Element>(info.Elements.Count);
+        foreach (var e in info.Elements)
+        {
+            views[e.Id] = e;
+            e.SectionDisplay = state.SectionDisplays?.GetValueOrDefault((uint)e.Id);
+        }
+        foreach (var (viewerId, crop) in state.ViewCropBlocks)
+        {
+            if (state.SectionViews.GetValueOrDefault(viewerId).Viewdata?.ReferencedViewId != null) continue;
+            // The stored viewed id is kept only when it names a real view: a wrong read offset degrades to no crop.
+            if (!views.TryGetValue(crop.RawViewId, out var view) || view.ViewCrop != null) continue;
+            double x0 = crop.BoundActive[1] ? crop.Offsets[1] : -10000;
+            double y0 = crop.BoundActive[3] ? crop.Offsets[3] : -10000;
+            double x1 = crop.BoundActive[0] ? crop.Offsets[0] : 10000;
+            double y1 = crop.BoundActive[2] ? crop.Offsets[2] : 10000;
+            bool active = x0 > -10000 && y0 > -10000 && x1 < 10000 && y1 < 10000;
+            // Far clipping, checked against Revit on elevation, section and detail views only: 1 clips with a line
+            // and 2 without one. A stored 0 or -1 leaves it to the far side of the box: with that side active the
+            // view clips without a line, with it off the view does not clip. A view that stores no mode does not clip.
+            int farClipping = view.RootClassName == "DBViewSection"
+                && state.NativeParams.TryGetValue((uint)view.Id, out var viewFields)
+                && viewFields.Fields.TryGetValue("108:m_backClipping", out int storedClipping)
+                ? storedClipping is 0 or -1 ? crop.BoundActive[4] ? 2 : 0 : storedClipping : 0;
+            view.ViewCrop = new ViewCropFrame(
+                crop.Origin[0], crop.Origin[1], crop.Origin[2],
+                crop.Basis[0], crop.Basis[1], crop.Basis[2],
+                x0, y0, x1, y1, active)
+            {
+                FarClip = farClipping is 1 or 2 ? crop.Offsets[4] : null,
+                FarClipLine = farClipping == 1,
+                NearClip = crop.Offsets.Length > 5 && crop.Offsets[5] < -1e-6 ? crop.Offsets[5] : null,
+            };
+            if (view.RootClassName == "DBView3d"
+                && state.NativeParams.TryGetValue(viewerId, out var camera)
+                && camera.Fields.GetValueOrDefault("621:m_projMethodType") == 1
+                && camera.Fields.GetValueOrDefault("4122:m_modelClipBoxId") is > 0 and int boxId
+                && state.NativeParams.TryGetValue((uint)boxId, out var box)
+                && box.Fields.GetValueOrDefault("2505:m_viewer3dId") == viewerId)
+            {
+                view.OrthographicModelBounds = box.ModelClipBox;
+                view.HasSavedOrthographicProjection = box.ModelClipBoxEnabled == false || box.ModelClipBox != null;
+                view.OrthographicDisplay = state.ThreeDimensionalDisplay.GetValueOrDefault((uint)view.Id);
+                // The sun of a lighting setting that follows the camera: its angles are relative to the view direction.
+                if (view.OrthographicDisplay is { Lighting: { SunAndShadowSettingsId: > 0 and <= int.MaxValue and long sunId } lighting } saved
+                    && state.NativeParams.TryGetValue((uint)sunId, out var sun)
+                    && sun.Fields.GetValueOrDefault("m_ownerDBViewId") == view.Id
+                    && sun.Fields.GetValueOrDefault("3878:m_type") == 3
+                    && sun.Fields.GetValueOrDefault("3878:m_bRelativeToView", -1) == 1
+                    && sun.DoubleFields.TryGetValue("3878:m_dAzimuth", out double azimuth)
+                    && sun.DoubleFields.TryGetValue("3878:m_dAltitude", out double altitude)
+                    && double.IsFinite(azimuth) && double.IsFinite(altitude))
+                    view.OrthographicDisplay = saved with { Lighting = lighting with { ViewRelativeSun = (azimuth, altitude) } };
+            }
+            if (view.OrthographicModelBounds != null
+                && state.NativeParams.TryGetValue((uint)view.Id, out var display)
+                && display.Fields.GetValueOrDefault("4106:m_sunAndShadowSettingsId") is > 0 and int studyId
+                && state.NativeParams.TryGetValue((uint)studyId, out var study)
+                && study.Fields.GetValueOrDefault("m_ownerDBViewId") == view.Id
+                && study.Fields.GetValueOrDefault("3878:m_type") == 2
+                && study.Fields.GetValueOrDefault("3878:m_bGroundPlane") == 1
+                && study.Fields.GetValueOrDefault("3878:m_sunriseToSunset", -1) == 0
+                && study.Fields.GetValueOrDefault("3878:m_sunPathSize") is >= 100 and <= 500 and int size
+                && study.Fields.GetValueOrDefault("3878:m_idLevel") is > 0 and int level
+                && study.SunStudyOutline is { } outline)
+            {
+                int annotation = study.Fields.GetValueOrDefault("3878:m_idAnnotation");
+                if (!views.TryGetValue(annotation, out var sunAnnotation)
+                    || sunAnnotation.RootClassName != "SunAnnotationElem" || sunAnnotation.OwnerViewId != view.Id)
+                    annotation = 0;
+                int shadowIntensity = display.Fields.GetValueOrDefault("4107:m_lighting") == 1
+                    && display.Fields.GetValueOrDefault("4110:m_castShadows") == 1
+                    && display.Fields.GetValueOrDefault("4106:m_shadowIntensity") is > 0 and <= 100 and int intensity
+                    ? intensity : 0;
+                int? sunlightIntensity = display.Fields.GetValueOrDefault("4107:m_lighting") == 1
+                    && display.Fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && display.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 0
+                    && display.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) is >= 0 and <= 100 and int sunlight
+                    ? sunlight : null;
+                view.SolarStudy = new(outline, size, level, annotation,
+                    unchecked((uint)study.Fields.GetValueOrDefault("3878:m_startDateTime")),
+                    unchecked((uint)study.Fields.GetValueOrDefault("3878:m_endDateTime")),
+                    study.Fields.GetValueOrDefault("3878:m_eSunStudyTimeInterval", -1),
+                    study.DoubleFields.GetValueOrDefault("3878:m_activeFrame"), shadowIntensity,
+                    display.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1,
+                    display.Fields.GetValueOrDefault("4108:m_edges") == 1, sunlightIntensity);
+            }
+            if (state.NativeParams.TryGetValue(viewerId, out var viewer)
+                && viewer.Fields.TryGetValue("621:m_bAnnotationCropActive", out int annotationActive)
+                && annotationActive is 0 or 1)
+            {
+                view.ViewAnnotationCropActive = annotationActive == 1;
+                if (annotationActive == 1
+                    && viewer.DoubleFields.TryGetValue("334:m_leftRightTopBottomOffsets@0", out double left)
+                    && viewer.DoubleFields.TryGetValue("334:m_leftRightTopBottomOffsets@1", out double right)
+                    && viewer.DoubleFields.TryGetValue("334:m_leftRightTopBottomOffsets@2", out double top)
+                    && viewer.DoubleFields.TryGetValue("334:m_leftRightTopBottomOffsets@3", out double bottom)
+                    && left is >= 0 and < 100 && right is >= 0 and < 100
+                    && top is >= 0 and < 100 && bottom is >= 0 and < 100)
+                    view.ViewAnnotationCrop = (left, right, top, bottom);
+            }
+            if (state.SectionViews.TryGetValue(viewerId, out var section))
+            {
+                view.ViewAnnotationCrop ??= section.Viewdata?.AnnotationCrop;
+                if (section.Viewdata is { CalloutHead: { } head } data)
+                    view.SectionCallout = (data.ParentViewId, head, data.CalloutElbow);
+            }
+        }
+        foreach (var (markerId, section) in state.SectionViews)
+            if (section.Viewdata is { ReferencedViewId: int target, ParentViewId: > 0 and int parent,
+                    ReferenceBoundary: { } boundary, CalloutHead: { } head } data
+                && views.TryGetValue((int)markerId, out var marker) && marker.OwnerViewId == parent
+                && views.ContainsKey(parent) && views.ContainsKey(target))
+                marker.ReferenceCallout = (parent, target, boundary, head, data.CalloutElbow);
     }
 
     /// <summary>Plain text and position of the text notes decoded from their 0x0F83 blocks.</summary>
@@ -3203,13 +3628,19 @@ internal static partial class ElementBuilder
     /// </summary>
     private static void ApplyDetailLines(RevitFileInfo info, ParsingState? state)
     {
-        if (state == null || (state.DetailCurveStyles.Count == 0 && state.CurveBlockOwners.Count == 0)) return;
+        if (state == null) return;
+        bool applyLineMetadata = state.DetailCurveStyles.Count != 0 || state.CurveBlockOwners.Count != 0;
+        if (!applyLineMetadata && state.CurveGeometry.Count == 0) return;
         foreach (var e in info.Elements)
         {
-            if (e.CategoryId.HasValue) continue; // categorized owners (sketch profiles etc.) keep their category
+            bool hasGeom = state.CurveGeometry.TryGetValue((uint)e.Id, out var cgeom);
+            if (hasGeom && cgeom.GStyle == -1)
+                e.DetailCircle = cgeom.Circle;
+            if (hasGeom && e.OwnerViewId.HasValue && e.RootClassName == "CurveElem")
+                e.NativeModelArc ??= cgeom.Arc;
+            if (!applyLineMetadata || e.CategoryId.HasValue) continue; // Sketch profiles keep their category.
             bool hasStyle = state.DetailCurveStyles.TryGetValue((uint)e.Id, out int style);
             // A decoded line style (not -1) marks a detail/model line directly.
-            bool hasGeom = state.CurveGeometry.TryGetValue((uint)e.Id, out var cgeom);
             bool isCurveOwner = (state.CurveBlockOwners.Contains((uint)e.Id) || hasGeom)
                                 && !state.SketchCurves.ContainsKey((uint)e.Id);
             if (!hasStyle && !isCurveOwner) continue;
@@ -3324,7 +3755,7 @@ internal static partial class ElementBuilder
     private static readonly string[] NativeTypeAttributeFields = ["m_floorAttributesId", "m_roofAttributesId", "m_attrId"];
 
     internal static void ApplyNativeParams(RevitFileInfo info, ParsingState? state,
-        IReadOnlyDictionary<int, Element>? unique = null)
+        IReadOnlyDictionary<int, Element>? unique = null, bool deferZeroElementIds = false)
     {
         if (state == null
             || (state.NativeParams.Count == 0
@@ -3336,20 +3767,13 @@ internal static partial class ElementBuilder
         var groupOfMember = new Dictionary<int, int>();
         foreach (var (group, members) in state.GroupMembers.OrderBy(pair => pair.Key))
             foreach (int member in members) groupOfMember.TryAdd(member, (int)group);
-        var templateIds = new HashSet<int>();
-        foreach (var native in state.NativeParams.Values)
-            if (native.Fields.TryGetValue("1333:m_definingGroupInstId", out int defining) && defining > 0)
-            {
-                templateIds.Add(defining);
-                if (state.GroupMembers.TryGetValue((uint)defining, out var templateMembers))
-                    foreach (int member in templateMembers) templateIds.Add(member);
-            }
+        var templateIds = GroupTemplateIds(state);
         bool hasZeroPhase = Parameter.HasZeroProjectPhase(info, state);
         bool hasZeroDimStyle = Parameter.HasZeroDimensionStyle(info, state);
         if (info.Elements.Count > 0)
             Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, info.Elements.Count),
                 range => ApplyRange(range.Item1, range.Item2));
-        Parameter.ResolveZeroElementIds(info, state);
+        if (!deferZeroElementIds) Parameter.ResolveZeroElementIds(info, state);
 
         void ApplyRange(int start, int end)
         {
@@ -3357,12 +3781,15 @@ internal static partial class ElementBuilder
             var nativeFieldRows = new List<int>();
             var nativeFieldValues = new object?[NativeFieldParameters.All.Length];
             var storeIds = new HashSet<int>();
+            var rows = new List<NativeTableRow>();
+            var originals = new Dictionary<int, NativeTableOriginal>();
             for (int index = start; index < end; index++)
-                ApplyElement(info.Elements[index], byId, nativeFieldRows, nativeFieldValues, storeIds);
+                ApplyElement(info.Elements[index], byId, nativeFieldRows, nativeFieldValues, storeIds, rows, originals);
         }
 
         void ApplyElement(Element e, Dictionary<int, Parameter> byId, List<int> nativeFieldRows,
-            object?[] nativeFieldValues, HashSet<int> storeIds)
+            object?[] nativeFieldValues, HashSet<int> storeIds, List<NativeTableRow> rows,
+            Dictionary<int, NativeTableOriginal> originals)
         {
             e.SerializedCurtainWallFunction = null;
             if (e.Id > 0 && state.NewCurtainWallTypeFunctions.TryGetValue(
@@ -3386,42 +3813,82 @@ internal static partial class ElementBuilder
             e.SerializedGroupId = groupOfMember.TryGetValue(e.Id, out int owningGroup) ? owningGroup : null;
             e.NativeRecordClass = state.ElemClassIdx.TryGetValue((uint)e.Id, out ushort recordClass) ? recordClass : null;
             if (!state.NativeParams.TryGetValue((uint)e.Id, out var np)) return;
+            rows.Clear();
+            originals.Clear();
+            if (e.NativeTableAddedParams is { } pending)
+            {
+                rows.AddRange(pending);
+                foreach (var row in pending)
+                    if (row.Original != default) originals.Add(row.ParamId, row.Original);
+            }
+            IReadOnlyDictionary<string, double> doubleFields = np.CapturedDoubleFields
+                ?? (IReadOnlyDictionary<string, double>)FrozenDictionary<string, double>.Empty;
+            IReadOnlyDictionary<string, string> stringFields = np.CapturedStringFields
+                ?? (IReadOnlyDictionary<string, string>)FrozenDictionary<string, string>.Empty;
             if (np.Fields.TryGetValue("3471:m_bIsLocationless", out int locationless))
                 e.SerializedRoomIsLocationless = locationless != 0;
-            if (np.StringFields.TryGetValue("388:m_areaElemName", out string? areaSchemeName)
-                && np.StringFields.TryGetValue("388:m_areaElemDescription", out string? areaSchemeDescription))
+            e.DetailBreak = np.DetailBreak;
+            if (np.Fields.GetValueOrDefault("1861:m_sketchId") is > 0 and var sketchId
+                && state.FilledRegionSketches.GetValueOrDefault((uint)sketchId) is { } sketch && sketch.OwnerId == e.Id)
+                e.FilledRegionSketch = sketch;
+            if (np.Fields.TryGetValue("1862:m_background", out int background)
+                && np.Fields.TryGetValue("1862:m_fillPatternElemId", out int foregroundId)
+                && np.Fields.TryGetValue("1862:m_backgroundPatternElemId", out int backgroundId)
+                && np.Fields.TryGetValue("625:m_categoryId", out int regionCategoryId))
+                e.FilledRegionStyle = (foregroundId, backgroundId,
+                    np.Fields.GetValueOrDefault("1862:m_backgroundPatternColor"), regionCategoryId, background == 0);
+            e.SitePropertyCurve = np.SitePropertyCurve;
+            e.SitePropertyArcCenter = np.SitePropertyArcCenter;
+            e.SerializedPhaseStatusPresentation = np.PhaseStatusPresentation;
+            if (doubleFields.TryGetValue("2202:m_widthInFeet", out double imageWidth)
+                && doubleFields.TryGetValue("2202:m_heightInFeet", out double imageHeight)
+                && imageWidth is > 0 and < 100 && imageHeight is > 0 and < 100)
+                e.ImagePaperSize = (imageWidth, imageHeight);
+            if (np.Fields.TryGetValue("2202:m_idImageHolder", out int imageHolderId) && imageHolderId > 0)
+                e.ImageHolderId = imageHolderId;
+            if (doubleFields.TryGetValue("2197:m_dWidthScale", out double imageWidthScale)
+                && doubleFields.TryGetValue("2197:m_dHeightScale", out double imageHeightScale)
+                && imageWidthScale is > 0 and < 100 && imageHeightScale is > 0 and < 100)
+                e.ImageInstanceScale = (imageWidthScale, imageHeightScale);
+            if (np.Fields.TryGetValue("689:m_idSchemeCategory", out int legendCategory)
+                && legendCategory == (int)RvtIO.BuiltIns.BuiltInCategory.OST_Rooms
+                && doubleFields.TryGetValue("689:m_origin@0", out double legendX)
+                && doubleFields.TryGetValue("689:m_origin@1", out double legendY)
+                && double.IsFinite(legendX) && double.IsFinite(legendY))
+                e.RoomLegendOrigin = (legendX, legendY);
+            if (doubleFields.TryGetValue("697:m_swatchWidth", out double swatchWidth)
+                && doubleFields.TryGetValue("697:m_swatchHeight", out double swatchHeight)
+                && swatchWidth is > 0 and < 1 && swatchHeight is > 0 and < 1)
+                e.ColorLegendSwatch = (swatchWidth, swatchHeight);
+            if (e.CategoryId == (int)RvtIO.BuiltIns.BuiltInCategory.OST_InsulationLines
+                && doubleFields.TryGetValue("2239:m_width", out double insulationWidth)
+                && doubleFields.TryGetValue("2239:m_scale", out double insulationScale)
+                && np.Fields.TryGetValue("2239:m_mirrored", out int mirrored)
+                && insulationWidth is > 0 and < 100 && insulationScale is > 0 and < 100
+                && mirrored is 0 or 1)
+                e.DetailInsulation = (insulationWidth, insulationScale, mirrored == 1);
+            if (stringFields.TryGetValue("388:m_areaElemName", out string? areaSchemeName)
+                && stringFields.TryGetValue("388:m_areaElemDescription", out string? areaSchemeDescription))
                 e.SerializedAreaScheme = (areaSchemeName, areaSchemeDescription);
             // GroupMembership.m_groupId of a group instance (root class 1322) is its group TYPE
             // (the Type parameter, see NativeTypePointers), not a group it is a member of: the type
             // would be exported as a group holding the instances.
-            if (e.SerializedGroupId == null && StoredGroupMembership(state.ElemClassIdx.GetValueOrDefault((uint)e.Id), np) is int groupId)
+            if (e.SerializedGroupId == null && StoredGroupMembership(recordClass, np) is int groupId)
                 e.SerializedGroupId = groupId;
             if (np.Fields.TryGetValue("1080:m_mainDesignOption", out int primaryOption)) e.NativePrimaryDesignOptionId = primaryOption;
             if (np.Fields.TryGetValue("1074:m_DesignOptionSetId", out int optionSet)) e.NativeDesignOptionSetId = optionSet;
-            if (np.StringFields.TryGetValue("1080:m_strName", out string? setName) || np.StringFields.TryGetValue("1074:m_strName", out setName))
+            if (stringFields.TryGetValue("1080:m_strName", out string? setName) || stringFields.TryGetValue("1074:m_strName", out setName))
                 e.NativeDesignOptionName = setName;
             if (np.Fields.TryGetValue("1286:m_idRoom", out int roomId))
                 e.SerializedRoomId = roomId;
-            if (np.DoubleFields.TryGetValue("3742:m_minTreadWidthOnInsideBoundary", out double insideTread) && double.IsFinite(insideTread))
+            if (doubleFields.TryGetValue("3742:m_minTreadWidthOnInsideBoundary", out double insideTread) && double.IsFinite(insideTread))
                 e.SerializedStairsTypeMinInsideTreadFeet = insideTread;
-            if (np.DoubleFields.TryGetValue("3718:m_nosingLength", out double nosing) && double.IsFinite(nosing))
+            if (doubleFields.TryGetValue("3718:m_nosingLength", out double nosing) && double.IsFinite(nosing))
                 e.SerializedStairRunTypeNosingFeet = nosing;
             if (e.CategoryId == -2000011 && np.Fields.TryGetValue("362:m_isFlipped", out int wallFlipped))
                 e.SerializedWallFlipped = wallFlipped != 0;
             byId.Clear();
             foreach (var p in e.Parameters) byId.TryAdd(p.Id, p);
-            storeIds.Clear();
-            foreach (var (pid, _) in np.Doubles) storeIds.Add(pid);
-            foreach (var (pid, _) in np.Ints) storeIds.Add(pid);
-            foreach (var (pid, _) in np.Strings) storeIds.Add(pid);
-            foreach (var (pid, _) in np.ElementIds) storeIds.Add(pid);
-            var storeSnapshot = storeIds.ToArray();
-            e.NativeParameterStoreIds = storeSnapshot;
-            // Both properties describe stored provenance. Only named-only IDs need a second snapshot.
-            foreach (var named in np.NamedParams)
-                if (named.ParamId < 0) storeIds.Add(named.ParamId);
-            e.NativeStoredParameterIds = storeIds.Count == 0 ? null
-                : storeIds.Count == storeSnapshot.Length ? storeSnapshot : storeIds.ToArray();
             e.NativeParameterStoresComplete = np.RootParameterStoresComplete;
             e.NativeCellListTag = np.Fields.TryGetValue("37:m_cellList", out int cellListTag) ? cellListTag : null;
             e.NativeCellClasses = np.CellClasses;
@@ -3432,22 +3899,39 @@ internal static partial class ElementBuilder
             // the two element-base keys are only kept for family instances (they exist in every
             // record)
             bool familyInstanceRecord = np.Fields.ContainsKey("1794:m_masterSymbolId");
-            foreach (string key in TfBlockDeserializer.ListFactFieldKeys)
-                if (np.Fields.TryGetValue(key, out int listFieldValue) && (familyInstanceRecord || !key.StartsWith("37:", StringComparison.Ordinal)))
-                    (e.NativeListFields ??= new())[key] = listFieldValue;
+            nativeFieldRows.Clear();
+            List<KeyValuePair<string, int>>? extraHosts = null, explicitHosts = null;
+            const string extraHostPrefix = "m_extraHostIds@", explicitHostPrefix = "m_explicitHostIds@";
+            foreach (var field in np.Fields)
+            {
+                if (ListFactFieldOrder.TryGetValue(field.Key, out int ordinal)
+                    && (familyInstanceRecord || !field.Key.StartsWith("37:", StringComparison.Ordinal)))
+                    nativeFieldRows.Add(ordinal);
+                else if (field.Key.StartsWith("m_e", StringComparison.Ordinal))
+                {
+                    if (field.Key.StartsWith(extraHostPrefix, StringComparison.Ordinal)) (extraHosts ??= new()).Add(field);
+                    else if (field.Key.StartsWith(explicitHostPrefix, StringComparison.Ordinal)) (explicitHosts ??= new()).Add(field);
+                }
+            }
+            nativeFieldRows.Sort();
+            foreach (int ordinal in nativeFieldRows)
+            {
+                string key = TfBlockDeserializer.ListFactFieldKeys[ordinal];
+                (e.NativeListFields ??= new())[key] = np.Fields[key];
+            }
             foreach (string key in TfBlockDeserializer.RoomRuleFieldKeys)
             {
                 if (np.Fields.TryGetValue(key, out int roomRuleInt)) (e.NativeRoomFields ??= new())[key] = roomRuleInt;
-                else if (np.DoubleFields.TryGetValue(key, out double roomRuleReal) && double.IsFinite(roomRuleReal))
+                else if (doubleFields.TryGetValue(key, out double roomRuleReal) && double.IsFinite(roomRuleReal))
                     (e.NativeRoomFields ??= new())[key] = roomRuleReal;
             }
             if (TfBlockDeserializer.CaptureAllFields)
             {
                 e.DebugNativeFields = new Dictionary<string, object>();
-                if (state.ElemClassIdx.TryGetValue((uint)e.Id, out var debugClass)) e.DebugNativeFields["__class"] = (int)debugClass;
+                if (e.NativeRecordClass is { } debugClass) e.DebugNativeFields["__class"] = (int)debugClass;
                 foreach (var (key, value) in np.Fields) e.DebugNativeFields[key] = value;
-                foreach (var (key, value) in np.DoubleFields) e.DebugNativeFields[key] = value;
-                foreach (var (key, value) in np.StringFields) e.DebugNativeFields[key] = value;
+                foreach (var (key, value) in doubleFields) e.DebugNativeFields[key] = value;
+                foreach (var (key, value) in stringFields) e.DebugNativeFields[key] = value;
                 for (int named = 0; named < np.NamedParams.Count; named++)
                 {
                     var record = np.NamedParams[named];
@@ -3462,12 +3946,9 @@ internal static partial class ElementBuilder
             {
                 // An explicit rule that sets the parameter takes it over from the field table's
                 // domain bookkeeping.
-                if (!fromTable)
-                {
-                    e.NativeTableCreatedParams?.Remove(pid);
-                    e.NativeTablePrevious?.Remove(pid);
-                }
-                if (byId.TryGetValue(pid, out var existing))
+                if (!fromTable && originals.Count != 0) originals.Remove(pid);
+                ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(byId, pid, out _);
+                if (slot is { } existing)
                 {
                     bool hollow = existing.Value is null
                         || (existing.Value is string es && es.Length == 0)
@@ -3487,7 +3968,7 @@ internal static partial class ElementBuilder
                 var par = BipHelpers.MakeStoredBipParam(pid, st, Parameter.BoxParsedValue(val), noRevitValue);
                 par.FromNativeFields = true;
                 e.Parameters.Add(par);
-                byId[pid] = par;
+                slot = par;
             }
             // Type/symbol params from stored ids override the heuristic.
             void ApplyType(int typeId)
@@ -3500,16 +3981,37 @@ internal static partial class ElementBuilder
             }
             // ELEM_PARTITION_PARAM (-1002053) is owned by the ElemTable workset decode
             // (authoritative); the element block's own copy is a stale -1 for packed elements.
+            storeIds.Clear();
             foreach (var (pid, v) in np.Doubles)
+            {
+                storeIds.Add(pid);
                 if (pid != -1002053) Apply(pid, StorageType.Double, v, noRevitValue: !double.IsFinite(v) || Math.Abs(v) >= 1e29);
-            foreach (var (pid, v) in np.Ints) if (pid != -1002053) Apply(pid, StorageType.Integer, v);
-            foreach (var (pid, v) in np.Strings) Apply(pid, StorageType.String, v);
+            }
+            foreach (var (pid, v) in np.Ints)
+            {
+                storeIds.Add(pid);
+                if (pid != -1002053) Apply(pid, StorageType.Integer, v);
+            }
+            foreach (var (pid, v) in np.Strings)
+            {
+                storeIds.Add(pid);
+                Apply(pid, StorageType.String, v);
+            }
             foreach (var (pid, v) in np.ElementIds)
+            {
+                storeIds.Add(pid);
                 if (pid != -1002053)
                     Apply(pid, StorageType.ElementId, v, noRevitValue: !Parameter.IsSetElementId(pid, v, Parameter.IsValidZeroElementIdTarget(e, pid, hasZeroPhase, hasZeroDimStyle)));
+            }
+            var storeSnapshot = storeIds.ToArray();
+            e.NativeParameterStoreIds = storeSnapshot;
+            // Both properties describe stored provenance. Only named-only IDs need a second snapshot.
+            foreach (var named in np.NamedParams)
+                if (named.ParamId < 0) storeIds.Add(named.ParamId);
+            e.NativeStoredParameterIds = storeIds.Count == 0 ? null
+                : storeIds.Count == storeSnapshot.Length ? storeSnapshot : storeIds.ToArray();
 
-            if (state.ElemClassIdx.TryGetValue((uint)e.Id, out ushort typedRootClass)
-                && NativeTypePointers.Of(typedRootClass, np) is int pointedType)
+            if (e.NativeRecordClass.HasValue && NativeTypePointers.Of(recordClass, np) is int pointedType)
             {
                 ApplyType(pointedType);
                 Apply(-1002051, StorageType.ElementId, pointedType, force: true, noRevitValue: pointedType <= 0); // ELEM_FAMILY_PARAM
@@ -3547,8 +4049,12 @@ internal static partial class ElementBuilder
                 e.HostId = serializedHostId > 0 ? serializedHostId : null;
                 Apply(-1002108, StorageType.ElementId, serializedHostId, force: true, noRevitValue: serializedHostId <= 0); // HOST_ID_PARAM
             }
-            e.ExtraHostIds = CapturedElementIds("m_extraHostIds@");
-            e.ExplicitHostIds = CapturedElementIds("m_explicitHostIds@");
+            if (np.Fields.TryGetValue("3595:m_constrainingSurfaceId", out int constrainingSurfaceId)
+                && constrainingSurfaceId > 0 && np.Fields.TryGetValue("3595:m_boundaryElemId", out int siteBoundaryId)
+                && siteBoundaryId > 0)
+                e.SerializedSiteBoundary = (constrainingSurfaceId, siteBoundaryId);
+            e.ExtraHostIds = CapturedElementIds(extraHosts, extraHostPrefix);
+            e.ExplicitHostIds = CapturedElementIds(explicitHosts, explicitHostPrefix);
             if (np.Fields.TryGetValue("m_superInstanceId", out int superInstanceId)
                 && superInstanceId > 0)
                 e.SuperInstanceId = superInstanceId;
@@ -3565,7 +4071,7 @@ internal static partial class ElementBuilder
                 && (phd > 0 || phd == 0 && phaseZeroExists || phd == -1 && e.NativeRootClassName != null))
                 Apply(-1012101, StorageType.ElementId, phd, noRevitValue: phd < 0);
             if (e.Id == 0 && e.CategoryId == -2000112 && string.IsNullOrWhiteSpace(e.Name)
-                && np.StringFields.TryGetValue("3065:m_name", out string? phaseZeroName)
+                && stringFields.TryGetValue("3065:m_name", out string? phaseZeroName)
                 && !string.IsNullOrWhiteSpace(phaseZeroName))
                 e.Name = phaseZeroName;
             if (np.Fields.TryGetValue("m_WallAttributesId", out int wat) && wat > 0)
@@ -3590,7 +4096,7 @@ internal static partial class ElementBuilder
             // FamilyParams.m_params: built-in parameters stored by the element itself as NamedParam
             // (paramId + one value slot). The slot is chosen by the parameter's public API storage
             // type.
-            bool isSymbolRecord = state.ElemClassIdx.TryGetValue((uint)e.Id, out ushort namedElemCls) && namedElemCls == 1829;
+            bool isSymbolRecord = recordClass == 1829;
             bool symbolAnalyticNone = isSymbolRecord
                 && np.NamedParams.FirstOrDefault(r => r.ParamId == -1005437)?.Str is string acStr
                 && acStr == "<None>";
@@ -3645,22 +4151,12 @@ internal static partial class ElementBuilder
                     existing.HasNoRevitValue = namedUnset;
                     continue;
                 }
-                string? namedForge = null, namedName = null;
-                if (state.ForgeParamDefs.TryGetValue((uint)named.ParamId, out var namedDef))
-                    (namedForge, namedName) = namedDef;
-                e.Parameters.Add(new Parameter
-                {
-                    Id = named.ParamId,
-                    StorageType = namedStorage,
-                    Value = namedValue,
-                    HasNoRevitValue = namedUnset,
-                    IsReadOnly = false,
-                    ForgeId = namedForge,
-                    Guid = state.ParamDefGuids.TryGetValue((uint)named.ParamId, out var namedGuid)
-                        ? namedGuid : BipHelpers.ParseGuidFromForgeId(namedForge),
-                    Definition = new Definition { Id = named.ParamId, Name = namedName },
-                });
-                byId[named.ParamId] = e.Parameters[^1];
+                var parameter = CreateUserParameter((uint)named.ParamId, state);
+                parameter.StorageType = namedStorage;
+                parameter.Value = namedValue;
+                parameter.HasNoRevitValue = namedUnset;
+                e.Parameters.Add(parameter);
+                byId[named.ParamId] = parameter;
             }
             // Parameters stored verbatim in a schema field.
             NativeFieldParameters.CollectPresentRows(np, nativeFieldRows, nativeFieldValues);
@@ -3684,9 +4180,11 @@ internal static partial class ElementBuilder
                 string[]? checkedDomains = tableSet ? (entry.Domains.Length > 0 ? entry.Domains : null) : entry.UnsetDomains;
                 if (checkedDomains != null)
                 {
-                    (e.NativeTableAddedParams ??= new()).Add((entry.ParamId, checkedDomains, entry.Storage, tableValue, !hasRevitValue));
-                    if (!byId.TryGetValue(entry.ParamId, out var before)) (e.NativeTableCreatedParams ??= new()).Add(entry.ParamId);
-                    else (e.NativeTablePrevious ??= new()).TryAdd(entry.ParamId, (before.Value, before.StorageType, before.HasNoRevitValue));
+                    rows.Add(new(entry.ParamId, checkedDomains, entry.Storage, tableValue, !hasRevitValue));
+                    if (!byId.TryGetValue(entry.ParamId, out var before))
+                        originals[entry.ParamId] = new(Created: true);
+                    else
+                        originals.TryAdd(entry.ParamId, new(false, before.StorageType, before.Value, before.HasNoRevitValue));
                 }
 
                 // An unset phase (-1) must not create PHASE_CREATED: FixUnresolvedPhaseCreated
@@ -3695,25 +4193,25 @@ internal static partial class ElementBuilder
                 if (!tableSet && entry.ParamId == -1012100 && !byId.ContainsKey(entry.ParamId)) continue;
                 Apply(entry.ParamId, entry.Storage, tableValue, force: tableSet, fromTable: true, noRevitValue: !hasRevitValue);
             }
-            if (state.ElemClassIdx.TryGetValue((uint)e.Id, out var mepCurveClass) && mepCurveClass is 3148 or 3210 or 3134 or 598)
-                ApplyMepCurveGeometry(np, mepCurveClass, (pid, st, val, force) => Apply(pid, st, val, force));
-            else if (mepCurveClass is 3177 or 3180)
-                ApplyFlexCurveGeometry(np, mepCurveClass, (pid, st, val, force) => Apply(pid, st, val, force));
-            if (np.DoubleFields.TryGetValue("1709:m_rotation", out double curveDriverRotation) && double.IsFinite(curveDriverRotation))
+            if (recordClass is 3148 or 3210 or 3134 or 598)
+                ApplyMepCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
+            else if (recordClass is 3177 or 3180)
+                ApplyFlexCurveGeometry(np, recordClass, (pid, st, val, force) => Apply(pid, st, val, force), e);
+            if (doubleFields.TryGetValue("1709:m_rotation", out double curveDriverRotation) && double.IsFinite(curveDriverRotation))
                 e.CurveDriverRotation = curveDriverRotation;
             if (np.Fields.TryGetValue("1708:m_refLevelId", out int curveDriverLevel))
                 e.CurveDriverRefLevelId = curveDriverLevel;
             if (np.Fields.TryGetValue("1794:m_assocSketchPlaneId", out int sketchPlane))
                 e.AssocSketchPlaneId = sketchPlane;
-            if (state.ElemClassIdx.GetValueOrDefault((uint)e.Id) == 3607) // SketchPlane: on a datum plane, or on the plane reference Revit makes for a level or reference plane
+            if (recordClass == 3607) // SketchPlane: on a datum plane, or on the plane reference Revit makes for a level or reference plane
             {
                 if (np.Fields.TryGetValue("2604:m_datumPlaneId", out int datumPlane)) e.SketchPlaneDatumId = datumPlane;
                 else if (np.Fields.TryGetValue("140:m_elemId", out int referencedDatum) && referencedDatum > 0) e.SketchPlaneDatumId = referencedDatum;
             }
             if (np.Fields.TryGetValue("1801#0:m_elemId", out int baseLevelRef)
-                && np.DoubleFields.TryGetValue("1801#0:m_offset", out double baseLevelOffset)
+                && doubleFields.TryGetValue("1801#0:m_offset", out double baseLevelOffset)
                 && np.Fields.TryGetValue("1801#1:m_elemId", out int topLevelRef)
-                && np.DoubleFields.TryGetValue("1801#1:m_offset", out double topLevelOffset)
+                && doubleFields.TryGetValue("1801#1:m_offset", out double topLevelOffset)
                 && !np.Fields.ContainsKey("1801#2:m_elemId"))
                 e.FamilyLevelRefs = (baseLevelRef, baseLevelOffset, topLevelRef, topLevelOffset);
             // Curtain grid SpacingRuleInst pair: first horizontal, then vertical.
@@ -3731,9 +4229,9 @@ internal static partial class ElementBuilder
                         Apply(number, StorageType.Integer, fixedNumber, force: true);
                     if (np.Fields.TryGetValue(prefix + "m_justify", out int justify))
                         Apply(justification, StorageType.Integer, justify, force: true);
-                    if (np.DoubleFields.TryGetValue(prefix + "m_angle", out double gridAngle))
+                    if (doubleFields.TryGetValue(prefix + "m_angle", out double gridAngle))
                         Apply(angle, StorageType.Double, gridAngle, force: true);
-                    if (np.DoubleFields.TryGetValue(prefix + "m_origin", out double gridOrigin))
+                    if (doubleFields.TryGetValue(prefix + "m_origin", out double gridOrigin))
                         Apply(origin, StorageType.Double, gridOrigin, force: true);
                 }
             }
@@ -3747,19 +4245,19 @@ internal static partial class ElementBuilder
                 e.EnergyBuildingTypeId = buildingType;
             if (np.Fields.TryGetValue("2237:m_symbolId", out int instanceSymbol) && instanceSymbol > 0)
                 e.InstanceSymbolId = instanceSymbol;
-            if (np.DoubleFields.TryGetValue("3795#0:m_Length", out double startLength)
-                && np.DoubleFields.TryGetValue("3795#1:m_Length", out double endLength)
-                && !np.DoubleFields.ContainsKey("3795#2:m_Length")
+            if (doubleFields.TryGetValue("3795#0:m_Length", out double startLength)
+                && doubleFields.TryGetValue("3795#1:m_Length", out double endLength)
+                && !doubleFields.ContainsKey("3795#2:m_Length")
                 && startLength == endLength && double.IsFinite(startLength))
                 e.SymbolFramingLength = startLength;
             if (np.Fields.TryGetValue("1794:m_useOffsetPos", out int usesOffsetPosition))
                 e.InstanceUsesOffsetPosition = usesOffsetPosition != 0;
             if (np.Fields.TryGetValue("1794:m_bVertical", out int vertical))
                 e.InstanceIsVertical = vertical != 0;
-            if (np.DoubleFields.TryGetValue("1794:m_instOrigin@2", out double originZ) && double.IsFinite(originZ))
+            if (doubleFields.TryGetValue("1794:m_instOrigin@2", out double originZ) && double.IsFinite(originZ))
                 e.InstanceOriginZ = originZ;
-            if (np.DoubleFields.TryGetValue("1794:m_instOrigin@0", out double originX) && double.IsFinite(originX)
-                && np.DoubleFields.TryGetValue("1794:m_instOrigin@1", out double originY) && double.IsFinite(originY))
+            if (doubleFields.TryGetValue("1794:m_instOrigin@0", out double originX) && double.IsFinite(originX)
+                && doubleFields.TryGetValue("1794:m_instOrigin@1", out double originY) && double.IsFinite(originY))
                 e.InstanceOriginXY = (originX, originY);
             e.IsCurtainMemberInstance = np.Fields.ContainsKey("897:m_hostId") || np.Fields.ContainsKey("2518:m_hostId");
             if (np.Fields.TryGetValue("1829:m_familyId", out int symbolFamily))
@@ -3772,26 +4270,26 @@ internal static partial class ElementBuilder
                 && np.Fields.TryGetValue("1773:m_isCrvDriven", out int curveDriven))
                 e.FamilyAllowsRawHost = firstHostType != 0 || curtainPanel != 0 || familyCategory == -2000171
                     || curveDriven != 0 && familyCategory == -2001320;
-            if (TryCurveDriverLineZ(np, out var lineZ))
+            if (TryCurveDriverLineZ(np.CapturedDoubleFields, out var lineZ))
                 e.CurveDriverLineZ = lineZ;
-            if (np.DoubleFields.TryGetValue("87:m_pCrv.dirVec@0", out double lineX)
-                && np.DoubleFields.TryGetValue("87:m_pCrv.dirVec@1", out double lineY)
-                && np.DoubleFields.TryGetValue("87:m_pCrv.dirVec@2", out double lineDirZ))
+            if (doubleFields.TryGetValue("87:m_pCrv.dirVec@0", out double lineX)
+                && doubleFields.TryGetValue("87:m_pCrv.dirVec@1", out double lineY)
+                && doubleFields.TryGetValue("87:m_pCrv.dirVec@2", out double lineDirZ))
             {
                 double lineLength = Math.Sqrt(lineX * lineX + lineY * lineY + lineDirZ * lineDirZ);
                 if (double.IsFinite(lineLength) && lineLength > 0)
                 {
                     e.CurveDriverLineDirection = (lineX / lineLength, lineY / lineLength, lineDirZ / lineLength);
-                    if (np.DoubleFields.TryGetValue("87:m_pCrv.endParams@0", out double lineStart)
-                        && np.DoubleFields.TryGetValue("87:m_pCrv.endParams@1", out double lineEnd)
+                    if (doubleFields.TryGetValue("87:m_pCrv.endParams@0", out double lineStart)
+                        && doubleFields.TryGetValue("87:m_pCrv.endParams@1", out double lineEnd)
                         && double.IsFinite(lineStart) && double.IsFinite(lineEnd) && lineEnd != lineStart)
                         e.CurveDriverLineLength = Math.Abs(lineEnd - lineStart) * lineLength;
                 }
             }
-            if (np.DoubleFields.TryGetValue("3789:m_copingDistance", out double copingDistance) && double.IsFinite(copingDistance))
+            if (doubleFields.TryGetValue("3789:m_copingDistance", out double copingDistance) && double.IsFinite(copingDistance))
                 e.FramingCopingDistance = copingDistance;
             if (np.Fields.TryGetValue("699:m_baseOrTop", out int baseOrTop) && baseOrTop is 0 or 1
-                && np.DoubleFields.TryGetValue("699:m_attachOffset", out double attachOffset) && double.IsFinite(attachOffset)
+                && doubleFields.TryGetValue("699:m_attachOffset", out double attachOffset) && double.IsFinite(attachOffset)
                 && np.Fields.TryGetValue("699:m_justification", out int attachJustification))
                 e.ColumnAttachment = (baseOrTop == 1, attachOffset, attachJustification);
             if (np.Fields.TryGetValue("m_analyzesAs", out int aas))
@@ -3808,14 +4306,16 @@ internal static partial class ElementBuilder
                 e.SerializedUnplacedOwnerId = unplacedOwnerId;
             if (np.Fields.TryGetValue("m_ownerDBViewId", out int ownerDbViewId))
                 e.SerializedOwnerDbViewId = ownerDbViewId;
+            if (np.Fields.TryGetValue("m_viewerId", out int viewerId))
+                e.SectionViewerId = viewerId;
             if (np.Fields.ContainsKey("__isLevel"))
             {
                 e.IsNativeLevel = true;
                 e.LevelPlane = state.LevelPlanes.GetValueOrDefault((uint)e.Id);
-                if (np.DoubleFields.TryGetValue("__levelElevation", out double levelElevation)
+                if (doubleFields.TryGetValue("__levelElevation", out double levelElevation)
                     && double.IsFinite(levelElevation))
                     Apply(-1007102, StorageType.Double, levelElevation, force: true);
-                if (np.StringFields.TryGetValue("m_text", out string? levelName)
+                if (stringFields.TryGetValue("m_text", out string? levelName)
                     && !string.IsNullOrWhiteSpace(levelName))
                 {
                     // DatumPlane.m_text is the authoritative Level.Name. Generic block-string
@@ -3825,28 +4325,22 @@ internal static partial class ElementBuilder
                 }
             }
 
-            List<int>? CapturedElementIds(string prefix)
-            {
-                List<KeyValuePair<string, int>>? matches = null;
-                foreach (var field in np.Fields)
-                    if (field.Key.StartsWith(prefix, StringComparison.Ordinal))
-                        (matches ??= new()).Add(field);
-                return matches?.OrderBy(pair => int.Parse(pair.Key.AsSpan(prefix.Length),
+            static List<int>? CapturedElementIds(List<KeyValuePair<string, int>>? matches, string prefix) =>
+                matches?.OrderBy(pair => int.Parse(pair.Key.AsSpan(prefix.Length),
                     System.Globalization.CultureInfo.InvariantCulture)).Select(pair => pair.Value).ToList();
-            }
             if (np.Fields.TryGetValue("m_useEqualityFormula", out int ueq))
                 Apply(-1004514, StorageType.Integer, ueq); // DIM_DISPLAY_EQ
             if (np.Fields.TryGetValue("m_displayElevation", out int sde))
                 Apply(-1006469, StorageType.Integer, sde); // SPOT_ELEV_DISPLAY_ELEVATIONS
             // DBView stored attributes (0x0E form rules fixed: lo=3 bare u32, containers of ref==20
             // = bare i32s). m_scale is stored as 1/scale (0.005 = 1:200).
-            if (np.DoubleFields.TryGetValue("m_scale", out double sc) && sc > 1e-9 && sc <= 1.0)
+            if (doubleFields.TryGetValue("m_scale", out double sc) && sc > 1e-9 && sc <= 1.0)
             {
                 int scale = (int)Math.Round(1.0 / sc);
                 if (scale >= 1 && scale <= 100000)
                     Apply(-1005150, StorageType.Integer, scale); // VIEW_SCALE
             }
-            if (np.StringFields.TryGetValue("m_viewName", out string? vn) && !string.IsNullOrEmpty(vn))
+            if (stringFields.TryGetValue("m_viewName", out string? vn) && !string.IsNullOrEmpty(vn))
                 Apply(-1005112, StorageType.String, vn); // VIEW_NAME
             if (np.Fields.TryGetValue("m_dbViewTypeId", out int vt) && vt > 0)
                 ApplyType(vt);
@@ -3861,7 +4355,7 @@ internal static partial class ElementBuilder
             if (np.Fields.TryGetValue("m_paramId", out int dlp))
                 Apply(-1004510, StorageType.ElementId, dlp); // DIM_LABEL (global param id, -1 none)
             // Stored per-segment dim values.
-            if (np.DoubleFields.TryGetValue("dimSegSum", out double dsum)
+            if (doubleFields.TryGetValue("dimSegSum", out double dsum)
                 && np.Fields.TryGetValue("dimSegN", out int dn) && dn > 0)
             {
                 Apply(-1006521, StorageType.Double, dsum); // DIM_TOTAL_LENGTH
@@ -3879,6 +4373,17 @@ internal static partial class ElementBuilder
                 Apply(-1005147, StorageType.ElementId, fsp); // VIEW_FIXED_SKETCH_PLANE
             if (np.Fields.TryGetValue("m_bUseTrueNorth", out int tn))
                 Apply(-1005168, StorageType.Integer, tn); // PLAN_VIEW_NORTH
+
+            if (rows.Count > 0)
+            {
+                var snapshot = rows.ToArray();
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    originals.Remove(snapshot[i].ParamId, out var original);
+                    snapshot[i] = snapshot[i] with { Original = original };
+                }
+                e.NativeTableAddedParams = snapshot;
+            }
         }
     }
 
@@ -4036,40 +4541,19 @@ internal static partial class ElementBuilder
     internal static void ApplySerializedStairData(
         IReadOnlyList<Element> elements,
         IReadOnlyDictionary<uint, ExactTfRootSource> stairElementSource,
-        IReadOnlyDictionary<uint, ExactTfRootSource> stairTypeSource)
+        IReadOnlyDictionary<uint, ExactTfRootSource> stairTypeSource,
+        IReadOnlyDictionary<int, Element>? uniqueElementsById = null)
     {
-        var uniqueElementsById = new Dictionary<int, Element>();
-        var duplicateIds = new HashSet<int>();
-        foreach (Element element in elements)
-        {
-            if (duplicateIds.Contains(element.Id))
-                continue;
-            if (uniqueElementsById.TryAdd(element.Id, element))
-                continue;
-            uniqueElementsById.Remove(element.Id);
-            duplicateIds.Add(element.Id);
-        }
+        uniqueElementsById ??= BuildUniqueElementIndex(elements);
 
         foreach (Element element in elements)
-        {
-            element.SerializedStairTypeId = null;
-            element.SerializedStairTypeLinkIsResolved = false;
-            element.SerializedStairBaseLevelId = null;
-            element.SerializedStairsTypeClassId = null;
-            element.SerializedActualNumberOfRisers = null;
-            element.SerializedActualRiserHeightFeet = null;
-            element.SerializedActualTreadDepthFeet = null;
-        }
+            element.ClearSerializedStairTypeAndDimensions();
 
-        foreach (Element candidateType in elements)
+        foreach (var (id, source) in stairTypeSource)
         {
-            if (candidateType.Id <= 0
+            if (id is 0 or > int.MaxValue
+                || !uniqueElementsById.TryGetValue((int)id, out var candidateType)
                 || candidateType.CategoryId != -2000120
-                || !uniqueElementsById.TryGetValue(
-                    candidateType.Id, out Element? uniqueType)
-                || !ReferenceEquals(uniqueType, candidateType)
-                || !stairTypeSource.TryGetValue(
-                    (uint)candidateType.Id, out ExactTfRootSource? source)
                 || source.BlockCount != 1
                 || source.Root == null
                 || !source.Root.Fields.TryGetValue(
@@ -4082,15 +4566,11 @@ internal static partial class ElementBuilder
             candidateType.SerializedStairsTypeClassId = 3742;
         }
 
-        foreach (Element occurrence in elements)
+        foreach (var (id, source) in stairElementSource)
         {
-            if (occurrence.Id <= 0
+            if (id is 0 or > int.MaxValue
+                || !uniqueElementsById.TryGetValue((int)id, out var occurrence)
                 || occurrence.CategoryId != -2000120
-                || !uniqueElementsById.TryGetValue(
-                    occurrence.Id, out Element? uniqueOccurrence)
-                || !ReferenceEquals(uniqueOccurrence, occurrence)
-                || !stairElementSource.TryGetValue(
-                    (uint)occurrence.Id, out ExactTfRootSource? source)
                 || source.BlockCount != 1
                 || source.Root == null
                 || !source.Root.Fields.TryGetValue(
@@ -4492,7 +4972,8 @@ internal static partial class ElementBuilder
         {
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
-            elem.Geometry = BuildGeometryData(grepData, state.SeparateFacesWithDistinctOpenings);
+            elem.Geometry = OwnGeometry(eid, grepData, state);
+            elem.LightSourceGeometry = BuildLightSourceGeometry(grepData, state);
             ExpandInstanceGeometry(elem, grepData, state);
         }
 
@@ -4534,6 +5015,8 @@ internal static partial class ElementBuilder
         AttachSketchCurve(elem, eid, state);
 
         ApplyOwnWallPlanarBody(elem, state);
+        LeavePlacedFacesToDemand(elem, eid, grepData, state, transformOnly: true);
+        LeaveUndrawnFacesToDemand(elem, eid, state);
         return elem;
     }
 
@@ -4550,7 +5033,8 @@ internal static partial class ElementBuilder
         {
             // The tight box of the record stays on the geometry; the element box comes from the
             // header outline (ApplyHeaderBoundingBoxes).
-            elem.Geometry = BuildGeometryData(grepData, state.SeparateFacesWithDistinctOpenings);
+            elem.Geometry = OwnGeometry(bid, grepData, state);
+            elem.LightSourceGeometry = BuildLightSourceGeometry(grepData, state);
             ExpandInstanceGeometry(elem, grepData, state);
         }
 
@@ -4568,6 +5052,8 @@ internal static partial class ElementBuilder
         AttachSketchCurve(elem, bid, state);
 
         ApplyOwnWallPlanarBody(elem, state);
+        LeavePlacedFacesToDemand(elem, bid, grepData, state, transformOnly: false);
+        LeaveUndrawnFacesToDemand(elem, bid, state);
         rvtInfo.Elements.Add(elem);
     }
 
@@ -4648,6 +5134,25 @@ internal static partial class ElementBuilder
             if (datum.Envelope is { Length: 4 } envelope && datum.Origin is { Length: 3 } origin
                 && datum.XVector is { Length: 3 } xVector && datum.YVector is { Length: 3 } yVector)
                 element.GridPlane = new GridPlaneData(envelope, origin, xVector, yVector);
+        }
+    }
+
+    /// <summary>
+    /// Attach decoded Level datum planes. A level keeps its plane only when its own block decoded
+    /// exactly once, like the grid datum path above. Grid center categories ride on RevitFileInfo
+    /// instead of the elements: instance TypeIds are not assigned yet when this runs.
+    /// </summary>
+    private static void ApplyLevelDatums(RevitFileInfo info, ParsingState? state)
+    {
+        if (state == null) return;
+        foreach (var element in info.Elements)
+        {
+            if (!state.LevelDatums.TryGetValue((uint)element.Id, out var levelEntry)) continue;
+            if (levelEntry is not { BlockCount: 1, Datum: not null }) continue;
+            var datum = levelEntry.Datum;
+            if (datum.Envelope is { Length: 4 } envelope && datum.Origin is { Length: 3 } origin
+                && datum.XVector is { Length: 3 } xVector && datum.YVector is { Length: 3 } yVector)
+                element.LevelPlane = new GridPlaneData(envelope, origin, xVector, yVector);
         }
     }
 
@@ -5143,23 +5648,24 @@ internal static partial class ElementBuilder
     /// Attaches the own-root top-attachment flag to each uniquely materialized wall whose single
     /// SWall/ArcWall root was read exactly. Returns how many walls received a value.
     /// </summary>
-    internal static int ApplyWallJoinedToTop(IReadOnlyList<Element> elements, ParsingState state)
+    internal static int ApplyWallJoinedToTop(IReadOnlyList<Element> elements, ParsingState state,
+        IReadOnlyDictionary<int, Element>? unique = null)
     {
-        var counts = new Dictionary<int, int>();
-        foreach (Element element in elements)
-            counts[element.Id] = counts.GetValueOrDefault(element.Id) + 1;
+        unique ??= BuildUniqueElementIndex(elements);
         int applied = 0;
         foreach (Element element in elements)
         {
             element.SerializedWallJoinedToTop = null;
+            element.SerializedWallTopAttachmentTargets = null;
             if (element.Id <= 0
                 || element.CategoryId != -2000011
-                || counts[element.Id] != 1
+                || !unique.ContainsKey(element.Id)
                 || !state.WallJoinedToTop.TryGetValue((uint)element.Id, out var source)
                 || source.BlockCount != 1
                 || source.JoinedToTop is not bool joinedToTop)
                 continue;
             element.SerializedWallJoinedToTop = joinedToTop;
+            if (joinedToTop) element.SerializedWallTopAttachmentTargets = source.Targets;
             if (joinedToTop)
                 SetParam(element, -1001117, "WALL_TOP_IS_ATTACHED", StorageType.Integer, 1);
             applied++;
@@ -5204,18 +5710,17 @@ internal static partial class ElementBuilder
     /// Attaches the exact control joins of each uniquely materialized wall's own driver (<see
     /// cref="TfBlockDeserializer.ExtractWallEndJoins"/>).
     /// </summary>
-    internal static int ApplyWallEndJoins(IReadOnlyList<Element> elements, ParsingState state)
+    internal static int ApplyWallEndJoins(IReadOnlyList<Element> elements, ParsingState state,
+        IReadOnlyDictionary<int, Element>? unique = null)
     {
-        var counts = new Dictionary<int, int>();
-        foreach (Element element in elements)
-            counts[element.Id] = counts.GetValueOrDefault(element.Id) + 1;
+        unique ??= BuildUniqueElementIndex(elements);
         int applied = 0;
         foreach (Element element in elements)
         {
             element.SerializedWallEndJoins = null;
             if (element.Id <= 0
                 || element.CategoryId != -2000011
-                || counts[element.Id] != 1
+                || !unique.ContainsKey(element.Id)
                 || !state.WallEndJoins.TryGetValue((uint)element.Id, out var source)
                 || source.BlockCount != 1
                 || source.Joins is not { } joins)
@@ -5231,17 +5736,15 @@ internal static partial class ElementBuilder
     /// CompoundStructure layers to uniquely materialized OST_Ceilings types.
     /// </summary>
     internal static (int Materials, int CeilingTypes) ApplyCeilingFinishSource(
-        IReadOnlyList<Element> elements, ParsingState state)
+        IReadOnlyList<Element> elements, ParsingState state, IReadOnlyDictionary<int, Element>? unique = null)
     {
-        var counts = new Dictionary<int, int>();
-        foreach (Element element in elements)
-            counts[element.Id] = counts.GetValueOrDefault(element.Id) + 1;
+        unique ??= BuildUniqueElementIndex(elements);
         int materials = 0, ceilingTypes = 0;
         foreach (Element element in elements)
         {
             element.SerializedMaterialName = null;
             element.SerializedCeilingTypeLayers = null;
-            if (element.Id <= 0 || counts[element.Id] != 1) continue;
+            if (element.Id <= 0 || !unique.ContainsKey(element.Id)) continue;
             if (state.MaterialNames.TryGetValue((uint)element.Id, out var material)
                 && material.BlockCount == 1 && material.Name != null)
             {
@@ -5281,20 +5784,26 @@ internal static partial class ElementBuilder
         };
     }
 
-    internal static int ApplyHostTypeCompoundStructures(IReadOnlyList<Element> elements, ParsingState state)
+    internal static int ApplyHostTypeCompoundStructures(IReadOnlyList<Element> elements, ParsingState state,
+        IReadOnlyDictionary<int, Element>? unique = null)
     {
-        var counts = new Dictionary<int, int>();
-        foreach (var element in elements)
-        {
-            element.SerializedHostTypeLayers = null;
-            element.ValidatedHostTypeLayerSetName = null;
-            counts[element.Id] = counts.GetValueOrDefault(element.Id) + 1;
-        }
+        unique ??= BuildUniqueElementIndex(elements);
         int applied = 0;
         foreach (var element in elements)
         {
-            if (!TryGetAgreedHostType(element, counts[element.Id], state, out var validation)) continue;
+            element.SerializedHostTypeLayers = null;
+            element.SerializedHostTypeShellLayers = null;
+            element.SerializedHostTypeCoarseFill = null;
+            element.SerializedVariableLayerIndex = null;
+            element.ValidatedHostTypeLayerSetName = null;
+            if (!unique.ContainsKey(element.Id) || !TryGetAgreedHostType(element, 1, state, out var validation)) continue;
             element.SerializedHostTypeLayers = validation.Layers;
+            if (state.HostTypeShellLayers.TryGetValue((uint)element.Id, out var shell))
+                element.SerializedHostTypeShellLayers = shell;
+            if (state.HostTypeCoarseFills.TryGetValue((uint)element.Id, out var coarseFill))
+                element.SerializedHostTypeCoarseFill = coarseFill;
+            if (validation.ClassId is 3452 or 1915 && state.HostTypeVariableLayerIndices.TryGetValue((uint)element.Id, out int index))
+                element.SerializedVariableLayerIndex = index;
             if (!string.IsNullOrWhiteSpace(validation.TypeName) && !string.IsNullOrEmpty(element.ValidatedSystemFamilyName))
                 element.ValidatedHostTypeLayerSetName = $"{element.ValidatedSystemFamilyName}:{validation.TypeName}";
             applied++;
@@ -5761,7 +6270,7 @@ internal static partial class ElementBuilder
     {
         foreach (Element element in elements)
         {
-            if (element.TypeId <= 0) continue;
+            if (element.TypeId <= 0 || state.StoresNoType((uint)element.Id)) continue;
             if (TryResolveFamilyNameViaTable((uint)element.TypeId, state, out var famName)
                 && !string.IsNullOrWhiteSpace(famName))
                 element.FamilyName = famName;
@@ -5954,51 +6463,297 @@ internal static partial class ElementBuilder
         }
     }
 
-    public static IReadOnlyDictionary<int, Element> PostProcess(RevitFileInfo rvtInfo, ParsingState? state = null, TextWriter? diag = null)
+    public static IReadOnlyDictionary<int, Element> PostProcess(RevitFileInfo rvtInfo, ParsingState? state = null,
+        TextWriter? diag = null, bool releaseExportData = false, bool releaseDecodedGeometry = false,
+        bool detailLevelQuantities = true)
     {
         ApplyGridDatums(rvtInfo, state);
+        ApplyLevelDatums(rvtInfo, state);
         rvtInfo.GraphicsStyles = state?.GraphicsStyles
             .Where(pair => pair.Value is { BlockCount: 1, MaterialId: not null })
             .ToDictionary(pair => (int)pair.Key, pair => (pair.Value.MaterialId!.Value, pair.Value.CategoryId));
+        rvtInfo.ImportedCadGraphics = state?.ImportedCadGraphics;
+        rvtInfo.AnalyticalMemberGraphics = state?.AnalyticalMemberGraphics;
+        if (state?.ImportedCadGraphics is { Count: > 0 } cadGraphics)
+        {
+            var fontNames = new Dictionary<int, string>();
+            foreach (int id in cadGraphics.Values.SelectMany(graphics => graphics)
+                .OfType<ImportedCadGraphic.Text>().Select(text => text.FontId).Where(id => id > 0).Distinct())
+                if (state.NativeParams.GetValueOrDefault((uint)id)?.StringFields.GetValueOrDefault("1923:m_name")
+                    is { Length: > 0 } fontName)
+                    fontNames.Add(id, fontName);
+            rvtInfo.ImportedCadFontNames = fontNames;
+        }
+        rvtInfo.GraphicsStylePens = state?.GraphicsStylePens
+            .Where(pair => pair.Value is { BlockCount: 1, CategoryId: not null, OwnerId: not null, GStyleType: not null, PenNumber: not null, Color: not null, LinePatternId: not null })
+            .ToDictionary(pair => (int)pair.Key, pair => (pair.Value.CategoryId!.Value, pair.Value.OwnerId!.Value,
+                pair.Value.GStyleType!.Value, pair.Value.PenNumber!.Value, pair.Value.Color!.Value, pair.Value.LinePatternId!.Value));
+        var penTable = state?.PenWidthTables
+            .Where(pair => pair.Value is { BlockCount: 1, ModelRows: not null, DraftPens: not null })
+            .OrderBy(pair => pair.Key)
+            .FirstOrDefault();
+        rvtInfo.PenWidthTable = penTable?.Value.ModelRows != null && penTable?.Value.DraftPens != null
+            ? (penTable.Value.Value.ModelRows!, penTable.Value.Value.DraftPens!)
+            : null;
+        rvtInfo.LinePatterns = state?.LinePatterns
+            .Where(pair => pair.Value is { BlockCount: 1, Name: not null, Segs: not null })
+            .ToDictionary(pair => (int)pair.Key, pair => (pair.Value.Name!, pair.Value.Segs!));
+        rvtInfo.TitleBlockLines = state?.TitleBlockLines
+            .Where(pair => pair.Value is { BlockCount: 1, Lines: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (IReadOnlyList<(double X0, double Y0, double X1, double Y1, int StyleId)>)pair.Value.Lines!
+                    .Select(line => (line.X0, line.Y0, line.X1, line.Y1, line.StyleId)).ToList());
+        rvtInfo.TitleBlockTexts = state?.TitleBlockTexts
+            .Where(pair => pair.Value is { BlockCount: 1, Texts: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (IReadOnlyList<TfBlockDeserializer.TitleBlockText>)pair.Value.Texts!);
+        rvtInfo.TitleBlockLabels = state?.TitleBlockLabels
+            .Where(pair => pair.Value is { BlockCount: 1, Labels: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (IReadOnlyList<TfBlockDeserializer.TitleBlockLabel>)pair.Value.Labels!);
+        if (state != null && rvtInfo.TitleBlockLabels is { } titleLabels)
+        {
+            var capHeights = new Dictionary<int, double>();
+            var opaqueStyles = new HashSet<int>();
+            var arialStyles = new HashSet<int>();
+            foreach (int attributesId in titleLabels.Values.SelectMany(labels => labels).Select(label => label.AttrId).Distinct())
+            {
+                if (attributesId <= 0 || !state.NativeParams.TryGetValue((uint)attributesId, out var attributes)
+                    || attributes.Fields.GetValueOrDefault("625:m_fontId") is not (> 0 and var fontId)
+                    || !state.NativeParams.TryGetValue((uint)fontId, out var font)
+                    || font.DoubleFields.GetValueOrDefault("1923:m_size") is not (> 0 and < 1 and var height))
+                    continue;
+                capHeights.Add(attributesId, height);
+                if (attributes.Fields.GetValueOrDefault("625:m_background", -1) == 0)
+                    opaqueStyles.Add(attributesId);
+                if (attributes.Fields.GetValueOrDefault("625:m_bBold") == 0
+                    && attributes.Fields.GetValueOrDefault("625:m_bItalic") == 0
+                    && font.StringFields.GetValueOrDefault("1923:m_name")?.Equals("Arial", StringComparison.OrdinalIgnoreCase) == true)
+                    arialStyles.Add(attributesId);
+            }
+            rvtInfo.TitleBlockCapHeightsFeet = capHeights;
+            rvtInfo.OpaqueSymbolLabelStyles = opaqueStyles;
+            rvtInfo.RegularArialSymbolLabelStyles = arialStyles;
+            rvtInfo.PlanElevationMarks = ReadPlanElevationMarks(state);
+            rvtInfo.SectionMarkerSymbols = state.NativeParams
+                .Where(pair => state.ElemClassIdx.GetValueOrDefault(pair.Key) == 3546
+                    && pair.Value.Fields.GetValueOrDefault("3546:m_sectionHeadFamilyTagId") > 0
+                    && pair.Value.Fields.GetValueOrDefault("3546:m_sectionTailFamilyTagId") > 0)
+                .ToDictionary(pair => (int)pair.Key,
+                    pair => (pair.Value.Fields["3546:m_sectionHeadFamilyTagId"],
+                        pair.Value.Fields["3546:m_sectionTailFamilyTagId"]));
+        }
+        rvtInfo.ScheduleInstances = state?.ScheduleInstances
+            .Where(pair => pair.Value is { BlockCount: 1, Placement: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (pair.Value.Placement!.ScheduleId, pair.Value.Placement!.Ox, pair.Value.Placement!.Oy));
+        rvtInfo.ScheduleTables = state?.ScheduleTables
+            .Where(pair => pair.Value is { BlockCount: 1, Table: not null })
+            .ToDictionary(pair => (int)pair.Key, pair => ResolveRevisionTextTypes(state, pair.Value.Table!));
+        rvtInfo.ScheduleSheetRevisions = state?.SheetRevisions
+            .Where(pair => pair.Value is { BlockCount: 1, RevisionIds: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (IReadOnlyList<int>)pair.Value.RevisionIds!);
+        rvtInfo.SectionViews = state?.SectionViews
+            .Where(pair => pair.Value is { BlockCount: 1, Viewdata: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (pair.Value.Viewdata!.ParentViewId, pair.Value.Viewdata!.CoarserScale,
+                    (IReadOnlyList<double[]>?)pair.Value.Viewdata!.FrontCut));
+        rvtInfo.SectionTraceOrigins = state?.SectionViews
+            .Where(pair => pair.Value is { BlockCount: 1, Viewdata.TraceOrigin: not null })
+            .ToDictionary(pair => (int)pair.Key, pair => pair.Value.Viewdata!.TraceOrigin!.Value);
+        rvtInfo.SiteCutGraphics = state is { SiteCutGraphicsCount: 1 } ? state.SiteCutGraphics : null;
+        rvtInfo.PropertyBearingFormat = state is { PropertyBearingFormatCount: 1 } ? state.PropertyBearingFormat : null;
+        rvtInfo.DatumExtents = state?.DatumExtents
+            .Where(p => p.Value.BlockCount == 1).ToDictionary(p => p.Key, p => p.Value.Extents);
+        rvtInfo.DatumHeads = state?.DatumHeads.Where(p => p.Value != null).ToDictionary(p => p.Key, p => p.Value!);
+        rvtInfo.MaterialPatterns = state?.MaterialPatterns
+            .Where(pair => pair.Value is { SurfacePatternId: not -1 } or { CutPatternId: not -1 })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (pair.Value.CutPatternId, pair.Value.SurfacePatternId, pair.Value.SurfacePatternColor));
+        rvtInfo.MaterialCutPatternColors = state?.MaterialPatterns
+            .Where(pair => pair.Value is { BlockCount: 1, CutPatternId: > 0, CutPatternColor: >= 0 and <= 0xffffff })
+            .ToDictionary(pair => (int)pair.Key, pair => pair.Value.CutPatternColor!.Value);
+        rvtInfo.FillPatterns = state?.FillPatterns
+            .Where(pair => pair.Value is { Name: not null, Grids: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (pair.Value.Name!, (IReadOnlyList<TfBlockDeserializer.PatternGrid>)pair.Value.Grids!));
+        if (state != null)
+        {
+            rvtInfo.ViewRoomColors = BuildViewRoomColors(rvtInfo, state);
+            ReadPlanDimensions(rvtInfo, state);
+            rvtInfo.PlanNotes = ReadPlanNotes(state);
+            rvtInfo.PlanStairPaths = ReadPlanStairPaths(state);
+            rvtInfo.LegacyStairPlans = StairComponentSource.LegacyPlans(state);
+            rvtInfo.LegacyRailingPlans = ReadSavedRailingPlans(state);
+            rvtInfo.SiteContours = state.NativeParams.Where(entry => entry.Value.SiteContours != null)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.SiteContours!);
+            rvtInfo.SiteContourLabels = BuildSiteContourLabels(state);
+            rvtInfo.ViewDesignOptionOverrides = state.NativeParams.Where(entry => entry.Value.ViewDesignOptions is { Count: > 0 })
+                .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<(int, int)>)entry.Value.ViewDesignOptions!);
+            rvtInfo.ViewHiddenElements = state.NativeParams.Where(entry => entry.Value.ViewHiddenElements != null)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenElements!);
+            rvtInfo.ViewHiddenCategories = state.NativeParams.Where(entry => entry.Value.ViewHiddenCategories != null)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenCategories!);
+            rvtInfo.ViewFilters = state.NativeParams.Where(entry => entry.Value.ViewFilters is { Count: > 0 })
+                .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<ViewFilterSetting>)entry.Value.ViewFilters!);
+            rvtInfo.ParameterFilters = state.NativeParams.Where(entry => entry.Value.ParameterFilter != null)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ParameterFilter!);
+            rvtInfo.PipeFittingAnnotationSize = state.PipeFittingAnnotationSize;
+            rvtInfo.DuctFittingAnnotationSize = state.DuctFittingAnnotationSize;
+            rvtInfo.ShadedPlansWithSurfacePatterns = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1
+                    && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
+                        ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
+                .Select(entry => (int)entry.Key).ToHashSet();
+            var shadedVerticalViews = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("1016:m_sectionViewType", -1) is 0 or 2
+                    && entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4107:m_lighting") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_edges") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0).ToArray();
+            rvtInfo.ShadedVerticalViewKinds = shadedVerticalViews.ToDictionary(entry => (int)entry.Key,
+                entry => entry.Value.Fields["1016:m_sectionViewType"]);
+            rvtInfo.ShadedVerticalViewsWithSurfacePatterns = shadedVerticalViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            rvtInfo.ShadedVerticalViewsWithAmbientLighting = shadedVerticalViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 30
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) == 0)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            var halftoneSettings = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("m_id") == (int)entry.Key
+                    && entry.Value.Fields.ContainsKey("2140:m_halftoneBrightness"))
+                .Select(entry => entry.Value.Fields).Take(2).ToArray();
+            if (halftoneSettings is [var settings] && settings.GetValueOrDefault("2140:m_bApplyHalftone") == 1
+                && settings.GetValueOrDefault("2140:m_halftoneBrightness", -1) is >= 0 and <= 100 and int brightness)
+                rvtInfo.HalftoneUnderlay = (brightness, settings.GetValueOrDefault("2140:m_penNumber", -1));
+            var opaqueViews = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 2
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0)
+                .ToArray();
+            rvtInfo.OpaquePlanViews = opaqueViews.Select(entry => (int)entry.Key).ToHashSet();
+            var skyGradients = new Dictionary<int, (int Sky, int Horizon, int? Ground)>();
+            foreach (var (view, display) in opaqueViews)
+                if (display.Fields.GetValueOrDefault("4103:m_type") == 257
+                    && display.Fields.GetValueOrDefault("4103:m_skyColor", -1) is >= 0 and <= 0xffffff and int sky
+                    && display.Fields.GetValueOrDefault("4103:m_backgroundColor", -1) is >= 0 and <= 0xffffff and int horizon)
+                    skyGradients.Add((int)view, (sky, horizon,
+                        display.Fields.GetValueOrDefault("4103:m_groundColor", -1) is >= 0 and <= 0xffffff and int ground
+                            ? ground : null));
+            rvtInfo.ViewSkyGradients = skyGradients;
+            var groundShadows = new Dictionary<int, (double Azimuth, double Altitude, int GroundLevel, int Intensity)>();
+            foreach (var (view, display) in opaqueViews)
+            {
+                if (display.Fields.GetValueOrDefault("4110:m_castShadows") != 1
+                    || display.Fields.GetValueOrDefault("4106:m_shadowIntensity", -1) is not (>= 0 and <= 100 and int intensity)
+                    || display.Fields.GetValueOrDefault("4106:m_sunAndShadowSettingsId") is not (> 0 and int id)
+                    || !state.NativeParams.TryGetValue((uint)id, out var light)
+                    // Lighting study with an authored ground plane and light angles relative to the view.
+                    || light.Fields.GetValueOrDefault("3878:m_type") != 3
+                    || light.Fields.GetValueOrDefault("3878:m_bGroundPlane") != 1
+                    || light.Fields.GetValueOrDefault("3878:m_bRelativeToView") != 1
+                    || light.Fields.GetValueOrDefault("3878:m_idLevel") is not (> 0 and int level)
+                    || !light.DoubleFields.TryGetValue("3878:m_dAzimuth", out double azimuth)
+                    || !(azimuth >= 0 && azimuth <= 2 * Math.PI)
+                    || !light.DoubleFields.TryGetValue("3878:m_dAltitude", out double altitude)
+                    || !(altitude >= 0 && altitude <= Math.PI / 2)) continue;
+                groundShadows.Add((int)view, (azimuth, altitude, level, intensity));
+            }
+            rvtInfo.ViewGroundShadows = groundShadows;
+            var stillSunDates = new Dictionary<int, uint>();
+            foreach (var (view, display) in opaqueViews)
+                if (display.Fields.GetValueOrDefault("4110:m_ambientShadows") == 1
+                    && display.Fields.GetValueOrDefault("4110:m_castShadows", -1) == 0
+                    && display.Fields.GetValueOrDefault("4106:m_sunAndShadowSettingsId") is > 0 and int id
+                    && state.NativeParams.TryGetValue((uint)id, out var light)
+                    && light.Fields.GetValueOrDefault("3878:m_type", -1) == 0
+                    && light.Fields.TryGetValue("3878:m_startDateTime", out int time))
+                    stillSunDates.Add((int)view, unchecked((uint)time));
+            rvtInfo.ViewStillSunDates = stillSunDates;
+            rvtInfo.ViewAmbientLight = opaqueViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) is >= 0 and <= 100)
+                .ToDictionary(entry => (int)entry.Key,
+                    entry => entry.Value.Fields["4106:m_ambientLightIntensity"] / 100.0);
+            rvtInfo.ViewAmbientFractions = opaqueViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) is > 0 and <= 100
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) is >= 0 and <= 100)
+                .ToDictionary(entry => (int)entry.Key,
+                    entry => (double)entry.Value.Fields["4106:m_ambientLightIntensity"]
+                        / (entry.Value.Fields["4106:m_ambientLightIntensity"] + entry.Value.Fields["4106:m_sunlightIntensity"]));
+            rvtInfo.OpaqueViewsWithSurfacePatterns = opaqueViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns", -1) == 1)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            const string sectionViewType = "1016:m_sectionViewType";
+            const int elevationSection = 2, detailSection = 3;
+            var sectionViews = state.NativeParams.Where(entry =>
+                entry.Value.Fields.GetValueOrDefault(sectionViewType, -1) is 0 or elevationSection or detailSection).ToArray();
+            rvtInfo.DetailSectionViews = sectionViews
+                .Where(entry => entry.Value.Fields[sectionViewType] == detailSection)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            var materialPatternSections = sectionViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4107:m_hlr", -1) == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces", -1) is 1 or 2 or 7
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns", -1) is 0 or 1).ToArray();
+            rvtInfo.SectionMaterialPatternViews = materialPatternSections
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_bShowSurfacePatterns"] == 1);
+            // The display style 7 of those views is Consistent Colors.
+            rvtInfo.ConsistentColorSectionViews = materialPatternSections
+                .Where(entry => entry.Value.Fields["4108:m_surfaces"] == 7)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            rvtInfo.UnshadedHiddenLineViews = opaqueViews.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows", -1) == 0
+                    && entry.Value.Fields.GetValueOrDefault("4110:m_castShadows", -1) == 0)
+                .Select(entry => (int)entry.Key).ToHashSet();
+            rvtInfo.ViewHiddenLineModes = opaqueViews
+                .Where(entry => entry.Value.Fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2)
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_showHiddenLinesVal"]);
+        }
+        rvtInfo.PlanViewRanges = state?.PlanViewRanges
+            .Where(pair => pair.Value is { Offsets: not null, LevelIds: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => (pair.Value.Offsets!, pair.Value.LevelIds!));
+        if (state?.WireframePlans is { Count: > 0 } wireframePlans)
+            rvtInfo.WireframePlans = wireframePlans.ToDictionary(plan => (int)plan.Key, plan => plan.Value);
+        rvtInfo.GridCenterCategories = state?.GridCenterCategories
+            .Where(pair => pair.Value is { BlockCount: 1, CategoryId: not null })
+            .ToDictionary(pair => (int)pair.Key,
+                pair => pair.Value.CategoryId!.Value);
         rvtInfo.CategoryNames = state?.CategoryNames
             .Where(pair => pair.Value is { BlockCount: 1, Name: not null })
             .ToDictionary(pair => (int)pair.Key, pair => pair.Value.Name!);
 
-        var idToName = new Dictionary<int, string>();
         var elemByIdLookup = rvtInfo.Elements.ToDictionary(e => e.Id);
-        foreach (var e in rvtInfo.Elements)
-        {
-            if (!string.IsNullOrEmpty(e.Name))
-                idToName[e.Id] = e.Name;
-        }
+        // A graphic style and a category element are no type: a guess that lands on one makes none.
+        bool NoType(int id) => state?.StoresNoType((uint)id) == true;
 
         // Inherit category from type element or references Phase 1: TypeId and ELEM_TYPE_PARAM
         // (safe, direct type->instance)
-        var idToCategory = new Dictionary<int, (int catId, string? catName)>();
-        foreach (var e in rvtInfo.Elements)
-            if (e.CategoryId.HasValue)
-                idToCategory[e.Id] = (e.CategoryId.Value, e.Category);
-
         foreach (var e in rvtInfo.Elements)
         {
             if (e.CategoryId.HasValue) continue;
 
             // Previously resolved type element id, never an ElemRec history value.
-            if (e.TypeId > 0 && idToCategory.TryGetValue(e.TypeId, out var typeCat))
+            if (e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var type) && type.CategoryId.HasValue)
             {
-                e.CategoryId = typeCat.catId;
-                e.Category = typeCat.catName;
-                idToCategory[e.Id] = typeCat;
+                e.CategoryId = type.CategoryId;
+                e.Category = type.Category;
                 continue;
             }
 
             // ELEM_TYPE_PARAM from record body
             var typeParam = e.Parameters.FirstOrDefault(p => p.Id == -1002050);
-            if (typeParam?.Value is int tpId && idToCategory.TryGetValue(tpId, out var tpCat))
+            if (typeParam?.Value is int tpId && elemByIdLookup.TryGetValue(tpId, out type) && type.CategoryId.HasValue)
             {
-                e.CategoryId = tpCat.catId;
-                e.Category = tpCat.catName;
-                idToCategory[e.Id] = tpCat;
+                e.CategoryId = type.CategoryId;
+                e.Category = type.Category;
             }
         }
 
@@ -6018,12 +6773,11 @@ internal static partial class ElementBuilder
                 foreach (var refId in e.References)
                 {
                     if (refId == e.Id) continue;
-                    if (idToCategory.TryGetValue(refId, out var refCat)
-                        && !NoPropagateCategories.Contains(refCat.catId))
+                    if (elemByIdLookup.TryGetValue(refId, out var source) && source.CategoryId is int category
+                        && !NoPropagateCategories.Contains(category))
                     {
-                        e.CategoryId = refCat.catId;
-                        e.Category = refCat.catName;
-                        idToCategory[e.Id] = refCat;
+                        e.CategoryId = category;
+                        e.Category = source.Category;
                         added++;
                         break;
                     }
@@ -6064,7 +6818,6 @@ internal static partial class ElementBuilder
                     // View name is the authoritative source for level names; always use it
                     // (overrides scan-string garbage like 'SunAndSky-002')
                     e.Name = viewInfo.name;
-                    idToName[e.Id] = viewInfo.name;
                 }
             }
         }
@@ -6091,11 +6844,10 @@ internal static partial class ElementBuilder
                     foreach (var refId in e.References)
                     {
                         if (refId == e.Id) continue;
-                        if (idToName.TryGetValue(refId, out var rn) && !string.IsNullOrEmpty(rn))
+                        if (elemByIdLookup.TryGetValue(refId, out var refElem) && !string.IsNullOrEmpty(refElem.Name))
                         {
-                            var refElem = elemByIdLookup.GetValueOrDefault(refId);
-                            if (refElem?.Category is "OST_PreviewLegendComponents" or "OST_Materials") continue;
-                            materialName = rn;
+                            if (refElem.Category is "OST_PreviewLegendComponents" or "OST_Materials") continue;
+                            materialName = refElem.Name;
                             break;
                         }
                     }
@@ -6109,7 +6861,6 @@ internal static partial class ElementBuilder
                 if (materialName != null && widthMm > 0)
                 {
                     e.Name = $"{funcName} - {materialName} {widthMm}мм";
-                    idToName[e.Id] = e.Name;
                 }
             }
         }
@@ -6125,7 +6876,8 @@ internal static partial class ElementBuilder
                     ThicknessMm = Math.Round(l.ThicknessFt * 304.8, 2),
                     Function = CompoundLayer.FunctionName(l.Function),
                     MaterialId = l.MaterialId,
-                    MaterialName = l.MaterialId > 0 && idToName.TryGetValue(l.MaterialId, out var mn) ? mn : null,
+                    MaterialName = l.MaterialId > 0 && elemByIdLookup.TryGetValue(l.MaterialId, out var material)
+                        && material.Name is { Length: > 0 } name ? name : null,
                     LayerIndex = l.LayerIndex
                 }).ToList();
             }
@@ -6168,6 +6920,9 @@ internal static partial class ElementBuilder
         ReadOnlySpan<int> typeParamIds = [-1002050, -1002000, -1002052];
         foreach (var e in rvtInfo.Elements)
         {
+            // The file stores no type for a graphic style or a category element: what its references would give is a guess about
+            // something that has no type.
+            if (NoType(e.Id)) continue;
             // Trust current TypeId only if it resolves to an element of the SAME category.
             // Otherwise it's likely a Tf-class index or a leaked phase/sentinel value.
             bool currentValid = e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var curType)
@@ -6198,7 +6953,16 @@ internal static partial class ElementBuilder
                     }
                 }
             }
-            if (resolved.HasValue) e.TypeId = resolved.Value;
+            if (!resolved.HasValue) continue;
+            if (!NoType(resolved.Value)) { e.TypeId = resolved.Value; continue; }
+            // A graphic style or a category element is no type: the element keeps no type id. The parameters that hold no element
+            // would have taken it as their value below, which makes it a known type to the vote of the type parameters.
+            e.TypeIdOnNoType = resolved.Value;
+            foreach (int paramId in typeParamIds)
+            {
+                var p = FindParameterById(e.Parameters, paramId);
+                if (p != null && !(p.Value is int v && v > 0 && elemByIdLookup.ContainsKey(v))) e.TypeGuessOnNoType = resolved.Value;
+            }
         }
         // Also overwrite ELEM_TYPE_PARAM / SYMBOL_ID_PARAM / ELEM_FAMILY_AND_TYPE_PARAM values when
         // the resolved TypeId differs from the stored garbage (e.g. 528 Tf-class index)
@@ -6213,8 +6977,8 @@ internal static partial class ElementBuilder
                 p.Value = e.TypeId;
             }
         }
-        // Rebuild idToName after TypeId fix
-        idToName.Clear();
+        // Capture source names before instances start inheriting names in element order.
+        var idToName = new Dictionary<int, string>();
         foreach (var e in rvtInfo.Elements)
         {
             if (!string.IsNullOrEmpty(e.Name))
@@ -6227,6 +6991,7 @@ internal static partial class ElementBuilder
             // Materials are document definitions, not family instances. Their TypeId is an internal
             // material/asset link and must not replace the authored name.
             if (e.CategoryId is -2000700 or -2000220) continue;
+            if (state?.StoresNoType((uint)e.Id) == true) continue; // it has no type
             if (e.TypeId > 0 && idToName.TryGetValue(e.TypeId, out var typeName))
             {
                 // Instances always use type name; only keep existing name if no type available
@@ -6304,6 +7069,7 @@ internal static partial class ElementBuilder
         int realHasTypeParam = 0, realNoNameEntryHasTypeParam = 0;
         foreach (var e in rvtInfo.Elements)
         {
+            if (state.StoresNoType((uint)e.Id)) continue; // no type, so no family
             bool isReal = !e.IsDiscovered && !e.IsBlockOnly;
             if (isReal) realTotal++;
             // Symbol id: the element's own id if IT has a name entry with a parent, otherwise its
@@ -6467,7 +7233,7 @@ internal static partial class ElementBuilder
         // reports its TYPE's name. Apply where the type name is table-backed.
         foreach (var e in rvtInfo.Elements)
         {
-            if (e.CategoryId == -2000220) continue;
+            if (e.CategoryId == -2000220 || state.StoresNoType((uint)e.Id)) continue;
             if (state.ElementNameTable.ContainsKey((uint)e.Id)) continue; // has own name
             var tp = e.Parameters.FirstOrDefault(p => p.Id == -1002050);
             if (tp?.Value is int tid && tid > 0 && tid != e.Id
@@ -6501,6 +7267,7 @@ internal static partial class ElementBuilder
             if (ampName != null)
                 paramDefNames[(int)pid] = ampName[1..];
         }
+        if (releaseExportData) state.ElemStrings = [];
         foreach (var e in rvtInfo.Elements)
         {
             foreach (var p in e.Parameters)
@@ -6627,12 +7394,13 @@ internal static partial class ElementBuilder
             }
         }
 
-        ResolveTypeParams(rvtInfo, elemByIdLookup);
+        ResolveTypeParams(rvtInfo, elemByIdLookup, state);
         ApplyDetailLines(rvtInfo, state);
         ApplyBlockSignatureCategories(rvtInfo, state);
         // Native (schema-deserialized) params land BEFORE the default-emitting passes so
         // authoritative stored values are not blocked by add-if-missing defaults.
-        ApplyNativeParams(rvtInfo, state, elemByIdLookup);
+        // The compact reader resolves zero IDs together with display units after all parameters exist.
+        ApplyNativeParams(rvtInfo, state, elemByIdLookup, deferZeroElementIds: releaseExportData);
         TraceElement(rvtInfo, "after-native");
         if (state != null)
         {
@@ -6641,7 +7409,7 @@ internal static partial class ElementBuilder
                 rvtInfo.Elements, state.NativeParams, state.ElemClassIdx);
         }
         FixCategoryFromClassIdx(rvtInfo, state);
-        PropagateInstanceCategoryFromType(rvtInfo);
+        PropagateInstanceCategoryFromType(rvtInfo, elemByIdLookup);
         TraceElement(rvtInfo, "before-prune");
         PruneNativeFieldTableOutsideDomains(rvtInfo, state?.ElemClassIdx);
         TraceElement(rvtInfo, "after-prune");
@@ -6650,12 +7418,34 @@ internal static partial class ElementBuilder
             ApplySerializedSystemTypeIdentity(rvtInfo.Elements, state, elemByIdLookup);
             ApplyValidatedOriginalFamilySymbols(rvtInfo.Elements, state, elemByIdLookup);
             ApplyOwnFamilyCutoutInputs(rvtInfo.Elements, state, elemByIdLookup);
+            ApplyPlanFixtureGraphics(rvtInfo.Elements, state);
+            foreach (var detail in rvtInfo.Elements)
+            {
+                if (detail.OwnerViewId is not > 0) continue;
+                if (detail.CategoryId == (int)BuiltIns.BuiltInCategory.OST_DetailComponents
+                    && detail.Transform is { SymbolId: > 0 } placement)
+                    detail.DetailSymbolFills = state.DetailGraphicsByElement.GetValueOrDefault((uint)placement.SymbolId)?.Fills;
+                else if (state.DetailGraphicsByElement.GetValueOrDefault((uint)detail.Id)?.Repetition is { } repetition
+                    && StoredClass((uint)detail.Id) == "CurveElem"
+                    && IsRigidPlacement(repetition.Transform)
+                    && state.NativeParams.GetValueOrDefault((uint)detail.Id) is { } curve
+                    && curve.Fields.GetValueOrDefault("3430:m_symbolId") is > 0 and int attributesId
+                    && StoredClass((uint)attributesId) == "RepeatingDetailAttributes"
+                    && state.NativeParams.GetValueOrDefault((uint)attributesId) is { } attributes
+                    && attributes.Fields.GetValueOrDefault("m_detail") == repetition.SymbolId
+                    && state.DetailGraphicsByElement.GetValueOrDefault((uint)repetition.SymbolId)?.Fills is { Count: > 0 } fills)
+                    detail.RepeatingDetail = new(repetition, fills);
+            }
+            string? StoredClass(uint id) => state.NativeRootClassNames.GetValueOrDefault(id)
+                ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(id));
+
+            ApplyMechanicalPlanStrokes(rvtInfo.Elements, state, elemByIdLookup);
             ApplySolidTrimmedAxis(rvtInfo.Elements);
             ApplyValidatedCeilingCanonicalTypes(rvtInfo.Elements, state, elemByIdLookup);
             ApplySerializedStairData(
                 rvtInfo.Elements,
                 state.StairElementRootSource,
-                state.StairTypeRootSource);
+                state.StairTypeRootSource, elemByIdLookup);
             StairComponentSource.Apply(rvtInfo.Elements, state, elemByIdLookup);
         }
         if (state != null)
@@ -6681,13 +7471,14 @@ internal static partial class ElementBuilder
         ApplyTextNotes(rvtInfo, state);
         ApplyViewports(rvtInfo, state);
         ApplyViewPlanes(rvtInfo, state);
+        ApplyViewCrops(rvtInfo, state);
         ApplyImageSizes(rvtInfo, state);
         ApplyViewportScales(rvtInfo, state);
         AddViewAndDatumDefaults(rvtInfo);
         AddCurtainQuantities(rvtInfo);
         EnrichTypeLevelBips(rvtInfo, state, elemByIdLookup);
         // Detached quantity geometry can run beside parameter propagation on runtimes with background threads.
-        var quantities = state != null && !OperatingSystem.IsBrowser()
+        var quantities = detailLevelQuantities && state != null && !OperatingSystem.IsBrowser()
             && SymbolDiagPath == null && !GRepParserV2.IsDecodeTracingEnabled()
             && Environment.GetEnvironmentVariable("RVTIO_MESH_LOG") != "1"
             && Environment.GetEnvironmentVariable("RVTIO_TRACE_ID") == null
@@ -6695,7 +7486,12 @@ internal static partial class ElementBuilder
             ? Task.Run(() => ApplyCoarseDoorWindowSurfaces(rvtInfo, state)) : null;
         try { ApplyParameterAndSketchPasses(); }
         finally { quantities?.GetAwaiter().GetResult(); }
-        if (quantities == null && state != null) ApplyCoarseDoorWindowSurfaces(rvtInfo, state);
+        if (quantities == null && state != null && detailLevelQuantities) ApplyCoarseDoorWindowSurfaces(rvtInfo, state);
+        // The quantity pass was the last to place symbol geometry, so the cache of placed symbols goes here, and with it its
+        // references to the decoded blocks, instead of living through the passes below.
+        if (state != null) state.SymbolPlacementGeometry = null;
+        // It was also the last reader of the decoded geometry blocks: every element has its own geometry by now.
+        if (releaseDecodedGeometry) state?.ReleaseDecodedGeometry();
         ApplyFramingCopingDistance(rvtInfo);
         ApplyColumnAttachments(rvtInfo);
         ApplyMovesWithGrids(rvtInfo);
@@ -6780,7 +7576,7 @@ internal static partial class ElementBuilder
         });
         CreateElemTablePlaceholders(rvtInfo, state, elemByIdLookup);
         ApplyHeaderBoundingBoxes(rvtInfo, state);
-        Parameter.ResolveZeroElementIds(rvtInfo, state);
+        if (!releaseExportData) Parameter.ResolveZeroElementIds(rvtInfo, state);
         // NOTE: PropagateFamilyTypeValues remains disabled. The chain rule that works perfectly for
         // instance 0x0702 values (value of entry K belongs to chain[K] = next entry's binKey) does
         // NOT generalize to type-level 0x0725 values.
@@ -6788,7 +7584,7 @@ internal static partial class ElementBuilder
 
         void ApplyParameterAndSketchPasses()
         {
-            var familyDefinitions = new Dictionary<uint, FamilyParameterDefinition>();
+            var familyDefinitions = new Dictionary<uint, Parameter.DefinitionData>();
             PropagateChainPlaceholders(rvtInfo, state, familyDefinitions);
             PropagateTypeElementIdParams(rvtInfo, state, elemByIdLookup);
             PropagateFamilySymbolBlockDoubles(rvtInfo, state, familyDefinitions);
@@ -6859,10 +7655,12 @@ internal static partial class ElementBuilder
     }
 
     // The source is freshly placed geometry. Its faces already own their coordinates.
-    private static void AppendPlacedGeometry(GeometryData target, GeometryData source, long? instanceOrder = null)
+    internal static void AppendPlacedGeometry(GeometryData target, GeometryData source, long? instanceOrder = null)
     {
         int faceOffset = target.Faces.Count;
         target.UntriangulatedFaces += source.UntriangulatedFaces;
+        if (source.ViewFacingLines is { Count: > 0 } viewLines)
+            (target.ViewFacingLines ??= []).AddRange(viewLines);
         // Geometry node ids are unique within one GeometryData: the appended nodes follow the
         // existing ones. (a negative id marks a node that Revit does not take, see
         // GRepParserV2).
@@ -6963,15 +7761,9 @@ internal static partial class ElementBuilder
             if (e.CategoryId is int c && c != -1 && e.Category != null && !nameByCat.ContainsKey(c))
                 nameByCat[c] = e.Category;
 
-        bool useHeader = state.WideSchema?.Release == 2027 && !state.R22View;
         foreach (var e in info.Elements)
         {
-            if (e.Id < 0) continue;
-            int cat;
-            if (state.CurrentFramedCategories.GetValueOrDefault((uint)e.Id) is int current) cat = current;
-            else if (useHeader && e.NativeHeaderCategoryId is int header && header != -1) cat = header;
-            else if (!state.ElemClassIdx.TryGetValue((uint)e.Id, out var cls)
-                || !TfClassRegistry.HighPurityClassCategory.TryGetValue(cls, out cat)) continue;
+            if (CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) is not int cat) continue;
             if (e.CategoryId == cat && (e.Id != 0 || e.Parameters.Any(p => p.Id == -1140362))) continue;
             e.CategoryId = cat;
             if (nameByCat.TryGetValue(cat, out var nm) || BuiltInCategoryNames.Lookup.TryGetValue(cat, out nm)) e.Category = nm;
@@ -6984,29 +7776,36 @@ internal static partial class ElementBuilder
         }
     }
 
-    /// <summary>An instance's category equals its type's category.</summary>
-    private static void PropagateInstanceCategoryFromType(RevitFileInfo info)
+    /// <summary>The category <see cref="FixCategoryFromClassIdx"/> gives an element whatever category it has: that of its
+    /// framed record, of its header in a file of Revit 2027 read by its own schema, or of its class. Null when it has none.</summary>
+    internal static int? CategoryOfClass(int id, int? nativeHeaderCategoryId, ParsingState state)
     {
-        var catById = new Dictionary<int, (int cat, string? name)>();
-        foreach (var e in info.Elements)
-            if (e.CategoryId is int c && c != -1) catById[e.Id] = (c, e.Category);
+        if (id < 0) return null;
+        if (state.CurrentFramedCategories.GetValueOrDefault((uint)id) is int current) return current;
+        if (state.WideSchema?.Release == 2027 && !state.R22View && nativeHeaderCategoryId is int header && header != -1) return header;
+        return state.ElemClassIdx.TryGetValue((uint)id, out var cls) && TfClassRegistry.HighPurityClassCategory.TryGetValue(cls, out int category)
+            ? category : null;
+    }
 
+    /// <summary>An instance's category equals its type's category.</summary>
+    private static void PropagateInstanceCategoryFromType(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId)
+    {
         for (int pass = 0; pass < 4; pass++)
         {
             int added = 0;
             foreach (var e in info.Elements)
             {
                 if (e.CategoryId is int ec && ec != -1) continue; // already categorized
-                if (e.TypeId <= 0 || !catById.TryGetValue(e.TypeId, out var tc)) continue;
-                e.CategoryId = tc.cat;
-                e.Category = tc.name;
-                catById[e.Id] = tc;
+                if (e.TypeId <= 0 || !byId.TryGetValue(e.TypeId, out var type)
+                    || type.CategoryId is not int category || category == -1) continue;
+                e.CategoryId = category;
+                e.Category = type.Category;
                 var cp = e.Parameters.FirstOrDefault(p => p.Id == -1140362);
-                if (cp != null) { cp.Value = tc.cat; cp.StorageType = StorageType.ElementId; }
-                else e.Parameters.Add(BipHelpers.MakeBipParam(-1140362, "ELEM_CATEGORY_PARAM", StorageType.ElementId, tc.cat));
+                if (cp != null) { cp.Value = category; cp.StorageType = StorageType.ElementId; }
+                else e.Parameters.Add(BipHelpers.MakeBipParam(-1140362, "ELEM_CATEGORY_PARAM", StorageType.ElementId, category));
                 var cpm = e.Parameters.FirstOrDefault(p => p.Id == -1140363);
-                if (cpm != null) { cpm.Value = tc.cat; cpm.StorageType = StorageType.ElementId; }
-                else e.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, tc.cat));
+                if (cpm != null) { cpm.Value = category; cpm.StorageType = StorageType.ElementId; }
+                else e.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, category));
                 added++;
             }
             if (added == 0) break;
@@ -7638,6 +8437,7 @@ internal static partial class ElementBuilder
     /// </summary>
     private static void CoerceParamStorageByForge(RevitFileInfo rvtInfo, ParsingState? state)
     {
+        var byForgeId = new Dictionary<string, (bool Text, bool Boolean, bool Numeric)>(StringComparer.Ordinal);
         foreach (var e in rvtInfo.Elements)
         {
             foreach (var p in e.Parameters)
@@ -7654,59 +8454,54 @@ internal static partial class ElementBuilder
                 }
                 var fid = p.ForgeId;
                 if (string.IsNullOrEmpty(fid)) continue;
-                bool isStringSpec = fid.Contains("spec.string") || fid.Contains("string:url");
-                bool isBoolSpec = fid.Contains("spec.bool") || fid.Contains("spec:bool");
-                bool isNumericSpec = fid.Contains("spec.aec:") || fid.Contains("spec.number")
-                    || fid.Contains("spec:length") || fid.Contains("spec:area")
-                    || fid.Contains("spec:volume") || fid.Contains("spec.int");
-
                 bool isEmptyPlaceholder = p.Value == null
                     || (p.Value is string s && (string.IsNullOrEmpty(s) || s == "-1"))
                     || (p.Value is int iv && (iv == 0 || iv == -1))
                     || (p.Value is double dv && dv == 0.0);
                 if (!isEmptyPlaceholder) continue;
+                if (!byForgeId.TryGetValue(fid, out var spec))
+                    byForgeId[fid] = spec = (fid.Contains("spec.string") || fid.Contains("string:url"),
+                        fid.Contains("spec.bool") || fid.Contains("spec:bool"),
+                        fid.Contains("spec.aec:") || fid.Contains("spec.number") || fid.Contains("spec:length")
+                            || fid.Contains("spec:area") || fid.Contains("spec:volume") || fid.Contains("spec.int"));
 
                 bool wasNoRevitValue = p.HasNoRevitValue
                     || p.Value == null
                     || (p.Value is string ps && ps == "-1")
                     || (p.Value is int piv && piv == -1);
-                if (isStringSpec && p.StorageType != StorageType.String)
+                if (spec.Text && p.StorageType != StorageType.String)
                 {
                     p.StorageType = StorageType.String;
                     p.Value = "";
                     if (wasNoRevitValue) p.HasNoRevitValue = true;
                 }
-                else if (isBoolSpec && p.StorageType != StorageType.Integer)
+                else if (spec.Boolean && p.StorageType != StorageType.Integer)
                 {
                     p.StorageType = StorageType.Integer;
-                    p.Value = 0;
+                    p.Value = Parameter.BoxParsedValue(0);
                     if (wasNoRevitValue) p.HasNoRevitValue = true;
                 }
-                else if (isNumericSpec && p.StorageType == StorageType.String)
+                else if (spec.Numeric && p.StorageType == StorageType.String)
                 {
                     p.StorageType = StorageType.Double;
-                    p.Value = 0.0;
+                    p.Value = Parameter.BoxParsedValue(0.0);
                     if (wasNoRevitValue) p.HasNoRevitValue = true;
                 }
             }
         }
     }
 
-    private readonly record struct FamilyParameterDefinition(Parameter.DefinitionData Data, string? ForgeId);
-
-    private static FamilyParameterDefinition FamilyDefinition(uint id, ParsingState state,
-        Dictionary<uint, FamilyParameterDefinition> definitions)
+    private static Parameter.DefinitionData FamilyDefinition(uint id, ParsingState state,
+        Dictionary<uint, Parameter.DefinitionData> definitions)
     {
         if (definitions.TryGetValue(id, out var definition)) return definition;
-        var (forgeId, displayName) = state.ForgeParamDefs.GetValueOrDefault(id);
-        Guid? guid = state.ParamDefGuids.TryGetValue(id, out var stored) ? stored : BipHelpers.ParseGuidFromForgeId(forgeId);
-        definition = new(new Parameter.DefinitionData((int)id, displayName, guid: guid), forgeId);
+        definition = DefinitionOf(id, state);
         definitions.Add(id, definition);
         return definition;
     }
 
     private static void PropagateFamilySymbolBlockDoubles(RevitFileInfo rvtInfo, ParsingState? state,
-        Dictionary<uint, FamilyParameterDefinition> definitions)
+        Dictionary<uint, Parameter.DefinitionData> definitions)
     {
         if (state == null || state.FamilySymbolBlockDoubles.Count == 0) return;
         var candidates = new List<uint>();
@@ -7733,12 +8528,11 @@ internal static partial class ElementBuilder
                     if (p == null)
                     {
                         var definition = FamilyDefinition(projKey, state, definitions);
-                        e.Parameters.Add(new Parameter(definition.Data)
+                        e.Parameters.Add(new Parameter(definition)
                         {
                             Id = pid,
                             StorageType = StorageType.Double,
                             Value = value,
-                            ForgeId = definition.ForgeId,
                         });
                     }
                     else
@@ -7816,29 +8610,20 @@ internal static partial class ElementBuilder
             var p = FindParameterById(e.Parameters, projKey);
             if (p == null)
             {
-                string? forgeId = null, dn = null;
-                Guid? guid = null;
-                if (projKey > 0 && state.ForgeParamDefs.TryGetValue((uint)projKey, out var def))
-                { forgeId = def.ForgeId; dn = def.DisplayName; }
-                if (projKey > 0 && state.ParamDefGuids.TryGetValue((uint)projKey, out var binGuid)) guid = binGuid;
-                else guid = BipHelpers.ParseGuidFromForgeId(forgeId);
-                if (dn == null && projKey < 0 && Lookup.BipNames.Lookup.TryGetValue(projKey, out var bipName))
-                    dn = bipName;
-                e.Parameters.Add(new Parameter
+                if (projKey > 0)
                 {
-                    Id = projKey,
-                    StorageType = StorageType.String,
-                    Value = value,
-                    IsReadOnly = projKey < 0 && BipHelpers.IsBipReadOnly(dn),
-                    ForgeId = forgeId,
-                    Guid = guid,
-                    Definition = new Definition
-                    {
-                        Id = projKey,
-                        Name = dn,
-                        BuiltInParameter = projKey < 0 ? dn : null,
-                    },
-                });
+                    var parameter = CreateUserParameter((uint)projKey, state);
+                    parameter.StorageType = StorageType.String;
+                    parameter.Value = value;
+                    e.Parameters.Add(parameter);
+                }
+                else
+                {
+                    string? name = projKey < 0 ? Lookup.BipNames.Lookup.GetValueOrDefault(projKey) : null;
+                    var parameter = BipHelpers.MakeBipParam(projKey, name, StorageType.String, value);
+                    parameter.IsReadOnly = projKey < 0 && BipHelpers.IsBipReadOnly(name);
+                    e.Parameters.Add(parameter);
+                }
             }
             else
             {
@@ -7901,7 +8686,6 @@ internal static partial class ElementBuilder
                     StorageType = definition.Storage,
                     Value = definition.Value,
                     HasNoRevitValue = definition.Placeholder,
-                    ForgeId = definition.ForgeId,
                 });
             }
         }
@@ -7937,12 +8721,12 @@ internal static partial class ElementBuilder
                 else { storage = StorageType.String; value = ""; }
             }
             else (storage, value) = InferTypeFromName(name);
-            return new(new Parameter.DefinitionData(id, name, guid: guid), storage, value, true, forgeId);
+            return new(new Parameter.DefinitionData(id, name, guid: guid, forgeId: forgeId), storage, value, true);
         }
     }
 
     private readonly record struct InheritedTypeParameter(
-        Parameter.DefinitionData Data, StorageType Storage, object Value, bool Placeholder, string? ForgeId = null)
+        Parameter.DefinitionData Data, StorageType Storage, object Value, bool Placeholder)
     {
         internal int Id => Data.Id;
     }
@@ -8040,23 +8824,13 @@ internal static partial class ElementBuilder
                     }
                     continue;
                 }
-                string? forgeId = null, displayName = null;
-                Guid? guid = null;
-                if (state.ForgeParamDefs.TryGetValue(projKey, out var def))
-                { forgeId = def.ForgeId; displayName = def.DisplayName; }
-                if (state.ParamDefGuids.TryGetValue(projKey, out var binGuid)) guid = binGuid;
-                else guid = BipHelpers.ParseGuidFromForgeId(forgeId);
-                e.Parameters.Add(new Parameter
+                e.Parameters.Add(new Parameter(DefinitionOf(projKey, state))
                 {
                     Id = pid,
                     StorageType = value is string ? StorageType.String
                         : value is double ? StorageType.Double
                         : StorageType.None,
                     Value = value,
-                    IsReadOnly = false,
-                    ForgeId = forgeId,
-                    Guid = guid,
-                    Definition = new Definition { Id = pid, Name = displayName },
                 });
             }
         }
@@ -8144,21 +8918,24 @@ internal static partial class ElementBuilder
             if (rid == ownerId || rid <= 0) return;
             switch (category)
             {
-                case -2000700: scan.MaterialId ??= rid; break; // OST_Materials
+                case -2000700: // OST_Materials: an element has this category by inheritance from what it refers to, but is a material
+                    // only when the file stores it as one (MaterialElem, class 2486)
+                    if (state.ElemClassIdx.GetValueOrDefault((uint)rid) == 2486) scan.MaterialId ??= rid;
+                    break;
                 case -2009014: scan.CoverTypeId ??= rid; break; // OST_CoverType
-                case -2000081: scan.FillPatternId ??= rid; break; // OST_FillPatterns
                 case -2000240: // OST_Levels - first is base, second is top
                     if (scan.FirstLevelId == -1) scan.FirstLevelId = rid;
                     else if (scan.SecondLevelId == null && rid != scan.FirstLevelId) scan.SecondLevelId = rid;
                     break;
             }
-            // Fallback: detect cover type / fill pattern by Category string when ID doesn't match
+            // The cover type may be identified by category name alone.
             if (scan.CoverTypeId == null && refElem.Category == "OST_CoverType") scan.CoverTypeId = rid;
-            if (scan.FillPatternId == null && refElem.Category == "OST_FillPatterns") scan.FillPatternId = rid;
-            // Fill pattern often has no category in our output but its name is the pattern name
-            // (for example concrete or hatch names) - accept refs in the right ID range as candidates.
-            if (scan.FillPatternId == null && refElem.Category == null && rid > 100 && rid < 10000
-                && !string.IsNullOrEmpty(refElem.Name) && isWall)
+            // A category can be inherited. Require the FillPatternElem record even when the category matches.
+            // Named fill patterns without a category can still be used for walls within the existing ID range.
+            if (scan.FillPatternId == null
+                && (category == -2000081 || refElem.Category == "OST_FillPatterns"
+                    || (refElem.Category == null && isWall && rid > 100 && rid < 10000 && !string.IsNullOrEmpty(refElem.Name)))
+                && state.ElemClassIdx.GetValueOrDefault((uint)rid) == 1851)
                 scan.FillPatternId = rid;
         }
         RefScan ScanRefs(Element e, List<int>? typeRefs, bool isWall)
@@ -8242,6 +9019,19 @@ internal static partial class ElementBuilder
                     if (iv <= 0 || !elemById.TryGetValue(iv, out var currentType)
                         || (currentType.CategoryId != e.CategoryId && type.CategoryId == e.CategoryId))
                         p.Value = e.TypeId;
+                }
+            }
+            else if (e.TypeIdOnNoType > 0 && elemById.TryGetValue(e.TypeIdOnNoType, out var noType) && noType.CategoryId == e.CategoryId)
+            {
+                // The type id named a graphic style or a category element that has the category of the element, which replaced a
+                // voted type of another category. There is no such type: the voted one goes, and no other takes its place.
+                foreach (int pid in (ReadOnlySpan<int>)[-1002050, -1002000, -1002052, -1002051])
+                {
+                    if (!parametersById.TryGetValue(pid, out var p) || p.FromNativeFields || p.Value is not int iv
+                        || !elemById.TryGetValue(iv, out var currentType) || currentType.CategoryId == e.CategoryId) continue;
+                    e.Parameters.Remove(p);
+                    parametersById.Remove(pid);
+                    e.TypeGuessOnNoType = e.TypeIdOnNoType;
                 }
             }
 
@@ -8409,7 +9199,7 @@ internal static partial class ElementBuilder
     /// placeholder.
     /// </summary>
     private static void PropagateChainPlaceholders(RevitFileInfo rvtInfo, ParsingState? state,
-        Dictionary<uint, FamilyParameterDefinition> definitions)
+        Dictionary<uint, Parameter.DefinitionData> definitions)
     {
         if (state == null || state.FamilyParamMaps.Count == 0) return;
         var byType = new Dictionary<uint, InheritedTypeParameter[]>();
@@ -8439,7 +9229,6 @@ internal static partial class ElementBuilder
                         StorageType = st,
                         Value = value,
                         HasNoRevitValue = true,
-                        ForgeId = placeholder.ForgeId,
                     });
                 }
                 else
@@ -8458,8 +9247,7 @@ internal static partial class ElementBuilder
                         if (wasNoRevitValue) existingParam.HasNoRevitValue = true;
                     }
                     // Also fill in missing metadata
-                    existingParam.ForgeId ??= placeholder.ForgeId;
-                    existingParam.UseGuidIfMissing(placeholder.Data);
+                    existingParam.FillMissingExternalIds(placeholder.Data);
                     if (string.IsNullOrEmpty(existingParam.DefinitionName))
                         existingParam.SetDefinitionData(placeholder.Data);
                 }
@@ -8472,7 +9260,7 @@ internal static partial class ElementBuilder
             var definition = FamilyDefinition(id, state, definitions);
             StorageType storage = StorageType.String;
             object value = "";
-            string? spec = definition.ForgeId is { } forgeId ? state.ForgeParamSpecs.GetValueOrDefault(forgeId) : null;
+            string? spec = definition.External?.ForgeId is { } forgeId ? state.ForgeParamSpecs.GetValueOrDefault(forgeId) : null;
             if (spec != null)
             {
                 if (spec.Contains("bool") || spec.Contains("int"))
@@ -8486,7 +9274,7 @@ internal static partial class ElementBuilder
                 else if (spec.Contains("material") || spec.Contains("reference") || spec.Contains("category"))
                 { storage = StorageType.ElementId; value = -1; }
             }
-            else if (definition.Data.Name is { } displayName)
+            else if (definition.Name is { } displayName)
             {
                 // Heuristic by display name (Russian Revit family params)
                 string name = displayName.ToLowerInvariant();
@@ -8508,7 +9296,7 @@ internal static partial class ElementBuilder
                 else if (name.Contains("материал") || name.StartsWith("тип") || name.StartsWith("обозначение "))
                 { storage = StorageType.ElementId; value = -1; }
             }
-            placeholder = new(definition.Data, storage, value, true, definition.ForgeId);
+            placeholder = new(definition, storage, value, true);
             byId.Add(id, placeholder);
             return placeholder;
         }
@@ -8518,11 +9306,11 @@ internal static partial class ElementBuilder
     /// Compute extruded solid geometry for wall elements. Uses world-coordinate GRep face data when
     /// available (the largest vertical face gives wall direction, position, length, and height).
     /// </summary>
-    private static void ComputeWallSolids(List<Element> elements)
+    internal static void ComputeWallSolids(List<Element> elements)
     {
         foreach (var elem in elements)
         {
-            if (elem.Category != "OST_Walls") continue;
+            if (elem.Category != "OST_Walls" || ProductRules.IsGeometrylessUnresolvedWall(elem)) continue;
 
             double[]? bbox = elem.BoundingBox ?? elem.Geometry?.BoundingBox;
             if (bbox == null || bbox.Length < 6) continue;
@@ -8799,6 +9587,31 @@ internal static partial class ElementBuilder
     }
 
 
+    // The field and GUID maps are complete before building elements in parallel. Share the
+    // immutable metadata, not the Parameter or its publicly editable Definition.
+    internal static Dictionary<uint, Parameter.DefinitionData> ReaderParameterDefinitions(ParsingState state)
+    {
+        var definitions = new Dictionary<uint, Parameter.DefinitionData>(state.ForgeParamDefs.Count);
+        foreach (uint id in state.ForgeParamDefs.Keys) definitions.Add(id, ReadDefinition(id, state));
+        foreach (var (id, guid) in state.ParamDefGuids)
+            if (!definitions.ContainsKey(id)) definitions.Add(id, new((int)id, null, guid: guid));
+        return definitions;
+    }
+
+    private static Parameter.DefinitionData ReadDefinition(uint id, ParsingState state)
+    {
+        var (forgeId, name) = state.ForgeParamDefs.GetValueOrDefault(id);
+        Guid? guid = state.ParamDefGuids.TryGetValue(id, out var stored) ? stored : BipHelpers.ParseGuidFromForgeId(forgeId);
+        return new((int)id, name, guid: guid, forgeId: forgeId);
+    }
+
+    private static Parameter.DefinitionData DefinitionOf(uint id, ParsingState state) =>
+        state.ReaderParameterDefinitions?.TryGetValue(id, out var definition) == true
+            ? definition : ReadDefinition(id, state);
+
+    private static Parameter CreateUserParameter(uint id, ParsingState state) =>
+        new(DefinitionOf(id, state)) { Id = (int)id };
+
     private static void AddBodyBipParams(Element elem, ElementRecord rec, uint elemId, ParsingState state, HashSet<int> seenIds)
     {
         if (rec.BipParams.Count == 0) return;
@@ -8806,7 +9619,7 @@ internal static partial class ElementBuilder
         {
             if (b.BipId == 0 || !seenIds.Add(b.BipId)) continue;
             var param = b.BipId < 0 ? BipHelpers.MakeBipParam(b.BipId, b.BipName, null, null)
-                : new Parameter { Id = b.BipId, StorageType = StorageType.None };
+                : CreateUserParameter((uint)b.BipId, state);
 
             if (b.BipId < 0)
             {
@@ -8871,18 +9684,6 @@ internal static partial class ElementBuilder
             }
             else
             {
-                string? forgeId = null, displayName = null;
-                Guid? paramGuid = null;
-                if (state.ForgeParamDefs.TryGetValue((uint)b.BipId, out var def))
-                { forgeId = def.ForgeId; displayName = def.DisplayName; }
-                if (state.ParamDefGuids.TryGetValue((uint)b.BipId, out var binGuid))
-                    paramGuid = binGuid;
-                else
-                    paramGuid = BipHelpers.ParseGuidFromForgeId(forgeId);
-                param.ForgeId = forgeId;
-                param.Guid = paramGuid;
-                param.Definition.Id = b.BipId;
-                param.Definition.Name = displayName;
                 param.IsReadOnly = rec.WritableParamIds?.Contains(b.BipId) != true;
                 if (state.ElemBipDoubles.TryGetValue(elemId, out var userDblVals)
                     && userDblVals.TryGetValue(b.BipId, out double userDbl))
@@ -8907,24 +9708,11 @@ internal static partial class ElementBuilder
         foreach (var (paramDefId, strVal) in paramStrMap)
         {
             if (!existingIds.Add((int)paramDefId)) continue;
-            string? forgeId = null, displayName = null;
-            Guid? paramGuid = null;
-            if (state.ForgeParamDefs.TryGetValue(paramDefId, out var def))
-            { forgeId = def.ForgeId; displayName = def.DisplayName; }
-            if (state.ParamDefGuids.TryGetValue(paramDefId, out var binGuid))
-                paramGuid = binGuid;
-            else
-                paramGuid = BipHelpers.ParseGuidFromForgeId(forgeId);
-            elem.Parameters.Add(new Parameter
-            {
-                Id = (int)paramDefId,
-                StorageType = StorageType.String,
-                Value = strVal,
-                IsReadOnly = rec.WritableParamIds?.Contains((int)paramDefId) != true,
-                ForgeId = forgeId,
-                Guid = paramGuid,
-                Definition = new Definition { Id = (int)paramDefId, Name = displayName },
-            });
+            var parameter = CreateUserParameter(paramDefId, state);
+            parameter.StorageType = StorageType.String;
+            parameter.Value = strVal;
+            parameter.IsReadOnly = rec.WritableParamIds?.Contains((int)paramDefId) != true;
+            elem.Parameters.Add(parameter);
         }
     }
 
@@ -8941,20 +9729,10 @@ internal static partial class ElementBuilder
             }
             else
             {
-                string? forgeId = null, displayName = null;
-                Guid? paramGuid = null;
-                if (state.ForgeParamDefs.TryGetValue((uint)bipKey, out var def))
-                { forgeId = def.ForgeId; displayName = def.DisplayName; }
-                if (state.ParamDefGuids.TryGetValue((uint)bipKey, out var binGuid))
-                    paramGuid = binGuid;
-                else
-                    paramGuid = BipHelpers.ParseGuidFromForgeId(forgeId);
-                elem.Parameters.Add(new Parameter
-                {
-                    Id = bipKey, StorageType = StorageType.Double, Value = bipVal,
-                    ForgeId = forgeId, Guid = paramGuid,
-                    Definition = new Definition { Id = bipKey, Name = displayName },
-                });
+                var parameter = CreateUserParameter((uint)bipKey, state);
+                parameter.StorageType = StorageType.Double;
+                parameter.Value = Parameter.BoxParsedValue(bipVal);
+                elem.Parameters.Add(parameter);
             }
         }
     }
@@ -8972,21 +9750,10 @@ internal static partial class ElementBuilder
             }
             else
             {
-                // User integer parameter (positive key = param definition element ID)
-                string? forgeId = null, displayName = null;
-                Guid? paramGuid = null;
-                if (state.ForgeParamDefs.TryGetValue((uint)bipKey, out var def))
-                { forgeId = def.ForgeId; displayName = def.DisplayName; }
-                if (state.ParamDefGuids.TryGetValue((uint)bipKey, out var binGuid))
-                    paramGuid = binGuid;
-                else
-                    paramGuid = BipHelpers.ParseGuidFromForgeId(forgeId);
-                elem.Parameters.Add(new Parameter
-                {
-                    Id = bipKey, StorageType = StorageType.Integer, Value = bipVal,
-                    ForgeId = forgeId, Guid = paramGuid,
-                    Definition = new Definition { Id = bipKey, Name = displayName },
-                });
+                var parameter = CreateUserParameter((uint)bipKey, state);
+                parameter.StorageType = StorageType.Integer;
+                parameter.Value = Parameter.BoxParsedValue(bipVal);
+                elem.Parameters.Add(parameter);
             }
         }
     }
@@ -9195,8 +9962,9 @@ internal static partial class ElementBuilder
             return;
         }
 
+        // The direction of the first face chooses between candidates: without them the block is not read for it.
         double[]? worldDir = null;
-        if (state.GrepBlocks.TryGetValue(elemId, out var grep) && grep.Faces.Count > 0)
+        if (candidates is { Count: > 0 } && state.GrepBlocks.TryGetValue(elemId, out var grep) && grep.Faces.Count > 0)
         {
             worldDir = grep.Faces[0].XVector;
         }

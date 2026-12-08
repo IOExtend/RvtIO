@@ -1,0 +1,395 @@
+using RvtIO.Families;
+using RvtIO.Meshes;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using Xunit;
+
+namespace RvtIO.Tests.Families;
+
+/// <summary>A combination of forms joins solid forms into one shape. The family draws it as the faces of its members, whole;
+/// the faces Revit stores for the joined shape are trimmed where the members overlap, and are not compared one by one.</summary>
+public class FamilyCombinationTests
+{
+    private const int Combination = 60, Extrusion = SyntheticFamily.Extrusion, Material = 40;
+
+    private static FamilyRecords Leaf(params FamilyCombinationRecord[] combinations) =>
+        SyntheticFamily.Leaf() with { Combinations = combinations };
+
+    private static FamilyCombinationRecord Of(params int[] members) => new(Combination, members);
+
+    private static void AssertRefused(FamilyRecords records, string code, string detail)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(model);
+        Assert.Equal(code, refusal!.Code);
+        Assert.Contains(detail, refusal.Detail);
+    }
+
+    [Fact]
+    public void ACombinationOfTheFormsOfTheModelIsCarriedWithItsMembers()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Leaf(Of(Extrusion)));
+
+        Assert.Null(refusal);
+        var combination = Assert.Single(model!.Combinations);
+        Assert.Equal(Combination, combination.ElementId);
+        Assert.Equal([Extrusion], combination.Members);
+    }
+
+    [Fact]
+    public void AFamilyWithoutCombinationsHasNone() =>
+        Assert.Empty(FamilyModelBuilder.Build(SyntheticFamily.Leaf()).Model!.Combinations);
+
+    [Fact]
+    public void AMemberThatIsNoSolidFormOfTheModelIsRefused() =>
+        AssertRefused(Leaf(Of(Extrusion, 99)), "unrecognized-reference", "member 99 of 60");
+
+    [Fact]
+    public void ACombinationOfNothingIsRefused() => AssertRefused(Leaf(Of()), "unsupported-construct", "combination 60");
+
+    [Fact]
+    public void AFormThatTwoCombinationsHoldIsRefused() =>
+        AssertRefused(Leaf(Of(Extrusion), new(61, [Extrusion])), "unsupported-construct", "member 50 of 61");
+
+    // Whether a form that a parameter can hide is part of the joined shape is not recorded: the shape of another type is not
+    // known.
+    [Fact]
+    public void AMemberWhoseVisibilityAParameterDrivesIsRefused() =>
+        AssertRefused(Leaf(Of(Extrusion)) with { Associations = [new(Extrusion, -1006205, 201)] }, "unsupported-construct",
+            "visibility of member 50");
+
+    [Fact]
+    public void AMemberWhoseMaterialAParameterGivesIsCarried()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Leaf(Of(Extrusion)) with { Associations = [new(Extrusion, -1002107, 200)] });
+
+        Assert.Null(refusal);
+        Assert.Equal(200, Assert.Single(model!.Extrusions).MaterialParameterId);
+    }
+
+    // Whichever of the two gives a face its material, it is the same.
+    [Fact]
+    public void AMaterialOfTheCombinationThatItsMembersTakeTooIsCarried() => Assert.Null(FamilyModelBuilder
+        .Build(Leaf(Of(Extrusion)) with { Associations = [new(Extrusion, -1002107, 200), new(Combination, -1002107, 200)] }).Refusal);
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(201L)]
+    public void AMaterialOfTheCombinationThatAMemberDoesNotTakeIsRefused(long? member) => AssertRefused(
+        Leaf(Of(Extrusion)) with
+        {
+            Associations = [new(Combination, -1002107, 200), .. member is long own ? [new FamilyAssociation(Extrusion, -1002107, own)] : Array.Empty<FamilyAssociation>()],
+        }, "unrecognized-reference", "element 60");
+
+    [Fact]
+    public void AParameterThatDrivesTheCombinationItselfIsRefused() =>
+        AssertRefused(Leaf(Of(Extrusion)) with { Associations = [new(Combination, -1006205, 201)] }, "unrecognized-reference",
+            "element 60");
+
+    // The combination and every form it joins follow the parameter: none of them is ever shown without the others.
+    [Fact]
+    public void AParameterThatShowsTheCombinationAndEveryMemberIsCarriedByTheMembers()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Leaf(Of(Extrusion)) with
+        {
+            Associations = [new(Extrusion, -1006205, 201), new(Combination, -1006205, 201)],
+        });
+
+        Assert.Null(refusal);
+        Assert.Equal(201, Assert.Single(model!.Extrusions).VisibilityParameterId);
+    }
+
+    [Fact]
+    public void ACombinationAndAMemberThatDifferentParametersShowAreRefused() =>
+        AssertRefused(Leaf(Of(Extrusion)) with { Associations = [new(Extrusion, -1006205, 202), new(Combination, -1006205, 201)] },
+            "unsupported-construct", "visibility of member 50");
+
+    // The pairs of a record follow each other, the family parameter first.
+    [Fact]
+    public void TheParameterPairedWithVisibleIsReadFromTheRecord()
+    {
+        static WideBlockWalker.Capture Read(string key, long value) =>
+            new(key, WideBlockWalker.CaptureKind.Integer, value, 0, null, true, -1, "", "");
+        static WideBlockWalker.Capture Family(long id) => Read("ParamIdPair.m_famParamId", id);
+        static WideBlockWalker.Capture Property(long id) => Read("ParamIdPair.m_elemPropId", id);
+
+        Assert.Equal(201,
+            FamilyRecordReader.VisibilityParameter([Family(200), Property(-1002107), Family(201), Property(-1006205)]));
+        Assert.Null(FamilyRecordReader.VisibilityParameter([Family(200), Property(-1002107)]));
+        // A property without a parameter of its own does not take that of the pair before it.
+        Assert.Null(FamilyRecordReader.VisibilityParameter([Family(200), Property(-1002107), Property(-1006205)]));
+    }
+
+    // What the saved type shows of a combination: 1 is the combination, the others are the forms it joins. Each is given the
+    // parameter that shows it (0: none); each form is checked "Visible" or not.
+    [Theory]
+    [InlineData(0, 0, 0, true, true, true, false)]
+    [InlineData(0, 7, 7, true, true, true, false)]
+    [InlineData(7, 7, 7, true, true, true, false)]
+    [InlineData(7, 7, 7, false, false, true, true)]
+    // The forms are hidden and the combination does not follow them, or it follows a parameter that not every form follows.
+    [InlineData(0, 7, 7, false, false, null, null)]
+    [InlineData(7, 7, 8, false, false, null, null)]
+    [InlineData(7, 0, 0, true, true, null, null)]
+    [InlineData(7, 7, 8, true, true, null, null)]
+    // One form is shown and the other is not, whichever comes first.
+    [InlineData(7, 7, 7, false, true, null, null)]
+    [InlineData(7, 7, 7, true, false, null, null)]
+    public void WhatTheSavedTypeShowsOfACombinationFollowsItsForms(int own, int first, int second, bool firstVisible,
+        bool secondVisible, bool? shown, bool? hidden)
+    {
+        var records = new Dictionary<int, FamilyRecordReader.ElementRecord>
+        {
+            [1] = JoinRecord(own), [2] = FormRecord(first), [3] = FormRecord(second),
+        };
+        var elements = new Dictionary<int, Element> { [2] = Form(2, first, firstVisible), [3] = Form(3, second, secondVisible) };
+
+        Assert.Equal((shown, hidden),
+            FamilyRecordReader.Combined(1, records, new[] { 2, 3 }.ToLookup(_ => 1), elements, []));
+    }
+
+    [Theory]
+    [InlineData(7, true, true)]
+    [InlineData(0, null, null)]
+    public void ACombinationOfAHiddenCombinationFollowsTheSameParameter(int outer, bool? shown, bool? hidden)
+    {
+        var records = new Dictionary<int, FamilyRecordReader.ElementRecord>
+        {
+            [1] = JoinRecord(outer), [2] = JoinRecord(7), [3] = FormRecord(7),
+        };
+        var membersOf = new[] { (Holder: 1, Member: 2), (Holder: 2, Member: 3) }.ToLookup(pair => pair.Holder, pair => pair.Member);
+
+        Assert.Equal((shown, hidden),
+            FamilyRecordReader.Combined(1, records, membersOf, new() { [3] = Form(3, 7, false) }, []));
+    }
+
+    private static FamilyRecordReader.ElementRecord JoinRecord(int parameter) => new("FamilyGeomCombination", true, true, true, 1,
+        false, null, parameter != 0, null, false, false, false, [], parameter == 0 ? null : parameter);
+
+    private static FamilyRecordReader.ElementRecord FormRecord(int parameter) => new("SweepElem", true, false, true, 1,
+        false, FamilyRules.ShownInFineFlag, parameter != 0, null, true, false, false, [], parameter == 0 ? null : parameter);
+
+    // A form without a parameter is hidden by its own checkbox only, which then does not count as hidden by the type.
+    private static Element Form(int id, int parameter, bool visible) => new()
+    {
+        Id = id, UniqueId = "f" + id,
+        Parameters =
+        [
+            new Parameter(new Definition { Id = -1006205 }) { Id = -1006205, StorageType = StorageType.Integer, Value = visible || parameter == 0 ? 1 : 0 },
+        ],
+    };
+
+    [Fact]
+    public void ACombinationMayReferToItsMembersAndToNothingElseInTheModel()
+    {
+        var members = new FamilyReferrer(Combination, "GeomCombination", "AddGeomToCombinationGStep.m_memberId", Extrusion);
+        var back = new FamilyReferrer(Extrusion, "ExtrusionElem", "GroupMembership.m_groupId", Combination);
+        Assert.Null(FamilyModelBuilder.Build(Leaf(Of(Extrusion)).Add(members).Add(back)).Refusal);
+
+        // The sketch of the extrusion, a plane: the combination moves none of them.
+        AssertRefused(Leaf(Of(Extrusion)).Add(members).Add(new FamilyReferrer(Combination, "GeomCombination", "X.m_id", 40)),
+            "unrecognized-reference", "GeomCombination 60");
+        // A record that is no combination of the model and refers to a member.
+        AssertRefused(Leaf(Of(Extrusion)).Add(new FamilyReferrer(99, "GeomCombination", "X.m_id", Extrusion)),
+            "unrecognized-reference", "GeomCombination 99");
+    }
+
+    private static FamilyModel Joined()
+    {
+        var model = FamilyModelBuilder.Build(Leaf(Of(Extrusion))).Model!;
+        Assert.Single(model.Combinations);
+        return model;
+    }
+
+    private static List<GeoFace> Built(FamilyModel model) => FamilyExtrusionBuilder.Faces(
+        model.Extrusions[0], model.Variables.Select(v => v.Stored).ToArray(), _ => Material);
+
+    private static Dictionary<int, IReadOnlyList<GeoFace>> Stored(IReadOnlyList<GeoFace> member, IReadOnlyList<GeoFace>? joined) =>
+        joined == null ? new() { [Extrusion] = member } : new() { [Extrusion] = member, [Combination] = joined };
+
+    private static (Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal) Match(
+        FamilyModel model, IReadOnlyList<GeoFace> member, IReadOnlyList<GeoFace>? joined) =>
+        FamilySavedState.Match(model, new Dictionary<long, double> { [100] = 3, [101] = 2 }, (_, _) => Material,
+            Stored(member, joined));
+
+    [Fact]
+    public void TheStoredStateOfACombinationMatchesWhenItsMembersDoAndTheJoinedShapeHasTheirBox()
+    {
+        var model = Joined();
+
+        var matched = Match(model, Built(model), Built(model));
+
+        Assert.Null(matched.Refusal);
+        // Each face of a member is the stored face of the member: the combination adds no face of its own.
+        Assert.NotEmpty(matched.Faces!);
+        Assert.All(matched.Faces!.Keys, key => Assert.Equal(Extrusion, key.ElementId));
+    }
+
+    [Fact]
+    public void AJoinedShapeThatIsSmallerThanItsMembersIsAMismatch()
+    {
+        var model = Joined();
+        var joined = Built(model);
+        foreach (var face in joined)
+            foreach (var corner in face.OuterVertices!)
+                corner[0] *= 0.5;
+
+        var matched = Match(model, Built(model), joined);
+
+        Assert.Equal("saved-state-mismatch", matched.Refusal!.Code);
+        Assert.Contains("element 60", matched.Refusal.Detail);
+    }
+
+    [Fact]
+    public void AJoinedShapeThatReachesBeyondItsMembersIsAMismatch()
+    {
+        var model = Joined();
+        var joined = Built(model);
+        joined.SelectMany(face => face.OuterVertices!).MaxBy(corner => corner[2])![2] += 1e-3;
+
+        Assert.Contains("element 60", Match(model, Built(model), joined).Refusal!.Detail);
+    }
+
+    [Fact]
+    public void ACombinationWithoutStoredFacesIsAMismatch()
+    {
+        var model = Joined();
+
+        Assert.Contains("element 60", Match(model, Built(model), null).Refusal!.Detail);
+        Assert.Contains("element 60", Match(model, Built(model), []).Refusal!.Detail);
+    }
+
+    [Fact]
+    public void AMemberThatDiffersFromItsStoredFacesIsAMismatchOfTheMember()
+    {
+        var model = Joined();
+        var member = Built(model);
+        member[2].OuterVertices![1][0] += 2e-6;
+
+        Assert.Contains("element 50", Match(model, member, Built(model)).Refusal!.Detail);
+    }
+
+    // The sample family of the Revit MEP extension (seven extrusions, seven types), with two of its forms joined into a combination
+    // that the document did not have: the body of the combination holds the stored faces of its two members.
+    private const int FirstForm = 2507, SecondForm = 2553, JoinedForm = 99999;
+
+    private static RvtDocument WithACombination(bool storedShapeIsTheFirstMemberOnly = false)
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/rme_advanced_sample_family.rfa"),
+            new RvtReaderOptions { R22Layout = true });
+        var family = document.RawData.Family!;
+        var members = document.RawData.Elements.Where(element => element.Id is FirstForm or SecondForm).OrderBy(element => element.Id).ToList();
+        var stored = members.Take(storedShapeIsTheFirstMemberOnly ? 1 : 2).SelectMany(member =>
+            (member.SerializedComputedSymbolGeometry ?? member.Geometry)!.Faces).ToList();
+        var joined = members[0].ShallowCopy();
+        joined.Id = JoinedForm;
+        joined.SerializedComputedSymbolGeometry = null;
+        joined.Geometry = new GeometryData { Faces = stored };
+        document.RawData.Elements.Add(joined);
+        document.RawData.Family = new FamilyData
+        {
+            Elements = [.. family.Elements.Select(facts => facts.ElementId is FirstForm or SecondForm ? facts with { CombinationMember = true } : facts),
+                new FamilyElementFacts(JoinedForm, "FamilyGeomCombination", true, true, false, true, false, Members: [FirstForm, SecondForm])],
+            Types = family.Types, TypesError = family.TypesError,
+            Records = family.Records! with { Combinations = [new FamilyCombinationRecord(JoinedForm, [FirstForm, SecondForm])] },
+        };
+        return document;
+    }
+
+    private static HashSet<string> Corners(ElementMesh mesh) =>
+        [.. mesh.Meshes.SelectMany(part => part.Positions.Chunk(3)).Select(corner => string.Join(' ', corner.Select(value => value.ToString("F6"))))];
+
+    [SkippableFact]
+    public void ACombinationOfAFamilyIsDrawnAsTheFacesItsMembersDrawAloneInEveryType()
+    {
+        var plain = RvtDocument.Open(TestFiles.FindRelative("families/rme_advanced_sample_family.rfa"), new RvtReaderOptions { R22Layout = true });
+        var document = WithACombination();
+
+        Assert.Equal(7, document.FamilyTypes!.Types.Count);
+        for (int type = 0; type < 7; type++)
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, type);
+            Assert.True(computed.Elements != null, $"type {type}: {computed.Refusal?.Code} {computed.Refusal?.Detail}");
+
+            var alone = ElementMeshes.ComputeFamilyType(plain, type).Elements!;
+            // The members are no elements of their own: the combination holds them.
+            Assert.Equal(alone.Select(mesh => mesh.ElementId).Where(id => id is not (FirstForm or SecondForm)).Append(JoinedForm).Order(),
+                computed.Elements!.Select(mesh => mesh.ElementId).Order());
+            var joined = Assert.Single(computed.Elements!, mesh => mesh.ElementId == JoinedForm);
+            Assert.Equal(MeshCoverage.Complete, joined.Coverage);
+            var expected = alone.Where(mesh => mesh.ElementId is FirstForm or SecondForm).SelectMany(Corners).ToHashSet();
+            Assert.NotEmpty(expected);
+            Assert.Equal(expected, Corners(joined));
+            // The forms that are not joined are drawn as before.
+            foreach (var other in computed.Elements!.Where(mesh => mesh.ElementId != JoinedForm))
+                Assert.Equal(Corners(alone.Single(mesh => mesh.ElementId == other.ElementId)), Corners(other));
+        }
+    }
+
+    // The same joined shape with a yes/no parameter that shows the combination and both its forms: on in the saved type or not,
+    // and the other way round in every other type.
+    private static RvtDocument WithAHideableCombination(bool shownInSavedType)
+    {
+        const long Joint = 900001;
+        var document = WithACombination();
+        var family = document.RawData.Family!;
+        var types = family.Types!;
+        var shown = types.Types.Select((_, index) => (index == types.CurrentIndex) == shownInSavedType).ToList();
+        document.RawData.Family = new FamilyData
+        {
+            Elements = [.. family.Elements.Select(facts => facts.ElementId == JoinedForm ? facts with { HiddenBySavedType = !shownInSavedType } : facts)],
+            Types = types with
+            {
+                Types = [.. types.Types.Select((type, index) => new RvtFamilyType(type.Name, [.. type.Parameters,
+                    new Parameter(new Definition { Id = (int)Joint, Name = "Joint" })
+                    {
+                        Id = (int)Joint, StorageType = StorageType.Integer, Value = shown[index] ? 1 : 0,
+                    }]))],
+            },
+            Records = family.Records! with
+            {
+                Associations = [.. family.Records!.Associations,
+                    .. new[] { FirstForm, SecondForm, JoinedForm }.Select(id => new FamilyAssociation(id, -1006205, Joint))],
+            },
+        };
+        return document;
+    }
+
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACombinationThatAParameterShowsIsDrawnWholeOrNotAtAll(bool shownInSavedType)
+    {
+        var document = WithAHideableCombination(shownInSavedType);
+        var types = document.FamilyTypes!;
+        // The plain combination, shown in every type.
+        var joined = WithACombination();
+
+        for (int type = 0; type < types.Types.Count; type++)
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, type);
+
+            Assert.True(computed.Elements != null, $"type {type}: {computed.Refusal?.Code} {computed.Refusal?.Detail}");
+            var mesh = Assert.Single(computed.Elements!, element => element.ElementId == JoinedForm);
+            Assert.Equal(MeshCoverage.Complete, mesh.Coverage);
+            if ((type == types.CurrentIndex) == shownInSavedType)
+                Assert.Equal(Corners(ElementMeshes.ComputeFamilyType(joined, type).Elements!.Single(element => element.ElementId == JoinedForm)),
+                    Corners(mesh));
+            else
+                Assert.Empty(mesh.Meshes);
+        }
+    }
+
+    // What the file stores for the joined shape is held against its members by its box: a joined shape that is not that of the
+    // two members is no combination of them, and the family is not computed.
+    [SkippableFact]
+    public void ACombinationWhoseStoredShapeHasNotTheBoxOfItsMembersIsRefused()
+    {
+        var computed = ElementMeshes.ComputeFamilyType(WithACombination(storedShapeIsTheFirstMemberOnly: true), 0);
+
+        Assert.Null(computed.Elements);
+        Assert.Equal("saved-state-mismatch", computed.Refusal!.Code);
+        Assert.Equal("element 99999", computed.Refusal.Detail);
+    }
+}

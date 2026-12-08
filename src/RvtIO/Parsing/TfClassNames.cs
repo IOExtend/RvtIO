@@ -23,6 +23,9 @@ internal static class TfClassNames
     internal static int IdOf(string className)
         => Ids.Value.TryGetValue(className, out int id) ? id : throw new KeyNotFoundException($"no Revit 2022 class named {className}");
 
+    /// <summary>The 2022 class id of a name read from a file, which the table may not have.</summary>
+    internal static bool TryIdOf(string className, out int id) => Ids.Value.TryGetValue(className, out id);
+
     /// <summary>The name of a 2022 class id, or null when the table has none.</summary>
     internal static string? NameOf(int classId)
         => TfBlockDeserializer.Schemas.TryGetValue(classId, out var schema) ? schema.Name : null;
