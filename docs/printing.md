@@ -309,6 +309,9 @@ feet, read when it is at least a quarter of a foot. The wire is cut where its sa
 half size around the end, and the arc is drawn again between the two cut points around the same middle vertex
 with the weight recomputed from the new chord, so it bulges more than the part of the saved curve it replaces.
 An end without the flag runs to its saved point.
+Where the view prints the annotation symbol of a device, the same offset vector holds, in paper feet along the x and z
+axes of the device, the point on the symbol the wire starts from. The device is the one the wire's connector names, and the arc is
+drawn again from that point around the same middle vertex.
 The electrical discipline suppresses generated room fills, tags and legends.
 Decoded room schemes, authored tags and placed legends remain available. Medium-detail electrical plans
 print the saved plan linework of lighting fixtures whose placed body bounds intersect the primary
@@ -336,7 +339,7 @@ terminals and sprinklers, are not drawn.
 Straight matchlines without vertical limits use the profiles stored in their sketches. Their annotation
 pen and fitted line pattern are taken from Object Styles. Supported cropped plans trim the profile to
 the saved annotation crop before fitting the dashes. Wire ends attached by an offset shorter than a quarter of a
-foot, the opaque symbol that hides a wire end running to a device centre, home-run
+foot to something without an annotation symbol, the opaque symbol that hides a wire end running to a device centre, home-run
 decorations, circuit tags, type-dependent tag outlines, lighting fixture display in the view depth
 below the primary range, and families without a decoded symbol still need display support.
 

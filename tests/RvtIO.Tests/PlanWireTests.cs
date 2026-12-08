@@ -86,6 +86,62 @@ public class PlanWireTests
 
         Assert.Equal(expectedStart, wire.StartClearance);
         Assert.Equal(endFlag == 1 && offsets && endExtent >= 0.25 ? endExtent : 0, wire.EndClearance);
+        // The x and z components are kept for a device that prints an annotation symbol, however short they are.
+        Assert.Equal(startFlag == 1 && offsets ? (startX, 21.005) : null, wire.StartOffset);
+        Assert.Equal(endFlag == 1 && offsets ? (0.1, 21.005) : null, wire.EndOffset);
+    }
+
+    [Theory]
+    [InlineData(3, 0, "", true)]
+    [InlineData(2, 0, "", true)]
+    [InlineData(3, 1, "", true)]
+    [InlineData(2, 1, "", true)]
+    [InlineData(3, 0, "other connector", false)]
+    [InlineData(3, 0, "no symbol", false)]
+    [InlineData(3, 0, "fine detail", false)]
+    [InlineData(3, 0, "ceiling plan", false)]
+    [InlineData(3, 0, "hidden device", false)]
+    [InlineData(3, 0, "tilted device", false)]
+    [InlineData(3, 0, "huge offset", false)]
+    public void WireAtADeviceSymbolStartsFromTheSavedPointOnThatSymbol(int vertices, int end, string reason, bool moved)
+    {
+        // The device looks north, so its x axis points west. The offset is saved on the paper, and the symbol shows at any
+        // detail level but fine.
+        var symbol = new Internal.PretaggedSymbol([0, 0, 0], [], [], (0, 3));
+        var device = new Element
+        {
+            Id = 2,
+            DeviceSymbol = reason == "no symbol" ? null
+                : new([0, 0, 0], reason == "tilted device" ? [0, 0, 1] : [-1, 0, 0], [0, 0, 1], [0, 1, 0], [symbol]),
+        };
+        var view = new Element { Id = 10 };
+        view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL, "Detail", StorageType.Integer,
+            reason == "fine detail" ? 3 : 2));
+        if (reason == "ceiling plan")
+            view.NativeListFields = new() { [TfClassNames.Key("DBViewPlan", "m_planViewType")] = 2 };
+        (double, double) offset = (reason == "huge offset" ? 1e307 : 0.002, 0.008);
+        int connector = reason == "other connector" ? 1 - end : end;
+        var wire = new Element
+        {
+            Id = 1, SerializedOwnerDbViewId = view.Id, CategoryId = (int)BuiltInCategory.OST_Wire,
+            PlanWire = new PlanWire(vertices == 3 ? [(0, 0), (5, 5), (10, 0)] : [(0, 0), (10, 0)], false,
+                StartOffset: end == 0 ? offset : null, EndOffset: end == 1 ? offset : null),
+            SerializedConnectorGraph = [(connector, 0, [(1, 1 - connector, 1), (2, 1, 1)])],
+        };
+        var data = new RevitFileInfo { Elements = [view, wire, device] };
+        if (reason == "hidden device")
+            data.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view.Id] = [device.Id] };
+        var page = new PdfDocument().AddPage(new(100, 100));
+
+        PlanPrinter.DrawWires(page, RvtDocument.FromInfo(data), view.Id, EmptyContent(), 100, 5, 5);
+
+        var points = System.Text.RegularExpressions.Regex.Matches(page.Content, @"(-?[\d.]+) (-?[\d.]+) [ml]\b");
+        var point = end == 0 ? points[0] : points[^1];
+        double Value(int group) => double.Parse(point.Groups[group].Value, System.Globalization.CultureInfo.InvariantCulture);
+        const double pointsPerMillimetre = 72 / 25.4;
+        double saved = end == 0 ? 5 : 5 + 10 * 3.048;
+        Assert.Equal((moved ? saved - 0.6096 : saved) * pointsPerMillimetre, Value(1), 3);
+        Assert.Equal((moved ? 5 + 2.4384 : 5) * pointsPerMillimetre, Value(2), 3);
     }
 
     [Fact]

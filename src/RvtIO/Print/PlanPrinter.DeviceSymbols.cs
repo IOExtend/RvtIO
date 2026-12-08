@@ -8,15 +8,25 @@ namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
+    // The detail level of a view that shows the annotations of devices. A ceiling plan looks up, and they are kept for
+    // views that look down.
+    private static int? DeviceSymbolDetail(RvtDocument document, int viewId)
+    {
+        var view = document.GetElement(viewId);
+        return view?.NativeListFields?.GetValueOrDefault(TfClassNames.Key("DBViewPlan", "m_planViewType")) == 2
+            ? null : view?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
+    }
+
+    private static bool ShowsAtDetail(Internal.PretaggedSymbol symbol, int detail) =>
+        symbol.Detail is not { } condition
+        || GRepParserV2.CompareSerializedInteger(detail, condition.Comparison, condition.Level);
+
     /// <summary>Draws the annotations of the electrical devices a floor plan shows. They keep their paper size at any
     /// view scale.</summary>
     internal static void DrawDeviceSymbols(PdfPage page, RvtDocument document, int viewId, int levelId,
         PlanContent content, double scale, double originX, double originY)
     {
-        var view = document.GetElement(viewId);
-        // A ceiling plan looks up; the annotations are kept for views that look down.
-        if (view?.NativeListFields?.GetValueOrDefault(TfClassNames.Key("DBViewPlan", "m_planViewType")) == 2
-            || view?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is not int detail) return;
+        if (DeviceSymbolDetail(document, viewId) is not int detail) return;
 
         var range = GetPlanRange(document, levelId, viewId);
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
@@ -31,8 +41,7 @@ public static partial class PlanPrinter
             Point origin = default;
             foreach (var symbol in device.Symbols)
             {
-                if (symbol.Detail is { } condition
-                    && !GRepParserV2.CompareSerializedInteger(detail, condition.Comparison, condition.Level)) continue;
+                if (!ShowsAtDetail(symbol, detail)) continue;
                 // The anchor is a point of the family: it moves and scales with the model.
                 double AnchorAt(int axis) => device.Origin[axis] + symbol.Anchor[0] * device.BasisX[axis]
                     + symbol.Anchor[1] * device.BasisY[axis] + symbol.Anchor[2] * device.BasisZ[axis];

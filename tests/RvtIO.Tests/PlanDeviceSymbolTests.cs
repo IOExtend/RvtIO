@@ -111,6 +111,14 @@ public class PlanDeviceSymbolTests
             element => Assert.Empty(Assert.Single(element.DeviceSymbol!.Symbols).Labels));
         // Air terminals keep annotations in their types too; they are not electrical devices.
         Assert.DoesNotContain(devices, element => element.CategoryId == (int)BuiltInCategory.OST_DuctTerminal);
+
+        // A wire from one of the sensors keeps the point on the symbol it starts from, in paper feet.
+        var wire = document.GetElement(475725)!;
+        Assert.Contains(wire.SerializedConnectorGraph!.Single(connector => connector.Index == 0).Refs,
+            other => other.Id == 438697);
+        Assert.Contains(sensors, sensor => sensor.Id == 438697);
+        Assert.Equal(0.00197, wire.PlanWire!.StartOffset!.Value.X, 5);
+        Assert.Equal(0.00824, wire.PlanWire.StartOffset.Value.Z, 5);
     }
 
     private static RvtDocument Document(double[] normal, PretaggedSymbol symbol, int detail = 2, int level = LevelId)

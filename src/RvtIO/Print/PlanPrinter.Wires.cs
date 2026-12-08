@@ -14,10 +14,18 @@ public static partial class PlanPrinter
         double scale, double originX, double originY, (double X0, double Y0, double X1, double Y1)? clip = null)
     {
         const int category = (int)BuiltInCategory.OST_Wire;
-        if (document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId)?.Contains(category) == true)
+        var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId);
+        if (hiddenCategories?.Contains(category) == true)
             return;
 
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
+        int? detail = DeviceSymbolDetail(document, viewId);
+        // The device whose annotation this view prints, by id.
+        Internal.DeviceSymbolPlacement? Printed(int id) =>
+            detail is int level && document.GetElement(id) is { DeviceSymbol: { } device } element
+            && hidden?.Contains(id) != true
+            && !(element.CategoryId is int own && hiddenCategories?.Contains(own) == true)
+            && device.Symbols.Any(symbol => ShowsAtDetail(symbol, level)) ? device : null;
         PenWidths.TryGetStyle(document, category, false, out int pen, out int rgb);
         double width = PenWidths.TryAnnotationWidth(document, pen, out double saved) ? saved : 0.1;
         var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
@@ -30,10 +38,13 @@ public static partial class PlanPrinter
                 continue;
 
             var points = wire.Points.Select(Paper).ToArray();
+            var start = AtDeviceSymbol(Printed, element, 0, wire.StartOffset, points[0]);
+            var end = AtDeviceSymbol(Printed, element, 1, wire.EndOffset, points[^1]);
             var path = points.Length == 3
                 ? WireSpline(points[0], points[1], points[2], wire.Circular,
-                    wire.StartClearance * FeetToMillimetres / scale, wire.EndClearance * FeetToMillimetres / scale)
-                : points;
+                    wire.StartClearance * FeetToMillimetres / scale, wire.EndClearance * FeetToMillimetres / scale,
+                    start, end)
+                : [start ?? points[0], end ?? points[^1]];
             if (clip is { } bounds)
             {
                 foreach (var visible in WirePathsInCrop(path, bounds))
@@ -70,22 +81,44 @@ public static partial class PlanPrinter
         bool Inside(Point p) => p.X >= clip.X0 && p.Y >= clip.Y0 && p.X <= clip.X1 && p.Y <= clip.Y1;
     }
 
+    /// <summary>The page point an end starts from when it follows a device whose annotation symbol the view prints: Revit
+    /// saves it with the wire, on the paper, along the axes of the device. Null for any other end.</summary>
+    private static Point? AtDeviceSymbol(Func<int, Internal.DeviceSymbolPlacement?> printed, Element wire, int end,
+        (double X, double Z)? offset, Point saved)
+    {
+        // A point a quarter of a paper foot from its device is on no symbol.
+        if (offset is not { } along || !(Math.Abs(along.X) < 0.25 && Math.Abs(along.Z) < 0.25)
+            || wire.SerializedConnectorGraph is not { } connectors) return null;
+        foreach (var connector in connectors)
+        {
+            if (connector.Index != end) continue;
+            foreach (var other in connector.Refs)
+                // The z axis of the device points away from its face; only a device whose x axis is level is read.
+                if (other.Id != wire.Id && printed(other.Id) is { } device && Math.Abs(device.BasisX[2]) < 1e-6)
+                    return (saved.X + (along.X * device.BasisX[0] + along.Z * device.BasisZ[0]) * FeetToMillimetres,
+                        saved.Y + (along.X * device.BasisX[1] + along.Z * device.BasisZ[1]) * FeetToMillimetres);
+        }
+        return null;
+    }
+
     /// <param name="startClearance">Half extent in paper millimetres of the device symbol at <paramref name="a"/>; the wire
     /// starts where the saved curve leaves that square. Zero keeps the saved point.</param>
     /// <param name="endClearance">The same at <paramref name="c"/>.</param>
+    /// <param name="startAt">The point on a device symbol the wire starts from instead; it replaces the clearance.</param>
+    /// <param name="endAt">The same at <paramref name="c"/>.</param>
     internal static IReadOnlyList<Point> WireSpline(Point a, Point b, Point c, bool circular,
-        double startClearance = 0, double endClearance = 0)
+        double startClearance = 0, double endClearance = 0, Point? startAt = null, Point? endAt = null)
     {
         // An arc wire is emitted as a degree-two rational spline. The middle saved vertex is its control point;
         // the circular flag weights that control by the cosine of the starting tangent against the chord.
         double weight = WireWeight(a, b, c, circular);
-        if (startClearance > 0 || endClearance > 0)
+        if (startClearance > 0 || endClearance > 0 || startAt != null || endAt != null)
         {
             // An end attached to a device stops at its symbol. Revit cuts the saved curve where it leaves the square around
             // that end, then draws the arc between the two cut points around the same control vertex, so the new arc
             // bulges more than the part of the saved curve it replaces.
-            var start = startClearance > 0 ? CurveExit(a, b, c, weight, startClearance) : a;
-            var end = endClearance > 0 ? CurveExit(c, b, a, weight, endClearance) : c;
+            var start = startAt ?? (startClearance > 0 ? CurveExit(a, b, c, weight, startClearance) : a);
+            var end = endAt ?? (endClearance > 0 ? CurveExit(c, b, a, weight, endClearance) : c);
             (a, c) = (start, end);
             weight = WireWeight(a, b, c, circular);
         }
