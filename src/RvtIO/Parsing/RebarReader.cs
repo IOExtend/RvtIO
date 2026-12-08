@@ -304,6 +304,8 @@ internal static partial class RebarReader
                     {
                         HiddenCategories = ViewCategoryFilterReader.Read(walker, view, out _),
                         CategoryProjection = ViewProjectionStyleReader.Category(walker, view, (int)BuiltInCategory.OST_StructuralColumns),
+                        StickProjection = ViewProjectionStyleReader.Category(walker, view,
+                            (int)BuiltInCategory.OST_StructuralColumnStickSymbols),
                         ElementProjections = ViewProjectionStyleReader.Elements(walker, view),
                     });
                 return;

@@ -11,6 +11,7 @@ internal sealed record GraphicalColumnSchedule(int[] LevelIds, IReadOnlySet<int>
     internal int DetailLevel { get; init; }
     internal IReadOnlySet<int>? HiddenCategories { get; init; }
     internal ProjectionLineStyle CategoryProjection { get; init; }
+    internal ProjectionLineStyle StickProjection { get; init; }
     internal IReadOnlyDictionary<int, ProjectionLineStyle>? ElementProjections { get; init; }
     internal sealed record Position(int Grid0Id, int Grid1Id, double Offset0, double Offset1, int[] ColumnIds);
     internal readonly record struct TextStyle(double CapHeight, bool Bold, int FontId = 0, bool Italic = false);

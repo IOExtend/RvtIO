@@ -54,6 +54,10 @@ public static partial class SheetComposer
         PenWidths.TryGetStyle(document, columnCategory, false, out int projectionPen, out int columnRgb, out int linePattern);
         var categoryStyle = new ProjectionLineStyle(projectionPen, columnRgb, linePattern).WithOverrides(schedule.CategoryProjection);
         var categoryStroke = ResolveColumnStroke(categoryStyle);
+        const int stickCategory = (int)BuiltInCategory.OST_StructuralColumnStickSymbols;
+        ProjectionLineStyle? stickStyle = PenWidths.TryGetStyle(document, stickCategory, false, out int stickPen,
+            out int stickRgb, out int stickPattern)
+            ? new ProjectionLineStyle(stickPen, stickRgb, stickPattern).WithOverrides(schedule.StickProjection) : null;
         var tangentStyle = new ProjectionLineStyle(2, 0x7f7f7f, null);
         var tangentStroke = ResolveColumnStroke(tangentStyle, 0.18);
         var levelFont = ResolveFont(schedule.LevelText);
@@ -143,8 +147,13 @@ public static partial class SheetComposer
                             double upper = Math.Min(high, box[5] * scale);
                             if (width > 0 && upper > lower)
                             {
-                                DrawColumn(column, x - width / 2, y + lower, width, upper - lower);
-                                DrawFamilyLines(column, box, x, y, lower, upper);
+                                if (stickStyle is { } stick && DrawsAsStick(column))
+                                    DrawStick(column, stick, x, y + lower, y + upper);
+                                else
+                                {
+                                    DrawColumn(column, x - width / 2, y + lower, width, upper - lower);
+                                    DrawFamilyLines(column, box, x, y, lower, upper);
+                                }
                             }
                         }
                         if (tags != null)
@@ -222,8 +231,25 @@ public static partial class SheetComposer
             if (tangentDashes.Length > 0) page.ResetDash();
         }
 
+        // A coarse schedule draws a steel column whose family takes its symbol from the project as one line, with the
+        // pen of the Stick Symbols subcategory.
+        bool DrawsAsStick(Element column) => schedule.DetailLevel == 1
+            && CompactFamilyInstanceFacts.Get("fi:famSymbolicRepType", column, id => document.GetElement(id)) == 1
+            && CompactFamilyInstanceFacts.Get("fi:famStructMaterialType", column, id => document.GetElement(id)) == 1;
+
+        void DrawStick(Element column, ProjectionLineStyle style, double x, double lower, double upper)
+        {
+            if (schedule.HiddenCategories?.Contains(stickCategory) == true) return;
+            var elementStyle = schedule.ElementProjections?.GetValueOrDefault(column.Id) ?? default;
+            var (width, ink, dashes) = ResolveColumnStroke(style.WithOverrides(elementStyle));
+            if (dashes.Length > 0)
+                page.SetDashPoints(LinePatterns.FitEndpointDashes((upper - lower) * 72 / 25.4, dashes));
+            page.DrawLine(x, lower, x, upper, width, ink);
+            if (dashes.Length > 0) page.ResetDash();
+        }
+
         // The family draws lines of its own on the side the schedule looks at, along the model y axis, such as the
-        // hidden web. A coarse schedule stands for each column with its symbol instead, so it has no such lines.
+        // hidden web. A coarse schedule has no such lines.
         void DrawFamilyLines(Element column, double[] box, double centre, double origin, double lower, double upper)
         {
             if (schedule.DetailLevel < 2) return;
