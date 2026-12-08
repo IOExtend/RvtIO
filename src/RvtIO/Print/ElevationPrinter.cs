@@ -3435,7 +3435,8 @@ public static partial class ElevationPrinter
                     if (extent.Overrides == 0x30)
                         bottom += (extent.FreeEnd - extent.FreeEnd3d!.Value) * FeetToMillimetres;
                 }
-                else if (sectionAnnotationCrop is { } annotation)
+                else if (sectionAnnotationCrop is { } annotation
+                    && !(fineSection && extent == null && sectionCrop != null))
                 {
                     bottom = Math.Max(bottom, annotation.Y0);
                     top = Math.Min(top, annotation.Y1);
@@ -3445,7 +3446,8 @@ public static partial class ElevationPrinter
                     bottom = Math.Max(bottom, elevationBounds.Y0);
                     top = Math.Min(top, elevationBounds.Y1);
                 }
-                else if (croppedDefault && sectionCrop is { } modelBounds)
+                // Model extents keep the model crop margin when the annotation crop is active, as the levels do.
+                else if ((croppedDefault || sectionAnnotationCrop.HasValue) && sectionCrop is { } modelBounds)
                 {
                     double margin = ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * (viewportScale ?? viewScale);
                     bottom = Math.Max(bottom, modelBounds.Y0 - margin);

@@ -10341,6 +10341,37 @@ public class ElevationPrinterTests
         Assert.Equal(expectedTop * FeetToMillimetres, line.Top, 6);
     }
 
+    // The annotation offsets here are 0.01 ft on paper, far inside the model crop margin of 43/512 ft.
+    [Theory]
+    [InlineData(50, -5.19921875, 9.19921875)]
+    [InlineData(25, -3.099609375, 7.099609375)]
+    [InlineData(100, -2, 6)]
+    public void Collect_KeepsTheModelCropMarginForADefaultGridOfAFineSectionWithAnAnnotationCrop(int scale,
+        double bottom, double top)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -1, 5, 5, true);
+        view.ViewAnnotationCropActive = true;
+        view.ViewAnnotationCrop = (0.01, 0.01, 0.01, 0.01);
+        var wall = QuadWall(600, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);
+        var grid = new Element
+        {
+            Id = 602, Name = "A", CategoryId = (int)BuiltInCategory.OST_Grids, TypeId = 101,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [5, 2, 0], EndPoint = [15, 2, 0] },
+            GridPlane = new GridPlaneData([-5, -20, 10, 20], [5, 2, 0], [1, 0, 0], [0, 0, 1]),
+        };
+        var gridHead = new Element { Id = 111, FamilyName = "M_Grid Head - Circle", BoundingBox = [-0.02, -0.02, 0, 0.02, 0.02, 0] };
+        var document = Document(view, wall, grid, gridHead);
+        document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead> { [101] = new(111, 2) };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: scale)!;
+
+        var line = Assert.Single(content.NativeGrids!).Value;
+        Assert.Equal(bottom * FeetToMillimetres, line.Bottom, 4);
+        Assert.Equal(top * FeetToMillimetres, line.Top, 4);
+    }
+
     [Theory]
     [InlineData(4, true, true)]
     [InlineData(8, true, true)]
