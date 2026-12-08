@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Reflection;
 using System.Text;
+using System.Text.Json.Nodes;
 using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -437,6 +438,73 @@ public class FamilyTypeProgramTests
         var codes = AssertSame(prepared, [(Visible, 0)], [(Visible, 1)]);
 
         Assert.Equal(["", "unsupported-construct"], codes);
+    }
+
+    // The halves of this circle of 0.1 meet above and below the path, so it reaches furthest to the side in the middle of each
+    // half: three facets stop at 0.866 of the way. An arc of the path and a mitre are judged by the arcs, however they are cut.
+    [SkippableTheory]
+    [InlineData(3)]
+    [InlineData(6)]
+    public void HowFarAProfileReachesDoesNotDependOnItsFacets(int facets)
+    {
+        var model = SyntheticSweep.Oriented(1, new FamilyStep(0, 1), 1);
+        var round = Assert.Single(model.Sweeps);
+        round = SyntheticSweep.CutAs(round, round.RingSteps, facets);
+        // The same profile along a leg that turns a right angle after the length of a parameter.
+        int far = model.Variables.Count;
+        var start = round.Path[0];
+        var cornered = model with
+        {
+            Variables = [.. model.Variables, new(SyntheticSweep.Start[0] + 0.5, false), new(SyntheticSweep.Start[2] + 1, true)],
+            Equations = [.. model.Equations, new([new(far, 1), new(start.X, -1)], SyntheticSweep.Reach, 1, 0.5, 1)],
+            Sweeps = [round with
+            {
+                Turn = null, Path = [start, start with { X = far }, start with { X = far, Z = far + 1 }], Steps = [new(0, 1), new(2, 1)],
+            }],
+        };
+
+        (long, double)[] Type(double bend, double leg) =>
+            [(SyntheticSweep.Bend, bend), (SyntheticSweep.SweepAngle, 1), (SyntheticSweep.Reach, leg)];
+        var bent = AssertSame(Prepared(model with { Sweeps = [round] }), Type(0.101, 0), Type(0.092, 0));
+        var mitred = AssertSame(Prepared(cornered), Type(0.6, 0.101), Type(0.6, 0.092));
+
+        Assert.Equal(["", "degenerate-geometry", "", "degenerate-geometry"], [.. bent, .. mitred]);
+    }
+
+    // Data of a program written before there were sweeps has no list of them, for the family or for one loaded into it.
+    [SkippableFact]
+    public void DataWithoutAListOfSweepsIsComputedAsInCSharp()
+    {
+        var box = Model(SyntheticFamily.Leaf());
+        var shape = new NestedShape
+        {
+            Link = new(999, 1, 5, new Dictionary<long, long>()), Model = box,
+            Formulas = new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>
+            {
+                [Width] = new(Width, StorageType.Double, null, false, new(3)), [Height] = new(Height, StorageType.Double, null, false, new(2)),
+            }, []),
+            TypeValues = new Dictionary<long, double> { [Width] = 3, [Height] = 2 },
+        };
+        var placement = new FamilyPlacement(80, 61, 61, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null);
+        var stored = FamilyNested.Faces(new NestedSolution(shape, [.. box.Variables.Select(variable => variable.Stored)], [0, 0, 0]), placement)
+            .ToDictionary(face => (face.ElementId, face.Key), face => face.Face);
+        var host = Prepared(box);
+        var prepared = host with
+        {
+            Model = box with { Placements = [placement] }, Elements = [.. host.Elements!, 80],
+            Nested = new Dictionary<int, NestedPlacementState> { [80] = new(shape, stored) },
+        };
+        var records = SyntheticFamily.Leaf() with { Symbols = [new FamilySymbolRecord(61, 999, [], new Dictionary<int, FamilyLocalPlane>())] };
+        var values = new Dictionary<long, double> { [Width] = 5, [Height] = 4 };
+        var expected = ElementMeshes.ComputeShape(prepared, records, values, MaterialOf, 0);
+        Assert.Null(expected.Refusal);
+        var (data, _) =FamilyTypeProgram.Describe(prepared, records, [values], MaterialOf, IsMaterial, Scale, 0);
+        var before = JsonNode.Parse(data)!;
+        Assert.True(before["model"]!.AsObject().Remove("sweeps"));
+        Assert.True(Assert.Single(before["shapes"]!.AsArray())!.AsObject().Remove("sweeps"));
+
+        Assert.Equal(1, Compare([expected], Run(before.ToJsonString()), "synthetic", prepared));
+        Assert.Contains(expected.Elements!, element => element.ElementId == 80 && element.Meshes.Count > 0);
     }
 
     // An imported drawing is hundreds of thousands of triangles: a page holds them compressed.

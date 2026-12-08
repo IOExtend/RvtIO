@@ -505,13 +505,19 @@
     const profile = sweepProfile(sweep, positions, 0).map((outline) => outline.points);
     if (!outlinesHold(profile, sweepProfile(sweep, stored, 0).map((outline) => outline.points))) return false;
 
+    // How far the profile reaches is read at its corners and at the quarter points of its arcs, where an arc goes furthest
+    // along an axis: the facets it is cut into may stop short of that. An arc is [u, v, radius, way, start, quarters, facets].
+    const quartered = sweep.arcs === null ? sweep
+      : { ...sweep, arcs: sweep.arcs.map((loop) => loop.map((arc) => (arc === null ? null : [...arc.slice(0, 6), arc[5]]))) };
+    const points = sweepProfile(quartered, positions, 0).flatMap((outline) => outline.points);
+
     // An arc of the path has a radius, and no point of the profile is further from its centre than that. One that turns through
     // an angle of a type turns some, and no more than half a turn: past that the torus meets itself.
     const bends = sweep.bends ?? [];
     for (const ring of ringsOf(sweep, positions)) {
       if (!(ring.radius > TOLERANCE && Number.isFinite(ring.radius))
         || !(ring.angle > TOLERANCE && ring.angle <= Math.PI + TOLERANCE)
-        || profile.flat().some(([a]) => !(ring.radius - ring.q * a > TOLERANCE))) return false;
+        || points.some(([a]) => !(ring.radius - ring.q * a > TOLERANCE))) return false;
     }
     // The path of an arc that is all of it has no legs.
     if (sweep.turn) return true;
@@ -529,7 +535,7 @@
       // The path itself too: past its mitres a profile to one side reaches forward along a segment turned round.
       if (!(length > TOLERANCE)) return false;
       const box = [Infinity, Infinity, -Infinity, -Infinity];
-      for (const point of profile.flat()) {
+      for (const point of points) {
         const from = sweepEnd(sweep, positions, segment, true, point);
         const to = sweepEnd(sweep, positions, segment, false, point);
         if (!goes(from[axis], to[axis])) return false;
@@ -1639,7 +1645,11 @@
     // The numbers that are not finite are written as their text.
     const data = JSON.parse(json, (key, value) =>
       value === 'NaN' || value === 'Infinity' || value === '-Infinity' ? Number(value) : value);
-    const { model, shapes, facets, scale } = data;
+    const { facets, scale } = data;
+    // Data written before there were sweeps has no list of them, for the family or for one loaded into it.
+    const withSweeps = (written) => ({ ...written, sweeps: written.sweeps ?? [] });
+    const model = withSweeps(data.model);
+    const shapes = data.shapes.map(withSweeps);
     const materials = new Set(data.materials);
     const extrusions = new Map(model.extrusions.map((extrusion) => [extrusion.id, extrusion]));
     const revolutions = new Map(model.revolutions.map((revolution) => [revolution.id, revolution]));

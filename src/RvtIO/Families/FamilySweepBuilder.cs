@@ -159,7 +159,14 @@ internal static class FamilySweepBuilder
         var profile = Profile(sweep, positions, 0).Select(outline => outline.Points).ToList();
         if (!FamilyContourChecks.OutlinesHold(profile, [.. Profile(sweep, stored, 0).Select(outline => outline.Points)])) return false;
 
-        var points = profile.SelectMany(loop => loop).ToList();
+        // How far the profile reaches is read at its corners and at the quarter points of its arcs, where an arc goes furthest
+        // along an axis: the facets it is cut into may stop short of that.
+        var quartered = sweep.Arcs == null ? sweep : sweep with
+        {
+            Arcs = [.. sweep.Arcs.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(arc =>
+                arc is { } own ? own with { Facets = own.Quarters } : arc)])],
+        };
+        var points = Profile(quartered, positions, 0).SelectMany(outline => outline.Points).ToList();
         // An arc of the path has a radius, and no point of the profile is further from its centre than that. One that turns through
         // an angle of a type turns some, and no more than half a turn: past that the torus meets itself.
         foreach (var ring in Rings(sweep, positions))
