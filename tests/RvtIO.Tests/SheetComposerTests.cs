@@ -828,6 +828,65 @@ public class SheetComposerTests
         }
     }
 
+    [SkippableTheory]
+    [InlineData(0, 0, 0)]
+    [InlineData(0.5, 0.5, 0.5)]
+    [InlineData(1, 1, 1)]
+    [InlineData(1, 1, 0)]
+    public void Render_AnchoredNoteSitsOnItsPoint(double side, double level, double alignment)
+    {
+        if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+        static double Feet(double millimetres) => millimetres / FeetToMillimetres;
+        // A box 60 mm wide and 10 mm tall on the point 100 mm, 100 mm.
+        var note = new RevitFileInfo.PlanNote("Note", 10, Feet(100), Feet(100), Feet(60), Feet(10), false, false, false,
+            0, 71, false, [], 0, 0, 100) { Anchor = new(side, level, alignment) };
+
+        Assert.True(PlanPrinter.DrawTextNote(page, RvtDocument.FromInfo(new RevitFileInfo()), note,
+            feet => feet * FeetToMillimetres, feet => feet * FeetToMillimetres));
+
+        const double size = 10 * 25.4 / 72;
+        double x = 100 - side * 60 + alignment * (60 - page.MeasureText("Note", size));
+        double baseline = 100 + level * 10 - size * font.Ascent / font.UnitsPerEm;
+        string[] text = Assert.Single(page.Content.Split('\n'), line => line.Contains(" Td ", StringComparison.Ordinal))
+            .Split(' ');
+        int move = Array.IndexOf(text, "Td");
+        Assert.Equal(x * 72 / 25.4, double.Parse(text[move - 2], CultureInfo.InvariantCulture), 2);
+        Assert.Equal(baseline * 72 / 25.4, double.Parse(text[move - 1], CultureInfo.InvariantCulture), 2);
+    }
+
+    [SkippableTheory]
+    [InlineData("nothing", true)]
+    [InlineData("element", false)]
+    [InlineData("text notes", false)]
+    [InlineData("note style category", false)]
+    public void Render_PlanNotesLeaveOutWhatTheViewHides(string hidden, bool printed)
+    {
+        if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+        const int viewId = 5, noteId = 100, styleCategory = 71;
+        var info = new RevitFileInfo
+        {
+            PlanNotes = new Dictionary<int, List<RevitFileInfo.PlanNote>>
+            {
+                [viewId] = [new("Note", 10, 0.5, 0.5, 0.2, 0.05, false, false, false, 0, styleCategory, false, [], 0, 0,
+                    noteId) { Anchor = new(0, 0, 0) }],
+            },
+        };
+        if (hidden == "element") info.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = [noteId] };
+        else if (hidden != "nothing")
+            info.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+            {
+                [viewId] = [hidden == "text notes" ? (int)BuiltInCategory.OST_TextNotes : styleCategory],
+            };
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], 0, 0, 1, 1, true);
+        var content = new PlanPrinter.PlanContent([], [], [], [], [], [], [], [], [], [], [], 0, 0, 304.8, 304.8);
+
+        PlanPrinter.DrawPlanNotes(page, RvtDocument.FromInfo(info), viewId, crop, content, 10, 0, 0);
+
+        Assert.Equal(printed, page.Content.Contains(" Tj", StringComparison.Ordinal));
+    }
+
     [SkippableFact]
     public void Render_CenteredNoteMaskCoversOnlyTheLaidOutText()
     {

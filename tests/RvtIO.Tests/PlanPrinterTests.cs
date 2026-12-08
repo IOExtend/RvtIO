@@ -4079,6 +4079,25 @@ public class PlanPrinterTests
     }
 
     [Fact]
+    public void WrapPlanNoteText_CountsTheSpacesAParagraphStartsWith()
+    {
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        const double size = 3;
+        double width = page.MeasureText("Spread footing (F)", size) + page.MeasureText(" ", size) / 2;
+
+        Assert.Equal(["Spread footing (F)"],
+            PlanPrinter.WrapPlanNoteText(page, "Spread footing (F)", size, width, wrap: true));
+        Assert.Equal([" Spread footing", "(F)"],
+            PlanPrinter.WrapPlanNoteText(page, " Spread footing (F)", size, width, wrap: true));
+        // A first word too wide for the line stays on it rather than leaving an empty line before it.
+        Assert.Equal(["  Spread", "footing"],
+            PlanPrinter.WrapPlanNoteText(page, "  Spread footing", size, page.MeasureText("footing", size), wrap: true));
+        // A caller that splits long words never cuts a word that fits because of the indent.
+        Assert.Equal(["footing"], PlanPrinter.WrapPlanNoteText(page, "  footing", size,
+            page.MeasureText("footing", size), wrap: true, breakLongWords: true));
+    }
+
+    [Fact]
     public void WrapDraftingNoteText_PreservesSpacesWithinAnAuthoredLine()
     {
         Assert.Equal(["aa  bb", "cc", "", "next"],

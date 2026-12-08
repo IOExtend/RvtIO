@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using RvtIO.BuiltIns;
 using RvtIO.Model;
 using RvtIO.Pdf;
 
@@ -17,8 +18,12 @@ public static partial class PlanPrinter
         double X(double feet) => (feet * FeetToMillimetres - content.MinX) / scale + originX;
         double Y(double feet) => (feet * FeetToMillimetres - content.MinY) / scale + originY;
 
+        var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId);
+        if (hiddenCategories?.Contains((int)BuiltInCategory.OST_TextNotes) == true) return;
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
         foreach (var note in notes)
-            DrawTextNote(page, document, note, X, Y);
+            if (hidden?.Contains(note.ElementId) != true && hiddenCategories?.Contains(note.CategoryId) != true)
+                DrawTextNote(page, document, note, X, Y);
     }
 
     internal static bool DrawTextNote(PdfPage page, RvtDocument document, RevitFileInfo.PlanNote note,
@@ -28,6 +33,11 @@ public static partial class PlanPrinter
         if (note.DraftingAnchor is { } anchor)
         {
             DrawHorizontalDraftingNote(page, document, note, anchor, font, toX, toY);
+            return true;
+        }
+        if (note.Anchor is { } placed)
+        {
+            DrawAnchoredNote(page, document, note, placed, font, toX, toY);
             return true;
         }
         (double X, double Y) Point(double[] feet) => (toX(feet[0]), toY(feet[1]));
@@ -76,6 +86,43 @@ public static partial class PlanPrinter
             if (note.Underlined) page.DrawTextUnderline(lines[i], x, lineY, size, alignment, note.Bold);
         }
         return true;
+    }
+
+    private static void DrawAnchoredNote(PdfPage page, RvtDocument document, RevitFileInfo.PlanNote note,
+        RevitFileInfo.NoteAnchor anchor, PdfTrueTypeFont font, Func<double, double> toX, Func<double, double> toY)
+    {
+        double size = note.FontPoints * 25.4 / 72;
+        double width = note.WidthFeet * FeetToMillimetres, height = note.HeightFeet * FeetToMillimetres;
+        if (note.Bold) page.Owner.BoldFont ??= PdfFonts.TryFindBold();
+        var textFont = (note.Bold ? page.Owner.BoldFont : null) ?? font;
+        double ascent = size * textFont.Ascent / textFont.UnitsPerEm;
+        var lines = WrapPlanNoteText(page, note.Text, size, width, note.Wrap, note.Bold);
+        double pitch = height / lines.Count;
+        // The saved box may still have room for a wrapped line.
+        double fontPitch = size * (textFont.Ascent - textFont.Descent + Math.Max(0, textFont.LineGap)) / textFont.UnitsPerEm;
+        if (fontPitch > 0) pitch = Math.Min(pitch, fontPitch);
+        double left = toX(note.X) - anchor.Side * width, top = toY(note.Y) + anchor.Level * height;
+
+        double pen = PlanAnnotationWidth(document, note.CategoryId, 0.1);
+        foreach (var leader in note.Leaders)
+            DrawPlanNoteLeader(page, Point(leader.End), Point(leader.Elbow), Point(leader.Anchor),
+                note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, note.ArrowFilled, pen);
+        if (note.HasBorder)
+        {
+            double padding = note.PaddingFeet * FeetToMillimetres;
+            page.DrawRectangle(left - padding, top - height - padding, width + 2 * padding, height + 2 * padding, pen);
+        }
+        for (int i = 0; i < lines.Count; i++)
+        {
+            double lineWidth = page.MeasureText(lines[i], size, note.Bold);
+            double x = left + anchor.Alignment * (width - lineWidth), lineTop = top - i * pitch;
+            if (note.Opaque && lineWidth > 0) page.DrawRectangle(x, lineTop - pitch, lineWidth, pitch, 0, 1);
+            page.DrawStyledText(lines[i], x, lineTop - ascent, size, PdfTextAlignment.Left, 0, note.Bold);
+            if (note.Underlined)
+                page.DrawTextUnderline(lines[i], x, lineTop - ascent, size, PdfTextAlignment.Left, note.Bold);
+        }
+
+        (double X, double Y) Point(double[] feet) => (toX(feet[0]), toY(feet[1]));
     }
 
     private static void DrawHorizontalDraftingNote(PdfPage page, RvtDocument document,
@@ -156,13 +203,15 @@ public static partial class PlanPrinter
                 lines.Add(paragraph);
                 continue;
             }
-            string line = "";
+            // The spaces a paragraph starts with take up room on its first line. Callers that split long words keep
+            // them out, so that the indent never cuts the first word.
+            string line = breakLongWords ? "" : paragraph[..(paragraph.Length - paragraph.TrimStart(' ').Length)];
             var words = paragraph.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             for (int i = 0; i < words.Length; i++)
             {
                 // The space after a word counts toward the saved wrapping width.
                 string token = i == words.Length - 1 ? words[i] : words[i] + " ";
-                if (line.Length > 0 && page.MeasureText(line + token, size, useBold) > width)
+                if (!string.IsNullOrWhiteSpace(line) && page.MeasureText(line + token, size, useBold) > width)
                 {
                     lines.Add(line.TrimEnd());
                     line = token;

@@ -373,7 +373,12 @@ namespace RvtIO.Model
             internal DraftingNoteAnchor? DraftingAnchor { get; init; }
             internal bool RegularArial { get; init; }
             internal bool ArrowFilled { get; init; }
+            internal NoteAnchor? Anchor { get; init; }
         }
+
+        /// <summary>Where a note's box sits on its saved point and how its lines align, each from 0 to 1: left to
+        /// right, top to bottom, left to right.</summary>
+        internal sealed record NoteAnchor(double Side, double Level, double Alignment);
 
         internal sealed record SpatialNoteLayout(double[] Origin, double[] Base, double[] Up, bool RightAligned,
             bool RegularArial = false);

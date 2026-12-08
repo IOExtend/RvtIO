@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Added
 
+- Print horizontal text notes whose anchor or alignment was not supported before, such as a centered title under a
+  detail or the heading of a legend. They were left out. Spaces at the start of a note line now count toward its
+  wrapping width.
 - Print the annotation symbols of electrical devices on floor plans, such as switches, sensors and receptacles, with
   their letters. The devices were missing their symbols before.
 - Start wires from the point of a device symbol that is saved with them. They ran to the centre of the device before.

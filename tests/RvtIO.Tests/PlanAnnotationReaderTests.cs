@@ -509,6 +509,56 @@ public class PlanAnnotationReaderTests
         Assert.Equal(expected, note.SpatialLayout!.RegularArial);
     }
 
+    [Theory]
+    [InlineData("DBViewLegend", 0x2281, 1, 0.5, 0, 0.5)]
+    [InlineData("DBViewLegend", 0x2302, 1, 1, 0, 1)]
+    [InlineData("DBViewAnonDrafting", 0x281, 0, 0.5, 0, 0.5)]
+    [InlineData("DBViewAnonDrafting", 0x881, 0, 0.5, 1, 0.5)]
+    [InlineData("DBViewAnonDrafting", 0x900, 1, 1, 1, 0)]
+    [InlineData("DBViewPlan", 0x2481, 0, 0.5, 0.5, 0.5)]
+    [InlineData("DBViewAnonDrafting", 0x440, 0, 0, 0.5, 0)] // bold, so not the plain drafting layout
+    public void Note_OfAnotherHorizontalFormatIsPlacedFromItsFlags(string viewClass, int flags, int noWrapping,
+        double side, double level, double alignment)
+    {
+        var state = Notes();
+        state.NativeRootClassNames[View] = viewClass;
+        Int(state, Note, "3928:m_flags", flags);
+        Int(state, Note, "3928:m_bNoWrapping", noWrapping);
+        Int(state, NoteStyle, "625:m_bBold", 1);
+
+        var note = Assert.Single(ElementBuilder.ReadPlanNotes(state)[(int)View]);
+
+        Assert.Equal(new RevitFileInfo.NoteAnchor(side, level, alignment), note.Anchor);
+        Assert.True(note.Bold);
+        Assert.Null(note.DraftingLayout);
+        Assert.Null(note.DraftingAnchor);
+    }
+
+    [Theory]
+    [InlineData("DBViewLegend", 0x2281, 1, false)] // italic
+    [InlineData("DBViewLegend", 0x2281, 0, true)] // turned
+    [InlineData("DBViewSchedule", 0x2281, 0, false)]
+    [InlineData("DBViewLegend", 0x2282, 0, false)] // lines aligned against the side
+    [InlineData("DBViewLegend", 0x22C1, 0, false)] // two sides
+    [InlineData("DBViewLegend", 0x2681, 0, false)] // two levels
+    [InlineData("DBViewLegend", 0x3281, 0, false)] // a bit the format does not have
+    public void Note_OfAnotherFormatThatIsNotPlaceableIsLeftOut(string viewClass, int flags, int italic, bool turned)
+    {
+        var state = Notes();
+        state.NativeRootClassNames[View] = viewClass;
+        Int(state, Note, "3928:m_flags", flags);
+        Int(state, NoteStyle, "625:m_bItalic", italic);
+        if (turned)
+        {
+            Real(state, Note, "3928:m_baseVec@0", 0);
+            Real(state, Note, "3928:m_baseVec@1", 1);
+            Real(state, Note, "3928:m_upVec@0", -1);
+            Real(state, Note, "3928:m_upVec@1", 0);
+        }
+
+        Assert.Empty(ElementBuilder.ReadPlanNotes(state));
+    }
+
     [Fact]
     public void Note_SheetReadsCenteredBoldHeading()
     {

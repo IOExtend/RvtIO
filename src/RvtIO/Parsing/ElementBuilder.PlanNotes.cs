@@ -37,6 +37,7 @@ internal static partial class ElementBuilder
                     StringComparison.OrdinalIgnoreCase);
             bool regularArial = horizontal && regularArialFont;
             (double Angle, bool Centered, bool Bottom)? draftingLayout = null;
+            RevitFileInfo.NoteAnchor? anchor = null;
             bool centered = false, bold = false;
             if (viewClass is "DBView3d" or "DBViewSection")
             {
@@ -60,11 +61,11 @@ internal static partial class ElementBuilder
                     centered = true;
                     bold = style.Fields.GetValueOrDefault("625:m_bBold") == 1;
                 }
-                else if (viewClass == "DBViewAnonDrafting" && horizontal && flags is 0x840 or 0x440 or 0x502)
+                else if (viewClass == "DBViewAnonDrafting" && horizontal && flags is 0x840 or 0x440 or 0x502
+                    && style.Fields.GetValueOrDefault("625:m_bBold") == 0
+                    && style.Fields.GetValueOrDefault("625:m_bItalic") == 0
+                    && style.Fields.GetValueOrDefault("3931:m_textBoxVisibility") == 0)
                 {
-                    if (style.Fields.GetValueOrDefault("625:m_bBold") != 0
-                        || style.Fields.GetValueOrDefault("625:m_bItalic") != 0
-                        || style.Fields.GetValueOrDefault("3931:m_textBoxVisibility") != 0) continue;
                     int pen = style.Ints.FirstOrDefault(p => p.ParamId == (int)BuiltInParameter.LINE_PEN).Value;
                     draftingAnchor = new(flags == 0x840, flags == 0x502, regularArial, pen);
                 }
@@ -74,7 +75,9 @@ internal static partial class ElementBuilder
                     || style.Fields.GetValueOrDefault("625:m_bBold") != 0
                     || style.Fields.GetValueOrDefault("625:m_bItalic") != 0
                     || style.Fields.GetValueOrDefault("625:m_bUnderline") != 0)
-                    continue;
+                {
+                    if (!TryAnchor()) continue;
+                }
                 else
                 {
                     int background = style.Fields.GetValueOrDefault("625:m_background", -1);
@@ -83,18 +86,15 @@ internal static partial class ElementBuilder
                         // The horizontal legend formats anchor at top left, bottom left or bottom centre.
                         if (flags != 0x240)
                         {
-                            if (text.Text.Contains('\n')) continue;
-                            draftingLayout = (0, flags == 0x881, true);
+                            if (!text.Text.Contains('\n')) draftingLayout = (0, flags == 0x881, true);
+                            else if (!TryAnchor()) continue;
                         }
                     }
-                    else
-                    {
-                        // The unwrapped drafting formats anchor at top left or at the centre.
-                        if (flags is not (0x240 or 0x481) || background != 1 || text.Text.Contains('\n')
-                            || !(Math.Abs(bx * bx + by * by - 1) < 1e-8 && Math.Abs(ux + by) < 1e-8 && Math.Abs(uy - bx) < 1e-8))
-                            continue;
+                    // The unwrapped drafting formats anchor at top left or at the centre.
+                    else if (flags is 0x240 or 0x481 && background == 1 && !text.Text.Contains('\n')
+                        && Math.Abs(bx * bx + by * by - 1) < 1e-8 && Math.Abs(ux + by) < 1e-8 && Math.Abs(uy - bx) < 1e-8)
                         draftingLayout = (Math.Atan2(by, bx), flags == 0x481, false);
-                    }
+                    else if (!TryAnchor()) continue;
                 }
             }
             double x = numbers.GetValueOrDefault("3928:m_orig@0", double.NaN);
@@ -129,8 +129,25 @@ internal static partial class ElementBuilder
                 arrowSize, arrowAngle, (int)id, draftingLayout, centered, bold, note.PlanNoteUnderlined)
             {
                 SpatialLayout = spatialLayout, DraftingAnchor = draftingAnchor, RegularArial = regularArial,
-                ArrowFilled = arrowFilled,
+                ArrowFilled = arrowFilled, Anchor = anchor,
             });
+
+            // A horizontal note of any other saved format is placed from its flags: which side and which level of its
+            // box sit on the saved point (0x40, 0x80, 0x100 and 0x200, 0x400, 0x800), and how its lines align (1 centre,
+            // 2 right). The lines are left aligned or aligned like the side. 0x2000 does not move the text.
+            bool TryAnchor()
+            {
+                int side = (flags & 0x1C0) switch { 0x40 => 0, 0x80 => 1, 0x100 => 2, _ => -1 };
+                int level = (flags & 0xE00) switch { 0x200 => 0, 0x400 => 1, 0x800 => 2, _ => -1 };
+                int align = flags & 3;
+                if (!horizontal || side < 0 || level < 0 || (flags & ~0x2FC3) != 0 || align != 0 && align != side
+                    || viewClass is not ("DBViewPlan" or "DBViewDrafting" or "DBViewAnonDrafting" or "DBViewLegend")
+                    || style.Fields.GetValueOrDefault("625:m_bItalic") != 0)
+                    return false;
+                anchor = new(side / 2d, level / 2d, align / 2d);
+                bold = style.Fields.GetValueOrDefault("625:m_bBold") == 1;
+                return true;
+            }
 
             double[]? StoredVector(string name)
             {

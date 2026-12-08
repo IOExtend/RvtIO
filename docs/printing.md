@@ -157,6 +157,10 @@ their opaque backgrounds and uniform RTF underlining. Sheet-owned detail curves 
 row of the finest scale (the row nearest to 1:1) and round caps. Supported centered sheet notes use their saved alignment and bold style, and their
 opaque background follows the text laid out on the page.
 
+The other horizontal notes of plans, drafting views, legends and sheets, unless italic, are placed from their saved
+anchor: the left, center or right side and the top, middle or bottom of the note box. Their lines are left aligned
+or aligned like that side, and they keep wrapping, bold and underline, frames, backgrounds and leaders.
+
 Legend family instances with a saved paper-scale placement use their stored outlines and label previews.
 A solid filled region prints when its closed sketch and the matching inked edges are available. The
 structural sample's legend prints its rebar tag, grid head, spot elevation and view title this way.
