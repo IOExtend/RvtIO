@@ -1741,21 +1741,22 @@ public static partial class ElevationPrinter
                     projected += a.X * b.Y - b.X * a.Y;
                 }
                 bool roundServiceFront = shadedRoundService && Project(face.Normal, D, 1) < -1e-9;
-                // Every facet of a round column that faces the view takes part in the facet-joint rule: the joints between
-                // them stay unlinked and only the joint where the surface turns away from the view inks, as its silhouette.
-                bool roundColumnFront = cylinderPatch && categoryId == (int)BuiltInCategory.OST_StructuralColumns
-                    && Project(face.Normal, D, 1) < -1e-9;
                 // A small planar sash or sill face still carries a visible edge in a fine section.
                 bool fineWindowFace = opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Windows
                     && face.PlaneSurface && facing > 1 - 1e-9;
                 bool fineEquipmentFace = fineOverviewEquipment && face.PlaneSurface && facing > 1 - 1e-9;
-                // With consistent colours a flat face does not ink its smooth join with a round, so each facet of the
-                // round that faces the view stays in, however narrow: the joint where it turns away is the silhouette.
-                bool consistentRoundFront = consistentColors && surface.HasValue && Project(face.Normal, D, 1) < -1e-9;
+                // Every facet of a round part of a structural member that faces the view takes part in the facet-joint
+                // rule, however narrow or steeply seen: the joints between them stay unlinked and only the joint where the
+                // surface turns away from the view inks, as its silhouette. Without the steep facets a round pile prints
+                // narrower than it is. With consistent colours this holds for every category, as a flat face there does
+                // not ink its smooth join with a round.
+                bool roundFront = (consistentColors || categoryId is (int)BuiltInCategory.OST_StructuralFoundation
+                        or (int)BuiltInCategory.OST_StructuralColumns or (int)BuiltInCategory.OST_StructuralFraming)
+                    && surface.HasValue && Project(face.Normal, D, 1) < -1e-9;
                 // The end of a thin-walled member is its section, drawn however little of the sheet its walls cover.
                 bool framingEnd = categoryId == (int)BuiltInCategory.OST_StructuralFraming && face.PlaneSurface
                     && Project(face.Normal, D, 1) < -1 + 1e-9;
-                bool fineFace = ruledFurniture || roundServiceFront || roundColumnFront || consistentRoundFront
+                bool fineFace = ruledFurniture || roundServiceFront || roundFront
                     || fineFixtureCylinder || fineWindowFace || framingEnd
                     || visibleEquipment && face.PlaneSurface
                     || fineEquipmentFace

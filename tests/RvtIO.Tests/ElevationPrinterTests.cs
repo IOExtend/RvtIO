@@ -15052,7 +15052,13 @@ public class ElevationPrinterTests
     [InlineData(false)]
     // The file gives the two halves of a cylinder parameters that differ in the last bit.
     [InlineData(true)]
-    public void Collect_InksARoundColumnAtItsFullWidthWhenTheFacetsBesideTheSilhouetteTurnSteeply(bool halvesDifferInTheLastBit)
+    // A pile, and members that place the facets of their family symbol instead of keeping their own faces.
+    [InlineData(false, BuiltInCategory.OST_StructuralFoundation)]
+    [InlineData(false, BuiltInCategory.OST_StructuralFoundation, true)]
+    [InlineData(false, BuiltInCategory.OST_StructuralFraming, true)]
+    public void Collect_InksARoundMemberAtItsFullWidthWhenTheFacetsBesideTheSilhouetteTurnSteeply(
+        bool halvesDifferInTheLastBit, BuiltInCategory category = BuiltInCategory.OST_StructuralColumns,
+        bool placed = false)
     {
         // A column of twelve facets, joints every 30 degrees, seen along the x axis: the silhouette joints lie at 90 and
         // 270 degrees, between facets turned only 15 degrees from the view plane. The joints between the facets and
@@ -15073,6 +15079,10 @@ public class ElevationPrinterTests
                 AnalyticCylinderOrigin = [x, y, 0], AnalyticCylinderAxis = [0, 0, 1],
                 AnalyticCylinderReferenceDirection = [1, 0, 0], AnalyticCylinderRadius = radius,
             });
+            if (!placed) continue;
+            facets[i].MeshMarker = facets[i].SourceFace;
+            facets[i].SourceFace = 0;
+            facets[i].CurvedSurface = false;
         }
         BrFace Half(int marker, double angle, double halfRadius) => new()
         {
@@ -15089,9 +15099,9 @@ public class ElevationPrinterTests
             MeshNodes = [new GeometryNode(16, 0, [Half(19, 0, radius),
                 Half(20, Math.PI, halvesDifferInTheLastBit ? Math.BitIncrement(radius) : radius)], 5)],
         };
-        var column = new Element { Id = 901, CategoryId = (int)BuiltInCategory.OST_StructuralColumns, Geometry = geometry };
+        var member = new Element { Id = 901, CategoryId = (int)category, Geometry = geometry };
 
-        var content = ElevationPrinter.Collect(Document(view, column), "section", planeView: view)!;
+        var content = ElevationPrinter.Collect(Document(view, member), "section", planeView: view)!;
 
         var lines = content.Edges.Where(edge => Math.Abs(edge.X1 - edge.X2) < 1e-6).Select(edge => Math.Round(edge.X1, 3))
             .Distinct().Order().ToArray();

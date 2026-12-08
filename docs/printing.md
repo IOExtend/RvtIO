@@ -677,9 +677,10 @@ one, and with it the only stroke. A joint between two flat facets of one curved 
 (the two halves of a cylinder are one surface), so it inks only where the surface turns away from the viewer.
 The curved patches of an element's own cylinders are not projected, except those of piles and columns: the
 face a patch was cut from marks the surface it belongs to, as the mesh marker of a placed facet does, so a pile
-inks as the two silhouettes of its cylinder. Every facet of a column that faces the view takes part, however steeply
-it turns from the view plane, so that the joint where the surface turns away is found at the full width of the column;
-the two halves of a cylinder are one surface even when the file stores their radius and origin differing in the last bit.
+inks as the two silhouettes of its cylinder. Every facet of a round part of a structural foundation, column or framing
+member that faces the view takes part, however narrow and however steeply it turns from the view plane, so that the
+joint where the surface turns away is found at the full width of the part; the two halves of a cylinder are one surface
+even when the file stores their radius and origin differing in the last bit.
 In patterned elevations with cast shadows, a round pile entirely between the view planes uses the tangents of
 its saved analytic cylinder when both caps match it. The pile has one continuous fill and a shadow receiver
 at the cylinder axis depth, so adjacent facets leave no seams in either fill.

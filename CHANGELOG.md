@@ -316,6 +316,8 @@ API between minor releases.
 - Swing the door symbol of a plan through a quarter circle in every wall direction: where the door had no symbol of its own to print, half of the wall directions drew the other three quarters, a near circle around the hinge.
 - Draw the electrical equipment of plans as seen from above, and in electrical plans the light fixtures whose families have no plan symbol, as the reference does: panels, transformers and exit signs were missing.
 - Ink the outline of a narrow rounded corner in a Consistent Colors section, as the reference does: facets too small to be drawn left a thin steel member without its top and bottom lines.
+- Print round piles and the rounded parts of structural framing at their full width in elevations and sections, as the
+  reference does. The facets beside the silhouette were left out, so a round pile printed narrower than it is.
 - Print the surface pattern of a round column that a join or a cut changed, as the reference does: such a column stayed blank. In an overview section the cut pattern of a layered wall now uses the same thin pen as that of a single-layer wall.
 - Keep a sheet with slanted hatching drawable at high zoom: each slanted hatch tile was as long as the page, for which viewers built on MuPDF tried to allocate gigabytes and failed.
 - Print the fixed texts of a view title family, such as a note that a detail has no scale, and print an italic Arial text of a title block or view title in Arial Italic, as the reference does: the view title texts were missing and italic texts printed upright.
