@@ -185,13 +185,14 @@ internal static class FamilyRelationReader
     }
 
     /// <summary>A reader with <c>profile</c> set reads the document of a loaded profile family, for which the file has no
-    /// elements: every record of its block is of it.</summary>
+    /// elements: it takes every record of its block but those that name another family, whose document can have the same
+    /// block number.</summary>
     private sealed class Reader(RootStorage root, IReadOnlyDictionary<int, Element> elements, ElementIdMap? ids,
         long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, int block, bool profile = false)
     {
         private IReadOnlyList<LoadedFamily>? _links;
-        private readonly Dictionary<int, (FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops)>
-            _profiles = [];
+        private readonly Dictionary<(int Block, long OwnerId),
+            (FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops)> _profiles = [];
         private readonly Dictionary<int, Record> _own = [];
         private readonly Dictionary<int, Record> _symbols = [];
         private readonly Dictionary<int, long> _styleTypes = [];
@@ -995,9 +996,10 @@ internal static class FamilyRelationReader
                 throw new Unread($"profile family of sweep {sweep} has no document of its own");
             try
             {
-                if (!_profiles.TryGetValue(link.Block, out var family))
-                    _profiles.Add(link.Block, family = new Reader(root, new Dictionary<int, Element>(), null, link.OwnerId, currentCopies,
-                        link.Block, profile: true).ReadProfile());
+                // Two documents can have the same block number.
+                if (!_profiles.TryGetValue((link.Block, link.OwnerId), out var family))
+                    _profiles.Add((link.Block, link.OwnerId), family = new Reader(root, new Dictionary<int, Element>(), null,
+                        link.OwnerId, currentCopies, link.Block, profile: true).ReadProfile());
                 return (family, link);
             }
             catch (Exception ex) when (ex is RvtWriteRefusedException or Unread || MalformedInput.Is(ex))
