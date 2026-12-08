@@ -258,6 +258,7 @@ public class ElevationPrinterTests
             return PdfTestContent.Read(ViewPrinter.Render(document, [900]));
         }
 
+        Assert.Contains("1 J\n", Print(null));
         Assert.NotEqual(Print(null), Print(20));
         Assert.Equal(Print(null), Print(30));
         // Nothing exists in the view's phase yet: the view still prints its page.
@@ -10282,6 +10283,8 @@ public class ElevationPrinterTests
     [InlineData(32, true, false)]
     [InlineData(4, true, true, BuiltInCategory.OST_StairsRailing)]
     [InlineData(4, true, true, BuiltInCategory.OST_RailingTopRail)]
+    [InlineData(4, true, true, BuiltInCategory.OST_StairsRuns)]
+    [InlineData(4, true, true, BuiltInCategory.OST_StairsRailingBaluster)]
     [InlineData(4, true, true, BuiltInCategory.OST_GenericModel)]
     [InlineData(4, false, false, BuiltInCategory.OST_GenericModel)]
     public void DrawContent_FadesEngineeringContextOnlyInHiddenLineSections(int discipline, bool hiddenLine, bool faded,
@@ -11303,13 +11306,16 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Collect_HidesWhatStandsBehindACutSlabWithAnOpeningInAnEngineeringSection(bool detail)
+    [InlineData(true, 4, true)]
+    [InlineData(false, 4, true)]
+    [InlineData(true, 1, false)]
+    [InlineData(false, 1, false)]
+    public void Collect_HidesWhatStandsBehindACutSlabWithAnOpeningInAnEngineeringSection(bool detail, int discipline,
+        bool hidden)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
-        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
         var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 3, 3, true);
         view.ViewCrop = crop;
         var slab = new Element
@@ -11332,7 +11338,7 @@ public class ElevationPrinterTests
 
         var edges = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_StairsRailing).ToList();
         Assert.NotEmpty(edges);
-        Assert.Equal(0, edges.Min(edge => Math.Min(edge.Y1, edge.Y2)), 6);
+        Assert.Equal(hidden ? 0 : -0.5 * FeetToMillimetres, edges.Min(edge => Math.Min(edge.Y1, edge.Y2)), 6);
     }
 
     private static GeometryData ZoneBox(double bottom, double top, double a, double b)

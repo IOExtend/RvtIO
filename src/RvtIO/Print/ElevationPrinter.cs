@@ -6107,6 +6107,7 @@ public static partial class ElevationPrinter
         double offsetX = (paper.WidthMillimetres - (content.MaxX - content.MinX) / scale - LabelMarginMillimetres) / 2;
         double offsetY = (paper.HeightMillimetres - (content.MaxY - content.MinY) / scale) / 2;
         PdfPage page = pdf.AddPage(paper);
+        page.RoundLineCaps = true;
         if (!string.IsNullOrEmpty(view.Name)) page.OutlineTitle = view.Name;
         if (options.DrawFrame)
         {
@@ -7485,7 +7486,8 @@ public static partial class ElevationPrinter
             or (int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_StairsRailing
             or (int)BuiltInCategory.OST_StairsTrisers;
 
-    // A shaded view also fades its generic models; an unshaded one still lets them hide what is behind them.
+    // Generic models fade with the rest of the background. They stop hiding what is behind them only where services
+    // show through the context.
     private static bool IsShadedElectricalBackground(int categoryId) =>
         IsElectricalViewBackground(categoryId) || categoryId == (int)BuiltInCategory.OST_GenericModel;
 

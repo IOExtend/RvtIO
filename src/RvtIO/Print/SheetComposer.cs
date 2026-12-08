@@ -190,6 +190,7 @@ public static partial class SheetComposer
         }
         else
             page2 = pdf.AddPage(page);
+        page2.RoundLineCaps = true;
         // The bookmark of the page, as Revit names separate files: "<number> - <name>".
         if (sheet.LookupParameter(BuiltInParameter.SHEET_NUMBER)?.Value is string sheetNumber
             && sheetNumber.Length > 0)

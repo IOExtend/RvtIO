@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- End every printed line with a round cap, as Revit's PDF export does: line ends and corners close, and the short strokes
+  of a hatch read as dots of the right size.
 - Draw the center lines of pipes in Fine sections and elevations in their saved line style, and a cross on a pipe seen
   end-on, as long each way as its nominal diameter. A shaded view prints the line over a pipe as a hairline.
 - Print the cut pattern of a footing's material in a Coarse detail section too.

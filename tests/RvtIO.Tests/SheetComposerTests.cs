@@ -900,7 +900,8 @@ public class SheetComposerTests
         using var stream = new MemoryStream();
         pdf.Save(stream);
 
-        Assert.Contains($"{scale} 0 0 {scale} {translation} cm", PdfTestContent.Read(stream.ToArray()));
+        // The page strokes with round caps from its first operator, as Revit's PDF export does.
+        Assert.Contains($"{scale} 0 0 {scale} {translation} cm\n1 J\n", PdfTestContent.Read(stream.ToArray()));
     }
 
     [Fact]

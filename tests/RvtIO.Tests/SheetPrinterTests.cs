@@ -78,6 +78,7 @@ public class SheetPrinterTests
         PdfPage page = Assert.Single(pdf.Pages);
         Assert.Equal(PdfPageSize.A4, page.Size);
         Assert.Equal(297, page.Size.HeightMillimetres);
+        Assert.True(page.RoundLineCaps);
     }
 
     [Fact]

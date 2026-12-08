@@ -2459,6 +2459,7 @@ public static partial class PlanPrinter
         }
         var layout = ComputePageLayout(document, levelId, scale, options, phaseViewId, collected);
         PdfPage page = pdf.AddPage(layout.Paper);
+        page.RoundLineCaps = true;
         DrawPlanSurface(new PdfPlanCanvas(page), document, layout, title, options, phaseViewId);
     }
 

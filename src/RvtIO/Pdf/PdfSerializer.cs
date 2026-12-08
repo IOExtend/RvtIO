@@ -179,7 +179,7 @@ internal static class PdfSerializer
                 + resources + $" /Contents {ContentId(i)} 0 R >>\n");
             EndObject();
 
-            string operators = page.Content;
+            string operators = page.RoundLineCaps ? "1 J\n" + page.Content : page.Content;
             if (page.PaperFit is { } fit)
             {
                 string transform = FormattableString.Invariant(

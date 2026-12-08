@@ -5665,6 +5665,7 @@ public class PlanPrinterTests
         string content = Content(pdf);
 
         Assert.Contains(" re B", content);
+        Assert.True(Assert.Single(pdf.Pages).RoundLineCaps);
     }
 
     [Fact]

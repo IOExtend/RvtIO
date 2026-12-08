@@ -277,6 +277,9 @@ public sealed class PdfPage
 
     internal (double Scale, double OffsetXPoints, double OffsetYPoints)? PaperFit { get; set; }
 
+    // Revit's PDF export strokes every line with round caps, so a printed page does too.
+    internal bool RoundLineCaps { get; set; }
+
     /// <summary>The bookmark title of the page (the sheet number and name, the view name): null for no bookmark.
     /// Pages with a title appear in the document outline, one bookmark per page in page order.</summary>
     public string? OutlineTitle { get; set; }
