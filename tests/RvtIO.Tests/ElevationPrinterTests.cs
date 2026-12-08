@@ -7472,6 +7472,18 @@ public class ElevationPrinterTests
     }
 
     [Fact]
+    public void PaintOrder_PaintsATurnedFaceUnderTheFacingFaceThatSetItsDepth()
+    {
+        List<(double X, double Y)> Ring() => [(0, 0), (1, 0), (1, 1)];
+        var front = (Ring(), 2.0, true);
+        var back = (Ring(), 1.0, false);
+
+        var painted = ElevationPrinter.PaintOrder([front, back], [(1, false), (1, false)], new HashSet<int> { 1 });
+
+        Assert.Equal([back.Item1, front.Item1], painted.Select(face => face.Points), ReferenceEqualityComparer.Instance);
+    }
+
+    [Fact]
     public void PaintOrder_KeepsTheFacesTurnedAwayOfEachSolidBehindItsFacingFacesOnly()
     {
         List<(double X, double Y)> Ring() => [(0, 0), (1, 0), (1, 1)];

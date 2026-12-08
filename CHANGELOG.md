@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Keep the surface pattern of a wall that runs at an angle to an elevation: its far side no longer paints over the
+  side towards the view.
 - Keep the edges of a round body that its own facets used to hide in a section or elevation, such as the ribs of a
   flexible duct and the end of a wall light.
 - Fade the generic models of a shaded electrical section or elevation with the rest of the building, instead of drawing

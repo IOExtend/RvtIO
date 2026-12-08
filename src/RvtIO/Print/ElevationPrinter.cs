@@ -6412,7 +6412,8 @@ public static partial class ElevationPrinter
     /// back of its own opaque solid, behind every face of that solid that faces the view, so it takes the depth of
     /// the solid's farthest face. The average depth of its corners can lie nearer than the faces in front of it (an
     /// inclined flange face whose outline carries many vertices at one end), and the turned face would paint over them.
-    /// Equal depths keep their collection order.</summary>
+    /// At one depth such a face still paints first, under the face of its solid that set the depth; otherwise equal
+    /// depths keep their collection order.</summary>
     internal static List<(List<(double X, double Y)> Points, double Depth, bool Outline)> PaintOrder(
         IReadOnlyList<(List<(double X, double Y)> Points, double Depth, bool Outline)> faces,
         IReadOnlyList<(int ElementId, bool Transparent)> owners, IReadOnlySet<int> turnedAway)
@@ -6428,6 +6429,7 @@ public static partial class ElevationPrinter
                 if (!owners[index].Transparent) depths[index] = farthest[owners[index].ElementId];
         }
         return Enumerable.Range(0, faces.Count).OrderByDescending(index => depths[index])
+            .ThenByDescending(index => turnedAway.Contains(index) && !owners[index].Transparent)
             .Select(index => faces[index]).ToList();
     }
 
