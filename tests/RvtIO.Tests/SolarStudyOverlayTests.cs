@@ -364,7 +364,7 @@ public class SolarStudyOverlayTests
         Assert.Equal(2, Regex.Matches(BoundaryDateLabels(), @"\(Mar 18\) Tj").Count);
 
     [Fact]
-    public void LabelsTheStudyDatesInGlobalizationInvariantMode()
+    public async Task LabelsTheStudyDatesInGlobalizationInvariantMode()
     {
         // The mode is fixed when a process starts, so the test assembly runs again and StartupHook draws the labels.
         string tests = typeof(SolarStudyOverlayTests).Assembly.Location;
@@ -377,11 +377,11 @@ public class SolarStudyOverlayTests
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        Assert.True(process.WaitForExit(120_000), "The process did not end within two minutes.");
-        Task.WaitAll(output, error);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        await process.WaitForExitAsync(timeout.Token);
 
-        Assert.True(process.ExitCode == 0, error.Result);
-        Assert.Equal(2, Regex.Matches(output.Result, @"\(Mar 18\) Tj").Count);
+        Assert.True(process.ExitCode == 0, await error);
+        Assert.Equal(2, Regex.Matches(await output, @"\(Mar 18\) Tj").Count);
     }
 
     internal static string BoundaryDateLabels()
