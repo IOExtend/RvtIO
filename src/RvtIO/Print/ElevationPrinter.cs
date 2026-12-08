@@ -688,10 +688,11 @@ public static partial class ElevationPrinter
             ? CollectCableCarriers(document, H, V, D, viewPlaneDepth, conduitFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
-        // Medium and Fine sections keep the duct bodies and put the diagonals on the end of each duct they cut.
-        var ductCrosses = !hideModel && cut && viewDetail is 2 or 3 && farClipDepth is double crossFar
-            ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, crossFar, viewportScale ?? viewScale,
-                hiddenElements, hiddenCategories, crossesOnly: true)
+        // Medium and Fine sections keep the duct bodies, but a duct seen end on shows its end and its symbol, and a
+        // cable tray they cut does the same.
+        var ductEnds = !hideModel && cut && viewDetail is 2 or 3
+            ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, farClipDepth ?? double.PositiveInfinity,
+                viewportScale ?? viewScale, hiddenElements, hiddenCategories, endsOnly: true)
             : null;
         var pipeCenterLines = !hideModel && !stairsOnly && viewDetail == 3
             ? CollectPipeCenterLines(document, H, V, D, viewPlaneDepth, farClipDepth ?? double.PositiveInfinity,
@@ -1081,7 +1082,7 @@ public static partial class ElevationPrinter
                 }
                 continue;
             }
-            var ductCap = electricalDucts?.Caps.GetValueOrDefault(element.Id);
+            var ductCap = (electricalDucts ?? ductEnds)?.Caps.GetValueOrDefault(element.Id);
             // A column, a framing member or a cable tray fitting has the geometry of the detail level the view is drawn
             // at, not its Fine one.
             var levelGeometry = viewDetail == 2 ? element.MediumGeometry : null;
@@ -1122,10 +1123,12 @@ public static partial class ElevationPrinter
                 && PlacedSiteElement(element))
                 foreach (var jog in jogs!)
                     jogEdges.AddRange(CollectJogSolidEdges(geometry, categoryId, H, V, D, jog, viewPlaneDepth, farClipDepth));
-            // These projection-only families stay whole where the section passes through their geometry.
-            bool projectWholeFamily = overviewSection && opaqueSection
-                && categoryId is ((int)BuiltInCategory.OST_SpecialityEquipment or (int)BuiltInCategory.OST_FurnitureSystems)
-                && element.RootClassIs("FamilyInstance")
+            // These projection-only families and the ducts of a Medium or Fine section stay whole where the section
+            // passes through their geometry.
+            bool projectWhole = (overviewSection && opaqueSection
+                    && categoryId is ((int)BuiltInCategory.OST_SpecialityEquipment or (int)BuiltInCategory.OST_FurnitureSystems)
+                    && element.RootClassIs("FamilyInstance")
+                    || ductEnds != null && categoryId == (int)BuiltInCategory.OST_DuctCurves)
                 && PenWidths.NeverCuts(document, categoryId) && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
             bool fineEquipmentMesh = regularFineSection && categoryId == (int)BuiltInCategory.OST_SpecialityEquipment
                 && element.RootClassIs("FamilyInstance");
@@ -1567,7 +1570,7 @@ public static partial class ElevationPrinter
                 // below, next to the face they were carved from.
                 List<(double[] A, double[] B)>? chords = null;
                 bool cutRoofOpeningFace = splitRoofCut && face.InnerVertices is { Count: > 0 };
-                if (cut && !projectWholeFamily && !replaceCurtainCut && planeOrigin.Length == 3 && (facing <= 0.5 || cutRoofOpeningFace))
+                if (cut && !projectWhole && !replaceCurtainCut && planeOrigin.Length == 3 && (facing <= 0.5 || cutRoofOpeningFace))
                     chords = cutFaceOpenings
                         ? CutFaceChords(face, corners, planeOrigin, D)
                         : CutChords(corners, planeOrigin, D);
@@ -1623,7 +1626,9 @@ public static partial class ElevationPrinter
                     var mask = foreground.Select(point => (X: Project(point, H, 1), Y: Project(point, V, 1))).ToList();
                     if (mask.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(mask)) >= 2000) terrainForeground.Add(mask);
                 }
-                if (!projectWholeFamily && (cut || visibleEquipment || drawTerrainCut || shadedElectricalView) && planeOrigin.Length == 3)
+                // A duct end is already on the plane or behind it, where rounding must not clip it away.
+                if (!projectWhole && ductCap == null && (cut || visibleEquipment || drawTerrainCut || shadedElectricalView)
+                    && planeOrigin.Length == 3)
                 {
                     corners = ClipBehind(corners, planeOrigin, D);
                     if (corners.Count < 3) continue;
@@ -2048,9 +2053,9 @@ public static partial class ElevationPrinter
                             glazedFace ? fillPatternWidth : 0.1));
                 }
                 // A saved opening is both a paint hole and a source of projection edges.
-                var bodyOpenings = (overviewFurnitureMesh || projectWholeFamily) && PlacedSiteElement(element) && outline
+                var bodyOpenings = (overviewFurnitureMesh || projectWhole) && PlacedSiteElement(element) && outline
                     && face.PlaneSurface && face.InnerVertices is { Count: > 0 } bodyHoles
-                    ? ProjectOpeningEdges(bodyHoles, wallProfile: false, clipAtNearPlane: !projectWholeFamily).ToList() : null;
+                    ? ProjectOpeningEdges(bodyHoles, wallProfile: false, clipAtNearPlane: !projectWhole).ToList() : null;
                 var wallOpeningEdges = patternedOverviewElevation && categoryId == (int)BuiltInCategory.OST_Walls
                     && PlacedSiteElement(element) && outline && face.PlaneSurface && Project(face.Normal, D, 1) < -1e-9
                     && face.InnerVertices is { Count: > 0 } wallHoles
@@ -2857,7 +2862,7 @@ public static partial class ElevationPrinter
             opaqueFineSection: opaqueFineSection,
             patternedOverviewElevation: patternedOverviewElevation, elevationFloorCuts: elevationFloorCuts,
             curtainHost: keepCurtainCategories ? id => document.GetElement(id)?.SerializedCurtainHostId : null,
-            ruledCovers: ruledCovers);
+            ruledCovers: ruledCovers, ductEndCaps: ductEnds?.Caps);
         if (keepStairDepths)
         {
             var stairEdges = occluded.Where(edge => IsStairBodyCategory(edge.CategoryId) && !edge.IsCut)
@@ -3543,9 +3548,11 @@ public static partial class ElevationPrinter
         if (electricalPipes?.Edges is { Count: > 0 } pipeEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
-        if ((electricalDucts ?? ductCrosses)?.Edges is { Count: > 0 } ductEdges)
+        // An engineering view shows its ducts through the building; other sections hide what lies behind it.
+        if ((electricalDucts ?? ductEnds)?.Edges is { Count: > 0 } ductEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, ductEdges, keepWindowJambs: false,
-                ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
+                ignoreArchitecturalContext: electricalDucts != null || engineeringSection,
+                mechanicalThroughContext: shadedElectricalView));
         if (pipeCenterLines is { Count: > 0 })
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeCenterLines, keepWindowJambs: false,
                 mechanicalThroughContext: shadedElectricalView));
@@ -3817,7 +3824,7 @@ public static partial class ElevationPrinter
                             is (int)BuiltInCategory.OST_ConduitFitting or (int)BuiltInCategory.OST_ConduitDrop
                                 or (int)BuiltInCategory.OST_ConduitRiseDrop or (int)BuiltInCategory.OST_CableTrayDrop
                                 or (int)BuiltInCategory.OST_CableTrayRiseDrop
-                        || electricalDucts?.Caps.ContainsKey(faceOccluders[index].ElementId) == true))
+                        || (electricalDucts ?? ductEnds)?.Caps.ContainsKey(faceOccluders[index].ElementId) == true))
                 .OrderBy(item => item.Foreground).ThenByDescending(item => item.Face.Depth)
                 .Select(item => item.Face).ToList()
             : PaintOrder(faces, faceOccluders.Select(owner => (owner.ElementId, owner.Transparent)).ToList(), turnedAwayFaces);
@@ -4634,7 +4641,8 @@ public static partial class ElevationPrinter
         bool patternedOverviewElevation = false, IReadOnlyList<List<(double X, double Y)>>? elevationFloorCuts = null,
         IReadOnlyDictionary<CollectedEdge, HashSet<int>>? analyticEdgeFaces = null, Func<int, int?>? curtainHost = null,
         double? roofInsertCutDepth = null,
-        IReadOnlyDictionary<int, List<OcclusionFacet>>? ruledCovers = null)
+        IReadOnlyDictionary<int, List<OcclusionFacet>>? ruledCovers = null,
+        IReadOnlyDictionary<int, GeometryData>? ductEndCaps = null)
     {
         const int Cells = 128;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
@@ -4884,6 +4892,10 @@ public static partial class ElevationPrinter
                     && farDepth < lineDepth - 1) return false;
                 var cover = faceOccluders[f];
                 int elementId = cover.ElementId, categoryId = cover.CategoryId;
+                // A duct end draws no outline of its own, so a line that coincides with it, such as the outline of the
+                // fitting behind, stays.
+                if (ductEndCaps?.ContainsKey(elementId) == true && DistToPolygon(x, y, faces[f].Points) <= 0.5)
+                    return false;
                 if (curtainHost != null && !edge.IsCut && IsCurtainComponent(edge.CategoryId)
                     && curtainHost(source.ElementId) is > 0 and int host)
                 {

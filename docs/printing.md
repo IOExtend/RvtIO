@@ -798,17 +798,24 @@ nor clip their edges.
 In Coarse electrical elevations, straight ducts parallel to the view plane print their saved axes.
 End-on rectangular ducts use the decoded face at the near end or at the view plane when the duct
 crosses it. The corresponding Rise
-or Drop style inks the rectangle and its diagonal marks. For the supported default symbols, a
-resolved connector direction supplies the second diagonal. Duct fittings use their saved Coarse
+or Drop line style inks the rectangle and its diagonal marks. The system type that a duct stores names
+the marks: both diagonals for a cross, one for a slash or a backslash, none for No Symbol or an
+outline. The filled variants print without their fill. A duct whose symbol is missing or is another
+shape, such as a wye, gets one diagonal, and the second one when its connectors have a resolved flow
+direction. Duct fittings use their saved Coarse
 strokes and projection styles, clipped to the view planes. Verified connections to right-angle elbows
 and horizontal taps set axis endpoints from the saved fitting annotation size. Vertical taps with a
 rectangular branch draw from the host axis using the saved branch width and fitting length.
 Flexible ducts in these views use the Hermite spline of their saved drive curve, with the
 Flex Ducts projection pen. The spline follows the near and far planes of the view and its
 projected strokes remain visible through the halftone architectural context.
-Medium and Fine sections keep the bodies and mark the cut end of a rectangular duct with its diagonals. The
-cut end of a cable tray prints its outline and both diagonals in the line style and color of the tray's rise
-symbol subcategory.
+Medium and Fine sections keep the bodies, except that a rectangular duct seen end on shows its end, filled
+like any other face, with the same rectangle and marks, whether the section cuts it or it lies beyond. A line
+that coincides with the outline of that end, such as the outline of the fitting behind, still prints. A section
+does not cut ducts, so one that the section plane passes through keeps its whole body. The cut end of a cable
+tray prints its end, its outline and both diagonals in the line style and color of the tray's rise symbol
+subcategory. Outside mechanical and electrical views, the building in front hides these marks. The dashed
+hidden lines that Revit draws for a duct behind another duct are not printed.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than their pens (in an elevation the mean of the projection pens of their
@@ -3306,7 +3313,8 @@ residual is not missing geometry in most places:
   examined, not all of them. On S206 solid strokes beyond the plane had lain on the reference's dashed level line. On
   M601 and A2 they had run a point or two beside a heavy reference stroke, with our own stroke for it still there.
   On E301 they had also crossed its hatches and gray fills. The square duct sections that the reference fills gray on
-  E301 now print white: their gray came from geometry beyond the plane. No sample has an opening, a windowed detail
+  E301 then printed white, their gray having come from geometry beyond the plane; Medium and Fine sections have since
+  filled the duct ends themselves. No sample has an opening, a windowed detail
   or a round shaft across a far plane, and no sample view clips with a line; unit tests cover those paths.
   Measured later with the compensated gray error at 100 dpi, the far side's flag also decides for a stored mode 0: a
   detail section no longer prints the parapet and cornice at the far end of a long building above its roof, one detail

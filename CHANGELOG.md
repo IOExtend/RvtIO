@@ -23,6 +23,9 @@ API between minor releases.
 - Fade saved door symbols and window plan lines in Hidden Line mechanical and electrical plans, like the rest of the
   architecture. They printed black before.
 - Print elevation markers that open several views, and those that open none. Both were missing before.
+- Mark the end of a rectangular duct seen end on in a section with the symbol of its system type, a cross or a slash,
+  and fill it like other faces. Medium and Fine sections left cut duct and cable tray ends white, did not mark the ducts
+  beyond the section and cut away the near side of a duct running along it.
 - Place the labels of a turned elevation marker on the sides it was turned to, and take the sheet and detail number
   of an elevation from its viewport on a sheet. A placed view could show a dash before.
 - Draw the edges where the section box of a saved 3D view cuts a flat face. Ducts and other elements cut by the box
@@ -90,8 +93,7 @@ API between minor releases.
   the ribs of a flexible duct and the end of a wall light.
 - Fade the generic models of a shaded electrical section or elevation with the rest of the building, instead of drawing
   them in black over a gray fill.
-- Put the diagonals on a rectangular duct that a Medium or Fine section cuts: one, or both when the duct's flow is
-  assigned.
+- Put the diagonals on a rectangular duct that a Medium or Fine section cuts.
 - Draw both sides of an upright round post of a generic model family in sections and details, also when the family
   models the post along one of its other axes and stands it up with the placement.
 - Give the text of a dimension type with an opaque background a white box, so that lines behind it do not show through,

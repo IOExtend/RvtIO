@@ -11094,16 +11094,16 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(2, true, 0, false, 1)]
-    [InlineData(3, true, 0, false, 1)]
-    [InlineData(3, true, 1, false, 2)]
-    // A duct beyond the section plane keeps its end plain, and the rise symbols can be hidden.
-    [InlineData(3, false, 1, false, 0)]
+    [InlineData(2, true, 0, false, 5)]
+    [InlineData(3, true, 0, false, 5)]
+    [InlineData(3, true, 1, false, 6)]
+    // A duct beyond the section plane takes the drop symbol, and the rise symbols can be hidden.
+    [InlineData(3, false, 1, false, 6)]
     [InlineData(3, true, 1, true, 0)]
     // A view that does not display the model has no duct to mark.
     [InlineData(3, true, 1, false, 0, true)]
-    public void Collect_PutsTheDiagonalsOnADuctThatAMediumOrFineSectionCuts(
-        int detail, bool crossesPlane, int flowDirection, bool hidden, int diagonals, bool modelHidden = false)
+    public void Collect_MarksTheEndOfADuctThatAMediumOrFineSectionSeesEndOn(
+        int detail, bool crossesPlane, int flowDirection, bool hidden, int strokes, bool modelHidden = false)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
@@ -11111,6 +11111,7 @@ public class ElevationPrinterTests
             -8, -1, 8, 6, true) { FarClip = 5 };
         const int ducts = (int)BuiltInCategory.OST_DuctCurves;
         const int rise = (int)BuiltInCategory.OST_DuctCurvesRiseDrop;
+        const int drop = (int)BuiltInCategory.OST_DuctCurvesDrop;
         double x = crossesPlane ? 11 : 9;
         var duct = QuadWall(601, [[x, -1, 1], [x, 1, 1], [x, 1, 3], [x, -1, 3]], [1, 0, 0], ducts);
         duct.Geometry!.Faces[0].PlaneSurface = true;
@@ -11123,14 +11124,131 @@ public class ElevationPrinterTests
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
 
-        var marks = content.Edges.Where(edge => edge.CategoryId is rise or (int)BuiltInCategory.OST_DuctCurvesDrop)
-            .ToList();
-        Assert.Equal(diagonals, marks.Count);
-        Assert.All(marks, edge =>
+        var marks = content.Edges.Where(edge => edge.CategoryId is rise or drop).ToList();
+        Assert.Equal(strokes, marks.Count);
+        Assert.All(marks, edge => Assert.Equal(crossesPlane ? rise : drop, edge.CategoryId));
+        Assert.Equal(Math.Max(strokes - 4, 0), marks.Count(edge =>
+            Math.Abs(Math.Abs(edge.X2 - edge.X1) - 2 * FeetToMillimetres) < 1e-6
+            && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - 2 * FeetToMillimetres) < 1e-6));
+        // The end fills at the section plane where the duct is cut, else where it starts.
+        if (strokes > 0)
+            Assert.Contains(content.Faces, face => Math.Abs(face.Depth + Math.Min(x, 10) * FeetToMillimetres) < 1e-6);
+    }
+
+    [Theory]
+    [InlineData(2, true, true)]  // cross
+    [InlineData(4, true, false)] // slash
+    [InlineData(6, false, true)] // backslash
+    [InlineData(0, false, false)] // no symbol
+    // The shape of a wye is not drawn: the connector directions decide, here unresolved.
+    [InlineData(8, true, false)]
+    public void Collect_TakesTheMarksOfADuctEndFromTheSystemTypeItStores(int symbol, bool slash, bool backslash)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int rise = (int)BuiltInCategory.OST_DuctCurvesRiseDrop;
+        var duct = QuadWall(601, [[11, -1, 1], [11, 1, 1], [11, 1, 3], [11, -1, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        duct.Geometry!.Faces[0].PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([11, 0, 2], [8, 0, 2], -1)];
+        duct.SerializedConnectorGraph = [(0, 0, []), (1, 0, [])];
+        duct.SerializedCurveSystemTypeId = 700;
+        var systemType = new Element { Id = 700 };
+        Add(systemType, BuiltInParameter.RBS_SYSTEM_RISEDROP_PARAM, StorageType.Integer, symbol);
+        var document = Document(view, duct, systemType,
+            QuadWall(602, [[7, -3, 0], [7, 3, 0], [7, 3, 5], [7, -3, 5]], [1, 0, 0]));
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
         {
-            Assert.Equal(2 * FeetToMillimetres, Math.Abs(edge.X2 - edge.X1), 6);
-            Assert.Equal(2 * FeetToMillimetres, Math.Abs(edge.Y2 - edge.Y1), 6);
-        });
+            [70] = (rise, -1, 1, 4, 0, -3000010),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var marks = content.Edges.Where(edge => edge.CategoryId == rise).ToList();
+        Assert.All(marks, edge => Assert.Equal(70, edge.ViewLineStyleId));
+        // A slash climbs to the right, a backslash falls.
+        var climbs = marks.Where(edge => Math.Abs(edge.X2 - edge.X1) > 1 && Math.Abs(edge.Y2 - edge.Y1) > 1)
+            .Select(edge => (edge.X2 - edge.X1) * (edge.Y2 - edge.Y1) > 0).ToList();
+        Assert.Equal(slash, climbs.Contains(true));
+        Assert.Equal(backslash, climbs.Contains(false));
+        Assert.Equal(4 + climbs.Count, marks.Count);
+    }
+
+    [Theory]
+    [InlineData(3, true)]
+    // A Coarse section of another discipline still cuts the near side away.
+    [InlineData(1, false)]
+    public void Collect_KeepsTheWholeDuctThatAMediumOrFineSectionPassesThrough(int detail, bool whole)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int ducts = (int)BuiltInCategory.OST_DuctCurves;
+        // The near side, the top and the far side of a duct that runs along the section plane.
+        var duct = QuadWall(601, [[11, -1, 1], [11, 1, 1], [11, 1, 3], [11, -1, 3]], [1, 0, 0], ducts);
+        duct.Geometry!.Faces.Add(QuadWall(601, [[9, -1, 1], [9, -1, 3], [9, 1, 3], [9, 1, 1]], [-1, 0, 0], ducts)
+            .Geometry!.Faces[0]);
+        duct.Geometry.Faces.Add(QuadWall(601, [[9, -1, 3], [11, -1, 3], [11, 1, 3], [9, 1, 3]], [0, 0, 1], ducts)
+            .Geometry!.Faces[0]);
+        foreach (var face in duct.Geometry.Faces) face.PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([10, -1, 2], [10, 1, 2], -1)];
+        var document = Document(view, duct, QuadWall(602, [[7, -3, 0], [7, 3, 0], [7, 3, 5], [7, -3, 5]], [1, 0, 0]));
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = (ducts, -1, 1, 5, 0, -3000010),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(whole, content.Faces.Any(face => Math.Abs(face.Depth + 11 * FeetToMillimetres) < 1e-6));
+    }
+
+    [Fact]
+    public void Collect_FillsACutDuctEndThatMovingToThePlaneRoundsPastIt()
+    {
+        // Moving the end from x = 12 to a plane just short of x = 1 lands it one step in front of the plane.
+        double origin = Math.BitDecrement(1.0);
+        var view = SectionView(900, [origin, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(origin, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -8, -1, 8, 6, true);
+        var duct = QuadWall(601, [[12, -1, 1], [12, 1, 1], [12, 1, 3], [12, -1, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        duct.Geometry!.Faces[0].PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([12, 0, 2], [-2, 0, 2], -1)];
+        var document = Document(view, duct, QuadWall(602, [[-3, -3, 0], [-3, 3, 0], [-3, 3, 5], [-3, -3, 5]], [1, 0, 0]));
+
+        // The view has no far clipping, which marks the ends all the same.
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Contains(content.Faces, face => face.Points.Count == 4
+            && Math.Abs(face.Depth + origin * FeetToMillimetres) < 1e-6);
+        Assert.Equal(5, content.Edges.Count(edge => edge.CategoryId == (int)BuiltInCategory.OST_DuctCurvesRiseDrop));
+    }
+
+    [Fact]
+    public void Collect_KeepsTheLinesThatCoincideWithTheOutlineOfADuctEnd()
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -8, -1, 8, 6, true);
+        var duct = QuadWall(601, [[2, -1, 1], [2, 1, 1], [2, 1, 3], [2, -1, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        duct.Geometry!.Faces[0].PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([2, 0, 2], [-2, 0, 2], -1)];
+        // Behind the duct, one body has its outline, 0.3 mm off as models store it, and one lies inside it.
+        var same = QuadWall(602, [[-2, -1.001, .999], [-2, 1.001, .999], [-2, 1.001, 3.001], [-2, -1.001, 3.001]],
+            [1, 0, 0], (int)BuiltInCategory.OST_DuctFitting);
+        var inside = QuadWall(603, [[-2, -.5, 1.5], [-2, .5, 1.5], [-2, .5, 2.5], [-2, -.5, 2.5]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctFitting);
+
+        var content = ElevationPrinter.Collect(Document(view, duct, same, inside), "section", planeView: view)!;
+
+        var behind = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_DuctFitting).ToList();
+        Assert.Equal(4, behind.Count);
+        Assert.All(behind, edge => Assert.True(Math.Abs(edge.X2 - edge.X1) > 600 || Math.Abs(edge.Y2 - edge.Y1) > 600));
     }
 
     [Theory]
