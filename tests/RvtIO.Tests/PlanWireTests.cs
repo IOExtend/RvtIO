@@ -362,8 +362,10 @@ public class PlanWireTests
         var triangles = System.Text.RegularExpressions.Regex.Matches(page.Content,
             @"(\S+) (\S+) m (\S+) (\S+) l (\S+) (\S+) l h f");
         Assert.Equal(expected, triangles.Count);
-        // The arrows take the red of their own subcategory.
+        // The arrows take the red of their own subcategory, and each has its three edges stroked apart.
         Assert.Equal(expected > 0, page.Content.Contains("1 0 0 rg"));
+        var edges = System.Text.RegularExpressions.Regex.Matches(page.Content, @"1 0 0 RG\n(?:\S+ \S+ m \S+ \S+ l\n){3}S\n");
+        Assert.Equal(expected, edges.Count);
         const double pointsPerMillimetre = 72 / 25.4;
         const double size = 304.8 / 96, half = Math.PI / 24;
         for (int i = 0; i < triangles.Count; i++)

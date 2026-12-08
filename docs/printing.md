@@ -317,8 +317,8 @@ Wires carry filled arrows that point toward their panel, one for each circuit. A
 the other connected to nothing, shows them at the free end for every circuit that the wires of the view reach through
 the connectors of the devices. A wire further on shows them at its home run end for the circuits behind it, when none
 of those circuits is also on the home run side and every circuit has a number. The arrowhead is the type the project's
-wiring settings name. The arrows take the colour of the home run arrows subcategory of wires, and a view that turns it
-off prints none. Each arrow points along the tangent of the wire with its tip one arrow size beyond its place, and
+wiring settings name. The arrows are filled and outlined with the pen and colour of the home run arrows subcategory of
+wires, and a view that turns it off prints none. Each arrow points along the tangent of the wire with its tip one arrow size beyond its place, and
 the places step back from the end by the arrow size, taken as a share of the wire's length in the parameter of the
 curve. Circuits of more than one pole, the setting of a single arrow, and arrowheads that are not filled arrows are not
 drawn.

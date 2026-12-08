@@ -27,14 +27,20 @@ public static partial class PlanPrinter
             && hidden?.Contains(id) != true
             && !(element.CategoryId is int own && hiddenCategories?.Contains(own) == true)
             && device.Symbols.Any(symbol => ShowsAtDetail(symbol, level)) ? device : null;
-        // The arrows are a subcategory of wires, with its own colour, which a view can turn off.
+        // The arrows are a subcategory of wires, with its own pen and colour, which a view can turn off.
         const int arrows = (int)BuiltInCategory.OST_WireHomeRunArrows;
         var arrowhead = hiddenCategories?.Contains(arrows) == true ? null : HomeRunArrowhead(document);
         static PdfColor Ink(int rgb) => new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
         PenWidths.TryGetStyle(document, category, false, out int pen, out int rgb);
         double width = PenWidths.TryAnnotationWidth(document, pen, out double saved) ? saved : 0.1;
         var color = Ink(rgb);
-        var arrowColor = PenWidths.TryGetStyle(document, arrows, false, out _, out int arrowRgb) ? Ink(arrowRgb) : color;
+        var arrowColor = color;
+        double arrowWidth = width;
+        if (PenWidths.TryGetStyle(document, arrows, false, out int arrowPen, out int arrowRgb))
+        {
+            arrowColor = Ink(arrowRgb);
+            if (PenWidths.TryAnnotationWidth(document, arrowPen, out double arrowSaved)) arrowWidth = arrowSaved;
+        }
         Point Paper(Point p) => ((p.X * FeetToMillimetres - content.MinX) / scale + originX,
             (p.Y * FeetToMillimetres - content.MinY) / scale + originY);
 
@@ -68,6 +74,9 @@ public static partial class PlanPrinter
                     if (clip is { } crop && triangle.Any(p => p.X < crop.X0 || p.Y < crop.Y0 || p.X > crop.X1 || p.Y > crop.Y1))
                         continue;
                     page.FillPolygons([triangle], arrowColor);
+                    // Revit also strokes the three edges, each as a line of its own.
+                    page.DrawSegments(triangle.Select((a, i) => (a.X, a.Y, triangle[(i + 1) % 3].X, triangle[(i + 1) % 3].Y)),
+                        arrowWidth, arrowColor);
                 }
         }
     }
