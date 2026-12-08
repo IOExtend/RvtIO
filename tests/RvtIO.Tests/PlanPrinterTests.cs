@@ -589,8 +589,11 @@ public class PlanPrinterTests
     [InlineData(3.0, 9.0, 0, 2, false, false)]
     [InlineData(3.0, 9.0, 1, 1, false, false)]
     [InlineData(3.0, 9.0, 1, 2, true, false)]
+    [InlineData(3.0, 4.0, 1, 2, false, true, 3.0)]
+    [InlineData(3.0, 4.0, 1, 2, false, false, 1.5)]
     public void DrawContent_DashesAFramingMemberUnderAFloorInAFineStructuralPlanThatShowsHiddenLines(
-        double? floorHeight, double floorEnd, int hiddenLineMode, int discipline, bool hideCategory, bool dashed)
+        double? floorHeight, double floorEnd, int hiddenLineMode, int discipline, bool hideCategory, bool dashed,
+        double? wallHeight = null)
     {
         const int level = 10, view = 30, material = 80, fill = 90, hiddenStyle = 73, linePattern = 74;
         const int hiddenCategory = (int)BuiltInCategory.OST_HiddenStructuralFramingLines;
@@ -635,6 +638,23 @@ public class PlanPrinterTests
                     ],
                 },
             });
+        // A wall top that takes over where the floor ends.
+        if (wallHeight is double top)
+            elements.Add(new Element
+            {
+                Id = 42, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "Wall",
+                Geometry = new GeometryData
+                {
+                    Faces =
+                    [
+                        new()
+                        {
+                            Normal = [0, 0, 1], PlaneSurface = true,
+                            OuterVertices = [[floorEnd, -1, top], [9, -1, top], [9, 2, top], [floorEnd, 2, top]],
+                        },
+                    ],
+                },
+            });
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
             Elements = elements,
@@ -666,6 +686,8 @@ public class PlanPrinterTests
         PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document,
             clipRect: (-1000, -1000, 10000, 10000), planViewId: view);
         Assert.Equal(dashed, page.Content.Contains("] 0 d", StringComparison.Ordinal));
+        // The 69.1 pt long edges carry three periods of 18 pt, the rest split between their two end dashes.
+        Assert.Equal(dashed, page.Content.Contains("[12.06 9 9 9 9 9 12.06 9] 0 d", StringComparison.Ordinal));
         Assert.Equal(dashed, page.Content.Contains("0 0.502 0 RG", StringComparison.Ordinal));
         Assert.Equal(!dashed, page.Content.Contains("0.502 0.251 0.251 rg", StringComparison.Ordinal));
     }

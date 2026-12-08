@@ -52,7 +52,8 @@ API between minor releases.
 - Keep the cut pattern of a beam or slab in a cropped detail section when the solid has rounded edges: curved patches
   that lie wholly off the cut plane no longer leave the cut unhatched.
 - Draw framing under a floor in a Fine structural plan that shows hidden lines with the dashed Hidden Structural
-  Framing Lines style, as Revit does.
+  Framing Lines style, as Revit does. A member that runs on under a wall past the edge of the floor counts as covered,
+  and the pattern is centred on each edge of its outline.
 - Print the cut of a wall in a Coarse section with the coarse-scale fill (solid pattern and color) saved in the
   wall type's compound structure.
 - Draw reinforcement in a Coarse section as Revit does: a line on the axis of a bar along the view and a filled

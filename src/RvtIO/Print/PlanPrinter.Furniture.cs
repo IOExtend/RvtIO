@@ -84,18 +84,30 @@ public static partial class PlanPrinter
 
     internal sealed record FramingFloorCover(int FloorId, double Height, List<List<(double X, double Y)>> Rings);
 
-    /// <summary>Whether a floor face spans a whole outline: every point lies inside its outer ring and outside its holes.</summary>
-    private static bool CoversRing(FramingFloorCover cover, List<(double X, double Y)> ring) =>
-        ring.All(point => PointInPolygon(point.X, point.Y, cover.Rings[0])
-            && !cover.Rings.Skip(1).Any(hole => PointInPolygon(point.X, point.Y, hole)));
+    /// <summary>Whether every edge of a member outline lies under the faces that stand above its top. The faces
+    /// count together: a joist may end past its deck, under the wall that the deck is cut around.</summary>
+    private static bool EdgesCovered(FramingProfile member, IEnumerable<FramingFloorCover> covers)
+    {
+        var above = covers.Where(cover => cover.Height > member.Height + 1e-8).ToList();
+        if (above.Count == 0) return false;
+        var edges = member.Ring.Select((from, index) =>
+        {
+            var to = member.Ring[(index + 1) % member.Ring.Count];
+            return new ElevationPrinter.CollectedEdge(from.X, from.Y, to.X, to.Y, 0, 0, -1, -1, 0, 0, 0, 0, false, 0);
+        });
+        return !ElevationPrinter.VisibleTerrainEdges(edges, above.Select(cover => cover.Rings[0]), [],
+            openings: above.ToDictionary(cover => cover.Rings[0], cover => cover.Rings.Skip(1).ToList())).Any();
+    }
 
+    /// <summary>The upward faces that the floors, or the elements of another category, show between the bottom and
+    /// the cut of a plan.</summary>
     private static List<FramingFloorCover> CollectFramingFloorCovers(RvtDocument document, Func<Element, bool> isHidden,
-        double bottom, double cut)
+        double bottom, double cut, BuiltInCategory category = BuiltInCategory.OST_Floors)
     {
         var covers = new List<FramingFloorCover>();
         foreach (var floor in document.Elements)
         {
-            if (floor.CategoryId != (int)BuiltInCategory.OST_Floors || isHidden(floor)
+            if (floor.CategoryId != (int)category || isHidden(floor)
                 || floor.Geometry is not { } geometry) continue;
             foreach (var face in geometry.Faces)
             {

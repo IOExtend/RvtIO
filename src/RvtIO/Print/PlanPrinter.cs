@@ -1065,8 +1065,8 @@ public static partial class PlanPrinter
             Grow(edge.X2, edge.Y2);
         }
         int? planDetail = planViewElement?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
-        // A Fine structural plan that shows hidden lines draws framing under an opaque floor with the hidden-line
-        // style of its category.
+        // A Fine structural plan that shows hidden lines draws framing under an opaque floor or wall with the
+        // hidden-line style of its category.
         (int Pen, PdfColor Color)? hiddenFramingStyle = null;
         if (opaqueFurniture && planDetail == 3 && planRange != null
             && planViewElement?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 2
@@ -1087,7 +1087,7 @@ public static partial class PlanPrinter
         var stairRailStrokes = new List<ProjectedStairStroke>();
         var stairOutlineStrokes = new List<ProjectedStairStroke>();
         var floorClippedStairFills = new List<FloorClippedStairFill>();
-        List<FramingFloorCover>? planFloorCovers = null;
+        List<FramingFloorCover>? planFloorCovers = null, planWallCovers = null;
         var topViewLines = new List<(double X1, double Y1, double X2, double Y2, int CategoryId)>();
         HashSet<int>? toppedRailings = null;
         var stairRailings = opaqueFurniture && planRange != null
@@ -1264,8 +1264,10 @@ public static partial class PlanPrinter
                     && element.BoundingBox is { Length: 6 } hiddenBounds
                     && hiddenBounds[2] >= hiddenRange.Bottom && hiddenBounds[5] <= hiddenRange.Cut
                     && ProjectFramingTop(document, geometry, false, outlineOnly: true) is { } hiddenTop
-                    && (planFloorCovers ??= CollectFramingFloorCovers(document, IsHidden, hiddenRange.Bottom, hiddenRange.Cut))
-                        .Any(cover => cover.Height > hiddenTop.Height + 1e-8 && CoversRing(cover, hiddenTop.Ring)))
+                    && EdgesCovered(hiddenTop,
+                        (planFloorCovers ??= CollectFramingFloorCovers(document, IsHidden, hiddenRange.Bottom, hiddenRange.Cut))
+                        .Concat(planWallCovers ??= CollectFramingFloorCovers(document, IsHidden, hiddenRange.Bottom,
+                            hiddenRange.Cut, BuiltInCategory.OST_Walls))))
                 {
                     (framingProfiles ??= []).Add(hiddenTop with { PenNumber = hiddenStyle.Pen, Color = hiddenStyle.Color,
                         Hidden = true });
@@ -1685,7 +1687,7 @@ public static partial class PlanPrinter
     private static void DrawClippedOutline(IPlanCanvas canvas, List<(double X, double Y)> polygon,
         Func<double, double> toX, Func<double, double> toY,
         double widthMillimetres, PdfColor? fill, (double X0, double Y0, double X1, double Y1)? clipRect,
-        bool closed = true, PdfColor? ink = null)
+        bool closed = true, PdfColor? ink = null, Action<double>? beforeEdge = null)
     {
         if (clipRect == null && ink == null)
         {
@@ -1707,6 +1709,7 @@ public static partial class PlanPrinter
             var (x1, y1) = polygon[(i + 1) % polygon.Count];
             if (clipRect is { } clip && !ElevationPrinter.ClipSegment(x0, y0, x1, y1,
                 clip.X0, clip.Y0, clip.X1, clip.Y1, out x0, out y0, out x1, out y1)) continue;
+            beforeEdge?.Invoke(Math.Sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)));
             if (ink is PdfColor color)
                 canvas.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), widthMillimetres, color);
             else canvas.DrawLine(toX(x0), toY(y0), toX(x1), toY(y1), widthMillimetres);
@@ -2181,13 +2184,13 @@ public static partial class PlanPrinter
             if (document?.RawData.PenWidthTable is { } table
                 && PenWidths.TryPenWidth(table, framing.PenNumber, scaleDenominator, out double savedWidth))
                 pen = savedWidth;
-            // Each edge starts its own dash, as Revit draws a hidden member's edges.
-            double[]? dashes = null;
-            if (framing.Hidden && document != null && LinePatterns.TryGetDashes(document, HiddenFramingCategory, out var pattern))
-                dashes = pattern;
-            if (dashes != null) page?.SetDashPoints(dashes);
-            DrawClippedOutline(canvas, framing.Ring, ToX, ToY, pen, null, clipRect, ink: framing.Color);
-            if (dashes != null) page?.ResetDash();
+            // Revit centres the pattern on each edge of a hidden member, so its two long edges dash alike.
+            Action<double>? dash = null;
+            if (framing.Hidden && page != null && document != null
+                && LinePatterns.TryGetDashes(document, HiddenFramingCategory, out var pattern))
+                dash = length => page.SetDashPoints(LinePatterns.FitEndpointDashes(length / scale * 72 / 25.4, pattern));
+            DrawClippedOutline(canvas, framing.Ring, ToX, ToY, pen, null, clipRect, ink: framing.Color, beforeEdge: dash);
+            if (dash != null) page!.ResetDash();
         }
         if (content.GenericModelLines is { Count: > 0 } genericModelLines)
         {
