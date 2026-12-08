@@ -5287,10 +5287,13 @@ public class ElevationPrinterTests
             new(BitConverter.DoubleToInt64Bits(feet), 1, -1, 10, -1, 0, 1);
     }
 
-    [Fact]
-    public void Collect_HatchesTheLayersOfAnObliqueRoofCutInADetailWithTheDetailPen()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void Collect_HatchesTheLayersOfAnObliqueRoofCutInADetailWithTheDetailPen(int discipline)
     {
         var view = SectionView(920, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
         double drop = Math.Sqrt(1.25);
         var roof = QuadWall(921, [[9, -2, 2], [11, -2, 2], [11, 2, 4], [9, 2, 4]],
@@ -5309,6 +5312,7 @@ public class ElevationPrinterTests
         };
         var doc = Document(view, roof, type);
         doc.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        doc.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
         var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [], 0);
         doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [10] = (103, -1, null) };
         doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
@@ -5323,6 +5327,7 @@ public class ElevationPrinterTests
         {
             Assert.Same(grid, Assert.Single(band.Grids));
             Assert.Equal(0.18, band.PenWidth);
+            Assert.Equal(discipline == 4 ? ElevationPrinter.EngineeringHalftone(0) : (PdfColor?)null, band.Color);
         });
 
         static RvtIO.Internal.RawCompoundStructureLayer Layer(double feet) =>
@@ -5428,12 +5433,13 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(1, 1, false, true)]
-    [InlineData(1, 1, true, true)]
-    [InlineData(null, 1, false, false)]
-    [InlineData(1, 3, false, false)]
+    [InlineData(1, 1, false, true, 1)]
+    [InlineData(1, 1, true, true, 1)]
+    [InlineData(null, 1, false, false, 1)]
+    [InlineData(1, 3, false, false, 1)]
+    [InlineData(1, 1, false, true, 4)]
     public void Collect_ShapeEditedRoofUsesTheStoredVariableLayerBetweenTheSurfaceAndTheFlatDeck(
-        int? variableLayerIndex, double deck, bool opening, bool drawsLayers)
+        int? variableLayerIndex, double deck, bool opening, bool drawsLayers, int discipline)
     {
         const int category = (int)BuiltInCategory.OST_Roofs;
         var view = SectionView(930, [10, 0, 0]);
@@ -5487,6 +5493,8 @@ public class ElevationPrinterTests
         };
         var doc = Document(view, roof, type);
         doc.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        doc.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
         var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [], 0);
         doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [20] = (103, -1, null) };
         doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
@@ -5496,6 +5504,8 @@ public class ElevationPrinterTests
             ElevationPrinter.Collect(doc, "section", planeView: view, viewportScale: 100));
 
         var bands = content.LayerHatches ?? [];
+        Assert.All(bands, band => Assert.Equal(
+            discipline == 4 ? ElevationPrinter.EngineeringHalftone(0) : (PdfColor?)null, band.Color));
         var lines = content.Edges.Where(edge => edge.CategoryId == category && !edge.IsCut && edge.FaceA < 0).ToArray();
         if (!drawsLayers)
         {
@@ -8030,14 +8040,15 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(3, true, false, null, true)]
-    [InlineData(3, true, true, null, true)]
-    [InlineData(3, true, true, 10.5, true)]
-    [InlineData(3, true, true, 9.9, false)]
-    [InlineData(2, true, false, null, false)]
-    [InlineData(3, false, false, null, false)]
+    [InlineData(3, true, false, null, true, 1)]
+    [InlineData(3, true, true, null, true, 1)]
+    [InlineData(3, true, true, 10.5, true, 1)]
+    [InlineData(3, true, true, 9.9, false, 1)]
+    [InlineData(2, true, false, null, false, 1)]
+    [InlineData(3, false, false, null, false, 1)]
+    [InlineData(3, true, false, null, true, 4)]
     public void Collect_PatternedOverviewSectionDrawsTheClosedFloorLayers(
-        int viewDetail, bool patterns, bool opening, double? curvedPatchX, bool expected)
+        int viewDetail, bool patterns, bool opening, double? curvedPatchX, bool expected, int discipline)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
@@ -8079,6 +8090,8 @@ public class ElevationPrinterTests
         var document = Document(view, floor, type);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         if (patterns) document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
         var top = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [0.004, 0.01], 0);
         var bottom = top with { Angle = Math.PI / 3, Segments = [] };
         document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [903] = (906, -1, 0), [905] = (907, -1, 0) };
@@ -8116,6 +8129,8 @@ public class ElevationPrinterTests
             Assert.Same(bottom, Assert.Single(fills[1].Grids));
             Assert.Equal(boundary, fills[1].Polygon.Max(p => p.Y), 6);
             Assert.All(fills, fill => Assert.Equal(0.1, fill.PenWidth));
+            Assert.All(fills, fill => Assert.Equal(
+                discipline == 4 ? ElevationPrinter.EngineeringHalftone(0) : (PdfColor?)null, fill.Color));
             var pdf = new PdfDocument();
             ElevationPrinter.DrawContent(pdf.AddPage(PdfPageSize.A1.Landscape), content, 100, 10, 10, 0.82,
                 clipRect: (-900, -300, 900, 600));

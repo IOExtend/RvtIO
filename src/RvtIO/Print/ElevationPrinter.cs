@@ -1362,7 +1362,7 @@ public static partial class ElevationPrinter
                     if (floorCuts != null && !HasNestedSectionRings(floorCuts))
                         foreach (var ring in floorCuts)
                             DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V,
-                                floorViewOrigin, layerBoundaries, penWidth: 0.1);
+                                floorViewOrigin, layerBoundaries, penWidth: 0.1, halftone: halftoneCutPatterns);
                 }
                 // An engineering section hides what stands behind a cut slab, with openings in the slab or without.
                 if (engineeringHiddenLine && cutFaces != null && categoryId == (int)BuiltInCategory.OST_Floors
@@ -1402,7 +1402,7 @@ public static partial class ElevationPrinter
                     if (categoryId == (int)BuiltInCategory.OST_Floors) elevationFloorCuts?.Add(ring);
                     if (layerHatches != null && planeView?.ViewOrigin is { Length: 3 } cutViewOrigin)
                         DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V,
-                            cutViewOrigin, elevationFloorLayers);
+                            cutViewOrigin, elevationFloorLayers, halftone: halftoneCutPatterns);
                     for (int i = 0; i < ring.Count; i++)
                     {
                         var (ax, ay) = ring[i];
@@ -2465,9 +2465,10 @@ public static partial class ElevationPrinter
                 double? roofHatchPen = isDetail ? 0.18 : null;
                 if (roofType?.SerializedVariableLayerIndex is not int variableLayer
                     || !AddTaperedRoofLayers(layerBoundaries, roofCutRings, roofStack, variableLayer, H, V, roofCrop,
-                        document, layerHatches, planeView?.ViewOrigin, roofHatchPen))
+                        document, layerHatches, planeView?.ViewOrigin, roofHatchPen, halftoneCutPatterns))
                     AddRoofLayers(layerBoundaries, rawChords.Skip(firstChord), roofCutRings, roofStack, H, V, D, roofCrop,
-                        document, layerHatches, planeView?.ViewOrigin, element.Id, splitRoofCut, roofHatchPen);
+                        document, layerHatches, planeView?.ViewOrigin, element.Id, splitRoofCut, roofHatchPen,
+                        halftoneCutPatterns);
                 if (layerBoundaries.Count > prior)
                 {
                     modelSectionMasks?.AddRange(roofCutRings);
@@ -2620,7 +2621,7 @@ public static partial class ElevationPrinter
         var joinedCores = jointRings is { Count: > 1 } && layerBoundaries is { Count: > 0 }
             && layerHatches != null && planeView?.ViewOrigin is { Length: 3 } jointOrigin
             ? ContinueJoinedRoofWallCores(document, jointRings, layerBoundaries, layerHatches,
-                H, V, jointOrigin, viewPlaneDepth) : [];
+                H, V, jointOrigin, viewPlaneDepth, halftoneCutPatterns) : [];
         // Layer boundaries share the exact material bands and keep any spans left by an authored cut edge.
         List<CollectedEdge>? modelLayerEdges = null;
         if (layerBoundaries is { Count: > 0 })
@@ -5226,7 +5227,8 @@ public static partial class ElevationPrinter
     private static bool AddTaperedRoofLayers(List<DetailAnnotations.LayerBoundary> output,
         List<List<(double X, double Y)>> rings, Internal.RawCompoundStructureLayer[] layers, int variableLayer,
         double[] right, double[] up, (double X0, double Y0, double X1, double Y1) crop,
-        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, double? hatchPen)
+        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, double? hatchPen,
+        bool halftone = false)
     {
         const double tolerance = 0.01;
         if (Math.Abs(up[2] - 1) > 1e-6 || (uint)variableLayer >= (uint)layers.Length) return false;
@@ -5289,7 +5291,8 @@ public static partial class ElevationPrinter
                     && DetailAnnotations.CutGrids(document, layers[i].RawMaterialId) is { } grids)
                 {
                     var band = upper.Concat(lower.AsEnumerable().Reverse()).ToList();
-                    hatches.Add(new(band, grids, Project(viewOrigin, right), Project(viewOrigin, up), PenWidth: hatchPen ?? 0.1));
+                    hatches.Add(new(band, grids, Project(viewOrigin, right), Project(viewOrigin, up), PenWidth: hatchPen ?? 0.1,
+                        Color: RoofPatternColor(document, layers[i].RawMaterialId, halftone)));
                 }
 
                 if (i < variableLayer || (i < layers.Length - 1 && lowerHeight > bottom + tolerance))
@@ -5305,13 +5308,17 @@ public static partial class ElevationPrinter
         return true;
     }
 
+    // Roof layers print their patterns black; a faded section prints them in halftone like its other cut patterns.
+    private static PdfColor? RoofPatternColor(RvtDocument document, int materialId, bool halftone) =>
+        halftone ? DetailAnnotations.CutPatternColor(document, materialId, halftone) : null;
+
     private static void AddRoofLayers(List<DetailAnnotations.LayerBoundary> output,
         IEnumerable<(double X1, double Y1, double X2, double Y2, double Nx, double Ny, double Nz,
             int TypeId, int CategoryId, double Depth)> chords,
         List<List<(double X, double Y)>> rings, Internal.RawCompoundStructureLayer[] layers,
         double[] right, double[] up, double[] direction, (double X0, double Y0, double X1, double Y1) crop,
         RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, int hostId, bool splitCut,
-        double? hatchPen = null)
+        double? hatchPen = null, bool halftone = false)
     {
         var sides = chords.ToArray();
         if (splitCut)
@@ -5382,7 +5389,8 @@ public static partial class ElevationPrinter
                         var band = RoofMaterialBand(ring, planes[i], planes.Count == 2 ? planes[1 - i] : null,
                             start, offset);
                         if (band.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(band)) > 1e-6)
-                            hatches!.Add(new(band, grids, Project(viewOrigin!, right), Project(viewOrigin!, up), hatchPen));
+                            hatches!.Add(new(band, grids, Project(viewOrigin!, right), Project(viewOrigin!, up), hatchPen,
+                                RoofPatternColor(document, layers[layer].RawMaterialId, halftone)));
                     }
                     if (!drawBoundary) continue;
                     // Projecting the unit roof normal into an oblique section shortens it.

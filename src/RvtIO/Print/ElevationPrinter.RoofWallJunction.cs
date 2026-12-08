@@ -10,7 +10,8 @@ public static partial class ElevationPrinter
 
     private static List<JoinedRoofWallCore> ContinueJoinedRoofWallCores(RvtDocument document,
         Dictionary<int, List<List<(double X, double Y)>>> rings, List<DetailAnnotations.LayerBoundary> layers,
-        List<DetailAnnotations.LayerHatch> hatches, double[] right, double[] up, double[] viewOrigin, double depth)
+        List<DetailAnnotations.LayerHatch> hatches, double[] right, double[] up, double[] viewOrigin, double depth,
+        bool halftone)
     {
         const int wallCategory = (int)BuiltInCategory.OST_Walls;
         const int roofCategory = (int)BuiltInCategory.OST_Roofs;
@@ -95,7 +96,7 @@ public static partial class ElevationPrinter
             }
             DetailAnnotations.AddLayerHatches(hatches, document, wall,
                 RingEdges(wallRing).Select(edge => (edge.X1, edge.Y1, edge.X2, edge.Y2)),
-                right, up, viewOrigin, cutSections: [[bottomLeft, bottomRight, topRight, topLeft]]);
+                right, up, viewOrigin, cutSections: [[bottomLeft, bottomRight, topRight, topLeft]], halftone: halftone);
         }
         return joins;
 
