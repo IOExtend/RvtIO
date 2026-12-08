@@ -269,8 +269,8 @@ Zone visibility and phase apply before drawing with the saved Boundary subcatego
 
 A Hidden Line engineering section at Coarse detail draws each duct, duct fitting, flex duct and pipe as the single
 line saved for the plan, inked with the projection pen of its category (the Object Styles pen at the section scale),
-as the reference does. The line of a run that the cutting plane passes through is kept: its axis lies in front of
-the plane, within the depth of the run's saved body. Fine and Medium sections keep the outlines of the body.
+as the reference does. A run or a pipe seen from the side whose axis is in front of the cutting plane has no line,
+also when the plane passes through its body. Fine and Medium sections keep the outlines of the body.
 
 ## Clipped shaded views and itemized equipment schedules
 

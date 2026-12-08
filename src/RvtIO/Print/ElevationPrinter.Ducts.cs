@@ -29,11 +29,9 @@ public static partial class ElevationPrinter
         var v = Pt3.From(vertical);
         var d = Pt3.From(look);
         double curveTolerance = 0.01 * Math.Max(scale, 1);
-        double reach = 0;
         foreach (var element in document.Elements)
         {
             if (!Visible(element) || endsOnly && element.CategoryId is not (ducts or trays)) continue;
-            reach = 0;
 
             if (element is { CategoryId: flexDucts, FlexDuctAxisNodes: { } nodes })
             {
@@ -75,20 +73,15 @@ public static partial class ElevationPrinter
             var start = OnView(axis.Start);
             var end = OnView(axis.End);
             if (start.Depth > end.Depth) (start, end) = (end, start);
-            // A run parallel to the view plane that the cutting plane passes through keeps its single line: the axis
-            // lies in front of the plane, within the body's own depth.
-            if (end.Depth - start.Depth <= tolerance && element.BoundingBox is { Length: 6 } body)
-            {
-                var depths = new[] { 0, 3 }.SelectMany(x => new[] { 1, 4 }.SelectMany(y => new[] { 2, 5 }
-                    .Select(z => Project([body[x], body[y], body[z]], look)))).ToList();
-                reach = (depths.Max() - depths.Min()) / 2;
-            }
+            double width = Math.Abs(end.X - start.X), height = Math.Abs(end.Y - start.Y);
+            bool sideOn = end.Depth - start.Depth <= tolerance && width + height > tolerance;
+            // A run seen from the side is replaced also when its axis is in front of the cutting plane: it then has no
+            // line, and the part of its body behind the plane has no outline either.
             if (!double.IsFinite(start.Depth) || !double.IsFinite(end.Depth)
-                || start.Depth > far || end.Depth + reach < near)
+                || start.Depth > far || end.Depth < near && !sideOn)
                 continue;
 
-            double width = Math.Abs(end.X - start.X), height = Math.Abs(end.Y - start.Y);
-            if (end.Depth - start.Depth <= tolerance && width + height > tolerance)
+            if (sideOn)
             {
                 if (endsOnly) continue;
                 var joinedStart = AdjustDuctEnd(document, element, 0, axis.Start, axis.End, clearance, Visible,
@@ -223,7 +216,6 @@ public static partial class ElevationPrinter
             int style = 0)
         {
             if (a.Depth > b.Depth) (a, b) = (b, a);
-            if (b.Depth < near - tolerance && b.Depth + reach >= near) a.Depth = b.Depth = near;
             if (a.Depth > far + tolerance || b.Depth < near - tolerance) return;
             double from = Math.Max(a.Depth, near), to = Math.Min(b.Depth, far);
             double span = b.Depth - a.Depth;

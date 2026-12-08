@@ -10603,7 +10603,7 @@ public class ElevationPrinterTests
         var view = CoarseDuctSection();
         var model = QuadWall(600, [[9, -6, 0], [9, 6, 0], [9, 6, 5], [9, -6, 5]], [1, 0, 0],
             (int)BuiltInCategory.OST_GenericModel);
-        var document = Document(view, model, CoarseDuct(8, null));
+        var document = Document(view, model, CoarseDuct(8));
         if (shaded) document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
         else document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
 
@@ -10818,12 +10818,11 @@ public class ElevationPrinterTests
         return view;
     }
 
-    private static Element CoarseDuct(double x, double[]? body)
+    private static Element CoarseDuct(double x)
     {
         var duct = QuadWall(601, [[x, -3, 1], [x, 3, 1], [x, 3, 3], [x, -3, 3]], [1, 0, 0],
             (int)BuiltInCategory.OST_DuctCurves);
         duct.MechanicalPlanStrokes = [new([x, -2, 2], [x, 2, 2], -1)];
-        duct.BoundingBox = body;
         return duct;
     }
 
@@ -10843,7 +10842,7 @@ public class ElevationPrinterTests
     {
         var view = CoarseDuctSection(discipline, detail);
         var wall = QuadWall(600, [[9, -6, 0], [9, 6, 0], [9, 6, 5], [9, -6, 5]], [1, 0, 0]);
-        var document = Document(view, wall, CoarseDuct(8, null));
+        var document = Document(view, wall, CoarseDuct(8));
         if (hiddenLine) document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
@@ -10852,19 +10851,24 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    public void Collect_KeepsTheAxisOfADuctRunThatTheCuttingPlanePassesThrough(bool savedBody, bool kept)
+    [InlineData(10.5, false)]
+    [InlineData(9.8, true)]
+    public void Collect_LeavesOutADuctRunWhoseAxisIsInFrontOfTheCuttingPlane(double axis, bool drawn)
     {
-        // The run lies half in front of the plane: its axis is nearer than the plane, within the depth of its body.
+        // The plane at 10 passes through the run: a face of its body lies behind the plane, whichever side its axis is.
         var view = CoarseDuctSection();
-        var duct = CoarseDuct(10.5, savedBody ? [9.5, -3, 1, 11.5, 3, 3] : null);
+        var duct = CoarseDuct(9.5);
+        duct.MechanicalPlanStrokes = [new([axis, -2, 2], [axis, 2, 2], -1)];
+        duct.BoundingBox = [9.5, -3, 1, 11.5, 3, 3];
         var document = Document(view, duct);
         document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view);
 
-        Assert.Equal(kept, HasDuctAxis(content));
+        Assert.Equal(drawn, HasDuctAxis(content));
+        // Neither the line nor an outline of the body stands in for a run that is left out.
+        Assert.Equal(drawn ? 1 : 0, (content?.Edges ?? [])
+            .Count(edge => edge.CategoryId == (int)BuiltInCategory.OST_DuctCurves));
     }
 
     [Theory]
@@ -10876,7 +10880,7 @@ public class ElevationPrinterTests
     public void DrawContent_InksTheCoarseDuctAxisWithTheProjectionPenOfItsCategory(bool hiddenLine, double faceFill)
     {
         var view = CoarseDuctSection();
-        var document = Document(view, CoarseDuct(8, null));
+        var document = Document(view, CoarseDuct(8));
         if (hiddenLine) document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
         document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
         {

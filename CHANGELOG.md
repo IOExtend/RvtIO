@@ -112,8 +112,8 @@ API between minor releases.
   compound host take the cut-pattern color of their materials instead of black. In a view of the mechanical or
   electrical discipline the pattern keeps a third of its color, as the reference does.
 - Draw the ducts, duct fittings, flex ducts and pipes of a Coarse Hidden Line engineering section as single lines in
-  the projection pen of their category, as the reference does, instead of the outlines of their bodies; a run that the
-  cutting plane passes through keeps its line.
+  the projection pen of their category, as the reference does, instead of the outlines of their bodies. A run or a pipe
+  seen from the side whose axis is in front of the cutting plane has no line, also when the plane passes through it.
 - Leave out of a view the elements that one of its filters hides, as the reference does: a filter that the view switches
   on and does not show selects an element by its categories and its text rules (begins with, contains, ends with,
   equals, their inverse, "and" and "or"), compared without regard to case, for example on the system classification of
