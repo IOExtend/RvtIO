@@ -76,6 +76,7 @@ internal static class ShadedViewport
         var annotation = solar is { AnnotationVisible: true } ? solar : null;
         bool showPatterns = (view.SolarStudy?.ShowSurfacePatterns ?? display?.ShowSurfacePatterns) == true;
         bool showEdges = (view.SolarStudy?.ShowEdges ?? display?.ShowEdges) == true;
+        bool fullOutlines = display != null && view.SolarStudy == null;
         var patternOrigin = Project([0, 0, 0]);
         var pens = new Dictionary<(int Category, bool Cut), (double Width, int Color)>();
         (double Width, int Color) Pen(int category, bool cut = false)
@@ -182,6 +183,8 @@ internal static class ShadedViewport
         double left = double.PositiveInfinity, right = double.NegativeInfinity;
         double bottom = double.PositiveInfinity, top = double.NegativeInfinity;
         bool rebarPainted = false;
+        // The part of a face outline that lies beyond its face.
+        double outlineReach = 0;
         // Strokes that print over the shaded image at their full width: Revit draws the outline of a surface on top of the
         // surface and of the panes in front of it, so the tint of a transparent pane does not dim it.
         var inkLines = new List<(Point From, Point To, double Width, int Color)>();
@@ -203,6 +206,8 @@ internal static class ShadedViewport
             if (surface.Transmission >= 1 && (display == null || surface.Edges == null)
                 || outer.Length < 3 || outer.Any(point => !double.IsFinite(point.X)
                 || !double.IsFinite(point.Y) || !double.IsFinite(point.Depth))) return;
+            if (fullOutlines && surface is { Transmission: 0, Edges: { } stroke })
+                outlineReach = Math.Max(outlineReach, stroke.Width / 2);
             left = Math.Min(left, outer.Min(p => p.X));
             right = Math.Max(right, outer.Max(p => p.X));
             bottom = Math.Min(bottom, outer.Min(p => p.Y));
@@ -629,12 +634,31 @@ internal static class ShadedViewport
         int limit = solarGraphics ? 3072 : 2048;
         int columns = (int)Math.Clamp(Math.Ceiling(width * pixelsPerMillimetre), 1, limit);
         int rows = (int)Math.Clamp(Math.Ceiling(height * pixelsPerMillimetre), 1, limit);
+        double stepX = width / columns, stepY = height / rows;
+        if (outlineReach > 0)
+        {
+            // Add whole pixels around the model for the outer half of its outermost outlines, so the pixels over the
+            // model stay where they are. A crop still ends the picture.
+            // A picture thinner than a pixel has a step far below it, which must not multiply the count.
+            int Added(double room, double step) => (int)Math.Clamp(Math.Floor(room / step), 0,
+                Math.Ceiling(outlineReach / Math.Max(step, 1 / pixelsPerMillimetre)));
+            int west = Added(left - clipLeft, stepX), east = Added(clipRight - right, stepX);
+            int south = Added(bottom - clipBottom, stepY), north = Added(clipTop - top, stepY);
+            left -= west * stepX;
+            bottom -= south * stepY;
+            top += north * stepY;
+            columns += west + east;
+            rows += south + north;
+            width = columns * stepX;
+            height = rows * stepY;
+        }
         var depth = new double[columns * rows];
         var rgbBytes = new byte[depth.Length * 3];
         var shadowReceivers = shadows != null ? new ShadowReceiver[depth.Length] : null;
         Array.Fill(depth, double.PositiveInfinity);
         Array.Fill(rgbBytes, byte.MaxValue);
-        double stepX = width / columns, stepY = height / rows;
+        // The edge ink a face has put on each of its pixels: coverage in the high byte over the colour.
+        var faceEdgeInk = outlineReach > 0 ? new int[depth.Length] : null;
         for (int i = 0; i < surfaces.Count; i++)
         {
             var surface = surfaces[i];
@@ -667,6 +691,7 @@ internal static class ShadedViewport
                         if (!(z < depth[pixel])) continue;
                         depth[pixel] = z;
                         if (shadowReceivers != null) shadowReceivers[pixel] = surface.Receiver;
+                        if (faceEdgeInk != null) faceEdgeInk[pixel] = 0;
                         if (surface.Pattern == null && surface.Edges == null && surface.Contours == null && surface.CutEdges == null)
                         {
                             rgbBytes[3 * pixel] = (byte)surface.Rgb;
@@ -677,6 +702,8 @@ internal static class ShadedViewport
                         double patternInk = surface.Pattern?.Coverage(x, y, stepX, stepY) ?? 0;
                         double edgeInk = surface.Edges?.Coverage(x, y, stepX, stepY) ?? 0;
                         double cutInk = surface.CutEdges?.Coverage(x, y, stepX, stepY) ?? 0;
+                        if (faceEdgeInk != null && edgeInk > 0)
+                            faceEdgeInk[pixel] = (int)Math.Round(Math.Min(edgeInk, 1) * 255) << 24 | surface.Edges!.Color;
                         var primary = surface.Contours?.Primary;
                         var secondary = surface.Contours?.Secondary;
                         double primaryInk = primary?.Coverage(x, y, stepX, stepY) ?? 0;
@@ -699,6 +726,7 @@ internal static class ShadedViewport
         if (shadows != null && shadowReceivers != null)
             shadedAt = shadows.Apply(rgbBytes, depth, shadowReceivers, columns, rows, left, top, stepX, stepY,
                 anchorX, anchorY, factor, solarShadows);
+        if (faceEdgeInk != null) PaintOutlineHalves(faceEdgeInk);
         CompositePanes();
         PaintInk();
         annotation?.Paint(rgbBytes, columns, rows, left, top, stepX, stepY, depth, solarShadows,
@@ -721,6 +749,50 @@ internal static class ShadedViewport
                     var p = Project(point);
                     return (p.X, p.Y);
                 });
+        }
+
+        // An edge is inked with its face, which gives the half of the stroke that lies on the face. Where the other half
+        // hangs over the background or over something clearly farther, it is inked here, before the panes, so that a
+        // pane in front tints both halves alike.
+        void PaintOutlineHalves(int[] onFaces)
+        {
+            var ink = new float[depth.Length];
+            var inkColor = new int[depth.Length];
+            var inkDepth = new double[depth.Length];
+            foreach (var surface in surfaces)
+            {
+                if (surface.Transmission > 0 || surface.Edges is not { } edges) continue;
+                var origin = surface.Rings[0][0];
+                // How far the face itself can recede across the width of the stroke.
+                double slack = (Math.Abs(surface.DepthX) + Math.Abs(surface.DepthY)) * (edges.Width / 2 + stepX) + 1e-6;
+                edges.Visit(left, top, stepX, stepY, columns, rows, (pixel, coverage, x, y) =>
+                {
+                    double z = origin.Depth + (x - origin.X) * surface.DepthX + (y - origin.Y) * surface.DepthY;
+                    if (!(depth[pixel] > z + slack)) return;
+                    // The nearer stroke wins; of two at one depth, the one that covers more of the pixel.
+                    if (ink[pixel] > 0 && (z > inkDepth[pixel] + slack
+                        || z >= inkDepth[pixel] - slack && coverage <= ink[pixel])) return;
+                    ink[pixel] = (float)coverage;
+                    inkColor[pixel] = edges.Color;
+                    inkDepth[pixel] = z;
+                });
+            }
+            for (int pixel = 0; pixel < ink.Length; pixel++)
+            {
+                if (!(ink[pixel] > 0)) continue;
+                // A face that shares the edge has inked part of the same stroke already: add only what is missing.
+                int level = (int)Math.Round(ink[pixel] * 255);
+                int done = (onFaces[pixel] & 0xffffff) == inkColor[pixel] ? onFaces[pixel] >>> 24 : 0;
+                if (level <= done) continue;
+                double add = (level - done) / (255d - done);
+                for (int channel = 0; channel < 3; channel++)
+                {
+                    double shade = rgbBytes[3 * pixel + channel];
+                    rgbBytes[3 * pixel + channel] = (byte)Math.Round(
+                        shade + (((inkColor[pixel] >> (channel * 8)) & 255) - shade) * add);
+                }
+                if (level >= 128) depth[pixel] = inkDepth[pixel];
+            }
         }
 
         void PaintInk()

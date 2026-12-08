@@ -22,6 +22,8 @@ API between minor releases.
 - Draw cable trays and their fittings as single lines in the same views, and mark a conduit or tray seen end-on where
   it turns at a fitting with the saved drop or rise symbol (a circle or a cross).
 - Outline round piles, hollow columns and rods in Realistic 3D views with edges.
+- Print the edges of faces in saved 3D views at their full pen width: half on the face and half over what lies behind
+  it. They printed at about half the width before.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.

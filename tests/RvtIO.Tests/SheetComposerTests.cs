@@ -759,8 +759,9 @@ public class SheetComposerTests
 
         var page = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages);
         Assert.Single(page.Images);
-        // Camera maps the surviving triangle to [103.048, 123.048] mm with width 3.048 and height 6.096.
-        Assert.Contains("q 8.64 0 0 17.28 292.1046 348.7975 cm /Im0 Do Q", page.Content);
+        // Camera maps the surviving triangle to [103.048, 123.048] mm with width 3.048 and height 6.096; the image has
+        // one pixel more on each side for the outer half of the edge strokes.
+        Assert.Contains("q 9.6 0 0 18.2674 291.6246 348.3038 cm /Im0 Do Q", page.Content);
 
         static Element Surface(int id, BuiltInCategory category, double y) => new()
         {
