@@ -150,27 +150,8 @@ public class SolidQuantitiesTests
     }
 
     [Fact]
-    public void ScratchFacePagesRestoreEveryOptionalFieldAndStoreNothingForAnAbsentOne()
+    public void ScratchFacePagesStoreNothingForAnAbsentListAndKeepAnEmptyOne()
     {
-        var full = new GeoFace
-        {
-            Envelope = [1],
-            InnerLoops = [[2, 2, 2]],
-            OuterVertices = [[3, 3, 3]],
-            InnerVertices = [[[4, 4, 4]]],
-            AlternativeOuterVertices = [[5, 5, 5]],
-            AnalyticCylinderOrigin = [6],
-            AnalyticCylinderAxis = [7],
-            AnalyticCylinderReferenceDirection = [8],
-            MeshEdgeBounds = [9],
-            MeshPlaneEnvelopeCorners = [10],
-            MeshArcs = [new RvtIO.Internal.Arc([11, 0, 0], [1, 0, 0], [0, 1, 0], 11, 0, 1, 7)],
-            PlaneXAxis = [12],
-            PlaneYAxis = [13],
-            FirstSourceLoop = [[14, 14, 14]],
-            SourceLoops = [[[15, 15, 15]]],
-            EdgeIndices = [16],
-        };
         var empty = new GeoFace
         {
             Envelope = [], InnerLoops = [], OuterVertices = [], InnerVertices = [], AlternativeOuterVertices = [],
@@ -179,28 +160,8 @@ public class SolidQuantitiesTests
             FirstSourceLoop = [], SourceLoops = [], EdgeIndices = [],
         };
 
-        var restored = Restore(full, out _);
         var bare = Restore(new GeoFace(), out long absentBytes);
         var hollow = Restore(empty, out long emptyBytes);
-
-        Assert.Equal(full.Envelope, restored.Envelope);
-        Assert.Equal<double[]>(full.InnerLoops!, restored.InnerLoops!);
-        Assert.Equal<double[]>(full.OuterVertices!, restored.OuterVertices!);
-        Assert.Equal(full.InnerVertices![0][0], restored.InnerVertices![0][0]);
-        Assert.Equal<double[]>(full.AlternativeOuterVertices!, restored.AlternativeOuterVertices!);
-        Assert.Equal(full.AnalyticCylinderOrigin, restored.AnalyticCylinderOrigin);
-        Assert.Equal(full.AnalyticCylinderAxis, restored.AnalyticCylinderAxis);
-        Assert.Equal(full.AnalyticCylinderReferenceDirection, restored.AnalyticCylinderReferenceDirection);
-        Assert.Equal(full.MeshEdgeBounds, restored.MeshEdgeBounds);
-        Assert.Equal(full.MeshPlaneEnvelopeCorners, restored.MeshPlaneEnvelopeCorners);
-        var arc = Assert.Single(restored.MeshArcs!);
-        Assert.Equal(new double[] { 11, 0, 0 }, arc.Centre);
-        Assert.Equal((11d, 0d, 1d, 7u), (arc.Radius, arc.First, arc.Last, arc.Edge));
-        Assert.Equal(full.PlaneXAxis, restored.PlaneXAxis);
-        Assert.Equal(full.PlaneYAxis, restored.PlaneYAxis);
-        Assert.Equal(new double[] { 14, 14, 14 }, Assert.Single(restored.FirstSourceLoop!));
-        Assert.Equal(new double[] { 15, 15, 15 }, Assert.Single(Assert.Single(restored.SourceLoops!)));
-        Assert.Equal(new[] { 16 }, restored.EdgeIndices);
 
         Assert.All(Optional(bare), Assert.Null);
         Assert.All(Optional(hollow), value => Assert.Empty((System.Collections.IEnumerable)value!));
@@ -223,6 +184,85 @@ public class SolidQuantitiesTests
             face.MeshEdgeBounds, face.MeshPlaneEnvelopeCorners, face.MeshArcs, face.PlaneXAxis, face.PlaneYAxis,
             face.FirstSourceLoop, face.SourceLoops, face.EdgeIndices,
         ];
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScratchFacePagesRestoreEveryMemberOfAFace(bool forExport)
+    {
+        var full = new GeoFace([1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12])
+        {
+            Surface = RvtIO.Internal.ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2),
+            ExcludedFromTopPlan = true,
+            RenderStyleId = 21,
+            ModelPattern = new RvtIO.Internal.ModelFacePattern(22, [1, 0, 0], [0, 1, 0], [0, 0, 1], 23),
+            SurfaceRegions = [new RvtIO.Internal.SurfaceMaterialRegion(24, [[1, 1, 1], [2, 2, 2]], [[[4, 4, 4]]])],
+            Envelope = [1, 2, 3, 4],
+            Area = 25,
+            InnerLoops = [[2, 2, 2]],
+            OuterVertices = [[3, 3, 3]],
+            InnerVertices = [[[4, 4, 4]]],
+            AlternativeOuterVertices = [[5, 5, 5]],
+            AnalyticCylinderOrigin = [6],
+            AnalyticCylinderAxis = [7],
+            AnalyticCylinderReferenceDirection = [8],
+            AnalyticCylinderRadius = 26,
+            MeshEdgeBounds = [9],
+            MeshPlaneEnvelopeCorners = [10],
+            MeshArcs = [new RvtIO.Internal.Arc([11, 0, 0], [1, 0, 0], [0, 1, 0], 11, 0, 1, 7)],
+            QuadratureArea = 27,
+            CurvedSurface = true,
+            PolygonMesh = true,
+            PolyMeshStyle = 28,
+            PlaneSurface = true,
+            PlaneXAxis = [12],
+            PlaneYAxis = [13],
+            SourceFace = 29,
+            MeshMarker = 30,
+            FirstSourceLoop = [[14, 14, 14]],
+            SourceLoops = [[[15, 15, 15]]],
+            GeometryNode = 31,
+            NodeOrder = 32,
+            GeometryStyle = 33,
+            GInfoFlags = 34,
+            GInfoTag = 35,
+            NestedRenderStyleId = 36,
+            EdgeIndices = [37],
+        };
+        // A member added to GeoFace fails here until the face above gives it a value.
+        var untouched = Members(new GeoFace());
+        Assert.Empty(Members(full).Where(member => untouched[member.Key] == member.Value).Select(member => member.Key));
+
+        Assert.Equal(Members(full), Members(Restore(full)));
+        Assert.Equal(untouched, Members(Restore(new GeoFace())));
+
+        GeoFace Restore(GeoFace face)
+        {
+            var geometry = Geometry(face);
+            var store = new GeometryFaceStore(new PartitionChunks.Backing(new MemoryStream()));
+            var element = new Element { Geometry = geometry };
+            if (forExport) store.ArchiveForExport(element);
+            else store.Archive(element);
+            return geometry.ReadFaces[0];
+        }
+
+        // Every field of the face and of the object that holds its rare ones, as text that tells null from empty.
+        static SortedDictionary<string, string> Members(GeoFace face)
+        {
+            const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            var members = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var field in typeof(GeoFace).GetFields(all))
+                if (field.Name != "_rare") members[field.Name] = Text(field.GetValue(face));
+                else
+                    foreach (var rare in field.FieldType.GetFields(all))
+                        members[rare.Name] = Text(field.GetValue(face) is { } held ? rare.GetValue(held) : null);
+            return members;
+        }
+
+        static string Text(object? value) => System.Text.Json.JsonSerializer.Serialize(value,
+            new System.Text.Json.JsonSerializerOptions { IncludeFields = true });
     }
 
     [Fact]

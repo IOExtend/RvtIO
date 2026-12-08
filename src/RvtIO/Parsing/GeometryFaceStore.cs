@@ -126,10 +126,10 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage)
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    // The arrays and lists a face may lack, and most faces lack most of them: a face records which it has in one mask and
-    // stores nothing for the rest. An empty one is present and keeps its count.
+    // What a face may lack, and most faces lack most of it: a face records in one mask which it has and stores nothing for
+    // the rest. An empty list is present and keeps its count. The last two flags are the values themselves.
     [Flags]
-    private enum FaceFields : ushort
+    private enum FaceFields : uint
     {
         Envelope = 1 << 0,
         InnerLoops = 1 << 1,
@@ -147,6 +147,12 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage)
         FirstSourceLoop = 1 << 13,
         SourceLoops = 1 << 14,
         EdgeIndices = 1 << 15,
+        ModelPattern = 1 << 16,
+        SurfaceRegions = 1 << 17,
+        GInfoTag = 1 << 18,
+        PolyMeshStyle = 1 << 19,
+        PolygonMesh = 1 << 20,
+        ExcludedFromTopPlan = 1 << 21,
     }
 
     private static void WriteFace(BinaryWriter writer, GeoFace face, bool retainSourceLoops)
@@ -169,8 +175,14 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage)
             | (face.PlaneYAxis != null ? FaceFields.PlaneYAxis : 0)
             | (firstSourceLoop != null ? FaceFields.FirstSourceLoop : 0)
             | (sourceLoops != null ? FaceFields.SourceLoops : 0)
-            | (face.EdgeIndices != null ? FaceFields.EdgeIndices : 0);
-        writer.Write((ushort)fields);
+            | (face.EdgeIndices != null ? FaceFields.EdgeIndices : 0)
+            | (face.ModelPattern != null ? FaceFields.ModelPattern : 0)
+            | (face.SurfaceRegions != null ? FaceFields.SurfaceRegions : 0)
+            | (face.GInfoTag != 0 ? FaceFields.GInfoTag : 0)
+            | (face.PolyMeshStyle != -1 ? FaceFields.PolyMeshStyle : 0)
+            | (face.PolygonMesh ? FaceFields.PolygonMesh : 0)
+            | (face.ExcludedFromTopPlan ? FaceFields.ExcludedFromTopPlan : 0);
+        writer.Write((uint)fields);
         WriteOptional(writer, face.RenderStyleId, static (output, value) => output.Write(value));
         WriteArray(writer, face.Origin);
         WriteAxis(writer, face.StoredXVector);
@@ -204,11 +216,15 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage)
         WriteOptional(writer, face.GInfoFlags, static (output, value) => output.Write(value));
         WriteOptional(writer, face.NestedRenderStyleId, static (output, value) => output.Write(value));
         if ((fields & FaceFields.EdgeIndices) != 0) WriteArray(writer, face.EdgeIndices);
+        if ((fields & FaceFields.ModelPattern) != 0) WritePattern(writer, face.ModelPattern!);
+        if ((fields & FaceFields.SurfaceRegions) != 0) WriteRegions(writer, face.SurfaceRegions!);
+        if ((fields & FaceFields.GInfoTag) != 0) writer.Write(face.GInfoTag);
+        if ((fields & FaceFields.PolyMeshStyle) != 0) writer.Write(face.PolyMeshStyle);
     }
 
     private static GeoFace ReadFace(BinaryReader reader)
     {
-        var fields = (FaceFields)reader.ReadUInt16();
+        var fields = (FaceFields)reader.ReadUInt32();
         int? renderStyleId = ReadOptional(reader, static input => input.ReadInt32());
         return new(ReadArray<double>(reader)!, ReadAxis(reader), ReadAxis(reader), ReadArray<double>(reader)!)
         {
@@ -242,7 +258,45 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage)
             GInfoFlags = ReadOptional(reader, static input => input.ReadUInt32()),
             NestedRenderStyleId = ReadOptional(reader, static input => input.ReadInt32()),
             EdgeIndices = (fields & FaceFields.EdgeIndices) != 0 ? ReadArray<int>(reader)?.ToList() : null,
+            ModelPattern = (fields & FaceFields.ModelPattern) != 0 ? ReadPattern(reader) : null,
+            SurfaceRegions = (fields & FaceFields.SurfaceRegions) != 0 ? ReadRegions(reader) : null,
+            GInfoTag = (fields & FaceFields.GInfoTag) != 0 ? reader.ReadInt32() : 0,
+            PolyMeshStyle = (fields & FaceFields.PolyMeshStyle) != 0 ? reader.ReadInt32() : -1,
+            PolygonMesh = (fields & FaceFields.PolygonMesh) != 0,
+            ExcludedFromTopPlan = (fields & FaceFields.ExcludedFromTopPlan) != 0,
         };
+    }
+
+    private static void WritePattern(BinaryWriter writer, ModelFacePattern pattern)
+    {
+        writer.Write(pattern.PatternId);
+        WriteArray(writer, pattern.Origin);
+        WriteArray(writer, pattern.U);
+        WriteArray(writer, pattern.V);
+        writer.Write(pattern.Color);
+    }
+
+    private static ModelFacePattern ReadPattern(BinaryReader reader) => new(reader.ReadInt32(),
+        ReadArray<double>(reader)!, ReadArray<double>(reader)!, ReadArray<double>(reader)!, reader.ReadInt32());
+
+    private static void WriteRegions(BinaryWriter writer, IReadOnlyList<SurfaceMaterialRegion> regions)
+    {
+        writer.Write(regions.Count);
+        foreach (var region in regions)
+        {
+            writer.Write(region.MaterialId);
+            WriteRing(writer, region.Outer);
+            WriteRings(writer, region.Holes);
+        }
+    }
+
+    private static List<SurfaceMaterialRegion> ReadRegions(BinaryReader reader)
+    {
+        int count = reader.ReadInt32();
+        var regions = new List<SurfaceMaterialRegion>(count);
+        for (int i = 0; i < count; i++)
+            regions.Add(new(reader.ReadInt32(), ReadRing(reader)!, ReadRings(reader)!));
+        return regions;
     }
 
     private static void WriteOptional<T>(BinaryWriter writer, T? value, Action<BinaryWriter, T> write) where T : struct
