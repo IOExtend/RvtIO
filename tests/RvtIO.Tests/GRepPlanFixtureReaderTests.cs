@@ -349,6 +349,67 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     [Theory]
+    [InlineData("own line", true)]
+    [InlineData("nested symbol", true)]
+    [InlineData("hidden nested symbol", false)]
+    [InlineData("conditional filter", false)]
+    [InlineData("detail group", false)]
+    public void ReadAnnotationSymbolLines_TakesTheShownCurvesUnderTheRootFilters(string variant, bool accepted)
+    {
+        var frame = new Frame();
+        int Seen(ushort cls, int parent, uint flags = 0)
+        {
+            int node = frame.Node(cls, parent, "m_subNodes");
+            frame.Cur.ObjectGInfo[frame.Cur.Queue[node].V] = (0, 0, 0, flags);
+            return node;
+        }
+        int filter = variant == "detail group" ? Seen(2015, Seen(2009, -1)) : Seen(2015, -1);
+        if (variant.EndsWith("nested symbol", StringComparison.Ordinal))
+            filter = Seen(2015, Seen(2009, filter, variant == "hidden nested symbol" ? 0x20u : 0));
+        if (variant == "conditional filter") frame.Node(1996, filter, "m_oConditions");
+        int curve = frame.Node(1736, filter, "m_subNodes");
+        var info = new byte[16];
+        BitConverter.GetBytes(101).CopyTo(info, 8);
+        (frame.Cur.D, frame.Cur.Pos, frame.Cur.RootClass) = (info, 0, (ushort)2007);
+        var shape = new GRepParserV2.ArcRec { T0 = 0, T1 = 2 };
+        shape.X = [1, 0, 0];
+
+        GRepParserV2.CaptureDetailLine(frame.Cur, curve, shape);
+        var lines = GRepParserV2.ReadAnnotationSymbolLines(frame.Cur);
+
+        if (!accepted)
+        {
+            Assert.Null(lines);
+            return;
+        }
+        var drawn = Assert.Single(lines!);
+        Assert.Equal(101, drawn.StyleId);
+        Assert.Equal(new double[] { 2, 0, 0 }, drawn.Points[^1]);
+        Assert.Null(GRepParserV2.ReadDetailSymbolLines(frame.Cur));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public void AddDetailGraphics_KeepsAnnotationSymbolCurvesBesideADetailBlock(bool symbolFirst, bool filled)
+    {
+        var symbol = new DetailGraphics(null, null, SymbolLines: [new([[0, 0, 0], [1, 0, 0]], 3)]);
+        var detail = filled ? new DetailGraphics([], null)
+            : new DetailGraphics(null, null, [new([[0, 0, 0], [0, 1, 0]], 4)]);
+        var state = new ParsingState();
+
+        state.AddDetailGraphics(7, symbolFirst ? symbol : detail);
+        state.AddDetailGraphics(7, symbolFirst ? detail : symbol);
+
+        var graphics = state.DetailGraphicsByElement[7];
+        Assert.Equal(filled, graphics.Fills != null);
+        Assert.Equal(filled ? 0 : 1, graphics.Lines?.Count ?? 0);
+        Assert.Equal(3, Assert.Single(graphics.SymbolLines!).StyleId);
+    }
+
+    [Theory]
     [InlineData(false, true, "fills")]
     [InlineData(true, false, "fills")]
     [InlineData(true, true, "fills")]

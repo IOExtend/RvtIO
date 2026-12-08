@@ -140,6 +140,7 @@ internal static partial class GRepParserV2
         public Dictionary<int, (int Tag, int Control, int Category, uint Flags)> ObjectGInfo = new();
         public List<(int Index, int Tag, int StyleId, ArcRec Line)>? ViewLineCandidates;
         public List<(int Index, int StyleId, ArcRec Curve)>? DetailLineCandidates;
+        public List<(int Index, int StyleId, ArcRec Curve)>? SymbolLineCandidates;
         public List<(int Filter, uint Handle, uint Flags, bool Filled, int StyleId)>? PlanCurveCandidates;
         public List<(int FaceIndex, uint Handle)>? PlanMaskCandidates;
         public List<(int FaceIndex, int PatternId, uint Color, bool Masking)>? DetailFillCandidates;
@@ -1214,7 +1215,9 @@ internal static partial class GRepParserV2
             var fills = ReadDetailSymbolFills(c);
             var repetition = ReadRepeatingDetail(c);
             var lines = ReadDetailSymbolLines(c);
-            if (fills != null || repetition != null || lines != null) collectDetailGraphics(new(fills, repetition, lines));
+            var symbolLines = ReadAnnotationSymbolLines(c);
+            if (fills != null || repetition != null || lines != null || symbolLines != null)
+                collectDetailGraphics(new(fills, repetition, lines, symbolLines));
         }
         var built = BuildRepresentation(c, requireCompleteWalk, measureSourceNodes, measureLighting, measureFills, bodyMeasure);
         if (built != null && c.Pos == c.End)

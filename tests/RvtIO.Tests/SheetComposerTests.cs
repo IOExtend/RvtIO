@@ -181,6 +181,68 @@ public class SheetComposerTests
         }
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void Render_DraftingViewportDrawsAnAnnotationSymbolWithItsLeader(bool filled, bool hidden)
+    {
+        var sheet = Sheet(100, "S300", "Details");
+        var view = View(30, "Drafting", 0);
+        view.NativeRootClassName = "DBViewAnonDrafting";
+        view.ViewCrop = new(2, 3, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 4, 3, true);
+        // The symbol is drawn in paper feet; its transform carries the view scale of 1:100.
+        var symbol = new Element
+        {
+            Id = 40, SerializedOwnerDbViewId = view.Id, CategoryId = (int)BuiltInCategory.OST_GenericAnnotation,
+            AnnotationSymbol = new([100, 0, 0, 0, 100, 0, 0, 0, 100, 2, 3, 0],
+                [new([[0, 0, 0], [0.01, 0, 0]], 70)],
+                [new([3, 4, 0], [4, 4, 0], [4, 3, 0])], 0.005, 2 * Math.Atan(0.5), filled),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), view,
+                Viewport(31, sheet.Id, view.Id, 100, 120), symbol],
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [70] = ((int)BuiltInCategory.OST_GenericAnnotation, -1, 1, 1, 0, -3000010),
+            },
+            ViewHiddenCategories = hidden
+                ? new Dictionary<int, HashSet<int>> { [view.Id] = [(int)BuiltInCategory.OST_GenericAnnotation] }
+                : null,
+        });
+
+        string content = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages).Content;
+
+        const string curve = "283.4646 340.1575 m 292.1046 340.1575 l";
+        const string leader = "292.1046 348.7975 m 300.7446 348.7975 l";
+        const string solid = "292.1046 348.7975 m 296.4246 350.9575 l 296.4246 346.6375 l";
+        const string open = "292.1046 348.7975 m 296.4246 350.9575 l S";
+        Assert.Equal(!hidden, content.Contains(curve, StringComparison.Ordinal));
+        Assert.Equal(!hidden, content.Contains(leader, StringComparison.Ordinal));
+        Assert.Equal(!hidden && filled, content.Contains(solid, StringComparison.Ordinal));
+        Assert.Equal(!hidden && !filled, content.Contains(open, StringComparison.Ordinal));
+    }
+
+    [SkippableFact]
+    public void Read_DraftingAnnotationSymbolRetainsItsShownCurvesAndLeaders()
+    {
+        const string file = "rst_advanced_sample_project.rvt";
+        string path = TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file);
+        var document = RvtDocument.Open(path);
+
+        var symbol = document.GetElement(165042)!.AnnotationSymbol!;
+
+        // A fillet weld on both sides: the two parts of the reference line and the two triangles. The tail, the
+        // field flag and the all-around circle that the type hides are left out.
+        Assert.Equal(8, symbol.Curves.Count);
+        Assert.Equal(2, symbol.Leaders.Count);
+        Assert.Equal(1.5, symbol.ArrowSize * 304.8, 6);
+        Assert.Equal(30, symbol.ArrowAngle * 180 / Math.PI, 6);
+        Assert.True(symbol.ArrowFilled);
+        Assert.Equal(4, symbol.Transform[0], 9);
+    }
+
     [SkippableFact]
     public void Read_LegendViewRetainsItsDetailDrawOrder()
     {

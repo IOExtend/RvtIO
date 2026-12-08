@@ -10,8 +10,14 @@ internal sealed record DetailSymbolFill(IReadOnlyList<List<double[]>> Rings, int
 internal sealed record RepeatingDetailPlacement(int SymbolId, int Count, double[] Transform, double[] Step);
 /// <summary>One line or arc of a detail family in the family's plane; an arc is a run of short chords.</summary>
 internal sealed record DetailSymbolCurve(IReadOnlyList<double[]> Points, int StyleId);
+/// <param name="SymbolLines">The curves of an annotation symbol, in paper feet of the symbol's plane.</param>
 internal sealed record DetailGraphics(IReadOnlyList<DetailSymbolFill>? Fills, RepeatingDetailPlacement? Repetition,
-    IReadOnlyList<DetailSymbolCurve>? Lines = null);
+    IReadOnlyList<DetailSymbolCurve>? Lines = null, IReadOnlyList<DetailSymbolCurve>? SymbolLines = null);
+/// <summary>A placed annotation symbol: its curves, the transform from the symbol to the model (it carries the view
+/// scale), and its leaders in model feet. The arrowhead length is in paper feet.</summary>
+internal sealed record AnnotationSymbolDrawing(double[] Transform, IReadOnlyList<DetailSymbolCurve> Curves,
+    IReadOnlyList<RvtIO.Parsing.TfBlockDeserializer.PlanNoteLeader> Leaders, double ArrowSize, double ArrowAngle,
+    bool ArrowFilled);
 internal sealed record PlacedRepeatingDetail(RepeatingDetailPlacement Placement, IReadOnlyList<DetailSymbolFill> Fills);
 internal sealed record CoarseDuctTap(int HostId, int BranchId, IReadOnlyList<StyledModelLine> Strokes);
 internal sealed record CoarsePipeElbow(double[] Corner, double Radius, double[] Start, double[] End,

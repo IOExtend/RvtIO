@@ -142,6 +142,10 @@ They and the detail lines are drawn from back to front in the order the view sto
 component hides the lines drawn before it. Without a stored order the filled items go under the lines.
 Elements and categories that the drafting or legend view hides are left out.
 
+A drafting viewport prints a generic annotation symbol that has no fixed text with the lines and arcs its type
+shows, including those of nested symbols, in the annotation pens, then its leaders with their filled or open
+arrowheads. The labels and filled regions of these symbols are not drawn.
+
 ## Legends and sheet notes
 
 Placed legend views print their detail curves and supported text notes using the viewport offset, model scale

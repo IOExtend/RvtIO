@@ -896,7 +896,17 @@ internal static partial class TfBlockDeserializer
                     }
                 }
             }
-            else ReadParameterRoot(cur, fields, queue, res);
+            else
+            {
+                ReadParameterRoot(cur, fields, queue, res);
+                // The leaders of a placed annotation symbol are the only leader objects a family instance queues.
+                if (classId == 1794 && queue.FindIndex(entry => entry.Item1 == 622) is >= 0 and int first)
+                {
+                    noteLeaderStart = first;
+                    noteLeaderEnd = queue.FindIndex(first, entry => entry.Item1 != 622) is >= 0 and int after
+                        ? after : queue.Count;
+                }
+            }
         }
         catch (DecodeFail)
         {

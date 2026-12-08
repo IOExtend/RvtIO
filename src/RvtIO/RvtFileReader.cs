@@ -1061,6 +1061,7 @@ public partial class RvtFileReader
         ReadFamilyAnnotations(rvtInfo, state, readFrames);
         ReadSpanDirectionLegends(rvtInfo, state, readFrames, root);
         ReadCircularAnnotations(rvtInfo, state, readFrames);
+        ReadDraftingAnnotationSymbols(rvtInfo, state);
         state.ReaderParameterDefinitions = null;
         state.SymbolPlacementGeometry = null;
         if (state.GridAxes is { } axes)

@@ -60,6 +60,12 @@ public static partial class SheetComposer
                     drawn: (x, y) => Include(x, y, 0));
                 continue;
             }
+            if (!sheetOwned && element.AnnotationSymbol is { } annotation)
+            {
+                if (!ViewPhaseVisibility.Hides(document.RawData, view.Id, element.Id))
+                    DrawAnnotationSymbol(element, annotation);
+                continue;
+            }
             if (element.RootClassName == "ImportInstance")
             {
                 DrawDraftingImport(page, document, element, scale, Project, BeginCurve, Include, hiddenCategories);
@@ -223,6 +229,57 @@ public static partial class SheetComposer
         }
         if (!double.IsFinite(left)) return null;
         return crop.Active ? frame : (left, bottom, right - left, top - bottom);
+
+        // A generic annotation prints the curves of its type with the annotation pens, then its leaders.
+        void DrawAnnotationSymbol(Element element, Internal.AnnotationSymbolDrawing symbol)
+        {
+            foreach (var curve in symbol.Curves)
+            {
+                if (styles?.GetValueOrDefault(curve.StyleId) is not { } style
+                    || style.CategoryId == (int)BuiltInCategory.OST_InvisibleLines
+                    || hiddenCategories?.Contains(style.CategoryId) == true) continue;
+                double[] dashes = [];
+                if (style.LinePatternId is not (-3000010 or -1)
+                    && !LinePatterns.TryGetPatternDashes(document, style.LinePatternId, out dashes)) continue;
+                var points = curve.Points
+                    .Select(point => Project(Parsing.ElementBuilder.TransformGeometryPoint(point, symbol.Transform)))
+                    .ToArray();
+                if (points.Any(point => !double.IsFinite(point.X + point.Y))) continue;
+                double length = 0;
+                for (int i = 1; i < points.Length; i++)
+                    length += double.Hypot(points[i].X - points[i - 1].X, points[i].Y - points[i - 1].Y);
+                var (pen, color) = SymbolStroke(curve.StyleId);
+                BeginCurve();
+                page.DrawRoundDashedPolyline(points, pen,
+                    dashes.Length == 0 ? dashes : LinePatterns.FitEndpointDashes(length * 72 / 25.4, dashes), color);
+                foreach (var point in points) Include(point.X, point.Y, pen / 2);
+            }
+
+            double leaderPen = PlanPrinter.PlanAnnotationWidth(document, element.CategoryId ?? 0, 0.1);
+            var black = new PdfColor(0, 0, 0);
+            foreach (var leader in symbol.Leaders)
+            {
+                (double X, double Y) end = Project(leader.End), elbow = Project(leader.Elbow), anchor = Project(leader.Anchor);
+                BeginCurve();
+                page.DrawLine(end.X, end.Y, elbow.X, elbow.Y, leaderPen, black);
+                page.DrawLine(elbow.X, elbow.Y, anchor.X, anchor.Y, leaderPen, black);
+                Include(end.X, end.Y, leaderPen / 2);
+                Include(elbow.X, elbow.Y, leaderPen / 2);
+                Include(anchor.X, anchor.Y, leaderPen / 2);
+                double dx = elbow.X - end.X, dy = elbow.Y - end.Y, run = double.Hypot(dx, dy);
+                if (!(symbol.ArrowSize > 0) || !(run > 0)) continue;
+                double arrow = symbol.ArrowSize * FeetToMillimetres, wing = arrow * Math.Tan(symbol.ArrowAngle / 2);
+                double x = end.X + arrow * dx / run, y = end.Y + arrow * dy / run;
+                var one = (X: x - wing * dy / run, Y: y + wing * dx / run);
+                var two = (X: x + wing * dy / run, Y: y - wing * dx / run);
+                if (symbol.ArrowFilled) page.DrawPolyline([end, one, two], leaderPen, true, black);
+                else
+                {
+                    page.DrawLine(end.X, end.Y, one.X, one.Y, leaderPen, black);
+                    page.DrawLine(end.X, end.Y, two.X, two.Y, leaderPen, black);
+                }
+            }
+        }
 
         (double Pen, PdfColor Color) SymbolStroke(int styleId)
         {
