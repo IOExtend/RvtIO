@@ -55,6 +55,7 @@ internal static class PartitionFraming
     {
         internal IReadOnlyList<FamilyItem> FamilyEntityCandidates { get; init; } = [];
         internal IReadOnlySet<string>? FamilyKeys { get; init; }
+        internal int KeyedRecordCount { get; init; }
 
         private long[]? starts;
         internal List<(string Key, ProjectItem Item)>? FamilyAnnotationItems { get; init; }
