@@ -13,6 +13,7 @@ API between minor releases.
 - Start wires from the point of a device symbol that is saved with them. They ran to the centre of the device before.
 - Draw the arrows that point from wires toward their panel, one for each circuit a wire carries, with the project's
   home run arrowhead. Wires printed without arrows before.
+- Print the saved tags of home runs with the numbers of their circuits.
 - Draw the edges where the section box of a saved 3D view cuts a flat face. Ducts and other elements cut by the box
   ended without a line before.
 - Fill the arrowheads of text note leaders whose type names a filled arrow. They printed as two open strokes before.

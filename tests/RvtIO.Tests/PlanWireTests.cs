@@ -379,6 +379,73 @@ public class PlanWireTests
     }
 
     [Theory]
+    [InlineData("", 1, "1,2,3")]
+    [InlineData("two digit numbers", 1, "9,10,11")]
+    [InlineData("unnumbered", 1, "<unnamed>")]
+    [InlineData("free wire", 7, "<unnamed>")]
+    // Not a home run, then numbers that repeat or are partly missing, a multi-pole circuit and a wire not read.
+    [InlineData("", 2, null)]
+    [InlineData("same number", 1, null)]
+    [InlineData("one unnumbered", 1, null)]
+    [InlineData("multi-pole", 1, null)]
+    [InlineData("unread wire", 7, null)]
+    public void WireTagListsTheCircuitsOfAHomeRun(string reason, int wire, string? expected)
+    {
+        var document = RvtDocument.FromInfo(Network(reason));
+
+        Assert.Equal(expected, PlanPrinter.TaggedCircuits(document, document.GetElement(wire)!));
+    }
+
+    [SkippableTheory]
+    [InlineData(null, false, true)]
+    [InlineData(BuiltInCategory.OST_WireTags, false, false)]
+    [InlineData(BuiltInCategory.OST_Wire, false, false)]
+    [InlineData(null, true, false)]
+    public void WireTagIsDrawnUnlessTheViewHidesItOrItsWire(BuiltInCategory? hiddenCategory, bool hiddenWire, bool drawn)
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+        const int symbol = 900;
+        var data = Network("");
+        data.Elements.Single(element => element.Id == 1).PlanWire = new PlanWire([(0, 0), (10, 0)], false);
+        data.PlanWireTags = new Dictionary<int, List<RevitFileInfo.PlanWireTag>> { [10] = [new(1, symbol, 5, 1)] };
+        data.PlanOpeningTagStyles = new Dictionary<int, RevitFileInfo.PlanOpeningTagStyle>
+        {
+            [symbol] = new(new(0, 0, 0, 0, 1, 1, 0, 0.013, 0.054, 31, 0x2481,
+                (int)BuiltInParameter.RBS_ELEC_WIRE_CIRCUITS, "", ""), 10, [], []),
+        };
+        if (hiddenCategory is { } category)
+            data.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [10] = [(int)category] };
+        if (hiddenWire)
+            data.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [10] = [1] };
+        var page = new PdfDocument { Font = font }.AddPage(new(100, 100));
+
+        PlanPrinter.DrawWireTags(page, RvtDocument.FromInfo(data), 10, EmptyContent(), 100, 5, 5);
+
+        Assert.Equal(drawn, page.Content.Contains(" Tj", StringComparison.Ordinal));
+    }
+
+    [SkippableFact]
+    public void Read_WireTagsOfTheSampleShowTheirCircuits()
+    {
+        const string file = "rme_advanced_sample_project.rvt";
+        string path = TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file);
+        var document = RvtDocument.Open(path);
+        string? Circuits(int wire) => PlanPrinter.TaggedCircuits(document, document.GetElement(wire)!);
+
+        var tags = document.RawData.PlanWireTags![434394];
+        Assert.Equal(8, tags.Count);
+        Assert.All(new[] { 475855, 476487, 475465 }, wire => Assert.Contains(tags, tag => tag.WireId == wire));
+        Assert.Contains(document.RawData.PlanWireTags[535282], tag => tag.WireId == 535313);
+        Assert.All(tags, tag => Assert.Equal((int)BuiltInParameter.RBS_ELEC_WIRE_CIRCUITS,
+            document.RawData.PlanOpeningTagStyles![tag.SymbolId].Label.ParamId));
+        Assert.Equal("9,10,11", Circuits(475855));
+        Assert.Equal("12,20", Circuits(476487));
+        // A wire connected to nothing, then a home run of circuits that are on no panel yet.
+        Assert.Equal("<unnamed>", Circuits(475465));
+        Assert.Equal("<unnamed>", Circuits(535313));
+    }
+
+    [Theory]
     [InlineData(true, "9,10,11", 3, true)]
     [InlineData(true, "", 1, true)]
     [InlineData(true, "1", 0, false)]
@@ -435,11 +502,19 @@ public class PlanWireTests
             Id = id, CategoryId = (int)BuiltInCategory.OST_LightingFixtures,
             SerializedConnectorGraph = [(1, 0, wires.Select(wire => (wire, 0, 1)).Append((circuit, 0, 4)).ToList())],
         };
+        string Number(int id, string number) => reason switch
+        {
+            "unnumbered" => "",
+            "one unnumbered" => id == 203 ? "" : number,
+            "two digit numbers" => id switch { 201 => "11", 202 => "9", _ => "10" },
+            "same number" => "1",
+            _ => number,
+        };
         Element Circuit(int id, string number) => new()
         {
             Id = id, CategoryId = (int)BuiltInCategory.OST_ElectricalCircuit,
             ElectricalCircuit = reason == "unread circuit" && id == 203 ? null
-                : new(reason == "unnumbered" ? "" : number, reason == "multi-pole" && id == 203 ? 3 : 1),
+                : new(Number(id, number), reason == "multi-pole" && id == 203 ? 3 : 1),
         };
 
         var elements = new List<Element>
@@ -464,6 +539,10 @@ public class PlanWireTests
             elements.Add(Device(101, 201, 1, 2, 5));
             elements.Add(Device(104, 203, 4, 5));
         }
+        if (reason == "free wire")
+            elements.Add(Wire(7, null, null));
+        if (reason == "unread wire")
+            elements.Add(new() { Id = 7, CategoryId = (int)BuiltInCategory.OST_Wire });
         return new RevitFileInfo { Elements = elements };
     }
 

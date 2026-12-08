@@ -1,3 +1,4 @@
+using System.Globalization;
 using RvtIO.BuiltIns;
 using RvtIO.Model;
 using RvtIO.Pdf;
@@ -90,14 +91,18 @@ public static partial class PlanPrinter
     /// every circuit its wires reach. A wire further on carries the circuits behind it when none of them is also on its
     /// home run side and all of them have numbers. Null for any other wire, and when one of the circuits has more than
     /// one pole, whose arrows are not known, or could not be read.</summary>
-    internal static (int End, int Count)? WireArrows(RvtDocument document, Element wire)
+    internal static (int End, int Count)? WireArrows(RvtDocument document, Element wire) =>
+        WireRun(document, wire) is var (end, circuits) ? (end, circuits.Count) : null;
+
+    // The same, with the circuits themselves.
+    private static (int End, HashSet<int> Circuits)? WireRun(RvtDocument document, Element wire)
     {
         bool first = WireEndConnected(wire, 0), last = WireEndConnected(wire, 1);
         if (!first && !last) return null;
         if (first != last)
         {
             var run = WalkWires(document, wire, first ? 0 : 1);
-            return run.Circuits.Count > 0 && !run.Unsupported ? (first ? 1 : 0, run.Circuits.Count) : null;
+            return run.Circuits.Count > 0 && !run.Unsupported ? (first ? 1 : 0, run.Circuits) : null;
         }
 
         var start = WalkWires(document, wire, 0);
@@ -106,7 +111,56 @@ public static partial class PlanPrinter
         var (near, far, nearEnd) = start.HomeRun ? (start, end, 0) : (end, start, 1);
         return near.Circuits.Count > 0 && far.Circuits.Count > 0 && !near.Circuits.Overlaps(far.Circuits)
             && !near.Unsupported && !far.Unsupported && !near.Unnumbered && !far.Unnumbered
-            ? (nearEnd, far.Circuits.Count) : null;
+            ? (nearEnd, far.Circuits) : null;
+    }
+
+    /// <summary>The circuits a wire's tag shows. A home run lists their numbers in rising order, or one
+    /// "&lt;unnamed&gt;" when none of them has a number yet; a wire connected to nothing is "&lt;unnamed&gt;" too. Null for
+    /// any other wire, and for numbers whose order is not known.</summary>
+    internal static string? TaggedCircuits(RvtDocument document, Element wire)
+    {
+        const string unnamed = "<unnamed>";
+        if (wire.SerializedConnectorGraph == null) return null;
+        bool first = WireEndConnected(wire, 0), last = WireEndConnected(wire, 1);
+        if (!first && !last) return unnamed;
+        if (first == last || WireRun(document, wire) is not var (_, circuits)) return null;
+
+        var numbers = circuits.Select(id => document.GetElement(id)!.ElectricalCircuit!.Number).ToArray();
+        if (numbers.All(number => number.Length == 0)) return unnamed;
+        if (numbers.Length == 1) return numbers[0];
+
+        var ordered = new SortedDictionary<int, string>();
+        foreach (var number in numbers)
+            if (!int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out int slot)
+                || !ordered.TryAdd(slot, number))
+                return null;
+        return string.Join(",", ordered.Values);
+    }
+
+    /// <summary>Draws the saved tags of wires with the circuits each one carries.</summary>
+    internal static void DrawWireTags(PdfPage page, RvtDocument document, int viewId, PlanContent content,
+        double scale, double originX, double originY)
+    {
+        const int category = (int)BuiltInCategory.OST_WireTags;
+        if (page.Owner.Font == null || document.RawData.PlanWireTags?.GetValueOrDefault(viewId) is not { Count: > 0 } tags
+            || document.RawData.PlanOpeningTagStyles is not { Count: > 0 } styles
+            || document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId) is { } hiddenCategories
+                && (hiddenCategories.Contains(category) || hiddenCategories.Contains((int)BuiltInCategory.OST_Wire)))
+            return;
+
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
+        double pen = PlanAnnotationWidth(document, category, 0.1);
+        foreach (var tag in tags)
+        {
+            if (hidden?.Contains(tag.WireId) == true || !styles.TryGetValue(tag.SymbolId, out var style)
+                || document.GetElement(tag.WireId) is not { PlanWire: not null } wire
+                || TaggedCircuits(document, wire) is not { } circuits)
+                continue;
+
+            DrawTagSymbol(page, document, style, circuits,
+                (tag.X * FeetToMillimetres - content.MinX) / scale + originX,
+                (tag.Y * FeetToMillimetres - content.MinY) / scale + originY, pen);
+        }
     }
 
     private static bool WireEndConnected(Element wire, int end) => wire.SerializedConnectorGraph?.Any(connector =>

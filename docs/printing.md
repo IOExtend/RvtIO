@@ -323,6 +323,11 @@ the places step back from the end by the arrow size, taken as a share of the wir
 curve. Circuits of more than one pole, the setting of a single arrow, and arrowheads that are not filled arrows are not
 drawn.
 
+A saved wire tag without a leader whose label holds the circuits of the wire prints them at the tag's saved head. A home
+run lists the circuit numbers in rising order and writes one `<unnamed>` when none of its circuits has a number yet, as
+does a wire connected to nothing. Tags of other wires are not drawn, nor are numbers that are not whole numbers when a
+home run carries more than one.
+
 The electrical discipline suppresses generated room fills, tags and legends.
 Decoded room schemes, authored tags and placed legends remain available. Medium-detail electrical plans
 print the saved plan linework of lighting fixtures whose placed body bounds intersect the primary
@@ -351,7 +356,7 @@ Straight matchlines without vertical limits use the profiles stored in their ske
 pen and fitted line pattern are taken from Object Styles. Supported cropped plans trim the profile to
 the saved annotation crop before fitting the dashes. Wire ends attached by an offset shorter than a quarter of a
 foot to something without an annotation symbol, the opaque symbol that hides a wire end running to a device centre, wire
-tick marks, circuit tags, type-dependent tag outlines, lighting fixture display in the view depth
+tick marks, tags of wires between devices, type-dependent tag outlines, lighting fixture display in the view depth
 below the primary range, and families without a decoded symbol still need display support.
 
 ## Graphical column schedules

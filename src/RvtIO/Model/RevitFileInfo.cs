@@ -253,6 +253,8 @@ namespace RvtIO.Model
         internal sealed record PlanOpeningTag(int ElementId, int SymbolId, double X, double Y, double? LeaderOffset = null);
         internal IReadOnlyDictionary<int, List<PlanLightingTag>>? PlanLightingTags { get; set; }
         internal sealed record PlanLightingTag(int ElementId, int SymbolId, double X, double Y);
+        internal IReadOnlyDictionary<int, List<PlanWireTag>>? PlanWireTags { get; set; }
+        internal sealed record PlanWireTag(int WireId, int SymbolId, double X, double Y);
         internal IReadOnlyDictionary<int, List<ElectricalEquipmentTag>>? ElectricalEquipmentTags { get; set; }
         internal sealed record ElectricalEquipmentTag(int ElementId, int SymbolId, double X, double Y, double Z);
         internal IReadOnlyDictionary<int, List<StructuralSectionTag>>? StructuralSectionTags { get; set; }

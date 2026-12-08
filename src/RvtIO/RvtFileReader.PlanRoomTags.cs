@@ -17,6 +17,10 @@ public partial class RvtFileReader
         var lightingSymbols = new HashSet<int>();
         var lightingTagIds = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_LightingFixtureTags)
             .Select(e => e.Id).ToHashSet();
+        var wireTags = new Dictionary<int, List<RevitFileInfo.PlanWireTag>>();
+        var wireSymbols = new HashSet<int>();
+        var wireTagIds = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_WireTags)
+            .Select(e => e.Id).ToHashSet();
         var equipmentTags = new Dictionary<int, List<RevitFileInfo.ElectricalEquipmentTag>>();
         var equipmentSymbols = new HashSet<int>();
         var equipmentTagIds = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_ElectricalEquipmentTags)
@@ -201,6 +205,12 @@ public partial class RvtFileReader
                     typeTags.Add(new(target, tagSymbol, head.Value.X, head.Value.Y));
                     lightingSymbols.Add(tagSymbol);
                 }
+                if (tagSymbol > 0 && leader == 0 && target > 0 && wireTagIds.Contains((int)id))
+                {
+                    if (!wireTags.TryGetValue(view, out var circuitTags)) wireTags.Add(view, circuitTags = []);
+                    circuitTags.Add(new(target, tagSymbol, head.Value.X, head.Value.Y));
+                    wireSymbols.Add(tagSymbol);
+                }
                 if (tagSymbol > 0 && leader == 0 && target > 0 && equipmentTagIds.Contains((int)id)
                     && values.TryGetValue("3934:m_headLocation@2", out double z) && double.IsFinite(z))
                 {
@@ -273,12 +283,13 @@ public partial class RvtFileReader
         var datumSymbols = state.DatumHeads.Values.Where(head => head != null).Select(head => head!.SymbolId).ToHashSet();
         if (symbols.Count == 0 && openingSymbols.Count == 0 && titleSymbols.Count == 0
             && propertySymbols.Count == 0 && columnSymbols.Count == 0 && outlineInstances.Count == 0
-            && lightingSymbols.Count == 0 && equipmentSymbols.Count == 0 && structuralSymbols.Count == 0
+            && lightingSymbols.Count == 0 && wireSymbols.Count == 0 && equipmentSymbols.Count == 0
+            && structuralSymbols.Count == 0
             && keynoteSymbols.Count == 0 && calloutHeads.Count == 0 && datumSymbols.Count == 0 && legendInstances.Count == 0)
             return;
 
         var annotationSymbols = symbols.Union(openingSymbols).Union(titleSymbols).Union(propertySymbols).Union(columnSymbols)
-            .Union(outlineInstances.Select(e => e.TypeId)).Union(lightingSymbols).Union(equipmentSymbols)
+            .Union(outlineInstances.Select(e => e.TypeId)).Union(lightingSymbols).Union(wireSymbols).Union(equipmentSymbols)
             .Union(structuralSymbols).Union(keynoteSymbols).Union(calloutHeads.Keys).Union(datumSymbols)
             .Union(legendInstances.Select(element => element.TypeId));
         var contentKeys = new Dictionary<int, string>();
@@ -373,6 +384,14 @@ public partial class RvtFileReader
                     titleStyles[symbol] = new(styled, graphics.Lines, graphics.Arcs);
                 continue;
             }
+            if (wireSymbols.Contains(symbol))
+            {
+                if (graphics is { HasFill: false, UnresolvedCurves: false } && labels.Count == 1
+                    && styled is [{ FontPoints: > 0 } entry]
+                    && entry.Label.ParamId == (int)BuiltInParameter.RBS_ELEC_WIRE_CIRCUITS)
+                    openingStyles[symbol] = new(entry.Label, entry.FontPoints, graphics.Lines, graphics.Arcs);
+                continue;
+            }
             if (lightingSymbols.Contains(symbol) || equipmentSymbols.Contains(symbol))
             {
                 int parameter = equipmentSymbols.Contains(symbol) ? (int)BuiltInParameter.RBS_ELEC_PANEL_NAME
@@ -422,6 +441,7 @@ public partial class RvtFileReader
         info.PlanRoomTagStyles = styles;
         info.PlanOpeningTags = openings;
         info.PlanLightingTags = lightingTags;
+        info.PlanWireTags = wireTags;
         info.ElectricalEquipmentTags = equipmentTags;
         info.SitePlantingTags = plantingTags;
         info.SitePropertyTags = propertyTags;
