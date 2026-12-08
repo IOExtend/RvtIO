@@ -2707,6 +2707,103 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_StairsRailing, true)]
+    [InlineData(BuiltInCategory.OST_GenericModel, false)]
+    public void Collect_OutlinesARailBentAlongACurve(BuiltInCategory railCategory, bool outlined)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        const double bottom = 1, top = bottom + 10 / FeetToMillimetres, step = 0.3;
+        var faces = new List<GeoFace>();
+        for (int i = 0; i < 20; i++)
+        {
+            double from = i * step, to = (i + 1) * step;
+            Facet([8, from, bottom], [8, to, bottom], [8, to, top], [8, from, top]);
+            // The mesh of a surface of revolution also holds facets with no area, along the sides of the others.
+            Facet([8, from, bottom], [8, from, bottom], [8, to, bottom + 1e-12], [8, to, bottom + 1e-12]);
+        }
+        var rail = new Element
+        {
+            Id = 901, CategoryId = (int)railCategory,
+            Geometry = new()
+            {
+                Faces = faces,
+                MeshNodes = [new GeometryNode(5, 0,
+                    [new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Revolved, Loops = [] }], 1)],
+            },
+        };
+
+        var content = ElevationPrinter.Collect(Document(rail), "section", planeView: view, isDetail: true,
+            viewportScale: 20);
+
+        var edges = content?.Edges.Where(edge => edge.CategoryId == (int)railCategory).ToArray() ?? [];
+        if (!outlined)
+        {
+            Assert.Empty(edges);
+            return;
+        }
+        foreach (double height in new[] { bottom, top })
+        {
+            var along = edges.Where(edge => Math.Abs(edge.Y1 - height * FeetToMillimetres) < 0.01
+                && Math.Abs(edge.Y2 - edge.Y1) < 0.01).ToArray();
+            Assert.Equal(20 * step * FeetToMillimetres, along.Sum(edge => Math.Abs(edge.X2 - edge.X1)), 3);
+        }
+        // No line crosses the rail at the joints of its facets.
+        Assert.All(edges.Where(edge => Math.Abs(edge.X2 - edge.X1) < 0.01), edge => Assert.True(
+            Math.Abs(edge.X1) < 0.01 || Math.Abs(edge.X1 - 20 * step * FeetToMillimetres) < 0.01));
+
+        void Facet(params double[][] corners) => faces.Add(new()
+        {
+            Normal = [1, 0, 0], GeometryNode = 5, MeshMarker = 1, OuterVertices = [.. corners],
+        });
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Collect_CutsTheOutlineOfABentRail(bool detailWindow, bool farClipLine)
+    {
+        const double bottom = 1, top = bottom + 10 / FeetToMillimetres, step = 0.3, cut = 3.2;
+        // The rail recedes a foot for every three along the page, so the far bound crosses it at the same place the side
+        // of the detail window does.
+        var view = detailWindow ? SectionView(900, [10, 0, 0]) : FarClippedView(2 + cut / 3, farClipLine);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        var faces = new List<GeoFace>();
+        for (int i = 0; i < 20; i++)
+        {
+            double from = i * step, to = (i + 1) * step;
+            Facet((from, bottom), (to, bottom), (to, top));
+            Facet((from, bottom), (to, top), (from, top));
+        }
+        var rail = new Element
+        {
+            Id = 901, CategoryId = (int)BuiltInCategory.OST_StairsRailing,
+            Geometry = new()
+            {
+                Faces = faces,
+                MeshNodes = [new GeometryNode(5, 0,
+                    [new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Revolved, Loops = [] }], 1)],
+            },
+        };
+
+        var content = ElevationPrinter.Collect(Document(rail), "section", planeView: view, isDetail: true,
+            viewportScale: 20, window: detailWindow ? (2 * cut * FeetToMillimetres, 2000) : null)!;
+
+        foreach (double height in new[] { bottom, top })
+            Assert.Equal(cut * FeetToMillimetres, content.Edges.Where(edge => Math.Abs(edge.Y1 - height * FeetToMillimetres) < 0.01
+                && Math.Abs(edge.Y2 - edge.Y1) < 0.01).Sum(edge => Math.Abs(edge.X2 - edge.X1)), 3);
+        Assert.Equal(detailWindow || farClipLine, content.Edges.Any(edge =>
+            Math.Abs(edge.X1 - cut * FeetToMillimetres) < 0.01 && Math.Abs(edge.X2 - edge.X1) < 0.01));
+
+        void Facet(params (double Along, double Height)[] corners) => faces.Add(new()
+        {
+            Normal = [0.9486832980505138, 0.31622776601683794, 0], GeometryNode = 5, MeshMarker = 1,
+            OuterVertices = [.. corners.Select(corner => new[] { 8 - corner.Along / 3, corner.Along, corner.Height })],
+        });
+    }
+
+    [Theory]
     [InlineData(8, true)]
     [InlineData(8.5, false)]
     public void Collect_ProjectsBothEdgesOfTheNestedRoundBaluster(double depth, bool continuousTube)

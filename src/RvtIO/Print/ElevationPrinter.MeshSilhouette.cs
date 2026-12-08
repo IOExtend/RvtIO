@@ -30,6 +30,47 @@ public static partial class ElevationPrinter
         static double Settle(double value) => Math.Round(value, 9);
     }
 
+    /// <summary>The nodes and markers of the facets of an element's surfaces of revolution.</summary>
+    private static HashSet<(int Node, uint Marker)>? RevolvedMarkers(GeometryData geometry) =>
+        geometry.MeshNodes?.SelectMany(node => node.Faces.Where(face => face.SurfaceKind == SurfaceKind.Revolved)
+            .Select(face => (node.Node, (uint)face.Marker))).ToHashSet() is { Count: > 0 } markers ? markers : null;
+
+    /// <summary>The outline on the page of facets, each given with the depths of its corners and with which of its sides
+    /// ink; side i leaves corner i. Every stroke takes the depth of the facet edge it follows.</summary>
+    private static IEnumerable<CollectedEdge> FacetOutline(
+        List<(List<(double X, double Y)> Ring, double[] Depths, bool[] Sides)> facets, int category)
+    {
+        // A facet seen edge-on has no area on the grid the outline is joined on, and would cancel the side it lies along.
+        var turned = facets.Where(facet => PlanPrinter.SignedArea(
+                facet.Ring.Select(point => (Math.Round(point.X * 10), Math.Round(point.Y * 10))).ToList()) != 0)
+            .Select(facet => PlanPrinter.SignedArea(facet.Ring) < 0
+                // Read backwards, side i is the side that left corner count - 2 - i.
+                ? (Ring: Enumerable.Reverse(facet.Ring).ToList(), Depths: Enumerable.Reverse(facet.Depths).ToArray(),
+                    Sides: facet.Sides.Select((_, i) => facet.Sides[(2 * facet.Sides.Length - 2 - i) % facet.Sides.Length])
+                        .ToArray())
+                : facet).ToList();
+        if (turned.Count == 0) yield break;
+        foreach (var edge in OutlineJoinedRings(turned.Select(facet => facet.Ring).ToList(), category,
+            coverOppositeEdges: true, retainSource: true))
+        {
+            var (index, first) = edge.SourceRingEdge!.Value;
+            var (ring, depths, sides) = turned[index];
+            if (!sides[first]) continue;
+            int second = (first + 1) % ring.Count;
+            var (a, b) = (ring[first], ring[second]);
+            double from = depths[first], to = depths[second], dx = b.X - a.X, dy = b.Y - a.Y;
+            double slope = (to - from) / (dx * dx + dy * dy);
+            var along = new FaceDepth(slope * dx, slope * dy, from - slope * (dx * a.X + dy * a.Y),
+                Math.Min(from, to), Math.Max(from, to));
+            double start = along.At(edge.X1, edge.Y1), end = along.At(edge.X2, edge.Y2), middle = (start + end) / 2;
+            yield return edge with
+            {
+                Depth = middle, MidDepth = middle, NearDepth = Math.Min(start, end), EdgeDepth = along,
+                SourceRingEdge = null,
+            };
+        }
+    }
+
     /// <summary>The marker of the smooth surface a facet belongs to: the mesh marker of a placed facet, the source face of a
     /// cylinder patch that the file keeps without a mesh marker.</summary>
     private static uint SmoothMarker(GeoFace face) =>

@@ -688,6 +688,10 @@ inks as the two silhouettes of its cylinder. Every facet of a round part of a st
 member that faces the view takes part, however narrow and however steeply it turns from the view plane, so that the
 joint where the surface turns away is found at the full width of the part; the two halves of a cylinder are one surface
 even when the file stores their radius and origin differing in the last bit.
+A rail of a railing that runs along a curve is a surface of revolution, kept as facets too small to ink one by one.
+Its facets that are turned one way are joined on the page and only the outline of the whole is drawn. Each line is
+hidden by what is nearer than the facet edge it follows. Where one bent part of a railing passes in front of another
+bent part of it, the two are outlined as one.
 In patterned elevations with cast shadows, a round pile entirely between the view planes uses the tangents of
 its saved analytic cylinder when both caps match it. The pile has one continuous fill and a shadow receiver
 at the cylinder axis depth, so adjacent facets leave no seams in either fill.

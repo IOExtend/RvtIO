@@ -1493,6 +1493,10 @@ public static partial class ElevationPrinter
                 ?? (fineFurniture && meshSilhouette != null ? geometry.Faces : null);
             var cylinderFacetEdges = facetFaces != null && smoothSurfaces != null
                 ? CylinderFacetEdges(facetFaces, smoothSurfaces, D) : null;
+            // A rail along a curve is a surface of revolution, meshed into facets too small to ink one by one. With
+            // consistent colours every facet of a round that faces the view already takes part.
+            var bentRails = IsRailingCategory(categoryId) && !consistentColors ? RevolvedMarkers(geometry) : null;
+            var bentRailFacets = new List<(List<(double X, double Y)> Ring, double[] Depths, bool[] Sides)>();
             foreach (var (face, projectedSilhouette, shaft) in SectionFaces(document, element, geometry,
                 fineSection || cut && drawTerrainCut, H, V, D, planeOrigin, projectRoundShafts,
                 maxElevationTubeDiameter, elevationTubes, farClipDepth, paintDetailCuts))
@@ -1687,13 +1691,15 @@ public static partial class ElevationPrinter
                     points.Add((corner[0] * H[0] + corner[1] * H[1] + corner[2] * H[2],
                         corner[0] * V[0] + corner[1] * V[1] + corner[2] * V[2]));
                 var railBoundary = straightTopRail && Math.Abs(facing - 1) < 1e-9 ? points : null;
+                bool bentRail = !face.PlaneSurface && bentRails?.Contains((face.GeometryNode, face.MeshMarker)) == true;
                 if (window is { } detail && cut && planeOrigin.Length == 3)
                 {
                     // A detail section shows the part of the cut around the point of its plane, at the height its kind
                     // stands at (a roof detail high, a foundation detail low).
                     double cx = planeOrigin[0] * H[0] + planeOrigin[1] * H[1] + planeOrigin[2] * H[2];
                     double cy = planeOrigin[0] * V[0] + planeOrigin[1] * V[1] + planeOrigin[2] * V[2];
-                    if (incomingEdges == null)
+                    // The depths of a bent rail's facet are read at the corners of the clipped ring.
+                    if (incomingEdges == null && !bentRail)
                         points = ClipToWindow(points, cx - detail.Width / 2, cx + detail.Width / 2,
                             cy - detail.Height / 2, cy + detail.Height / 2);
                     else
@@ -1739,6 +1745,17 @@ public static partial class ElevationPrinter
                     var a = points[i];
                     var b = points[(i + 1) % points.Count];
                     projected += a.X * b.Y - b.X * a.Y;
+                }
+                // The facets of a bent rail that are turned one way cover its whole outline.
+                if (bentRail && Project(face.Normal, D, 1) < -1e-9)
+                {
+                    bentRailFacets.Add((points, corners.Select(corner => Project(corner, D, 1)).ToArray(),
+                        corners.Select((_, i) => incomingEdges?[(i + 1) % corners.Count] ?? true).ToArray()));
+                    foreach (var (x, y) in points)
+                    {
+                        minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
+                        minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+                    }
                 }
                 bool roundServiceFront = shadedRoundService && Project(face.Normal, D, 1) < -1e-9;
                 // A small planar sash or sill face still carries a visible edge in a fine section.
@@ -2406,6 +2423,13 @@ public static partial class ElevationPrinter
                     }
                 }
             }
+            foreach (var outline in FacetOutline(bentRailFacets, categoryId))
+            {
+                var (x1, y1, x2, y2) = (outline.X1, outline.Y1, outline.X2, outline.Y2);
+                if (sectionCrop is { } bentCrop && !ClipSegment(x1, y1, x2, y2,
+                    bentCrop.X0, bentCrop.Y0, bentCrop.X1, bentCrop.Y1, out x1, out y1, out x2, out y2)) continue;
+                topRailEdges.Add(outline with { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2 });
+            }
             if (facetChords.Count > 0) AddRoundCuts(roundCuts, document, geometry, facetChords, H, V, D);
             if (structuralPatterns && rawChords.Count > firstChord
                 && (geometry.Faces[0].RenderStyleId ?? geometry.Faces[0].NestedRenderStyleId) is > 0 and int cutMaterial
@@ -2616,7 +2640,8 @@ public static partial class ElevationPrinter
             ? CollectZoneSectionLines(document, planeView, planeOrigin, D, H, V, zoneBounds, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories, shadedElectricalView, useSpaceOutlines: fineShadedElectricalSection)
             : null;
-        if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubes.Count == 0)
+        if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubes.Count == 0
+            && topRailEdges.Count == 0)
         {
             if (hideModel && planeView?.ViewCrop is { Active: true } modelHiddenCrop
                 && SheetComposer.ViewBasisMatches(planeView, modelHiddenCrop))

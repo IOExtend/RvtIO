@@ -15,6 +15,7 @@ API between minor releases.
   home run arrowhead. Wires printed without arrows before.
 - Print the saved tags of home runs with the numbers of their circuits.
 - Print the web lines of open web joists in Medium detail elevations and sections. Only the chords printed before.
+- Print the rails of railings that run along a curve in sections and elevations. Their lines were missing before.
 - Print the single-line symbols of pipe reducers and of tees on risers in Medium electrical plans. Both were missing
   before.
 - Read pipe elbows whose family draws an end mark in two halves, so that Medium electrical and Coarse mechanical plans
