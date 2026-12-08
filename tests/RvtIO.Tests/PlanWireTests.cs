@@ -311,6 +311,162 @@ public class PlanWireTests
         Assert.Equal(new (double, double)[] { (2, 2), (1, 2), (0, 2) }, runs[1]);
     }
 
+    [Theory]
+    [InlineData("", "0:3", "0:2", "-", "1:1")]
+    [InlineData("unnumbered", "0:3", "-", "-", "-")]
+    [InlineData("multi-pole", "-", "-", "-", "-")]
+    [InlineData("unread circuit", "-", "-", "-", "-")]
+    // The panel feeds another home run, which does not make it this run's home run.
+    [InlineData("fed from a panel", "-", "-", "-", "-")]
+    // The other view's home run sees only the circuit of its own device, and gives this view's wires no direction.
+    [InlineData("home run in another view", "0:1", "-", "-", "-")]
+    [InlineData("loop", "0:3", "-", "-", "-")]
+    public void WireArrowsPointTowardThePanelAndCountTheCircuitsCarried(string reason, string homeRun, string first,
+        string inside, string last)
+    {
+        var data = Network(reason);
+        var document = RvtDocument.FromInfo(data);
+        string Arrows(int wire) => PlanPrinter.WireArrows(document, document.GetElement(wire)!) is var (end, count)
+            ? $"{end}:{count}" : "-";
+
+        // Circuit 1 at the home run, then circuit 2 on two devices, then circuit 3; the last wire is drawn from its far end.
+        Assert.Equal(new[] { homeRun, first, inside, last }, new[] { Arrows(1), Arrows(2), Arrows(3), Arrows(4) });
+    }
+
+    [Theory]
+    [InlineData(0, 8, false, 3)]
+    [InlineData(1, 8, false, 0)]
+    [InlineData(0, 0, false, 0)]
+    [InlineData(0, 8, true, 0)]
+    public void HomeRunDrawsOneFilledArrowForEachCircuit(int countStyle, int arrowType, bool hidden, int expected)
+    {
+        const int subcategory = (int)BuiltInCategory.OST_WireHomeRunArrows;
+        var data = Network("");
+        data.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [1] = (subcategory, -1, 1, 1, 255, 0) };
+        if (hidden)
+            data.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [10] = [subcategory] };
+        var head = new Element { Id = 900 };
+        head.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.ARROW_TYPE, "Type", StorageType.Integer, arrowType));
+        head.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.ARROW_FILLED, "Filled", StorageType.Integer, 1));
+        head.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.ARROW_SIZE, "Size", StorageType.Double, 1d / 96));
+        head.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEADER_ARROW_WIDTH, "Angle", StorageType.Double,
+            Math.PI / 12));
+        data.Elements.Add(head);
+        data.HomeRunArrows = new(countStyle, head.Id);
+        // Only the home run is drawn: a straight wire of 30.48 mm on paper whose first end is free.
+        data.Elements.Single(element => element.Id == 1).PlanWire = new PlanWire([(0, 0), (10, 0)], false);
+        var page = new PdfDocument().AddPage(new(100, 100));
+
+        PlanPrinter.DrawWires(page, RvtDocument.FromInfo(data), 10, EmptyContent(), 100, 5, 5);
+
+        var triangles = System.Text.RegularExpressions.Regex.Matches(page.Content,
+            @"(\S+) (\S+) m (\S+) (\S+) l (\S+) (\S+) l h f");
+        Assert.Equal(expected, triangles.Count);
+        // The arrows take the red of their own subcategory.
+        Assert.Equal(expected > 0, page.Content.Contains("1 0 0 rg"));
+        const double pointsPerMillimetre = 72 / 25.4;
+        const double size = 304.8 / 96, half = Math.PI / 24;
+        for (int i = 0; i < triangles.Count; i++)
+        {
+            double Value(int group) => double.Parse(triangles[i].Groups[group].Value,
+                System.Globalization.CultureInfo.InvariantCulture) / pointsPerMillimetre;
+            // Each tip is one size beyond its place, and the places step back along the wire by one size.
+            Assert.Equal(5 - size + i * size, Value(1), 3);
+            Assert.Equal(5, Value(2), 3);
+            Assert.Equal(5 - size + i * size + size / Math.Cos(half), Value(3), 3);
+            Assert.Equal(size / Math.Cos(half) * Math.Tan(half), Math.Abs(Value(4) - 5), 3);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "9,10,11", 3, true)]
+    [InlineData(true, "", 1, true)]
+    [InlineData(true, "1", 0, false)]
+    [InlineData(false, "1", 1, false)]
+    public void ReadsTheNumberAndPolesOfACircuit(bool exact, string number, int poles, bool accepted)
+    {
+        var walk = new Walk { Exact = exact };
+        walk.Captures.Add(new("RbsElectricalSystem.m_number", CaptureKind.Text, 0, 0, number, true, -1,
+            "RbsElectricalSystem", "m_number"));
+        walk.Captures.Add(new("RbsElectricalSystem.m_nPoles", CaptureKind.Integer, poles, 0, null, true, -1,
+            "RbsElectricalSystem", "m_nPoles"));
+
+        var circuit = PlanWireReader.ReadCircuit(walk);
+
+        Assert.Equal(accepted ? new ElectricalCircuit(number, poles) : null, circuit);
+    }
+
+    [SkippableFact]
+    public void Read_WiresOfTheSampleKnowTheirCircuitsAndArrows()
+    {
+        const string file = "rme_advanced_sample_project.rvt";
+        string path = TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file);
+        var document = RvtDocument.Open(path);
+        (int End, int Count)? Arrows(int wire) => PlanPrinter.WireArrows(document, document.GetElement(wire)!);
+
+        Assert.Equal(0, document.RawData.HomeRunArrows!.CountStyle);
+        Assert.Equal("Arrow Filled 15 Degree", document.GetElement(document.RawData.HomeRunArrows.ArrowheadId)!.Name);
+        Assert.Equal(new ElectricalCircuit("9", 1), document.GetElement(475852)!.ElectricalCircuit);
+        // A home run of three circuits, then the wires that carry two of them and one of them toward it.
+        Assert.Equal((0, 3), Arrows(475855));
+        Assert.Equal((0, 2), Arrows(475879));
+        Assert.Equal((1, 1), Arrows(476366));
+        // Between circuits that are on no panel yet only the home run has arrows.
+        Assert.Equal("", document.GetElement(473648)!.ElectricalCircuit!.Number);
+        Assert.Equal((1, 3), Arrows(535297));
+        Assert.Null(Arrows(535298));
+    }
+
+    private static RevitFileInfo Network(string reason)
+    {
+        const int view = 10;
+        Element Wire(int id, int? from, int? to) => new()
+        {
+            Id = id, SerializedOwnerDbViewId = reason == "home run in another view" && id == 1 ? view + 1 : view,
+            CategoryId = (int)BuiltInCategory.OST_Wire,
+            SerializedConnectorGraph =
+            [
+                (0, 0, from is int a ? [(id, 1, 1), (a, 1, 1)] : [(id, 1, 1)]),
+                (1, 0, to is int b ? [(id, 0, 1), (b, 1, 1)] : [(id, 0, 1)]),
+            ],
+        };
+        Element Device(int id, int circuit, params int[] wires) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_LightingFixtures,
+            SerializedConnectorGraph = [(1, 0, wires.Select(wire => (wire, 0, 1)).Append((circuit, 0, 4)).ToList())],
+        };
+        Element Circuit(int id, string number) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_ElectricalCircuit,
+            ElectricalCircuit = reason == "unread circuit" && id == 203 ? null
+                : new(reason == "unnumbered" ? "" : number, reason == "multi-pole" && id == 203 ? 3 : 1),
+        };
+
+        var elements = new List<Element>
+        {
+            Wire(1, reason == "fed from a panel" ? 300 : null, 101), Wire(2, 101, 102), Wire(3, 102, 103), Wire(4, 104, 103),
+            Circuit(201, "1"), Circuit(202, "2"), Circuit(203, "3"),
+            Device(101, 201, 1, 2), Device(102, 202, 2, 3), Device(103, 202, 3, 4), Device(104, 203, 4),
+        };
+        if (reason == "fed from a panel")
+        {
+            elements.Add(new()
+            {
+                Id = 300, CategoryId = (int)BuiltInCategory.OST_ElectricalEquipment,
+                SerializedConnectorGraph = [(1, 0, [(1, 0, 1), (6, 0, 1)])],
+            });
+            elements.Add(Wire(6, 300, null));
+        }
+        if (reason == "loop")
+        {
+            elements.Add(Wire(5, 101, 104));
+            elements.RemoveAll(element => element.Id is 101 or 104);
+            elements.Add(Device(101, 201, 1, 2, 5));
+            elements.Add(Device(104, 203, 4, 5));
+        }
+        return new RevitFileInfo { Elements = elements };
+    }
+
     private static PlanPrinter.PlanContent EmptyContent() =>
         new([], [], [], [], [], [], [], [], [], [], [], 0, 0, 304.8, 304.8);
 }

@@ -81,6 +81,8 @@ internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dicti
     internal (double PaperSize, int Drop, int Rise)? CableTrayRiseDropSymbol { get; set; }
     internal Dictionary<uint, ViewModelDisplay> SectionDisplays { get; } = [];
     internal HashSet<int> ViewsWithoutAnalyticalModels { get; } = [];
+    internal Dictionary<uint, ElectricalCircuit> Circuits { get; } = [];
+    internal HomeRunArrowSettings? HomeRunArrows { get; set; }
 }
 
 /// <summary>
@@ -196,6 +198,8 @@ internal static partial class RebarReader
         var reinforcement = new ReinforcementData(result, joists, areaPlanes, wireframePlans, threeDimensionalDisplay,
             columnSchedules, columnPlacements, new(), new());
         var wire = schema.ByName("RbsWireCurve")?.Id;
+        var circuit = schema.ByName("RbsElectricalSystem")?.Id;
+        var wireSettings = schema.ByName("RbsWireSettingsElem")?.Id;
         var matchline = schema.ByName("Matchline")?.Id;
         var rebar = schema.ByName("Rebar")?.Id;
         var system = schema.ByName("RebarSystem")?.Id;
@@ -236,7 +240,7 @@ internal static partial class RebarReader
         var matchlineSketches = new Dictionary<uint, uint>();
         bool heldLayout = HeldLayout(schema);
         double rounding = 0;
-        int pipeSettingsCount = 0, ductSettingsCount = 0, conduitSettingsCount = 0, traySettingsCount = 0;
+        int pipeSettingsCount = 0, ductSettingsCount = 0, conduitSettingsCount = 0, traySettingsCount = 0, wireSettingsCount = 0;
         void NoteAnalyticalModels(uint viewId, WideBlockWalker.Walk view)
         {
             ViewCategoryFilterReader.Read(walker, view, out bool? excluded);
@@ -288,6 +292,18 @@ internal static partial class RebarReader
             {
                 if (PlanWireReader.Read(walker.Run(data, offset, size, cls)) is { } path)
                     reinforcement.PlanWires.TryAdd(id, path);
+                return;
+            }
+            if (cls == circuit)
+            {
+                if (PlanWireReader.ReadCircuit(walker.Run(data, offset, size, cls)) is { } read)
+                    reinforcement.Circuits.TryAdd(id, read);
+                return;
+            }
+            if (cls == wireSettings)
+            {
+                var read = PlanWireReader.ReadArrowSettings(walker.Run(data, offset, size, cls));
+                reinforcement.HomeRunArrows = ++wireSettingsCount == 1 ? read : null;
                 return;
             }
             if (cls == matchline)

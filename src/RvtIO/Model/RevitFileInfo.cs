@@ -356,6 +356,7 @@ namespace RvtIO.Model
         /// symbol types of a run going away from the viewer (drop) and coming toward it (rise).</summary>
         internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }
         internal (double PaperSize, int Drop, int Rise)? CableTrayRiseDropSymbol { get; set; }
+        internal Parsing.HomeRunArrowSettings? HomeRunArrows { get; set; }
         internal sealed record PlanNote(string Text, double FontPoints, double X, double Y,
             double WidthFeet, double HeightFeet, bool Wrap, bool HasBorder, bool Opaque, double PaddingFeet,
             int CategoryId, bool ArcLeaders, IReadOnlyList<Parsing.TfBlockDeserializer.PlanNoteLeader> Leaders,

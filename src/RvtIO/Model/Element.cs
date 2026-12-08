@@ -600,6 +600,7 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal Parsing.RebarBars? RebarBars { get; set; }
         internal Parsing.PlanWire? PlanWire { get; set; }
+        internal Parsing.ElectricalCircuit? ElectricalCircuit { get; set; }
         internal IReadOnlyList<Parsing.MatchlineSegment>? Matchline { get; set; }
 
         [JsonIgnore]

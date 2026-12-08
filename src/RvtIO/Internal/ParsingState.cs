@@ -218,6 +218,8 @@ internal class ParsingState : JsonReadFacts
     /// <summary>The bars of the reinforcement elements (Rebar, RebarInSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>
     public Dictionary<uint, Parsing.RebarBars> RebarBars { get; } = new();
     public IReadOnlyDictionary<uint, PlanWire>? PlanWires { get; set; }
+    internal IReadOnlyDictionary<uint, ElectricalCircuit>? ElectricalCircuits { get; set; }
+    internal HomeRunArrowSettings? HomeRunArrows { get; set; }
     public IReadOnlyDictionary<uint, IReadOnlyList<MatchlineSegment>>? Matchlines { get; set; }
 
     /// <summary>The beam systems (JoistSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>

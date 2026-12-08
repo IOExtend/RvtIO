@@ -1589,6 +1589,7 @@ internal static partial class ElementBuilder
         elem.NativeRootClassName = state.NativeRootClassNames.GetValueOrDefault(elemId);
         elem.RebarBars = state.RebarBars.GetValueOrDefault(elemId);
         elem.PlanWire = state.PlanWires?.GetValueOrDefault(elemId);
+        elem.ElectricalCircuit = state.ElectricalCircuits?.GetValueOrDefault(elemId);
         elem.Matchline = state.Matchlines?.GetValueOrDefault(elemId);
         elem.AreaReinforcementPlane = state.AreaReinforcementPlanes.GetValueOrDefault(elemId);
         elem.JoistSystem = state.JoistSystems.GetValueOrDefault(elemId);
@@ -6645,6 +6646,7 @@ internal static partial class ElementBuilder
             rvtInfo.DuctFittingAnnotationSize = state.DuctFittingAnnotationSize;
             rvtInfo.ConduitRiseDropSymbol = state.ConduitRiseDropSymbol;
             rvtInfo.CableTrayRiseDropSymbol = state.CableTrayRiseDropSymbol;
+            rvtInfo.HomeRunArrows = state.HomeRunArrows;
             rvtInfo.ShadedPlansWithSurfacePatterns = state.NativeParams.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
                     && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0

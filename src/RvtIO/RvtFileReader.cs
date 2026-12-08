@@ -1402,6 +1402,8 @@ public partial class RvtFileReader
         state.SectionDisplays = reinforcement.SectionDisplays;
         state.ViewsWithoutAnalyticalModels = reinforcement.ViewsWithoutAnalyticalModels;
         state.PlanWires = reinforcement.PlanWires;
+        state.ElectricalCircuits = reinforcement.Circuits;
+        state.HomeRunArrows = reinforcement.HomeRunArrows;
         state.PipeFittingAnnotationSize = reinforcement.PipeFittingAnnotationSize;
         state.DuctFittingAnnotationSize = reinforcement.DuctFittingAnnotationSize;
         state.ConduitRiseDropSymbol = reinforcement.ConduitRiseDropSymbol;
