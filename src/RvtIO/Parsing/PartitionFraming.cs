@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using ICSharpCode.SharpZipLib;
@@ -106,31 +107,39 @@ internal static partial class PartitionFraming
         _ => OperatingSystem.IsBrowser(),
     };
 
+    private static readonly bool UseBufferedPages = Environment.GetEnvironmentVariable("RVTIO_PARTITION_PAGE_WINDOW") switch
+    {
+        "1" => true,
+        "0" => false,
+        _ => OperatingSystem.IsBrowser(),
+    };
+
     // Record bytes are borrowed for the callback. An admitted omission still visits the owner
     // and checks the complete framing, but the callback receives empty Body and Item.
     internal static bool WalkStream(Stream stored, Tags tags, int idWidth, Action<Record> onRecord,
         out string? failure, out int blocks, BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null,
         IReadOnlySet<ulong>? omitBodiesForOwners = null, bool? streamRecords = null,
-        Action<ReadOnlyMemory<byte>, int>? validatePage = null) =>
+        Action<ReadOnlyMemory<byte>, int>? validatePage = null, bool? bufferPages = null) =>
         WalkCore(default, stored, tags, idWidth, onRecord, out failure, out blocks, null, null, onBlock, chainBuffer,
-            streamRecords ?? UseStreamedRecords, omitBodiesForOwners, validatePage: validatePage);
+            streamRecords ?? UseStreamedRecords, omitBodiesForOwners, validatePage: validatePage, bufferPages: bufferPages);
 
     internal static bool VerifyStreamRecords(Stream stored, Tags tags, int idWidth, out string? failure,
-        Action<ReadOnlyMemory<byte>, int>? validatePage = null) =>
+        Action<ReadOnlyMemory<byte>, int>? validatePage = null, bool? bufferPages = null) =>
         WalkCore(default, stored, tags, idWidth, static _ => { }, out failure, out _, null, null,
-            streamRecords: true, verifyChecksums: true, validatePage: validatePage);
+            streamRecords: true, verifyChecksums: true, validatePage: validatePage, bufferPages: bufferPages);
 
     private static bool WalkCore(ReadOnlyMemory<byte> raw, Stream? stored, Tags tags, int idWidth, Action<Record> onRecord,
         out string? failure, out int blocks, List<int>? segmentLengths, List<byte[]>? segmentBytes,
         BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null, bool streamRecords = false,
         IReadOnlySet<ulong>? omitBodiesForOwners = null, bool verifyChecksums = false,
-        Action<ReadOnlyMemory<byte>, int>? validatePage = null)
+        Action<ReadOnlyMemory<byte>, int>? validatePage = null, bool? bufferPages = null)
     {
         failure = null;
         blocks = 0;
         try
         {
-            var pages = stored is null ? null : new PartitionPages(stored, validatePage);
+            using var pages = stored is null ? null : new PartitionPages(stored, validatePage,
+                bufferPages ?? UseBufferedPages);
             var input = new Cursor(raw, paged: true, pages);
             Require(input.U32() == 9 && input.U32() == 0, "format");
             var keys = new HashSet<string>();
@@ -423,21 +432,26 @@ internal static partial class PartitionFraming
         if (!condition) throw new InvalidDataException(reason);
     }
 
-    private sealed class PartitionPages
+    private sealed class PartitionPages : IDisposable
     {
         private const int DataLength = PagedGzipStream.PageDataLength;
         private const int Stride = PagedGzipStream.PageStride;
+        private const int WindowSize = 16 * Stride;
         private readonly Stream stored;
         private readonly long storedLength;
         private readonly long tailTagLimit;
         private readonly Action<ReadOnlyMemory<byte>, int>? validatePage;
-        private readonly byte[] page = new byte[Stride];
+        private readonly byte[] window;
+        private int windowSize;
         private byte[] member = [];
+        private ReadOnlyMemory<byte> page;
+        private long windowStart = -1;
+        private int windowLength;
         private long pageStart = -1;
         private long nextTail = DataLength;
         private long nextUnverifiedPage;
 
-        internal PartitionPages(Stream stored, Action<ReadOnlyMemory<byte>, int>? validatePage)
+        internal PartitionPages(Stream stored, Action<ReadOnlyMemory<byte>, int>? validatePage, bool bufferPages)
         {
             this.stored = stored;
             this.validatePage = validatePage;
@@ -446,6 +460,8 @@ internal static partial class PartitionFraming
             Length = checked((int)(storedLength - storedLength / Stride * PagedGzipStream.SegmentLength));
             // The last complete tail may have a different tag when the stream ends there.
             tailTagLimit = storedLength - PagedGzipStream.SegmentLength;
+            windowSize = bufferPages && storedLength >= 4 * Stride ? WindowSize : Stride;
+            window = ArrayPool<byte>.Shared.Rent(windowSize);
         }
 
         internal int Length { get; }
@@ -467,19 +483,26 @@ internal static partial class PartitionFraming
         private void CheckPagesBefore(long limit)
         {
             if (validatePage is null) return;
+            bool tailsValid = true;
             while (nextUnverifiedPage < limit)
             {
+                long tail = nextUnverifiedPage + DataLength;
                 int length = (int)Math.Min(Stride, storedLength - nextUnverifiedPage);
-                stored.Position = nextUnverifiedPage;
-                stored.ReadExactly(page.AsSpan(0, length));
-                CheckPage(length);
+                var physical = ReadPage(nextUnverifiedPage, length);
+                CheckPage(physical);
+                if (nextTail == tail && tail < tailTagLimit)
+                {
+                    tailsValid &= IsTailTag(physical.Span.Slice(DataLength, 2));
+                    nextTail += Stride;
+                }
             }
+            Require(tailsValid, "page-framing");
         }
 
-        private void CheckPage(int length)
+        private void CheckPage(ReadOnlyMemory<byte> physical)
         {
-            validatePage!(page.AsMemory(0, length), (int)(nextUnverifiedPage / Stride));
-            nextUnverifiedPage += length;
+            validatePage!(physical, (int)(nextUnverifiedPage / Stride));
+            nextUnverifiedPage += physical.Length;
         }
 
         private void CheckTailsBefore(long offset)
@@ -488,11 +511,43 @@ internal static partial class PartitionFraming
             long limit = Math.Min(offset, tailTagLimit);
             while (nextTail < limit)
             {
-                stored.Position = nextTail;
-                stored.ReadExactly(tag);
-                CheckTail(tag);
+                if (Contains(nextTail, tag.Length))
+                    CheckTail(window.AsSpan((int)(nextTail - windowStart), tag.Length));
+                else
+                {
+                    stored.Position = nextTail;
+                    stored.ReadExactly(tag);
+                    CheckTail(tag);
+                }
                 nextTail += Stride;
             }
+        }
+
+        private bool Contains(long offset, int length) =>
+            offset >= windowStart && offset - windowStart <= windowLength - length;
+
+        private ReadOnlyMemory<byte> ReadPage(long offset, int length)
+        {
+            if (!Contains(offset, length))
+            {
+                int count = windowSize == Stride ? length : (int)Math.Min(windowSize, storedLength - offset);
+                stored.Position = offset;
+                try
+                {
+                    stored.ReadExactly(window.AsSpan(0, count));
+                }
+                catch (IOException) when (count > length)
+                {
+                    // An unreadable range beyond the requested page must not affect its validation.
+                    stored.Position = offset;
+                    stored.ReadExactly(window.AsSpan(0, length));
+                    count = length;
+                    windowSize = Stride;
+                }
+                windowStart = offset;
+                windowLength = count;
+            }
+            return window.AsMemory((int)(offset - windowStart), length);
         }
 
         internal void Read(int position, Span<byte> value)
@@ -509,25 +564,28 @@ internal static partial class PartitionFraming
                     bool hasTailTag = nextTail == physical + DataLength && nextTail < tailTagLimit;
                     int length = validatePage != null ? (int)Math.Min(Stride, storedLength - physical)
                         : hasTailTag ? Stride : (int)Math.Min(DataLength, Length - start);
-                    stored.Position = physical;
-                    stored.ReadExactly(page.AsSpan(0, length));
-                    if (validatePage != null && nextUnverifiedPage == physical) CheckPage(length);
+                    page = ReadPage(physical, length);
+                    if (validatePage != null && nextUnverifiedPage == physical) CheckPage(page);
                     if (hasTailTag)
                     {
-                        CheckTail(page.AsSpan(DataLength, 2));
+                        CheckTail(page.Span.Slice(DataLength, 2));
                         nextTail += Stride;
                     }
                     pageStart = start;
                 }
                 int count = Math.Min(DataLength - within, value.Length);
-                page.AsSpan(within, count).CopyTo(value);
+                page.Span.Slice(within, count).CopyTo(value);
                 value = value[count..];
                 position += count;
             }
         }
 
         private static void CheckTail(ReadOnlySpan<byte> tag) =>
-            Require(tag[0] == 0 && (tag[1] & 0x0f) == 0, "page-framing");
+            Require(IsTailTag(tag), "page-framing");
+
+        private static bool IsTailTag(ReadOnlySpan<byte> tag) => tag[0] == 0 && (tag[1] & 0x0f) == 0;
+
+        public void Dispose() => ArrayPool<byte>.Shared.Return(window);
     }
 
     private sealed class Cursor(ReadOnlyMemory<byte> bytes, bool paged = false, PartitionPages? pages = null)

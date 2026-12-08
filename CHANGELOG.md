@@ -358,6 +358,8 @@ API between minor releases.
   bounded memory in browser builds.
 - `rvtio downgrade` reads the partition streams while it converts them and writes each converted stream straight into the
   output, instead of holding all of them in memory.
+- In browser builds the downgrade writer reads a partition stream in windows of up to 16 pages instead of one page per
+  read. Page checks and the output are unchanged.
 
 ### Fixed
 
