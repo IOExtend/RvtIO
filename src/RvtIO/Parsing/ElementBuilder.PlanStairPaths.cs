@@ -60,7 +60,7 @@ internal static partial class ElementBuilder
         return byView;
     }
 
-    /// <summary>The text of each sketched stair type, which its up label is set in.</summary>
+    /// <summary>The text of each sketched stair type, which its up and down labels are set in.</summary>
     internal static Dictionary<int, (double CapHeight, bool Opaque)> ReadLegacyStairTextStyles(ParsingState state)
     {
         var styles = new Dictionary<int, (double, bool)>();

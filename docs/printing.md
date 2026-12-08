@@ -227,6 +227,9 @@ when the run extends below the plan's view depth. The view's visibility and wall
 the resulting projection.
 The owning stair determines completeness. Its uniquely linked symbol can retain the incomplete
 flag and still supply validated riser and boundary curves.
+The upper plan also prints the stair's saved down label when the stair has it enabled: centred over
+the last riser, moved by its saved offset, in the text of the stair type. A view that hides the up or
+down text subcategory leaves out that label. The down arrow of these stairs is not drawn.
 
 On the saved base level, a straight initial flight uses the first riser's saved elevation, the
 riser height and the view cut elevation to place the diagonal break. The lower plan draws the

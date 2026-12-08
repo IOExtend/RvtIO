@@ -59,9 +59,13 @@ public class LegacyStairPlanTests
     [InlineData(1, 0, false, true, null)]
     [InlineData(1, 1, true, true, "RISE")]
     [InlineData(0, 0, false, null, null)]
-    public void ReadsIndependentArrowAndLabelFlags(int arrow, int label, bool moved, bool? expectedArrow, string? expectedText)
+    [InlineData(0, 1, false, false, "RISE", 0)]
+    [InlineData(0, 0, false, null, null, 1)]
+    public void ReadsIndependentArrowAndLabelFlags(int arrow, int label, bool moved, bool? expectedArrow, string? expectedText,
+        int? downSwitch = null)
     {
-        var frame = Frame(3111, 42, 42, true, arrow, label, moved);
+        int downLabel = downSwitch ?? label;
+        var frame = Frame(3111, 42, 42, true, arrow, label, moved, downLabel: downLabel);
         var root = TfBlockDeserializer.ReadLegacyStairRoot(frame, 0, (uint)(frame.Length - 16));
 
         Assert.NotNull(root);
@@ -69,6 +73,47 @@ public class LegacyStairPlanTests
         Assert.Equal(expectedText, root.Up?.Text);
         // A dragged label keeps its saved offset.
         Assert.Equal(moved ? 0.25 : 0.0, root.Up?.TextOffsetX ?? 0);
+        // The way down has its own switch, text and offset.
+        Assert.Equal(downLabel == 1 ? new TfBlockDeserializer.LegacyStairLabelText("DROP", 0, moved ? 0.5 : 0) : null,
+            root.Down);
+    }
+
+    [Theory]
+    [InlineData(null, "DROP")]
+    [InlineData(BuiltInCategory.OST_StairsDownText, null)]
+    [InlineData(BuiltInCategory.OST_StairsUpText, "DROP")]
+    public void UpperPlanLabelsTheWayDownAtTheLastRiser(BuiltInCategory? hidden, string? printed)
+    {
+        const int levelId = 11, stairId = 42, viewId = 30;
+        var level = new Element { Id = levelId, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "Elevation", StorageType.Double, 10.0));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [level, new Element { Id = viewId },
+                new Element { Id = stairId, CategoryId = (int)BuiltInCategory.OST_Stairs }],
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [levelId, levelId, levelId]) },
+            ViewHiddenCategories = hidden is { } category
+                ? new Dictionary<int, HashSet<int>> { [viewId] = [(int)category] } : null,
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [2] = ((int)BuiltInCategory.OST_StairsDownArrows, -1, 1, 1, 0x0000ff, -1) },
+            LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
+            {
+                [stairId] = new(new(10, levelId, 43, 0.5, Down: new("DROP", 0.25, -0.5)),
+                    new(stairId, [new(0, 1, 2, 1, 2), new(0, 7, 4, 7, 3)], [], null)),
+            },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+
+        Assert.Equal(new PlanPrinter.LegacyStairLabel((2.25 * 304.8, 6.5 * 304.8), "DROP", Down: true),
+            Assert.Single(content.LegacyStairLabels!));
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            drawFallbackDimensions: false);
+        Assert.Equal(printed != null, page.Content.Contains("(DROP) Tj", StringComparison.Ordinal));
+        // The label takes the colour of the down arrows.
+        Assert.Equal(printed != null, System.Text.RegularExpressions.Regex.IsMatch(page.Content, @"1 0 0 rg[^\n]*\n?[^\n]*\(DROP\) Tj"));
     }
 
     [Theory]
@@ -143,7 +188,8 @@ public class LegacyStairPlanTests
             LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
             {
                 [stairId] = new(new(levelId, 11, 43, 0.5,
-                    new(true, "RISE", savedPitch, 10, 11, TextOffsetX: dragged, TextOffsetY: -dragged)), new(stairId, risers,
+                    new(true, "RISE", savedPitch, 10, 11, TextOffsetX: dragged, TextOffsetY: -dragged), Down: new("DROP", 0, 0)),
+                    new(stairId, risers,
                     [new(0, 0, 0, 10, 0), new(4, 0, 4, 10, 0)], 1.5)),
             },
         });
@@ -181,6 +227,11 @@ public class LegacyStairPlanTests
         int delta = toggled.Content.Split(" l S\n", StringSplitOptions.None).Length
             - page.Content.Split(" l S\n", StringSplitOptions.None).Length;
         Assert.Equal(hideArrow ? arrows.Length : -arrows.Length, delta);
+        hiddenCategories.Add((int)BuiltInCategory.OST_StairsUpText);
+        var unlabelled = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(unlabelled, content, 100, 20, 20, document: document, planViewId: viewId,
+            drawFallbackDimensions: false);
+        Assert.DoesNotContain("(RISE) Tj", unlabelled.Content);
     }
 
     [SkippableTheory]
@@ -476,7 +527,7 @@ public class LegacyStairPlanTests
     }
 
     private static byte[] Frame(ushort cls, int id, int owner, bool validLines, int arrow = 1, int label = 1,
-        bool moved = false, bool incomplete = false)
+        bool moved = false, bool incomplete = false, int downLabel = 1)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
@@ -498,6 +549,11 @@ public class LegacyStairPlanTests
                 case "m_upOffset":
                     writer.Write(moved ? 0.25 : 0.0);
                     writer.Write(0.0);
+                    writer.Write(0.0);
+                    break;
+                case "m_downOffset":
+                    writer.Write(0.0);
+                    writer.Write(moved ? 0.5 : 0.0);
                     writer.Write(0.0);
                     break;
                 case "m_pParamValueSetInt" when cls == 3111: Pointer(2889); break;
@@ -535,13 +591,18 @@ public class LegacyStairPlanTests
         }
         if (cls == 3111)
         {
-            writer.Write(2u);
+            writer.Write(3u);
             writer.Write((int)BuiltInParameter.STAIRS_INST_UP_ARROW_ON); writer.Write(arrow);
             writer.Write((int)BuiltInParameter.STAIRS_INST_UP_LABEL_ON); writer.Write(label);
-            writer.Write(1u);
-            writer.Write((int)BuiltInParameter.STAIRS_INST_UP_LABEL_TEXT);
-            writer.Write(4u);
-            writer.Write(System.Text.Encoding.Unicode.GetBytes("RISE"));
+            writer.Write((int)BuiltInParameter.STAIRS_INST_DOWN_LABEL_ON); writer.Write(downLabel);
+            writer.Write(2u);
+            foreach (var (id2, value) in new[] { (BuiltInParameter.STAIRS_INST_UP_LABEL_TEXT, "RISE"),
+                (BuiltInParameter.STAIRS_INST_DOWN_LABEL_TEXT, "DROP") })
+            {
+                writer.Write((int)id2);
+                writer.Write(4u);
+                writer.Write(System.Text.Encoding.Unicode.GetBytes(value));
+            }
         }
         else
             for (int i = 1; i <= 3; i++)

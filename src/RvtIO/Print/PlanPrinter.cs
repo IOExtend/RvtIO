@@ -2478,11 +2478,15 @@ public static partial class PlanPrinter
 
         if (page != null && content.LegacyStairLabels is { Count: > 0 } stairLabels)
         {
-            // Revit centers the legacy label over the first riser. Its backing and text stay at
-            // paper size even when the stair's model geometry changes scale.
-            foreach (var (anchor, text, capHeight, opaque) in stairLabels)
+            // Revit centers a legacy label over the riser where its arrow starts: the first going up,
+            // the last going down. Its backing and text stay at paper size even when the stair's
+            // model geometry changes scale.
+            var hidden = planViewId is int labelView
+                ? document?.RawData.ViewHiddenCategories?.GetValueOrDefault(labelView) : null;
+            foreach (var (anchor, text, capHeight, opaque, down) in stairLabels)
             {
-                if (clipRect is { } clip && (anchor.X < clip.X0 || anchor.X > clip.X1 || anchor.Y < clip.Y0 || anchor.Y > clip.Y1)
+                if (hidden?.Contains((int)(down ? BuiltInCategory.OST_StairsDownText : BuiltInCategory.OST_StairsUpText)) == true
+                    || clipRect is { } clip && (anchor.X < clip.X0 || anchor.X > clip.X1 || anchor.Y < clip.Y0 || anchor.Y > clip.Y1)
                     || page.Owner.Font == null && text.Any(character => character is < ' ' or > '~')) continue;
                 double size = 10 * 25.4 / 72, rise = 1.5;
                 if (capHeight > 0 && page.Owner.Font is { } font
@@ -2497,7 +2501,8 @@ public static partial class PlanPrinter
                 double width = page.MeasureText(text, size);
                 if (opaque) page.DrawRectangle(x - width / 2, y - 0.225 * size, width, 1.125 * size, 0, 1);
                 page.DrawStyledText(text, x, y, size, PdfTextAlignment.Center, 0, useBold: false,
-                    ContextInk(LegacyStairUpCategory, false, useSavedStyle: true));
+                    ContextInk(down ? (int)BuiltInCategory.OST_StairsDownArrows : LegacyStairUpCategory,
+                        false, useSavedStyle: true));
             }
         }
 
