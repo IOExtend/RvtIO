@@ -36,11 +36,22 @@ public static partial class ElevationPrinter
         face.MeshMarker == 0 && face is { CurvedSurface: true, PlaneSurface: false, AnalyticCylinderRadius: > 0 }
             ? face.SourceFace : face.MeshMarker;
 
-    internal static Dictionary<GeoFace, bool[]>? CylinderOutlineEdges(int elementId, GeometryData geometry, double[] direction)
+    /// <summary>The edges of the cylinder facets to stroke: every edge but the joints between facets that face the same way.
+    /// <paramref name="closedOnly"/> keeps the cylinders that go all the way round.</summary>
+    internal static Dictionary<GeoFace, bool[]>? CylinderOutlineEdges(int elementId, GeometryData geometry, double[] direction,
+        bool closedOnly = false)
     {
         if (SmoothSurfaces(elementId, geometry) is not { Count: > 0 } surfaces) return null;
+        // The sides of a fillet or of another part of a cylinder are the edges of the faces next to it.
+        var closed = !closedOnly ? null : geometry.MeshNodes!.SelectMany(node => node.Faces
+                .Where(face => face.Cylinder != null && surfaces.ContainsKey((node.Node, (uint)face.Marker)))
+                .Select(face => (Surface: surfaces[(node.Node, (uint)face.Marker)],
+                    Angle: face.Cylinder!.AngleHi - face.Cylinder.AngleLo)))
+            .GroupBy(face => face.Surface, face => face.Angle)
+            .Where(angles => angles.Sum() >= 2 * Math.PI - 1e-6).Select(angles => angles.Key).ToHashSet();
         var facets = geometry.Faces.Where(face => !face.PlaneSurface && face.OuterVertices is { Count: >= 3 }
-            && surfaces.TryGetValue((face.GeometryNode, SmoothMarker(face)), out var surface) && surface.Radius > 0).ToArray();
+            && surfaces.TryGetValue((face.GeometryNode, SmoothMarker(face)), out var surface) && surface.Radius > 0
+            && closed?.Contains(surface) != false).ToArray();
         if (facets.Length == 0) return null;
         var flags = CylinderFacetEdges(facets, surfaces, direction);
         foreach (var face in facets)

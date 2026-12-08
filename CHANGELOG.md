@@ -21,6 +21,7 @@ API between minor releases.
   conduit that runs away from the view out of a bend; a junction box keeps its body.
 - Draw cable trays and their fittings as single lines in the same views, and mark a conduit or tray seen end-on where
   it turns at a fitting with the saved drop or rise symbol (a circle or a cross).
+- Outline round piles, hollow columns and rods in Realistic 3D views with edges.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.

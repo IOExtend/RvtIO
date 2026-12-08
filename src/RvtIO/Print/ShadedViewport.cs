@@ -407,8 +407,10 @@ internal static class ShadedViewport
             bool solarRoofWindow = showEdges && view.SolarStudy != null && category == (int)BuiltInCategory.OST_Windows
                 && element.SerializedHostId is > 0 and int roofId
                 && document.GetElement(roofId)?.CategoryId == (int)BuiltInCategory.OST_Roofs;
-            var cylinderEdges = solarRailing || showEdges && display is { Surfaces: 7 }
-                ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, camera.Look) : null;
+            // A Realistic view outlines the round bodies; the lines along a fillet are the edges of its neighbours.
+            var cylinderEdges = solarRailing || showEdges && display is { Surfaces: 7 or 8 }
+                ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, camera.Look,
+                    closedOnly: !solarRailing && display!.Surfaces == 8) : null;
             foreach (var face in geometry.Faces)
             {
                 if (face.OuterVertices is not { Count: >= 3 } ring || face.Retired
