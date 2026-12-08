@@ -10,6 +10,7 @@ API between minor releases.
 
 - Print the "UP" label of a stair that was dragged from its default place in a plan, at the saved position; it was
   left out before.
+- Hide the floor pattern under the cut flight of a stair with stringers that turns higher up, as for a straight stair.
 - Add `--export-dpi` to `rvtio print` and `SheetComposeOptions.ExportDpi` for the export quality of the Revit PDF a sheet
   imitates (600 dpi by default, as before). Revit rounds the media of a metric sheet down to the device grid of that
   quality, so a 840 × 594 mm sheet is one device unit lower in a 300 dpi export than in a 600 dpi export; the fitted

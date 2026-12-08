@@ -132,16 +132,19 @@ public static partial class PlanPrinter
         {
             AddSupport(sides.Left, -thickness, a);
             AddSupport(sides.Right, thickness, b);
-            cover = new(firstRise, PlanPoint(ShiftAcross(a0, -thickness)), PlanPoint(ShiftAcross(b0, thickness)),
-                PlanPoint(OuterCut(a, -thickness)), PlanPoint(OuterCut(b, thickness)), cutLine);
         }
         else
         {
             for (int i = 0; i < boundaries.Length; i++)
                 Add(boundaries[i], i == sideA || i == sideB);
-            if (leftStringer is 0 && rightStringer is 0)
-                cover = flight;
         }
+        // The flight up to the cut hides the floor pattern under it, out to the outer faces of its stringers, also
+        // where the stair turns higher up.
+        if (thickness > 0)
+            cover = new(firstRise, PlanPoint(ShiftAcross(a0, -thickness)), PlanPoint(ShiftAcross(b0, thickness)),
+                PlanPoint(OuterCut(a, -thickness)), PlanPoint(OuterCut(b, thickness)), cutLine);
+        else if (leftStringer is 0 && rightStringer is 0)
+            cover = flight;
         if (thickness > 0 || leftStringer is 0 && rightStringer is 0)
         {
             foreach (var railing in railings)

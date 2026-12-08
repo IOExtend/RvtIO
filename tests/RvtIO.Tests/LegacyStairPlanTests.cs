@@ -228,6 +228,43 @@ public class LegacyStairPlanTests
         if (zigzag) Assert.InRange(spans[1].X2, 2620.518, 2620.522);
     }
 
+    [Fact]
+    public void LowerPlanLetsTheFirstFlightOfATurningStairCoverTheFloor()
+    {
+        const int levelId = 10, stairId = 42, viewId = 30, typeId = 44;
+        var level = new Element { Id = levelId, CategoryId = (int)BuiltInCategory.OST_Levels };
+        level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "Elevation", StorageType.Double, 0d));
+        var type = new Element { Id = typeId };
+        foreach (var (id, storage, value) in new (BuiltInParameter, StorageType, object)[]
+        {
+            (BuiltInParameter.STAIRS_ATTR_LEFT_SIDE_STRINGER, StorageType.Integer, 1),
+            (BuiltInParameter.STAIRS_ATTR_RIGHT_SIDE_STRINGER, StorageType.Integer, 1),
+            (BuiltInParameter.STAIRS_ATTR_STRINGER_OFFSET, StorageType.Double, 0d),
+            (BuiltInParameter.STAIRS_ATTR_STRINGER_THICKNESS, StorageType.Double, 0.25),
+        })
+            type.Parameters.Add(BipHelpers.MakeBipParam((int)id, id.ToString(), storage, value));
+        var risers = Enumerable.Range(0, 11).Select(y => new TfBlockDeserializer.StairPlanLine(0, y, 4, y, 0)).ToArray();
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [level, new Element { Id = viewId }, type,
+                new Element { Id = stairId, TypeId = typeId, CategoryId = (int)BuiltInCategory.OST_Stairs }],
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 12, 0], [levelId, levelId, levelId]) },
+            LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
+            {
+                // The side lines of the upper flight leave the two sides of the first one.
+                [stairId] = new(new(levelId, 11, 43, 0.5), new(stairId, risers,
+                    [new(0, 0, 0, 10, 0), new(4, 0, 4, 10, 0), new(0, 10, -6, 10, 0)], 1.5)),
+            },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+
+        var cover = Assert.Single(content.LegacyStairCovers!);
+        Assert.Equal(-0.25 * 304.8, cover.LeftFoot.X, 7);
+        Assert.Equal(4.25 * 304.8, cover.RightFoot.X, 7);
+    }
+
     [Theory]
     [InlineData(1, 1, false, 0)]
     [InlineData(1, 1, true, 0)]
