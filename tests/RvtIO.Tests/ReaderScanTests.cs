@@ -135,9 +135,24 @@ public class ReaderScanTests
         Assert.All(results, result => Assert.Null(result));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void BrowserNameScanLeavesTheChunksToTheReaderWhenTheQueueTakesNone(int capacity)
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        chunks.Add([21]);
+        using var queue = new EmptyNameQueue { Capacity = capacity };
+
+        Assert.False(BrowserNameScan.TryScan(chunks, 0, chunks.Count, queue, new Dictionary<uint, List<string>>?[1],
+            (_, _) => Assert.Fail("The caller scans the batch")));
+        Assert.Empty(queue.Submitted);
+    }
+
     private sealed class EmptyNameQueue : BrowserNameScan.IQueue
     {
-        public int Capacity => 2;
+        public int Capacity { get; init; } = 2;
         internal List<byte> Submitted { get; } = [];
         internal List<int> Events { get; } = [];
         internal int Collected { get; private set; }

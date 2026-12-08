@@ -63,14 +63,17 @@ public class GeometryReplayArchiveTests
                 && property.Name != "Rare" && !NotInTheRecord.Contains(property.Name))
             .OrderBy(property => property.Name, StringComparer.Ordinal);
 
+    // Every number is another one, so that two values the record swaps do not come back as they were.
+    private static int lastNumber;
+
     private static object? Filled(Type type, Dictionary<Type, int> open)
     {
         type = Nullable.GetUnderlyingType(type) ?? type;
-        if (type == typeof(int)) return 7;
-        if (type == typeof(uint)) return 7u;
-        if (type == typeof(long)) return 7L;
-        if (type == typeof(ushort)) return (ushort)7;
-        if (type == typeof(double)) return 7.5;
+        if (type == typeof(int)) return ++lastNumber;
+        if (type == typeof(uint)) return (uint)++lastNumber;
+        if (type == typeof(long)) return (long)++lastNumber;
+        if (type == typeof(ushort)) return checked((ushort)++lastNumber);
+        if (type == typeof(double)) return ++lastNumber + 0.5;
         if (type == typeof(bool)) return true;
         if (type.IsEnum) return Enum.GetValues(type).GetValue(1);
         if (type.IsArray)

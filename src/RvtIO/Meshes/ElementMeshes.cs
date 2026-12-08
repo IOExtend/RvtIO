@@ -72,8 +72,12 @@ public static class ElementMeshes
         (List<TriangleMesh> Meshes, int Failed) Draw(GeometryData geometry, bool cut)
         {
             var faces = geometry.ReadFaces;
-            bool dropsUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
-            return TriangulateCore(smooth && cut ? SurfaceRefinement.Refine(faces) : faces, MaterialOf, dropsUntaken, smooth);
+            bool ghosts = geometry.GhostNodes is { Count: > 0 };
+            // Refinement can drop the only face of a taken node, so refined faces are asked. Other faces have the fact recorded
+            // and are not read twice from scratch storage.
+            return smooth && cut
+                ? Triangulate(SurfaceRefinement.Refine(faces), MaterialOf, ghosts, smooth)
+                : TriangulateCore(faces, MaterialOf, !ghosts && geometry.HasTakenFaceNode, smooth);
         }
 
         SymbolMeshes? SymbolOf(int symbolId)

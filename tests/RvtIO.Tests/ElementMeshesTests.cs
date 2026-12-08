@@ -731,6 +731,32 @@ public class ElementMeshesTests
         Assert.Equal([1, 6], set.Elements.Select(element => element.ElementId));
     }
 
+    // Cutting a family's surfaces fine drops a face left with fewer than three corners. When that face is the only one of a
+    // taken Geometry node, the faces of the other nodes are still drawn.
+    [Fact]
+    public void SmoothFamilySurfaces_KeepUntakenNodesWhenTheTakenFaceHasNoArea()
+    {
+        var empty = new GeoFace([2, 0, 0], [1, 0, 0])
+        {
+            OuterVertices = [[2, 0, 0], [2, 0, 0], [0, 2, 0]], GeometryNode = 1,
+            Surface = RvtIO.Internal.ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2),
+        };
+        var drawn = Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1]);
+        drawn.GeometryNode = -2;
+        var info = new RevitFileInfo
+        {
+            Family = new RvtIO.Families.FamilyData
+            {
+                Elements = [new RvtIO.Families.FamilyElementFacts(1, "Extrusion", true, true, false, true, false)],
+            },
+            Elements = [new Element { Id = 1, NativeRootClassName = "Extrusion", Geometry = new GeometryData { Faces = [empty, drawn] } }],
+        };
+
+        var set = ElementMeshes.Extract(RvtDocument.FromInfo(info), new ElementMeshOptions { SmoothFamilySurfaces = true });
+
+        Assert.Equal(1, Assert.Single(Assert.Single(set.Elements).Meshes).Indices.Length / 3);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

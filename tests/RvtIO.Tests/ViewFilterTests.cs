@@ -62,7 +62,7 @@ public class ViewFilterTests
         byte[] answer = RvtFileReader.DecodeBrowserParameterBatch(BrowserBatch.Of(group: 5, block));
 
         // A parameter filter is not part of the answer's format: the answer only names the owner.
-        Assert.Equal(BitConverter.GetBytes(~5), answer);
+        Assert.Equal(BitConverter.GetBytes(~5), BrowserBatch.Records(answer));
     }
 
     [Fact]

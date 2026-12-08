@@ -16,7 +16,9 @@ internal static class BrowserNameScan
         Dictionary<uint, List<string>>?[] results, PartitionChunks.ChunkScan scanLocally,
         PartitionChunks.ChunkScan? scanAlongsideWorker = null)
     {
-        Span<int> tickets = stackalloc int[queue.Capacity];
+        // The host names the capacity: a queue that takes nothing leaves the batch to the caller.
+        if (queue.Capacity <= 0) return false;
+        Span<int> tickets = stackalloc int[Math.Min(queue.Capacity, count)];
         for (int i = 0; i < count; i++)
         {
             int slot = i % tickets.Length;

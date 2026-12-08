@@ -119,7 +119,7 @@ public class PlanViewRangeScanTests
         byte[] answer = RvtFileReader.DecodeBrowserParameterBatch(BrowserBatch.Of(group: 3, block));
 
         // The answer has no place for a view range: it only names the owner for the reader to decode.
-        Assert.Equal(BitConverter.GetBytes(~3), answer);
+        Assert.Equal(BitConverter.GetBytes(~3), BrowserBatch.Records(answer));
     }
 
     private static readonly int[] StructuredViewLevels = [501, 501, 501, -1, -1];

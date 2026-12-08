@@ -7,7 +7,8 @@ namespace RvtIO;
 public partial class RvtFileReader
 {
     /// <summary>Native parameter decoding is independent across owners; replay results in stream order.</summary>
-    private sealed class TfNativeBlocks(ParsingState state, TfStreamWalker.SegmentSources sources)
+    internal sealed class TfNativeBlocks(ParsingState state, TfStreamWalker.SegmentSources sources,
+        Func<byte[], byte[], byte[], byte[], byte[]>? decoder = null)
     {
         private const int Capacity = 32_768;
         private const int BrowserBatchBytes = 4 * 1024 * 1024;
@@ -15,7 +16,7 @@ public partial class RvtFileReader
         private Action? _pending;
         private readonly bool _defer = OperatingSystem.IsBrowser()
             && BrowserStartDeferredParams != null && BrowserCollectDecoder != null;
-        private readonly Func<byte[], byte[], byte[], byte[], byte[]>? _browserDecoder = BrowserDecodeParameterBatches;
+        private readonly Func<byte[], byte[], byte[], byte[], byte[]>? _browserDecoder = decoder ?? BrowserDecodeParameterBatches;
         private long _batchBytes;
         private readonly Dictionary<uint, int> _first = new();
         private int[]? _next;
@@ -117,6 +118,11 @@ public partial class RvtFileReader
             const int channel = 0;
             var inputs = Enumerable.Range(0, 4).Select(_ => new MemoryStream()).ToArray();
             var writers = inputs.Select(stream => new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)).ToArray();
+            // Each input names its batch and each answer repeats it: a host can still hold the answer of a read that failed.
+            int batch = Interlocked.Increment(ref _lastBrowserBatch);
+            foreach (var writer in writers) writer.Write(batch);
+            var sent = new bool[blocks.Count];
+            var jobs = new int[inputs.Length];
             var heads = new List<int>();
             foreach (var (owner, head) in _first)
             {
@@ -155,7 +161,9 @@ public partial class RvtFileReader
                     writer.Write(block.Class);
                     writer.Write(block.Root);
                     writer.Write(block.Data.AsSpan(block.Start, checked((int)block.Size + 16)));
+                    sent[i] = true;
                 }
+                jobs[shard] += count;
                 heads.Add(head);
             }
 
@@ -180,27 +188,38 @@ public partial class RvtFileReader
                 for (int shard = 0; shard < inputs.Length; shard++)
                 {
                     int length = reader.ReadInt32();
-                    if (length < 0)
+                    long end = source.Position + length;
+                    if (length >= 0 && (end > source.Length || length < sizeof(int)))
+                        throw new InvalidDataException("Incomplete parameter batch.");
+                    // The host's refusal, or an answer to another batch: decode this one here.
+                    if (length < 0 || reader.ReadInt32() != batch)
                     {
-                        foreach (int head in heads) DecodeGroup(blocks, head, next, updates);
+                        fallback.UnionWith(heads);
                         break;
                     }
-                    long end = source.Position + length;
-                    if (end > source.Length) throw new InvalidDataException("Incomplete parameter batch.");
                     var strings = new List<string>();
-                    while (source.Position < end)
+                    bool complete = false;
+                    while (end - source.Position >= sizeof(int))
                     {
                         int index = reader.ReadInt32();
+                        if (index == EndOfBrowserAnswer)
+                        {
+                            complete = end - source.Position == sizeof(int) && reader.ReadInt32() == jobs[shard];
+                            break;
+                        }
+                        int named = index < 0 ? ~index : index;
+                        if (named >= sent.Length || !sent[named])
+                            throw new InvalidDataException("The parameter answer names a block that was not sent.");
                         if (index < 0)
                         {
-                            fallback.Add(~index);
+                            fallback.Add(named);
                             continue;
                         }
                         bool root = reader.ReadBoolean();
                         bool mergeDrive = reader.ReadBoolean();
                         updates[index] = new Update(ReadBrowserParameters(reader, strings), null, root, mergeDrive);
                     }
-                    if (source.Position != end) throw new InvalidDataException("Parameter packet length differs.");
+                    if (!complete) throw new InvalidDataException("Incomplete parameter batch.");
                 }
                 foreach (int head in fallback) DecodeGroup(blocks, head, next, updates);
             }

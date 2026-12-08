@@ -159,10 +159,11 @@ internal sealed partial class NativeGRepReader
 
     private static bool IsTracked(uint handle) => handle is > 2 and < uint.MaxValue;
 
+    // A 32-bit field is captured as a signed integer: its bits are the unsigned value.
     private static bool TryUInt(ReadOnlySpan<WideBlockWalker.Capture> fields, string key, out uint value)
     {
         bool found = TryValue(fields, key, WideBlockWalker.CaptureKind.Integer, out var capture);
-        value = (uint)capture.Integer;
-        return found && capture.Integer is >= 0 and <= uint.MaxValue;
+        value = unchecked((uint)capture.Integer);
+        return found && capture.Integer is >= int.MinValue and <= uint.MaxValue;
     }
 }

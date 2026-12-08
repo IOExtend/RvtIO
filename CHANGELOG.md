@@ -365,6 +365,7 @@ API between minor releases.
   file in its second read, instead of reading the file converted to the Revit 2022 layout. `rvtio` with several outputs
   takes these measures from the same second read, instead of from the model of its IFC read. Some curve elements that
   the converted read did not measure, such as ellipses of a sketch, now have a Length.
+- A family file whose family element cannot be determined now draws its authored bodies, which have no project phase.
 - `RvtWriteResult.RewrittenRecordCount` also counts the partition records of project elements that a write adds or
   removes (three records, header, element and geometry, per element), not only the replaced records.
 - The `RvtIO` package now depends on `BouncyCastle.Cryptography`, which computes the SHA-256 of written streams with
