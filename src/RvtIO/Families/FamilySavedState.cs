@@ -1,3 +1,4 @@
+using RvtIO.Geometry.Meshing;
 using RvtIO.Model;
 
 namespace RvtIO.Families;
@@ -46,7 +47,9 @@ internal static class FamilySavedState
         if (FamilyContourChecks.Check(model, positions, values) is { } contour) return Mismatch($"profile of {contour.Detail}");
 
         var matched = new Dictionary<(int, FamilyFaceKey), GeoFace>();
-        foreach (var extrusion in model.Extrusions)
+        // The voids of a combination are compared as the forms no type draws are, below.
+        var cuts = model.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
+        foreach (var extrusion in model.Extrusions.Where(form => !cuts.Contains(form.ElementId)))
         {
             if (!stored.TryGetValue(extrusion.ElementId, out var faces)) return Mismatch($"element {extrusion.ElementId}");
             // The builder asks for the material of each face as it makes it, in the order of the faces.
@@ -68,7 +71,7 @@ internal static class FamilySavedState
             }
             if (left.Count > 0) return Mismatch($"element {extrusion.ElementId}");
         }
-        foreach (var revolution in model.Revolutions)
+        foreach (var revolution in model.Revolutions.Where(form => !cuts.Contains(form.ElementId)))
         {
             // A parameter that gives the material gives it to every face; its value in the saved type must be a value it has.
             int? finish = null;
@@ -82,7 +85,7 @@ internal static class FamilySavedState
                 return Mismatch($"element {revolution.ElementId}");
             foreach (var (key, face) in surfaces) matched.Add((revolution.ElementId, key), face);
         }
-        foreach (var sweep in model.Sweeps)
+        foreach (var sweep in model.Sweeps.Where(form => !cuts.Contains(form.ElementId)))
         {
             int? finish = null;
             if (sweep.MaterialParameterId is long parameter)
@@ -95,9 +98,9 @@ internal static class FamilySavedState
                 return Mismatch($"element {sweep.ElementId}");
             matched.Add((sweep.ElementId, FamilySweepBuilder.SideKey), style);
         }
-        // Nothing of a form no type draws is looked at but its shape: the styles of its faces are not compared, and the file
-        // stores a void inside out.
-        foreach (var extrusion in model.UnseenExtrusions)
+        // Nothing of a form no type draws, nor of a void, is looked at but its shape: the styles of its faces are not compared,
+        // and the file stores a void inside out.
+        foreach (var extrusion in model.UnseenExtrusions.Concat(model.Extrusions.Where(form => cuts.Contains(form.ElementId))))
         {
             List<GeoFace> Built() => FamilyExtrusionBuilder.Faces(extrusion, positions, _ => 0);
             if (!stored.TryGetValue(extrusion.ElementId, out var faces)
@@ -105,22 +108,93 @@ internal static class FamilySavedState
                 return Mismatch($"element {extrusion.ElementId}");
         }
         // The faces of a revolution are compared by their corners, whichever way they look.
-        foreach (var revolution in model.UnseenRevolutions)
+        foreach (var revolution in model.UnseenRevolutions.Concat(model.Revolutions.Where(form => cuts.Contains(form.ElementId))))
             if (!stored.TryGetValue(revolution.ElementId, out var faces)
                 || FamilyRevolutionBuilder.Match(revolution, positions, faces, shapeOnly: true) == null)
                 return Mismatch($"element {revolution.ElementId}");
-        foreach (var sweep in model.UnseenSweeps)
+        foreach (var sweep in model.UnseenSweeps.Concat(model.Sweeps.Where(form => cuts.Contains(form.ElementId))))
             if (!stored.TryGetValue(sweep.ElementId, out var faces)
                 || FamilySweepBuilder.Match(sweep, positions, faces, null, shapeOnly: true) == null
                 && FamilySweepBuilder.Match(sweep, positions, faces, null, insideOut: true, shapeOnly: true) == null)
                 return Mismatch($"element {sweep.ElementId}");
         // Revit stores the joined shape trimmed where its members overlap, and cuts a curved face of it again into facets of its
         // own: its faces are not those of the members. What is compared is the box of the shape, with the box of the members.
+        // With voids, the shape is computed, and compared with the stored one (see SameCut).
         foreach (var combination in model.Combinations)
-            if (!stored.TryGetValue(combination.ElementId, out var joined)
-                || !SameBox(joined, combination.Members.SelectMany(member => stored[member])))
+        {
+            if (!stored.TryGetValue(combination.ElementId, out var joined)) return Mismatch($"element {combination.ElementId}");
+            List<GeoFace> Member(int form) => FamilyCombine.Shape(model, form, positions, 0);
+            if (combination.Voids.Count == 0
+                    ? !SameBox(joined, combination.Members.SelectMany(member => stored[member]))
+                    : FamilyCombine.Join([.. combination.Members.Except(combination.Voids).Select(Member)],
+                        [.. combination.Voids.Select(Member)], _ => 0) is not { } cut || !SameCut(cut, joined))
                 return Mismatch($"element {combination.ElementId}");
+        }
         return (matched, null);
+    }
+
+    /// <summary>Whether the shape computed for a combination with voids is the one the file stores. Revit may cut the curved faces
+    /// of it into facets of its own, so what is compared is the flat faces: the plane of each one the file stores is a plane of the
+    /// shape, the two leave the same holes open in it, and they cover one area in it unless a curved face of the file comes to that
+    /// plane; where the file stores no curved face, the two cover one area in all.</summary>
+    internal static bool SameCut(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored)
+    {
+        static double[] Across(List<double[]> ring)
+        {
+            double x = 0, y = 0, z = 0;
+            for (int i = 1; i + 1 < ring.Count; i++)
+            {
+                double[] a = ring[i], b = ring[i + 1], o = ring[0];
+                x += (a[1] - o[1]) * (b[2] - o[2]) - (a[2] - o[2]) * (b[1] - o[1]);
+                y += (a[2] - o[2]) * (b[0] - o[0]) - (a[0] - o[0]) * (b[2] - o[2]);
+                z += (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+            }
+            return [x / 2, y / 2, z / 2];
+        }
+        static double Size(double[] vector) => Math.Sqrt(vector.Sum(value => value * value));
+        static IEnumerable<List<double[]>> Rings(GeoFace face) => new[] { face.OuterVertices! }.Concat(face.InnerVertices ?? []);
+        static double Covered(IEnumerable<GeoFace> faces) =>
+            faces.Sum(face => Size(Across(face.OuterVertices!)) - (face.InnerVertices ?? []).Sum(hole => Size(Across(hole))));
+        // How far an area may be off with each corner off by the tolerance.
+        static double Slack(IEnumerable<GeoFace> faces) => Tolerance * faces.SelectMany(Rings)
+            .Sum(ring => ring.Select((a, i) => Size([.. a.Zip(ring[(i + 1) % ring.Count], (p, q) => p - q)])).Sum());
+
+        if (stored.Any(face => face.OuterVertices is not { Count: >= 3 } outline || outline.Exists(corner => corner.Length != 3)))
+            return false;
+        static bool Bent(GeoFace face) => face.CurvedSurface || face.Surface != null;
+        var curved = stored.Where(Bent).ToList();
+        var left = stored.Where(face => !Bent(face) && Size(Across(face.OuterVertices!)) > Tolerance * Tolerance).ToList();
+        while (left.Count > 0)
+        {
+            var (across, origin) = (Across(left[0].OuterVertices!), left[0].OuterVertices![0]);
+            double size = Size(across);
+            bool Lies(double[] corner) =>
+                Math.Abs((corner[0] - origin[0]) * across[0] + (corner[1] - origin[1]) * across[1]
+                    + (corner[2] - origin[2]) * across[2]) <= Tolerance * size;
+            bool InPlane(GeoFace face) => face.OuterVertices!.TrueForAll(Lies);
+            var theirs = left.Where(InPlane).ToList();
+            var ours = built.Where(InPlane).ToList();
+            if (ours.Count == 0) return false;
+            // The middle of a hole that its own faces leave open is open in the other too: a cut one of the two has and the other
+            // has not shows here, however finely its walls are cut.
+            int axis = Math.Abs(across[0]) >= Math.Max(Math.Abs(across[1]), Math.Abs(across[2])) ? 0
+                : Math.Abs(across[1]) >= Math.Abs(across[2]) ? 1 : 2;
+            List<(double X, double Y)> Flat(List<double[]> ring) => ring.ConvertAll(corner => (corner[(axis + 1) % 3], corner[(axis + 2) % 3]));
+            bool Covers(List<GeoFace> faces, (double X, double Y) at) =>
+                faces.Exists(face => GeTess.InsideEvenOdd(at, [.. Rings(face).Select(Flat)]));
+            bool OpenInBoth(List<GeoFace> holed, List<GeoFace> other) => holed.SelectMany(face => face.InnerVertices ?? []).All(hole =>
+            {
+                var loop = Flat(hole);
+                if (GeTess.SignedArea(loop) < 0) loop.Reverse();
+                return FamilyCombine.Inner([loop]) is not { } at || Covers(holed, at) || !Covers(other, at);
+            });
+            if (!OpenInBoth(theirs, ours) || !OpenInBoth(ours, theirs)) return false;
+            // A curved face that comes to the plane bounds faces in it, which then have the facets of whoever cut them.
+            if (!curved.Exists(face => face.OuterVertices!.Count(Lies) >= 2) && Math.Abs(Covered(ours) - Covered(theirs)) > Slack(theirs))
+                return false;
+            left.RemoveAll(InPlane);
+        }
+        return curved.Count > 0 || Math.Abs(Covered(built) - Covered(stored)) <= Slack(stored);
     }
 
     /// <summary>The face, built for a comparison, as the other side of it: its normal turned and its loops run the other

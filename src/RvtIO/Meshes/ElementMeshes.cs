@@ -361,25 +361,25 @@ public static class ElementMeshes
                 elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                 continue;
             }
-            // A combination is drawn as the faces of its members, whole.
-            var faces = new List<GeoFace>();
-            foreach (int part in combination?.Members ?? [id])
+            // A cut takes the faces of a form to look out of it, whatever way the file has the ends of a circle or of a sweep.
+            bool cutting = combination is { Voids.Count: > 0 };
+            // The faces of one form with their styles, or null where the stored face that gives one its style is not held.
+            List<GeoFace>? Styled(int part)
             {
                 if (swept.TryGetValue(part, out var sweep))
                 {
                     // The faces of a sweep are all of one style: that of a stored face of it, with the material of the type.
-                    if (!prepared.Faces!.TryGetValue((part, FamilySweepBuilder.SideKey), out var style)) return Refused("degenerate-geometry", part);
+                    if (!prepared.Faces!.TryGetValue((part, FamilySweepBuilder.SideKey), out var style)) return null;
                     int finish = sweep.MaterialParameterId is long chosenBy ? values.TryGetValue(chosenBy, out double chosen) ? (int)chosen : 0
                         : Math.Max(style.RenderStyleId ?? 0, 0);
-                    var sides = FamilySweepBuilder.Faces(sweep, positions, facetsPerTurn);
+                    var sides = FamilySweepBuilder.Faces(cutting ? sweep with { CapsTurned = false } : sweep, positions, facetsPerTurn);
                     foreach (var face in sides)
                     {
                         face.RenderStyleId = finish;
                         face.GeometryStyle = style.GeometryStyle;
                         face.NestedRenderStyleId = style.NestedRenderStyleId;
                     }
-                    faces.AddRange(sides);
-                    continue;
+                    return sides;
                 }
                 var keys = new List<FamilyFaceKey>();
                 var own = built.TryGetValue(part, out var extrusion)
@@ -387,7 +387,7 @@ public static class ElementMeshes
                     {
                         keys.Add(key);
                         return material(extrusion, key);
-                    }, facetsPerTurn)
+                    }, facetsPerTurn, cutting)
                     : FamilyRevolutionBuilder.Faces(turned[part], positions, key =>
                     {
                         keys.Add(key);
@@ -397,12 +397,35 @@ public static class ElementMeshes
                     }, facetsPerTurn);
                 foreach (var (face, key) in own.Zip(keys))
                 {
-                    if (!prepared.Faces!.TryGetValue((part, key), out var stored)) return Refused("degenerate-geometry", part);
+                    if (!prepared.Faces!.TryGetValue((part, key), out var stored)) return null;
                     // What gives a face without a material of its own one is that of the stored face it is computed for.
                     face.GeometryStyle = stored.GeometryStyle;
                     face.NestedRenderStyleId = stored.NestedRenderStyleId;
                 }
-                faces.AddRange(own);
+                return own;
+            }
+
+            var faces = new List<GeoFace>();
+            if (cutting)
+            {
+                var solids = new List<IReadOnlyList<GeoFace>>();
+                foreach (int part in combination!.Members.Except(combination.Voids))
+                {
+                    if (Styled(part) is not { } solid) return Refused("degenerate-geometry", part);
+                    solids.Add(solid);
+                }
+                var voids = combination.Voids.Select(part => FamilyCombine.Shape(shown, part, positions, facetsPerTurn)).ToList();
+                if (FamilyCombine.Join(solids, voids, materialOf) is not { } cut) return Refused("degenerate-geometry", id);
+                faces = cut;
+            }
+            else
+            {
+                // A combination without voids is drawn as the faces of its members, whole.
+                foreach (int part in combination?.Members ?? [id])
+                {
+                    if (Styled(part) is not { } own) return Refused("degenerate-geometry", part);
+                    faces.AddRange(own);
+                }
             }
             var (meshes, failed) = Triangulate(faces, materialOf);
             if (failed > 0) return Refused("degenerate-geometry", id);

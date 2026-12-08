@@ -39,4 +39,24 @@ public class NestedFamilyDocumentTests
         Assert.Empty(FamilyRecordReader.Read(root, document.RawData, null, document.FamilyOwnerId!.Value, null).Elements
             .Where(fact => fact.ElementId == KombiGripExtrusion));
     }
+
+    // The documents of two loaded families can have the same block number, in different partitions. The fixture has such a
+    // pair: one has a form that no element is listed for, the other draws only lines.
+    [SkippableFact]
+    public void DocumentsThatShareABlockNumberAreReadApart()
+    {
+        string path = TestFiles.FindRelative("families/shared-block-number.rfa");
+        var document = RvtDocument.Open(path, new RvtReaderOptions { R22Layout = true });
+        using var root = RootStorage.OpenRead(path);
+        long owner = document.FamilyOwnerId!.Value;
+        var pair = NestedFamilies.Read(root, null, owner).Families.GroupBy(family => family.Block)
+            .Single(block => block.Count() == 2).ToArray();
+        var tree = FamilyRecordReader.Documents(root, document.RawData, null, null, document.RawData.Family!, owner, 0, []);
+
+        var documents = pair.Select(family => tree.Loaded(family.HostFamilyId)!).ToArray();
+
+        Assert.NotSame(documents[0].Data, documents[1].Data);
+        // The form of the one is not content of the other, and what has a form of its own is not taken to draw nothing.
+        Assert.Single(documents, FamilyEmptyContent.DrawsNothing);
+    }
 }

@@ -584,7 +584,7 @@
 
   // ---- Faces. A face is { key, outer, inner, normal }; a corner is [x, y, z].
 
-  const extrusionFaces = (extrusion, positions, facetsPerTurn) => {
+  const extrusionFaces = (extrusion, positions, facetsPerTurn, allOut = false) => {
     const shapes = outlines(extrusion, extrusion.axis, positions, facetsPerTurn);
     const loops = shapes.map((shape) => shape.points);
     const inside = nesting(loops);
@@ -619,7 +619,7 @@
       if (depth[loop] % 2 !== 0) continue;
       const holes = loops.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1);
       // The file stores the caps of a loop of arcs alone, a circle, facing inward, and those of the other loops outward.
-      const circle = ofArcs(loop) && holes.every(ofArcs);
+      const circle = !allOut && ofArcs(loop) && holes.every(ofArcs);
       for (const [kind, along, way] of [[START_CAP, start, -1], [END_CAP, end, 1]]) {
         const facing = circle ? -way : way;
         const normal = [0, 0, 0];
@@ -1499,6 +1499,650 @@
     return triangles;
   };
 
+  // ---- Solid forms joined, less the voids cut out of them (FamilyCombine).
+
+  // The faces of the union of the solids less the union of the voids; each solid face has its material. Null where a side of
+  // a piece cannot be told, where the solids a wall of a cut bounds are not of one material, or where what is kept is not
+  // closed.
+  const joinForms = (() => {
+    const SAME = 1e-7; // feet: points and planes nearer than this are one
+    const ASIDE = 1e-6; // feet: how far off a face its two sides are asked about
+    const ON_SIDE = 1e-9; // of a triangle: a ray this near a side of one does not count its crossings
+    // Directions no face of a form runs along or looks across, tried in turn.
+    const RAYS = [
+      [0.3141592653, 0.5772156649, 0.7539822368], [-0.6180339887, 0.2718281828, 0.7373],
+      [0.4142135623, -0.7320508075, 0.2360679775], [-0.1428571428, -0.4829, -0.8660254037],
+    ];
+
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const unit = (a) => {
+      const length = Math.sqrt(dot(a, a));
+      return [a[0] / length, a[1] / length, a[2] / length];
+    };
+    // Where a point is across the first ray.
+    const RIGHT = unit(vectorCross(RAYS[0], [1, 0, 0]));
+    const UP = unit(vectorCross(RAYS[0], RIGHT));
+
+    const apart = (a, b) => Math.sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]));
+    const fromSide = (point, a, b) => {
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const length = dx * dx + dy * dy;
+      const t = length > 0 ? Math.min(Math.max(((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length, 0), 1) : 0;
+      return apart(point, [a[0] + t * dx, a[1] + t * dy]);
+    };
+    const insideLoops = (point, loops) => loops.reduce((inside, loop) => inside !== insideEvenOdd(point, loop), false);
+    const project = (face, point) => {
+      const from = vectorMinus(point, face.origin);
+      return [dot(from, face.u), dot(from, face.v)];
+    };
+    const inSpace = (face, [x, y]) => [0, 1, 2].map((axis) => face.origin[axis] + x * face.u[axis] + y * face.v[axis]);
+    const overlap = (low, high, otherLow, otherHigh) =>
+      [0, 1, 2].every((axis) => low[axis] <= otherHigh[axis] + ASIDE && otherLow[axis] <= high[axis] + ASIDE);
+
+    const trianglesOf = (loops) => {
+      const points = [];
+      const numbers = loops.map((loop) => loop.map((point) => points.push(point) - 1));
+      return triangulateFace(points, numbers);
+    };
+
+    // How the corners of a triangle are weighed for a point inside it: its middle, then points off the lines through the middle.
+    const WEIGHTS = [[1, 1, 1], [6, 3, 1], [1, 6, 3], [3, 1, 6]];
+
+    // A point well inside a piece that takes accepts, in the largest triangle that has one; the middle of the largest triangle
+    // where it accepts none in the sixteen largest. Null for a piece without area.
+    const inner = (loops, takes = null) => {
+      const points = loops.flat();
+      const numbers = trianglesOf(loops);
+      const triangles = [];
+      for (let i = 0; i < numbers.length; i += 3) {
+        const p = points[numbers[i]];
+        const q = points[numbers[i + 1]];
+        const r = points[numbers[i + 2]];
+        const area = Math.abs((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
+        if (area > 0) triangles.push({ p, q, r, area });
+      }
+      triangles.sort((a, b) => b.area - a.area);
+      let first = null;
+      for (const { p, q, r } of triangles.slice(0, 16)) {
+        for (const [a, b, c] of WEIGHTS) {
+          const at = [(a * p[0] + b * q[0] + c * r[0]) / (a + b + c), (a * p[1] + b * q[1] + c * r[1]) / (a + b + c)];
+          first ??= at;
+          if (takes === null || takes(at)) return at;
+        }
+      }
+      return first;
+    };
+
+    // Whether the point is farther from the face than the sides of a piece are asked about.
+    const clear = (face, point) => {
+      if (Math.abs(dot(vectorMinus(point, face.origin), face.normal)) > 2 * ASIDE) return true;
+      const at = project(face, point);
+      return !insideLoops(at, face.flat)
+        && face.flat.every((ring) => ring.every((corner, k) => fromSide(at, corner, ring[(k + 1) % ring.length]) > 2 * ASIDE));
+    };
+
+    const read = (faces, isVoid) => {
+      const body = {
+        isVoid, material: null, faces: [], triangles: [],
+        low: [Number.MAX_VALUE, Number.MAX_VALUE, Number.MAX_VALUE], high: [-Number.MAX_VALUE, -Number.MAX_VALUE, -Number.MAX_VALUE],
+      };
+      for (const source of faces) {
+        const { outer } = source;
+        if (outer.length < 3) continue;
+        const loops = [outer, ...(source.inner ?? []).filter((ring) => ring.length >= 3)].map((ring) => ring.slice());
+        let normal = newell(outer.map((point) => vectorMinus(point, outer[0])));
+        const length = Math.sqrt(dot(normal, normal));
+        if (!(length > 0)) continue;
+        const sign = dot(normal, source.normal) < 0 ? -1 : 1;
+        normal = [sign * normal[0] / length, sign * normal[1] / length, sign * normal[2] / length];
+        // In-plane axes u, v with u x v = n.
+        const helper = Math.abs(normal[0]) <= Math.abs(normal[1]) && Math.abs(normal[0]) <= Math.abs(normal[2]) ? [1, 0, 0]
+          : Math.abs(normal[1]) <= Math.abs(normal[2]) ? [0, 1, 0] : [0, 0, 1];
+        const u = unit(vectorCross(helper, normal));
+        const face = {
+          source, origin: outer[0], normal, u, v: vectorCross(normal, u), loops, flat: [],
+          low: [Number.MAX_VALUE, Number.MAX_VALUE, Number.MAX_VALUE], high: [-Number.MAX_VALUE, -Number.MAX_VALUE, -Number.MAX_VALUE],
+        };
+        // The outline counter-clockwise about the normal, then the holes the other way round.
+        for (let ring = 0; ring < loops.length; ring++) {
+          const flat = loops[ring].map((point) => project(face, point));
+          if ((signedArea(flat) < 0) === (ring === 0)) {
+            flat.reverse();
+            loops[ring].reverse();
+          }
+          face.flat.push(flat);
+        }
+        for (const point of outer) {
+          for (let axis = 0; axis < 3; axis++) {
+            face.low[axis] = Math.min(face.low[axis], point[axis]);
+            face.high[axis] = Math.max(face.high[axis], point[axis]);
+            body.low[axis] = Math.min(body.low[axis], point[axis]);
+            body.high[axis] = Math.max(body.high[axis], point[axis]);
+          }
+        }
+        body.faces.push(face);
+        const corners = loops.flat();
+        const triangles = trianglesOf(face.flat);
+        for (let i = 0; i < triangles.length; i += 3) {
+          const [a, b, c] = [corners[triangles[i]], corners[triangles[i + 1]], corners[triangles[i + 2]]];
+          // With its box seen along the first ray.
+          const x = [dot(a, RIGHT), dot(b, RIGHT), dot(c, RIGHT)];
+          const y = [dot(a, UP), dot(b, UP), dot(c, UP)];
+          body.triangles.push({
+            a, b, c, left: Math.min(...x), right: Math.max(...x), down: Math.min(...y), up: Math.max(...y),
+          });
+        }
+      }
+      if (body.faces.length > 0 && body.faces.every((face) => face.source.material === body.faces[0].source.material)) {
+        body.material = body.faces[0].source.material ?? null;
+      }
+      return body;
+    };
+
+    // Whether the point is in the form: a ray from it crosses the faces an odd number of times. Null where none tells.
+    const insideBody = (body, point) => {
+      for (let axis = 0; axis < 3; axis++) {
+        if (point[axis] < body.low[axis] || point[axis] > body.high[axis]) return false;
+      }
+      const x = dot(point, RIGHT);
+      const y = dot(point, UP);
+      for (const ray of RAYS) {
+        let odd = false;
+        let told = true;
+        for (const triangle of body.triangles) {
+          // Most triangles are nowhere near the first ray.
+          if (ray === RAYS[0] && (x < triangle.left - ASIDE || x > triangle.right + ASIDE || y < triangle.down - ASIDE
+            || y > triangle.up + ASIDE)) continue;
+          const { a } = triangle;
+          const e1 = vectorMinus(triangle.b, a);
+          const e2 = vectorMinus(triangle.c, a);
+          const p = vectorCross(ray, e2);
+          const det = dot(e1, p);
+          const from = vectorMinus(point, a);
+          const size = Math.sqrt(dot(e1, e1) * dot(e2, e2));
+          if (!(Math.abs(det) > 1e-12 * size)) {
+            const n = vectorCross(e1, e2);
+            // A ray in the plane of a triangle crosses it nowhere or all along.
+            if (Math.abs(dot(from, n)) <= SAME * Math.sqrt(dot(n, n))) { told = false; break; }
+            continue;
+          }
+          const u = dot(from, p) / det;
+          const q = vectorCross(from, e1);
+          const v = dot(ray, q) / det;
+          const t = dot(e2, q) / det;
+          if (!(t > 0) || u < -ON_SIDE || v < -ON_SIDE || u + v > 1 + ON_SIDE) continue;
+          if (u <= ON_SIDE || v <= ON_SIDE || u + v >= 1 - ON_SIDE) { told = false; break; }
+          odd = !odd;
+        }
+        if (told) return odd;
+      }
+      return null;
+    };
+
+    // The material the solids that hold the point are of; null where they are of more than one, or a side cannot be told.
+    const materialAt = (bodies, point) => {
+      let material = null;
+      for (const body of bodies) {
+        if (body.isVoid) continue;
+        const inside = insideBody(body, point);
+        if (inside === null) return null;
+        if (!inside) continue;
+        if (body.material === null || (material !== null && material !== body.material)) return null;
+        material = body.material;
+      }
+      return material;
+    };
+
+    // 1 where the shape is behind the point of the face and not before it, so the piece looks as the face does; -1 the other
+    // way round; 0 where the shape is on both sides or on neither; null where a side cannot be told.
+    const facing = (bodies, own, face, point) => {
+      const behind = [0, 1, 2].map((axis) => point[axis] - ASIDE * face.normal[axis]);
+      const before = [0, 1, 2].map((axis) => point[axis] + ASIDE * face.normal[axis]);
+      let [solidBehind, solidBefore, voidBehind, voidBefore] = [false, false, false, false];
+      for (let other = 0; other < bodies.length; other++) {
+        const body = bodies[other];
+        // The form of the face is behind it and not before it.
+        const first = other === own ? true : insideBody(body, behind);
+        const second = other === own ? false : insideBody(body, before);
+        if (first === null || second === null) return null;
+        if (body.isVoid) {
+          voidBehind ||= first;
+          voidBefore ||= second;
+        } else {
+          solidBehind ||= first;
+          solidBefore ||= second;
+        }
+      }
+      const back = solidBehind && !voidBehind;
+      const front = solidBefore && !voidBefore;
+      return back === front ? 0 : back ? 1 : -1;
+    };
+
+    // Adds to the segments where the other face crosses the plane of the face, or its sides where it lies in that plane;
+    // true for a face that lies in it. A segment is two points { flat, space }.
+    const cutBy = (face, other, segments) => {
+      const heights = other.loops.map((ring) => ring.map((point) => dot(vectorMinus(point, face.origin), face.normal)));
+      const on = (point) => ({ flat: project(face, point), space: point });
+      if (heights.every((ring) => ring.every((height) => Math.abs(height) <= SAME))) {
+        for (const ring of other.loops) {
+          for (let i = 0; i < ring.length; i++) segments.push([on(ring[i]), on(ring[(i + 1) % ring.length])]);
+        }
+        return true;
+      }
+      const crossings = [];
+      for (let ring = 0; ring < other.loops.length; ring++) {
+        const loop = other.loops[ring];
+        for (let i = 0; i < loop.length; i++) {
+          const next = (i + 1) % loop.length;
+          const a = loop[i];
+          const b = loop[next];
+          const from = heights[ring][i];
+          const to = heights[ring][next];
+          if (Math.abs(from) <= SAME) crossings.push(a);
+          else if ((from > SAME && to < -SAME) || (from < -SAME && to > SAME)) {
+            const t = from / (from - to);
+            crossings.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]);
+          }
+        }
+      }
+      if (crossings.length < 2) return false;
+      const line = vectorCross(face.normal, other.normal);
+      const ordered = crossings.slice().sort((a, b) => dot(a, line) - dot(b, line));
+      for (let i = 0; i + 1 < ordered.length; i++) {
+        const a = ordered[i];
+        const b = ordered[i + 1];
+        if (apart(project(face, a), project(face, b)) <= SAME) continue;
+        const middle = project(other, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]);
+        if (insideLoops(middle, other.flat)
+          || other.flat.some((ring) => ring.some((corner, k) => fromSide(middle, corner, ring[(k + 1) % ring.length]) <= SAME))) {
+          segments.push([on(a), on(b)]);
+        }
+      }
+      return false;
+    };
+
+    // How far along from p to q the line through a and b is crossed; null unless p and q are clear of it, one on either side.
+    const across = (a, b, p, q) => {
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const length = Math.sqrt(dx * dx + dy * dy);
+      if (!(length > 0)) return null;
+      const from = (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / length;
+      const to = (dx * (q[1] - a[1]) - dy * (q[0] - a[0])) / length;
+      return (from > SAME && to < -SAME) || (from < -SAME && to > SAME) ? from / (from - to) : null;
+    };
+
+    // An end of one segment on the other cuts the other there.
+    const endOn = (segment, cuts, end) => {
+      const p = segment[0].flat;
+      const q = segment[1].flat;
+      const dx = q[0] - p[0];
+      const dy = q[1] - p[1];
+      const length = dx * dx + dy * dy;
+      if (!(length > 0)) return;
+      const t = ((end.flat[0] - p[0]) * dx + (end.flat[1] - p[1]) * dy) / length;
+      if (t > 0 && t < 1 && apart(end.flat, [p[0] + t * dx, p[1] + t * dy]) <= SAME) cuts.push([t, end]);
+    };
+
+    const meet = (first, firstCuts, second, secondCuts) => {
+      const [a, b, c, d] = [first[0].flat, first[1].flat, second[0].flat, second[1].flat];
+      if (Math.max(a[0], b[0]) < Math.min(c[0], d[0]) - SAME || Math.max(c[0], d[0]) < Math.min(a[0], b[0]) - SAME
+        || Math.max(a[1], b[1]) < Math.min(c[1], d[1]) - SAME || Math.max(c[1], d[1]) < Math.min(a[1], b[1]) - SAME) return;
+      endOn(first, firstCuts, second[0]);
+      endOn(first, firstCuts, second[1]);
+      endOn(second, secondCuts, first[0]);
+      endOn(second, secondCuts, first[1]);
+      // They cross where the ends of each are clear of the line of the other, one on either side. Sides that lie along one
+      // another cross nowhere, whatever the last digits of their coordinates say: their ends alone cut them.
+      const s = across(c, d, a, b);
+      if (s === null) return;
+      const r = across(a, b, c, d);
+      if (r === null) return;
+      const from = first[0].space;
+      const to = first[1].space;
+      const met = {
+        flat: [a[0] + s * (b[0] - a[0]), a[1] + s * (b[1] - a[1])],
+        space: [from[0] + s * (to[0] - from[0]), from[1] + s * (to[1] - from[1]), from[2] + s * (to[2] - from[2])],
+      };
+      firstCuts.push([s, met]);
+      secondCuts.push([r, met]);
+    };
+
+    // The pieces that segments of a plane part it into: their corners, and the loops around them.
+    const arrange = (segments) => {
+      const points = [];
+      const cells = new Map();
+      let next = []; // the neighbours of each corner, counter-clockwise
+      const cuts = segments.map((segment) => [[0, segment[0]], [1, segment[1]]]);
+      for (let i = 0; i < segments.length; i++) {
+        for (let j = i + 1; j < segments.length; j++) meet(segments[i], cuts[i], segments[j], cuts[j]);
+      }
+      const CELL = 4 * SAME;
+      const cornerOf = (point) => {
+        const x = Math.floor(point.flat[0] / CELL);
+        const y = Math.floor(point.flat[1] / CELL);
+        for (let i = x - 1; i <= x + 1; i++) {
+          for (let j = y - 1; j <= y + 1; j++) {
+            for (const corner of cells.get(`${i} ${j}`) ?? []) {
+              if (apart(points[corner].flat, point.flat) <= SAME) return corner;
+            }
+          }
+        }
+        const name = `${x} ${y}`;
+        if (!cells.has(name)) cells.set(name, []);
+        cells.get(name).push(points.length);
+        points.push(point);
+        next.push([]);
+        return points.length - 1;
+      };
+      const sides = [];
+      const known = new Set();
+      for (const list of cuts) {
+        const corners = list.slice().sort((a, b) => a[0] - b[0]).map((cut) => cornerOf(cut[1]));
+        for (let i = 0; i + 1 < corners.length; i++) {
+          const a = corners[i];
+          const b = corners[i + 1];
+          if (a === b) continue;
+          const name = a < b ? `${a} ${b}` : `${b} ${a}`;
+          if (known.has(name)) continue;
+          known.add(name);
+          sides.push([a, b]);
+        }
+      }
+      for (const [a, b] of sides) {
+        next[a].push(b);
+        next[b].push(a);
+      }
+      // A side that ends nowhere bounds no piece.
+      const loose = points.map((_, corner) => corner).filter((corner) => next[corner].length === 1);
+      while (loose.length > 0) {
+        const corner = loose.pop();
+        if (next[corner].length !== 1) continue;
+        const other = next[corner][0];
+        next[corner] = [];
+        next[other].splice(next[other].indexOf(corner), 1);
+        if (next[other].length === 1) loose.push(other);
+      }
+      next = next.map((others, corner) => {
+        const at = points[corner].flat;
+        const angle = (other) => Math.atan2(points[other].flat[1] - at[1], points[other].flat[0] - at[0]);
+        return others.slice().sort((a, b) => angle(a) - angle(b));
+      });
+
+      const flatOf = (loop) => loop.map((corner) => points[corner].flat);
+      const areaOf = (loop) => signedArea(flatOf(loop));
+      const sideName = (a, b) => a * points.length + b;
+      const cycleOf = new Map();
+      const cycles = [];
+      for (let corner = 0; corner < points.length; corner++) {
+        for (const other of next[corner]) {
+          if (cycleOf.has(sideName(corner, other))) continue;
+          const cycle = [];
+          let a = corner;
+          let b = other;
+          while (!cycleOf.has(sideName(a, b))) {
+            cycleOf.set(sideName(a, b), cycles.length);
+            cycle.push(a);
+            // The next side of the piece on the left: the first clockwise from the way back.
+            [a, b] = [b, next[b][(next[b].indexOf(a) + next[b].length - 1) % next[b].length]];
+          }
+          cycles.push(cycle);
+        }
+      }
+      // The corners that sides join; a hole is held by an outline of other sides than its own.
+      const group = points.map(() => -1);
+      for (let corner = 0; corner < points.length; corner++) {
+        if (group[corner] >= 0) continue;
+        const open = [corner];
+        group[corner] = corner;
+        while (open.length > 0) {
+          for (const other of next[open.pop()]) {
+            if (group[other] >= 0) continue;
+            group[other] = corner;
+            open.push(other);
+          }
+        }
+      }
+      // The piece each cycle bounds, by the cycle around it: itself for an outline, the outline that holds it for a hole,
+      // -1 for the plane around everything.
+      const areas = cycles.map(areaOf);
+      const region = cycles.map((cycle, number) => {
+        if (areas[number] > 0) return number;
+        let held = -1;
+        const corner = points[cycle[0]].flat;
+        for (let outline = 0; outline < cycles.length; outline++) {
+          if (areas[outline] > 0 && group[cycles[outline][0]] !== group[cycle[0]] && (held < 0 || areas[outline] < areas[held])
+            && insideEvenOdd(corner, flatOf(cycles[outline]))) held = outline;
+        }
+        return held;
+      });
+
+      return {
+        points, cycles, region, flatOf, areaOf,
+        // The outline of the piece of a cycle and its holes.
+        loopsOf: (outline) => [outline, ...cycles.map((_, cycle) => cycle).filter((cycle) => cycle !== outline && region[cycle] === outline)]
+          .map((cycle) => flatOf(cycles[cycle])),
+        // The loops around the pieces of a kind, joined where they share a side.
+        boundaries: (kind, number) => {
+          const kept = (a, b) => {
+            const around = region[cycleOf.get(sideName(a, b))];
+            return around >= 0 && kind[around] === number;
+          };
+          const bounds = (a, b) => kept(a, b) && !kept(b, a);
+          const used = new Set();
+          const loops = [];
+          for (let corner = 0; corner < points.length; corner++) {
+            for (const other of next[corner]) {
+              if (!bounds(corner, other) || used.has(sideName(corner, other))) continue;
+              const loop = [];
+              let a = corner;
+              let b = other;
+              while (!used.has(sideName(a, b))) {
+                used.add(sideName(a, b));
+                loop.push(a);
+                const back = next[b].indexOf(a);
+                const count = next[b].length;
+                let step = 1;
+                while (step < count && !bounds(b, next[b][(back + count - step) % count])) step++;
+                [a, b] = [b, next[b][(back + count - step) % count]];
+              }
+              loops.push(loop);
+            }
+          }
+          return loops;
+        },
+      };
+    };
+
+    const piece = (face, outline, holes, side, material) => {
+      const ringOf = (corners) => {
+        const ring = corners.map((point) => point.slice());
+        if (side < 0) ring.reverse();
+        return ring;
+      };
+      return {
+        outer: ringOf(outline), inner: holes.length > 0 ? holes.map(ringOf) : null,
+        normal: [side * face.normal[0], side * face.normal[1], side * face.normal[2]], material,
+      };
+    };
+
+    const addPieces = (bodies, own, face, result) => {
+      const near = [];
+      for (let other = 0; other < bodies.length; other++) {
+        if (other === own || !overlap(face.low, face.high, bodies[other].low, bodies[other].high)) continue;
+        for (const candidate of bodies[other].faces) {
+          if (overlap(face.low, face.high, candidate.low, candidate.high)) near.push([other, candidate]);
+        }
+      }
+      // The material of a piece that looks to a side from a point of the face.
+      const materialOfPiece = (point, side) => !bodies[own].isVoid && side > 0 ? face.source.material
+        : materialAt(bodies, [0, 1, 2].map((axis) => point[axis] - side * ASIDE * face.normal[axis]));
+      if (near.length === 0) {
+        const middle = inner(face.flat);
+        if (middle === null) return true;
+        const at = inSpace(face, middle);
+        const whole = facing(bodies, own, face, at);
+        if (whole === null) return false;
+        if (whole === 0) return true;
+        const material = materialOfPiece(at, whole);
+        if (material === null) return false;
+        result.push(piece(face, face.loops[0], face.loops.slice(1), whole, material));
+        return true;
+      }
+
+      const segments = [];
+      for (let ring = 0; ring < face.loops.length; ring++) {
+        const loop = face.loops[ring];
+        for (let i = 0; i < loop.length; i++) {
+          const next = (i + 1) % loop.length;
+          segments.push([{ flat: face.flat[ring][i], space: loop[i] }, { flat: face.flat[ring][next], space: loop[next] }]);
+        }
+      }
+      const coplanar = [];
+      const offPlane = [];
+      for (const [body, candidate] of near) {
+        if (cutBy(face, candidate, segments)) coplanar.push([body, candidate]);
+        else offPlane.push(candidate);
+      }
+      // A form may touch a face in a point, or along a line that parts no piece off it: asked there, the answer would be
+      // that of the touch and not of the piece. So a piece is asked about at a point that no face off its plane comes to,
+      // where one of the points tried is such.
+      const untouched = (at) => {
+        const point = inSpace(face, at);
+        return offPlane.every((other) => clear(other, point));
+      };
+
+      const graph = arrange(segments);
+      // Kept pieces of one kind, the way they look and their material, are one face again; a piece of no kind (0) is not kept.
+      const kinds = [];
+      const kind = graph.cycles.map(() => 0);
+      for (let cycle = 0; cycle < graph.cycles.length; cycle++) {
+        if (graph.region[cycle] !== cycle) continue;
+        const loops = graph.loopsOf(cycle);
+        // The triangles of a sliver may reach out of it, so a point is also looked up in the loops of the piece.
+        const middle = inner(loops, (at) => insideLoops(at, loops) && untouched(at));
+        if (middle === null || !insideLoops(middle, face.flat)) continue;
+        const point = inSpace(face, middle);
+        // Faces that lie in one another give a piece once: the form listed first does.
+        if (coplanar.some(([body, held]) => body < own && insideLoops(project(held, point), held.flat))) continue;
+        const side = facing(bodies, own, face, point);
+        if (side === null) return false;
+        if (side === 0) continue;
+        const material = materialOfPiece(point, side);
+        if (material === null) return false;
+        let number = kinds.findIndex((held) => held.side === side && held.material === material);
+        if (number < 0) number = kinds.push({ side, material }) - 1;
+        kind[cycle] = number + 1;
+      }
+      for (let number = 1; number <= kinds.length; number++) {
+        const { side, material } = kinds[number - 1];
+        const outlines = [];
+        const holes = [];
+        for (const loop of graph.boundaries(kind, number)) {
+          const area = graph.areaOf(loop);
+          if (area > 0) outlines.push({ corners: loop, area, holes: [] });
+          else if (area < 0) holes.push(loop);
+        }
+        for (const hole of holes) {
+          const a = graph.points[hole[0]].flat;
+          const b = graph.points[hole[1]].flat;
+          const middle = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+          let held = null;
+          for (const outline of outlines) {
+            if ((held === null || outline.area < held.area) && insideEvenOdd(middle, graph.flatOf(outline.corners))) held = outline;
+          }
+          if (held === null) return false;
+          held.holes.push(hole.map((corner) => graph.points[corner].space));
+        }
+        for (const outline of outlines) {
+          result.push(piece(face, outline.corners.map((corner) => graph.points[corner].space), outline.holes, side, material));
+        }
+      }
+      return true;
+    };
+
+    // Whether every side of a face is run back by another: a shape that is not closed has lost a piece. Facets nearer another
+    // form than its two sides are asked at are lost so, and not drawn.
+    const closed = (faces) => {
+      const corners = [];
+      const cells = new Map();
+      const CELL = 4 * ASIDE;
+      const cornerOf = (point) => {
+        const x = Math.floor(point[0] / CELL);
+        const y = Math.floor(point[1] / CELL);
+        const z = Math.floor(point[2] / CELL);
+        for (let i = x - 1; i <= x + 1; i++) {
+          for (let j = y - 1; j <= y + 1; j++) {
+            for (let k = z - 1; k <= z + 1; k++) {
+              for (const corner of cells.get(`${i} ${j} ${k}`) ?? []) {
+                const off = vectorMinus(corners[corner], point);
+                if (dot(off, off) <= ASIDE * ASIDE) return corner;
+              }
+            }
+          }
+        }
+        const name = `${x} ${y} ${z}`;
+        if (!cells.has(name)) cells.set(name, []);
+        cells.get(name).push(corners.length);
+        corners.push(point);
+        return corners.length - 1;
+      };
+      // How many times a side is run from its first corner, less the times it is run back.
+      const run = (sides, a, b, times) => {
+        if (a === b) return;
+        const name = a < b ? `${a} ${b}` : `${b} ${a}`;
+        let side = sides.get(name);
+        if (side === undefined) sides.set(name, side = { a: Math.min(a, b), b: Math.max(a, b), times: 0 });
+        side.times += a < b ? times : -times;
+      };
+
+      const sides = new Map();
+      for (const face of faces) {
+        for (const ring of [face.outer, ...(face.inner ?? [])]) {
+          const numbers = ring.map(cornerOf);
+          for (let i = 0; i < numbers.length; i++) run(sides, numbers[i], numbers[(i + 1) % numbers.length], 1);
+        }
+      }
+      const left = [...sides.values()].filter((side) => side.times !== 0);
+      if (left.length === 0) return true;
+      // A side may be run back by shorter ones: cut those left at the corners that lie along them.
+      const ends = [...new Set(left.flatMap((side) => [side.a, side.b]))];
+      const parts = new Map();
+      for (const { a, b, times } of left) {
+        const along = vectorMinus(corners[b], corners[a]);
+        const length = dot(along, along);
+        const between = [];
+        for (const end of ends) {
+          if (end === a || end === b) continue;
+          const from = vectorMinus(corners[end], corners[a]);
+          const t = dot(from, along) / length;
+          if (!(t > 0 && t < 1)) continue;
+          const off = [from[0] - t * along[0], from[1] - t * along[1], from[2] - t * along[2]];
+          if (dot(off, off) <= ASIDE * ASIDE) between.push([t, end]);
+        }
+        let previous = a;
+        for (const [, corner] of between.sort((first, second) => first[0] - second[0])) {
+          run(parts, previous, corner, times);
+          previous = corner;
+        }
+        run(parts, previous, b, times);
+      }
+      return [...parts.values()].every((side) => side.times === 0);
+    };
+
+    return (solids, voids) => {
+      const bodies = [...solids.map((faces) => read(faces, false)), ...voids.map((faces) => read(faces, true))];
+      const result = [];
+      for (let own = 0; own < bodies.length; own++) {
+        for (const face of bodies[own].faces) {
+          if (!addPieces(bodies, own, face, result)) return null;
+        }
+      }
+      return closed(result) ? result : null;
+    };
+  })();
+
   // ---- Meshes (ElementMeshes.AppendFace and Triangulate).
 
   const appendFace = (face, target) => {
@@ -1728,23 +2372,34 @@
           elements.push({ id, meshes: [] });
           continue;
         }
-        // A combination is drawn as the faces of its members, whole.
-        const faces = [];
-        for (const part of combination === undefined ? [id] : combination.members) {
+        // A cut takes the faces of a form to look out of it, whatever way the file has the ends of a circle or of a sweep.
+        // Data written before there were cuts names no voids.
+        const voids = combination?.voids ?? [];
+        const cutting = voids.length > 0;
+        const shapeOf = (part) => {
           const extrusion = extrusions.get(part);
+          if (extrusion !== undefined) return [extrusion, extrusionFaces(extrusion, positions, facets, cutting)];
           const sweep = sweeps.get(part);
-          const form = extrusion ?? sweep ?? revolutions.get(part);
-          const build = extrusion !== undefined ? extrusionFaces : sweep !== undefined ? sweepFaces : revolutionFaces;
-          const built = build(form, positions, facets);
+          if (sweep !== undefined) return [sweep, sweepFaces(cutting ? { ...sweep, capsTurned: false } : sweep, positions, facets)];
+          const revolution = revolutions.get(part);
+          return [revolution, revolutionFaces(revolution, positions, facets)];
+        };
+        const solids = [];
+        for (const part of combination === undefined ? [id] : combination.members) {
+          if (voids.includes(part)) continue;
+          const [form, built] = shapeOf(part);
           for (const face of built) {
             const stored = data.faces[part]?.[face.key];
             if (stored === undefined) return refusal('degenerate-geometry', part);
             // The material of the parameter that gives it, else the stored one; else what gives a face without one its own.
             const own = form.material === null ? stored[0] : Math.trunc(values.get(form.material) ?? 0);
             face.material = own > 0 && materials.has(own) ? own : stored[1];
-            faces.push(face);
           }
+          solids.push(built);
         }
+        // A combination without voids is drawn as the faces of its members, whole.
+        const faces = cutting ? joinForms(solids, voids.map((part) => shapeOf(part)[1])) : solids.flat();
+        if (faces === null) return refusal('degenerate-geometry', id);
         const meshes = meshesOf(faces, (face) => face.material, scale);
         if (meshes === null) return refusal('degenerate-geometry', id);
         elements.push({ id, meshes });

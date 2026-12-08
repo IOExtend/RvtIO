@@ -102,10 +102,14 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
 
 /// <summary>
 /// A combination of forms: the shape of the family is that of the extrusions, revolutions and sweeps <c>Members</c> names, which
-/// are all solid and always shown, and which no other combination holds. Its faces are those of its members, whole: the union
-/// is not trimmed where they overlap.
+/// are always shown with it, and which no other combination holds. Without voids its faces are those of its members, whole: the
+/// union is not trimmed where they overlap. With <c>Voids</c>, the members that are cut out, its shape is the union of the
+/// others less the union of those (see <see cref="FamilyCombine"/>).
 /// </summary>
-internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Members);
+internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Members)
+{
+    public IReadOnlyList<int> Voids { get; init; } = [];
+}
 
 /// <summary>
 /// A family loaded into the family and placed in it. <c>Origin</c> holds the variables of the three coordinates of the point

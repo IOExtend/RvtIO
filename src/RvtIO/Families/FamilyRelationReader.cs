@@ -35,14 +35,15 @@ internal static class FamilyRelationReader
         fact is { ClassName: "ExtrusionElem" or "RevolutionElem" or "SweepElem", IsForm: true, CombinationMember: false,
             DrawnInViewsOnly: false, CutByOwnStep: false } && (fact.Cutting || fact.ShownInFine == false);
 
-    // The forms whose records are read: those that make up the shape, and those no type draws that a relation which holds
-    // something names, so that they take part in it.
+    // The forms whose records are read: those that make up the shape, with the voids cut out of it (<c>cuts</c>), and those no
+    // type draws that a relation which holds something names, so that they take part in it.
     internal static IEnumerable<FamilyElementFacts> FormsToRead(IEnumerable<FamilyElementFacts> facts,
-        IEnumerable<FamilyDimensionRecord> dimensions)
+        IEnumerable<FamilyDimensionRecord> dimensions, IReadOnlySet<int>? cuts = null)
     {
         var named = dimensions.Where(dimension => !dimension.OnlyShows).SelectMany(dimension => dimension.References)
             .Select(reference => reference.ElementId).ToHashSet();
-        return facts.Where(fact => Reader.IsRecomputed(fact) || named.Contains(fact.ElementId) && IsUnseenForm(fact));
+        return facts.Where(fact => Reader.IsRecomputed(fact) || cuts?.Contains(fact.ElementId) == true
+            || named.Contains(fact.ElementId) && IsUnseenForm(fact));
     }
 
     // The planar faces of the stored geometry of a host, which a length can be measured from.
@@ -317,12 +318,14 @@ internal static class FamilyRelationReader
 
             var byId = lines.ToDictionary(line => line.Id);
             var combinations = facts.Where(fact => IsJoinedShape(fact, factsById)).Select(fact => new FamilyCombinationRecord(
-                fact.ElementId, fact.Members!, _own.TryGetValue(fact.ElementId, out var holder) ? CombinationFaces(holder, fact.Members!) : null))
+                fact.ElementId, fact.Members!, _own.TryGetValue(fact.ElementId, out var holder) ? CombinationFaces(holder, fact.Members!) : null,
+                [.. fact.Members!.Where(member => factsById[member].Cutting)]))
                 .ToList();
+            var cuts = combinations.SelectMany(combination => combination.Voids!).ToHashSet();
             var extrusions = new List<FamilyExtrusionRecord>();
             var revolutions = new List<FamilyRevolutionRecord>();
             var sweeps = new List<FamilySweepRecord>();
-            foreach (var fact in FormsToRead(facts, dimensions))
+            foreach (var fact in FormsToRead(facts, dimensions, cuts))
             {
                 try
                 {
@@ -333,7 +336,7 @@ internal static class FamilyRelationReader
                 // A form no type draws that is not read leaves the shape complete: what names it is refused instead.
                 catch (Unread unread)
                 {
-                    if (IsRecomputed(fact)) _unsupported.Add(unread.Message);
+                    if (IsRecomputed(fact) || cuts.Contains(fact.ElementId)) _unsupported.Add(unread.Message);
                 }
             }
 
@@ -402,12 +405,17 @@ internal static class FamilyRelationReader
             fact is { ClassName: "ExtrusionElem" or "RevolutionElem" or "SweepElem", IsForm: true, Cutting: false, ShownInFine: true,
                 DrawnInViewsOnly: false, CutByOwnStep: false };
 
-        /// <summary>A combination whose faces are those of its members: it is shown, has no cut of its own, is no member of
-        /// another, and joins solid forms that are all recomputed.</summary>
+        /// <summary>A combination whose faces are computed from its members: it is shown, has no cut of its own, is no member of
+        /// another, and joins forms that are all computed, solid ones that are recomputed and voids that cut them.</summary>
         private static bool IsJoinedShape(FamilyElementFacts fact, IReadOnlyDictionary<int, FamilyElementFacts> byId) =>
             fact is { Members: { Count: > 0 } members, IsForm: true, Cutting: false, ShownInFine: true, CombinationMember: false,
                 DrawnInViewsOnly: false, CutByOwnStep: false }
-            && members.All(member => byId.TryGetValue(member, out var form) && IsRecomputed(form));
+            && members.All(member => byId.TryGetValue(member, out var form) && (IsRecomputed(form) || IsCuttingMember(form)))
+            && members.Any(member => !byId[member].Cutting);
+
+        private static bool IsCuttingMember(FamilyElementFacts fact) =>
+            fact is { ClassName: "ExtrusionElem" or "RevolutionElem" or "SweepElem", IsForm: true, Cutting: true,
+                CombinationMember: true, DrawnInViewsOnly: false, CutByOwnStep: false };
 
         /// <summary>An imported drawing the family shows or hides, whose record is read: it stands where the file has it.</summary>
         private bool IsImport(FamilyElementFacts fact) => fact.ClassName == FamilyRules.ImportClass && _own.ContainsKey(fact.ElementId)

@@ -2002,8 +2002,8 @@ internal static class FamilyModelBuilder
                     Turn = turnNodes is { } nodes ? new FamilyTurn(Variable(nodes.Radius), Variable(nodes.Angle), shape.Turn!.Centre) : null,
                 };
             }).ToList();
-            var combinations = (records.Combinations ?? [])
-                .Select(combination => new FamilyCombination(combination.Id, [.. combination.Members])).ToList();
+            var combinations = (records.Combinations ?? []).Select(combination =>
+                new FamilyCombination(combination.Id, [.. combination.Members]) { Voids = [.. combination.Voids ?? []] }).ToList();
             var placements = _instances.Values.Where(instance => instance.Shown).Select(instance => new FamilyPlacement(
                 instance.Id, instance.SymbolId, instance.MasterSymbolId, [.. origins[instance.Id].Select(Variable)], instance.Basis,
                 BoundOf(instance.Id, BuiltInParameter.IS_VISIBLE_PARAM))).ToList();

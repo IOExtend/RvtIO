@@ -334,6 +334,16 @@ API between minor releases.
   one is computed too (it was refused as `unrecognized-reference`). An instance that can be neither computed nor taken from
   the file and that the saved type hides no longer refuses the family: a type that hides it draws nothing of it and is
   computed, and only a type that shows it is refused with the reason.
+- A combination that holds voids is computed: its shape is its solid forms joined less its void forms, in every type, and
+  the page computes the same. A face of a solid keeps its material; a wall of a cut takes that of the solid it bounds, as
+  the file stores it. A type in which a wall would bound solids of two materials, or in which the cut does not come out
+  closed (a thin round hole that touches a side from inside, for one), is refused as `degenerate-geometry`.
+  For the saved type the cut is compared with the stored faces of the combination: the flat ones, their planes, their areas
+  and their openings. Revit cuts the curved faces of such a combination its own way, so they are not compared, and neither
+  is the area of a plane that a curved face meets: a void that opens no hole in a flat face and touches only curved faces
+  and such planes passes that comparison unnoticed. The members of the combination are still compared each with its own
+  stored faces. A combination without voids is drawn as before, as the faces of its members, whole. Cutting large round
+  forms can take a second or two for a type.
 
 ### Changed
 
@@ -357,6 +367,10 @@ API between minor releases.
   items alike, instead of failing on the item count.
 - A family whose size tables have many rows opens in seconds: each cell of a table, and each part of a formula, was looked
   for among all the fields of the record, which could take hours.
+- A nested instance of a family that draws only lines no longer keeps the whole family from being computed as
+  `incomplete: missing-geometry`: the documents of two loaded families can have the same number of their block in the file,
+  and the forms of the one were taken for content of the other. One of the two could also be answered with the data of the
+  other.
 - Draw the building services of a shaded electrical view in front of its architectural context, as the reference does: a Fine section painted a partition over a flexible duct, a diffuser and a light fixture that stand behind it, so half of the duct and the outline of the fixture were missing. Ducts, flexible ducts, duct terminals and accessories, pipes and their fittings, mechanical and electrical equipment, electrical fixtures, lighting fixtures and lighting devices now paint over the walls, floors, ceilings and other context behind which they stand, and that context neither hides their edges nor clips them. Other views are unchanged.
 - Stop the cut of a floor or ceiling at its verified openings in every opaque section, as the reference does, not only in Fine ones: a section at 1:200 cut each slab across its whole width, a heavy line over the stair openings, while the reference cuts it only where the slab stands and draws the back edges of the opening with the projection pen. Sections whose opening is not closed or whose cut cannot be verified keep the old full-width cut.
 - Ink the projected edges of structural framing as often as the file draws them: the reference carries the lower edge of a beam twice and the doubled stroke prints darker, but coincident edges collapsed into one, as for a railing board drawn four times. Framing edges within a millimetre of each other stay as two lines; cut edges, other categories and framing edges that print as one stroke collapse as before.

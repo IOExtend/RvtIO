@@ -43,6 +43,10 @@ internal static class FamilyRules
     /// <summary>The classes that make the shape of a family. Sweeps of every kind derive from GenSweep.</summary>
     internal static readonly string[] FormClasses = ["GenSweep", "GeomCombination", "FamilyInstance"];
 
+    /// <summary>The other classes whose elements have a shape of their own: imported drawings, model text, free forms and
+    /// direct shapes. A record of one that no element is listed for keeps its document from being taken to draw nothing.</summary>
+    internal static readonly string[] OtherShapeClasses = [ImportClass, "Text3dElem", "FreeFormElement", "DirectShape"];
+
     /// <summary>The values of Dimension.m_flags, of a linear dimension or of an alignment, that occur in families whose
     /// relations were checked against Revit 2022; any other value is not recognised.</summary>
     internal static bool IsKnownDimensionFlags(bool isAlignment, long flags) =>

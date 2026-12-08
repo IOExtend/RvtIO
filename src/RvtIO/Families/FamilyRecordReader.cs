@@ -113,17 +113,18 @@ internal static class FamilyRecordReader
     }
 
     /// <summary>The document of a family and, as they are asked for, those of the families loaded into it; <paramref name="read"/>
-    /// keeps the data of the blocks read already.</summary>
-    private static FamilyDocumentTree Documents(RootStorage root, RevitFileInfo info, ElementIdMap? ids,
-        IReadOnlyDictionary<ulong, int>? currentCopies, FamilyData data, long ownerId, int block, Dictionary<int, FamilyData> read)
+    /// keeps the data of the documents read already. Two documents can have the same block number.</summary>
+    internal static FamilyDocumentTree Documents(RootStorage root, RevitFileInfo info, ElementIdMap? ids,
+        IReadOnlyDictionary<ulong, int>? currentCopies, FamilyData data, long ownerId, int block,
+        Dictionary<(int Block, long OwnerId), FamilyData> read)
     {
         IReadOnlyList<LoadedFamily>? links = null;
         return new(data, family =>
         {
             links ??= NestedFamilies.Read(root, currentCopies, ownerId, block).Families;
             if (links.Where(link => link.HostFamilyId == family).ToList() is not [var link]) return null;
-            if (!read.TryGetValue(link.Block, out var loaded))
-                read.Add(link.Block, loaded = Read(root, info, ids, link.OwnerId, currentCopies, link.Block));
+            if (!read.TryGetValue((link.Block, link.OwnerId), out var loaded))
+                read.Add((link.Block, link.OwnerId), loaded = Read(root, info, ids, link.OwnerId, currentCopies, link.Block));
             return Documents(root, info, ids, currentCopies, loaded, link.OwnerId, link.Block, read);
         });
     }
@@ -377,9 +378,9 @@ internal static class FamilyRecordReader
         : id is > 0 and <= int.MaxValue ? (int)id : null;
 
     /// <summary>The records of the elements, by element key; null for an element with more than one record. Whether they were
-    /// read, whether every record of a form or of an imported drawing in the block is that of one of the elements, and the
-    /// element that the record of the family <paramref name="ownerId"/> names as standing for its face
-    /// (<see cref="FaceHost"/>).</summary>
+    /// read, whether every record of something with a shape in the block is that of one of the elements (with its geometry,
+    /// unless it is a form) or names another family, and the element that the record of the family
+    /// <paramref name="ownerId"/> names as standing for its face (<see cref="FaceHost"/>).</summary>
     private static (bool Read, bool FormsListed, int? HostStandIn) ReadRecords(RootStorage root, Dictionary<int, Element> elements,
         ElementIdMap? ids, long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, Dictionary<int, ElementRecord?> records, int block)
     {
@@ -405,12 +406,20 @@ internal static class FamilyRecordReader
                 else familyCopiesDiffer |= !record.Body.Span.SequenceEqual(family);
             }
             bool form = FamilyRules.FormClasses.Any(name => walker.IsA(cls, name));
-            if (Key(ids, (long)record.Owner) is not int key || !elements.TryGetValue(key, out var element))
+            int? listed = Key(ids, (long)record.Owner);
+            var element = listed is int at ? elements.GetValueOrDefault(at) : null;
+            if (element == null || !form && !HasGeometry(element))
             {
-                formsListed &= !(form || walker.IsA(cls, FamilyRules.ImportClass));
+                // Something with a shape that is not listed with it. A record that names another family is of that family's
+                // document, which can have the same block number. A drawing imported into one view is no part of the shape.
+                if (formsListed && (form || FamilyRules.OtherShapeClasses.Any(name => walker.IsA(cls, name)))
+                    && !(element != null
+                        && FamilyRules.IsDrawnInViewsOnly(walker.Class(cls)?.Name ?? "?", element.Category, element.OwnerViewId)))
+                    formsListed = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls).Captures
+                        .FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named && named.Integer != ownerId;
                 return;
             }
-            if (!form && !HasGeometry(element)) return;
+            int key = listed!.Value;
             byte[] data = record.Body.ToArray();
             // Equal copies are interchangeable; copies that differ leave the element unrecognised.
             if (!bodies.TryAdd(key, data))
