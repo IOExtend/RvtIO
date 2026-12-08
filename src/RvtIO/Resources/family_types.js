@@ -1582,11 +1582,58 @@
         && face.flat.every((ring) => ring.every((corner, k) => fromSide(at, corner, ring[(k + 1) % ring.length]) > 2 * ASIDE));
     };
 
+    // Boxes kept in a tree, so that those a test holds for are found without trying each: a form can have tens of thousands
+    // of faces. The test must hold for a box around one it holds for. Gives the numbers of the boxes, rising.
+    const boxTree = (lows, highs) => {
+      const order = lows.map((_, box) => box);
+      const grow = (from, to) => {
+        const low = lows[order[from]].slice();
+        const high = highs[order[from]].slice();
+        for (let i = from + 1; i < to; i++) {
+          for (let axis = 0; axis < low.length; axis++) {
+            low[axis] = Math.min(low[axis], lows[order[i]][axis]);
+            high[axis] = Math.max(high[axis], highs[order[i]][axis]);
+          }
+        }
+        const branch = { low, high, from, to, halves: null };
+        if (to - from <= 8) return branch;
+        // Halved across the longest side.
+        let longest = 0;
+        for (let axis = 1; axis < low.length; axis++) {
+          if (high[axis] - low[axis] > high[longest] - low[longest]) longest = axis;
+        }
+        const sorted = order.slice(from, to)
+          .sort((a, b) => (lows[a][longest] + highs[a][longest]) - (lows[b][longest] + highs[b][longest]));
+        for (let i = from; i < to; i++) order[i] = sorted[i - from];
+        const half = Math.floor((from + to) / 2);
+        branch.halves = [grow(from, half), grow(half, to)];
+        return branch;
+      };
+      const root = lows.length > 0 ? grow(0, lows.length) : null;
+      return (holds) => {
+        const found = [];
+        const visit = ({ low, high, from, to, halves }) => {
+          if (!holds(low, high)) return;
+          if (halves) {
+            visit(halves[0]);
+            visit(halves[1]);
+            return;
+          }
+          for (let i = from; i < to; i++) if (holds(lows[order[i]], highs[order[i]])) found.push(order[i]);
+        };
+        if (root) visit(root);
+        return found.sort((a, b) => a - b);
+      };
+    };
+
     const read = (faces, isVoid) => {
       const body = {
         isVoid, material: null, faces: [], triangles: [],
         low: [Number.MAX_VALUE, Number.MAX_VALUE, Number.MAX_VALUE], high: [-Number.MAX_VALUE, -Number.MAX_VALUE, -Number.MAX_VALUE],
       };
+      // The boxes of the triangles seen along the first ray.
+      const seenLow = [];
+      const seenHigh = [];
       for (const source of faces) {
         const { outer } = source;
         if (outer.length < 3) continue;
@@ -1626,14 +1673,15 @@
         const triangles = trianglesOf(face.flat);
         for (let i = 0; i < triangles.length; i += 3) {
           const [a, b, c] = [corners[triangles[i]], corners[triangles[i + 1]], corners[triangles[i + 2]]];
-          // With its box seen along the first ray.
           const x = [dot(a, RIGHT), dot(b, RIGHT), dot(c, RIGHT)];
           const y = [dot(a, UP), dot(b, UP), dot(c, UP)];
-          body.triangles.push({
-            a, b, c, left: Math.min(...x), right: Math.max(...x), down: Math.min(...y), up: Math.max(...y),
-          });
+          body.triangles.push({ a, b, c });
+          seenLow.push([Math.min(...x), Math.min(...y)]);
+          seenHigh.push([Math.max(...x), Math.max(...y)]);
         }
       }
+      body.facesNear = boxTree(body.faces.map((face) => face.low), body.faces.map((face) => face.high));
+      body.trianglesNear = boxTree(seenLow, seenHigh);
       if (body.faces.length > 0 && body.faces.every((face) => face.source.material === body.faces[0].source.material)) {
         body.material = body.faces[0].source.material ?? null;
       }
@@ -1650,10 +1698,12 @@
       for (const ray of RAYS) {
         let odd = false;
         let told = true;
-        for (const triangle of body.triangles) {
-          // Most triangles are nowhere near the first ray.
-          if (ray === RAYS[0] && (x < triangle.left - ASIDE || x > triangle.right + ASIDE || y < triangle.down - ASIDE
-            || y > triangle.up + ASIDE)) continue;
+        // Most triangles are nowhere near the first ray.
+        const tried = ray === RAYS[0]
+          ? body.trianglesNear((low, high) => !(x < low[0] - ASIDE || x > high[0] + ASIDE || y < low[1] - ASIDE
+            || y > high[1] + ASIDE)).map((number) => body.triangles[number])
+          : body.triangles;
+        for (const triangle of tried) {
           const { a } = triangle;
           const e1 = vectorMinus(triangle.b, a);
           const e2 = vectorMinus(triangle.c, a);
@@ -1971,8 +2021,8 @@
       const near = [];
       for (let other = 0; other < bodies.length; other++) {
         if (other === own || !overlap(face.low, face.high, bodies[other].low, bodies[other].high)) continue;
-        for (const candidate of bodies[other].faces) {
-          if (overlap(face.low, face.high, candidate.low, candidate.high)) near.push([other, candidate]);
+        for (const candidate of bodies[other].facesNear((low, high) => overlap(face.low, face.high, low, high))) {
+          near.push([other, bodies[other].faces[candidate]]);
         }
       }
       // The material of a piece that looks to a side from a point of the face.
