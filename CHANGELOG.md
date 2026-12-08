@@ -323,6 +323,10 @@ API between minor releases.
 
 - A family whose size tables have many rows opens in seconds: each cell of a table, and each part of a formula, was looked
   for among all the fields of the record, which could take hours.
+- A nested instance of a family that draws only lines no longer keeps the whole family from being computed as
+  `incomplete: missing-geometry`: the documents of two loaded families can have the same number of their block in the file,
+  and the forms of the one were taken for content of the other. One of the two could also be answered with the data of the
+  other.
 - Draw the building services of a shaded electrical view in front of its architectural context, as the reference does: a Fine section painted a partition over a flexible duct, a diffuser and a light fixture that stand behind it, so half of the duct and the outline of the fixture were missing. Ducts, flexible ducts, duct terminals and accessories, pipes and their fittings, mechanical and electrical equipment, electrical fixtures, lighting fixtures and lighting devices now paint over the walls, floors, ceilings and other context behind which they stand, and that context neither hides their edges nor clips them. Other views are unchanged.
 - Stop the cut of a floor or ceiling at its verified openings in every opaque section, as the reference does, not only in Fine ones: a section at 1:200 cut each slab across its whole width, a heavy line over the stair openings, while the reference cuts it only where the slab stands and draws the back edges of the opening with the projection pen. Sections whose opening is not closed or whose cut cannot be verified keep the old full-width cut.
 - Ink the projected edges of structural framing as often as the file draws them: the reference carries the lower edge of a beam twice and the doubled stroke prints darker, but coincident edges collapsed into one, as for a railing board drawn four times. Framing edges within a millimetre of each other stay as two lines; cut edges, other categories and framing edges that print as one stroke collapse as before.
