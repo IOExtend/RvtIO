@@ -92,7 +92,9 @@ public static partial class PlanPrinter
         internal IReadOnlyDictionary<int, int>? FurnitureLineStyles { get; init; }
         internal List<ProjectedStairStroke>? StairRailStrokes { get; init; }
         internal List<ProjectedStairStroke>? StairOutlineStrokes { get; init; }
-        internal List<FloorClippedStairFill>? FloorClippedStairFills { get; init; }
+        internal List<FloorClippedFill>? FloorClippedStairFills { get; init; }
+        /// <summary>The beams of a structural plan that run partly under a floor, each hiding what is outside it.</summary>
+        internal List<FloorClippedFill>? FloorClippedBeamMasks { get; init; }
         internal List<List<(double X, double Y)>>? RailFillRings { get; init; }
         /// <summary>The top view of what is drawn whole as seen from above, each line in the pen of its category.</summary>
         internal List<(double X1, double Y1, double X2, double Y2, int CategoryId)>? TopViewLines { get; init; }
@@ -103,6 +105,7 @@ public static partial class PlanPrinter
         internal List<List<(double X, double Y)>>? ProjectedFloorOutlines { get; init; }
         internal List<PlanRebarPath>? RebarPaths { get; init; }
         internal List<FoundationProjection>? Foundations { get; init; }
+        internal List<LowerFoundation>? LowerFoundations { get; init; }
         internal List<WireframeWall>? WireframeWalls { get; init; }
         internal List<WallCut>? OtherLevelWallCuts { get; init; }
         internal OtherLevelWallProjection? OtherLevelWalls { get; init; }
@@ -138,6 +141,8 @@ public static partial class PlanPrinter
         }
         List<(double X, double Y)> MapPolygon(List<(double X, double Y)> polygon) =>
             polygon.Select(point => Map(point.X, point.Y)).ToList();
+        FloorClippedFill MapFill(FloorClippedFill fill) => new(MapPolygon(fill.Ring),
+            fill.Covers.Select(cover => cover.Select(MapPolygon).ToList()).ToList());
         var walls = content.Walls.Select(wall =>
         {
             var a = Map(wall.X1, wall.Y1);
@@ -254,6 +259,16 @@ public static partial class PlanPrinter
             .Concat(otherLevelWallCuts?.SelectMany(cut => cut.Rings) ?? []))
             foreach (var point in polygon) Grow(point.X, point.Y);
         GrowFoundationBounds(foundations, Grow);
+        var lowerFoundations = content.LowerFoundations?.Select(foundation => new LowerFoundation(
+            foundation.Covered.Select(MapEdge).ToList(), foundation.Seen.Select(MapEdge).ToList(),
+            foundation.Arcs?.Select(arc =>
+            {
+                var centre = Map(arc.X, arc.Y);
+                var start = Map(Math.Cos(arc.From * Math.PI / 180), Math.Sin(arc.From * Math.PI / 180));
+                double from = Math.Atan2(start.Y, start.X) * 180 / Math.PI;
+                return arc with { X = centre.X, Y = centre.Y, From = from, To = from + arc.To - arc.From };
+            }).ToList())).ToList();
+        GrowLowerFoundationBounds(lowerFoundations, Grow);
         foreach (var room in rooms)
             foreach (var point in room.polygon) Grow(point.X, point.Y);
         if (minX > maxX)
@@ -270,14 +285,15 @@ public static partial class PlanPrinter
                 var b = Map(line.X2, line.Y2);
                 return (a.X, a.Y, b.X, b.Y, line.CategoryId);
             }).ToList(),
-            FloorClippedStairFills = content.FloorClippedStairFills?.Select(fill => new FloorClippedStairFill(
-                MapPolygon(fill.Ring), fill.Covers.Select(cover => cover.Select(MapPolygon).ToList()).ToList())).ToList(),
+            FloorClippedStairFills = content.FloorClippedStairFills?.Select(MapFill).ToList(),
+            FloorClippedBeamMasks = content.FloorClippedBeamMasks?.Select(MapFill).ToList(),
             FramingProfiles = framingProfiles,
             FramingFloorCovers = content.FramingFloorCovers?.Select(cover =>
                 cover with { Rings = cover.Rings.Select(MapPolygon).ToList() }).ToList(),
             ProjectedFloorOutlines = projectedFloorOutlines,
             RebarPaths = rebarPaths,
             Foundations = foundations,
+            LowerFoundations = lowerFoundations,
             RoomColorOutlines = content.RoomColorOutlines?.ToDictionary(entry => entry.Key, entry => MapPolygon(entry.Value)),
             DoorSymbols = content.DoorSymbols?.Select(door =>
             {
@@ -317,7 +333,8 @@ public static partial class PlanPrinter
                     var centre = Map(source.X, source.Y);
                     circle = (centre.X, centre.Y, source.Radius);
                 }
-                return profile with { Ring = MapPolygon(profile.Ring), Circle = circle };
+                return profile with { Ring = MapPolygon(profile.Ring), Circle = circle,
+                    Over = profile.Over?.Select(rings => rings.Select(MapPolygon).ToList()).ToList() };
             }),
             DetailLines = content.DetailLines?.Select(line =>
             {
@@ -699,14 +716,35 @@ public static partial class PlanPrinter
 
         // A column of another level that the cut plane passes through is cut in this plan as well. A family type and the
         // content of a loaded family keep their bodies at the family origin and are not such columns.
-        bool CutFromAnotherLevel(Element element) => cutHeight is double through && IsColumn(element)
-            && element is { IsDiscovered: false, IsBlockOnly: false, NativeIsSymbol: not true, SerializedFamilyId: not > 0,
-                SerializedUnplacedOwnerId: not > 0, Geometry.UnresolvedSymbol: false, BoundingBox: { Length: 6 } span }
-            && !element.RootClassIs("FamilySymbol") && span[2] < through && through < span[5];
+        bool PlacedColumn(Element element) => IsColumn(element) && IsPlacedBody(element)
+            && element is { Geometry.UnresolvedSymbol: false, BoundingBox.Length: 6 };
+        bool CutFromAnotherLevel(Element element) => cutHeight is double through && PlacedColumn(element)
+            && element.BoundingBox is { } span && span[2] < through && through < span[5];
+        // A structural plan also looks down on the storey under it, as far as its view depth.
+        bool structuralHiddenLine = IsFineStructuralHiddenLine(document, viewId,
+            viewId is int structuralView ? document.GetElement(structuralView) : null);
+        double viewDepth = 0;
+        var lowerRange = structuralHiddenLine ? GetPlanRange(document, levelId, viewId, out viewDepth) : null;
+        List<FramingFloorCover>? lowerCovers = null;
+        List<FramingFloorCover> LowerCovers() => lowerCovers ??=
+            CollectLowerStoreyCovers(document, viewDepth, lowerRange!.Value.Cut, IsHidden);
+        static List<(double X, double Y)> BoxRing(double[] box) =>
+        [
+            (box[0] * FeetToMillimetres, box[1] * FeetToMillimetres), (box[3] * FeetToMillimetres, box[1] * FeetToMillimetres),
+            (box[3] * FeetToMillimetres, box[4] * FeetToMillimetres), (box[0] * FeetToMillimetres, box[4] * FeetToMillimetres),
+        ];
+        // A column of a lower storey shows where nothing stands over its top.
+        bool SeenFromAbove(Element element)
+        {
+            if (cutHeight is null || lowerRange is not { } range || !PlacedColumn(element)
+                || element.BoundingBox is not { } span || span[5] < range.Bottom || span[5] > range.Cut) return false;
+            var ring = BoxRing(span);
+            return !EdgesCovered(new(ring, 0, default, null, span[5]), CoversOver(LowerCovers(), span[5], ring));
+        }
         foreach (var element in document.Elements)
         {
             bool otherLevel = LevelOf(element) != levelId;
-            if (otherLevel && !CutFromAnotherLevel(element) || IsHidden(element)) continue;
+            if (otherLevel && !CutFromAnotherLevel(element) && !SeenFromAbove(element) || IsHidden(element)) continue;
 
             if (element.CategoryId == (int)BuiltInCategory.OST_Walls)
             {
@@ -731,7 +769,10 @@ public static partial class PlanPrinter
                     // seen from above only where the column is as wide there as anywhere.
                     var profile = box[5] > cut ? CutColumnProfile(document, element, cut)
                         : CutColumnProfile(document, element, box[5] - 10 / FeetToMillimetres) is { } seen
-                            && SpansBox(seen, box) ? seen with { Below = true } : null;
+                            && SpansBox(seen, box)
+                            ? seen with { Below = true, Over = otherLevel && lowerRange != null
+                                ? CoversOver(LowerCovers(), box[5], BoxRing(box)).Select(over => over.Rings).ToList()
+                                : null } : null;
                     // The box stands in only for a column of this level: it would draw a round column square.
                     if (profile != null) (columnProfiles ??= []).Add(columns.Count, profile);
                     else if (otherLevel) continue;
@@ -1041,8 +1082,10 @@ public static partial class PlanPrinter
         bool architecturalHiddenLine = viewId is int projectionView
             && document.RawData.UnshadedHiddenLineViews?.Contains(projectionView) == true
             && planViewElement?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 1;
-        var otherLevelWalls = architecturalHiddenLine && planRange is { } wallProjection
-            ? ProjectOtherLevelWalls(document, levelId, wallProjection.Bottom, wallProjection.Cut, IsHidden) : null;
+        // A structural plan looks down on the walls of the storey under it, as far as its view range reaches.
+        var otherLevelWalls = (architecturalHiddenLine || structuralHiddenLine) && planRange is { } wallProjection
+            ? ProjectOtherLevelWalls(document, levelId, wallProjection.Bottom, wallProjection.Cut, IsHidden,
+                beamsCover: structuralHiddenLine) : null;
         var otherLevelFloorJoints = architecturalHiddenLine && planRange is { } floorProjection
             ? CollectOtherLevelFloorJoints(document, levelId, floorProjection.Bottom, floorProjection.Cut, IsHidden) : null;
         foreach (var edge in otherLevelFloorJoints ?? [])
@@ -1068,9 +1111,7 @@ public static partial class PlanPrinter
         // A Fine structural plan that shows hidden lines draws framing under an opaque floor or wall with the
         // hidden-line style of its category.
         (int Pen, PdfColor Color)? hiddenFramingStyle = null;
-        if (opaqueFurniture && planDetail == 3 && planRange != null
-            && planViewElement?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 2
-            && viewId is int hiddenLineView && document.RawData.ViewHiddenLineModes?.GetValueOrDefault(hiddenLineView) is 1 or 2
+        if (structuralHiddenLine && planRange != null
             && hiddenCategories?.Contains(HiddenFramingCategory) != true
             && PenWidths.TryGetStyle(document, HiddenFramingCategory, false, out int hiddenPen, out int hiddenRgb))
             hiddenFramingStyle = (hiddenPen, new PdfColor((hiddenRgb & 255) / 255d, ((hiddenRgb >> 8) & 255) / 255d,
@@ -1086,7 +1127,8 @@ public static partial class PlanPrinter
         var savedTopRails = new HashSet<int>();
         var stairRailStrokes = new List<ProjectedStairStroke>();
         var stairOutlineStrokes = new List<ProjectedStairStroke>();
-        var floorClippedStairFills = new List<FloorClippedStairFill>();
+        var floorClippedStairFills = new List<FloorClippedFill>();
+        var floorClippedBeamMasks = new List<FloorClippedFill>();
         List<FramingFloorCover>? planFloorCovers = null, planWallCovers = null;
         var topViewLines = new List<(double X1, double Y1, double X2, double Y2, int CategoryId)>();
         HashSet<int>? toppedRailings = null;
@@ -1282,8 +1324,14 @@ public static partial class PlanPrinter
                 {
                     (framingProfiles ??= []).Add(framing);
                     foreach (var point in framing.Ring) Grow(point.X, point.Y);
-                    // A wireframe hides nothing behind a beam.
-                    if (!wireframePatterns) furnitureFill.Add(framing.Ring);
+                    // A wireframe hides nothing behind a beam. A structural plan shows the surface pattern of a floor
+                    // over a beam, so there the beam hides only what is outside that floor.
+                    var floorsOver = lowerRange == null || wireframePatterns ? [] : CoversOver(
+                        planFloorCovers ??= CollectFramingFloorCovers(document, IsHidden, framingRange.Bottom, framingRange.Cut),
+                        framing.Height, framing.Ring);
+                    if (floorsOver.Count > 0)
+                        floorClippedBeamMasks.Add(new(framing.Ring, floorsOver.Select(floor => floor.Rings).ToList()));
+                    else if (!wireframePatterns) furnitureFill.Add(framing.Ring);
                     framingDrawn = true;
                     continue;
                 }
@@ -1453,6 +1501,12 @@ public static partial class PlanPrinter
             ? CollectPlanFoundations(document, foundationRange.Bottom, foundationRange.Cut, IsHidden,
                 wireframe, hiddenPiles) : null;
         GrowFoundationBounds(foundations, Grow);
+        List<LowerFoundation>? lowerFoundations = null;
+        if (lowerRange is { } storeyRange)
+        {
+            lowerFoundations = CollectLowerFoundations(document, viewDepth, storeyRange.Cut, IsHidden, LowerCovers);
+            GrowLowerFoundationBounds(lowerFoundations, Grow);
+        }
 
         var wireframeWalls = wireframe && planRange is { } wireframeRange
             ? CollectWireframeWalls(document, levelId, wireframeRange.Bottom, wireframeRange.Cut, IsHidden) : null;
@@ -1471,7 +1525,7 @@ public static partial class PlanPrinter
             && wireframeWalls is not { Count: > 0 } && otherLevelWallCuts is not { Count: > 0 }
             && legacyStairLines is not { Count: > 0 } && genericModelLines is not { Count: > 0 }
             && otherLevelWalls?.WallEdges is not { Count: > 0 } && padEdges is not { Count: > 0 }
-            && otherLevelFloorJoints is not { Count: > 0 }) return null;
+            && otherLevelFloorJoints is not { Count: > 0 } && lowerFoundations is not { Count: > 0 }) return null;
 
         // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
         // that grows it.
@@ -1510,6 +1564,7 @@ public static partial class PlanPrinter
             ProjectedFloorOutlines = projectedFloorOutlines,
             RebarPaths = rebarPaths,
             Foundations = foundations,
+            LowerFoundations = lowerFoundations,
             WireframeWalls = wireframeWalls,
             OtherLevelWallCuts = otherLevelWallCuts,
             OtherLevelWalls = otherLevelWalls,
@@ -1527,6 +1582,7 @@ public static partial class PlanPrinter
             StairRailStrokes = stairRailStrokes.Count > 0 ? stairRailStrokes : null,
             StairOutlineStrokes = stairOutlineStrokes.Count > 0 ? stairOutlineStrokes : null,
             FloorClippedStairFills = floorClippedStairFills.Count > 0 ? floorClippedStairFills : null,
+            FloorClippedBeamMasks = floorClippedBeamMasks.Count > 0 ? floorClippedBeamMasks : null,
             RailFillRings = railFillRings,
             TopViewLines = topViewLines.Count > 0 ? topViewLines : null,
             GenericModelLines = genericModelLines,
@@ -1812,9 +1868,11 @@ public static partial class PlanPrinter
             if (architectural)
                 stairPatternCovers = content.LegacyStairCovers?.Select(cover => new StairPatternCover(cover.FirstRise,
                     cover.Ring(scale).Select(point => (ToX(point.X), ToY(point.Y))).ToArray())).ToArray();
-            if (underlay || architectural)
+            bool structural = document.RawData.OpaqueViewsWithSurfacePatterns?.Contains(surfaceView) == true
+                && IsFineStructuralHiddenLine(document, surfaceView, savedView);
+            if (underlay || architectural || structural)
                 draftedFloors = DrawPlanFloorPatterns(page, document, surfaceView, surfaceLevel, scale, ToX, ToY,
-                    clipRect, underlay, stairPatternCovers);
+                    clipRect, underlay, stairPatternCovers, hideModelPatterns: structural);
         }
 
         const int floorCategory = (int)BuiltInCategory.OST_Floors;
@@ -1911,8 +1969,8 @@ public static partial class PlanPrinter
             if (clipRect != null) page.EndClip();
         }
 
-        if (page != null && stairFills is { Count: > 0 })
-            foreach (var fill in stairFills)
+        if (page != null)
+            foreach (var fill in (stairFills ?? []).Concat(content.FloorClippedBeamMasks ?? []))
                 DrawUncoveredPlanFill(page, fill.Ring, fill.Covers, new PdfColor(1, 1, 1), ToX, ToY, clipRect);
         if (stairOpeningEdges != null) DrawFloorEdges(stairOpeningEdges);
 
@@ -1939,6 +1997,9 @@ public static partial class PlanPrinter
         var siteRange = document != null ? GetPlanRange(document, -1, opaqueSiteViewId) : null;
         double wallShade = hiddenLine || opaqueSiteViewId.HasValue ? 1 : 0.72;
         var wallFill = new PdfColor(wallShade, wallShade, wallShade);
+        // A structural plan prints the top of a wall under it white, whether or not its beams carry colour.
+        var lowerWallFill = document != null && IsFineStructuralHiddenLine(document, planViewId, planView)
+            ? new PdfColor(1, 1, 1) : wallFill;
         var wallCuts = hiddenLine && document != null && planViewId is int cutView
             ? CollectWallCuts(document, cutView, content) : [];
         var cutProfiles = wallCuts.Values.Concat(content.OtherLevelWallCuts ?? []);
@@ -1973,7 +2034,7 @@ public static partial class PlanPrinter
         {
             if (page != null)
                 foreach (var top in otherLevel.Tops)
-                    DrawUncoveredPlanFill(page, top.Ring, top.Covers, wallFill, ToX, ToY, clipRect);
+                    DrawUncoveredPlanFill(page, top.Ring, top.Covers, lowerWallFill, ToX, ToY, clipRect);
 
             var cutRings = cutProfiles.SelectMany(cut => cut.Rings).ToList();
             DrawEdges(otherLevel.WallEdges, wallsCategory);
@@ -2378,6 +2439,13 @@ public static partial class PlanPrinter
             foreach (var column in content.Columns)
                 canvas.DrawRectangle(ToX(column.X), ToY(column.Y), column.Width / scale, column.Height / scale, 0.2,
                     openColumns ? null : 1);
+
+        // Hidden lines run over whatever hides them, so the foundations come after the model above them.
+        if (page != null && document != null && content.LowerFoundations is { Count: > 0 } lowerFoundations)
+            DrawLowerFoundations(page, document, lowerFoundations, scale, ToX, ToY, clipRect,
+                showCovered: planViewId is not int foundationView || document.RawData.ViewHiddenCategories
+                    ?.GetValueOrDefault(foundationView)
+                    ?.Contains((int)BuiltInCategory.OST_HiddenStructuralFoundationLines) != true);
 
         // The lines drawn in the view itself lie over the model and its white covers, each in its line style.
         if (page != null && content.DetailLines is { Count: > 0 } viewLines)
@@ -2846,6 +2914,13 @@ public static partial class PlanPrinter
 
     private static bool IsColumn(Element element) =>
         element.CategoryId is (int)BuiltInCategory.OST_Columns or (int)BuiltInCategory.OST_StructuralColumns;
+
+    /// <summary>A Fine plan of the structural discipline that shows hidden lines.</summary>
+    private static bool IsFineStructuralHiddenLine(RvtDocument document, int? viewId, Element? view) =>
+        viewId is int id && document.RawData.OpaquePlanViews?.Contains(id) == true
+        && document.RawData.ViewHiddenLineModes?.GetValueOrDefault(id) is 1 or 2
+        && view?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is 3
+        && view.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 2;
 
     private static int? LevelOf(Element element) =>
         element.LookupParameter(BuiltInParameter.LEVEL_PARAM)?.Value is int level && level > 0 ? level

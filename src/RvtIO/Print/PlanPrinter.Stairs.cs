@@ -529,14 +529,14 @@ public static partial class PlanPrinter
         static bool SamePoint(Point a, Point b) => Math.Abs(a.X - b.X) < tolerance && Math.Abs(a.Y - b.Y) < tolerance;
     }
 
-    internal sealed record FloorClippedStairFill(List<Point> Ring, List<List<List<Point>>> Covers);
+    internal sealed record FloorClippedFill(List<Point> Ring, List<List<List<Point>>> Covers);
 
     private static bool CollectSavedStair(RvtDocument document, Element stair, int viewId, int levelId,
         (double Bottom, double Cut, double Top) range,
         IEnumerable<Element> topRails, IEnumerable<Element> railings, HashSet<int> savedTopRails,
         List<List<Point>> fills, List<ProjectedStairStroke> railingStrokes, List<ProjectedStairStroke> outlineStrokes,
         Func<List<FramingFloorCover>> getFloors,
-        List<FloorClippedStairFill> clippedFills, ref List<(double X1, double Y1, double X2, double Y2, int StyleId)>? lines)
+        List<FloorClippedFill> clippedFills, ref List<(double X1, double Y1, double X2, double Y2, int StyleId)>? lines)
     {
         // shortcut: one run with linear side paths and at most one landing.
         if (stair.SerializedStairCore is not { Length: > 0 } components)

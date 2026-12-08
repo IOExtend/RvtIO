@@ -8,9 +8,11 @@ namespace RvtIO.Print;
 public static partial class PlanPrinter
 {
     /// <param name="Below">The column ends under the plan cut: the ring is its outline seen from above.</param>
+    /// <param name="Over">For a column of a storey under the plan: the faces that stand over its top, each as a ring
+    /// and its openings. Such a top hides what is under it, except where one of these hides the top.</param>
     internal sealed record ColumnProfile(List<(double X, double Y)> Ring,
         (double X, double Y, double Radius)? Circle, int CategoryId, int MaterialId, int? CutSubcategoryId,
-        bool Below = false);
+        bool Below = false, List<List<List<(double X, double Y)>>>? Over = null);
 
     private static ColumnProfile? CutColumnProfile(RvtDocument document, Element column, double cut)
     {
@@ -145,14 +147,35 @@ public static partial class PlanPrinter
         {
             double pen = document != null && PenWidths.TryGetWidth(document, below.CategoryId, false,
                 (int)Math.Round(scale), out double projection) ? projection : 0.1;
+            PdfColor? hides = below.Over != null ? cover : null;
+            if (hides is { } paper && below.Over is { Count: > 0 } over)
+            {
+                // Something stands over part of the top: that part is neither filled nor outlined.
+                var ring = below.Circle is { } outline
+                    ? ElevationPrinter.DatumCircle(outline.X, outline.Y, outline.Radius, 72) : below.Ring;
+                DrawUncoveredPlanFill(page, ring, over, paper, toX, toY, clip);
+                var edges = ring.Select((from, index) =>
+                {
+                    var to = ring[(index + 1) % ring.Count];
+                    return new ElevationPrinter.CollectedEdge(from.X, from.Y, to.X, to.Y, 0, 0, -1, -1, 0, 0, 0, 0, false, 0);
+                });
+                foreach (var edge in ElevationPrinter.VisibleTerrainEdges(edges, over.Select(rings => rings[0]), [],
+                    openings: over.Where(rings => rings.Count > 1)
+                        .ToDictionary(rings => rings[0], rings => rings.Skip(1).ToList())))
+                    DrawClippedOutline(new PdfPlanCanvas(page), [(edge.X1, edge.Y1), (edge.X2, edge.Y2)], toX, toY, pen,
+                        (PdfColor?)null, clip, closed: false);
+                continue;
+            }
             if (below.Circle is not { } round)
             {
-                DrawClippedOutline(new PdfPlanCanvas(page), below.Ring, toX, toY, pen, (PdfColor?)null, clip);
+                DrawClippedOutline(new PdfPlanCanvas(page), below.Ring, toX, toY, pen, hides, clip);
                 continue;
             }
             if (clip is { } window)
                 page.BeginClip(toX(window.X0), toY(window.Y0), toX(window.X1) - toX(window.X0), toY(window.Y1) - toY(window.Y0));
-            page.DrawArc(toX(round.X), toY(round.Y), round.Radius / scale, 0, 360, pen);
+            if (hides is { } top)
+                page.DrawFilledCircle(toX(round.X), toY(round.Y), round.Radius / scale, pen, top, new PdfColor(0, 0, 0));
+            else page.DrawArc(toX(round.X), toY(round.Y), round.Radius / scale, 0, 360, pen);
             if (clip != null) page.EndClip();
         }
 

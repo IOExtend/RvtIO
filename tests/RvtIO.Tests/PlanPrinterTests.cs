@@ -679,9 +679,11 @@ public class PlanPrinterTests
         var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, level, view));
         var profile = Assert.Single(content.FramingProfiles!);
         Assert.Equal(dashed, profile.Hidden);
-        // A member under a floor is neither filled nor does it hide anything behind it.
+        // A member under a floor is neither filled nor does it hide anything behind it. Any other member hides what is
+        // behind it, cut back to what a floor over it leaves open.
         Assert.Equal(dashed, profile.Fill == null);
-        Assert.Equal(dashed, content.FurnitureFillRings is not { Count: > 0 });
+        Assert.Equal(dashed, content.FurnitureFillRings is not { Count: > 0 }
+            && content.FloorClippedBeamMasks is not { Count: > 0 });
         var page = new PdfDocument().AddPage(PdfPageSize.A3);
         PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document,
             clipRect: (-1000, -1000, 10000, 10000), planViewId: view);

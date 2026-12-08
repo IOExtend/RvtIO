@@ -10,11 +10,19 @@ public static partial class PlanPrinter
     private sealed record FurnitureFace(List<(double X, double Y)> Outer, List<List<(double X, double Y)>> Holes,
         double MinX, double MaxX, double MinY, double MaxY, GeoFace Source);
 
-    internal static (double Bottom, double Cut, double Top)? GetPlanRange(RvtDocument document, int levelId, int? viewId)
+    internal static (double Bottom, double Cut, double Top)? GetPlanRange(RvtDocument document, int levelId, int? viewId) =>
+        GetPlanRange(document, levelId, viewId, out _);
+
+    /// <param name="depth">The view depth: how far under the bottom the plan still looks.</param>
+    private static (double Bottom, double Cut, double Top)? GetPlanRange(RvtDocument document, int levelId, int? viewId,
+        out double depth)
     {
+        depth = double.NaN;
         if (viewId is not int id || document.RawData.PlanViewRanges?.TryGetValue(id, out var range) != true
             || range.Offsets is not { Length: >= 3 } || range.LevelIds is not { Length: >= 3 }) return null;
         double bottom = Plane(2, double.NegativeInfinity), cut = Plane(0, double.NaN), top = Plane(1, double.PositiveInfinity);
+        depth = range.Offsets.Length > 3 && range.LevelIds.Length > 3
+            && Plane(3, double.NegativeInfinity) is var lowest && lowest <= bottom ? lowest : bottom;
         return bottom <= cut && cut <= top && double.IsFinite(cut) ? (bottom, cut, top) : null;
 
         double Plane(int index, double unlimited)
@@ -100,9 +108,9 @@ public static partial class PlanPrinter
     }
 
     /// <summary>The upward faces that the floors, or the elements of another category, show between the bottom and
-    /// the cut of a plan.</summary>
+    /// the cut of a plan. A sloped face, when asked for, stands as high as its lowest point.</summary>
     private static List<FramingFloorCover> CollectFramingFloorCovers(RvtDocument document, Func<Element, bool> isHidden,
-        double bottom, double cut, BuiltInCategory category = BuiltInCategory.OST_Floors)
+        double bottom, double cut, BuiltInCategory category = BuiltInCategory.OST_Floors, bool sloped = false)
     {
         var covers = new List<FramingFloorCover>();
         foreach (var floor in document.Elements)
@@ -111,18 +119,19 @@ public static partial class PlanPrinter
                 || floor.Geometry is not { } geometry) continue;
             foreach (var face in geometry.Faces)
             {
-                if (face is not { PlaneSurface: true, ExcludedFromTopPlan: false, Normal: [_, _, > 0.999999],
+                if (face is not { PlaneSurface: true, ExcludedFromTopPlan: false, Normal: [_, _, var up],
                         OuterVertices: { Count: >= 3 } outer }
+                    || !(up > (sloped ? 1e-6 : 0.999999))
                     || !UsableWallRing(outer)
                     || (face.InnerLoops?.Count ?? 0) > (face.InnerVertices?.Count ?? 0)
                     || document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
                         ?.SerializedMaterialTransparency is > 0)
                     continue;
 
-                double height = outer[0][2];
-                if (height < bottom || height > cut || outer.Any(point => Math.Abs(point[2] - height) > 1e-8)
+                double height = sloped ? outer.Min(point => point[2]) : outer[0][2];
+                if (height < bottom || height > cut || !sloped && outer.Any(point => Math.Abs(point[2] - height) > 1e-8)
                     || face.InnerVertices?.Any(hole => !UsableWallRing(hole)
-                        || hole.Any(point => Math.Abs(point[2] - height) > 1e-8)) == true)
+                        || !sloped && hole.Any(point => Math.Abs(point[2] - height) > 1e-8)) == true)
                     continue;
 
                 var rings = new List<List<(double X, double Y)>> { outer.Select(InPlan).ToList() };
