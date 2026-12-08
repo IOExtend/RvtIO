@@ -10,6 +10,54 @@ namespace RvtIO.Tests;
 public class ReaderScanTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BlockScansCollectViewPlanesAndImageSizesOnlyForPrintGraphics(bool scratch)
+    {
+        const int header = 16;
+        const int viewSize = 104;
+        const int imageSize = 0x88;
+        int imageStart = header + viewSize;
+        var chunk = new byte[imageStart + header + imageSize];
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk, 101);
+        BinaryPrimitives.WriteInt32LittleEndian(chunk.AsSpan(8), viewSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(12), 0x03F8);
+        BinaryPrimitives.WriteDoubleLittleEndian(chunk.AsSpan(header + 8), 5);
+        BinaryPrimitives.WriteDoubleLittleEndian(chunk.AsSpan(header + 32), 0.01);
+        BinaryPrimitives.WriteDoubleLittleEndian(chunk.AsSpan(header + 56), 1);
+        BinaryPrimitives.WriteDoubleLittleEndian(chunk.AsSpan(header + 64), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(imageStart), 102);
+        BinaryPrimitives.WriteInt32LittleEndian(chunk.AsSpan(imageStart + 8), imageSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(imageStart + 12), 0x089A);
+        BinaryPrimitives.WriteInt32LittleEndian(chunk.AsSpan(imageStart + header + 0x80), 640);
+        BinaryPrimitives.WriteInt32LittleEndian(chunk.AsSpan(imageStart + header + 0x84), 480);
+
+        using var storage = new MemoryStream();
+        var chunks = new PartitionChunks(scratch ? new PartitionChunks.Backing(storage) : null);
+        chunks.Add(chunk);
+
+        var printing = Scan(collectPrintGraphics: true);
+        Assert.Equal(new double[] { 5, 0, 0 }, printing.ViewPlanes[101].Origin);
+        Assert.Equal((640, 480), printing.ImageSizes[102]);
+
+        var scene = Scan(collectPrintGraphics: false);
+        Assert.Empty(scene.ViewPlanes);
+        Assert.Empty(scene.ImageSizes);
+
+        ParsingState Scan(bool collectPrintGraphics)
+        {
+            var state = new ParsingState
+            {
+                Chunks = chunks,
+                NonRecordChunks = chunks,
+                CollectPrintGraphics = collectPrintGraphics,
+            };
+            RvtFileReader.ParseBlocks(state, null);
+            return state;
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void BrowserNamePacketPreservesTheScannerOrderAndRejectsTruncation(bool namesAndCaptionsOnly)

@@ -4424,7 +4424,8 @@ public partial class RvtFileReader
                 foreach (var (_, scan) in commonScans) scan(chunk);
                 BlockParser.CollectLevelElevationsAndBipStrings(chunk, state);
                 BlockParser.CollectTextNotes(chunk, state);
-                BlockParser.CollectViewPlanes(chunk, state, includeImages: true);
+                if (state.CollectPrintGraphics)
+                    BlockParser.CollectViewPlanes(chunk, state, includeImages: true);
             });
             diag?.WriteLine($"Timing: scratch block scans {lap.Elapsed.TotalSeconds:F1}s");
             completedPasses += commonScans.Length + 3; // elevations, strings, and view planes
@@ -4442,13 +4443,13 @@ public partial class RvtFileReader
             Parallel.For(0, scanTimes.Length, index =>
             {
                 long started = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (index == scans.Length) ScanTextNotesAndPlanes();
+                if (index == scans.Length) ScanTextNotesAndPrintViews();
                 else ScanChunks(scans[index].Scan);
                 scanTimes[index] = System.Diagnostics.Stopwatch.GetElapsedTime(started);
             });
             for (int index = 0; index < scanTimes.Length; index++)
             {
-                string name = index == scans.Length ? "view planes" : scans[index].Name;
+                string name = index == scans.Length ? "text notes and views" : scans[index].Name;
                 diag?.WriteLine($"Timing: {name} {scanTimes[index].TotalSeconds:F1}s");
                 progress?.Report(new("element-blocks", ++completedPasses, passCount));
             }
@@ -4462,9 +4463,10 @@ public partial class RvtFileReader
             foreach (var chunk in state.RecordChunks) scan(chunk);
         }
 
-        void ScanTextNotesAndPlanes()
+        void ScanTextNotesAndPrintViews()
         {
             ScanChunks(chunk => BlockParser.CollectTextNotes(chunk, state));
+            if (!state.CollectPrintGraphics) return;
             var planeChunks = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
             ScanChunks(chunk =>
             {
