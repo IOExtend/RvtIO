@@ -1441,7 +1441,8 @@ public static partial class ElevationPrinter
                 || !cut && HasEdgeOnRoofGlazing(geometry.Faces));
             // Lit elevations need the structural column's original faces for cast shadows.
             bool projectRoundShafts = showSurfacePatterns && PlacedSiteElement(element)
-                && (patternedOverviewElevation && categoryId == (int)BuiltInCategory.OST_GenericModel
+                && ((patternedOverviewElevation || paintDetailCuts || regularOpaqueSection)
+                        && categoryId == (int)BuiltInCategory.OST_GenericModel
                     || categoryId == (int)BuiltInCategory.OST_StructuralColumns
                         && (regularOpaqueSection || patternedOverviewElevation && shadows == null)
                     || categoryId == (int)BuiltInCategory.OST_StructuralFoundation && (!cut && shadows != null || paintDetailCuts));

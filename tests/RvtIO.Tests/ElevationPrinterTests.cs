@@ -1331,10 +1331,18 @@ public class ElevationPrinterTests
     [InlineData(100, true, false, true, false, false, false, false, 0, false, false, true)]
     // Two halves whose centrelines really differ are not one shaft.
     [InlineData(100, true, false, false, false, false, false, false, 0, false, false, false, 1e-3)]
+    // A family may model its post along its own Y axis and stand it up with the placement.
+    [InlineData(100, true, false, false, false, false, false, false, 0, false, false, false, 0, true)]
+    [InlineData(100, true, false, true, false, false, false, true, 0, false, false, false, 0, true)]
+    // A section that paints its surfaces gives a generic model the same outline.
+    [InlineData(100, true, false, true, false, false, false, false, 0, false, false, false, 0, false, true)]
+    [InlineData(100, true, false, true, false, false, false, false, 0, false, false, false, 0, true, true)]
+    // So does a detail that paints its cuts.
+    [InlineData(100, true, false, true, false, false, false, false, 0, false, false, false, 0, true, true, true)]
     public void Collect_ProjectsAVerifiedRoundShaftWithItsSurfacePattern(int scale, bool matchingPlacement,
         bool backingWall, bool genericModel, bool missingTangent, bool foregroundWall = false, bool opening = false,
         bool placed = false, double farClip = 0, bool elevation = false, bool sunlit = false, bool ownSolid = false,
-        double axisNoise = 0)
+        double axisNoise = 0, bool lying = false, bool section = false, bool detail = false)
     {
         var view = SectionView(900, [0, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
@@ -1352,7 +1360,10 @@ public class ElevationPrinterTests
         // A placed shaft has its cylinder off the symbol origin and turns about Z, so its centre needs the whole placement.
         double c = placed ? 0.8 : 1, s = placed ? 0.6 : 0;
         double[] axisOrigin = placed ? [0.5, 1, 0] : [0, 0, 0];
-        double[] transform = [c, -s, 0, s, c, 0, 0, 0, 1, -4, placed ? 0.5 : 0, 0];
+        double[] transform = lying
+            ? [c, 0, s, s, 0, -c, 0, 1, 0, -4, placed ? 0.5 : 0, 0]
+            : [c, -s, 0, s, c, 0, 0, 0, 1, -4, placed ? 0.5 : 0, 0];
+        double[] Model(double[] point) => lying ? [point[0], point[2], -point[1]] : point;
         double[] Place(double[] point) =>
             [transform[9] + c * point[0] - s * point[1], transform[10] + s * point[0] + c * point[1], point[2]];
         double centreAcross = Place(axisOrigin)[1];
@@ -1401,7 +1412,9 @@ public class ElevationPrinterTests
         document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
             { [904] = ("Surface", [grid]) };
 
-        var content = ElevationPrinter.Collect(document, genericModel || elevation ? "east" : "section", planeView: view)!;
+        (double, double, double, double)? window = detail ? (-3000, -2000, 3000, 2000) : null;
+        var content = ElevationPrinter.Collect(document, (genericModel || elevation) && !section ? "east" : "section",
+            planeView: view, isDetail: detail, cropWindow: window)!;
         if (matchingPlacement && !missingTangent && !sunlit && !(ownSolid && genericModel) && axisNoise < 1e-9)
         {
             var face = Assert.Single(content.Faces, face => content.Hatch!.DashedFaces.ContainsKey(face.Points));
@@ -1468,8 +1481,10 @@ public class ElevationPrinterTests
             double radius = handle == 278 ? 1 + axisNoise : 1;
             symbol.Geometry!.Faces.Add(new GeoFace
             {
-                OuterVertices = ring, Normal = normal, PlaneSurface = !side, CurvedSurface = side, SourceFace = handle,
-                AnalyticCylinderOrigin = side ? centreline : null, AnalyticCylinderAxis = side ? [0, 0, 1] : null,
+                OuterVertices = ring.Select(Model).ToList(), Normal = Model(normal), PlaneSurface = !side,
+                CurvedSurface = side, SourceFace = handle,
+                AnalyticCylinderOrigin = side ? Model(centreline) : null,
+                AnalyticCylinderAxis = side ? Model([0, 0, 1]) : null,
                 AnalyticCylinderRadius = side ? radius : 0, RenderStyleId = material.Id,
             });
             column.Geometry!.Faces.Add(new GeoFace
