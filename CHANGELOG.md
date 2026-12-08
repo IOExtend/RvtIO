@@ -349,6 +349,10 @@ API between minor releases.
   nothing holds leaves the type `underdetermined`. A sketch with such a side and a perpendicular constraint, or with a
   horizontal or vertical constraint that is not read to hold a line along an axis (a sketch with points among them), is
   refused as `unrecognized-reference`, and so is a side that an angular dimension measures. A sweep path stays along the axes.
+- A group of drawings (lines and their sketches, sketch planes, dimensions) and of instances that no type shows no longer
+  refuses the types of a family when only dimensions tie it to the rest, at most one along each axis, and each starts at a
+  level or a pinned plane: what the group holds is no part of the shape, and it cannot carry such a plane along. A group
+  tied to anything else, or held by another group, is refused as before.
 
 ### Changed
 
