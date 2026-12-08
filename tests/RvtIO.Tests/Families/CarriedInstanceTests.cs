@@ -80,6 +80,31 @@ public class CarriedInstanceTests
             new Dictionary<long, double> { [Length] = 3, [Visible] = 1 }).Refusal?.Code);
     }
 
+    // A shared parameter is paired with itself for every loaded family, also one that has no such parameter.
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "unrecognized-reference")]
+    public void AParameterPairedWithItselfIsKnownWhereTheLoadedFamilyHasIt(bool has, string? code)
+    {
+        var rows = new Dictionary<long, FamilyFormulas.Row>();
+        if (has) rows[OfTheInstance] = new(OfTheInstance, StorageType.Double, null, false, new(1));
+        var shape = new NestedShape
+        {
+            Link = new(999, 1, 5, new Dictionary<long, long> { [OfTheInstance] = OfTheInstance }),
+            Model = new FamilyModel([], [], []),
+            Formulas = new FamilyFormulas(null!, null!, rows, []),
+            TypeValues = new Dictionary<long, double>(),
+        };
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Instance, OfTheInstance, Length)],
+            Symbols = [new FamilySymbolRecord(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+        };
+        var placement = new FamilyPlacement(Instance, Symbol, Symbol, [0, 1, 2], Turn, Visible);
+
+        Assert.Equal(code, FamilyNested.Values(shape, placement, host, new Dictionary<long, double> { [Length] = 3 }).Refusal?.Code);
+    }
+
     [Fact]
     public void AStoredInstanceThatIsItsFamilyPlacedIsTaken()
     {

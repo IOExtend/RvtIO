@@ -261,10 +261,10 @@ internal static partial class ElementBuilder
         undrawn.AtDecode = new(collected, minFaces, bytesPerFace);
     }
 
-    /// <summary>Whether the reader builds an element for an owner outside the element table: a file read by its own class
-    /// schema lists the elements of its table only, and builds no element from a record outside it.</summary>
+    /// <summary>Whether the reader builds an element for the owner: one outside the element table that has a record only
+    /// where such records are built (<see cref="ParsingState.BuildsRecordsOutsideTheTable"/>).</summary>
     private static bool IsBuilt(uint owner, ParsingState state) =>
-        state.WideSchema == null || state.ElemTable.ContainsKey(owner) || !state.Records.ContainsKey(owner);
+        state.BuildsRecordsOutsideTheTable || state.ElemTable.ContainsKey(owner) || !state.Records.ContainsKey(owner);
 
     /// <summary>Whether the build of the element of this owner, or the finalization after it, reads the faces: the element will
     /// have a category whose faces are measured (the category of its record, of its header, or the one its class gives it),

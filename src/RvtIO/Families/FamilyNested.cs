@@ -96,7 +96,9 @@ internal static class FamilyNested
                     return No("unsupported-construct", $"parameter {parameter} chooses another type for instance {instance}");
                 continue;
             }
-            if (!shape.Link.HostToNested.TryGetValue(association.ElementPropertyId, out long target))
+            // A shared parameter is paired with itself whether or not the loaded family has it.
+            if (!shape.Link.HostToNested.TryGetValue(association.ElementPropertyId, out long target)
+                || target == association.ElementPropertyId && !shape.Formulas.Defines(target))
                 return No("unrecognized-reference", $"association {association.ElementPropertyId} of instance {instance}");
             if (input.TryGetValue(target, out double known) && known != value)
                 return No("unsupported-construct", $"two parameters of the host give parameter {target} of the loaded family");
@@ -174,7 +176,7 @@ internal static class FamilyNested
     /// host; null when the loaded family has no one such type, or that type does not say what shows each form.</summary>
     private static HashSet<int>? HiddenInType(FamilyData data, RvtFamilyTypes types, RevitFileInfo info, int symbolId)
     {
-        string? name = info.Elements.FirstOrDefault(element => element.Id == symbolId && !element.IsBlockOnly)?.Name;
+        string? name = info.ElementsWithLoadedFamilies.FirstOrDefault(element => element.Id == symbolId && !element.IsBlockOnly)?.Name;
         if (types.Types.Where(type => type.Name == name).ToList() is not [var type] || data.Records is not { } records) return null;
         var values = ElementMeshes.ValuesOf(type);
         var hidden = new HashSet<int>();

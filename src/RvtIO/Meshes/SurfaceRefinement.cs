@@ -47,6 +47,8 @@ internal static class SurfaceRefinement
     {
         // The corner in the middle: 0 not asked for yet, -1 none, else its number plus 1.
         public int Middle;
+        // A face it lies on has a corner off its surface.
+        public bool Rough;
     }
 
     private sealed class Corner : Bounds
@@ -196,6 +198,9 @@ internal static class SurfaceRefinement
         // onto itself, and its triangles would span a chord that its neighbours have left for the arc.
         static bool Gone(List<int>[] loops) => loops[0].Distinct().Count() < 3;
 
+        // Whether a corner of the face is off its surface: one that could not be put on it.
+        bool Off(ExactSurface surface, List<int>[] loops) => loops.Any(loop => loop.Any(corner => !On(surface, corners[corner])));
+
         // What each edge of the polygons lies between.
         var rings = faces.Select(weld.Rings).ToArray();
         for (int index = 0; index < faces.Count; index++)
@@ -203,9 +208,14 @@ internal static class SurfaceRefinement
             if (rings[index] is not { } loops || Gone(loops)) continue;
             var face = faces[index];
             var plane = face.Surface == null ? Plane(face, loops, corners) : null;
+            bool rough = face.Surface is { } own && Off(own, loops);
             foreach (var ring in loops)
                 for (int i = 0; i < ring.Count; i++)
-                    Between(face.GeometryNode, ring[i], ring[(i + 1) % ring.Count]).Add(face, plane);
+                {
+                    var edge = Between(face.GeometryNode, ring[i], ring[(i + 1) % ring.Count]);
+                    edge.Add(face, plane);
+                    edge.Rough |= rough;
+                }
         }
 
         // The corner that cuts the edge from a to b, or -1.
@@ -221,10 +231,15 @@ internal static class SurfaceRefinement
             if (edge.Curved.Any(surface => !On(surface, low) || !On(surface, high))) return -1;
             double[] chord = Subtract(high, low), halfway = [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2];
             double length = Math.Sqrt(Dot(chord, chord));
+            if (!(length > 0)) return -1;
+            // Midway on a surface of the edge when that is on all it lies between: such a point is between the ends. Else, as where
+            // two surfaces cross, the point of all of them beside the middle of the chord: of one surface alone that would be the
+            // nearest point, which on a nearly flat one lies past the edge of the patch. Beside a face with a corner off its
+            // surface the point midway would stand out past the chords of that face, and the one beside the chord is taken.
+            var point = !edge.Rough && edge.Curved[0].Between(low, high) is { } between && Holds(edge, between) ? between
+                : Meet(halfway, [chord[0] / length, chord[1] / length, chord[2] / length], edge);
             // The middle of an arc of at most half a turn is no farther from the middle of its chord than half the chord.
-            if (!(length > 0) || Meet(halfway, [chord[0] / length, chord[1] / length, chord[2] / length], edge) is not { } point
-                || Distance(point, halfway) > length / 2 + Tolerance)
-                return -1;
+            if (point == null || Distance(point, halfway) > length / 2 + Tolerance) return -1;
             int middle = weld.Number(point);
             if (middle == a || middle == b) return -1;
             edge.Middle = middle + 1;
@@ -234,6 +249,7 @@ internal static class SurfaceRefinement
                 foreach (var surface in edge.Curved)
                     if (!half.Curved.Contains(surface)) half.Curved.Add(surface);
                 half.Flat.AddRange(edge.Flat);
+                half.Rough |= edge.Rough;
             }
             return middle;
         }
@@ -275,6 +291,7 @@ internal static class SurfaceRefinement
             if (!ElementMeshes.AppendFace(face, builder) || builder.Indices.Count == 0) return false;
             var numbers = loops.SelectMany(loop => loop).ToArray();
             int node = face.GeometryNode;
+            bool rough = Off(surface, loops);
             var cut = new List<(int, int, int)>();
             for (int t = 0; t < builder.Indices.Count; t += 3)
                 Triangle(numbers[builder.Indices[t]], numbers[builder.Indices[t + 1]], numbers[builder.Indices[t + 2]], 0);
@@ -296,7 +313,11 @@ internal static class SurfaceRefinement
                 if (depth >= MaxDepth) return -1;
                 var edge = Between(node, a, b);
                 // An edge made inside the patch lies on its surface alone.
-                if (edge.Curved.Count == 0 && edge.Flat.Count == 0 && !edge.Fixed) edge.Curved.Add(surface);
+                if (edge.Curved.Count == 0 && edge.Flat.Count == 0 && !edge.Fixed)
+                {
+                    edge.Curved.Add(surface);
+                    edge.Rough = rough;
+                }
                 return Middle(edge, node, a, b);
             }
 
@@ -396,9 +417,11 @@ internal static class SurfaceRefinement
         }
 
         if (across != null && Math.Abs(Dot(Subtract(x, start), across)) > Tolerance) return null;
-        if (bounds.Curved.Any(surface => !On(surface, x))) return null;
-        return bounds.Flat.Any(plane => Math.Abs(Dot(Subtract(x, plane.Origin), plane.Normal)) > Tolerance) ? null : x;
+        return Holds(bounds, x) ? x : null;
     }
+
+    private static bool Holds(Bounds bounds, double[] x) => bounds.Curved.All(surface => On(surface, x))
+        && bounds.Flat.All(plane => Math.Abs(Dot(Subtract(x, plane.Origin), plane.Normal)) <= Tolerance);
 
     // The plane of a face the file puts on a plane: a corner and the unit Newell normal of its outer ring; null for another
     // face and when a corner of the face is off the plane. Corners in one plane do not make a face flat: those of a patch of a

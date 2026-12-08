@@ -13,6 +13,16 @@ namespace RvtIO.Model
         internal int? FamilyOwnerId { get; set; }
         /// <summary>What the family document records about its own elements; null for a project.</summary>
         internal Families.FamilyData? Family { get; set; }
+        /// <summary>The elements of the records outside the element table of a family file that lists those of its table only
+        /// (one of another release than 2022 read in the 2022 layout): the forms of the families loaded into it, for the
+        /// computation of its types. Null otherwise.</summary>
+        internal List<Element>? LoadedFamilyElements { get; set; }
+        /// <summary>Where the computation of the family types looks for an element.</summary>
+        internal IEnumerable<Element> ElementsWithLoadedFamilies =>
+            LoadedFamilyElements is { } loaded ? Elements.Concat(loaded) : Elements;
+        /// <summary>Whether the faces were read with the points the file stores for their circles
+        /// (<see cref="RvtReaderOptions.FineCircularEdges"/>).</summary>
+        internal bool FineCircularEdges { get; set; }
 
         /// <summary>The basic file information.</summary>
         public FileMetadata Metadata { get; set; } = new();

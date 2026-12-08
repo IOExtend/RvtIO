@@ -6,7 +6,8 @@ using RvtIO.Writing;
 namespace RvtIO.Families;
 
 /// <summary>A family loaded into a family file: the record of the host that stands for it, the block of the partitions that holds
-/// its document, the id of that document's own family, and how ids of the host are paired with ids of the document.</summary>
+/// its document, the id of that document's own family, and how ids of the host are paired with ids of the document (a shared
+/// parameter with itself).</summary>
 internal sealed record LoadedFamily(long HostFamilyId, int Block, long OwnerId, IReadOnlyDictionary<long, long> HostToNested);
 
 internal static class NestedFamilies
@@ -39,15 +40,19 @@ internal static class NestedFamilies
             var walker = new WideBlockWalker(schema, CaptureKey, ["ForgeTypeId", "FormatOptions", "AUnits"]);
             walker.UseEntitySchemas(EntitySchemaReader.Read(root, schema));
 
-            // The ids each block holds, and the records of the families of the host.
+            // The ids each block holds, the records of the families of the host and the shared parameters.
             var held = new Dictionary<int, HashSet<ulong>>();
             var families = new Dictionary<ulong, byte[]?>();
+            var shared = new HashSet<long>();
             ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
             {
                 if (currentCopies != null && currentCopies.TryGetValue(record.Owner, out int current) && current != partition) return;
                 if (record.Channel != 102 || record.Body.Length < 2) return;
                 if (!held.TryGetValue(record.Block, out var ids)) held[record.Block] = ids = [];
                 ids.Add(record.Owner);
+                if (record.Block == 0 && record.Owner <= long.MaxValue
+                    && walker.IsA(BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span), "ParamElemExternal"))
+                    shared.Add((long)record.Owner);
                 if (record.Block != hostBlock || record.Owner == (ulong)hostOwnerId
                     || walker.Class(BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span))?.Name != "Family") return;
                 byte[] data = record.Body.ToArray();
@@ -88,9 +93,19 @@ internal static class NestedFamilies
 
             return ([.. candidates.Select(candidate => (candidate, Own: OwnFamily(owners[candidate.Family], loadedInto[candidate.Block])))
                 .Where(item => item.Own != null)
-                .Select(item => new LoadedFamily(item.candidate.Family, item.candidate.Block, item.Own!.Value, item.candidate.Pairs))], null);
+                .Select(item => new LoadedFamily(item.candidate.Family, item.candidate.Block, item.Own!.Value,
+                    WithShared(item.candidate.Pairs, shared)))], null);
         }
         catch (Exception ex) when (ex is RvtWriteRefusedException || MalformedInput.Is(ex)) { return ([], ex.Message); }
+    }
+
+    /// <summary>The pairs of a loaded family with the shared parameters added. A shared parameter is defined once, in the
+    /// first block, and is one element for the host and every family loaded into it, so no family record pairs it.</summary>
+    internal static Dictionary<long, long> WithShared(Dictionary<long, long> pairs, IEnumerable<long> shared)
+    {
+        var all = new Dictionary<long, long>(pairs);
+        foreach (long id in shared) all.TryAdd(id, id);
+        return all;
     }
 
     /// <summary>The family a document belongs to, among those its records name: the others are families loaded into it,
