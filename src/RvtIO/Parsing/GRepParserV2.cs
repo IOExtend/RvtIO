@@ -1226,6 +1226,8 @@ internal static partial class GRepParserV2
                 built.WindowPlanSymbols = ReadDoorPlanSymbols(c, lineDrawings: true);
                 built.CoarseStrokes = ReadCoarseStrokes(c);
                 built.PipeElbow = ReadCoarsePipeElbow(c);
+                built.BelowFineStrokes = ReadCoarseStrokes(c, belowFine: true);
+                built.BodyOnlyInFine = built.BelowFineStrokes != null && HasFineOnlyBody(c);
             }
         }
         if (built != null && !includeNonVisible && t_detailLevel == 0

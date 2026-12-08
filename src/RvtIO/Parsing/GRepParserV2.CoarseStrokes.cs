@@ -4,7 +4,9 @@ namespace RvtIO.Parsing;
 
 internal static partial class GRepParserV2
 {
-    internal static List<StyledModelLine>? ReadCoarseStrokes(Cur c)
+    /// <summary>The curves of the groups one detail condition shows: those of Coarse detail, or, with
+    /// <paramref name="belowFine"/>, those a family shows below Fine detail.</summary>
+    internal static List<StyledModelLine>? ReadCoarseStrokes(Cur c, bool belowFine = false)
     {
         List<StyledModelLine>? strokes = null;
         foreach (var group in (c.PlanCurveCandidates ?? []).GroupBy(candidate => candidate.Filter))
@@ -14,8 +16,8 @@ internal static partial class GRepParserV2
                 || children.Where(index => c.QueueLinks[index].Field == "m_oConditions").ToArray() is not [int condition]
                 || c.Queue[condition].Cls != 1999
                 || c.QueueInts.GetValueOrDefault(condition) is not { } values
-                || values.GetValueOrDefault("m_param") != 3 || values.GetValueOrDefault("m_value") != 1
-                || values.GetValueOrDefault("m_comp") is not (-1 or 3)
+                || values.GetValueOrDefault("m_param") != 3 || values.GetValueOrDefault("m_value") != (belowFine ? 3 : 1)
+                || !values.TryGetValue("m_comp", out int comp) || (belowFine ? comp != 0 : comp is not (-1 or 3))
                 || children.Count != group.Count() + 1
                 || !c.ObjectGInfo.TryGetValue(c.Queue[group.Key].V, out var info) || (info.Flags & 0x20u) != 0)
                 continue;
@@ -43,6 +45,35 @@ internal static partial class GRepParserV2
             if (branch.Count > 0) (strokes ??= []).AddRange(branch);
         }
         return strokes;
+    }
+
+    /// <summary>True when the representation has faces and every one of them lies in a group shown at Fine detail
+    /// only, so that nothing of its body is left below Fine.</summary>
+    internal static bool HasFineOnlyBody(Cur c)
+    {
+        const int faceClass = 1589;
+        bool any = false;
+        for (int index = 0; index < c.Queue.Count; index++)
+        {
+            if (c.Queue[index].Cls != faceClass) continue;
+            if (!InFineGroup(index)) return false;
+            any = true;
+        }
+        return any;
+
+        bool InFineGroup(int node)
+        {
+            for (int parent = c.QueueLinks[node].ParentQueueIndex; parent >= 0; parent = c.QueueLinks[parent].ParentQueueIndex)
+                if (c.Queue[parent].Cls == 2015
+                    // A nested group without a condition has no recorded children.
+                    && c.QueueChildren.GetValueOrDefault(parent)?.Where(i => c.QueueLinks[i].Field == "m_oConditions").ToArray()
+                        is [int condition]
+                    && c.Queue[condition].Cls == 1999 && c.QueueInts.GetValueOrDefault(condition) is { } values
+                    && values.GetValueOrDefault("m_param") == 3 && values.GetValueOrDefault("m_value") == 3
+                    && values.GetValueOrDefault("m_comp") == 3)
+                    return true;
+            return false;
+        }
     }
 
     internal static CoarsePipeElbow? ReadCoarsePipeElbow(Cur c)

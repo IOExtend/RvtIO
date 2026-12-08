@@ -170,6 +170,9 @@ internal record GRepData
     public List<ViewFacingLine>? ViewFacingLines { get; set; }
     public List<StyledModelLine>? CoarseStrokes { get; set; }
     public CoarsePipeElbow? PipeElbow { get; set; }
+    /// <summary>The curves a family shows below Fine detail only.</summary>
+    public List<StyledModelLine>? BelowFineStrokes { get; set; }
+    public bool BodyOnlyInFine { get; set; }
     public IReadOnlyList<DoorPlanSymbol>? DoorPlanSymbols { get; set; }
     public IReadOnlyList<DoorPlanSymbol>? WindowPlanSymbols { get; set; }
 

@@ -664,7 +664,8 @@ public static partial class ElevationPrinter
         var unassignedServiceMaterials = shadedElectricalView && planeView != null
             && document.RawData.ShadedVerticalViewsWithAmbientLighting?.Contains(planeView.Id) == true
             ? document.RawData.GraphicsStyles?.Where(entry =>
-                    (IsShadedElectricalService(entry.Value.Category) || fineShadedElectricalSection && IsRoundService(entry.Value.Category))
+                    (IsShadedElectricalService(entry.Value.Category) || fineShadedElectricalSection && IsRoundService(entry.Value.Category)
+                        || viewDetail == 1 && entry.Value.Category == (int)BuiltInCategory.OST_ConduitFitting)
                     && document.RawData.GraphicsStylePens?.GetValueOrDefault(entry.Key) is { OwnerId: -1, GStyleType: 1 })
                 .Select(entry => entry.Value).GroupBy(style => style.Category)
                 .Where(styles => styles.All(style => style.Material == -1))
@@ -681,6 +682,10 @@ public static partial class ElevationPrinter
             : null;
         var electricalDucts = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double ductFar
             ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, ductFar, viewportScale ?? viewScale,
+                hiddenElements, hiddenCategories)
+            : null;
+        var conduitLines = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double conduitFar
+            ? CollectConduits(document, H, V, D, viewPlaneDepth, conduitFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
         // Medium and Fine sections keep the duct bodies and put the diagonals on the end of each duct they cut.
@@ -725,7 +730,8 @@ public static partial class ElevationPrinter
             if (element.CategoryId is (int)BuiltInCategory.OST_Viewports or (int)BuiltInCategory.OST_SWallRectOpening
                 || (regularFineSection || drawTerrainCut) && element.RootClassName == "FillPatternElem"
                 || electricalPipes?.ReplacedBodies.Contains(element.Id) == true
-                || electricalDucts?.ReplacedBodies.Contains(element.Id) == true) continue;
+                || electricalDucts?.ReplacedBodies.Contains(element.Id) == true
+                || conduitLines?.ReplacedBodies.Contains(element.Id) == true) continue;
             // The section projects the generated railing symbol through its saved occurrence.
             if (cut && element.NativeRecordClass == 492 && element.SerializedOwningElementId is > 0 and int railingId
                 && document.GetElement(railingId) is { SerializedBaseRailingSymbolId: int symbolId,
@@ -2566,7 +2572,8 @@ public static partial class ElevationPrinter
             if (hideModel && planeView?.ViewCrop is { Active: true } modelHiddenCrop
                 && SheetComposer.ViewBasisMatches(planeView, modelHiddenCrop))
                 (minX, minY, maxX, maxY) = SheetComposer.CropContentRect(modelHiddenCrop);
-            else if ((zoneBoundaries != null || electricalPipes?.Edges.Count > 0 || electricalDucts?.Edges.Count > 0)
+            else if ((zoneBoundaries != null || electricalPipes?.Edges.Count > 0 || electricalDucts?.Edges.Count > 0
+                    || conduitLines?.Edges.Count > 0)
                 && zoneCrop is { } bounds)
                 (minX, minY, maxX, maxY) = bounds;
             else
@@ -2796,6 +2803,21 @@ public static partial class ElevationPrinter
                     MidDepth = plane.DepthAt((span.X1 + span.X2) / 2, (span.Y1 + span.Y2) / 2),
                     NearDepth = Math.Min(plane.DepthAt(span.X1, span.Y1), plane.DepthAt(span.X2, span.Y2)),
                 });
+        }
+        // A drop symbol is an opaque disc at the depth of the conduit end it marks: nearer mass covers it, and it covers
+        // what stands behind it.
+        if (shadedElectricalView && conduitLines?.DropSymbols is { Count: > 0 } dropSymbols
+            && PenWidths.TryGetStyle(document, (int)BuiltInCategory.OST_ConduitDrop, false, out _, out int dropColor))
+        {
+            var dropFill = DropSymbolFill(dropColor,
+                document.RawData.ShadedVerticalViewsWithAmbientLighting?.Contains(planeView!.Id) == true);
+            foreach (var (ring, depth, conduitId) in dropSymbols)
+            {
+                faces.Add((ring, depth, false));
+                faceOccluders.Add((depth, conduitId, null, (int)BuiltInCategory.OST_ConduitDrop, null,
+                    new FaceDepth(0, 0, depth, depth, depth), false, false, false));
+                solidSurfaces.Add(ring, dropFill);
+            }
         }
         var behindRailings = new List<CollectedEdge>();
         var occluded = OccludeEdges(faces, faceOccluders, deduped, keepWindowJambs,
@@ -3472,6 +3494,9 @@ public static partial class ElevationPrinter
         if (pipeCenterLines is { Count: > 0 })
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeCenterLines, keepWindowJambs: false,
                 mechanicalThroughContext: shadedElectricalView));
+        if (conduitLines?.Edges is { Count: > 0 } conduitEdges)
+            edges.AddRange(OccludeEdges(faces, faceOccluders, conduitEdges, keepWindowJambs: false,
+                ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
         // Keep layer edges out of the selection of coincident model edges.
         if (modelLayerEdges != null) edges.AddRange(modelLayerEdges);
         if (clippedCalloutWalls.Count > 0)
@@ -3733,6 +3758,8 @@ public static partial class ElevationPrinter
         var painted = shadedElectricalView
             ? faces.Select((face, index) => (Face: face,
                     Foreground: IsBuildingService(faceOccluders[index].CategoryId)
+                        || viewDetail == 1 && faceOccluders[index].CategoryId
+                            is (int)BuiltInCategory.OST_ConduitFitting or (int)BuiltInCategory.OST_ConduitDrop
                         || electricalDucts?.Caps.ContainsKey(faceOccluders[index].ElementId) == true))
                 .OrderBy(item => item.Foreground).ThenByDescending(item => item.Face.Depth)
                 .Select(item => item.Face).ToList()

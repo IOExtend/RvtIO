@@ -456,6 +456,12 @@ namespace RvtIO.Model
         internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnWindowPlanSymbols { get; set; }
         internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics { get; set; }
         internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? MechanicalPlanStrokes { get; set; }
+        /// <summary>The one-line drawing of a conduit (its location line) or of a conduit fitting (the lines its family
+        /// shows below Fine detail), in model feet.</summary>
+        internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? ConduitStrokes { get; set; }
+        /// <summary>True for a conduit and for a fitting whose family shows its whole body at Fine detail only; a
+        /// junction box keeps its body and only adds the lines.</summary>
+        internal bool ConduitLinesReplaceBody { get; set; }
         /// <summary>Saved Hermite nodes: parameter, position in feet, and tangent.</summary>
         internal double[][]? FlexDuctAxisNodes { get; set; }
         internal RvtIO.Internal.CoarseDuctTap? MechanicalPlanTap { get; set; }

@@ -12,13 +12,23 @@ internal static partial class ElementBuilder
         foreach (var element in elements)
         {
             if (element.CategoryId is not ((int)BuiltInCategory.OST_DuctFitting or (int)BuiltInCategory.OST_PipeFitting
-                or (int)BuiltInCategory.OST_DuctAccessory or (int)BuiltInCategory.OST_PipeAccessory)
+                or (int)BuiltInCategory.OST_DuctAccessory or (int)BuiltInCategory.OST_PipeAccessory
+                or (int)BuiltInCategory.OST_ConduitFitting)
                 || element.NativeIsSymbol == true
                 || state.GrepBlocks.GetValueOrDefault((uint)element.Id)?.Instances is not [var instance]
                 || !IsRigidPlacement(instance.Transform)
                 || !state.GrepBlocks.TryGetValue((uint)instance.SymbolElemId, out var symbol))
                 continue;
 
+            if (element.CategoryId == (int)BuiltInCategory.OST_ConduitFitting)
+            {
+                if (symbol.BelowFineStrokes is { Count: > 0 } lines)
+                {
+                    element.ConduitStrokes = lines.Select(Place).ToArray();
+                    element.ConduitLinesReplaceBody = symbol.BodyOnlyInFine && symbol.Instances.Count == 0;
+                }
+                continue;
+            }
             if (symbol.CoarseStrokes is { Count: > 0 } strokes)
                 element.MechanicalPlanStrokes = strokes.Select(Place).ToArray();
             if (element.CategoryId == (int)BuiltInCategory.OST_PipeFitting)

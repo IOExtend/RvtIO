@@ -77,6 +77,7 @@ internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dicti
 {
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
+    internal (double PaperSize, int Type)? ConduitDropSymbol { get; set; }
     internal Dictionary<uint, ViewModelDisplay> SectionDisplays { get; } = [];
     internal HashSet<int> ViewsWithoutAnalyticalModels { get; } = [];
 }
@@ -145,6 +146,7 @@ internal static partial class RebarReader
             "RebarRoundingDataItem" => field.Name is "m_totalLengthRounding" or "m_totalLengthRoundingMethod",
             "RbsPipeSettingsElem" => field.Name is "m_bPipeUseAnnoScaleFor1LineFittings" or "m_dPipeFittingAnnotationSize",
             "RbsDuctSettingsElem" => field.Name == "m_dDuctFittingAnnotationSize",
+            "ConduitSettingsElem" => field.Name is "m_dRiseDropAnnotationSize" or "m_e1LineDropType",
             _ => false,
         };
         if (!wanted || field.Type == 9)
@@ -212,6 +214,7 @@ internal static partial class RebarReader
         var graphicalViewport = schema.ByName("GCSViewport")?.Id;
         var pipeSettings = schema.ByName("RbsPipeSettingsElem")?.Id;
         var ductSettings = schema.ByName("RbsDuctSettingsElem")?.Id;
+        var conduitSettings = schema.ByName("ConduitSettingsElem")?.Id;
         if (rebar == null || system == null || inSystem == null || barType == null || settings == null || shape == null || joist == null || joistType == null) return reinforcement;
         var walker = new WideBlockWalker(schema.Document, Key, [], captureRootPointers: true, ids: ids);
         if (entitySchemas != null) walker.UseEntitySchemas(entitySchemas, passUnknownEntities);
@@ -230,7 +233,7 @@ internal static partial class RebarReader
         var matchlineSketches = new Dictionary<uint, uint>();
         bool heldLayout = HeldLayout(schema);
         double rounding = 0;
-        int pipeSettingsCount = 0, ductSettingsCount = 0;
+        int pipeSettingsCount = 0, ductSettingsCount = 0, conduitSettingsCount = 0;
         void NoteAnalyticalModels(uint viewId, WideBlockWalker.Walk view)
         {
             ViewCategoryFilterReader.Read(walker, view, out bool? excluded);
@@ -260,6 +263,19 @@ internal static partial class RebarReader
                         Key: "RbsPipeSettingsElem.m_dPipeFittingAnnotationSize" }).Real is > 0 and double sizeOnPaper
                     && double.IsFinite(sizeOnPaper)
                         ? sizeOnPaper : null;
+                return;
+            }
+            if (cls == conduitSettings)
+            {
+                var settingsWalk = walker.Run(data, offset, size, cls);
+                conduitSettingsCount++;
+                var captured = settingsWalk.Captures.Where(field => field.AtRoot).ToList();
+                double diameter = captured.FirstOrDefault(field =>
+                    field.Key == "ConduitSettingsElem.m_dRiseDropAnnotationSize").Real;
+                reinforcement.ConduitDropSymbol = conduitSettingsCount == 1 && settingsWalk.Exact
+                    && diameter > 0 && double.IsFinite(diameter)
+                    && captured.Where(field => field.Key == "ConduitSettingsElem.m_e1LineDropType").ToArray() is [var type]
+                        ? (diameter, (int)type.Integer) : null;
                 return;
             }
             if (cls == wire)

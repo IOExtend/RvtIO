@@ -689,6 +689,54 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     [Theory]
+    [InlineData(3, 0, true)]
+    [InlineData(3, 3, false)]
+    [InlineData(1, 3, false)]
+    public void BelowFineStrokesTakeTheCurvesShownBelowFineOnly(int level, int comparison, bool expected)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Detail(filter, 3, comparison, level);
+        frame.PlanCurve(filter, Line([0, 2, 3], [1, 0, 0]), style: 4);
+
+        var strokes = GRepParserV2.ReadCoarseStrokes(frame.Cur, belowFine: true);
+        if (expected) AssertLine(Assert.Single(strokes!), [0, 2, 3], [2, 2, 3], 4);
+        else Assert.Null(strokes);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    public void ABodyIsFineOnlyWhenEveryFaceIsInAFineGroup(bool fineFace, bool plainFace, bool expected)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Detail(filter, 3, 3, 3);
+        if (fineFace) frame.Node(1589, frame.Node(2092, filter, "m_subNodes"), "m_pFaces");
+        if (plainFace) frame.Node(1589, frame.Node(2092, -1, "m_subNodes"), "m_pFaces");
+
+        Assert.Equal(expected, GRepParserV2.HasFineOnlyBody(frame.Cur));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFaceInANestedGroupWithoutAConditionTakesTheOuterGroup(bool insideFine)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Detail(filter, 3, 3, 3);
+        int nested = frame.Node(2015, insideFine ? filter : -1, "m_subNodes");
+        frame.Node(1589, frame.Node(2092, nested, "m_subNodes"), "m_pFaces");
+        // The parser records the children of a nested group only for its conditions.
+        frame.Cur.QueueChildren.Remove(nested);
+
+        Assert.Equal(insideFine, GRepParserV2.HasFineOnlyBody(frame.Cur));
+    }
+
+    [Theory]
     [InlineData(1, true)]
     [InlineData(0, false)]
     public void PipeElbowBindsTheNonFineArcAndItsDirectionFilteredTicks(byte negate, bool expected)

@@ -17,6 +17,8 @@ API between minor releases.
 - Leave supports, loads and other analytical model elements out of a view that does not show analytical model
   categories.
 - Leave the pipe and duct symbols out of a view that does not display the model.
+- Draw conduits and their bends as single lines in Coarse electrical sections and elevations, with the drop symbol on a
+  conduit that runs away from the view out of a bend; a junction box keeps its body.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.

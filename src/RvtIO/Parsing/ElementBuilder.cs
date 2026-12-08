@@ -2541,12 +2541,19 @@ internal static partial class ElementBuilder
         double length = Math.Abs(endParam1 - endParam0) * directionLength;
         double horizontal = Math.Sqrt(direction[0] * direction[0] + direction[1] * direction[1]) / directionLength;
         double zStart = origin[2] + direction[2] * endParam0, zEnd = origin[2] + direction[2] * endParam1;
-        if (element != null && curveClass is 3148 or 3210 && double.IsFinite(length) && length > 0)
+        if (element != null && curveClass is 3148 or 3210 or 3134 && double.IsFinite(length) && length > 0)
         {
             double[] start = [origin[0] + direction[0] * endParam0, origin[1] + direction[1] * endParam0, zStart];
             double[] end = [origin[0] + direction[0] * endParam1, origin[1] + direction[1] * endParam1, zEnd];
             if (start.All(double.IsFinite) && end.All(double.IsFinite))
-                element.MechanicalPlanStrokes = [new(start, end, -1)];
+            {
+                if (curveClass == 3134)
+                {
+                    element.ConduitStrokes = [new(start, end, -1)];
+                    element.ConduitLinesReplaceBody = true;
+                }
+                else element.MechanicalPlanStrokes = [new(start, end, -1)];
+            }
         }
         apply(-1004005, StorageType.Double, length, true); // CURVE_ELEM_LENGTH
         if (!d.TryGetValue("602:m_dOffsetStart", out double offsetStart) || !d.TryGetValue("602:m_dOffsetEnd", out double offsetEnd)
@@ -6605,6 +6612,7 @@ internal static partial class ElementBuilder
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ParameterFilter!);
             rvtInfo.PipeFittingAnnotationSize = state.PipeFittingAnnotationSize;
             rvtInfo.DuctFittingAnnotationSize = state.DuctFittingAnnotationSize;
+            rvtInfo.ConduitDropSymbol = state.ConduitDropSymbol;
             rvtInfo.ShadedPlansWithSurfacePatterns = state.NativeParams.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
                     && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
