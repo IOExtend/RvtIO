@@ -1182,6 +1182,42 @@ public class PlanPrinterTests
     }
 
     [Fact]
+    public void CollectLevel_ProjectsEveryTopFaceOfAMullionBelowTheCut()
+    {
+        const int level = 10, view = 30;
+        var host = Wall(20, level, 0, 0, 10, 0);
+        // A profile with a groove for the glass: two top faces at one height and the floor of the groove below them.
+        static List<double[]> Strip(double from, double to, double z) =>
+            [[0, from, z], [10, from, z], [10, to, z], [0, to, z]];
+        var sill = new Element
+        {
+            Id = 40, CategoryId = (int)BuiltInCategory.OST_CurtainWallMullions, SerializedHostId = host.Id,
+            BoundingBox = [0, 0, 1.8, 10, 0.5, 2],
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = Strip(0, 0.1, 2) },
+                    new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = Strip(0.1, 0.2, 1.9) },
+                    new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = Strip(0.2, 0.5, 2) },
+                ],
+                BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2] }],
+            },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Level 1", 0), host, sill },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        Assert.All(content.CurtainProfiles!, profile => Assert.False(profile.IsCut));
+        Assert.Equal(new[] { 0.0, 0.2 },
+            content.CurtainProfiles!.Select(profile => Math.Round(profile.Ring.Min(p => p.Y) / 304.8, 6)));
+    }
+
+    [Fact]
     public void CollectLevel_DrawsVisibleCurtainProfilesAtTheSavedPlanRange()
     {
         const int level = 10, view = 30;

@@ -90,7 +90,7 @@ The projected outline keeps distinct edges of thin facets before testing them fo
 Plans also print closed horizontal detail circles with the default line style from the owning
 view, using their stored centre and radius, view visibility and the Lines projection pen.
 Plans cut supported closed curtain panels and mullions at the saved cut height and use their category cut pens.
-Horizontal mullions below the cut and within the saved plan range project their top face with the projection pen.
+Horizontal mullions below the cut and within the saved plan range project their highest faces with the projection pen.
 Curtain outlines respect the viewport crop, category visibility, and hidden components and hosts.
 Some narrow curtain cells contain mullions and a saved panel record without drawable geometry. When the
 closed cuts of the panels and mullions cover the host from end to end, the plan prints those profiles

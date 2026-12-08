@@ -16,6 +16,8 @@ API between minor releases.
 - Print the saved tags of home runs with the numbers of their circuits.
 - Print the "DOWN" label of a sketched stair on the plan of the level it arrives at. Only the "UP" label printed
   before.
+- Print the lines of horizontal curtain mullions below the cut whose profile has a groove for the glass. Plans left
+  them out because such a mullion has two top faces.
 - Print elevation markers that open several views, and those that open none. Both were missing before.
 - Place the labels of a turned elevation marker on the sides it was turned to, and take the sheet and detail number
   of an elevation from its viewport on a sheet. A placed view could show a dash before.

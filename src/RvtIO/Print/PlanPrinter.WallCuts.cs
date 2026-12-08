@@ -60,11 +60,10 @@ public static partial class PlanPrinter
             }
             else
             {
-                // A mullion below the cut projects its saved horizontal top face.
-                var tops = geometry.Faces.Where(face => face.PlaneSurface && !face.ExcludedFromTopPlan
-                    && face.Normal is [_, _, > 0] && face.OuterVertices!.All(p => Math.Abs(p[2] - bounds[5]) < 1e-7))
-                    .Take(2).ToArray();
-                if (tops is [var top])
+                // A mullion below the cut projects its saved horizontal top faces. A profile with a groove for the
+                // glass has one on each side of it.
+                foreach (var top in geometry.Faces.Where(face => face.PlaneSurface && !face.ExcludedFromTopPlan
+                    && face.Normal is [_, _, > 0] && face.OuterVertices!.All(p => Math.Abs(p[2] - bounds[5]) < 1e-7)))
                     result.Add((part.CategoryId.Value, false, top.OuterVertices!.Select(InPlan).ToList()));
             }
         }
