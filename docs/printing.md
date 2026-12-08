@@ -60,10 +60,12 @@ The library API is `RvtIO.Print.PlanPrinter`: `Levels(document)` returns the pri
 `WriteSvg(document, output, levelId, scale, options)` writes the same SVG as UTF-8 and leaves the destination stream open.
 PDF and SVG share geometry, scale, and paper layout. Use finite, non-negative margins that leave a positive area on the paper.
 
-Axis-aligned floor plans on sheets print the supported circular elevation marker with one attached view.
-The marker's position and body and pointer families come from the RVT. The pointer follows the view direction,
-and the labels read its detail and sheet numbers from the placed viewport. The saved crop, cut height,
-coarsest scale and hidden elements determine which markers appear.
+Axis-aligned floor plans on sheets print the supported circular elevation marker with up to four attached views.
+The marker's position and body and pointer families come from the RVT. Each pointer follows its view direction,
+and the labels read the detail and sheet numbers from the placed viewport. The saved crop, cut height,
+coarsest scale and hidden elements determine which markers and pointers appear. A marker without any view prints
+as a circle with a dash. The circle names the sheet when the shown views share it and stays empty when they are on
+different sheets. On a turned marker the sheet and detail numbers stay level while their places turn with the marker, and a view name runs along the side of its pointer, never upside down.
 On sheets, walls in a plan with a saved unshaded hidden-line style use a white base under their outlines.
 At the saved cut height, closed wall sections use the model faces and their opening loops. The cut retains
 mitred ends, jambs and shared-wall joins. Saved hosted opening spans remain clear even where the model section

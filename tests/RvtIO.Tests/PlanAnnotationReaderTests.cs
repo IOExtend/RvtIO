@@ -584,6 +584,7 @@ public class PlanAnnotationReaderTests
         Real(state, Marker, "2247:m_pos@0", 1);
         Real(state, Marker, "2247:m_pos@1", 2);
         Int(state, Marker, "2247:m_symbolId", (int)MarkerType);
+        for (int slot = 0; slot < 4; slot++) Int(state, Marker, $"2247:m_arrowIds@{slot}", -1);
         Int(state, Marker, "2247:m_arrowIds@2", (int)MarkerArrow);
         Int(state, MarkerType, "1020:m_elevatnAttrId", (int)MarkerStyle);
         Int(state, MarkerStyle, "2251:m_shape", 1);
@@ -612,8 +613,7 @@ public class PlanAnnotationReaderTests
         ["no_body"] = s => s.NativeParams.Remove(MarkerBody),
         ["body_not_set"] = s => Int(s, MarkerStyle, "2251:m_elevationSymbolId", 0),
         ["no_arrow"] = s => Item(s, Marker).Fields.Remove("2247:m_arrowIds@2"),
-        // A second slot names an arrow too; the first one is complete, so taking it would accept the marker.
-        ["two_arrows"] = s => { Int(s, Marker, "2247:m_arrowIds@0", (int)MarkerArrow); Int(s, MarkerStyle, "2251:m_orderedSubIndices@0", 1); },
+        // A second slot names an arrow that is not there: the marker is not understood as a whole.
         ["second_arrow_unknown"] = s => Int(s, Marker, "2247:m_arrowIds@0", 111),
         ["arrow_missing"] = s => s.NativeParams.Remove(MarkerArrow),
         ["arrow_of_another_marker"] = s => Int(s, MarkerArrow, "2248:m_parentId", 999),
@@ -633,8 +633,31 @@ public class PlanAnnotationReaderTests
     {
         var mark = Assert.Single(ElementBuilder.ReadPlanElevationMarks(Marks()));
 
-        Assert.Equal(new RevitFileInfo.PlanElevationMark((int)Marker, 1, 2, (int)MarkerBody, 0.5, true,
-            (int)MarkerArrow, (int)View, 104, 0.5), mark);
+        Assert.Equal(((int)Marker, 1d, 2d, (int)MarkerBody, 0.5, true),
+            (mark.Id, mark.X, mark.Y, mark.BodyId, mark.ArrowHalfAngle, mark.Filled));
+        Assert.Equal(new RevitFileInfo.PlanElevationArrow(2, (int)MarkerArrow, (int)View, 104, 0.5),
+            Assert.Single(mark.Arrows));
+    }
+
+    [Fact]
+    public void ElevationMark_KeepsEveryPointerInItsSlot()
+    {
+        var state = Marks();
+        Int(state, Marker, "2247:m_arrowIds@0", (int)MarkerArrow);
+        Int(state, MarkerStyle, "2251:m_orderedSubIndices@0", 1);
+
+        var mark = Assert.Single(ElementBuilder.ReadPlanElevationMarks(state));
+
+        Assert.Equal([0, 2], mark.Arrows.Select(arrow => arrow.Slot));
+    }
+
+    [Fact]
+    public void ElevationMark_WithEmptySlotsIsReadWithoutPointers()
+    {
+        var state = Marks();
+        Int(state, Marker, "2247:m_arrowIds@2", -1);
+
+        Assert.Empty(Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).Arrows);
     }
 
     [Fact]
@@ -643,12 +666,13 @@ public class PlanAnnotationReaderTests
         for (int slot = 0; slot < 4; slot++)
         {
             var state = Marks();
-            Item(state, Marker).Fields.Remove("2247:m_arrowIds@2");
+            Int(state, Marker, "2247:m_arrowIds@2", -1);
             Int(state, Marker, $"2247:m_arrowIds@{slot}", (int)MarkerArrow);
             Item(state, MarkerStyle).Fields.Remove("2251:m_orderedSubIndices@2");
             Int(state, MarkerStyle, $"2251:m_orderedSubIndices@{slot}", 1);
 
-            Assert.Equal(104, Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).ArrowSymbolId);
+            var arrow = Assert.Single(Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).Arrows);
+            Assert.Equal((slot, 104), (arrow.Slot, arrow.SymbolId));
         }
     }
 
@@ -669,7 +693,7 @@ public class PlanAnnotationReaderTests
             var state = Marks();
             Real(state, MarkerArrow, "2249:m_coarserScale", scale);
 
-            Assert.Equal(scale, Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).CoarserScale);
+            Assert.Equal(scale, Assert.Single(Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).Arrows).CoarserScale);
         }
     }
 

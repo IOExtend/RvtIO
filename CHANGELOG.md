@@ -16,6 +16,9 @@ API between minor releases.
 - Print the saved tags of home runs with the numbers of their circuits.
 - Print the "DOWN" label of a sketched stair on the plan of the level it arrives at. Only the "UP" label printed
   before.
+- Print elevation markers that open several views, and those that open none. Both were missing before.
+- Place the labels of a turned elevation marker on the sides it was turned to, and take the sheet and detail number
+  of an elevation from its viewport on a sheet. A placed view could show a dash before.
 - Draw the edges where the section box of a saved 3D view cuts a flat face. Ducts and other elements cut by the box
   ended without a line before.
 - Fill the arrowheads of text note leaders whose type names a filled arrow. They printed as two open strokes before.

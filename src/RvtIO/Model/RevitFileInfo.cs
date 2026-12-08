@@ -128,7 +128,11 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, (int Head, int Tail)>? SectionMarkerSymbols { get; set; }
 
         internal sealed record PlanElevationMark(int Id, double X, double Y, int BodyId, double ArrowHalfAngle, bool Filled,
-            int ArrowId, int ViewId, int ArrowSymbolId, double CoarserScale);
+            IReadOnlyList<PlanElevationArrow> Arrows);
+
+        /// <summary>One pointer of an elevation marker and the view it opens. The slot is its place among the four,
+        /// counted clockwise from the one that points left on a marker that is not turned.</summary>
+        internal sealed record PlanElevationArrow(int Slot, int Id, int ViewId, int SymbolId, double CoarserScale);
 
         /// <summary>ScheduleInstance element id -> the DBViewSchedule it shows and its top-left origin in sheet
         /// feet, for the instances whose block decoded exactly once.</summary>

@@ -1420,11 +1420,14 @@ public class PlanPrinterTests
         if (path == null) throw new SkipException("The Revit 2022 architectural sample is not available.");
         var document = RvtDocument.Open(path);
         var marks = Assert.IsAssignableFrom<IReadOnlyList<RevitFileInfo.PlanElevationMark>>(document.RawData.PlanElevationMarks);
-        Assert.Equal(4, marks.Count);
-        Assert.All(marks, mark =>
+        // Four markers open an elevation each; another four at the same places have no views.
+        Assert.Equal(8, marks.Count);
+        Assert.Equal(4, marks.Count(mark => mark.Arrows.Count == 0));
+        Assert.All(marks, mark => Assert.True(mark.BodyId > 0));
+        Assert.All(marks.SelectMany(mark => mark.Arrows), arrow =>
         {
-            Assert.True(mark.BodyId > 0 && mark.ArrowSymbolId > 0);
-            Assert.NotNull(document.GetElement(mark.ViewId)?.ViewCrop);
+            Assert.True(arrow.SymbolId > 0);
+            Assert.NotNull(document.GetElement(arrow.ViewId)?.ViewCrop);
         });
 
         var sheet = Assert.Single(document.Elements, e =>
@@ -1440,8 +1443,9 @@ public class PlanPrinterTests
             PdfPage page = pdf.AddPage(PdfPageSize.A1.Landscape);
             PlanElevationMarks.Draw(page, document, view, crop, 100, 200, 200);
             Assert.Equal(name == "Level 1" ? 4 : 0, page.Content.Split(" h B\n").Length - 1);
+            Assert.Equal(name == "Level 1" ? 8 : 0, page.Content.Split(" h S\n").Length - 1);
             if (pdf.Font != null)
-                Assert.Equal(name == "Level 1" ? 8 : 0, page.Content.Split(" Tj ET\n").Length - 1);
+                Assert.Equal(name == "Level 1" ? 12 : 0, page.Content.Split(" Tj ET\n").Length - 1);
         }
     }
 
