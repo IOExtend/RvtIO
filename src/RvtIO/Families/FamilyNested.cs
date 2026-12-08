@@ -45,19 +45,16 @@ internal static class FamilyNested
         if (hidden.Count > 0) return No("unsupported-construct", "forms that a parameter hides");
         var (model, refusal) = FamilyModelBuilder.Build(records);
         if (model == null) return No(refusal!.Code, refusal.Detail);
-        if (model.Revolutions.Count > 0 || model.Combinations.Count > 0 || model.Placements.Count > 0)
-            return No("unsupported-construct", "revolutions, combinations or instances of its own");
+        if (model.Revolutions.Count > 0 || model.Sweeps.Count > 0 || model.Combinations.Count > 0 || model.Placements.Count > 0)
+            return No("unsupported-construct", "revolutions, sweeps, combinations or instances of its own");
         if (model.Extrusions.Any(extrusion => extrusion.VisibilityParameterId != null || extrusion.MaterialParameterId != null))
             return No("unsupported-construct", "forms with a visibility or a material parameter");
         if (!listed.Select(item => item.Element.Id).Order().SequenceEqual(model.Extrusions.Select(extrusion => extrusion.ElementId).Order()))
             return No("saved-state-mismatch", "the forms of its type");
 
         var saved = ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]);
-        var stored = new Dictionary<int, IReadOnlyList<GeoFace>>();
-        foreach (var (element, body) in listed)
-            if (ElementMeshes.WholeFaces(body) is { } whole) stored[element.Id] = whole;
         var (matched, mismatch) = FamilySavedState.Match(model, saved,
-            (extrusion, key) => extrusion.Materials.GetValueOrDefault(key), stored);
+            (extrusion, key) => extrusion.Materials.GetValueOrDefault(key), ElementMeshes.StoredFaces(info, listed, model));
         if (matched == null) return No(mismatch!.Code, mismatch.Detail);
         if (nested.Formulas.CheckStored() is { } wrong) return No("unsupported-construct", "formulas: " + wrong);
         return (new NestedShape { Link = nested.Link, Model = model, Formulas = nested.Formulas, TypeValues = saved }, null);
@@ -161,9 +158,6 @@ internal static class FamilyNested
         var inputs = new Dictionary<long, double?>();
         foreach (var association in AssociationsOf(placement, host))
         {
-            // What shows or hides the instance gives it nothing of its shape.
-            if (association.ElementId == placement.ElementId
-                && association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM) continue;
             long parameter = association.FamilyParameterId;
             // The types are compared by their numbers. A text that is the same in all of them, or any value they store alike,
             // gives each the same; any other parameter without a number in some type could differ between them unseen.
@@ -193,9 +187,11 @@ internal static class FamilyNested
         return hidden;
     }
 
-    /// <summary>What gives an instance its parameters: its own associations and those of its symbols.</summary>
+    /// <summary>What gives an instance its parameters: its own associations and those of its symbols. What shows or hides the
+    /// instance is not one of them (it is <see cref="FamilyPlacement.VisibilityParameterId"/>).</summary>
     private static IEnumerable<FamilyAssociation> AssociationsOf(FamilyPlacement placement, FamilyRecords host) =>
-        host.Associations.Where(association => association.ElementId == placement.ElementId)
+        host.Associations.Where(association => association.ElementId == placement.ElementId
+                && association.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM)
             .Concat(new[] { placement.SymbolId, placement.MasterSymbolId }.Distinct()
                 .SelectMany(id => host.Symbols!.Single(symbol => symbol.Id == id).Associations))
             .Distinct();

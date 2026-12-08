@@ -24,6 +24,8 @@ internal static class FamilyContourChecks
             if (!Holds(extrusion, positions, stored)) return Refused(extrusion.ElementId);
         foreach (var revolution in model.Revolutions)
             if (!FamilyRevolutionBuilder.Holds(revolution, positions, stored)) return Refused(revolution.ElementId);
+        foreach (var sweep in model.Sweeps)
+            if (!FamilySweepBuilder.Holds(sweep, positions, stored)) return Refused(sweep.ElementId);
         return null;
     }
 
@@ -46,11 +48,16 @@ internal static class FamilyContourChecks
     /// row of flat faces (see <see cref="Between"/>). <c>Segments[p]</c> is the segment of the loop whose outline edge starts at
     /// point p.</summary>
     internal static List<((double U, double V)[] Points, int[] Segments)> Outlines(FamilyExtrusion extrusion,
-        IReadOnlyList<double> positions, int facetsPerTurn = 0)
+        IReadOnlyList<double> positions, int facetsPerTurn = 0) =>
+        Outlines(extrusion.Loops, extrusion.Arcs, extrusion.Axis, positions, facetsPerTurn);
+
+    internal static List<((double U, double V)[] Points, int[] Segments)> Outlines(
+        IReadOnlyList<IReadOnlyList<FamilyVertex>> loops, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs, int axis,
+        IReadOnlyList<double> positions, int facetsPerTurn)
     {
-        int u = (extrusion.Axis + 1) % 3, v = (extrusion.Axis + 2) % 3;
+        int u = (axis + 1) % 3, v = (axis + 2) % 3;
         static int Component(FamilyVertex vertex, int axis) => axis == 0 ? vertex.X : axis == 1 ? vertex.Y : vertex.Z;
-        return [.. extrusion.Loops.Select((loop, l) =>
+        return [.. loops.Select((loop, l) =>
         {
             var points = new List<(double U, double V)>();
             var segments = new List<int>();
@@ -58,7 +65,7 @@ internal static class FamilyContourChecks
             {
                 points.Add((positions[Component(loop[i], u)], positions[Component(loop[i], v)]));
                 segments.Add(i);
-                if (extrusion.Arcs?[l][i] is not { } arc) continue;
+                if (arcs?[l][i] is not { } arc) continue;
                 foreach (var point in Between(arc, positions, facetsPerTurn))
                 {
                     points.Add(point);
@@ -89,9 +96,14 @@ internal static class FamilyContourChecks
         // A radius that is not above zero is no arc.
         foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
             if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))) return false;
-        var loops = Profiles(extrusion, positions);
-        var saved = Profiles(extrusion, stored);
+        return OutlinesHold(Profiles(extrusion, positions), Profiles(extrusion, stored));
+    }
 
+    /// <summary>Whether the outlines of a profile keep what <paramref name="saved"/>, those of its stored positions, have: every
+    /// edge a length and its direction, edges meeting only at the corner two that follow each other share, and every loop
+    /// inside the loops it was inside.</summary>
+    internal static bool OutlinesHold(IReadOnlyList<(double U, double V)[]> loops, IReadOnlyList<(double U, double V)[]> saved)
+    {
         var segments = new List<(int Loop, int Index, (double U, double V) A, (double U, double V) B)>();
         for (int l = 0; l < loops.Count; l++)
         {

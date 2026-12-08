@@ -1,5 +1,6 @@
 using OpenMcdf;
 using RvtIO.Families;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -93,6 +94,52 @@ public class FamilyFormulaTests
             Assert.Equal("unsupported-construct", refusal!.Code);
             Assert.Contains("nested deeper than 2", refusal.Detail);
         }
+    }
+
+    // The cells of a size table are found without searching the whole record for each one: that took hours for a family of a few
+    // megabytes. Searching would take this table about a minute; reading it once takes well under a second.
+    [Fact]
+    public void ASizeTableOfThousandsOfRowsIsReadWithoutSearchingTheRecordForEachCell()
+    {
+        const int rows = 5000, columns = 10;
+        var walk = new WideBlockWalker.Walk();
+        walk.Queue.Add(1);
+        var cells = new List<WideBlockWalker.Capture>();
+        void Field(string key, long integer = 0, string? text = null) => walk.Captures.Add(new(key,
+            text == null ? WideBlockWalker.CaptureKind.Integer : WideBlockWalker.CaptureKind.Text, integer, 0, text, false, 0, "x", key));
+
+        Field("size-tables#", 1);
+        Field("size-table-name", text: "sizes");
+        Field("size-table-rows#", rows);
+        for (int row = 0; row < rows; row++)
+        {
+            Field("all:size-table-row#", columns);
+            for (int column = 0; column < columns; column++)
+            {
+                int cell = walk.Queue.Count;
+                walk.Queue.Add(2);
+                walk.Captures.Add(new("all:size-table-row@" + column, WideBlockWalker.CaptureKind.PointerClass, 2, 0, null, false, 0,
+                    "x", "cell", QueuePosition: cell));
+                cells.Add(new("DoubleParameterValue.m_value", WideBlockWalker.CaptureKind.Real, 0, row * columns + column, null, false,
+                    cell, "DoubleParameterValue", "m_value"));
+            }
+        }
+        Field("size-table-columns#", columns);
+        for (int column = 0; column < columns; column++)
+        {
+            Field("size-table-column-name", text: "c" + column);
+            Field("size-table-column-unit", text: "");
+            Field("size-table-column-unit", text: "");
+        }
+        walk.Captures.AddRange(cells);
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var table = Assert.Single(FamilyFormulas.ReadTables(walk));
+
+        Assert.InRange(watch.Elapsed.TotalSeconds, 0, 10);
+        Assert.Equal(rows, table.Rows.Count);
+        Assert.Equal((double)(rows * columns - 1), table.Rows[^1][^1]);
+        Assert.Equal((double)(columns + 2), table.Rows[1][2]);
     }
 
     // The columns of a size table are counted by the file: a count the record cannot hold, or a negative one, is not read, and no

@@ -1,0 +1,397 @@
+using RvtIO.Families;
+using RvtIO.Model;
+using Xunit;
+using static RvtIO.Tests.Families.SyntheticLoadedProfile;
+using static RvtIO.Tests.Families.SyntheticSweep;
+
+namespace RvtIO.Tests.Families;
+
+public class FamilyLoadedProfileTests
+{
+    // The profile of Pi() drawn by a profile family: the same solid in every type. The drawing was saved with other lengths than
+    // the host gives it, which move nothing.
+    [Theory]
+    [InlineData(2, 2, 0.2)]
+    [InlineData(3, 4, 0.3)]
+    public void AProfileOfALoadedFamilyIsSweptAsTheSameProfileSketchedInPlace(double width, double height, double depth)
+    {
+        var sketched = Faces(Pi(), (Width, width), (Height, height), (Depth, depth));
+
+        var loaded = Faces(Swept(Rectangle()), (Width, width), (Height, height), (Depth, depth));
+
+        AssertSameFaces(sketched, loaded);
+    }
+
+    [Fact]
+    public void TheStoredPositionsAreThoseOfTheValuesTheHostGivesTheProfile()
+    {
+        var stored = new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = Faces(Pi(), (Width, 2), (Height, 2), (Depth, 0.2)) };
+        var saved = new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 };
+
+        var refusal = FamilySavedState.Check(Built(Swept(Rectangle())), saved, (_, _) => 0, stored);
+
+        Assert.Null(refusal);
+    }
+
+    // An unlocked dimension of the family that the lengths of the host override holds in no type, the saved one included.
+    [Fact]
+    public void ADimensionOfTheFamilyThatTheHostOverridesIsNotCarried()
+    {
+        var rectangle = Rectangle();
+        var width = SyntheticFamily.Linear(38, 0, 8, [(44, 0, -1), (42, 0, -1)], [0], [-1], [0.25]);
+        var profile = rectangle with { Records = rectangle.Records with { Dimensions = [.. rectangle.Records.Dimensions, width] } };
+        var stored = new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = Faces(Pi(), (Width, 2), (Height, 2), (Depth, 0.2)) };
+
+        var refusal = FamilySavedState.Check(Built(Swept(profile)),
+            new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 }, (_, _) => 0, stored);
+
+        Assert.Null(refusal);
+    }
+
+    // The profile is mirrored across its y, or turned counterclockwise from the x of its plane to the y; the plane here has its x
+    // to the side of the path (world x) and its y along the normal of the path (world y). The corner rounded makes the way it is
+    // laid visible.
+    [Theory]
+    [InlineData(false, 0, 1, 0, 0, 1)]
+    [InlineData(true, 0, -1, 0, 0, 1)]
+    [InlineData(false, 1, 0, -1, 1, 0)]
+    [InlineData(false, 2, -1, 0, 0, -1)]
+    [InlineData(false, 3, 0, 1, -1, 0)]
+    public void AMirroredOrTurnedProfileIsLaidSo(bool flipped, int quarters, int xx, int xy, int yx, int yy)
+    {
+        var records = Swept(RoundedRectangle(), flipped: flipped, angle: quarters * Math.PI / 2);
+
+        var faces = Faces(records, (Width, 2), (Height, 2), (Depth, 0.2));
+
+        double x = 0.1, y = 0.15, r = 0.1, c = r * Math.Cos(Math.PI / 6);
+        (double U, double V)[] drawn =
+            [(-0.1, 0), (0.2, 0), (0.2, y), (x + c, y + r / 2), (x + r / 2, y + c), (x, 0.25), (-0.1, 0.25)];
+        // The cap where the path starts: both its ends are at height 0, the other one to the right.
+        AssertCorners(Assert.Single(faces, face => face.Normal[2] < -0.5 && face.OuterVertices!.All(p => Math.Abs(p[2]) < 1e-9 && p[0] < 0)), 0, 1,
+            [.. drawn.Select(p => (-1 + xx * p.U + xy * p.V, yx * p.U + yy * p.V))]);
+    }
+
+    [Fact]
+    public void ACircleOfALoadedFamilyIsSweptAsTheSameCircleSketchedInPlace()
+    {
+        var sketched = Faces(Round(), (Width, 3), (Height, 4), (Depth, 0.3));
+
+        var loaded = Faces(Swept(Circle()), (Width, 3), (Height, 4), (Depth, 0.3));
+
+        AssertSameFaces(sketched, loaded);
+    }
+
+    // With the points the file stores kept, a circle is cut finer than three chords to the quarter, and no face tag names a curve
+    // of a loaded profile: the faces along the path say how it is cut.
+    [Fact]
+    public void TheArcsOfALoadedProfileAreCutAsItsStoredFacesCutThem()
+    {
+        var model = Built(Swept(Circle()));
+        var sweep = Assert.Single(model.Sweeps);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        double radius = positions[sweep.Arcs![0][0]!.Value.Radius];
+        var fine = sweep with
+        {
+            Arcs = [.. sweep.Arcs.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(arc => (FamilyArcSegment?)(arc!.Value with { Facets = 14 }))])],
+        };
+        List<GeoFace> Stored(FamilySweep cut)
+        {
+            var faces = FamilySweepBuilder.Faces(cut, positions);
+            foreach (var face in faces)
+            {
+                face.RenderStyleId = 7;
+                if (face.OuterVertices!.Count == 4) face.Surface = LegOfPi(face, radius);
+            }
+            return faces;
+        }
+        var stored = Stored(fine);
+        string? Refused(IReadOnlyList<GeoFace> faces, out FamilyModel? cut)
+        {
+            (cut, _, var refusal) = FamilySavedState.Reproduce(model,
+                new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 }, (_, _) => 0,
+                new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = faces });
+            return refusal?.Detail;
+        }
+
+        Assert.Null(Refused(stored, out var read));
+        Assert.All(Assert.Single(read!.Sweeps).Arcs![0], arc => Assert.Equal(14, arc!.Value.Facets));
+        // The same with the end faces stored looking into the solid.
+        Assert.Null(Refused(Stored(fine with { CapsTurned = true }), out _));
+        // Rows along the path that are not cut alike do not say how the ends are cut: here one row lacks a facet inside it.
+        var inside = stored.Where(face => face.Surface != null).ElementAt(1);
+        Assert.NotNull(Refused([.. stored.Where(face => face != inside)], out _));
+    }
+
+    // The cylinder about the segment of the path of Pi() that the facet of a circle on it is on.
+    private static RvtIO.Internal.ExactSurface LegOfPi(GeoFace face, double radius)
+    {
+        (double[] Origin, double[] X, double[] Y, double[] Z)[] legs =
+        [
+            ([-1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]), ([0, 0, 2], [0, 1, 0], [0, 0, 1], [1, 0, 0]),
+            ([1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]),
+        ];
+        var leg = legs.Single(leg => face.OuterVertices!.All(corner =>
+        {
+            var from = corner.Zip(leg.Origin, (at, origin) => at - origin).ToArray();
+            double along = from.Zip(leg.Z, (a, b) => a * b).Sum();
+            return Math.Abs(Math.Sqrt(from.Sum(a => a * a) - along * along) - radius) < 1e-9;
+        }));
+        return RvtIO.Internal.ExactSurface.Cylinder(leg.Origin, leg.X, leg.Y, leg.Z, radius)!;
+    }
+
+    // Along one arc the profile may stand anywhere on it, and along an arc only the arcs of a profile are carried.
+    [Fact]
+    public void AProfileOfALoadedFamilyIsCarriedRoundAnArcFromWhereverOnItItStands()
+    {
+        var turned = Turned();
+        var sweep = turned.Sweeps![0];
+        var held = turned with
+        {
+            Lines = [.. turned.Lines.Where(line => line.SketchId != 70)],
+            Joints = [.. turned.Joints.Where(joint => joint.LineId > 0)],
+            Constraints = [.. turned.Constraints.Where(constraint => constraint.SketchId != 70)],
+            Dimensions = [.. turned.Dimensions.Where(dimension => dimension.Id is not (84 or 86))],
+            RadialDimensions = [.. turned.RadialDimensions!.Where(radial => radial.Id != 91)],
+            Referrers = [.. turned.Referrers.Where(referrer => referrer.RecordId is not (81 or 82 or 90 or 91) && referrer.TargetId != 70)],
+            Sweeps = [sweep with
+            {
+                ProfileSketchId = 0, Loops = [], ProfilePlanes = [sweep.ProfilePlanes[0]], SideFaces = new Dictionary<int, FamilySideFace>(),
+                Loaded = Circle() with { Origin = sweep.ProfileOrigin },
+            }],
+        };
+        (long, double)[] values = [(Width, 2), (Height, 2), (Depth, 0.2), (Bend, 0.5), (SweepAngle, 1.0)];
+        var expected = Faces(held, values);
+
+        AssertSameFaces(expected, Faces(Slid(held, Math.PI * 3 / 4), values));
+        // The profile has no sketch here (0), which lines of no sketch have too: the move leaves those where they are.
+        var loose = new FamilySketchLine(99, 0, true, [1, 2, 3], [4, 5, 6]);
+        var slid = Slid(held, Math.PI * 3 / 4);
+        var moved = FamilyProfileSlide.Apply(slid with { Lines = [.. slid.Lines, loose] }, out _);
+        Assert.NotEqual(slid.Sweeps![0].ProfileOrigin, moved.Sweeps![0].ProfileOrigin);
+        Assert.Same(loose, moved.Lines[^1]);
+        AssertRefused(held with { Sweeps = [held.Sweeps![0] with { Loaded = Rectangle() with { Origin = sweep.ProfileOrigin } }] },
+            "unsupported-construct", "profile of 50 along an arc");
+    }
+
+    // A length of the profile the host does not drive keeps the value the host holds for it, whatever a formula of the profile
+    // gives it, as long as the host drives nothing the formula could follow.
+    [Fact]
+    public void ALengthTheHostDoesNotDriveStaysAsTheHostHoldsIt()
+    {
+        var profile = Rectangle() with { Parameters = new Dictionary<long, long>() };
+        profile = profile with { Records = profile.Records with { FormulaParameterIds = new HashSet<long> { Thickness } } };
+
+        var faces = Faces(Swept(profile), (Width, 3), (Height, 4), (Depth, 0.7));
+
+        AssertSameFaces(Faces(Pi(), (Width, 3), (Height, 4), (Depth, 0.2)), faces);
+    }
+
+    // A round profile gives its radius by a formula of its diameter, and the host drives the radius: the value of the host is
+    // what is drawn, the formula being worked backwards for the diameter.
+    [Theory]
+    [InlineData(Inside)]
+    [InlineData(Thickness)] // a length the circle does not use
+    public void ALengthTheHostDrivesIsDrawnWhateverFormulaTheProfileHasForIt(long formula)
+    {
+        var circle = Circle();
+        var with = circle with { Records = circle.Records with { FormulaParameterIds = new HashSet<long> { formula } } };
+
+        AssertSameFaces(Faces(Swept(circle), (Width, 3), (Height, 4), (Depth, 0.3)), Faces(Swept(with), (Width, 3), (Height, 4), (Depth, 0.3)));
+    }
+
+    // A line of a profile family is the shape itself: what a parameter that hides it does to the sweep is not known.
+    [Fact]
+    public void AParameterThatShowsALineOfALoadedProfileIsNotComputed()
+    {
+        var profile = Rectangle();
+        profile = profile with
+        {
+            Records = profile.Records with { Associations = [new(41, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 201)] },
+        };
+
+        AssertRefused(Swept(profile), "unsupported-construct", "association -1006205 of element 41");
+    }
+
+    [Theory]
+    [InlineData(Inside)]     // the host drives what a formula of the profile gives
+    [InlineData(Thickness)] // a formula that may follow what the host drives
+    public void AFormulaOfTheProfileThatTheHostCouldChangeIsNotComputed(long driven)
+    {
+        var profile = Rectangle();
+        profile = profile with { Records = profile.Records with { FormulaParameterIds = new HashSet<long> { driven } } };
+
+        AssertRefused(Swept(profile), "unsupported-construct", "formula");
+    }
+
+    // Two parameters of the profile that the host drives, and a formula that gives one of them: which value Revit keeps for
+    // what they share is not known.
+    [Fact]
+    public void AFormulaForOneOfSeveralParametersTheHostDrivesIsNotComputed()
+    {
+        var rectangle = Rectangle();
+        var both = rectangle with
+        {
+            Parameters = new Dictionary<long, long> { [Inside] = Depth, [Thickness] = Height },
+            Records = rectangle.Records with { FormulaParameterIds = new HashSet<long> { Inside } },
+        };
+
+        AssertRefused(Swept(both), "unsupported-construct", "formula");
+    }
+
+    [Fact]
+    public void AProfileThatIsNotReadOrNotPlacedOnThePathIsRefused()
+    {
+        var rectangle = Rectangle();
+
+        AssertRefused(Swept(rectangle, flipped: true, angle: Math.PI / 2), "unsupported-construct", "profile of 50");
+        AssertRefused(Swept(rectangle, angle: 0.5), "unsupported-construct", "profile of 50");
+        AssertRefused(Swept(rectangle with { Origin = [-0.5, 0, 1] }), "unsupported-construct", "profile of 50");
+        AssertRefused(Swept(rectangle with { PlaneX = [0, 0, 1] }), "unsupported-construct", "profile of 50");
+        AssertRefused(Swept(rectangle with { Values = new Dictionary<long, double> { [Inside] = 0.2 } }), "unsupported-construct",
+            "profile of 50");
+        AssertRefused(Swept(rectangle with { Records = rectangle.Records with { UnsupportedContent = ["curve 41"] } }),
+            "unsupported-construct", "curve 41");
+        // The origin of a profile family is where the planes that define it cross; one drawn elsewhere is not read.
+        AssertRefused(Swept(rectangle with
+        {
+            Records = rectangle.Records with
+            {
+                Planes = [.. rectangle.Records.Planes, new(9, "RefPlane", 12, [0.5, 0, 0], [1, 0, 0], DefinesOrigin: true)],
+            },
+        }), "unsupported-construct", "profile of 50");
+        AssertRefused(Swept(rectangle with
+        {
+            Records = rectangle.Records with
+            {
+                Planes = [.. rectangle.Records.Planes, new(9, "RefPlane", 12, [0, 0, 0], [0.6, 0.8, 0], DefinesOrigin: true)],
+            },
+        }), "unsupported-construct", "profile of 50");
+        // Off the plane of the path, and values that turn the loop inside out.
+        AssertRefused(Swept(rectangle with { Origin = [-1, 0.5, 1] }), "unsupported-construct", "profile of 50");
+        AssertRefused(Swept(rectangle with { Values = new Dictionary<long, double> { [Inside] = -0.2, [Thickness] = 0.25 } }),
+            "unsupported-construct", "degenerate-geometry");
+        var swept = Swept(rectangle);
+        var sweep = swept.Sweeps![0];
+        AssertRefused(swept with { Sweeps = [sweep with { ProfilePlanes = [.. sweep.ProfilePlanes, sweep.ProfilePlanes[0] with { ElementId = 81 }] }] },
+            "unsupported-construct", "profile planes of 50");
+    }
+
+    private static void AssertSameFaces(IReadOnlyList<GeoFace> expected, IReadOnlyList<GeoFace> actual)
+    {
+        Assert.Equal(expected.Count, actual.Count);
+        var left = actual.ToList();
+        foreach (var face in expected)
+        {
+            int found = left.FindIndex(candidate => FamilySavedState.SameShape(face, candidate));
+            Assert.True(found >= 0, $"no face with normal {string.Join(" ", face.Normal)} through "
+                + string.Join(" ", face.OuterVertices!.Select(p => $"({p[0]:0.###} {p[1]:0.###} {p[2]:0.###})")));
+            left.RemoveAt(found);
+        }
+    }
+}
+
+/// <summary>The sweep of <see cref="SyntheticSweep.Pi"/> with its profile drawn by a profile family: the origin of the drawing
+/// goes to the middle of the left side of the path, its x to the side and its y along the normal of the path.</summary>
+internal static class SyntheticLoadedProfile
+{
+    /// <summary>Parameters of the profile family: how far the profile reaches inside the path (the host drives it with its
+    /// depth) and how thick it is (the host leaves it).</summary>
+    public const long Inside = 201, Thickness = 202;
+
+    public static FamilyRecords Swept(FamilyLoadedProfile profile, bool flipped = false, double angle = 0)
+    {
+        var pi = Pi();
+        var sweep = pi.Sweeps![0];
+        return pi with
+        {
+            Lines = [.. pi.Lines.Where(line => line.SketchId == 60)],
+            Joints = [.. pi.Joints.Where(joint => joint.LineId < 70)],
+            Constraints = [new(60, "VarSketchPPConstrObj")],
+            Dimensions = [.. pi.Dimensions.Where(dimension => dimension.Id < 80)],
+            Referrers = [.. pi.Referrers.Where(referrer => referrer.RecordId is not (81 or 82 or 90) && referrer.TargetId != 70)],
+            Sweeps = [sweep with
+            {
+                ProfileSketchId = 0, ProfileOrigin = profile.Origin, Loops = [],
+                ProfilePlanes = [new(80, "ProfileRefPlane", 12, profile.Origin, [0, 0, 1])],
+                SideFaces = new Dictionary<int, FamilySideFace>(),
+                Loaded = profile with { Flipped = flipped, Angle = angle },
+            }],
+        };
+    }
+
+    /// <summary>From 0.1 outside the origin to <see cref="Inside"/> inside it, <see cref="Thickness"/> thick: drawn 0.15 and 0.3,
+    /// given 0.2 and 0.25 by the host.</summary>
+    public static FamilyLoadedProfile Rectangle() => Profile(
+        [
+            Straight(41, -0.1, 0, 0.15, 0), Straight(42, 0.15, 0, 0.15, 0.3), Straight(43, 0.15, 0.3, -0.1, 0.3),
+            Straight(44, -0.1, 0.3, -0.1, 0),
+        ],
+        [new(41, 1, 42, 0), new(42, 1, 43, 0), new(43, 1, 44, 0), new(44, 1, 41, 0)],
+        [new(40, "VarSketchPPConstrObj"), new(40, "VarSketchHorVerConstrObj")],
+        [
+            SyntheticFamily.Alignment(31, 1, (4, 0, -1), (41, 0, -1)),
+            SyntheticFamily.Linear(32, 0, 8, [(1, 0, -1), (42, 0, -1)], [0], [Inside], [0.15]),
+            SyntheticFamily.Linear(33, 0, 12, [(44, 0, -1), (1, 0, -1)], [1], [-1], [0.1]),
+            SyntheticFamily.Linear(34, 1, 8, [(41, 0, -1), (43, 0, -1)], [0], [Thickness], [0.3]),
+        ],
+        [(41, false), (42, false), (43, false), (44, false)],
+        new() { [Inside] = 0.2, [Thickness] = 0.25 });
+
+    /// <summary>The rectangle 0.25 thick and reaching 0.2, with its upper inner corner rounded by a quarter of radius 0.1.</summary>
+    public static FamilyLoadedProfile RoundedRectangle()
+    {
+        var arc = new FamilyArc([0.1, 0.15, 0], [1, 0, 0], [0, 1, 0], 0.1, 0, Math.PI / 2);
+        return Profile(
+            [
+                Straight(41, -0.1, 0, 0.2, 0), Straight(42, 0.2, 0, 0.2, 0.15), new(45, 40, false, [0.2, 0.15, 0], [0.1, 0.25, 0], arc),
+                Straight(43, 0.1, 0.25, -0.1, 0.25), Straight(44, -0.1, 0.25, -0.1, 0),
+            ],
+            [new(41, 1, 42, 0), new(42, 1, 45, 0), new(45, 1, 43, 0), new(43, 1, 44, 0), new(44, 1, 41, 0)],
+            [new(40, "VarSketchPPConstrObj"), new(40, "VarSketchHorVerConstrObj"), new(40, "VarSketchArcEndAngleConstrObj")],
+            [
+                SyntheticFamily.Alignment(31, 1, (4, 0, -1), (41, 0, -1)),
+                SyntheticFamily.Linear(32, 0, 8, [(1, 0, -1), (42, 0, -1)], [0], [Inside], [0.2]),
+                SyntheticFamily.Linear(33, 0, 12, [(44, 0, -1), (1, 0, -1)], [1], [-1], [0.1]),
+                SyntheticFamily.Linear(34, 1, 8, [(41, 0, -1), (43, 0, -1)], [0], [Thickness], [0.25]),
+                // The corner follows the inner side: each end of the arc is 0.1 from the side across it.
+                SyntheticFamily.Linear(35, 0, 12, [(45, 0, 1), (42, 0, -1)], [1], [-1], [0.1]),
+                SyntheticFamily.Linear(36, 1, 12, [(45, 0, 0), (43, 0, -1)], [1], [-1], [0.1]),
+            ],
+            [(41, false), (42, false), (45, false), (43, false), (44, false)],
+            new() { [Inside] = 0.2, [Thickness] = 0.25 },
+            [new(40, 45, 0), new(40, 45, 1)], [new(37, new(45, 0, -1), -1, 0.1, 12, 1, false, 0)]);
+    }
+
+    /// <summary>A circle about the origin as a file has it, one closed arc and its two halves; the host drives its diameter.</summary>
+    public static FamilyLoadedProfile Circle()
+    {
+        FamilyArc Half(double from) => new([0, 0, 0], [1, 0, 0], [0, 1, 0], 0.075, from, from + Math.PI);
+        double[] East = [0.075, 0, 0], West = [-0.075, 0, 0];
+        return Profile(
+            [
+                new(47, 40, false, East, East, Half(0) with { EndAngle = 0 }),
+                new(-1, 40, false, East, West, Half(0), 47), new(-2, 40, false, West, East, Half(Math.PI), 47),
+            ],
+            [new(-1, 1, -2, 0), new(-2, 1, -1, 0)],
+            [new(40, "VarSketchPPConstrObj")],
+            [SyntheticFamily.Alignment(31, 1, (4, 0, -1), (47, 1, -1)), SyntheticFamily.Alignment(32, 0, (1, 0, -1), (47, 1, -1))],
+            [(-1, false), (-2, false)],
+            new() { [Inside] = 0.2 },
+            radials: [new(37, new(47, 0, -1), Inside, 0.15, 12, 0, false, 9)]);
+    }
+
+    private static FamilySketchLine Straight(int id, double x1, double y1, double x2, double y2) =>
+        new(id, 40, true, [x1, y1, 0], [x2, y2, 0]);
+
+    private static FamilyLoadedProfile Profile(FamilySketchLine[] lines, FamilySketchJoint[] joints, FamilySketchConstraint[] constraints,
+        FamilyDimensionRecord[] dimensions, (int Line, bool Reversed)[] loop, Dictionary<long, double> values,
+        FamilyArcEndAngle[]? endAngles = null, FamilyRadialDimension[]? radials = null)
+    {
+        var records = new FamilyRecords(dimensions, lines, joints, constraints,
+            [new(1, "RefPlane", 1, [0, 0, 0], [1, 0, 0]), new(4, "RefPlane", 4, [0, 0, 0], [0, 1, 0])], [],
+            [new(40, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", lines[0].Id)],
+            [], new HashSet<long>(), [], radials, endAngles);
+        return new(records, 40, [[.. loop.Select(curve => new FamilyProfileCurve(curve.Line, curve.Reversed))]],
+            [-1, 0, 1], [1, 0, 0], [0, 1, 0], false, 0, new Dictionary<long, long> { [Inside] = Depth }, values);
+    }
+}

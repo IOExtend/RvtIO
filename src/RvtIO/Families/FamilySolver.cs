@@ -59,6 +59,7 @@ internal static class FamilySolver
         var undetermined = model.Extrusions.Where(extrusion => !UsedBy(extrusion).All(Determined))
             .Select(extrusion => (long)extrusion.ElementId)
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
+            .Concat(model.Sweeps.Where(sweep => !UsedBy(sweep).All(Determined)).Select(sweep => (long)sweep.ElementId))
             .Concat(model.Placements.Where(placement => !placement.Origin.All(Determined)).Select(placement => (long)placement.ElementId))
             .ToList();
         if (undetermined.Count > 0) return Refused("underdetermined", undetermined);
@@ -110,6 +111,36 @@ internal static class FamilySolver
         }
         yield return revolution.PlanePosition;
         yield return revolution.AxisPosition;
+    }
+
+    // The path of a sweep is used whole, the corners of its profile but for the coordinate along the segment it is drawn on.
+    private static IEnumerable<int> UsedBy(FamilySweep sweep)
+    {
+        foreach (var corner in sweep.Path)
+        {
+            yield return corner.X;
+            yield return corner.Y;
+            yield return corner.Z;
+        }
+        foreach (int radius in sweep.Bends.Where(radius => radius >= 0)) yield return radius;
+        if (sweep.Turn is { } turn)
+        {
+            yield return turn.Radius;
+            yield return turn.Angle;
+        }
+        int along = sweep.Steps[sweep.On].Axis;
+        foreach (var vertex in sweep.Loops.SelectMany(loop => loop).Concat(sweep.Gaps.SelectMany(gap => new[] { gap.First, gap.Second })))
+        {
+            if (along != 0) yield return vertex.X;
+            if (along != 1) yield return vertex.Y;
+            if (along != 2) yield return vertex.Z;
+        }
+        foreach (var arc in (sweep.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
+        {
+            yield return arc.CenterU;
+            yield return arc.CenterV;
+            yield return arc.Radius;
+        }
     }
 
     private static FamilySolution Refused(string code, IEnumerable<long> ids) => new(null, new(code,

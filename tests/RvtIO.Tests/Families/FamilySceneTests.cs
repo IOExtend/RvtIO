@@ -291,6 +291,48 @@ public sealed class FamilySceneTests
         Assert.Equal("underdetermined", types[2].Refusal!.Code);
     }
 
+    // An instance of a loaded family that is not computed and that the file stores no faces for: a type that hides it draws
+    // nothing of it, so only the types that show it are refused. One the saved type shows cannot be left out of any type.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInstanceThatIsNotComputedRefusesOnlyTheTypesThatShowIt(bool shownWhenSaved)
+    {
+        const int Sign = 60, SignSymbol = 61;
+        var records = SyntheticFamily.Leaf() with
+        {
+            Instances = [new FamilyInstanceRecord(Sign, SignSymbol, SignSymbol, [1.5, 0.25, 2], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                -1, Shown: true)],
+            Symbols = [new FamilySymbolRecord(SignSymbol, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+            Associations = [Visibility(Sign)],
+        };
+        var info = Computed([Type("A", 3, YesNo(shownWhenSaved)), Type("B", 4, YesNo(false)), Type("C", 4, YesNo(true))],
+            records, others: new FamilyElementFacts(Sign, "FamilyInstance", true, true, false, true, !shownWhenSaved));
+        // A loaded family of two types is not computed.
+        var loaded = new FamilyData { Elements = [], Types = Types(0, "a", "b") };
+        info.Family = new FamilyData
+        {
+            Elements = info.Family!.Elements, Types = info.Family.Types, Records = info.Family.Records,
+            Nested = [new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long>()), loaded,
+                new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>(), []))],
+        };
+        var document = RvtDocument.FromInfo(info);
+
+        var hides = ElementMeshes.ComputeFamilyType(document, 1);
+        var shows = ElementMeshes.ComputeFamilyType(document, 2);
+
+        Assert.Equal("unsupported-construct", shows.Refusal!.Code);
+        Assert.Contains("2 types", shows.Refusal.Detail);
+        if (shownWhenSaved)
+        {
+            Assert.Equal(shows.Refusal, hides.Refusal);
+            return;
+        }
+        Assert.True(hides.Refusal == null, hides.Refusal?.Detail);
+        Assert.Empty(Assert.Single(hides.Elements!, element => element.ElementId == Sign).Meshes);
+        Assert.NotEmpty(Assert.Single(hides.Elements!, element => element.ElementId == Extrusion).Meshes);
+    }
+
     [Fact]
     public void MaterialFollowsTheType()
     {

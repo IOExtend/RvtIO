@@ -9,7 +9,7 @@ internal static class FamilyExtrusionBuilder
     /// <summary>A side face per segment (per flat piece of an arc) and, for every loop that is not a hole, a face at each end with its holes. A loop
     /// inside an odd number of others is a hole. Normals point out of the solid; <paramref name="material"/> gives the
     /// material of each face. With <paramref name="facetsPerTurn"/> above 0 the arcs are cut into facets of a circle of that many
-    /// (see <see cref="FamilyContourChecks.Outlines"/>): the shape to show, where the facets of the file are the shape to compare.</summary>
+    /// (see <see cref="FamilyContourChecks.Between"/>): the shape to show, where the facets of the file are the shape to compare.</summary>
     public static List<GeoFace> Faces(FamilyExtrusion extrusion, IReadOnlyList<double> positions,
         Func<FamilyFaceKey, int> material, int facetsPerTurn = 0)
     {

@@ -1,7 +1,8 @@
 // Computes the types of a Revit family in a page from the data RvtIO describes the family with. It is the twin of the C# of
 // RvtIO: ElementMeshes.ComputeShape and AppendFace, FamilySolver, FamilyContourChecks, FamilyExtrusionBuilder,
-// FamilyRevolutionBuilder, FamilyNested and GeTess. A change there is made here too: FamilyTypeProgramTests runs both on the
-// same families and compares the refusals, the materials, the triangles and the corners.
+// FamilyRevolutionBuilder, FamilySweepBuilder, FamilyNested and GeTess. A change there is made here too:
+// FamilyTypeProgramTests runs both on the same families and compares the refusals, the materials, the triangles and the
+// corners.
 (() => {
   'use strict';
 
@@ -16,6 +17,7 @@
   const refusal = (code, detail) => ({ refusal: { code, detail: String(detail) } });
   const refusalOfIds = (code, ids) => refusal(code, [...new Set(ids)].sort((a, b) => a - b).join(', '));
   const keyOf = (kind, loop, segment) => `${kind} ${loop} ${segment}`;
+  const SWEEP_KEY = keyOf(SIDE, -1, -1); // every face of a sweep is of one style
   const isShown = (parameter, values) => parameter === null || (values.has(parameter) && values.get(parameter) !== 0);
 
   // ---- The relations (FamilySolver): the coefficients are eliminated as fractions of whole numbers.
@@ -74,6 +76,20 @@
     used.push(revolution.planePosition, revolution.axisPosition);
     return used;
   };
+  // The path whole, the corners of the profile but for the coordinate along the segment it is drawn on.
+  const usedBySweep = (sweep) => {
+    const used = sweep.path.flat();
+    for (const radius of sweep.bends ?? []) if (radius >= 0) used.push(radius);
+    if (sweep.turn) used.push(sweep.turn.radius, sweep.turn.angle);
+    const along = sweep.steps[sweep.on][0];
+    for (const vertex of [...sweep.loops.flat(), ...sweep.gaps.flat()]) {
+      for (let axis = 0; axis < 3; axis++) if (axis !== along) used.push(vertex[axis]);
+    }
+    for (const loop of sweep.arcs ?? []) {
+      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2]);
+    }
+    return used;
+  };
 
   const solve = (model, values) => {
     const targets = [];
@@ -119,6 +135,7 @@
     const undetermined = [
       ...model.extrusions.filter((extrusion) => !usedByExtrusion(extrusion).every(determined)),
       ...model.revolutions.filter((revolution) => !usedByRevolution(revolution).every(determined)),
+      ...model.sweeps.filter((sweep) => !usedBySweep(sweep).every(determined)),
       ...model.placements.filter((placement) => !placement.origin.every(determined)),
     ].map((item) => item.id);
     if (undetermined.length > 0) return refusalOfIds('underdetermined', undetermined);
@@ -154,16 +171,17 @@
     return points;
   };
 
-  const outlines = (extrusion, positions, facetsPerTurn) => {
-    const u = (extrusion.axis + 1) % 3;
-    const v = (extrusion.axis + 2) % 3;
-    return extrusion.loops.map((loop, l) => {
+  // The loops of a profile in the two axes that follow `axis`, the normal of its plane.
+  const outlines = ({ loops, arcs }, axis, positions, facetsPerTurn) => {
+    const u = (axis + 1) % 3;
+    const v = (axis + 2) % 3;
+    return loops.map((loop, l) => {
       const points = [];
       const segments = [];
       for (let i = 0; i < loop.length; i++) {
         points.push([positions[loop[i][u]], positions[loop[i][v]]]);
         segments.push(i);
-        const arc = extrusion.arcs === null ? null : extrusion.arcs[l][i];
+        const arc = arcs === null ? null : arcs[l][i];
         if (arc === null) continue;
         for (const point of between(arc, positions, facetsPerTurn)) {
           points.push(point);
@@ -241,21 +259,23 @@
     return true;
   };
 
-  const extrusionHolds = (extrusion, positions, stored) => {
-    const height = positions[extrusion.end] - positions[extrusion.start];
-    if (!(height > TOLERANCE && Number.isFinite(height))) return false;
-    // A radius that is not above zero is no arc.
-    for (const loop of extrusion.arcs ?? []) {
-      for (const arc of loop) if (arc !== null && !(positions[arc[2]] > TOLERANCE && Number.isFinite(positions[arc[2]]))) return false;
-    }
-    const loops = outlines(extrusion, positions, 0).map((outline) => outline.points);
-    const saved = outlines(extrusion, stored, 0).map((outline) => outline.points);
-    if (loops.some((loop) => loop.length < 3)) return false;
-    return segmentsHold(loops, saved, (s, t) =>
+  // A radius that is not above zero is no arc.
+  const radiiHold = (arcs, positions) => (arcs ?? []).every((loop) =>
+    loop.every((arc) => arc === null || (positions[arc[2]] > TOLERANCE && Number.isFinite(positions[arc[2]]))));
+
+  // Whether the outlines of a profile keep what those of its stored positions have.
+  const outlinesHold = (loops, saved) => loops.every((loop) => loop.length >= 3)
+    && segmentsHold(loops, saved, (s, t) =>
       (cross(s.a, s.b, t.a) * cross(s.a, s.b, t.b) < 0 && cross(t.a, t.b, s.a) * cross(t.a, t.b, s.b) < 0)
       || distance(s.a, t.a, t.b) <= TOLERANCE || distance(s.b, t.a, t.b) <= TOLERANCE
       || distance(t.a, s.a, s.b) <= TOLERANCE || distance(t.b, s.a, s.b) <= TOLERANCE)
-      && sameNesting(loops, saved);
+    && sameNesting(loops, saved);
+
+  const extrusionHolds = (extrusion, positions, stored) => {
+    const height = positions[extrusion.end] - positions[extrusion.start];
+    if (!(height > TOLERANCE && Number.isFinite(height)) || !radiiHold(extrusion.arcs, positions)) return false;
+    return outlinesHold(outlines(extrusion, extrusion.axis, positions, 0).map((outline) => outline.points),
+      outlines(extrusion, extrusion.axis, stored, 0).map((outline) => outline.points));
   };
 
   // ---- Revolutions (FamilyRevolutionBuilder). A corner of a profile is [distance from the axis, position along it].
@@ -321,10 +341,7 @@
   };
 
   const revolutionHolds = (revolution, positions, stored) => {
-    // A radius that is not above zero is no arc.
-    for (const loop of revolution.arcs ?? []) {
-      for (const arc of loop) if (arc !== null && !(positions[arc[2]] > TOLERANCE && Number.isFinite(positions[arc[2]]))) return false;
-    }
+    if (!radiiHold(revolution.arcs, positions)) return false;
     const loops = profileOutlines(revolution, positions, 0).map((outline) => outline.points);
     const saved = profileOutlines(revolution, stored, 0).map((outline) => outline.points);
     if (![...loops, ...saved].every((loop) => loop.every((corner) => Number.isFinite(corner[0]) && Number.isFinite(corner[1])))) {
@@ -335,6 +352,214 @@
     if (side === 0 || loops.some((loop) => loop.some((corner) => corner[0] * side < -TOLERANCE))) return false;
     if (loops.some((loop) => loop.length < 3 || !(Math.abs(areaOfProfile(loop)) > TOLERANCE))) return false;
     return segmentsHold(loops, saved, (s, t) => meet(s.a, s.b, t.a, t.b)) && sameNesting(oneSide(loops, side), oneSide(saved, side));
+  };
+
+  // ---- Sweeps (FamilySweepBuilder). A point of a profile is [a, b]: to the side of the path, and along the normal of the
+  // plane of the path.
+
+  // The axis square to a segment of a path in the plane of the path, and the way along it that a goes.
+  const sideOfStep = (normal, [axis, way]) => [3 - normal - axis, axis === (normal + 1) % 3 ? way : -way];
+
+  const sweepProfile = (sweep, positions, facetsPerTurn) => {
+    const along = sweep.steps[sweep.on][0];
+    const across = 3 - sweep.normal - along;
+    const sideFirst = (along + 1) % 3 === across;
+    const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
+    const origin = positions[sweep.path[sweep.on][across]];
+    return outlines(sweep, along, positions, facetsPerTurn).map(({ points, segments }) => ({
+      points: points.map(([u, v]) => (sideFirst ? [way * (u - origin), v] : [way * (v - origin), u])),
+      segments,
+    }));
+  };
+
+  // The point of the profile at a corner of the path: as far to the side of each segment that meets there as the profile has
+  // it, so that at a mitre it is on both.
+  const sweepPoint = (sweep, positions, corner, [a, b]) => {
+    const point = sweep.path[corner].map((variable) => positions[variable]);
+    point[sweep.normal] = b;
+    const count = sweep.steps.length;
+    // Segment corner - 1 ends there and segment corner starts there.
+    for (const segment of [corner - 1, corner]) {
+      if (!sweep.closed && (segment < 0 || segment >= count)) continue;
+      const [side, way] = sideOfStep(sweep.normal, sweep.steps[(segment + count) % count]);
+      point[side] += way * a;
+    }
+    return point;
+  };
+
+  // The flat facets an arc of the path that turns through angle is cut into: as many as it takes of at most step each, which is
+  // 22.5 degrees when the file has told none (FamilySweepBuilder.Divisions).
+  const DEFAULT_STEP = Math.PI / 8;
+  const ringDivisions = (angle, step) => Math.max(1, Math.ceil(angle / step - 1e-9));
+
+  // The quarter arc that rounds a corner of the path, as the circle its centre line is on (FamilySweepBuilder.Ring), or null: the
+  // corner is where the legs would meet. The unit vectors start and stop run from the centre to where the arc starts and stops, and
+  // a point of the profile at a to the side of the path is radius - q * a from the centre.
+  const bendOf = (sweep, positions, corner) => {
+    const variable = (sweep.bends ?? [])[corner] ?? -1;
+    if (variable < 0) return null;
+    const [before, after] = [sweep.steps[corner - 1], sweep.steps[corner]];
+    const radius = positions[variable];
+    const centre = sweep.path[corner].map((position) => positions[position]);
+    centre[before[0]] -= before[1] * radius;
+    centre[after[0]] += after[1] * radius;
+    const start = [0, 0, 0];
+    const stop = [0, 0, 0];
+    start[after[0]] = -after[1];
+    stop[before[0]] = before[1];
+    return {
+      normal: sweep.normal, centre, radius, start, stop, q: sideOfStep(sweep.normal, before)[1] * after[1], angle: Math.PI / 2,
+    };
+  };
+
+  // The arc that is the whole path, or null (FamilySweepBuilder.TurnRing): it starts where the profile stands, the centre is across
+  // the path from there as turn.centre says, and it turns through the angle of its variable.
+  const turnOf = (sweep, positions) => {
+    if (!sweep.turn) return null;
+    const [leaves, vertex, turn] = [sweep.steps[0], sweep.path[0], sweep.turn];
+    const radius = positions[turn.radius];
+    const centre = vertex.map((position) => positions[position]);
+    centre[turn.centre[0]] += turn.centre[1] * radius;
+    const start = [0, 0, 0];
+    const stop = [0, 0, 0];
+    start[turn.centre[0]] = -turn.centre[1];
+    stop[leaves[0]] = leaves[1];
+    return {
+      normal: sweep.normal, centre, radius, start, stop, q: sideOfStep(sweep.normal, leaves)[1] * turn.centre[1],
+      angle: positions[turn.angle],
+    };
+  };
+
+  // The arcs of the path whose profile is carried round: the one that is the whole path, then one for each corner a quarter rounds,
+  // each cut in divisions of the step the sweep has for it (FamilySweepBuilder.Rings).
+  const ringsOf = (sweep, positions) => {
+    const rings = [];
+    const turned = turnOf(sweep, positions);
+    if (turned !== null) rings.push(turned);
+    for (let corner = 0; corner < (sweep.bends ?? []).length; corner++) {
+      const ring = bendOf(sweep, positions, corner);
+      if (ring !== null) rings.push(ring);
+    }
+    rings.forEach((ring, index) => { ring.step = (sweep.ringSteps ?? [])[index] ?? DEFAULT_STEP; });
+    return rings;
+  };
+
+  // The direction an arc runs in at the angle theta.
+  const ringTangent = (ring, theta) =>
+    [0, 1, 2].map((axis) => -Math.sin(theta) * ring.start[axis] + Math.cos(theta) * ring.stop[axis]);
+
+  // The point of the profile at the angle theta of an arc (0 where it starts, ring.angle where it stops).
+  const ringPoint = (ring, theta, [a, b]) => {
+    const radial = ring.radius - ring.q * a;
+    const point = [0, 1, 2].map((axis) =>
+      ring.centre[axis] + radial * (Math.cos(theta) * ring.start[axis] + Math.sin(theta) * ring.stop[axis]));
+    point[ring.normal] = b;
+    return point;
+  };
+
+  // The direction out of the solid at the angle theta of a side of the profile whose outward normal in its plane is [a, b].
+  const ringOutward = (ring, theta, a, b) => {
+    const outward = [0, 1, 2].map((axis) => -ring.q * a * (Math.cos(theta) * ring.start[axis] + Math.sin(theta) * ring.stop[axis]));
+    outward[ring.normal] += b;
+    return outward;
+  };
+
+  // How far a leg of the path runs between the arcs that round its ends, or the corners it meets at.
+  const sweepLength = (sweep, positions, segment) => {
+    const [axis, way] = sweep.steps[segment];
+    const next = (segment + 1) % sweep.path.length;
+    const length = (positions[sweep.path[next][axis]] - positions[sweep.path[segment][axis]]) * way;
+    const bends = sweep.bends ?? [];
+    if (bends.length === 0) return length;
+    return length - (bends[segment] >= 0 ? positions[bends[segment]] : 0) - (bends[next] >= 0 ? positions[bends[next]] : 0);
+  };
+
+  // A leg between two arcs that meet, or the one before an arc that starts the path: it has no length and no faces. Nor has the one
+  // step of a path that is an arc and nothing else.
+  const sweepEmpty = (sweep, positions, segment) =>
+    Boolean(sweep.turn) || (sweep.bends ?? []).length > 0 && Math.abs(sweepLength(sweep, positions, segment)) <= TOLERANCE;
+
+  // The point of the profile where a leg of the path starts or stops. At a corner an arc rounds the leg stops (and the next
+  // starts) the radius of the arc short of the corner, square across, and only this leg puts the profile to its side.
+  const sweepEnd = (sweep, positions, segment, start, point) => {
+    const corner = (start ? segment : segment + 1) % sweep.path.length;
+    const bends = sweep.bends ?? [];
+    if (bends.length === 0 || bends[corner] < 0) return sweepPoint(sweep, positions, corner, point);
+    const [axis, way] = sweep.steps[segment];
+    const end = sweep.path[corner].map((variable) => positions[variable]);
+    end[axis] += (start ? 1 : -1) * way * positions[bends[corner]];
+    end[sweep.normal] = point[1];
+    const [side, sideWay] = sideOfStep(sweep.normal, sweep.steps[segment]);
+    end[side] += sideWay * point[0];
+    return end;
+  };
+
+  const sweepHolds = (sweep, positions, stored) => {
+    if (!radiiHold(sweep.arcs, positions)) return false;
+    const along = sweep.steps[sweep.on][0];
+    for (const [first, second] of sweep.gaps) {
+      for (let axis = 0; axis < 3; axis++) {
+        if (axis !== along && !(Math.abs(positions[first[axis]] - positions[second[axis]]) <= TOLERANCE)) return false;
+      }
+    }
+    const profile = sweepProfile(sweep, positions, 0).map((outline) => outline.points);
+    if (!outlinesHold(profile, sweepProfile(sweep, stored, 0).map((outline) => outline.points))) return false;
+
+    // How far the profile reaches is read at its corners and at the quarter points of its arcs, where an arc goes furthest
+    // along an axis: the facets it is cut into may stop short of that. An arc is [u, v, radius, way, start, quarters, facets].
+    const quartered = sweep.arcs === null ? sweep
+      : { ...sweep, arcs: sweep.arcs.map((loop) => loop.map((arc) => (arc === null ? null : [...arc.slice(0, 6), arc[5]]))) };
+    const points = sweepProfile(quartered, positions, 0).flatMap((outline) => outline.points);
+
+    // An arc of the path has a radius, and no point of the profile is further from its centre than that. One that turns through
+    // an angle of a type turns some, and no more than half a turn: past that the torus meets itself.
+    const bends = sweep.bends ?? [];
+    for (const ring of ringsOf(sweep, positions)) {
+      if (!(ring.radius > TOLERANCE && Number.isFinite(ring.radius))
+        || !(ring.angle > TOLERANCE && ring.angle <= Math.PI + TOLERANCE)
+        || points.some(([a]) => !(ring.radius - ring.q * a > TOLERANCE))) return false;
+    }
+    // The path of an arc that is all of it has no legs.
+    if (sweep.turn) return true;
+    const boxes = [];
+    for (let segment = 0; segment < sweep.steps.length; segment++) {
+      const [axis, way] = sweep.steps[segment];
+      const [side] = sideOfStep(sweep.normal, sweep.steps[segment]);
+      const goes = (from, to) => (to - from) * way > TOLERANCE;
+      // A leg that no line of the file is, the rest of the way to the corner of an arc, stays as long as the arc leaves it.
+      const length = sweepLength(sweep, positions, segment);
+      if (bends.length > 0 && Math.abs(sweepLength(sweep, stored, segment)) <= TOLERANCE) {
+        if (!(Math.abs(length) <= TOLERANCE)) return false;
+        continue;
+      }
+      // The path itself too: past its mitres a profile to one side reaches forward along a segment turned round.
+      if (!(length > TOLERANCE)) return false;
+      const box = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const point of points) {
+        const from = sweepEnd(sweep, positions, segment, true, point);
+        const to = sweepEnd(sweep, positions, segment, false, point);
+        if (!goes(from[axis], to[axis])) return false;
+        for (const end of [from, to]) {
+          box[0] = Math.min(box[0], end[axis]);
+          box[1] = Math.min(box[1], end[side]);
+          box[2] = Math.max(box[2], end[axis]);
+          box[3] = Math.max(box[3], end[side]);
+        }
+      }
+      // In the order of the axes of the plane of the path, the same for every segment.
+      boxes.push({ segment, box: axis === (sweep.normal + 1) % 3 ? box : [box[1], box[0], box[3], box[2]] });
+    }
+    // Two legs are neighbours only when no leg lies between them, the ones of no length that arcs leave out not counting.
+    for (let first = 0; first < boxes.length; first++) {
+      for (let second = first + 1; second < boxes.length; second++) {
+        if (boxes[second].segment - boxes[first].segment < 2) continue;
+        if (sweep.closed && boxes[first].segment === 0 && boxes[second].segment === sweep.steps.length - 1) continue;
+        const a = boxes[first].box;
+        const b = boxes[second].box;
+        if (a[0] <= b[2] + TOLERANCE && b[0] <= a[2] + TOLERANCE && a[1] <= b[3] + TOLERANCE && b[1] <= a[3] + TOLERANCE) return false;
+      }
+    }
+    return true;
   };
 
   const check = (model, positions, values) => {
@@ -351,13 +576,16 @@
     for (const revolution of model.revolutions) {
       if (!revolutionHolds(revolution, positions, model.stored)) return refusal('degenerate-geometry', revolution.id);
     }
+    for (const sweep of model.sweeps) {
+      if (!sweepHolds(sweep, positions, model.stored)) return refusal('degenerate-geometry', sweep.id);
+    }
     return null;
   };
 
   // ---- Faces. A face is { key, outer, inner, normal }; a corner is [x, y, z].
 
   const extrusionFaces = (extrusion, positions, facetsPerTurn) => {
-    const shapes = outlines(extrusion, positions, facetsPerTurn);
+    const shapes = outlines(extrusion, extrusion.axis, positions, facetsPerTurn);
     const loops = shapes.map((shape) => shape.points);
     const inside = nesting(loops);
     const depth = loops.map((_, loop) => inside.filter((row) => row[loop]).length);
@@ -527,6 +755,155 @@
     }
     return faces;
   };
+
+  // ---- The faces of a sweep (FamilySweepBuilder).
+
+  const samePoint = (a, b) =>
+    Math.abs(a[0] - b[0]) <= TOLERANCE && Math.abs(a[1] - b[1]) <= TOLERANCE && Math.abs(a[2] - b[2]) <= TOLERANCE;
+
+  // The faces that pieces of one plane make: the sides two of them share, run both ways, go, and what is left runs round the
+  // faces and their holes.
+  const joinedFaces = ({ axis, way, pieces }) => {
+    const sides = [];
+    for (const piece of pieces) {
+      for (let i = 0; i < piece.length; i++) {
+        const from = piece[i];
+        const to = piece[(i + 1) % piece.length];
+        const back = sides.findIndex(([start, end]) => samePoint(start, to) && samePoint(end, from));
+        if (back >= 0) sides.splice(back, 1);
+        else sides.push([from, to]);
+      }
+    }
+    const rings = [];
+    while (sides.length > 0) {
+      let [[from, to]] = sides.splice(0, 1);
+      const ring = [from];
+      while (!samePoint(to, ring[0])) {
+        const next = sides.findIndex(([start]) => samePoint(start, to));
+        ring.push(to);
+        [[, to]] = sides.splice(next, 1);
+      }
+      rings.push(ring);
+    }
+    const flat = rings.map((ring) => ring.map((point) => [point[(axis + 1) % 3], point[(axis + 2) % 3]]));
+    const areas = flat.map(areaOfProfile);
+    const inside = nesting(flat);
+    const outer = rings.map((_, ring) => ring).filter((ring) => areas[ring] * way > 0);
+    // A hole is of the smallest face round it.
+    const holeOf = rings.map((_, ring) => ring).filter((ring) => !outer.includes(ring))
+      .map((hole) => [hole, outer.filter((ring) => inside[ring][hole]).sort((a, b) => Math.abs(areas[a]) - Math.abs(areas[b]))[0]]);
+    const normal = [0, 0, 0];
+    normal[axis] = way;
+    return outer.map((ring) => {
+      const holes = holeOf.filter(([, of]) => of === ring).map(([hole]) => rings[hole]);
+      return { key: SWEEP_KEY, outer: rings[ring], inner: holes.length > 0 ? holes : null, normal };
+    });
+  };
+
+  const sweepFaces = (sweep, positions, facetsPerTurn) => {
+    const shapes = sweepProfile(sweep, positions, facetsPerTurn);
+    const inside = nesting(shapes.map((shape) => shape.points));
+    const depth = shapes.map((_, loop) => inside.filter((row) => row[loop]).length);
+    // Outer loops run counter-clockwise and holes clockwise, seen along the segment the profile is drawn on.
+    shapes.forEach(({ points, segments }, loop) => {
+      if (Math.sign(areaOfProfile(points)) === (depth[loop] % 2 === 0 ? 1 : -1)) return;
+      const count = points.length;
+      shapes[loop] = { points: [...points].reverse(), segments: segments.map((_, i) => segments[(2 * count - 2 - i) % count]) };
+    });
+
+    const flat = [];
+    const curved = [];
+    const count = sweep.steps.length;
+    // The end of the path that is an arc and nothing else is where the arc stops, across it.
+    const turned = turnOf(sweep, positions);
+    if (!sweep.closed) {
+      for (const [segment, corner, way] of [[0, 0, -1], [count - 1, count, 1]]) {
+        let normal = [0, 0, 0];
+        normal[sweep.steps[segment][0]] = way * sweep.steps[segment][1];
+        if (turned !== null && way > 0) normal = ringTangent(turned, turned.angle);
+        const ring = (loop) => {
+          const points = shapes[loop].points.map((point) => turned !== null && way > 0
+            ? ringPoint(turned, turned.angle, point) : sweepPoint(sweep, positions, corner, point));
+          if (way < 0) points.reverse();
+          return points;
+        };
+        for (let loop = 0; loop < shapes.length; loop++) {
+          if (depth[loop] % 2 !== 0) continue;
+          const holes = shapes.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1);
+          const outer = ring(loop);
+          const inner = holes.length > 0 ? holes.map(ring) : null;
+          // As the file stores them when capsTurned, looking into the solid: the normal and the way the rings run are the other way round.
+          if (sweep.capsTurned) {
+            flat.push({
+              key: SWEEP_KEY, outer: outer.reverse(), inner: inner === null ? null : inner.map((hole) => hole.reverse()),
+              normal: normal.map((component) => -component),
+            });
+          } else flat.push({ key: SWEEP_KEY, outer, inner, normal });
+        }
+      }
+    }
+
+    const planes = [];
+    for (let segment = 0; segment < count; segment++) {
+      const [side, way] = sideOfStep(sweep.normal, sweep.steps[segment]);
+      if (sweepEmpty(sweep, positions, segment)) continue;
+      shapes.forEach(({ points, segments }, loop) => {
+        for (let i = 0; i < points.length; i++) {
+          const p = points[i];
+          const q = points[(i + 1) % points.length];
+          const a = q[0] - p[0];
+          const b = q[1] - p[1];
+          const length = Math.sqrt(a * a + b * b);
+          const quad = [sweepEnd(sweep, positions, segment, true, p), sweepEnd(sweep, positions, segment, true, q),
+            sweepEnd(sweep, positions, segment, false, q), sweepEnd(sweep, positions, segment, false, p)];
+          if (sweep.arcs !== null && sweep.arcs[loop][segments[i]] !== null) {
+            const normal = [0, 0, 0];
+            normal[side] = way * b / length;
+            normal[sweep.normal] = -a / length;
+            curved.push({ key: SWEEP_KEY, outer: quad, inner: null, normal });
+            continue;
+          }
+          // A line of the profile along one of its axes sweeps a plane across the other.
+          const [axis, facing, at] = Math.abs(b) <= Math.abs(a)
+            ? [sweep.normal, -Math.sign(a), p[1]] : [side, way * Math.sign(b), quad[0][side]];
+          let plane = planes.find((held) => held.axis === axis && held.way === facing && Math.abs(held.at - at) <= TOLERANCE);
+          if (plane === undefined) planes.push(plane = { axis, way: facing, at, pieces: [] });
+          plane.pieces.push(quad);
+        }
+      });
+    }
+    // Round each corner an arc of the path rounds the profile is carried on a quarter turn, in flat facets; along an arc that is the
+    // whole path, as far as it turns, in as many as it takes of at most the step of the arc each.
+    for (const ring of ringsOf(sweep, positions)) {
+      const divisions = ringDivisions(ring.angle, ring.step);
+      shapes.forEach(({ points, segments }, loop) => {
+        for (let i = 0; i < points.length; i++) {
+          const p = points[i];
+          const q = points[(i + 1) % points.length];
+          const a = q[0] - p[0];
+          const b = q[1] - p[1];
+          const length = Math.sqrt(a * a + b * b);
+          // Only the arcs of a profile are carried round an arc: a plane would have to bend with the path.
+          if (sweep.arcs === null || sweep.arcs[loop][segments[i]] === null) throw new Error('A line of a profile along an arc.');
+          for (let division = 0; division < divisions; division++) {
+            const from = ring.angle * division / divisions;
+            const to = ring.angle * (division + 1) / divisions;
+            const quad = [ringPoint(ring, from, p), ringPoint(ring, from, q), ringPoint(ring, to, q), ringPoint(ring, to, p)];
+            // The facet is flat: its normal is the one across its diagonals, turned out of the solid.
+            const across = vectorCross(vectorMinus(quad[2], quad[0]), vectorMinus(quad[3], quad[1]));
+            const outward = ringOutward(ring, (from + to) / 2, b / length, -a / length);
+            const sign = Math.sign(across[0] * outward[0] + across[1] * outward[1] + across[2] * outward[2]);
+            const size = Math.sqrt(across[0] * across[0] + across[1] * across[1] + across[2] * across[2]);
+            curved.push({ key: SWEEP_KEY, outer: quad, inner: null, normal: across.map((component) => sign * component / size) });
+          }
+        }
+      });
+    }
+    return [...flat, ...planes.flatMap(joinedFaces), ...curved];
+  };
+
+  const vectorMinus = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const vectorCross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
   // ---- A loaded family placed in the family (FamilyNested): the point p of it stands at origin + sum of p[c] basis[c].
 
@@ -1268,10 +1645,15 @@
     // The numbers that are not finite are written as their text.
     const data = JSON.parse(json, (key, value) =>
       value === 'NaN' || value === 'Infinity' || value === '-Infinity' ? Number(value) : value);
-    const { model, shapes, facets, scale } = data;
+    const { facets, scale } = data;
+    // Data written before there were sweeps has no list of them, for the family or for one loaded into it.
+    const withSweeps = (written) => ({ ...written, sweeps: written.sweeps ?? [] });
+    const model = withSweeps(data.model);
+    const shapes = data.shapes.map(withSweeps);
     const materials = new Set(data.materials);
     const extrusions = new Map(model.extrusions.map((extrusion) => [extrusion.id, extrusion]));
     const revolutions = new Map(model.revolutions.map((revolution) => [revolution.id, revolution]));
+    const sweeps = new Map(model.sweeps.map((sweep) => [sweep.id, sweep]));
     const combinations = new Map(model.combinations.map((combination) => [combination.id, combination]));
     const placements = new Map(model.placements.map((placement) => [placement.id, placement]));
     // Unpacked once, before the first type.
@@ -1283,15 +1665,16 @@
       const type = data.types[index];
       if (type === undefined) throw new RangeError(`The family has no type ${index}.`);
       const values = mapOf(type.values);
-      for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.placements]) {
+      for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.sweeps, ...model.placements]) {
         if (visibility !== null && !values.has(visibility)) return refusal('underdetermined', visibility);
       }
       const shown = {
         ...model,
         extrusions: model.extrusions.filter((extrusion) => isShown(extrusion.visibility, values)),
         revolutions: model.revolutions.filter((revolution) => isShown(revolution.visibility, values)),
+        sweeps: model.sweeps.filter((sweep) => isShown(sweep.visibility, values)),
       };
-      for (const { material } of [...shown.extrusions, ...shown.revolutions]) {
+      for (const { material } of [...shown.extrusions, ...shown.revolutions, ...shown.sweeps]) {
         if (material !== null && !values.has(material)) return refusal('underdetermined', material);
       }
       const solution = solve(shown, values);
@@ -1300,7 +1683,7 @@
       const degenerate = check(shown, positions, values);
       if (degenerate !== null) return degenerate;
 
-      const shownIds = new Set([...shown.extrusions, ...shown.revolutions].map((form) => form.id));
+      const shownIds = new Set([...shown.extrusions, ...shown.revolutions, ...shown.sweeps].map((form) => form.id));
       const elements = [];
       for (const id of data.elements) {
         const instance = data.nested[id];
@@ -1339,8 +1722,9 @@
           elements.push({ id, meshes });
           continue;
         }
+        // The members of a combination are hidden only with it, so one hidden member is a hidden combination.
         const combination = combinations.get(id);
-        if (combination === undefined && !shownIds.has(id)) {
+        if (combination === undefined ? !shownIds.has(id) : !combination.members.every((part) => shownIds.has(part))) {
           elements.push({ id, meshes: [] });
           continue;
         }
@@ -1348,8 +1732,10 @@
         const faces = [];
         for (const part of combination === undefined ? [id] : combination.members) {
           const extrusion = extrusions.get(part);
-          const form = extrusion ?? revolutions.get(part);
-          const built = extrusion !== undefined ? extrusionFaces(extrusion, positions, facets) : revolutionFaces(form, positions, facets);
+          const sweep = sweeps.get(part);
+          const form = extrusion ?? sweep ?? revolutions.get(part);
+          const build = extrusion !== undefined ? extrusionFaces : sweep !== undefined ? sweepFaces : revolutionFaces;
+          const built = build(form, positions, facets);
           for (const face of built) {
             const stored = data.faces[part]?.[face.key];
             if (stored === undefined) return refusal('degenerate-geometry', part);
