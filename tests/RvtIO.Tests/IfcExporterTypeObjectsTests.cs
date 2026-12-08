@@ -1,5 +1,7 @@
 using RvtIO.Ifc;
+using RvtIO.Internal;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -1626,6 +1628,39 @@ public class IfcExporterTypeObjectsTests
         double area = double.Parse(EntityArgs(ifc, areaId, "IFCQUANTITYAREA")[3],
             System.Globalization.CultureInfo.InvariantCulture);
         Assert.Equal(squareFeet * 0.09290304, area, 6);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExportReadsArchivedParametersWithoutMakingThemResident(bool includeRevitPropertySets)
+    {
+        var product = Product(100, WallCategoryId, "OST_Walls", null, null);
+        product.Parameters.Add(new Parameter
+        {
+            Id = -1001300,
+            StorageType = StorageType.Double,
+            Value = 7.0,
+        });
+        string residentIfc = Export();
+        using var scratch = new MemoryStream();
+        new ElementParameterArchive(new PartitionChunks.Backing(scratch)).Archive(product);
+        var archived = Assert.IsAssignableFrom<Element.IArchivedParameters>(product.ReadParameters);
+
+        Assert.Equal(residentIfc, Export());
+        Assert.Same(archived, product.ReadParameters);
+
+        string Export()
+        {
+            using var output = new StringWriter();
+            var exporter = new IfcExporter(includeRevitPropertySets: includeRevitPropertySets)
+            {
+                Profile = IfcProfile.Current,
+                Timestamp = DateTimeOffset.UnixEpoch,
+            };
+            exporter.Export(new RevitFileInfo { Elements = [product] }, output);
+            return output.ToString();
+        }
     }
 
     private static string LayerUsageDirection(string ifc, int productId)

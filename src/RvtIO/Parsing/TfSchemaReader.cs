@@ -258,7 +258,8 @@ internal static class TfSchemaReader
 
     internal const string JsonFormat = "tf-schema/1";
 
-    private static void Quote(StringBuilder b, string s) => b.Append(JsonSerializer.Serialize(s));
+    private static void Quote(StringBuilder b, string s) =>
+        b.Append('"').Append(JsonEncodedText.Encode(s).ToString()).Append('"');
 
     private static void WriteField(StringBuilder b, SchemaField f)
     {

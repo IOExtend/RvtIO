@@ -8,6 +8,15 @@ API between minor releases.
 
 ### Added
 
+- Read a file with less in managed memory: `RvtReaderOptions.CreatePartitionScratch` and
+  `RvtSceneOptions.CreatePartitionScratch` give the read a stream for the inflated partitions and other intermediate data,
+  and `RvtSceneReader.ReadStream(stream, options, triangleScratch)` keeps the triangle buffers of a scene in a stream as
+  well. The model and the exports are the same as without them.
+- Add `RvtSceneOptions.ReadSourceSceneGeometry`, which reads the scene geometry of a later release by its own class
+  schema without converting the file to the Revit 2022 layout; with it, `RvtSceneOptions.EarlyGeometryPreview` receives a
+  first partial scene. `RvtSceneOptions.MeshProgress` and `RvtReadProgress.GeometryBlocks` report finer progress.
+- Let a host that runs the library in a browser inflate partitions and decode parameters in its own workers, with the
+  `Browser*` members of `RvtFileReader` and `DecodeBrowserParameterBatch`.
 - Write the height and offsets of a verified straight basic wall with `RvtWriter.SetParameters`: Unconnected Height
   (`WALL_USER_HEIGHT_PARAM`), Base Offset (`WALL_BASE_OFFSET`) and, when the top is constrained to a level, Top Offset
   (`WALL_TOP_OFFSET`). The wall body, its cached solid and bounds, and the verified rectangular openings it hosts are
@@ -352,6 +361,10 @@ API between minor releases.
 
 ### Changed
 
+- The compact JSON of a file of a release other than Revit 2022 measures the saved geometry by the class schema of the
+  file in its second read, instead of reading the file converted to the Revit 2022 layout. `rvtio` with several outputs
+  takes these measures from the same second read, instead of from the model of its IFC read. Some curve elements that
+  the converted read did not measure, such as ellipses of a sketch, now have a Length.
 - `RvtWriteResult.RewrittenRecordCount` also counts the partition records of project elements that a write adds or
   removes (three records, header, element and geometry, per element), not only the replaced records.
 - The `RvtIO` package now depends on `BouncyCastle.Cryptography`, which computes the SHA-256 of written streams with
@@ -363,6 +376,10 @@ API between minor releases.
 
 ### Fixed
 
+- A partition of a later release too large to scan for element records as one array (about 2 GiB) no longer leaves the
+  read without categories and native parameters while the diagnostic blames the `ElementHeader` schema: a partition whose
+  framing holds is scanned item by item, and one that cannot be scanned is reported as the reader limit
+  `partition-record-scan`, with only its own elements left without these facts.
 - Print a sheet with a solar study when .NET runs in globalization-invariant mode
   (`DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, usual in containers): the date labels asked for the `en-US` culture, which
   does not exist there, and printing ended with an unhandled `CultureNotFoundException`. The labels read as before.

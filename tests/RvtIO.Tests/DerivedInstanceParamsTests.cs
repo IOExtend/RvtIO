@@ -95,17 +95,39 @@ public class DerivedInstanceParamsTests
         Assert.Null(Value(other, -1002050));
     }
 
-    [Fact]
-    public void TypeElementIdParametersKeepReferenceOrderAndEachInstancesStoredValues()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TypeElementIdParametersKeepReferenceOrderAndEachInstancesStoredValues(bool useArchive)
     {
         var stored = new Element { Id = 10, TypeId = 20, Parameters = [P(501, StorageType.ElementId, 3000)] };
         var empty = new Element { Id = 11, TypeId = 20 };
+        var complete = new Element
+        {
+            Id = 12, TypeId = 20,
+            Parameters = [P(501, StorageType.ElementId, 3000), P(502, StorageType.ElementId, 4000), P(502, StorageType.ElementId, 5000)],
+        };
         var type = new Element { Id = 20, References = [502, 501, 502, 503] };
         var first = new Element { Id = 501, TypeId = 2000, Name = "First" };
         var second = new Element { Id = 502, TypeId = 2000, Name = "Second" };
         var foreign = new Element { Id = 503, TypeId = 2000, Name = "Unverified definition" };
-        var info = new RevitFileInfo { Elements = [stored, empty, type, first, second, foreign, new Element { Id = 2000 }] };
-        var state = new ParsingState();
+        var info = new RevitFileInfo { Elements = [stored, empty, complete, type, first, second, foreign, new Element { Id = 2000 }] };
+
+        using var scratch = new MemoryStream();
+        Action<Element>? archiveParameters = null;
+        if (useArchive)
+        {
+            var archive = new RvtIO.Internal.ElementParameterArchive(new PartitionChunks.Backing(scratch));
+            archive.Archive(stored);
+            archive.Archive(complete);
+            var original = complete.ReadParameters;
+            archiveParameters = element =>
+            {
+                if (ReferenceEquals(element, complete)) Assert.Same(original, element.ReadParameters);
+                archive.Archive(element);
+            };
+        }
+        var state = new ParsingState { ArchiveSceneParameters = archiveParameters };
         state.OwnedElementClassRoots[501] = new(1, 2870);
         state.OwnedElementClassRoots[502] = new(1, 2870);
         state.OwnedElementClassRoots[503] = new(2, 2870);
@@ -116,6 +138,8 @@ public class DerivedInstanceParamsTests
         Assert.Equal([502, 501], empty.Parameters.Select(parameter => parameter.Id));
         Assert.Equal(3000, Value(stored, 501));
         Assert.Equal(2000, Value(empty, 501));
+        Assert.Equal(new[] { 501, 502, 502 }, complete.ReadParameters.Select(parameter => parameter.Id));
+        Assert.Equal(new object?[] { 3000, 4000, 5000 }, complete.ReadParameters.Select(parameter => parameter.Value));
         Assert.NotSame(stored.Parameters[1], empty.Parameters[0]);
         Assert.NotSame(stored.Parameters[1].Definition, empty.Parameters[0].Definition);
     }
@@ -127,6 +151,63 @@ public class DerivedInstanceParamsTests
         level.Parameters.Add(P(-1007101, StorageType.String, name));
         level.Parameters.Add(P(-1006939, StorageType.Double, computationHeight));
         return level;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FamilySymbolRulesKeepValuePrecedenceAndArchiveEachElementOnce(bool useArchive)
+    {
+        var instance = new Element
+        {
+            Id = 10, TypeId = 20, References = [30, 30, 20, 10],
+            Parameters =
+            [
+                P(100002, StorageType.Integer, -1),
+                P(100003, StorageType.Double, 0.0),
+                P(100003, StorageType.String, "Duplicate"),
+                P(100004, StorageType.ElementId, -1),
+                P(100005, StorageType.String, "Stored"),
+            ],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements =
+            [
+                instance,
+                new Element { Id = 700, Category = "OST_Materials" },
+                new Element { Id = 701, Category = "OST_Materials" },
+            ],
+        };
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        if (useArchive) archive.Archive(instance);
+        int stores = 0;
+        var state = new ParsingState { ArchiveSceneParameters = useArchive ? ArchiveElement : null };
+        state.FamilySymbolBlockDoubles[30] = new() { [100003] = 2.5, [100000] = 7.0 };
+        state.FamilySymbolBlockDoubles[20] = new() { [100000] = 9.0 };
+        state.FamilySymbolBlockStrings[20] = new() { [100001] = "Type", [100004] = "-1", [100005] = "Default" };
+        state.FamilySymbolBlockStrings[30] = new() { [100001] = "Instance", [100003] = "Specific" };
+        state.FamilySymbolBlockInts[20] = new() { [100002] = 2 };
+        state.FamilySymbolBlockInts[30] = new() { [100002] = 3, [100003] = 999, [100004] = 999 };
+        state.FamilyParamMaps[30] = new() { [700] = 100004 };
+        state.FamilySymbolBlockElemIds[30] = new() { [100004] = 701 };
+        state.FamilySymbolBlockElemIds[20] = new() { [100004] = 700 };
+
+        ElementBuilder.PropagateFamilySymbolParameters(info, state, new(), info.Elements.ToDictionary(element => element.Id));
+
+        Assert.Equal(useArchive ? 1 : 0, stores);
+        Assert.Equal([100002, 100003, 100003, 100004, 100005, 100000, 100001],
+            instance.ReadParameters.Select(parameter => parameter.Id));
+        Assert.Equal(new object?[] { 3, "Specific", "Duplicate", 701, "Stored", 7.0, "Instance" },
+            instance.ReadParameters.Select(parameter => parameter.Value));
+        Assert.Equal(StorageType.ElementId, instance.ReadParameters[3].StorageType);
+
+        void ArchiveElement(Element element)
+        {
+            if (ReferenceEquals(element, instance)) stores++;
+            archive.Archive(element);
+        }
     }
 
     [Fact]
@@ -144,7 +225,7 @@ public class DerivedInstanceParamsTests
         var onPlane = new Element { Id = 23, SerializedHostId = 30, NativeMasterSymbolId = 4 };
         var info = new RevitFileInfo { Elements = [family, hostedFamily, symbol, hostedSymbol, floor, wall, onFloor, inWall, panel, onPlane] };
 
-        ElementBuilder.ApplyHostIdParam(info, new Dictionary<uint, ushort> { [30] = 3607 });
+        ElementBuilder.ApplyInstancePlacementParameters(info, new Dictionary<uint, ushort> { [30] = 3607 });
 
         Assert.Equal(-1, Value(onFloor, -1002108));
         Assert.Equal(11, Value(inWall, -1002108));
@@ -161,12 +242,60 @@ public class DerivedInstanceParamsTests
         footing.Parameters.Add(P(-1001364, StorageType.Double, 9.0));
         footing.Parameters.Add(P(-1001360, StorageType.Double, 9.0));
 
-        ElementBuilder.ApplyInstanceOriginOffsets(new RevitFileInfo { Elements = [chair, footing] });
+        ElementBuilder.ApplyInstancePlacementParameters(new RevitFileInfo { Elements = [chair, footing] }, null);
 
         Assert.Equal(1.5, Value(chair, -1001364));
         Assert.Equal(-2.0, Value(footing, -1001951));
         Assert.Null(Value(footing, -1001364));
         Assert.Null(Value(footing, -1001360));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlacementParametersUseTheNewHostAndStoreEachInstanceOnce(bool useArchive)
+    {
+        var free = Instance(32, hostBefore: 40);
+        var hosted = Instance(33, hostBefore: -1);
+        hosted.IsCurtainMemberInstance = true;
+        var footing = Instance(34, hostBefore: 40);
+        footing.CategoryId = -2001300;
+        Element[] instances = [free, hosted, footing];
+        var info = new RevitFileInfo
+        {
+            Elements = [.. instances, new Element { Id = 10, FamilyIsHostBased = false },
+                new Element { Id = 11, SymbolFamilyId = 10 }, new Element { Id = 40, Category = "OST_Walls" }, Level(50, 5)],
+        };
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var stored = new List<int>();
+        if (useArchive)
+            foreach (var element in info.Elements) archive.Archive(element);
+
+        ElementBuilder.ApplyInstancePlacementParameters(info, null, archiveParameters: useArchive ? ArchiveElement : null);
+
+        Assert.Equal(useArchive ? new[] { 32, 33, 34 } : Array.Empty<int>(), stored);
+        Assert.Equal(-1, Value(free, -1002108));
+        Assert.Equal(10.0, Value(free, -1001364));
+        Assert.Equal(4.0, Value(free, -1001360));
+        Assert.Equal(40, Value(hosted, -1002108));
+        Assert.Equal(99.0, Value(hosted, -1001360));
+        Assert.Null(Value(footing, -1001360));
+        Assert.Equal(10.0, Value(footing, -1001951));
+
+        void ArchiveElement(Element element)
+        {
+            if (instances.Contains(element)) stored.Add(element.Id);
+            archive.Archive(element);
+        }
+
+        static Element Instance(int id, int hostBefore) => new()
+        {
+            Id = id, NativeMasterSymbolId = 11, SerializedHostId = 40, InstanceOriginZ = 10,
+            Transform = new InstanceTransform { Origin = [0, 0, 9] },
+            Parameters = [P(-1002108, StorageType.ElementId, hostBefore), P(-1001352, StorageType.ElementId, 50),
+                P(-1001364, StorageType.Double, 99.0), P(-1001360, StorageType.Double, 99.0)],
+        };
     }
 
     [Fact]
@@ -355,6 +484,42 @@ public class DerivedInstanceParamsTests
         Assert.Equal("Panelboard : MP-2B", Value(onNamedPanel, -1001363));
         Assert.Null(Value(onUnnamedPanel, -1001363));
         Assert.Null(Value(inWall, -1001363));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HostLabelsUseTheStoredFamilyLevelOfAnExplicitlyUnhostedInstance(bool useStoredLevelHosts)
+    {
+        var names = RvtIO.Lookup.RevitSystemFamilyNames.ForTests(
+            new Dictionary<RvtIO.Lookup.SystemFamilyKind, string>(), null,
+            new Dictionary<RvtIO.Lookup.RevitUiText, string> { [RvtIO.Lookup.RevitUiText.LevelFamily] = "Level" });
+        var level = new Element { Id = 30, IsNativeLevel = true };
+        level.Parameters.Add(P(-1007101, StorageType.String, "Ground"));
+        Element Instance(int id, int? storedHost, int levelId, bool storedAssociation = true, int? associatedLevel = null)
+        {
+            var instance = new Element { Id = id, NativeMasterSymbolId = 7, SerializedHostId = storedHost,
+                ScheduleLevelFromStoredFields = storedAssociation };
+            instance.Parameters.Add(P(-1001352, StorageType.ElementId, levelId));
+            instance.Parameters.Add(P(-1001952, StorageType.ElementId, associatedLevel ?? levelId));
+            return instance;
+        }
+        var free = Instance(1, -1, 30);
+        var noHostRecord = Instance(2, null, 30);
+        var noResolvedLevel = Instance(3, -1, -1);
+        var noStoredAssociation = Instance(4, -1, 30, storedAssociation: false);
+        var scheduleOnly = Instance(5, -1, 30, associatedLevel: 31);
+
+        ElementBuilder.ApplyHostLabels(new RevitFileInfo
+        {
+            Elements = [level, free, noHostRecord, noResolvedLevel, noStoredAssociation, scheduleOnly],
+        }, names, classByElement: null, useStoredLevelHosts: useStoredLevelHosts);
+
+        Assert.Equal(useStoredLevelHosts ? "Level : Ground" : null, Value(free, -1001363));
+        Assert.Null(Value(noHostRecord, -1001363));
+        Assert.Null(Value(noResolvedLevel, -1001363));
+        Assert.Null(Value(noStoredAssociation, -1001363));
+        Assert.Null(Value(scheduleOnly, -1001363));
     }
 
     private static Element Beam(double[][] vertices, (double X, double Y, double Z)? direction, double? coping)
@@ -703,9 +868,10 @@ public class DerivedInstanceParamsTests
         };
         var uncertified = new Element { Id = 5, CategoryId = -2001330, NativeMasterSymbolId = 5, LevelSolidCounts = [1, 1, 1], LevelShells = new SolidQuantities.Shell?[3] };
         var door = new Element { Id = 6, CategoryId = -2000023, NativeMasterSymbolId = 5, LevelSolidCounts = [1, 1, 1], LevelShells = shells };
-        var classes = new Dictionary<uint, ushort> { [1] = 1794, [2] = 1794, [3] = 1829, [4] = 1794, [5] = 1794, [6] = 1794 };
+        var unmeasured = new Element { Id = 7, CategoryId = -2001330, NativeMasterSymbolId = 5 };
+        var classes = new Dictionary<uint, ushort> { [1] = 1794, [2] = 1794, [3] = 1829, [4] = 1794, [5] = 1794, [6] = 1794, [7] = 1794 };
 
-        ElementBuilder.ApplyInstanceQuantities(new RevitFileInfo { Elements = [column, fixture, symbol, coped, uncertified, door] }, classes);
+        ElementBuilder.ApplyInstanceQuantities(new RevitFileInfo { Elements = [column, fixture, symbol, coped, uncertified, door, unmeasured] }, classes);
 
         Assert.Equal(2.0, Value(column, -1012806));
         Assert.Null(Value(column, -1012805));
@@ -715,6 +881,7 @@ public class DerivedInstanceParamsTests
         Assert.Null(Value(coped, -1012806));
         Assert.Null(Value(uncertified, -1012806));
         Assert.Null(Value(door, -1012806));
+        Assert.Null(Value(unmeasured, -1012806));
     }
 
     [Fact]

@@ -29,20 +29,22 @@ public partial class RvtFileReader
     /// <paramref name="elements"/>, the elements of the table, in id order; the others follow in id order. Returns the ids that
     /// were not built.</summary>
     internal static HashSet<uint> BuildReferredToOutsideTheTable(ParsingState state, List<Element> elements,
-        IReadOnlyList<uint> outsideTable, Func<IReadOnlyList<uint>, IEnumerable<Element>> build)
+        IReadOnlyList<uint> outsideTable, Func<IReadOnlyList<uint>, IEnumerable<Element>> build,
+        HashSet<int>? archivedParameterReferences = null)
     {
         var leftOut = outsideTable.ToHashSet();
         var reached = new HashSet<uint>();
         var built = new List<Element>();
         // A definition that exists as a geometry block alone is built after these: what its block places is needed as well.
         var wave = ReachOutsideTheElementTable(state, elements, reached,
-            state.GrepBlocks.Keys.Where(id => !state.ElemTable.ContainsKey(id) && !state.Records.ContainsKey(id)));
+            state.GrepBlocks.Keys.Where(id => !state.ElemTable.ContainsKey(id) && !state.Records.ContainsKey(id)),
+            archivedParameterReferences);
         // An element built here can refer to a record outside the table in its turn.
         while (wave.Where(leftOut.Contains).Order().ToList() is { Count: > 0 } ids)
         {
             int first = built.Count;
             built.AddRange(build(ids));
-            wave = ReachOutsideTheElementTable(state, built.Skip(first).ToList(), reached);
+            wave = ReachOutsideTheElementTable(state, built.Skip(first), reached, archivedParameterReferences: archivedParameterReferences);
         }
         // in the order they have without the option: the elements of the table by id, then the records outside it by id
         static int ById(Element left, Element right) => ((uint)left.Id).CompareTo((uint)right.Id);
@@ -142,12 +144,16 @@ public partial class RvtFileReader
     /// materials its faces name. The reader state of <paramref name="blockOwners"/>, ids that are no elements yet, is followed
     /// the same way: it holds everything an element is created with. Returns the ids this call added.</summary>
     internal static List<uint> ReachOutsideTheElementTable(ParsingState state, IEnumerable<Element> elements, HashSet<uint> reached,
-        IEnumerable<uint>? blockOwners = null)
+        IEnumerable<uint>? blockOwners = null, HashSet<int>? archivedParameterReferences = null)
     {
         var added = new List<uint>();
         var pending = new Queue<uint>();
         // the id whose references are followed
         uint source = 0;
+        Action<long> reachElement = Reach;
+        Action<uint> reachStyle = ReachStyle;
+        // A shared list has lost the parameter owner's identity. Family-owned records need it.
+        if (state.FamilyDocumentElements is { Count: > 0 }) archivedParameterReferences = null;
         foreach (var element in elements)
         {
             source = element.Id > 0 ? (uint)element.Id : 0;
@@ -156,9 +162,17 @@ public partial class RvtFileReader
             if (element.References != null)
                 foreach (int reference in element.References) Reach(reference);
             // an integer parameter as well: a type id can be stored as a plain integer
-            foreach (var parameter in element.Parameters)
-                if (parameter.Value is int id) Reach(id);
+            if (archivedParameterReferences == null)
+                foreach (var parameter in element.ReadParameters)
+                    if (parameter.Value is int id) Reach(id);
             if (element.Id > 0) ReachFromState((uint)element.Id);
+        }
+        // The scene builder collects these ids before moving each parameter list to scratch.
+        if (archivedParameterReferences != null)
+        {
+            source = 0;
+            foreach (int id in archivedParameterReferences) Reach(id);
+            archivedParameterReferences.Clear();
         }
         foreach (uint owner in blockOwners ?? []) ReachFromState(owner);
         while (pending.Count > 0) ReachFromState(pending.Dequeue());
@@ -174,6 +188,12 @@ public partial class RvtFileReader
             pending.Enqueue((uint)id);
         }
 
+        void ReachStyle(uint styleId)
+        {
+            if (state.GraphicsStyles.TryGetValue(styleId, out var style) && style.MaterialId is > 0 and int material)
+                Reach(material);
+        }
+
         void ReachFromState(uint owner)
         {
             source = owner;
@@ -184,7 +204,7 @@ public partial class RvtFileReader
                 foreach (uint reference in record.References) Reach(reference);
                 foreach (var entry in record.BipParams) Reach(entry.Value ?? 0);
             }
-            if (state.ElemBipInts.TryGetValue(owner, out var integers))
+            if (state.TryReadBipInts(owner, out var integers))
                 foreach (int value in integers.Values) Reach(value);
             if (state.ElemBaseFields.TryGetValue(owner, out var fields))
             {
@@ -194,7 +214,9 @@ public partial class RvtFileReader
                 Reach(fields.DemolishedPhaseId);
                 Reach(fields.BaseDesignOptionId);
             }
-            if (state.GrepBlocks.TryGetValue(owner, out var block))
+            if (state.GrepBlocks.HasArchivedProjectReferences(owner))
+                state.GrepBlocks.VisitProjectReferences(owner, reachElement, reachStyle);
+            else if (state.GrepBlocks.TryGetValue(owner, out var block))
                 // The other detail levels of a block can place other symbols.
                 // shortcut: the quantity view of a block (GRepData.CoarseQuantities) is not followed, reading it would decode it
                 // for every block; follow it for doors and windows if a symbol turns up that only that view places.
@@ -220,13 +242,8 @@ public partial class RvtFileReader
             if (state.RoofOrRailingTypeIds.TryGetValue(owner, out var hostType)) Reach(hostType.TypeId ?? 0);
             if (state.HostCuttingElementIds.TryGetValue(owner, out var cutters))
                 foreach (uint cutter in cutters) Reach(cutter);
-            if (state.NativeParams.TryGetValue(owner, out var native))
-            {
-                foreach (var (_, id) in native.ElementIds) Reach(id);
-                foreach (var (_, value) in native.Ints) Reach(value);
-                // a field of the record that holds an id (type, master symbol, host, level, super instance) is an integer field
-                foreach (var (_, value) in native.Fields) Reach(value);
-            }
+            // A record can keep type, host, level and instance IDs in plain integer fields.
+            state.NativeParams.VisitProjectReferences(owner, reachElement);
             if (state.RebarBars.TryGetValue(owner, out var bars)) Reach(bars.BarTypeId);
         }
     }

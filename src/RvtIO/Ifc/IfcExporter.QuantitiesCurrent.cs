@@ -910,7 +910,7 @@ public partial class IfcExporter
         if (name != null)
             foreach (Element? owner in new[] { instance, type })
                 if (owner != null)
-                    foreach (var parameter in owner.Parameters)
+                    foreach (var parameter in owner.ReadParameters)
                         if (parameter.DefinitionName == name && !parameter.HasNoRevitValue && !parameter.IsApproximate
                             && parameter.Value is double named && (!double.IsFinite(named) || Math.Abs(named) < 1e29) && named > 0
                             && owner.BoundingBoxDimensionParamIds?.Contains(parameter.Id) != true)
@@ -919,7 +919,7 @@ public partial class IfcExporter
             foreach (Element? owner in new[] { instance, type })
             {
                 if (owner == null || owner.BoundingBoxDimensionParamIds?.Contains(parameterId) == true) continue;
-                foreach (var parameter in owner.Parameters)
+                foreach (var parameter in owner.ReadParameters)
                     if (parameter.Id == parameterId && !parameter.HasNoRevitValue && !parameter.IsApproximate
                         && parameter.Value is double value && (!double.IsFinite(value) || Math.Abs(value) < 1e29)
                         && (value > 0 || zeroOfTheTypeCounts && value == 0 && ReferenceEquals(owner, type)))
@@ -1229,7 +1229,6 @@ public partial class IfcExporter
     {
         var result = new List<QuantityValue>();
         Element? type = TypeOfCurrent(element, context.Elements);
-        // A wall standing as a panel of a curtain wall is exported as one, but to its own doors and windows it is still a wall.
         bool inCurtainWall = element.SerializedHostId is { } hostId
             && context.Products.TryGetValue(hostId, out var host) && host.ifcType == "IFCCURTAINWALL"
             && !(context.Elements.TryGetValue(hostId, out var hostElement) && IsCurtainPanelWall(hostElement, host.ifcType));

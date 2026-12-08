@@ -324,9 +324,10 @@ internal sealed class UserParameterCatalog
         var instanceInfoSymbol = new Dictionary<int, int>();
         var sectionViews = new List<(int Section, int View)>();
 
-        foreach (var (key, np) in state.NativeParams)
+        foreach (uint key in state.NativeParams.Keys)
         {
             if (!state.ElemClassIdx.TryGetValue(key, out ushort cls)) continue;
+            var np = state.NativeParams[key];
             int id = (int)key;
             if (np.Fields.TryGetValue(WideNativeParams.ViewerViewKey, out int viewerId) && viewerId > 0
                 && TfBlockDeserializer.Schemas.TryGetValue(cls, out var viewerClass) && ViewMarkerClasses.Contains(viewerClass.Name))

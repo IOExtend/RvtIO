@@ -236,9 +236,15 @@ public class GRepParserV2Tests
             Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 20, 30],
         });
 
-        Assert.True(BlockParser.PreferExplicitMappedRepresentation(resolved, mapped));
-        Assert.False(BlockParser.PreferExplicitMappedRepresentation(mapped, resolved));
-        Assert.Null(BlockParser.PreferExplicitMappedRepresentation(mapped, mapped));
+        foreach (bool mappedFirst in new[] { false, true })
+        {
+            var state = new ParsingState();
+            var job = new BlockParser.PendingGRep([], 7, 0, 0, IsFamilyCut: false);
+            BlockParser.ApplyPendingGRep(state, job, mappedFirst ? mapped : resolved);
+            BlockParser.ApplyPendingGRep(state, job, mappedFirst ? resolved : mapped);
+            Assert.Same(mapped, state.GrepBlocks[7]);
+            Assert.Empty(state.GrepBlocks[7].Faces);
+        }
     }
 
     [Theory]
@@ -369,6 +375,49 @@ public class GRepParserV2Tests
     {
         Assert.Equal(expected, GRepParserV2.AllowsFineUncutModelBranch(
             [new(1999, null, comparison, 3, value)]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SourceGeometrySharesEquivalentLevelsAndChecksFiltersFoundAtCoarse(bool nestedCoarseFilter)
+    {
+        double[] transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 2, 3];
+        var instances = new List<NativeGRepReader.Instance> { new(100, transform, 0), new(200, transform, 3) };
+        if (nestedCoarseFilter) instances.Add(new(300, transform, 8));
+
+        var graph = new GRepParserV2.SourceGeometry(1, 2007, new(null, null, instances, [], []),
+            nestedCoarseFilter ? 9 : 4);
+        graph.AddNode(1976, 1, -1, "m_subNodes");
+        graph.AddNode(2015, 2, -1, "m_subNodes");
+        AddCondition(2, 3, 1, comparison: 3, expected: GRepParserV2.FineDetailLevel);
+        graph.AddNode(1976, 4, 1, "m_subNodes");
+
+        if (nestedCoarseFilter)
+        {
+            graph.AddNode(2015, 5, -1, "m_subNodes");
+            AddCondition(5, 6, 4, comparison: 3, expected: GRepParserV2.CoarseDetailLevel);
+            graph.AddNode(2015, 7, 4, "m_subNodes");
+            AddCondition(7, 8, 6, comparison: 1, expected: GRepParserV2.FineDetailLevel);
+            graph.AddNode(1976, 9, 6, "m_subNodes");
+        }
+
+        var fine = Assert.IsType<GRepData>(graph.Build(id => checked((int)id), includeDetailLevels: true));
+        Assert.Equal([100, 200], fine.Instances.Select(instance => instance.SymbolElemId));
+        var coarse = Assert.IsType<GRepData>(fine.Coarse);
+        var medium = Assert.IsType<GRepData>(fine.Medium);
+        Assert.NotSame(coarse, medium);
+        Assert.Equal(nestedCoarseFilter ? [100, 300] : new[] { 100 }, coarse.Instances.Select(instance => instance.SymbolElemId));
+        Assert.Equal([100], medium.Instances.Select(instance => instance.SymbolElemId));
+        if (!nestedCoarseFilter) Assert.Same(coarse.Instances, medium.Instances);
+
+        void AddCondition(int index, uint handle, int filter, int comparison, int expected)
+        {
+            graph.AddNode(1999, handle, filter, "m_oConditions");
+            graph.AddConditionValue(index, "m_comp", comparison);
+            graph.AddConditionValue(index, "m_param", 3);
+            graph.AddConditionValue(index, "m_value", expected);
+        }
     }
 
     [Theory]
@@ -673,6 +722,8 @@ public class GRepParserV2Tests
 
         Assert.NotNull(triangles);
         Assert.Equal(22, triangles.Count);
+        var coordinates = new HashSet<double[]>(outer.Concat(hole), ReferenceEqualityComparer.Instance);
+        Assert.All(triangles.SelectMany(polygon => polygon), point => Assert.True(coordinates.Add(point)));
         foreach (var point in outer.Concat(hole))
             Assert.Contains(triangles.SelectMany(polygon => polygon), candidate =>
                 candidate[0] == point[0] && candidate[1] == point[1]);

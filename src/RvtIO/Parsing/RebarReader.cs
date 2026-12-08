@@ -177,7 +177,7 @@ internal static partial class RebarReader
     internal static ReinforcementData Read(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted,
         IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas = null, bool passUnknownEntities = false,
-        IReadOnlyList<PartitionFraming.Framed?>? framed = null, ElementIdMap? ids = null)
+        IReadOnlyList<PartitionFraming.Framed?>? framed = null, ElementIdMap? ids = null, bool collectPrintGraphics = true)
     {
         var result = new Dictionary<uint, RebarBars>();
         var joists = new Dictionary<uint, JoistSystemData>();
@@ -230,7 +230,11 @@ internal static partial class RebarReader
         bool heldLayout = HeldLayout(schema);
         double rounding = 0;
         int pipeSettingsCount = 0, ductSettingsCount = 0;
-        WideElementRecords.BuildIndex(streams, schema, wanted, (id, data, offset, size, cls) =>
+        bool ReadClass(int cls) => cls == rebar || cls == system || cls == inSystem || cls == barType || cls == settings
+            || cls == shape || cls == joist || cls == joistType || cls == hookType || cls == container || cls == containerType
+            || collectPrintGraphics && (cls == ductSettings || cls == pipeSettings || cls == wire || cls == matchline
+                || cls == graphicalView || cls == graphicalViewport || cls == plan || cls == threeDimensionalView || cls == sectionView);
+        WideElementRecords.VisitRoots(streams, schema, wanted, ReadClass, (id, data, offset, size, cls) =>
         {
             if (cls == ductSettings)
             {
@@ -333,8 +337,6 @@ internal static partial class RebarReader
                 }
                 return;
             }
-            if (cls != rebar && cls != system && cls != inSystem && cls != barType && cls != settings && cls != shape && cls != joist && cls != joistType && cls != hookType
-                && cls != container && cls != containerType) return;
             var walk = walker.Run(data, offset, size, cls, cls == shape ? (w, first) => ConstraintsValid(walker, w, first) : null);
             if (cls == rebar && ReadViewVisibility(walker, walk) is { } visibility) barVisibility[id] = visibility;
             if (cls == system && walk.RootRead &&
@@ -405,9 +407,9 @@ internal static partial class RebarReader
             var planes = new Dictionary<uint, AreaSketchPlane>();
             var matchlineProfiles = new Dictionary<uint, IReadOnlyList<MatchlineSegment>>();
             var matchlineIds = matchlineSketches.Values.ToHashSet();
-            WideElementRecords.BuildIndex(streams, schema, areaSketches.Values.Concat(matchlineIds).ToHashSet(), (id, data, offset, size, cls) =>
+            WideElementRecords.VisitRoots(streams, schema, areaSketches.Values.Concat(matchlineIds).ToHashSet(),
+                cls => walker.IsA(cls, "Sketch"), (id, data, offset, size, cls) =>
             {
-                if (!walker.IsA(cls, "Sketch")) return;
                 var walk = walker.Run(data, offset, size, cls);
                 if (matchlineIds.Contains(id) && ReadMatchlineProfile(walker, walk, curvesKey) is { } profile)
                     matchlineProfiles.TryAdd(id, profile);
@@ -551,9 +553,9 @@ internal static partial class RebarReader
     {
         var frames = new Dictionary<uint, double[]>();
         if (hosts.Count == 0) return frames;
-        WideElementRecords.BuildIndex(streams, schema, hosts, (id, data, offset, size, cls) =>
+        WideElementRecords.VisitRoots(streams, schema, hosts, cls => walker.Class(cls)?.Name == "FamilyInstance",
+            (id, data, offset, size, cls) =>
         {
-            if (walker.Class(cls)?.Name != "FamilyInstance") return;
             var root = ByQueue(walker.Run(data, offset, size, cls)).GetValueOrDefault(-1);
             double[]? Vector(string key)
             {

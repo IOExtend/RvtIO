@@ -1,0 +1,395 @@
+using RvtIO.Internal;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+public class ElementParameterArchiveTests
+{
+    [Fact]
+    public void ArchiveSharesImmutableMetadataAndPreservesInlineMetadataAndEdits()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var shared = new Parameter.Metadata("forge\ud800", Guid.Empty, 4_294_967_311, "length", "mm", -0.0);
+        var inline = shared with { ForgeId = new string('x', 600) };
+        var element = new Element
+        {
+            Parameters = [WithMetadata(20, shared), WithMetadata(21, shared), WithMetadata(22, inline)],
+        };
+        archive.Archive(element);
+
+        var missing = new HashSet<int> { 22, 99 };
+        element.RemovePresentPositiveParameterIds(missing);
+        Assert.Equal(new[] { 99 }, missing);
+        var restored = element.ReadParameters;
+        Assert.Same(shared, restored[0].SupplementalMetadata);
+        Assert.Same(shared, restored[1].SupplementalMetadata);
+        Assert.Equal(inline, restored[2].SupplementalMetadata);
+        Assert.NotSame(inline, restored[2].SupplementalMetadata);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0), BitConverter.DoubleToInt64Bits(restored[2].ConversionFactor!.Value));
+        Assert.Equal(4_294_967_311, restored[2].AsElementId64());
+
+        element.Parameters[0].UnitSymbol = "cm";
+        archive.Archive(element);
+        Assert.Equal("cm", element.ReadParameters[0].UnitSymbol);
+        Assert.Same(shared, element.ReadParameters[1].SupplementalMetadata);
+        Assert.Equal(inline, element.ReadParameters[2].SupplementalMetadata);
+
+        static Parameter WithMetadata(int id, Parameter.Metadata metadata)
+        {
+            var parameter = new Parameter { Id = id, StorageType = StorageType.ElementId, Value = 14 };
+            parameter.RestoreSupplementalMetadata(metadata);
+            return parameter;
+        }
+    }
+
+    [Fact]
+    public void ArchivedIdScanSkipsValuesDefinitionsAndMetadataInRecordOrder()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters =
+            [
+                new() { Id = -20 },
+                new() { Id = 20, Value = 7 },
+                new()
+                {
+                    Id = 21, Value = new string('v', 600), Definition = new Definition { Id = 21, Name = new string('n', 600) },
+                    Guid = Guid.Empty, ForgeId = "autodesk.spec.string", SpecType = "test", UnitSymbol = "m",
+                    ConversionFactor = 0.3048, NativeElementId = 9,
+                },
+                new() { Id = 22, Value = 1.5, Definition = new Definition { Id = 22, Name = "Cached" } },
+                new() { Id = 22, Value = true, Definition = new Definition { Id = 22, Name = "Cached" } },
+                new() { Id = 23, Value = "Shared" },
+            ],
+        };
+        archive.Archive(element);
+
+        var missing = new HashSet<int> { -20, 20, 21, 22, 23, 24 };
+        element.RemovePresentPositiveParameterIds(missing);
+
+        Assert.Equal(new[] { -20, 24 }, missing.Order());
+        Assert.Equal(1, scratch.Reads);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ForgeCoercionSkipsArchivedListsOnlyWhenTheRulesHaveNoCandidates(bool hasDefinitions)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters =
+            [
+                new() { Id = -1002108, StorageType = StorageType.ElementId, Value = -1 },
+                new() { Id = 20, ForgeId = "autodesk.spec.string", StorageType = StorageType.String, Value = "Assigned" },
+                new() { Id = 25, StorageType = StorageType.ElementId, Value = -1 },
+            ],
+        };
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        if (hasDefinitions) state.ForgeParamDefs[25] = ("autodesk.spec.string", "Caption");
+        archive.Archive(element);
+
+        ElementBuilder.CoerceParamStorageByForge(new RevitFileInfo { Elements = [element] }, state);
+
+        Assert.Equal(hasDefinitions ? 1 : 0, scratch.Reads);
+        var parameter = element.ReadParameters[2];
+        Assert.Equal(hasDefinitions ? "Caption" : null, parameter.DefinitionName);
+        Assert.Equal(hasDefinitions ? StorageType.String : StorageType.ElementId, parameter.StorageType);
+        Assert.Equal(hasDefinitions ? (object)"" : -1, parameter.Value);
+        Assert.Equal(hasDefinitions, parameter.HasNoRevitValue);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ForgeCoercionConsidersStoredAndDeferredPhasePlaceholders(bool deferPhaseEdit)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters =
+            [
+                new() { Id = -1012100, ForgeId = "autodesk.spec.string", StorageType = StorageType.ElementId, Value = deferPhaseEdit ? 12 : -1 },
+            ],
+        };
+        archive.Archive(element);
+        if (deferPhaseEdit) Assert.True(element.TryReplaceArchivedPhase(created: true, -1));
+
+        ElementBuilder.CoerceParamStorageByForge(new RevitFileInfo { Elements = [element] }, null);
+
+        var parameter = element.Parameters[0];
+        Assert.Equal(StorageType.String, parameter.StorageType);
+        Assert.Equal("", parameter.Value);
+        Assert.True(parameter.HasNoRevitValue);
+    }
+
+    [Theory]
+    [InlineData(1000, 2301, 2302, 2301)]
+    [InlineData(1000, -1, 2302, 2302)]
+    [InlineData(2400, 2301, 2302, 2400)]
+    [InlineData(1000, 0, 1000, -1)]
+    public void TypeVotingKeepsParameterOrderWithoutReadingScratch(int first, int family, int symbol, int expected)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Id = 2001,
+            Parameters =
+            [
+                new() { Id = 12345, Value = 9900 },
+                new() { Id = -1002050, Value = first },
+                new() { Id = -1002052, Value = family },
+                new() { Id = -1002000, Value = symbol },
+            ],
+        };
+        var unresolved = new Element { Id = 2002, References = [2302, 2301, 2400] };
+        var info = new RevitFileInfo { Elements = [element, unresolved] };
+        Assert.Equal(expected, element.FirstTypeVote);
+        archive.Archive(element);
+
+        Assert.Equal(expected, element.FirstTypeVote);
+        Assert.Equal(first, element.FirstBuiltInTypeParameterValue);
+        ElementBuilder.ResolveTypeParams(info, info.Elements.ToDictionary(item => item.Id));
+
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(expected, unresolved.FirstTypeVote);
+    }
+
+    [Theory]
+    [InlineData(-1, -4, false, true)]
+    [InlineData(-4, 3, false, true)]
+    [InlineData(3, -1, false, false)]
+    [InlineData(-1, -4, true, false)]
+    public void MainModelNameUsesFirstOptionAndKeepsTheArchivedParameterOrder(
+        int first, int second, bool hasName, bool addsName)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters =
+            [
+                new() { Id = -1013201, StorageType = StorageType.ElementId, Value = first },
+                new() { Id = -1013201, StorageType = StorageType.ElementId, Value = second },
+                new() { Id = -1012100, StorageType = StorageType.ElementId, Value = 12 },
+            ],
+        };
+        if (hasName)
+            element.Parameters.Add(new() { Id = -1013200, StorageType = StorageType.String, Value = "Existing option" });
+        var info = new RevitFileInfo { Elements = [element] };
+        archive.Archive(element);
+        int before = scratch.Writes;
+
+        ElementBuilder.ApplyDerivedDesignOptionName(info, archive.Archive);
+        ElementBuilder.ApplyDerivedDesignOptionName(info, archive.Archive);
+
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(addsName ? 1 : 0, scratch.Writes - before);
+        Assert.True(element.TryGetArchivedPhases(out var phase, out _));
+        Assert.Equal(12, phase.ElementId);
+        Assert.Equal(new object?[] { first, second, 12 }
+                .Concat(hasName ? ["Existing option"] : addsName ? ["Main Model"] : []),
+            element.ReadParameters.Select(parameter => parameter.Value));
+    }
+
+    [Fact]
+    public void MainModelNamePreservesTheEncodedPrefixWhenTheSlotGrows()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters = Enumerable.Range(1, 20)
+                .Select(id => new Parameter { Id = id, StorageType = StorageType.Integer, Value = id })
+                .ToList(),
+        };
+        element.Parameters.Add(new() { Id = -1013201, StorageType = StorageType.ElementId, Value = -1 });
+        archive.Archive(element);
+        Assert.Equal(256, scratch.Length);
+
+        ElementBuilder.ApplyDerivedDesignOptionName(new RevitFileInfo { Elements = [element] }, archive.Archive);
+
+        Assert.True(scratch.Length > 256);
+        Assert.Equal(1, scratch.Reads);
+        Assert.Equal(Enumerable.Range(1, 20).Select(id => (object)id).Append(-1).Append("Main Model"),
+            element.ReadParameters.Select(parameter => parameter.Value));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(-2000011, false)]
+    [InlineData(-2009645, true)]
+    [InlineData(-987654, true)]
+    public void CategoryAndFamilyDefaultsAppendWithoutReadingAndKeepTheSummaries(int? category, bool hasStoredDefaults)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var resident = MakeElement();
+        var stored = MakeElement();
+        var residentInfo = new RevitFileInfo { Elements = [resident] };
+        var storedInfo = new RevitFileInfo { Elements = [stored] };
+        archive.Archive(stored);
+        int writes = scratch.Writes;
+
+        ElementBuilder.AddCategoryAndFamilyParams(residentInfo, null);
+        ElementBuilder.AddCategoryAndFamilyParams(storedInfo, archive.Archive);
+        ElementBuilder.AddCategoryAndFamilyParams(storedInfo, archive.Archive);
+
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(1, scratch.Writes - writes);
+        Assert.True(stored.TryGetArchivedPhases(out var created, out var demolished));
+        Assert.Equal(19, created.ElementId);
+        Assert.Equal(hasStoredDefaults ? 33 : -1, demolished.ElementId);
+        Assert.Equal(2700, stored.FirstTypeVote);
+
+        ElementBuilder.ApplyDerivedDesignOptionName(residentInfo, null);
+        ElementBuilder.ApplyDerivedDesignOptionName(storedInfo, archive.Archive);
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(Snapshot(resident), Snapshot(stored));
+        Assert.Equal(2900, Assert.Single(stored.ReadParameters, parameter => parameter.Id == -1002051).Value);
+
+        Element MakeElement()
+        {
+            var element = new Element
+            {
+                CategoryId = category,
+                Parameters =
+                [
+                    new() { Id = -1002050, StorageType = StorageType.ElementId, Value = 2700 },
+                    new() { Id = -1002050, StorageType = StorageType.ElementId, Value = 2900 },
+                    new() { Id = -1002050, StorageType = StorageType.ElementId, Value = 1000 },
+                    new() { Id = -1012100, StorageType = StorageType.ElementId, Value = 19 },
+                ],
+            };
+            if (hasStoredDefaults)
+            {
+                element.Parameters.Add(new() { Id = -1012101, StorageType = StorageType.ElementId, Value = 33 });
+                element.Parameters.Add(new() { Id = -1002108, StorageType = StorageType.ElementId, Value = 3100 });
+                element.Parameters.Add(new() { Id = -1013200, StorageType = StorageType.String, Value = "Authored name" });
+            }
+            return element;
+        }
+
+        static (int, object?, StorageType, bool, string?)[] Snapshot(Element element) =>
+            element.ReadParameters.Select(parameter =>
+                (parameter.Id, parameter.Value, parameter.StorageType, parameter.HasNoRevitValue, parameter.DefinitionName)).ToArray();
+    }
+
+    [Fact]
+    public void CategoryAndFamilyDefaultsPreserveTheOriginalRecordsWhenTheSlotGrows()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters = Enumerable.Range(1, 20)
+                .Select(id => new Parameter { Id = id, StorageType = StorageType.Integer, Value = id }).ToList(),
+        };
+        archive.Archive(element);
+        Assert.Equal(256, scratch.Length);
+
+        ElementBuilder.AddCategoryAndFamilyParams(new RevitFileInfo { Elements = [element] }, archive.Archive);
+
+        Assert.Equal(1, scratch.Reads);
+        Assert.True(scratch.Length > 256);
+        Assert.Equal(Enumerable.Range(1, 20).Concat([-1002108, -1001370, -1013201, -1012101, -1140362, -1140363]),
+            element.ReadParameters.Select(parameter => parameter.Id));
+    }
+
+    [Fact]
+    public void NewSlotsWriteTheEncodedParametersAndZeroPaddingTogether()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var first = TextElement('a', 600);
+        var second = TextElement('b', 520);
+
+        archive.Archive(first);
+        int firstSlotLength = checked((int)scratch.Length);
+        int lastTextByte = scratch.GetBuffer().AsSpan(0, firstSlotLength).LastIndexOf((byte)'a');
+        archive.Archive(second);
+
+        Assert.Equal(2, scratch.Writes);
+        Assert.True(lastTextByte >= 0);
+        // This byte held text in the reused serialization buffer before the shorter write.
+        Assert.True(scratch.Length > firstSlotLength + lastTextByte);
+        Assert.Equal((byte)0, scratch.GetBuffer()[firstSlotLength + lastTextByte]);
+        Assert.Equal(new string('a', 600), first.ReadParameters[0].Value);
+        Assert.Equal(new string('b', 520), second.ReadParameters[0].Value);
+    }
+
+    [Theory]
+    [InlineData('b', 600, 0, 1)]
+    [InlineData('b', 1200, 1, 1)]
+    [InlineData('a', 1200, 1, 0)]
+    public void EditingAStoredSlotReadsItOnlyWhenTheEncodedLengthMatches(
+        char character, int length, int expectedReads, int expectedWrites)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var original = TextElement('a', 1200);
+        archive.Archive(original);
+        var update = new string(character, length);
+        original.Parameters[0].Value = update;
+
+        // Move the previous slot out of the backing store's read cache.
+        for (var i = 0; i < 20; i++)
+        {
+            var other = TextElement('c', i + 1);
+            archive.Archive(other);
+            _ = other.ReadParameters[0];
+        }
+        int reads = scratch.Reads;
+        int writes = scratch.Writes;
+
+        archive.Archive(original);
+
+        Assert.Equal(expectedReads, scratch.Reads - reads);
+        Assert.Equal(expectedWrites, scratch.Writes - writes);
+        Assert.Equal(update, original.ReadParameters[0].Value);
+    }
+
+    [Fact]
+    public void LargeSlotsKeepTheirPaddingSparse()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var large = TextElement('a', 70_000);
+
+        archive.Archive(large);
+
+        Assert.Equal(1, scratch.Writes);
+        Assert.InRange(scratch.Length, 70_000 * sizeof(char), 256 * 1024 - 1);
+        Assert.Equal(new string('a', 70_000), large.ReadParameters[0].Value);
+    }
+
+    private static Element TextElement(char character, int length) =>
+        new() { Parameters = [new Parameter { Id = 20, StorageType = StorageType.String, Value = new string(character, length) }] };
+
+    private sealed class CountedScratch : MemoryStream
+    {
+        public int Reads { get; private set; }
+        public int Writes { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            Reads++;
+            return base.Read(buffer);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Writes++;
+            base.Write(buffer);
+        }
+    }
+}

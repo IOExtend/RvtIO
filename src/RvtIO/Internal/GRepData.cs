@@ -190,14 +190,33 @@ internal record GRepData
     public GRepData? Coarse { get; set; }
 
     private Lazy<GRepData?>? _coarseQuantities;
+    private bool _coarseQuantitiesDeferred;
 
     /// <summary>Coarse solids including non-visible objects, used only for computed door/window surface quantities.</summary>
     public GRepData? CoarseQuantities
     {
         get => _coarseQuantities?.Value;
-        set => _coarseQuantities = value == null ? null : new Lazy<GRepData?>(() => value);
+        set
+        {
+            _coarseQuantities = value == null ? null : new Lazy<GRepData?>(() => value);
+            _coarseQuantitiesDeferred = false;
+        }
     }
-    internal void SetCoarseQuantityFactory(Func<GRepData?> factory) => _coarseQuantities = new(factory);
+    internal bool? CoarseQuantityAvailability
+    {
+        get
+        {
+            if (_coarseQuantities == null) return false;
+            if (!_coarseQuantitiesDeferred) return true;
+            return _coarseQuantities.IsValueCreated ? _coarseQuantities.Value != null : null;
+        }
+    }
+
+    internal void SetCoarseQuantityFactory(Func<GRepData?> factory)
+    {
+        _coarseQuantities = new(factory);
+        _coarseQuantitiesDeferred = true;
+    }
 
     /// <summary>The same block at the Medium detail level, kept only when it differs from this (Fine) one.</summary>
     public GRepData? Medium { get; set; }

@@ -99,7 +99,14 @@ internal static class WideElementRecords
 
         internal int Records { get; set; }
         internal int Blocks { get; set; }
+
+        /// <summary>Streams that were left out: without their framing they are scanned as one array, which their bytes
+        /// do not fit. Nothing of them is in the maps above.</summary>
+        internal List<(string? Stream, long Bytes)> UnreadStreams { get; } = [];
     }
+
+    /// <summary>The most decoded bytes of a stream without framing that the position-by-position scan takes.</summary>
+    internal const long MaxScanBytes = int.MaxValue - 64;
 
     /// <summary>Walks every partition stream (each given as its decoded chunks, which are concatenated) and collects,
     /// for the ids in <paramref name="wanted"/>, the ElementHeader category and the Element-derived block class.
@@ -110,16 +117,36 @@ internal static class WideElementRecords
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted,
         Action<uint, byte[], int, int, int>? onRootBlock = null, IReadOnlyList<PartitionFraming.Framed?>? framed = null,
         ElementIdMap? ids = null)
-        => BuildIndexWithPartitions(streams, schema,
+        => ReadRoots(streams, schema, wanted, onRootBlock, framed, ids, collectMetadata: true);
+
+    /// <summary>Visits the selected root classes with the same per-partition element-header check as the index.</summary>
+    internal static void VisitRoots(
+        IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted, Predicate<int> readClass,
+        Action<uint, byte[], int, int, int> onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed, ElementIdMap? ids)
+        => ReadRoots(streams, schema, wanted, onRootBlock, framed, ids, collectMetadata: false, readClass);
+
+    private static Index? ReadRoots(
+        IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, IReadOnlySet<uint> wanted,
+        Action<uint, byte[], int, int, int>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed,
+        ElementIdMap? ids, bool collectMetadata, Predicate<int>? readClass = null)
+        => Scan(streams, schema,
             id => ids == null ? id is >= 0 and <= uint.MaxValue && wanted.Contains((uint)id)
                 : ids.TryGetKey(id, out int key) && wanted.Contains((uint)key),
-            onRootBlock == null ? null : (id, buf, off, size, cls, _) => onRootBlock(ids == null ? (uint)id : (uint)ids.Key(id), buf, off, size, cls), framed);
+            onRootBlock == null ? null : (id, buf, off, size, cls, _) => onRootBlock(ids == null ? (uint)id : (uint)ids.Key(id), buf, off, size, cls),
+            framed, collectMetadata, readClass);
 
     /// <summary>Indexes serialized element IDs. Each root callback receives a payload offset in its supplied buffer
     /// and the framed partition number when available.</summary>
     internal static Index? BuildIndexWithPartitions(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, Func<long, bool> wanted,
-        Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed = null)
+        Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed = null,
+        long maxScanBytes = MaxScanBytes)
+        => Scan(streams, schema, wanted, onRootBlock, framed, collectMetadata: true, readClass: null, maxScanBytes);
+
+    private static Index? Scan(
+        IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, Func<long, bool> wanted,
+        Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed,
+        bool collectMetadata, Predicate<int>? readClass, long maxScanBytes = MaxScanBytes)
     {
         if (framed != null && framed.Count != streams.Count) throw new ArgumentException("one framing entry per stream", nameof(framed));
         var header = schema.ByName("ElementHeader");
@@ -134,7 +161,7 @@ internal static class WideElementRecords
             return null;
 
         int categoryWidth = schema.FieldSize(header.Fields[1])!.Value;
-        var outlineTags = OutlineTags(schema, header, categoryWidth);
+        var outlineTags = collectMetadata ? OutlineTags(schema, header, categoryWidth) : null;
         int max = schema.Classes.Keys.Max();
         var isElement = new bool[max + 1];
         foreach (int id in schema.Classes.Keys) isElement[id] = schema.IsSubclassOf(id, element.Id);
@@ -148,65 +175,86 @@ internal static class WideElementRecords
         for (int s = 0; s < streams.Count; s++)
         {
             var frame = framed?[s] is { } f && f.IdWidth == width ? f : null;
-            var chunks = frame?.Segments ?? streams[s];
-            long total = 0;
-            foreach (var c in chunks) total += c.Length;
-            if (total > int.MaxValue - 64) return null;
             var recordIds = new HashSet<long>();
-            var blockClasses = new Dictionary<long, int>();   // -1: the stream holds blocks of two classes for the id
-            var rootBlocks = onRootBlock == null ? null : new List<(long Id, byte[] Data, int Offset, int Size, int Class)>();
-            void Header(byte[] buf, int p, int size, long id)
+            var blockClasses = collectMetadata ? new Dictionary<long, int>() : null; // -1: conflicting classes in this stream
+            bool Anchor(long id)
             {
                 index.Records++;
-                if (!wanted(id)) return;
+                if (!wanted(id)) return false;
                 recordIds.Add(id);
-                RecordCategory(buf, p + width - 8, size, categoryWidth, entry, id, index, conflictCategory, conflictDesignOption, outlineTags);
+                return collectMetadata;
             }
-            void Block(byte[] buf, int p, int size, long id, int cls)
+            void Header(byte[] buf, int p, int size, long id)
+            {
+                if (Anchor(id))
+                    RecordCategory(buf, p + width - 8, size, categoryWidth, entry, id, index, conflictCategory,
+                        conflictDesignOption, outlineTags);
+            }
+            bool RecordBlockClass(long id, int cls)
             {
                 index.Blocks++;
-                if (!isElement[cls] || !wanted(id)) return;
-                blockClasses[id] = blockClasses.TryGetValue(id, out int prior) && prior != cls ? -1 : cls;
-                rootBlocks?.Add((id, buf, p + width + 8, size, cls));
+                if (!isElement[cls] || readClass?.Invoke(cls) == false || !wanted(id)) return false;
+                if (blockClasses != null)
+                    blockClasses[id] = blockClasses.TryGetValue(id, out int prior) && prior != cls ? -1 : cls;
+                return true;
             }
             if (frame == null)
             {
+                var chunks = streams[s];
+                long total = 0;
+                for (int i = 0; i < chunks.Count; i++) total += PartitionChunks.LengthAt(chunks, i);
+                if (total > maxScanBytes)
+                {
+                    index.UnreadStreams.Add(((chunks as PartitionChunks)?.StreamName, total));
+                    continue;
+                }
                 var buf = new byte[total];
                 int off = 0;
                 foreach (var c in chunks) { Buffer.BlockCopy(c, 0, buf, off, c.Length); off += c.Length; }
-                Walk(buf, header.Id, width, known, wanted, Header, Block);
+                var rootBlocks = onRootBlock == null ? null : new List<(long Id, int Offset, int Size, int Class)>();
+                Walk(buf, header.Id, width, known, wanted, Header, (_, p, size, id, cls) =>
+                {
+                    if (RecordBlockClass(id, cls)) rootBlocks?.Add((id, p + width + 8, size, cls));
+                });
+                if (rootBlocks != null)
+                    foreach (var (id, offset, size, cls) in rootBlocks)
+                        if (recordIds.Contains(id)) onRootBlock!(id, buf, offset, size, cls, null);
             }
             else
+            {
                 foreach (var item in frame.Items)
                 {
-                    if (item.Owner > long.MaxValue) continue;
+                    if (item.Channel != 101 || item.Length < width + 16 || item.Owner > long.MaxValue) continue;
                     long owner = (long)item.Owner;
                     if (owner > uint.MaxValue && !wanted(owner)) continue;
-                    if (item.Channel == 101 && item.Length >= width + 16)
-                    {
-                        var (data, p, _) = frame.Bytes(item);
-                        if (BitConverter.ToUInt16(data, p + width + 4) == header.Id)
-                            Header(data, p, item.Length - width - 8, owner);
-                    }
-                    else if (item.Channel == 102 && item.Length >= width + 20)
-                    {
-                        var (data, p, _) = frame.Bytes(item);
-                        int cls = BitConverter.ToUInt16(data, p + width + 8);
-                        if (cls < known.Length && known[cls])
-                            Block(data, p, item.Length - width - 12, owner, cls);
-                    }
+                    if (frame.ReadBodyClass(item) != header.Id || !Anchor(owner)) continue;
+                    var (data, start) = frame.ReadItem(item);
+                    RecordCategory(data, start + width - 8, item.Length - width - 8, categoryWidth, entry, owner,
+                        index, conflictCategory, conflictDesignOption, outlineTags);
                 }
-            // payload (class id first) of every Element-derived block whose stream holds the header record of its id
-            if (rootBlocks != null)
-                foreach (var (blockId, data, offset, size, cls) in rootBlocks)
-                    if (recordIds.Contains(blockId)) onRootBlock!(blockId, data, offset, size, cls, frame?.Partition);
-            foreach (var (id, cls) in blockClasses)
-            {
-                if (!recordIds.Contains(id)) continue;
-                if (cls < 0) conflictClass.Add(id);
-                else if (index.RootClasses.TryGetValue(id, out int prior)) { if (prior != cls) conflictClass.Add(id); }
-                else index.RootClasses[id] = cls;
+
+                // Headers are indexed first. A root body is only read for the callback, in saved order.
+                // Framed offsets are 64-bit even though one record must fit in an array.
+                foreach (var item in frame.Items)
+                {
+                    if (item.Channel != 102 || item.Length < width + 20 || item.Owner > long.MaxValue) continue;
+                    long owner = (long)item.Owner;
+                    if (owner > uint.MaxValue && !wanted(owner)) continue;
+                    int cls = frame.ReadBodyClass(item);
+                    if (cls >= known.Length || !known[cls] || !RecordBlockClass(owner, cls)
+                        || onRootBlock == null || !recordIds.Contains(owner)) continue;
+                    var (data, start) = frame.ReadItem(item);
+                    onRootBlock(owner, data, start + width + 8, item.Length - width - 12, cls, frame.Partition);
+                }
             }
+            if (blockClasses != null)
+                foreach (var (id, cls) in blockClasses)
+                {
+                    if (!recordIds.Contains(id)) continue;
+                    if (cls < 0) conflictClass.Add(id);
+                    else if (index.RootClasses.TryGetValue(id, out int prior)) { if (prior != cls) conflictClass.Add(id); }
+                    else index.RootClasses[id] = cls;
+                }
         }
         foreach (long id in conflictCategory) index.HeaderCategories[id] = null;
         foreach (long id in conflictDesignOption) index.HeaderDesignOptions[id] = null;

@@ -22,6 +22,8 @@ public partial class IfcExporter
     private void PrecomputeSymbolFacetedPlans(IReadOnlyList<Element> elements, IReadOnlyDictionary<int, Element> elementsById)
     {
         _facetedPlans.Clear();
+        int workers = Environment.ProcessorCount;
+        if (workers <= 1) return; // The writer can compute the plans it actually needs.
         var geometries = new List<GeometryData>();
         var seen = new HashSet<GeometryData>(ReferenceEqualityComparer.Instance);
         bool currentProfile = CurrentProfile;
@@ -31,11 +33,11 @@ public partial class IfcExporter
             if (currentProfile && element.RuleClassName == "BaseRailing") continue;
             foreach (var instance in instances)
                 if (elementsById.TryGetValue(instance.SymbolId, out var symbol)
-                    && symbol.Geometry is { Faces.Count: > 0 } geometry && seen.Add(geometry))
+                    && symbol.Geometry is { ReadFaces.Count: > 0 } geometry && seen.Add(geometry))
                     geometries.Add(geometry);
         }
         if (geometries.Count == 0) return;
-        var slots = ComputePlans(geometries, currentProfile, Environment.ProcessorCount);
+        var slots = ComputePlans(geometries, currentProfile, workers);
         for (int index = 0; index < geometries.Count; index++) _facetedPlans[geometries[index]] = slots[index];
     }
 

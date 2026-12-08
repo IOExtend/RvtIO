@@ -445,4 +445,60 @@ public class ProjectElementsOnlyOptionTests
         element.CoarseSurfaceArea);
 
     private static string Numbers(double[]? values) => values == null ? "-" : string.Join(',', values);
+
+    [Fact]
+    public void SceneReadUsesTheSceneOnlyPath()
+    {
+        Assert.False(new RvtReaderOptions().SceneOnly);
+        Assert.True(RvtSceneReader.ReaderOptions(new RvtReadDiagnostics(), null).SceneOnly);
+    }
+
+    [Fact]
+    public void BuildUsesParameterReferencesCollectedBeforeEachWaveWasArchived()
+    {
+        var state = new ParsingState();
+        state.ElemTable[10] = 0;
+        var elements = new List<Element> { new() { Id = 10 } };
+        var parameterReferences = new HashSet<int> { 42 };
+        var waves = new List<uint[]>();
+
+        var leftOut = RvtFileReader.BuildReferredToOutsideTheTable(state, elements, [40, 41, 42], ids =>
+        {
+            waves.Add([.. ids]);
+            if (ids.Contains(42u)) parameterReferences.Add(40);
+            return ids.Select(id => new Element { Id = (int)id });
+        }, parameterReferences);
+
+        Assert.Equal([[42u], [40u]], waves);
+        Assert.Equal([10, 40, 42], elements.Select(element => element.Id));
+        Assert.Equal([41u], leftOut);
+        Assert.Empty(parameterReferences);
+    }
+
+    [Fact]
+    public void Reach_UsesStoredGeometryReferencesWithCurrentStylesAndMergedInstances()
+    {
+        var state = new ParsingState();
+        state.GrepBlocks.RecordProjectReferences = true;
+        using var stream = new MemoryStream();
+        var backing = new PartitionChunks.Backing(stream);
+        // A replay would fail on this block, so the reach must use the retained references.
+        var archived = new PartitionChunks.Block([0], 0, 1, backing);
+        state.GrepBlocks.Set(10, new GRepData
+        {
+            Instances = [new GRepInstance { SymbolElemId = 101 }],
+            Faces = [new GRepFace { RenderStyleId = 102, GeometryStyle = 17 }],
+            Coarse = new GRepData { SymbolElemId = 103 },
+            Medium = new GRepData { Instances = [new GRepInstance { SymbolElemId = 104 }] },
+            CoarseQuantities = new GRepData { SymbolElemId = 110 },
+        }, archived, 1);
+        state.GrepBlocks.MergeInstances(10, [new GRepInstance { SymbolElemId = 105 }]);
+        state.GraphicsStyles[17] = (1, 106, 0);
+        var reached = new HashSet<uint>();
+
+        RvtFileReader.ReachOutsideTheElementTable(state, [], reached, [10]);
+
+        Assert.Equal(new uint[] { 101, 102, 103, 104, 105, 106 }, reached.Order());
+    }
+
 }

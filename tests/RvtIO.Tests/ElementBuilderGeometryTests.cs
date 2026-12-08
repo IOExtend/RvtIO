@@ -401,6 +401,62 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void ClipGeometryToBounds_KeepsRingOrderWhenOnlyTheLastPlaneCuts()
+    {
+        double[] a = [0, 0, 0], b = [1, 0, 0], c = [1, 0, 2], d = [0, 0, 2];
+        var source = new GeometryData { Faces = [new GeoFace { OuterVertices = [a, a, b, c, d, a] }] };
+
+        var clipped = ElementBuilder.ClipGeometryToBounds(source, [0, -1, 0, 1, 1, 1], out bool changed);
+
+        Assert.True(changed);
+        var polygon = Assert.Single(clipped!.Faces).OuterVertices!;
+        Assert.Equal([[0, 0, 1], a, b, [1, 0, 1]], polygon);
+        Assert.NotSame(a, polygon[1]);
+        Assert.Equal([a, a, b, c, d, a], source.Faces[0].OuterVertices);
+    }
+
+    [Fact]
+    public void ClipGeometryToBounds_KeepsSourceWhenAHoleCrossesAPlane()
+    {
+        var face = new GeoFace
+        {
+            OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+            InnerVertices = [[[0.25, 0.25, 0], [1.1, 0.5, 0], [0.25, 0.75, 0]]],
+        };
+        var source = new GeometryData { Faces = [face] };
+
+        var clipped = ElementBuilder.ClipGeometryToBounds(source, [0, 0, -1, 1, 1, 1], out bool changed);
+
+        Assert.Same(source, clipped);
+        Assert.False(changed);
+    }
+
+    [Fact]
+    public void ClipGeometryToBounds_RemapsFacesAndDropsMeasuresOfCutNodes()
+    {
+        static GeoFace Triangle(double x, int node) => new()
+        {
+            GeometryNode = node,
+            OuterVertices = [[x, 0, 0], [x + 1, 0, 0], [x, 1, 0]],
+        };
+        var source = new GeometryData
+        {
+            Faces = [Triangle(-3, 1), Triangle(0, 2), Triangle(0, 2), Triangle(0, 2), Triangle(0.5, 1)],
+            BrepSolids = [new() { IsClosed = true, FaceIndices = [-1, 0, 1, 2, 3, 4, 4, 5] }],
+            NodeMeasures = [new(1, 1, 1), new(2, 2, 2)],
+        };
+
+        var result = Assert.IsType<GeometryData>(
+            ElementBuilder.ClipGeometryToBounds(source, [0, 0, 0, 1, 1, 1], out bool changed));
+
+        Assert.True(changed);
+        var solid = Assert.Single(result.BrepSolids!);
+        Assert.Equal([0, 1, 2, 3], solid.FaceIndices);
+        Assert.False(solid.IsClosed);
+        Assert.Equal(2, Assert.Single(result.NodeMeasures!).Node);
+    }
+
+    [Fact]
     public void ExactFaceDeduplicationKeepsBitwiseDistinctCornersAndTheFirstEquivalentFace()
     {
         double[] a = [0, 0, 0], b = [1, 0, 0], c = [0, 1, 0];
@@ -436,6 +492,7 @@ public class ElementBuilderGeometryTests
         var clipped = Assert.IsType<GeometryData>(Assert.Single(info.Elements).Geometry);
         var clippedFace = Assert.Single(clipped.Faces);
         Assert.True(clipped.PlacedSymbolClipped);
+        Assert.Equal([0.5, 0, 0, 1, 1, 1], clipped.BoundingBox!);
         Assert.All(clippedFace.OuterVertices!, point => Assert.InRange(point[0], 0.5, 1));
         Assert.Equal(clippedFace.OuterVertices![0], clippedFace.Origin);
         Assert.NotSame(clippedFace.OuterVertices[0], clippedFace.Origin);
@@ -552,6 +609,198 @@ public class ElementBuilderGeometryTests
         }
     }
 
+    [Theory]
+    [InlineData(14, 5, true)]
+    [InlineData(12.5, 5, false)]
+    [InlineData(9.5, 4, false)]
+    public void PlacedSymbolWithinOccurrenceBounds_KeepsOnlyTheValidTopology(
+        double maxX, int faceCount, bool closed)
+    {
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        var state = new ParsingState { SymbolPlacementGeometry = new(ReferenceEqualityComparer.Instance) };
+        var block = MeasuredTriangleAt(0, volume: 7);
+        for (int index = 1; index < 5; index++)
+            block.Faces.Add(TriangleAt(index * 3).Faces[0] with { GeometryNode = 1 });
+        block.Solids = [new GRepSolid { IsClosed = true, FaceIndices = [4, 3, 2, 1, 0, 4, -1, 99] }];
+        state.GrepBlocks[1] = block;
+        state.GrepBlocks[2] = new GRepData
+        {
+            BoundingBox = [0, 0, 0, maxX, 1, 1],
+            Instances = [new GRepInstance { SymbolElemId = 1, Transform = identity }],
+        };
+
+        var info = new RevitFileInfo();
+        ElementBuilder.BuildBlockOnlyElement(2, state, info);
+
+        var geometry = Assert.Single(info.Elements).Geometry!;
+        var solid = Assert.Single(geometry.BrepSolids!);
+        Assert.Equal(faceCount, geometry.Faces.Count);
+        Assert.Equal(closed, solid.IsClosed);
+        Assert.Equal(Enumerable.Range(0, faceCount).Reverse(), solid.FaceIndices);
+        Assert.Equal(!closed, geometry.PlacedSymbolClipped);
+        if (closed)
+            Assert.Equal(7, Assert.Single(geometry.NodeMeasures!).Volume);
+        else
+            Assert.Null(geometry.NodeMeasures);
+        Assert.Equal([4, 3, 2, 1, 0, 4, -1, 99], Assert.Single(block.Solids).FaceIndices);
+    }
+
+    [Fact]
+    public void ScratchPlacementCacheReusesEachRepresentationWithoutChangingPlacedFaces()
+    {
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        var fine = TriangleAt(0);
+        var coarse = TriangleAt(10);
+        fine.Coarse = coarse;
+        var cache = ElementBuilder.CacheScratchSymbolGeometry(false);
+        var state = new ParsingState { ScratchSymbolPlacementGeometry = cache };
+        state.GrepBlocks[1] = fine;
+
+        var local = Assert.IsType<GeometryData>(cache(fine));
+        Assert.Same(local, cache(fine));
+        Assert.NotSame(local, cache(coarse));
+        Assert.Equal(10, Assert.Single(cache(coarse)!.Faces).OuterVertices![0][0]);
+        var placed = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, identity, state, []));
+        Assert.Single(placed.Faces).OuterVertices![0][0] = 100;
+        Assert.Equal(0, Assert.Single(local.Faces).OuterVertices![0][0]);
+    }
+
+    [Fact]
+    public void ScratchPlacementOfFaceFreeSymbolUsesRetainedLinksAndStillReadsOtherDetail()
+    {
+        using var scratch = new PlacementReadStream();
+        var archive = new GeometryReplayArchive(new PartitionChunks.Backing(scratch));
+        var blocks = new GRepBlockStore(archive);
+        var state = new ParsingState { GrepBlocks = blocks };
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        double[] translated = [1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0, 0];
+        blocks.Set(1, new GRepData { Coarse = TriangleAt(20) }, new PartitionChunks.Block([], 0, 0, null));
+        blocks[2] = TriangleAt(4);
+        blocks.MergeInstances(1, [new GRepInstance { SymbolElemId = 2, Transform = translated }]);
+
+        var fine = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, identity, state, []));
+        Assert.Equal(7, Assert.Single(fine.Faces).OuterVertices![0][0]);
+        Assert.Equal(0, scratch.BytesRead);
+
+        var coarse = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(
+            1, identity, state, [], detail: ElementBuilder.GeometryDetail.Coarse));
+        Assert.Equal(20, Assert.Single(coarse.Faces).OuterVertices![0][0]);
+        Assert.True(scratch.BytesRead > 0);
+    }
+
+    [Fact]
+    public void ArchivedFinePlacementCacheReusesLocalFacesAndKeepsLinksAndBoxRules()
+    {
+        using var scratch = new PlacementReadStream();
+        var blocks = new GRepBlockStore(new GeometryReplayArchive(new PartitionChunks.Backing(scratch)));
+        var state = new ParsingState { GrepBlocks = blocks };
+        var source = TriangleAt(0);
+        source.BoundingBox = [0, 0, 0, 1, 1, 1];
+        source.Coarse = TriangleAt(10);
+        blocks.Set(1, source, new PartitionChunks.Block([], 0, 0, null));
+        blocks[2] = TriangleAt(4);
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        double[] scaled = [2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0];
+        int builds = 0;
+        blocks.BeginFinePlacementCache(block =>
+        {
+            builds++;
+            return ElementBuilder.BuildGeometryData(block);
+        });
+
+        var first = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, identity, state, []));
+        Assert.Equal(0, Assert.Single(first.Faces).OuterVertices![0][0]);
+        first.Faces[0].OuterVertices![0][0] = 999;
+        blocks.MergeInstances(1, [new GRepInstance { SymbolElemId = 2, Transform = identity }]);
+        var repeated = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, identity, state, []));
+        Assert.Equal(new[] { 0.0, 4.0 }, repeated.Faces.Select(face => face.OuterVertices![0][0]));
+        Assert.Equal(1, builds);
+
+        var box = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, scaled, state, [], scaledComponentFaceBudget: 0));
+        Assert.Equal(new double[] { 0, 0, 0, 2, 2, 2 }, box.BoundingBox);
+        var coarse = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, identity, state, [],
+            detail: ElementBuilder.GeometryDetail.Coarse));
+        Assert.Equal(10, Assert.Single(coarse.Faces).OuterVertices![0][0]);
+        Assert.Equal(1, builds);
+
+        blocks.Set(1, TriangleAt(30), new PartitionChunks.Block([], 0, 0, null));
+        var replaced = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, identity, state, []));
+        Assert.Equal(30, Assert.Single(replaced.Faces).OuterVertices![0][0]);
+        Assert.Equal(2, builds);
+        blocks.EndFinePlacementCache();
+        Assert.False(blocks.TryGetCachedFinePlacement(1, identity, 20_000, out _));
+    }
+
+    [Fact]
+    public void LocalFacesThatExceedThePlacementCacheBudgetStillBuild()
+    {
+        using var scratch = new PlacementReadStream();
+        var blocks = new GRepBlockStore(new GeometryReplayArchive(new PartitionChunks.Backing(scratch)));
+        blocks.Set(1, TriangleAt(5), new PartitionChunks.Block([], 0, 0, null));
+        int builds = 0;
+        blocks.BeginFinePlacementCache(block =>
+        {
+            builds++;
+            return ElementBuilder.BuildGeometryData(block);
+        }, limit: 1);
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+
+        Assert.True(blocks.TryGetCachedFinePlacement(1, identity, 20_000, out var first));
+        Assert.True(blocks.TryGetCachedFinePlacement(1, identity, 20_000, out var second));
+        Assert.Equal(5, Assert.Single(first.Local!.Faces).OuterVertices![0][0]);
+        Assert.Equal(5, Assert.Single(second.Local!.Faces).OuterVertices![0][0]);
+        Assert.Equal(2, builds);
+    }
+
+    [Fact]
+    public void PlacedSymbol_OffsetsNestedNodesByTheLargestAbsoluteNodeAlreadyPlaced()
+    {
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        var state = new ParsingState();
+        for (int index = 1; index <= 4; index++)
+            state.GrepBlocks[(uint)index] = TriangleAt(index);
+        state.GrepBlocks[1].Faces[0] = state.GrepBlocks[1].Faces[0] with { GeometryNode = 3 };
+        state.GrepBlocks[2].Faces[0] = state.GrepBlocks[2].Faces[0] with { GeometryNode = -5 };
+        state.GrepBlocks[4].Faces[0] = state.GrepBlocks[4].Faces[0] with { GeometryNode = 2 };
+        state.GrepBlocks[1].Instances =
+        [
+            new() { SymbolElemId = 2, Transform = identity },
+            new() { SymbolElemId = 3, Transform = identity },
+            new() { SymbolElemId = 4, Transform = identity },
+        ];
+
+        var result = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, identity, state, []));
+
+        Assert.Equal([3, -8, 0, 10], result.Faces.Select(face => face.GeometryNode).ToArray());
+        Assert.Equal([1, 0, 0, 5, 1, 0], result.BoundingBox!);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlacedSymbol_DoesNotCarryUnassignedMeshNodesOrMeasures(bool areaOnly)
+    {
+        double[] transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, 0];
+        var block = MeasuredTriangleAt(0, volume: 7);
+        block.MeshNodes!.Insert(0, new GeometryNode(0, 0, [], 1));
+        block.NodeMeasures!.Insert(0, new MeshNodeMeasure(0, 2, 9));
+        var state = new ParsingState();
+        state.GrepBlocks[1] = block;
+        var detail = areaOnly ? ElementBuilder.GeometryDetail.CoarseQuantities : ElementBuilder.GeometryDetail.Fine;
+
+        var result = Assert.IsType<GeometryData>(
+            ElementBuilder.BuildPlacedSymbolGeometry(1, transform, state, [], detail: detail));
+
+        var node = Assert.Single(result.MeshNodes!);
+        Assert.Equal(1, node.Node);
+        Assert.Equal(areaOnly ? null : transform, node.Placement);
+        Assert.Equal(new MeshNodeMeasure(1, 1, 7), Assert.Single(result.NodeMeasures!));
+        Assert.Equal(10, Assert.Single(result.Faces).OuterVertices![0][0]);
+        Assert.Equal([0, 1], block.MeshNodes.Select(item => item.Node));
+        Assert.Null(block.MeshNodes[1].Placement);
+        Assert.Equal([0, 1], block.NodeMeasures.Select(item => item.Node));
+    }
+
     private static GRepData TriangleAt(double x) => new()
     {
         Faces = [new GRepFace
@@ -563,4 +812,16 @@ public class ElementBuilderGeometryTests
             RenderStyleId = 42,
         }],
     };
+
+    private sealed class PlacementReadStream : MemoryStream
+    {
+        internal int BytesRead { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int read = base.Read(buffer);
+            BytesRead += read;
+            return read;
+        }
+    }
 }

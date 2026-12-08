@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using RvtIO.BuiltIns;
 using RvtIO.Internal;
 using RvtIO.Model;
@@ -78,14 +77,25 @@ internal sealed class FramedElementTypes
     ];
 
     private readonly record struct Source(PartitionFraming.Framed? Frame, PartitionFraming.ProjectItem Item,
-        SchemaClass Class, int IdWidth, int? Partition, byte[]? Raw)
+        SchemaClass Class, int IdWidth, int? Partition, byte[]? Raw = null, PartitionChunks.WindowSource? Window = null)
     {
-        internal (byte[] Data, int Start, bool Copied) Bytes() =>
-            Raw is { } bytes ? (bytes, 0, false) : Frame!.Bytes(Item);
-
-        internal Source Retain()
+        internal (byte[] Data, int Start) Read()
         {
-            var (bytes, offset, _) = Bytes();
+            if (Window != null) return (Window.Read(Item.Offset, Item.Length), 0);
+            if (Raw != null) return (Raw, 0);
+            var (data, start, _) = Frame!.Bytes(Item);
+            return (data, start);
+        }
+
+        internal Source Retain(Dictionary<PartitionFraming.Framed, PartitionChunks.WindowSource> windows)
+        {
+            if (Frame!.Segments is PartitionChunks { Store: not null } chunks)
+            {
+                if (!windows.TryGetValue(Frame, out var window)) windows.Add(Frame, window = new(chunks));
+                return this with { Frame = null, Window = window };
+            }
+
+            var (bytes, offset) = Read();
             return this with { Frame = null, Raw = bytes.Length == Item.Length ? bytes : bytes.AsSpan(offset, Item.Length).ToArray() };
         }
     }
@@ -209,8 +219,7 @@ internal sealed class FramedElementTypes
                 int headerSize = frame.IdWidth + 8;
                 if (item.Channel != 102 || item.Length < headerSize + 6 || item.Owner > long.MaxValue
                     || !LocalId(state.ElementIds, (long)item.Owner, out int key) || !state.ElemTable.ContainsKey((uint)key)) continue;
-                var (header, start, _) = frame.Bytes(item with { Length = headerSize + 2 });
-                int tag = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(start + headerSize, 2));
+                int tag = frame.ReadBodyClass(item);
                 if (!reader._classes.Contains(tag) || reader._walker.Class(tag) is not { } kind) continue;
                 bool routed = routes?.ContainsKey((uint)key) == true && RoutedTypes.ContainsKey(kind.Name);
                 bool needsDetail = !routed && kind.Name == "FamilyInstance" && unroutedTypePartitions?.ContainsKey(item.Owner) != true;
@@ -228,7 +237,7 @@ internal sealed class FramedElementTypes
                 if (needsDetail && details == null) reader._requiresDetailCategory.Add((long)item.Owner);
                 if (!reader._sources.TryGetValue((long)item.Owner, out var copies))
                     reader._sources.Add((long)item.Owner, copies = []);
-                copies.Add(new(frame, item, kind, frame.IdWidth, frame.Partition, null));
+                copies.Add(new(frame, item, kind, frame.IdWidth, frame.Partition));
             }
 
         // A second record of an unsupported class still makes the owner's type ambiguous.
@@ -241,8 +250,12 @@ internal sealed class FramedElementTypes
             if (reader._sources[owner].Count != count) reader._sources.Remove(owner);
 
         if (details == null)
+        {
+            // The scratch stream outlives the frame lists. Keep one immutable range map per frame.
+            var windows = new Dictionary<PartitionFraming.Framed, PartitionChunks.WindowSource>(ReferenceEqualityComparer.Instance);
             foreach (var copies in reader._sources.Values)
-                for (int i = 0; i < copies.Count; i++) copies[i] = copies[i].Retain();
+                for (int i = 0; i < copies.Count; i++) copies[i] = copies[i].Retain(windows);
+        }
         return reader;
     }
 
@@ -320,7 +333,7 @@ internal sealed class FramedElementTypes
         {
             var cls = source.Class;
             if (cls.Id != kind.Id) return null;
-            var (data, start, _) = source.Bytes();
+            var (data, start) = source.Read();
             int size = source.Item.Length - source.IdWidth - 12;
             _walker.StepBudget = 16L * size + 65536;
             var walk = _walker.Run(data, start + source.IdWidth + 8, size, cls.Id);

@@ -1,3 +1,4 @@
+using System.Text;
 using RvtIO.Internal;
 using RvtIO.Parsing;
 
@@ -9,18 +10,23 @@ public partial class RvtFileReader
     private sealed class TfNativeBlocks(ParsingState state, TfStreamWalker.SegmentSources sources)
     {
         private const int Capacity = 32_768;
-        private readonly List<Block> _blocks = [];
+        private const int BrowserBatchBytes = 4 * 1024 * 1024;
+        private List<Block> _blocks = [];
+        private Action? _pending;
+        private readonly bool _defer = OperatingSystem.IsBrowser()
+            && BrowserStartDeferredParams != null && BrowserCollectDecoder != null;
+        private readonly Func<byte[], byte[], byte[], byte[], byte[]>? _browserDecoder = BrowserDecodeParameterBatches;
+        private long _batchBytes;
         private readonly Dictionary<uint, int> _first = new();
         private int[]? _next;
         private Update[]? _updates;
-
         private readonly record struct Block(byte[] Data, int Start, uint Size, ushort Class, uint Owner, bool Root);
         private readonly record struct Update(TfBlockDeserializer.NativeParams? Values, GridDatumData? Grid,
             bool Root, bool MergeDrive = false, Model.GridPlaneData? Level = null,
             (double[] Offsets, int[] LevelIds)? PlanRange = null, (double[] Offsets, int[] LevelIds)? ScannedPlanRange = null);
 
         // A plan view's block: its PlanViewRange2 is read from the block when the block is decoded, or found by its shape.
-        private static bool IsPlanViewBlock(ushort cls) => cls == 1005 || TfBlockDeserializer.IsSubclassOf(cls, 1005);
+        internal static bool IsPlanViewBlock(ushort cls) => cls == 1005 || TfBlockDeserializer.IsSubclassOf(cls, 1005);
 
         internal void Add(byte[] data, int start, uint size, ushort cls, uint owner, bool root)
         {
@@ -30,7 +36,7 @@ public partial class RvtFileReader
                 return;
 
             var block = new Block(data, start, size, cls, owner, root);
-            if (TfBlockDeserializer.CaptureAllFields || OperatingSystem.IsBrowser())
+            if (TfBlockDeserializer.CaptureAllFields || (OperatingSystem.IsBrowser() && _browserDecoder == null))
             {
                 bool hasNative = state.NativeParams.ContainsKey(owner);
                 bool hasRoot = state.NativeParamsFromRootClass.Contains(owner);
@@ -41,39 +47,164 @@ public partial class RvtFileReader
             // Queued blocks outlive the walk's segment buffer, which can reach 1.4 GB; keep only the block.
             var (kept, keptStart) = sources.Retain(data, start, (int)size + 16);
             _blocks.Add(block with { Data = kept, Start = keptStart });
-            if (_blocks.Count == Capacity) Flush();
+            _batchBytes += size + 16;
+            if (_blocks.Count == Capacity || (_browserDecoder != null && _batchBytes >= BrowserBatchBytes))
+                Flush(drain: false);
         }
 
-        internal void Flush()
+        internal void Flush(bool drain = true)
         {
+            // A deferred batch is applied before the next one is packed: the two share their arrays.
+            var pending = _pending;
+            _pending = null;
+            pending?.Invoke();
             if (_blocks.Count == 0) return;
-            if (_next == null || _next.Length < _blocks.Count)
+
+            var blocks = _blocks;
+            if (_next == null || _next.Length < blocks.Count)
             {
-                _next = new int[_blocks.Count];
-                _updates = new Update[_blocks.Count];
+                _next = new int[blocks.Count];
+                _updates = new Update[blocks.Count];
             }
             var next = _next;
             var updates = _updates!;
-            for (int i = _blocks.Count - 1; i >= 0; i--)
+            for (int i = blocks.Count - 1; i >= 0; i--)
             {
-                uint owner = _blocks[i].Owner;
+                uint owner = blocks[i].Owner;
                 next[i] = _first.GetValueOrDefault(owner, -1);
                 _first[owner] = i;
             }
-            Parallel.ForEach(_first, group =>
-            {
-                bool hasNative = state.NativeParams.ContainsKey(group.Key);
-                bool hasRoot = state.NativeParamsFromRootClass.Contains(group.Key);
-                for (int i = group.Value; i >= 0; i = next[i])
-                    updates[i] = Decode(_blocks[i], ref hasNative, ref hasRoot);
-            });
-            for (int i = 0; i < _blocks.Count; i++)
-                Apply(_blocks[i].Owner, updates[i]);
-            Array.Clear(updates, 0, _blocks.Count);
-            _blocks.Clear();
+
+            Action? receive = null;
+            if (_browserDecoder != null)
+                receive = StartBrowserGroups(blocks, next, updates, _browserDecoder);
+            else
+                Parallel.ForEach(_first, group => DecodeGroup(blocks, group.Value, next, updates));
             _first.Clear();
+            _batchBytes = 0;
+
+            void ApplyBatch()
+            {
+                receive?.Invoke();
+                for (int i = 0; i < blocks.Count; i++)
+                    Apply(blocks[i].Owner, updates[i]);
+                Array.Clear(updates, 0, blocks.Count);
+                blocks.Clear();
+            }
+
+            if (!drain && receive != null)
+            {
+                _blocks = [];
+                _pending = ApplyBatch;
+            }
+            else ApplyBatch();
         }
 
+        private void DecodeGroup(List<Block> blocks, int head, int[] next, Update[] updates)
+        {
+            uint owner = blocks[head].Owner;
+            bool hasNative = state.NativeParams.ContainsKey(owner);
+            bool hasRoot = state.NativeParamsFromRootClass.Contains(owner);
+            for (int i = head; i >= 0; i = next[i])
+                updates[i] = Decode(blocks[i], ref hasNative, ref hasRoot);
+        }
+
+        /// <summary>Hands the batch to the host's decoder. Returns the step that reads a deferred answer, else null.</summary>
+        private Action? StartBrowserGroups(List<Block> blocks, int[] next, Update[] updates,
+            Func<byte[], byte[], byte[], byte[], byte[]> decode)
+        {
+            // The hooks take a channel; one batch is in flight at a time.
+            const int channel = 0;
+            var inputs = Enumerable.Range(0, 4).Select(_ => new MemoryStream()).ToArray();
+            var writers = inputs.Select(stream => new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)).ToArray();
+            var heads = new List<int>();
+            foreach (var (owner, head) in _first)
+            {
+                bool hasNative = state.NativeParams.ContainsKey(owner);
+                bool hasRoot = state.NativeParamsFromRootClass.Contains(owner);
+                int count = 0;
+                long bytes = 0;
+                bool ordinary = true;
+                for (int i = head; i >= 0; i = next[i])
+                {
+                    var block = blocks[i];
+                    ordinary &= block.Class is not (2299 or 0x083C);
+                    count++;
+                    bytes += block.Size + 27;
+                }
+                if (!ordinary || bytes > 1024 * 1024)
+                {
+                    DecodeGroup(blocks, head, next, updates);
+                    continue;
+                }
+
+                int shard = 0;
+                for (int i = 1; i < inputs.Length; i++)
+                    if (inputs[i].Length < inputs[shard].Length) shard = i;
+                var writer = writers[shard];
+                writer.Write(head);
+                writer.Write(hasNative);
+                writer.Write(hasRoot);
+                writer.Write(state.R22View);
+                writer.Write(count);
+                for (int i = head; i >= 0; i = next[i])
+                {
+                    var block = blocks[i];
+                    writer.Write(i);
+                    writer.Write(block.Size);
+                    writer.Write(block.Class);
+                    writer.Write(block.Root);
+                    writer.Write(block.Data.AsSpan(block.Start, checked((int)block.Size + 16)));
+                }
+                heads.Add(head);
+            }
+
+            byte[][]? packed = heads.Count == 0 ? null : Array.ConvertAll(inputs, stream => stream.ToArray());
+            foreach (var writer in writers) writer.Dispose();
+            foreach (var input in inputs) input.Dispose();
+            if (packed == null) return null;
+            if (_defer)
+            {
+                BrowserStartDeferredParams!(channel, packed[0], packed[1], packed[2], packed[3]);
+                return () => ReadResults(BrowserCollectDecoder!(channel));
+            }
+
+            ReadResults(decode(packed[0], packed[1], packed[2], packed[3]));
+            return null;
+
+            void ReadResults(byte[] results)
+            {
+                using var source = new MemoryStream(results, writable: false);
+                using var reader = new BinaryReader(source);
+                var fallback = new HashSet<int>();
+                for (int shard = 0; shard < inputs.Length; shard++)
+                {
+                    int length = reader.ReadInt32();
+                    if (length < 0)
+                    {
+                        foreach (int head in heads) DecodeGroup(blocks, head, next, updates);
+                        break;
+                    }
+                    long end = source.Position + length;
+                    if (end > source.Length) throw new InvalidDataException("Incomplete parameter batch.");
+                    var strings = new List<string>();
+                    while (source.Position < end)
+                    {
+                        int index = reader.ReadInt32();
+                        if (index < 0)
+                        {
+                            fallback.Add(~index);
+                            continue;
+                        }
+                        bool root = reader.ReadBoolean();
+                        bool mergeDrive = reader.ReadBoolean();
+                        updates[index] = new Update(ReadBrowserParameters(reader, strings), null, root, mergeDrive);
+                    }
+                    if (source.Position != end) throw new InvalidDataException("Parameter packet length differs.");
+                }
+                foreach (int head in fallback) DecodeGroup(blocks, head, next, updates);
+            }
+        }
         private Update Decode(Block block, ref bool hasNative, ref bool hasRoot)
         {
             var (data, start, size, cls, _, root) = block;
@@ -120,7 +251,7 @@ public partial class RvtFileReader
         {
             if (update.Root) state.NativeParamsFromRootClass.Add(owner);
             if (update.MergeDrive)
-                AddDriveCurveFromRewrittenBlock(state.NativeParams[owner], update.Values);
+                AddDriveCurveFromRewrittenBlock(state.NativeParams, owner, update.Values);
             else if (update.Values != null)
                 state.NativeParams[owner] = update.Values;
             if (update.Grid is { } grid) state.GridDatums[owner] = grid;

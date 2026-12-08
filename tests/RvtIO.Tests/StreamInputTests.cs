@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using IOScene;
+using OpenMcdf;
 using RvtIO.Meshes;
 using RvtIO.Scene;
 using Xunit;
@@ -33,7 +35,7 @@ public sealed class StreamInputTests
 
     /// <summary>A file of a later release (wide element ids) with one project partition: its geometry is decoded only when the reader
     /// is asked for the Revit 2022 layout, so a read without that option gives another result.</summary>
-    private static void WriteLaterRelease(string path)
+    internal static void WriteLaterRelease(string path)
     {
         byte[] schemaBytes = FormatsSchemaTests.ElemTableSchema(wideIds: true, markerId: 891);
         var schema = RvtIO.Parsing.TfSchemaReader.Parse(schemaBytes);
@@ -495,6 +497,94 @@ public sealed class StreamInputTests
             var document = RvtDocument.OpenStream(stream);
             Assert.Equal(expected.Elements.Select(e => e.Id), document.Elements.Select(e => e.Id));
         }
+    }
+
+    [Theory]
+    [InlineData("Partitions", true)]
+    [InlineData("Partitions", false)]
+    [InlineData("Global", true)]
+    public void WideCompoundStreamSizesAreAllowedOnlyForStreamedPartitions(string storage, bool useScratch)
+    {
+        using var file = new MemoryStream();
+        using (var container = RootStorage.Create(file, OpenMcdf.Version.V4, StorageModeFlags.LeaveOpen))
+        using (var payload = container.CreateStorage(storage).CreateStream("0"))
+            payload.Write(new byte[4096]);
+
+        var bytes = file.ToArray();
+        int directory = (BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(48)) + 1) * 4096;
+        int entry = directory + 2 * 128; // root and storage precede the single stream entry
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(entry + 120), (long)Array.MaxLength + 4096);
+        using var changed = new MemoryStream(bytes);
+        var reader = new RvtFileReader(new RvtReaderOptions { CreatePartitionScratch = useScratch ? () => new MemoryStream() : null });
+
+        // No data was added to the container. Streaming must still verify the declared end of the stream.
+        if (storage == "Partitions" && useScratch)
+            Assert.Equal("truncated-or-damaged", Assert.Throws<RvtInputException>(() => reader.ReadStream(changed)).Kind);
+        else
+            Assert.Equal("array-length", Assert.Throws<RvtLimitException>(() => reader.ReadStream(changed)).Hit.Limit);
+
+        string path = Path.Combine(Path.GetTempPath(), "rvtio-wide-path-" + Guid.NewGuid().ToString("N") + ".rvt");
+        try
+        {
+            File.WriteAllBytes(path, bytes);
+            Assert.Equal("array-length", Assert.Throws<RvtLimitException>(() => reader.Read(path)).Hit.Limit);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("missing", "cannot-open")]
+    [InlineData("empty", "empty-file")]
+    [InlineData("header", "not-a-compound-file")]
+    [InlineData("truncated", "truncated-or-damaged")]
+    public void ReadingAPathWithScratchKeepsTheInputErrors(string fileKind, string expected)
+    {
+        string path = Path.Combine(Path.GetTempPath(), "rvtio-checked-path-" + Guid.NewGuid().ToString("N") + ".rvt");
+        try
+        {
+            if (fileKind != "missing")
+                File.WriteAllBytes(path, fileKind switch
+                {
+                    "empty" => [],
+                    "header" => new byte[128],
+                    _ => Half(SyntheticRvt()),
+                });
+            var reader = new RvtFileReader(new RvtReaderOptions { CreatePartitionScratch = () => new MemoryStream() });
+            Assert.Equal(expected, Assert.Throws<RvtInputException>(() => reader.Read(path)).Kind);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void ReadingAPathWithScratchPreservesTheDocumentAndReleasesTheFile()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "rvtio-checked-path-" + Guid.NewGuid().ToString("N") + ".rvt");
+        try
+        {
+            File.WriteAllBytes(path, SyntheticRvt());
+            var expected = RvtDocument.Open(path);
+            var actual = RvtDocument.Open(path, new RvtReaderOptions { CreatePartitionScratch = () => new MemoryStream() });
+            Assert.Equal(expected.Elements.Select(e => e.Id), actual.Elements.Select(e => e.Id));
+            Assert.Equal(expected.SourcePath, actual.SourcePath);
+            using var exclusive = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            Assert.True(exclusive.Length > 0);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [SkippableFact]
+    public void ReadingAPathWithScratchRejectsAnExistingWriter()
+    {
+        if (!OperatingSystem.IsWindows()) throw new SkipException("Windows requires readers to share the access of existing handles.");
+        string path = Path.Combine(Path.GetTempPath(), "rvtio-checked-path-" + Guid.NewGuid().ToString("N") + ".rvt");
+        try
+        {
+            File.WriteAllBytes(path, SyntheticRvt());
+            using var writer = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+            var reader = new RvtFileReader(new RvtReaderOptions { CreatePartitionScratch = () => new MemoryStream() });
+            Assert.Equal("cannot-open", Assert.Throws<RvtInputException>(() => reader.Read(path)).Kind);
+        }
+        finally { File.Delete(path); }
     }
 
     [Fact]

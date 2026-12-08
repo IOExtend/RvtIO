@@ -97,8 +97,9 @@ public partial class IfcExporter
         if (!CurrentProfile || boundary.MeshNodes is not { Count: > 0 } nodes) return false;
         var checkpoint = w.CreateCheckpoint();
         var items = new List<(long Order, int Node, int BrepId)>();
-        var written = WriteTriangleNodes(w, boundary, 0, 0, offZ, null, items);
-        if (written.Count != nodes.Count || boundary.Faces.Any(face => !written.Contains(face.GeometryNode)))
+        var sourceFaces = boundary.SnapshotFaces();
+        var written = WriteTriangleNodes(w, boundary, sourceFaces, 0, 0, offZ, null, items);
+        if (written.Count != nodes.Count || sourceFaces.Any(face => !written.Contains(face.GeometryNode)))
         {
             DiscardBodyItems(w, checkpoint);
             return false;

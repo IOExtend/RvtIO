@@ -15,7 +15,10 @@ internal static class BlockParser
     private static readonly string? DumpGrepEnvironment = Environment.GetEnvironmentVariable("RVTIO_DUMP_GREP");
 
     /// <summary>A GRep block collected for decoding after the walk of one or several chunks.</summary>
-    internal readonly record struct PendingGRep(byte[] Chunk, uint Eid, int Start, uint Size, bool IsFamilyCut);
+    internal readonly record struct PendingGRep(byte[] Chunk, uint Eid, int Start, uint Size, bool IsFamilyCut)
+    {
+        internal PartitionChunks.Block? Stored { get; init; }
+    }
     internal readonly record struct GRepRange(byte[] Chunk, int Start, uint Size);
 
     internal const int PendingGRepBatchSize = 8192;
@@ -33,114 +36,159 @@ internal static class BlockParser
             && soleBlockByOwner.Remove(job.Eid, out var first) && job == first);
     }
 
-    /// <summary>Decodes the collected GRep blocks in parallel and applies them in collection order (the merge
-    /// rules depend on arrival order).</summary>
-    internal static void ApplyPendingGReps(ParsingState state, List<PendingGRep> pending, HashSet<GRepRange>? unreadable = null,
-        Func<uint, bool>? ofOwner = null)
+    /// <summary>Decodes collected blocks, then applies them in their original order.</summary>
+    internal static void ApplyPendingGReps(ParsingState state, List<PendingGRep> pending,
+        HashSet<GRepRange>? unreadable = null, Func<uint, bool>? ofOwner = null, Action<int, int>? progress = null,
+        BrowserSourceGeometry.IQueue? workerQueue = null)
     {
         // The blocks of one owner keep their order, and the merge of an owner reads no other owner.
         if (ofOwner != null) pending = pending.Where(job => ofOwner(job.Eid)).ToList();
         if (pending.Count == 0) return;
-        if (OperatingSystem.IsBrowser())
+        var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
+        progress?.Invoke(0, pending.Count);
+        var dispatch = BrowserPendingGeometry.WorkerDecoder;
+        if (OperatingSystem.IsBrowser() && state.PartitionScratch != null && !GRepParserV2.IsDecodeTracingEnabled()
+            && !state.FineCircularEdges && !state.KeepSurfaces && !state.CollectPrintGraphics
+            && (workerQueue != null || dispatch != null))
         {
-            foreach (var job in pending)
-            {
-                PlanFixtureGraphics? jobFixtures = null;
-                DetailGraphics? jobDetails = null;
-                var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices,
-                    keepSource: state.KeepBlockSources && !job.IsFamilyCut, fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces,
-                    collectPlanFixtures: job.IsFamilyCut ? null : graphics => jobFixtures = graphics,
-                    collectDetailGraphics: job.IsFamilyCut ? null : fills => jobDetails = fills);
-                if (geometry != null && !job.IsFamilyCut) ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, job.Chunk, job.Start, job.Size);
-                if (geometry == null) unreadable?.Add(new(job.Chunk, job.Start, job.Size));
-                ApplyPendingGRep(state, job, geometry, jobFixtures, jobDetails);
-            }
+            BrowserPendingGeometry.Decode(pending, dispatch, Skip, job => Decode(job).Geometry,
+                (index, geometry) => Apply(index, geometry, null, null), workerQueue, PrepareWorkerGeometry);
             return;
         }
-        var decoded = new GRepData?[Math.Min(pending.Count, PendingGRepBatchSize)];
-        var planFixtures = new PlanFixtureGraphics?[decoded.Length];
-        var detailGraphics = new DetailGraphics?[decoded.Length];
-        int offset = 0;
-        while (offset < pending.Count)
+        int batchSize = OperatingSystem.IsBrowser() ? 1 : PendingGRepBatchSize;
+        var decoded = new (GRepData? Geometry, PlanFixtureGraphics? Fixtures, DetailGraphics? Details)[Math.Min(batchSize, pending.Count)];
+        for (int offset = 0; offset < pending.Count;)
         {
             int count = Math.Min(decoded.Length, pending.Count - offset);
-            Parallel.For(0, count, index =>
-            {
-                var job = pending[offset + index];
-                if (unreadable?.Contains(new GRepRange(job.Chunk, job.Start, job.Size)) != true)
-                {
-                    var geometry = GRepParserV2.Parse(job.Chunk, job.Start, job.Size, shareEqualVertices: state.ShareEqualVertices,
-                        keepSource: state.KeepBlockSources && !job.IsFamilyCut, fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces,
-                        collectPlanFixtures: job.IsFamilyCut ? null : graphics => planFixtures[index] = graphics,
-                        collectDetailGraphics: job.IsFamilyCut ? null : fills => detailGraphics[index] = fills);
-                    if (geometry != null && !job.IsFamilyCut) ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, job.Chunk, job.Start, job.Size);
-                    decoded[index] = geometry;
-                }
-            });
+            if (count == 1) decoded[0] = Decode(pending[offset]);
+            else Parallel.For(0, count, index => decoded[index] = Decode(pending[offset + index]));
             for (int index = 0; index < count; index++)
             {
-                var job = pending[offset + index];
-                var geometry = decoded[index];
-                var graphics = planFixtures[index];
-                decoded[index] = null;
-                planFixtures[index] = null;
-                if (geometry == null) unreadable?.Add(new GRepRange(job.Chunk, job.Start, job.Size));
-                ApplyPendingGRep(state, job, geometry, graphics, detailGraphics[index]);
-                detailGraphics[index] = null;
+                var (geometry, fixtures, details) = decoded[index];
+                decoded[index] = default;
+                Apply(offset + index, geometry, fixtures, details);
             }
             offset += count;
+        }
+
+        bool Skip(PendingGRep job) => job.Stored == null && unreadable?.Contains(new(job.Chunk, job.Start, job.Size)) == true;
+
+        (GRepData? Geometry, PlanFixtureGraphics? Fixtures, DetailGraphics? Details) Decode(PendingGRep job)
+        {
+            if (Skip(job)) return default;
+            var (data, start) = job.Stored?.Read() ?? (job.Chunk, job.Start);
+            bool collectGraphics = state.CollectPrintGraphics && !job.IsFamilyCut;
+            PlanFixtureGraphics? fixtures = null;
+            DetailGraphics? details = null;
+            var geometry = GRepParserV2.Parse(data, start, job.Size, shareEqualVertices: state.ShareEqualVertices,
+                keepSource: state.KeepBlockSources && !job.IsFamilyCut, fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces,
+                collectPlanFixtures: collectGraphics ? graphics => fixtures = graphics : null,
+                collectDetailGraphics: collectGraphics ? graphics => details = graphics : null);
+            if (geometry != null && !job.IsFamilyCut)
+                ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, data, start, job.Size);
+            return (geometry, fixtures, details);
+        }
+
+        void PrepareWorkerGeometry(PendingGRep job, GRepData geometry)
+        {
+            if (state.ShareEqualVertices) GRepParserV2.ShareEqualVertices(geometry);
+            if (!state.KeepBlockSources || job.IsFamilyCut) return;
+            var (data, start) = job.Stored?.Read() ?? (job.Chunk, job.Start);
+            geometry.Source = (data, start, job.Size);
+            ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, data, start, job.Size);
+        }
+
+        void Apply(int index, GRepData? geometry, PlanFixtureGraphics? fixtures, DetailGraphics? details)
+        {
+            var job = pending[index];
+            if (geometry == null && job.Stored == null) unreadable?.Add(new(job.Chunk, job.Start, job.Size));
+            ApplyPendingGRep(state, job, geometry, fixtures, details);
+            int completed = index + 1;
+            if (clock != null && (completed == pending.Count || clock.ElapsedMilliseconds >= 500))
+            {
+                progress!(completed, pending.Count);
+                clock.Restart();
+            }
         }
     }
 
     internal static void ApplyPendingGRep(ParsingState state, PendingGRep job, GRepData? geometry,
         PlanFixtureGraphics? planFixtures = null, DetailGraphics? detailGraphics = null)
     {
-        if (job.IsFamilyCut)
+        // A block of curves alone has no geometry, and still gives its owner the strokes a view draws.
+        if (!job.IsFamilyCut)
         {
-            if (geometry is { } familyCut && !state.FamilyCutGreps.ContainsKey(job.Eid)
-                && IsAuthoredFamilyComplexCutter(familyCut))
-                state.FamilyCutGreps[job.Eid] = familyCut;
-        }
-        else
-        {
-            ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Chunk, job.Start, job.Size);
-            if (planFixtures is { } graphics)
-                state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
+            ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Size, job.Stored, job.Chunk, job.Start);
+            if (planFixtures != null) state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, planFixtures);
             if (detailGraphics != null) state.DetailGraphicsByElement.TryAdd(job.Eid, detailGraphics);
-            ApplyGRepBlock(state, job.Eid, geometry);
         }
+        if (geometry == null) return;
+        var stored = job.Stored;
+        if (stored == null && state.PartitionScratch is { } backing)
+            stored = new PartitionChunks.Block(job.Chunk, job.Start, checked((int)job.Size + 16), backing);
+        if (!job.IsFamilyCut)
+            ApplyGRepBlock(state.GrepBlocks, job.Eid, geometry, stored, job.Size);
+        else if (!state.FamilyCutGreps.ContainsKey(job.Eid) && IsAuthoredFamilyComplexCutter(geometry))
+            state.FamilyCutGreps.Set(job.Eid, geometry, stored, job.Size);
     }
 
-    internal static void ReadCurveOnlyDisplayGraphics(ParsingState state, uint owner, byte[] bytes, int start, uint size)
+    internal static void ReadCurveOnlyDisplayGraphics(ParsingState state, uint owner, byte[] bytes, int start, uint size) =>
+        ReadCurveOnlyDisplayGraphics(state, owner, size, null, bytes, start);
+
+    internal static void ReadCurveOnlyDisplayGraphics(ParsingState state, uint owner, uint size,
+        PartitionChunks.Block? stored, byte[]? resident = null, int offset = 0)
     {
+        if (!state.CollectPrintGraphics) return;
         string? root = state.NativeRootClassNames.GetValueOrDefault(owner)
             ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(owner));
-        if (root is "MasterImportSymbol" or "SlaveImportSymbol"
-            && BitConverter.ToUInt16(bytes, start + 12) == 2007
-            && !state.ImportedCadGraphics.ContainsKey((int)owner)
-            && GRepParserV2.ReadImportedCadGraphics(bytes, start, size) is { } graphics)
-            state.ImportedCadGraphics.Add((int)owner, graphics);
+        if (root is "MasterImportSymbol" or "SlaveImportSymbol" && !state.ImportedCadGraphics.ContainsKey((int)owner))
+        {
+            var (bytes, start) = stored?.Read() ?? (resident!, offset);
+            if (BitConverter.ToUInt16(bytes, start + 12) == 2007
+                && GRepParserV2.ReadImportedCadGraphics(bytes, start, size) is { } graphics)
+                state.ImportedCadGraphics.Add((int)owner, graphics);
+        }
         else if (root is "AnalyticalModelBeam" or "AnalyticalModelColumn" or "AnalyticalModelBrace"
-            && !state.AnalyticalMemberGraphics.ContainsKey((int)owner)
-            && GRepParserV2.ReadAnalyticalMemberGraphics(bytes, start, size) is { } lines)
-            state.AnalyticalMemberGraphics.Add((int)owner, lines);
+            && !state.AnalyticalMemberGraphics.ContainsKey((int)owner))
+        {
+            var (bytes, start) = stored?.Read() ?? (resident!, offset);
+            if (GRepParserV2.ReadAnalyticalMemberGraphics(bytes, start, size) is { } lines)
+                state.AnalyticalMemberGraphics.Add((int)owner, lines);
+        }
     }
 
     /// <summary>Decodes <paramref name="count"/> blocks and applies each result on the calling thread in index order.
     /// A browser decodes and applies one block at a time; elsewhere the blocks are decoded in parallel.</summary>
-    internal static void DecodeGRepBlocksInOrder(int count, Func<int, GRepData?> decode, Action<int, GRepData?> apply) =>
-        DecodeGRepBlocksInOrder(count, decode, apply, OperatingSystem.IsBrowser());
+    internal static void DecodeGRepBlocksInOrder(int count, Func<int, GRepData?> decode, Action<int, GRepData?> apply,
+        Action<int, int>? progress = null) =>
+        DecodeGRepBlocksInOrder(count, decode, apply, OperatingSystem.IsBrowser(), progress);
 
     /// <summary>The seam of the overload above: <paramref name="sequential"/> selects the one-block-at-a-time path of a
     /// browser.</summary>
     internal static void DecodeGRepBlocksInOrder(
-        int count, Func<int, GRepData?> decode, Action<int, GRepData?> apply, bool sequential)
+        int count, Func<int, GRepData?> decode, Action<int, GRepData?> apply, bool sequential,
+        Action<int, int>? progress = null)
     {
+        if (count == 0) return;
+        var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
+        progress?.Invoke(0, count);
+
+        void Apply(int index, GRepData? geometry)
+        {
+            apply(index, geometry);
+            int completed = index + 1;
+            if (clock != null && (completed == count || clock.ElapsedMilliseconds >= 500))
+            {
+                progress!(completed, count);
+                clock.Restart();
+            }
+        }
+
         if (sequential)
         {
             // A browser has a bounded WebAssembly heap: release each unused result before decoding the next block.
             for (int index = 0; index < count; index++)
-                apply(index, decode(index));
+                Apply(index, decode(index));
             return;
         }
 
@@ -150,7 +198,7 @@ internal static class BlockParser
         Parallel.For(0, count, index => decoded[index] = decode(index));
         for (int index = 0; index < count; index++)
         {
-            apply(index, decoded[index]);
+            Apply(index, decoded[index]);
             decoded[index] = null;
         }
     }
@@ -521,65 +569,35 @@ internal static class BlockParser
     }
 
     /// <summary>Merges one decoded GRep block into the element's geometry (arrival-order rules).</summary>
-    private static void ApplyGRepBlock(ParsingState state, uint eid, Internal.GRepData? gdV2)
+    internal static void ApplyGRepBlock(GRepBlockStore blocks, uint eid, GRepData candidate,
+        PartitionChunks.Block? stored, uint size, GRepBlockStore.SourceRecord? source = null,
+        ReadOnlyMemory<byte> encoded = default, GRepBlockStore.Rank? deferredSceneRank = null)
     {
-                    
-                    // Edge UV pairs are mapped to world via the face Planes (scanned from
-                    // the block tail): a real tessellated BRep. Use it whenever it produced
-                    // >=2 world faces; else keep the pattern scan.
-                    var gd = gdV2;
-                    // GInstance reference (family instances): carry the symbol id + placement
-                    // regardless of which decoder supplied the faces - the element's real
-                    // geometry is the SYMBOL's, transformed (IfcMappedItem architecture).
-                    if (gdV2 is { Instances.Count: > 0 })
-                    {
-                        gd ??= new Internal.GRepData();
-                        MergeGRepInstances(gd, gdV2);
-                    }
-                    if (gd != null)
-                    {
-                        if (!state.GrepBlocks.TryGetValue(eid, out var existing))
-                        {
-                            state.GrepBlocks[eid] = gd;
-                        }
-                        else
-                        {
-                            // Separate GRep blocks may store the resolved display mesh beside an
-                            // explicit GInstance mapped representation. They are alternatives, not
-                            // additive geometry: combining their faces duplicates all or part of
-                            // the symbol body. The serialized GInstance is authoritative because it
-                            // identifies both the source symbol and its exact placement transform.
-                            bool? preferCandidateMapped = PreferExplicitMappedRepresentation(existing, gd);
-                            if (preferCandidateMapped.HasValue)
-                            {
-                                if (preferCandidateMapped.Value) state.GrepBlocks[eid] = gd;
-                                return;
-                            }
+        MergeGRepInstances(candidate, candidate.Instances);
+        if (!blocks.TryGetRank(eid, out var existing))
+        {
+            blocks.Set(eid, candidate, stored, size, source: source, encoded: encoded, deferredSceneRank: deferredSceneRank);
+            return;
+        }
 
-                            // Tiebreakers (in priority order):
-                            //   1. Upgrade if existing has no faces and new one does
-                            //   2. Prefer world-coordinate transform
-                            //   3. Prefer non-axis-aligned faces (world-oriented)
-                            // Don't naively pick "more faces" - different blocks describe different
-                            // aspects (e.g. an analytical model vs the actual wall) and the larger
-                            // block may not be the structural geometry.
-                            bool replace = false;
-                            int VertCount(Internal.GRepData g) =>
-                                g.Faces.Sum(fc => fc.Vertices?.Count ?? 0);
-                            int gv = VertCount(gd), ev = VertCount(existing);
-                            // Real tessellated geometry (more actual polygon vertices) always wins.
-                            if (gv > ev + 2) replace = true;
-                            else if (existing.Faces.Count == 0 && gd.Faces.Count > 0) replace = true;
-                            else if (gd.Transform != null && existing.Transform == null) replace = true;
-                            else if (HasNonAxisAlignedFaces(gd) && !HasNonAxisAlignedFaces(existing)) replace = true;
-                            if (replace)
-                            {
-                                MergeGRepInstances(gd, existing);
-                                state.GrepBlocks[eid] = gd;
-                            }
-                            else MergeGRepInstances(existing, gd);
-                        }
-                    }
+        var rank = deferredSceneRank ?? GRepBlockStore.Rank.From(candidate);
+        // An explicit mapped representation is authoritative over a resolved display mesh.
+        if (existing.Mapped != rank.Mapped)
+        {
+            if (rank.Mapped)
+                blocks.Set(eid, candidate, stored, size, source: source, encoded: encoded, deferredSceneRank: deferredSceneRank);
+            return;
+        }
+
+        if (rank.VertexCount > existing.VertexCount + 2
+            || existing.FaceCount == 0 && rank.FaceCount > 0
+            || rank.Transformed && !existing.Transformed
+            || rank.Angled && !existing.Angled)
+        {
+            MergeGRepInstances(candidate, blocks.Instances(eid));
+            blocks.Set(eid, candidate, stored, size, source: source, encoded: encoded, deferredSceneRank: deferredSceneRank);
+        }
+        else blocks.MergeInstances(eid, candidate.Instances);
     }
 
     /// <summary>A partial family cutter needs its serialized dummy-host closure plane.
@@ -593,55 +611,31 @@ internal static class BlockParser
         return hasClosurePlane || geometry.Solids.Any(solid => solid.IsClosed);
     }
 
-    /// <summary>
-    /// Returns which of two separate GRep blocks to keep when exactly one is an explicit
-    /// mapped representation. A null result means both blocks have the same representation
-    /// kind and the ordinary geometry-quality comparison must decide between them.
-    /// </summary>
-    internal static bool? PreferExplicitMappedRepresentation(GRepData existing, GRepData candidate)
+    internal static void MergeGRepInstances(GRepData target, IReadOnlyList<GRepInstance> source)
     {
-        bool existingMapped = existing.Instances.Count > 0;
-        bool candidateMapped = candidate.Instances.Count > 0;
-        return existingMapped == candidateMapped ? null : candidateMapped;
+        MergeGRepInstances(target.Instances, source);
+        if (target.Instances.Count == 0) return;
+        target.SymbolElemId = target.Instances[0].SymbolElemId;
+        target.InstanceTransform = target.Instances[0].Transform;
     }
 
-    private static void MergeGRepInstances(GRepData target, GRepData source)
+    internal static void MergeGRepInstances(List<GRepInstance> target, IReadOnlyList<GRepInstance> source)
     {
-        foreach (var instance in source.Instances)
-            if (!target.Instances.Any(x => x.SymbolElemId == instance.SymbolElemId
+        if (ReferenceEquals(target, source)) return;
+        foreach (var instance in source)
+            if (!target.Any(x => x.SymbolElemId == instance.SymbolElemId
                 && x.Transform.SequenceEqual(instance.Transform)))
-                target.Instances.Add(new GRepInstance
+                target.Add(new GRepInstance
                 {
                     SymbolElemId = instance.SymbolElemId,
                     Transform = (double[])instance.Transform.Clone(),
                 });
-        var primary = target.Instances.FirstOrDefault();
-        if (primary != null)
-        {
-            target.SymbolElemId = primary.SymbolElemId;
-            target.InstanceTransform = primary.Transform;
-        }
-    }
-
-    /// <summary>
-    /// Check if any face in the GRep data has non-axis-aligned direction vectors,
-    /// which indicates the geometry is in world coordinates (not wall-local).
-    /// </summary>
-    private static bool HasNonAxisAlignedFaces(GRepData gd)
-    {
-        foreach (var face in gd.Faces)
-        {
-            double ax = Math.Abs(face.XVector[0]), ay = Math.Abs(face.XVector[1]);
-            if (ax > 0.01 && ay > 0.01)
-                return true;
-        }
-        return false;
     }
 
     private const int MaxBlockStrings = 20;
     private const int MaxBlockStringLength = 500;
 
-    public static void ExtractBlockStrings(byte[] d, int start, int end, uint eid, Dictionary<uint, List<string>> elemStrings)
+    public static void ExtractBlockStrings(ReadOnlySpan<byte> d, int start, int end, uint eid, Dictionary<uint, List<string>> elemStrings)
     {
         elemStrings.TryGetValue(eid, out var strings);
         if (strings?.Count >= MaxBlockStrings || end - start < 8) return;
@@ -649,7 +643,7 @@ internal static class BlockParser
         int position = start, limit = end - 7;
         if (start >= 0 && end <= d.Length && BitConverter.IsLittleEndian && Vector256.IsHardwareAccelerated)
         {
-            ref byte data = ref MemoryMarshal.GetArrayDataReference(d);
+            ref byte data = ref MemoryMarshal.GetReference(d);
             int width = Vector256<byte>.Count;
             for (; position <= limit - width; position += width)
             {
@@ -680,13 +674,13 @@ internal static class BlockParser
         }
     }
 
-    private static int BlockStringLength(byte[] data, int offset, int end)
+    private static int BlockStringLength(ReadOnlySpan<byte> data, int offset, int end)
     {
-        uint length = BitConverter.ToUInt32(data, offset);
+        uint length = BitConverter.ToUInt32(data[offset..]);
         return length >= 2 && length <= MaxBlockStringLength && offset + 4 + length * 2 <= end ? (int)length : 0;
     }
 
-    private static bool AppendBlockString(byte[] data, int payload, int length, uint eid,
+    private static bool AppendBlockString(ReadOnlySpan<byte> data, int payload, int length, uint eid,
         Dictionary<uint, List<string>> elemStrings, Span<char> chars, ref List<string>? strings)
     {
         int printable = 0;
@@ -871,7 +865,7 @@ internal static class BlockParser
     /// After matrix: SymbolId(i32, positive, valid element ID).
     /// Validation: rotation columns must be orthonormal unit vectors.
     /// </summary>
-    public static void ExtractFamilyInstanceTransform(byte[] d, int start, int end, uint eid,
+    public static void ExtractFamilyInstanceTransform(ReadOnlySpan<byte> d, int start, int end, uint eid,
         Dictionary<uint, FamilyInstanceData> familyInstanceTransforms,
         Dictionary<uint, ElementRecord>? records = null)
     {
@@ -888,14 +882,14 @@ internal static class BlockParser
         for (int i = lastStart; i >= start; i -= 2)
         {
             // Quick pre-check: first double of Col0 should be a reasonable rotation value [-1..1]
-            double r00 = BitConverter.ToDouble(d, i);
+            double r00 = BitConverter.ToDouble(d[i..]);
             if (double.IsNaN(r00) || Math.Abs(r00) > 1.01) continue;
 
             trf[0] = r00;
             bool valid = true;
             for (int k = 1; k < 12; k++)
             {
-                trf[k] = BitConverter.ToDouble(d, i + k * 8);
+                trf[k] = BitConverter.ToDouble(d[(i + k * 8)..]);
                 if (double.IsNaN(trf[k])) { valid = false; break; }
             }
             if (!valid) continue;
@@ -926,13 +920,13 @@ internal static class BlockParser
             // Check Layout B first: see if doubles 12-15 are [0, 0, 0, 1]
             if (i + 128 + 4 <= end)
             {
-                double r30 = BitConverter.ToDouble(d, i + 96);
-                double r31 = BitConverter.ToDouble(d, i + 104);
-                double r32 = BitConverter.ToDouble(d, i + 112);
-                double r33 = BitConverter.ToDouble(d, i + 120);
+                double r30 = BitConverter.ToDouble(d[(i + 96)..]);
+                double r31 = BitConverter.ToDouble(d[(i + 104)..]);
+                double r32 = BitConverter.ToDouble(d[(i + 112)..]);
+                double r33 = BitConverter.ToDouble(d[(i + 120)..]);
                 if (Math.Abs(r30) < 1e-10 && Math.Abs(r31) < 1e-10 && Math.Abs(r32) < 1e-10 && Math.Abs(r33 - 1.0) < 1e-10)
                 {
-                    int sid = BitConverter.ToInt32(d, i + 128);
+                    int sid = BitConverter.ToInt32(d[(i + 128)..]);
                     if (sid > 0)
                     {
                         symbolId = sid;
@@ -943,7 +937,7 @@ internal static class BlockParser
 
             if (symbolId <= 0 && i + TRF_BYTES + 4 <= end)
             {
-                int sid = BitConverter.ToInt32(d, i + TRF_BYTES);
+                int sid = BitConverter.ToInt32(d[(i + TRF_BYTES)..]);
                 if (sid > 0)
                     symbolId = sid;
             }
@@ -2594,107 +2588,94 @@ internal static class BlockParser
     /// [bipId:i32 (negative built-in parameter id)][len:u32][UTF-16 value].
     /// Source of per-element string parameters (marks, descriptions, comments, keynotes).
     /// </summary>
-    internal static void CollectBipStrings(byte[] d, ParsingState state)
+    internal static void CollectBipStrings(byte[] d, ParsingState state) =>
+        CollectLevelAndBipBlocks(d, state, collectLevels: false, collectStrings: true);
+
+    /// <summary>
+    /// Reads the level's elevation before [-0.0:f64][-1.0:f64] in its line record.
+    /// Application checks that the owner belongs to the Levels category.
+    /// </summary>
+    internal static void CollectLevelElevations(byte[] d, ParsingState state) =>
+        CollectLevelAndBipBlocks(d, state, collectLevels: true, collectStrings: false);
+
+    internal static void CollectLevelElevationsAndBipStrings(byte[] d, ParsingState state) =>
+        CollectLevelAndBipBlocks(d, state, collectLevels: true, collectStrings: true);
+
+    private static void CollectLevelAndBipBlocks(byte[] d, ParsingState state, bool collectLevels, bool collectStrings)
     {
+        ReadOnlySpan<byte> levelMarker = [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0xF0, 0xBF];
         int pos = 0;
-        while (pos + 16 <= d.Length)
+        while (pos <= d.Length - 16)
         {
             uint eid = BitConverter.ToUInt32(d, pos);
-            if (pos + 12 <= d.Length)
-            {
-                uint rb = BitConverter.ToUInt32(d, pos + 4);
-                ushort mg = BitConverter.ToUInt16(d, pos + 8);
-                if ((mg == 0x053C || mg == 0x04F8)
-                    && ElementIdEncoding.IsSupported(eid) && rb > 0 && rb < 500_000
-                    && pos + 12 + (int)rb <= d.Length)
-                { pos += 12 + (int)rb; continue; }
-            }
             uint dataSize = BitConverter.ToUInt32(d, pos + 8);
+            if ((ushort)dataSize is 0x053C or 0x04F8 && ElementIdEncoding.IsSupported(eid))
+            {
+                uint recordSize = BitConverter.ToUInt32(d, pos + 4);
+                if (recordSize is > 0 and < 500_000 && recordSize <= d.Length - pos - 12)
+                {
+                    pos += 12 + (int)recordSize;
+                    continue;
+                }
+            }
             if (dataSize > 1_000_000) { pos++; continue; }
             if (eid == 0) { pos += 4; continue; }
             if (dataSize == 0) { pos++; continue; }
-            if (pos + 16 + (int)dataSize > d.Length) break;
+            if (dataSize > d.Length - pos - 16) break;
 
-            // A block repeats its size at its end. Without that copy the bytes only read as a header, and the strings behind
-            // them are not those of the id they happen to hold.
-            if (ElementIdEncoding.IsSupported(eid) && BitConverter.ToUInt32(d, pos + 12 + (int)dataSize) == dataSize)
+            int start = pos + 16;
+            int end = start + (int)dataSize;
+            if (ElementIdEncoding.IsSupported(eid))
             {
-                int ds = pos + 16, de = ds + (int)dataSize;
-                int limit = de - 9;
-                for (int j = ds; j < limit; j++)
+                if (collectLevels && dataSize >= 24 && !state.LevelElevCandidates.ContainsKey(eid))
                 {
-                    // -1,200,000 through -1,000,000 have 0xED..0xF0 in byte two.
-                    int next = d.AsSpan(j + 2, limit - j).IndexOfAnyInRange((byte)0xED, (byte)0xF0);
-                    if (next < 0) break;
-                    j += next;
-                    if (d[j + 3] != 0xFF) continue;
-                    int bip = BitConverter.ToInt32(d, j);
-                    if (bip > -1_000_000 || bip < -1_200_000) continue;
-                    uint ln = BitConverter.ToUInt32(d, j + 4);
-                    if (ln < 1 || ln > 400 || j + 8 + (int)ln * 2 > de) continue;
-                    bool ok = true, alpha = false;
-                    for (int k = 0; k < (int)ln && ok; k++)
+                    int marker = d.AsSpan(start + 8, (int)dataSize - 8).IndexOf(levelMarker);
+                    if (marker >= 0)
                     {
-                        char c = (char)(d[j + 8 + k * 2] | (d[j + 8 + k * 2 + 1] << 8));
-                        // Revit also stores whitespace-encoded metadata (U+2000..U+206F, BOM)
-                        // in some material description/keynote strings - accept those too.
-                        bool plain = c >= 0x20 && c < 0x2000;
-                        bool punct = (c >= 0x2000 && c <= 0x206F) || c == 0xFEFF;
-                        if (!plain && !punct) ok = false;
-                        else if (c > 0x20) alpha = true;
+                        double elevation = BitConverter.ToDouble(d, start + marker);
+                        if (!double.IsNaN(elevation) && Math.Abs(elevation) < 1e5)
+                            state.LevelElevCandidates[eid] = elevation;
                     }
-                    if (!ok || !alpha) continue;
-                    if (!state.BipKeyedStrings.TryGetValue(eid, out var map))
-                        state.BipKeyedStrings[eid] = map = new Dictionary<int, string>();
-                    map.TryAdd(bip, System.Text.Encoding.Unicode.GetString(d, j + 8, (int)ln * 2));
-                    j += 7 + (int)ln * 2;
                 }
+
+                // Only strings require the closing size. Level candidates are checked when applied.
+                if (collectStrings && BitConverter.ToUInt32(d, end - 4) == dataSize)
+                    CollectBipStrings(d, state, eid, start, end);
             }
-            pos += 16 + (int)dataSize;
+            pos = end;
         }
     }
 
-    /// <summary>
-    /// Chunk-level scan for level-elevation candidates: the level's line record ends with
-    /// [elevation:f64][-0.0:f64][-1.0:f64]; the elevation sits 8 bytes before the marker.
-    /// The marker also occurs in non-level data, so candidates are gated by the element's
-    /// category (OST_Levels) at application time. Owner = enclosing block's element id.
-    /// </summary>
-    internal static void CollectLevelElevations(byte[] d, ParsingState state)
+    private static void CollectBipStrings(byte[] d, ParsingState state, uint eid, int start, int end)
     {
-        // marker: -0.0 followed by -1.0
-        ReadOnlySpan<byte> mark = [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0xF0, 0xBF];
-        int pos = 0;
-        while (pos + 16 <= d.Length)
+        int limit = end - 9;
+        for (int j = start; j < limit; j++)
         {
-            uint eid = BitConverter.ToUInt32(d, pos);
-            if (pos + 12 <= d.Length)
+            // -1,200,000 through -1,000,000 have 0xED..0xF0 in byte two.
+            int next = d.AsSpan(j + 2, limit - j).IndexOfAnyInRange((byte)0xED, (byte)0xF0);
+            if (next < 0) break;
+            j += next;
+            if (d[j + 3] != 0xFF) continue;
+            int bip = BitConverter.ToInt32(d, j);
+            if (bip > -1_000_000 || bip < -1_200_000) continue;
+            uint ln = BitConverter.ToUInt32(d, j + 4);
+            if (ln < 1 || ln > 400 || j + 8 + (int)ln * 2 > end) continue;
+            bool ok = true, alpha = false;
+            for (int k = 0; k < (int)ln && ok; k++)
             {
-                uint rb = BitConverter.ToUInt32(d, pos + 4);
-                ushort mg = BitConverter.ToUInt16(d, pos + 8);
-                if ((mg == 0x053C || mg == 0x04F8)
-                    && ElementIdEncoding.IsSupported(eid) && rb > 0 && rb < 500_000
-                    && pos + 12 + (int)rb <= d.Length)
-                { pos += 12 + (int)rb; continue; }
+                char c = (char)(d[j + 8 + k * 2] | (d[j + 8 + k * 2 + 1] << 8));
+                // Revit also stores whitespace-encoded metadata (U+2000..U+206F, BOM)
+                // in some material description/keynote strings - accept those too.
+                bool plain = c >= 0x20 && c < 0x2000;
+                bool punct = (c >= 0x2000 && c <= 0x206F) || c == 0xFEFF;
+                if (!plain && !punct) ok = false;
+                else if (c > 0x20) alpha = true;
             }
-            uint dataSize = BitConverter.ToUInt32(d, pos + 8);
-            if (dataSize > 1_000_000) { pos++; continue; }
-            if (eid == 0) { pos += 4; continue; }
-            if (dataSize == 0) { pos++; continue; }
-            if (pos + 16 + (int)dataSize > d.Length) break;
-
-            if (dataSize >= 24 && ElementIdEncoding.IsSupported(eid) && !state.LevelElevCandidates.ContainsKey(eid))
-            {
-                int ds = pos + 16;
-                int marker = d.AsSpan(ds + 8, (int)dataSize - 8).IndexOf(mark);
-                if (marker >= 0)
-                {
-                    double elev = BitConverter.ToDouble(d, ds + marker);
-                    if (!double.IsNaN(elev) && Math.Abs(elev) < 1e5)
-                        state.LevelElevCandidates[eid] = elev;
-                }
-            }
-            pos += 16 + (int)dataSize;
+            if (!ok || !alpha) continue;
+            if (!state.BipKeyedStrings.TryGetValue(eid, out var map))
+                state.BipKeyedStrings[eid] = map = new Dictionary<int, string>();
+            map.TryAdd(bip, System.Text.Encoding.Unicode.GetString(d, j + 8, (int)ln * 2));
+            j += 7 + (int)ln * 2;
         }
     }
 

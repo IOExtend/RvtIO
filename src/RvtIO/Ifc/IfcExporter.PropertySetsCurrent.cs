@@ -58,7 +58,7 @@ public partial class IfcExporter
 
     /// <summary>Text of an own String parameter, or null when the parameter is absent or empty.</summary>
     private static string? NonEmptyStringParameter(Element element, int parameterId) =>
-        element.Parameters.FirstOrDefault(parameter => parameter.Id == parameterId)?.Value is string { Length: > 0 } text
+        element.ReadParameters.FirstOrDefault(parameter => parameter.Id == parameterId)?.Value is string { Length: > 0 } text
             ? text : null;
 
     /// <summary>The built-in text parameter an IFC property reads from the instance, then from its type.
@@ -322,7 +322,7 @@ public partial class IfcExporter
         if (opening.CategoryId is not (-2000014 or -2000023)) return null;
         foreach (Element? owner in new[] { opening, type })
         {
-            Parameter? parameter = owner?.Parameters.FirstOrDefault(p => p.Id == heatTransferCoefficientParamId);
+            Parameter? parameter = owner?.ReadParameters.FirstOrDefault(p => p.Id == heatTransferCoefficientParamId);
             if (parameter is { IsApproximate: false, Value: double value } && double.IsFinite(value) && value > 0)
                 return value;
         }
@@ -339,7 +339,7 @@ public partial class IfcExporter
         if (driveCurveFirst && beam.CurveDriverLineLength is double exactFeet && double.IsFinite(exactFeet) && exactFeet > 0)
             return exactFeet * 304.8;
         foreach (Element? owner in new[] { beam, type })
-            if (owner?.Parameters.FirstOrDefault(parameter => parameter.Id == InstanceLengthParamId) is
+            if (owner?.ReadParameters.FirstOrDefault(parameter => parameter.Id == InstanceLengthParamId) is
                 { IsApproximate: false, Value: double lengthFeet } && double.IsFinite(lengthFeet) && lengthFeet > 0)
                 return lengthFeet * 304.8;
         // A beam without a stored length spans its drive curve.
@@ -407,7 +407,7 @@ public partial class IfcExporter
         Element? type = opening.FamilyTypeId > 0 && elementsById.TryGetValue(opening.FamilyTypeId, out Element? found)
             ? found : null;
         static string Candidates(Element? owner, Func<Parameter, bool> pick) => owner == null ? "-"
-            : string.Join(';', owner.Parameters.Where(pick).Select(parameter =>
+            : string.Join(';', owner.ReadParameters.Where(pick).Select(parameter =>
                 $"{parameter.Id}={parameter.Value}{(parameter.IsApproximate ? "~" : "")}:{parameter.StorageType}"));
         Element? host = opening.SerializedHostId is int hostId && elementsById.TryGetValue(hostId, out Element? hostElement)
             ? hostElement : null;
@@ -564,7 +564,7 @@ public partial class IfcExporter
                 GetOrAddPropertySingleValue(w, pool, "Manufacturer", $"IFCLABEL({S(manufacturer)})"));
 
         if (ifcType == "IFCFLOWSEGMENT"
-            && elem.Parameters.FirstOrDefault(parameter => parameter.Id == CurveElemLengthParamId && parameter.HasRevitValue)?.Value
+            && elem.ReadParameters.FirstOrDefault(parameter => parameter.Id == CurveElemLengthParamId && parameter.HasRevitValue)?.Value
                 is double lengthFeet && lengthFeet > 0)
         {
             int lengthId = GetOrAddPropertySingleValue(

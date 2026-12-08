@@ -254,12 +254,20 @@ public class RecordRoutingTests
         var census = RecordRouting.Begin(schema, out failure)!;
         Assert.Null(failure);
         var storage = root.OpenStorage("Partitions");
+        var frames = new List<PartitionFraming.Framed?>();
+        var streamLengths = new List<long>();
         foreach (int partition in new[] { 0, 1, 3, 4, 5 })
         {
             using var stream = storage.OpenStream(partition.ToString());
             var raw = new byte[stream.Length];
             stream.ReadExactly(raw);
             Assert.True(RecordRouting.Collect(census, partition, raw, out failure), failure);
+            RvtFileReader.CutPartition(raw, (census.Tags, census.IdWidth), new ChunkDecompressor(),
+                out _, out failure, out var framed);
+            Assert.Null(failure);
+            Assert.NotNull(framed);
+            frames.Add(framed with { Partition = partition });
+            streamLengths.Add(raw.LongLength);
         }
         Assert.Equal(8050 + 88 + 1 + 90, census.Items.Count / 3);
         Assert.Equal(50851, census.KeyedRecords);
@@ -270,8 +278,50 @@ public class RecordRoutingTests
         Assert.Equal(68, current.Count); // the table names the latest holder, or a copy with its bytes, for every one of them
         Assert.All(current, pair => Assert.Contains(pair.Value, census.Holders[pair.Key]));
         // the records dropped are exactly the copies of the other partitions, three channels each
-        int stale = new[] { 0, 1, 3, 4, 5 }.Sum(p => RecordRouting.Stale(census, current, p).Count);
+        int stale = RecordRouting.StaleByPartition(census, current).Values.Sum(ranges => ranges.Count);
         Assert.Equal(census.Items.Count(i => current.ContainsKey(i.Owner)) - 3 * current.Count, stale);
+
+        var reused = RecordRouting.Begin(schema, out _)!;
+        Assert.True(RecordRouting.TryCollectFramed(reused, frames, streamLengths));
+        Assert.Equal(census.Items, reused.Items);
+        var reusedCurrent = RecordRouting.Current(reused, rows, table);
+        Assert.Equal(current.OrderBy(pair => pair.Key), reusedCurrent.OrderBy(pair => pair.Key));
+        foreach (var (key, digest) in reused.Digests) Assert.Equal(census.Digests[key], digest);
+        var originalStale = RecordRouting.StaleByPartition(census, current);
+        foreach (var (partition, ranges) in RecordRouting.StaleByPartition(reused, reusedCurrent))
+            Assert.Equal(originalStale[partition], ranges);
+    }
+
+    [Fact]
+    public void FramedRoutingHashesOnlyRepeatedOwnersInItemOrder()
+    {
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        var first = new PartitionFraming.Framed([[1, 2, 3, 4, 5], [6, 7, 8, 9]],
+            [new(101, 10, 1, 2), new(101, 20, 3, 1), new(102, 10, 4, 3)], census.IdWidth, Partition: 1)
+        {
+            KeyedRecordCount = 3,
+        };
+        var second = new PartitionFraming.Framed([[2, 3, 5], [6, 7, 9]],
+            [new(101, 10, 0, 2), new(102, 10, 2, 3), new(101, 30, 5, 1)], census.IdWidth, Partition: 2);
+
+        Assert.False(RecordRouting.TryCollectFramed(census, [first, null], [7, 8]));
+        Assert.False(RecordRouting.TryCollectFramed(census, [first, second with { Partition = 1 }], [7, 8]));
+        Assert.Empty(census.Items);
+        Assert.Empty(census.StreamLengths);
+        Assert.True(RecordRouting.TryCollectFramed(census, [first, second], [7, 8]));
+
+        byte[] hash = System.Security.Cryptography.SHA256.HashData([2, 3, 5, 6, 7]);
+        Assert.Equal(hash, census.Digests[(10, 1)]);
+        Assert.Equal(hash, census.Digests[(10, 2)]);
+        Assert.Equal(2, census.Digests.Count);
+        Assert.Equal(3, census.KeyedRecords);
+        Assert.Equal([5, 4], census.SegmentLengths[1]);
+        var stale = RecordRouting.StaleByPartition(census, new() { [10] = 2 });
+        Assert.Single(stale);
+        Assert.Equal(new (long, int)[] { (1, 2), (4, 3) }, stale[1]);
     }
 
     /// <summary>The bytes of the stale ranges leave the chunks: a range inside a chunk, a range that runs from one chunk into

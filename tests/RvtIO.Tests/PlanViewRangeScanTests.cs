@@ -99,6 +99,33 @@ public class PlanViewRangeScanTests
     [InlineData(2, false)]
     public void StructuredViewWalkReadsTheRangeAfterLineworkOverrides(int rowCount, bool expected)
     {
+        byte[] block = StructuredViewBlock(rowCount);
+
+        var result = TfBlockDeserializer.ExtractParams(block, 0, Size(block), 1005);
+        Assert.NotNull(result);
+        if (expected)
+        {
+            Assert.Equal(Offsets, result.PlanViewRangeOffsets!);
+            Assert.Equal(StructuredViewLevels, result.PlanViewRangeLevelIds!);
+        }
+        else Assert.Null(result.PlanViewRangeOffsets);
+    }
+
+    [Fact]
+    public void ABrowserWorkerLeavesAPlanViewToTheReader()
+    {
+        byte[] block = StructuredViewBlock(0);
+
+        byte[] answer = RvtFileReader.DecodeBrowserParameterBatch(BrowserBatch.Of(group: 3, block));
+
+        // The answer has no place for a view range: it only names the owner for the reader to decode.
+        Assert.Equal(BitConverter.GetBytes(~3), answer);
+    }
+
+    private static readonly int[] StructuredViewLevels = [501, 501, 501, -1, -1];
+
+    private static byte[] StructuredViewBlock(int rowCount)
+    {
         const ushort viewClass = 1005;
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
@@ -141,9 +168,8 @@ public class PlanViewRangeScanTests
         writer.Write(73);
         writer.Write(75);
         writer.Write(true);
-        int[] levels = [501, 501, 501, -1, -1];
         foreach (double offset in Offsets) writer.Write(offset);
-        foreach (int id in levels) writer.Write(id);
+        foreach (int id in StructuredViewLevels) writer.Write(id);
         if (rowCount > 0) writer.Write(-1); // Deferred LinearSubPick.
         writer.Write(0);
         byte[] block = stream.ToArray();
@@ -151,15 +177,7 @@ public class PlanViewRangeScanTests
         byte[] header = BitConverter.GetBytes(size);
         header.CopyTo(block, 8);
         header.CopyTo(block, block.Length - 4);
-
-        var result = TfBlockDeserializer.ExtractParams(block, 0, size, viewClass);
-        Assert.NotNull(result);
-        if (expected)
-        {
-            Assert.Equal(Offsets, result.PlanViewRangeOffsets!);
-            Assert.Equal(levels, result.PlanViewRangeLevelIds!);
-        }
-        else Assert.Null(result.PlanViewRangeOffsets);
+        return block;
 
         void Pointer(ushort tag)
         {
