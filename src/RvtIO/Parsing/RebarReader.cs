@@ -78,6 +78,7 @@ internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dicti
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
     internal Dictionary<uint, ViewModelDisplay> SectionDisplays { get; } = [];
+    internal HashSet<int> ViewsWithoutAnalyticalModels { get; } = [];
 }
 
 /// <summary>
@@ -230,6 +231,11 @@ internal static partial class RebarReader
         bool heldLayout = HeldLayout(schema);
         double rounding = 0;
         int pipeSettingsCount = 0, ductSettingsCount = 0;
+        void NoteAnalyticalModels(uint viewId, WideBlockWalker.Walk view)
+        {
+            ViewCategoryFilterReader.Read(walker, view, out bool? excluded);
+            if (excluded == true) reinforcement.ViewsWithoutAnalyticalModels.Add((int)viewId);
+        }
         WideElementRecords.BuildIndex(streams, schema, wanted, (id, data, offset, size, cls) =>
         {
             if (cls == ductSettings)
@@ -289,6 +295,7 @@ internal static partial class RebarReader
             {
                 // The file schema reaches the display manager through inline RVT link overrides.
                 var view = walker.Run(data, offset, size, cls);
+                NoteAnalyticalModels(id, view);
                 if (view.Exact && view.RootPointers?.TryGetValue("DBView.m_pViewDisplayMgr", out int manager) == true
                     && walker.Class(view.Queue[manager])?.Name == "ViewDisplayMgr"
                     && view.Captures.Any(field => field is { Key: "ViewDisplayModel.m_surfaces", Integer: 1 }
@@ -301,6 +308,7 @@ internal static partial class RebarReader
             if (cls == threeDimensionalView || cls == sectionView)
             {
                 var view = walker.Run(data, offset, size, cls);
+                NoteAnalyticalModels(id, view);
                 if (view.Exact && view.RootPointers?.TryGetValue("DBView.m_pViewDisplayMgr", out int manager) == true
                     && walker.Class(view.Queue[manager])?.Name == "ViewDisplayMgr")
                 {

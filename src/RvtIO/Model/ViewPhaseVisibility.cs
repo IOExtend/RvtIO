@@ -3,7 +3,8 @@ using RvtIO.BuiltIns;
 namespace RvtIO.Model;
 
 /// <summary>
-/// What a view does not draw because of its phase, its phase filter, its design options and its filters.
+/// What a view does not draw because of its phase, its phase filter, its design options, its filters and its switch for
+/// analytical model categories.
 /// Phase: an element's status in the view's phase (Revit's ElementOnPhaseStatus) picks a slot of the filter's stored table
 /// (PhaseFilterElem.m_phaseStatusPresentation), where 0 is "Not Displayed". No filter draws an element built after the
 /// view's phase or demolished before it. Rooms and spaces are drawn only in their own phase. A part of a stair or railing
@@ -69,6 +70,8 @@ internal static class ViewPhaseVisibility
     {
         var leftOut = OfPhaseAndOptions(info, viewId);
         leftOut.UnionWith(FilteredOut(info, viewId));
+        if (info.ViewsWithoutAnalyticalModels?.Contains(viewId) == true)
+            leftOut.UnionWith((info.PhaseGroups ??= ElementGroups.Of(info)).Analytical);
         return leftOut;
     }
 
@@ -140,16 +143,17 @@ internal static class ViewPhaseVisibility
     /// design option and each pair of phases, not each element.</summary>
     internal sealed record ElementGroups(DesignOptions Options, Dictionary<int, Element> ById,
         Dictionary<int, List<int>> ByOption, Dictionary<(int Created, int Demolished), List<int>> ByPhases,
-        Dictionary<int, List<int>> RoomsByPhase, Dictionary<int, List<int>> PartsByOwner)
+        Dictionary<int, List<int>> RoomsByPhase, Dictionary<int, List<int>> PartsByOwner, List<int> Analytical)
     {
         internal static ElementGroups Of(RevitFileInfo info)
         {
-            var groups = new ElementGroups(DesignOptions.Of(info.Elements), [], [], [], [], []);
+            var groups = new ElementGroups(DesignOptions.Of(info.Elements), [], [], [], [], [], []);
             foreach (var element in info.Elements) groups.ById.TryAdd(element.Id, element);
             var phased = PhaseSources(info);
             foreach (var element in info.Elements)
             {
                 if (element.NativeHeaderDesignOptionId is int option and > 0) Add(groups.ByOption, option, element.Id);
+                if (IsAnalyticalModel(element.CategoryId)) groups.Analytical.Add(element.Id);
                 // A railing on a stair stays: it is an element of its own.
                 if (element.CategoryId != (int)BuiltInCategory.OST_StairsRailing && IsStairOrRailingPart(element.CategoryId)
                     && element.SerializedOwningElementId is int assembly and > 0)
@@ -192,6 +196,17 @@ internal static class ViewPhaseVisibility
             return at;
         };
     }
+
+    // The categories of Revit's Analytical Model Categories tab.
+    private static bool IsAnalyticalModel(int? categoryId) => (BuiltInCategory?)categoryId is
+        BuiltInCategory.OST_BoundaryConditions or BuiltInCategory.OST_AnalyticalNodes
+        or BuiltInCategory.OST_BeamAnalytical or BuiltInCategory.OST_BraceAnalytical or BuiltInCategory.OST_ColumnAnalytical
+        or BuiltInCategory.OST_FloorAnalytical or BuiltInCategory.OST_WallAnalytical
+        or BuiltInCategory.OST_FoundationSlabAnalytical or BuiltInCategory.OST_IsolatedFoundationAnalytical
+        or BuiltInCategory.OST_WallFoundationAnalytical or BuiltInCategory.OST_LinksAnalytical
+        or BuiltInCategory.OST_PointLoads or BuiltInCategory.OST_LineLoads or BuiltInCategory.OST_AreaLoads
+        or BuiltInCategory.OST_InternalPointLoads or BuiltInCategory.OST_InternalLineLoads
+        or BuiltInCategory.OST_InternalAreaLoads;
 
     private static bool IsStairOrRailingPart(int? categoryId) => (BuiltInCategory?)categoryId is
         BuiltInCategory.OST_StairsRuns or BuiltInCategory.OST_StairsLandings or BuiltInCategory.OST_StairsTrisers

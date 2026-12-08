@@ -14,6 +14,8 @@ API between minor releases.
   end-on, as long each way as its nominal diameter. A shaded view prints the line over a pipe as a hairline.
 - Print the cut pattern of a footing's material in a Coarse detail section too.
 - Leave out the runs, landings, stringers and rails of a stair or railing that the view hides.
+- Leave supports, loads and other analytical model elements out of a view that does not show analytical model
+  categories.
 - Leave the pipe and duct symbols out of a view that does not display the model.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor

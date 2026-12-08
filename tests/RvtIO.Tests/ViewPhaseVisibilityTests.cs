@@ -176,6 +176,33 @@ public class ViewPhaseVisibilityTests
         Assert.Equal([1, 7], info.ViewHiddenElements[ViewId].Order());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AViewWithoutAnalyticalModelsLeavesTheirElementsOut(bool excluded)
+    {
+        var info = Info(new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_BoundaryConditions },
+            new Element { Id = 2, CategoryId = (int)BuiltInCategory.OST_PointLoads },
+            new Element { Id = 3, CategoryId = (int)BuiltInCategory.OST_Walls });
+        info.ViewsWithoutAnalyticalModels = excluded ? new HashSet<int> { ViewId } : new HashSet<int>();
+
+        Assert.Equal(excluded ? new[] { 1, 2 } : [], ViewPhaseVisibility.LeftOut(info, ViewId).Order());
+    }
+
+    [SkippableFact]
+    public void Read_StructuralSectionWithoutAnalyticalModelsLeavesItsSupportsOut()
+    {
+        const string file = "rst_basic_sample_project.rvt";
+        var info = new RvtFileReader().Read(TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file));
+        const int wallSection = 1199134;
+
+        Assert.Contains(wallSection, (IEnumerable<int>)info.ViewsWithoutAnalyticalModels!);
+        var supports = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_BoundaryConditions).ToList();
+        Assert.NotEmpty(supports);
+        var leftOut = ViewPhaseVisibility.LeftOut(info, wallSection);
+        Assert.All(supports, support => Assert.Contains(support.Id, (IEnumerable<int>)leftOut));
+    }
+
     [Fact]
     public void PhaseFilterRecordKeepsItsPresentationTable()
     {
