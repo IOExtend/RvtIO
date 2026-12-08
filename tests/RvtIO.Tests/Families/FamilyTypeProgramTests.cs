@@ -54,7 +54,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyExtrusion), "Arcs Axis ElementId End Loops MaterialParameterId Materials Start VisibilityParameterId")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius StartQuarter Way")]
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId Loops MaterialParameterId Materials Normal PlanePosition VisibilityParameterId")]
-    [InlineData(typeof(FamilyCombination), "ElementId Members")]
+    [InlineData(typeof(FamilyCombination), "ElementId Members Voids")]
     // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
     [InlineData(typeof(FamilyPlacement), "Basis ElementId MasterSymbolId Origin SymbolId VisibilityParameterId")]
     [InlineData(typeof(FamilyFaceKey), "Kind Loop Segment")]
@@ -387,6 +387,154 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", ""], codes);
         Assert.Empty(Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double> { [Visible] = 0 },
             MaterialOf, 0).Elements!).Meshes);
+    }
+
+    // A square plate with a round void: through it or part of the way, across its edges, and larger than all of it.
+    [SkippableFact]
+    public void ARoundVoidIsCutOutOfAPlateAsInCSharp()
+    {
+        var model = new FamilyModel(
+            [new(-2, true), new(2, true), new(-2, true), new(2, true), new(0, true), new(0.5, false), new(-0.5, false),
+                new(0.5, false), new(0, true), new(1, false), new(-1, true), new(2, true)],
+            [new([new(5, 1)], Radius, 1, 0, 70), new([new(6, 1)], Radius, -1, 0, 71), new([new(7, 1)], Radius, 1, 0, 72),
+                new([new(9, 1)], Height, 1, 0, 73)],
+            [
+                new(50, [[new(0, 2, 0), new(1, 2, 0), new(1, 3, 0), new(0, 3, 0)]], 2, 8, 9, new Dictionary<FamilyFaceKey, int>(),
+                    null, null),
+                new(51, [[new(5, 4, 0), new(6, 4, 0)]], 2, 10, 11, new Dictionary<FamilyFaceKey, int>(), null, null,
+                    [[new FamilyArcSegment(4, 4, 7, 1, 0, 2, 12), new FamilyArcSegment(4, 4, 7, 1, 2, 2, 12)]]),
+            ])
+        {
+            Combinations = [new(60, [50, 51]) { Voids = [51] }],
+        };
+
+        var codes = AssertSame(Cut(model, _ => 7), [(Radius, 0.5), (Height, 1)], [(Radius, 0.5), (Height, 3)],
+            [(Radius, 2.5), (Height, 1)], [(Radius, 3), (Height, 1)]);
+
+        Assert.Equal(["", "", "", ""], codes);
+        Assert.Empty(Assert.Single(ElementMeshes.ComputeShape(Cut(model, _ => 7), null,
+            new Dictionary<long, double> { [Radius] = 3, [Height] = 1 }, MaterialOf, 0).Elements!).Meshes);
+    }
+
+    // A wall of a cut takes the material of the solid it bounds; solids of two materials that overlap there do not tell one.
+    [SkippableFact]
+    public void TheWallsOfACutThroughTwoMaterialsAreComputedAsInCSharp()
+    {
+        var model = new FamilyModel(
+            [new(0, true), new(4, true), new(0, true), new(4, true), new(0, true), new(1, true), new(1, false), new(2, true),
+                new(1.5, true), new(2.5, true), new(-1, true), new(3, true)],
+            [new([new(6, 1)], Depth, 1, 0, 70)],
+            [
+                Box(50, 0, 1, 2, 3, 4, 5), Box(51, 0, 1, 2, 3, 6, 7), Box(52, 8, 9, 8, 9, 10, 11),
+            ])
+        {
+            Combinations = [new(60, [50, 51, 52]) { Voids = [52] }],
+        };
+        var prepared = Cut(model, element => element == 51 ? 8 : 7);
+
+        var codes = AssertSame(prepared, [(Depth, 1)], [(Depth, 0.5)]);
+
+        Assert.Equal(["", "degenerate-geometry"], codes);
+        Assert.Equal([7, 8], Assert.Single(ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double> { [Depth] = 1 },
+            MaterialOf, 0).Elements!).Meshes.Select(mesh => mesh.MaterialId).Order());
+    }
+
+    // A pocket in the top of one solid under another: its ceiling is a face of the other.
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACeilingOfACutIsComputedAsInCSharp(bool upperFirst)
+    {
+        var model = new FamilyModel(
+            [new(0, true), new(4, true), new(0, true), new(4, true), new(0, true), new(1, true), new(1, true), new(2, true),
+                new(1, true), new(2, true), new(0.5, true), new(1, true)],
+            [],
+            [Box(50, 0, 1, 2, 3, 4, 5), Box(51, 0, 1, 2, 3, 6, 7), Box(52, 8, 9, 8, 9, 10, 11)])
+        {
+            Combinations = [new(60, upperFirst ? [51, 50, 52] : [50, 51, 52]) { Voids = [52] }],
+        };
+
+        var codes = AssertSame(Cut(model, element => element == 51 ? 8 : 7), new (long Id, double Value)[0]);
+
+        Assert.Equal([""], codes);
+    }
+
+    // A thin round hole that touches a side from inside is not closed as cut, and is refused; a wide one is computed.
+    [SkippableFact]
+    public void AHoleThatTouchesASideIsComputedOrRefusedAsInCSharp()
+    {
+        var model = new FamilyModel(
+            [new(0, true), new(4, true), new(0, true), new(4, true), new(0.5, false), new(1, false), new(0, true), new(0.5, false),
+                new(2, true), new(0, true), new(1, true), new(-1, true), new(2, true)],
+            [new([new(4, 1)], Radius, 1, 0, 70), new([new(5, 1)], Radius, 2, 0, 71), new([new(7, 1)], Radius, 1, 0, 72)],
+            [
+                Box(50, 0, 1, 2, 3, 9, 10),
+                new(51, [[new(5, 8, 0), new(6, 8, 0)]], 2, 11, 12, new Dictionary<FamilyFaceKey, int>(), null, null,
+                    [[new FamilyArcSegment(4, 8, 7, 1, 0, 2, 12), new FamilyArcSegment(4, 8, 7, 1, 2, 2, 12)]]),
+            ])
+        {
+            Combinations = [new(60, [50, 51]) { Voids = [51] }],
+        };
+
+        var codes = AssertSame(Cut(model, _ => 7), [(Radius, 0.02)], [(Radius, 0.5)]);
+
+        Assert.Equal(["degenerate-geometry", ""], codes);
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACutOfARevolutionIsComputedAsInCSharp(bool turnedIsTheVoid)
+    {
+        var tube = Tube();
+        var model = tube with
+        {
+            Variables = [.. tube.Variables, new(0.6, true), new(3, true), new(-0.2, true), new(0.2, true), new(0.8, true), new(1.2, true)],
+            Extrusions = [Box(51, 9, 10, 11, 12, 13, 14)],
+            Combinations = [new(60, [50, 51]) { Voids = [turnedIsTheVoid ? 50 : 51] }],
+        };
+
+        var codes = AssertSame(Cut(model, _ => 7), [(Width, 2), (Height, 2)], [(Width, 2.5), (Height, 1.75)]);
+
+        Assert.Equal(["", ""], codes);
+    }
+
+    // The ends of a sweep that the file has turned inward are turned out for a cut.
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACutOfASweepIsComputedAsInCSharp(bool capsTurned)
+    {
+        var sweep = SyntheticSweep.Built(SyntheticSweep.Pi());
+        int first = sweep.Variables.Count;
+        var model = sweep with
+        {
+            Variables = [.. sweep.Variables, new(-0.2, true), new(0.2, true), new(-1, true), new(1, true), new(1.7, true), new(2.3, true)],
+            Sweeps = [sweep.Sweeps[0] with { CapsTurned = capsTurned }],
+            Extrusions = [Box(99, first, first + 1, first + 2, first + 3, first + 4, first + 5)],
+            Combinations = [new(60, [SyntheticSweep.Sweep, 99]) { Voids = [99] }],
+        };
+
+        var codes = AssertSame(Cut(model, _ => 7), [(Width, 2), (Height, 2), (Depth, 0.2)], [(Width, 3), (Height, 3), (Depth, 0.2)]);
+
+        Assert.Equal(["", ""], codes);
+    }
+
+    // A box from the variables of its two sides along each axis.
+    private static FamilyExtrusion Box(int id, int x0, int x1, int y0, int y1, int z0, int z1) =>
+        new(id, [[new(x0, y0, z0), new(x1, y0, z0), new(x1, y1, z0), new(x0, y1, z0)]], 2, z0, z1,
+            new Dictionary<FamilyFaceKey, int>(), null, null);
+
+    // The model with every stored face of a form giving it the material the form is given, and the combination as its one element.
+    private static FamilyPreparation Cut(FamilyModel model, Func<int, int> material)
+    {
+        var prepared = Prepared(model);
+        return prepared with
+        {
+            Faces = prepared.Faces!.ToDictionary(pair => pair.Key,
+                pair => new GeoFace([0, 0, 0], [0, 0, 1]) { NestedRenderStyleId = material(pair.Key.ElementId) }),
+            Elements = [60],
+        };
     }
 
     // The instance stands at the height of one parameter; the other is what it takes, and the file stores it for the value 1.

@@ -318,6 +318,16 @@ API between minor releases.
   one is computed too (it was refused as `unrecognized-reference`). An instance that can be neither computed nor taken from
   the file and that the saved type hides no longer refuses the family: a type that hides it draws nothing of it and is
   computed, and only a type that shows it is refused with the reason.
+- A combination that holds voids is computed: its shape is its solid forms joined less its void forms, in every type, and
+  the page computes the same. A face of a solid keeps its material; a wall of a cut takes that of the solid it bounds, as
+  the file stores it. A type in which a wall would bound solids of two materials, or in which the cut does not come out
+  closed (a thin round hole that touches a side from inside, for one), is refused as `degenerate-geometry`.
+  For the saved type the cut is compared with the stored faces of the combination: the flat ones, their planes, their areas
+  and their openings. Revit cuts the curved faces of such a combination its own way, so they are not compared, and neither
+  is the area of a plane that a curved face meets: a void that opens no hole in a flat face and touches only curved faces
+  and such planes passes that comparison unnoticed. The members of the combination are still compared each with its own
+  stored faces. A combination without voids is drawn as before, as the faces of its members, whole. Cutting large round
+  forms can take a second or two for a type.
 
 ### Fixed
 

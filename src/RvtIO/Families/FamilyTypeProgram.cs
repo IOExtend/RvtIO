@@ -347,6 +347,7 @@ internal static class FamilyTypeProgram
                     json.WriteStartObject();
                     json.WriteNumber("id", combination.ElementId);
                     Integers("members", combination.Members.Select(id => (long)id));
+                    Integers("voids", combination.Voids.Select(id => (long)id));
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();

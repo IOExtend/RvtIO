@@ -127,11 +127,12 @@ internal sealed record FamilyLoadedProfile(FamilyRecords Records, int SketchId, 
 /// <summary>The face of a member of a combination that a face of the combination is: the member, and the tag its face has in it.</summary>
 internal readonly record struct FamilyFaceOrigin(int Member, int Tag);
 
-/// <summary>A combination of forms ("Joined Solid Geometry"): the solid forms it joins into one shape. <c>Faces</c> says which
-/// face of which member each face of the combination is, by the tag of the face of the combination; null when the steps that
-/// add the members do not read the way the files seen so far do.</summary>
+/// <summary>A combination of forms ("Joined Solid Geometry"): the forms it joins into one shape, <c>Voids</c> naming those of
+/// them that are cut out of the others. <c>Faces</c> says which face of which member each face of the combination is, by the tag
+/// of the face of the combination; null when the steps that add the members do not read the way the files seen so far
+/// do.</summary>
 internal sealed record FamilyCombinationRecord(int Id, IReadOnlyList<int> Members,
-    IReadOnlyDictionary<int, FamilyFaceOrigin>? Faces = null);
+    IReadOnlyDictionary<int, FamilyFaceOrigin>? Faces = null, IReadOnlyList<int>? Voids = null);
 
 /// <summary>A field of a record of the family that refers to another element.</summary>
 internal sealed record FamilyReferrer(int RecordId, string ClassName, string Field, int TargetId);
