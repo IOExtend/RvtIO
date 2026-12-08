@@ -1,8 +1,11 @@
 namespace RvtIO.Internal;
 
 /// <param name="StyleIds">The saved line style of each curve, -1 where it has none.</param>
+/// <param name="DetailLevel">The one view detail level (1 coarse, 2 medium, 3 fine) that shows the symbol; null when
+/// it shows at every level.</param>
 internal sealed record DoorPlanSymbol((double Lo, double Hi)? CutRange,
-    IReadOnlyList<RvtIO.Parsing.GRepParserV2.ArcRec> Curves, IReadOnlyList<int>? StyleIds = null);
+    IReadOnlyList<RvtIO.Parsing.GRepParserV2.ArcRec> Curves, IReadOnlyList<int>? StyleIds = null,
+    int? DetailLevel = null);
 
 internal sealed record StyledModelLine(double[] Start, double[] End, int StyleId);
 internal sealed record DetailSymbolFill(IReadOnlyList<List<double[]>> Rings, int PatternId, int StyleId, uint Color,

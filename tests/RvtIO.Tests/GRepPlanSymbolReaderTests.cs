@@ -517,6 +517,79 @@ public partial class GRepPlanSymbolReaderTests
         Assert.Equal([47, 2029], Assert.Single(GRepParserV2.ReadDoorPlanSymbols(frame.Cur)!).StyleIds!);
     }
 
+    /// <summary>A group shown from above, optionally at some view detail levels only.</summary>
+    private static void AddGroup(Frame frame, (int Comparison, int Level)? detail, int parameter = 3,
+        params (GRepParserV2.ArcRec Curve, int Style)[] curves)
+    {
+        int filter = frame.Filter();
+        frame.Direction(filter, 6, [0, 0, 1]);
+        if (detail is var (comparison, level)) frame.Detail(filter, parameter, comparison, level);
+        foreach (var (curve, style) in curves) frame.PlanCurve(filter, curve, style: style);
+    }
+
+    [Fact]
+    public void DoorPlanSymbols_JoinTheLeafWithTheSwingOfEachDetailLevel()
+    {
+        var frame = new Frame();
+        AddGroup(frame, null, curves: (Line([0, 0, 0], [1, 0, 0], 0, 3), 47));
+        AddGroup(frame, (3, 1), curves: (Line([3, 0, 0], [0, 1, 0], 0, 1), 11)); // coarse only
+        AddGroup(frame, (0, 1), curves: (Arc(), 2029)); // every level but coarse
+
+        var symbols = GRepParserV2.ReadDoorPlanSymbols(frame.Cur)!;
+
+        // The two straight lines of the coarse level make no swing.
+        Assert.Equal(new int?[] { 2, 3 }, symbols.Select(symbol => symbol.DetailLevel));
+        Assert.All(symbols, symbol => Assert.Equal([47, 2029], symbol.StyleIds!));
+    }
+
+    [Fact]
+    public void DoorPlanSymbols_KeepOneSwingForEachDetailLevel()
+    {
+        var frame = new Frame();
+        for (int level = 1; level <= 3; level++)
+            AddGroup(frame, (3, level), curves: [(Line([0, 0, 0], [1, 0, 0], 0, 3), level), (Arc(), level)]);
+
+        var symbols = GRepParserV2.ReadDoorPlanSymbols(frame.Cur)!;
+
+        Assert.Equal(new int?[] { 1, 2, 3 }, symbols.Select(symbol => symbol.DetailLevel));
+        Assert.Equal([1, 2, 3], symbols.Select(symbol => symbol.StyleIds!.Distinct().Single()));
+    }
+
+    [Fact]
+    public void DoorPlanSymbols_KeepACompleteSwingOfEveryLevelOnItsOwn()
+    {
+        var frame = new Frame();
+        AddGroup(frame, null, curves: [(Line([0, 0, 0], [1, 0, 0], 0, 3), 47), (Arc(), 2029)]);
+        AddGroup(frame, (3, 3), curves: (Line([3, 0, 0], [0, 1, 0], 0, 1), 11));
+
+        var symbol = Assert.Single(GRepParserV2.ReadDoorPlanSymbols(frame.Cur)!);
+
+        Assert.Null(symbol.DetailLevel);
+        Assert.Equal(2, symbol.Curves.Count);
+    }
+
+    [Theory]
+    [InlineData(4, 0, 1)] // not the detail level
+    [InlineData(3, 6, 1)] // unknown comparison
+    [InlineData(3, 0, 4)] // unknown level
+    public void DoorPlanSymbols_LeaveOutAGroupWithAnUnreadCondition(int parameter, int comparison, int level)
+    {
+        var frame = new Frame();
+        AddGroup(frame, null, curves: (Line([0, 0, 0], [1, 0, 0], 0, 3), 47));
+        AddGroup(frame, (comparison, level), parameter, (Arc(), 2029));
+
+        Assert.Null(GRepParserV2.ReadDoorPlanSymbols(frame.Cur));
+    }
+
+    [Fact]
+    public void PlanSymbols_ReadNoLineDrawingsFromDetailLevelGroups()
+    {
+        var frame = new Frame();
+        AddGroup(frame, (3, 2), curves: (Line([0, 0, 0], [1, 0, 0], 0, 3), 37));
+
+        Assert.Null(GRepParserV2.ReadDoorPlanSymbols(frame.Cur, lineDrawings: true));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -583,7 +656,7 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     [Fact]
-    public void DoorPlanSymbols_DropAFilterWithTwoConditions()
+    public void DoorPlanSymbols_DropAFilterWithTwoDirectionConditions()
     {
         var symbol = ReadSymbol(more: frame => frame.Direction(0, 6, [0, 0, 1]));
 

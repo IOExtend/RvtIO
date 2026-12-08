@@ -183,7 +183,8 @@ outlines in the default Revit PDF halftone. Walls, floors, structural columns an
 panels and mullions keep their category pens and use the original stroke color blended with white.
 
 The same halftone applies to wall outlines, curtain profiles, stairs, railings and generic model
-strokes in Hidden Line mechanical and electrical plans. The leaf and swing of a door that has no saved
+strokes in Hidden Line mechanical and electrical plans. A saved door symbol, and the lines a window family draws
+for its plan, take the faded colour of each of their line styles there. The leaf and swing of a door that has no saved
 symbol take the faded colour of the Doors category and its projection pen there (0.1 mm at 1:100 on the
 electrical sample: E201 1.09 to 1.07, E301 1.19 to 1.18). Lighting fixture and wiring glyphs retain
 their saved strokes. Medium-detail plans print the saved front cut pattern of a wall type with a single
@@ -2118,7 +2119,9 @@ Doors draw saved leaf lines and circular swing arcs using the computed family va
 instance placement. The plan's cut height selects the symbol's saved range. For direction-only
 symbols, including doors in curtain walls, the cut must cross the placed door's vertical bounds.
 Sliding door leaves can use a saved rectangular symbol. The visible frame is cut from closed solids in its
-frame subcategory and printed using its cut pen.
+frame subcategory and printed using its cut pen. A family can limit curve groups to some view detail levels.
+When no group shown at every level is a symbol by itself, the groups of the plan's detail level are joined, such
+as a leaf line with its swing.
 Wall openings come from the family's cut loop. The swing approximation covers cut-loop openings
 without a matching symbol.
 On a sheet, a plan leaves out the walls, columns, floors and rooms that its view hides, by element or by category, as

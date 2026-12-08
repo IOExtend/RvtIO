@@ -7,6 +7,9 @@ namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
+    internal static int? ViewDetail(RvtDocument document, int viewId) =>
+        document.GetElement(viewId)?.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value as int?;
+
     private static double? PlanCutHeight(RvtDocument document, int viewId)
     {
         if (document.RawData.PlanViewRanges?.GetValueOrDefault(viewId) is not
@@ -19,8 +22,9 @@ public static partial class PlanPrinter
 
     internal static DoorPlanSymbol? SelectDoorPlanSymbol(
         IReadOnlyList<DoorPlanSymbol> symbols, double[] matrix, double worldCut, double[]? bounds,
-        bool allowProjection = false)
+        bool allowProjection = false, int? detailLevel = null)
     {
+        symbols = symbols.Where(symbol => symbol.DetailLevel is not int level || level == detailLevel).ToArray();
         if (matrix.Length != 12 || !matrix.All(double.IsFinite) || !double.IsFinite(worldCut)) return null;
         const double tolerance = 1e-9;
         if (Math.Abs(matrix[6]) > tolerance || Math.Abs(matrix[7]) > tolerance
@@ -56,8 +60,10 @@ public static partial class PlanPrinter
             || document.RawData.GraphicsStylePens is not { } styles) return symbol;
         var shown = Enumerable.Range(0, styleIds.Count).Where(i =>
             !styles.TryGetValue(styleIds[i], out var style) || !hiddenCategories.Contains(style.CategoryId)).ToArray();
-        return shown.Length == styleIds.Count ? symbol
-            : new(symbol.CutRange, shown.Select(i => symbol.Curves[i]).ToArray(), shown.Select(i => styleIds[i]).ToArray());
+        return shown.Length == styleIds.Count ? symbol : symbol with
+        {
+            Curves = shown.Select(i => symbol.Curves[i]).ToArray(), StyleIds = shown.Select(i => styleIds[i]).ToArray(),
+        };
     }
 
     private static List<List<(double X, double Y)>>? CollectDoorFrameCuts(RvtDocument document, Element door,
@@ -88,7 +94,7 @@ public static partial class PlanPrinter
 
     internal static void DrawDoorPlanSymbol(PdfPage page, DoorPlanSymbol symbol, double[] matrix, double scale,
         Func<double, double> toX, Func<double, double> toY, (double X0, double Y0, double X1, double Y1)? clip,
-        double pen = 0.18, RvtDocument? document = null)
+        double pen = 0.18, RvtDocument? document = null, bool halftone = false)
     {
         (double X, double Y) Direction(double[] vector) =>
             (matrix[0] * vector[0] + matrix[1] * vector[1] + matrix[2] * vector[2],
@@ -98,13 +104,14 @@ public static partial class PlanPrinter
             var curve = symbol.Curves[i];
             // Each curve prints in its own saved line style: a swing is drawn thinner than the cut leaf.
             double width = pen;
-            var color = new PdfColor(0, 0, 0);
+            var color = halftone ? ElevationPrinter.EngineeringHalftone(0) : new PdfColor(0, 0, 0);
             double[]? dashes = null;
             if (symbol.StyleIds is { } styleIds
                 && document?.RawData.GraphicsStylePens?.TryGetValue(styleIds[i], out var style) == true)
             {
-                color = new PdfColor((style.Color & 255) / 255d, ((style.Color >> 8) & 255) / 255d,
-                    ((style.Color >> 16) & 255) / 255d);
+                color = halftone ? ElevationPrinter.EngineeringHalftone(style.Color)
+                    : new PdfColor((style.Color & 255) / 255d, ((style.Color >> 8) & 255) / 255d,
+                        ((style.Color >> 16) & 255) / 255d);
                 if (document.RawData.PenWidthTable is { } widths
                     && PenWidths.TryPenWidth(widths, style.PenNumber, (int)Math.Round(scale), out double savedWidth))
                     width = savedWidth;

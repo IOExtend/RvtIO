@@ -821,6 +821,7 @@ public static partial class PlanPrinter
         List<(DoorPlanSymbol Symbol, double[] Transform)>? doorSymbols = null;
         List<List<(double X, double Y)>>? doorFrameCuts = null;
         var tags = new List<(double MidX, double MidY, double Nx, double Ny, string Text, bool IsWindow)>();
+        int? doorDetail = viewId is int doorView ? ViewDetail(document, doorView) : null;
         foreach (var insert in document.Elements)
         {
             if (insert.CategoryId is not ((int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows)
@@ -851,7 +852,8 @@ public static partial class PlanPrinter
             // curve), so the saved symbol must not depend on the host: its own transform places it.
             if (!hiddenInsert && cutHeight is double height
                 && insert.OwnDoorPlanSymbols is { } display
-                && SelectDoorPlanSymbol(display.Symbols, display.Transform, height, insert.BoundingBox) is { } symbol)
+                && SelectDoorPlanSymbol(display.Symbols, display.Transform, height, insert.BoundingBox,
+                    detailLevel: doorDetail) is { } symbol)
             {
                 (doorSymbols ??= []).Add((VisibleCurves(document, symbol, hiddenCategories), display.Transform));
                 if (symbol.Curves.All(curve => curve.R == 0)
@@ -2407,7 +2409,7 @@ public static partial class PlanPrinter
                 DrawDoorPlanSymbol(page, saved.Symbol, saved.Transform, scale, ToX, ToY, clipRect,
                     saved.Symbol.Curves.All(curve => curve.R == 0) && document != null
                         && PenWidths.TryGetWidth(document, (int)BuiltInCategory.OST_Doors, true, scaleDenominator, out double pen)
-                        ? pen : 0.18, document);
+                        ? pen : 0.18, document, halftone: engineeringHiddenLine);
 
         // A halftone plan of another discipline draws the leaf and swing of a door with the projection pen of
         // Doors in the faded colour of the category, like the rest of the model it only underlays.

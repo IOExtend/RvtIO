@@ -118,7 +118,8 @@ public static partial class PlanPrinter
             || panel.CategoryId is int category && hiddenCategories?.Contains(category) == true
             || panel.BoundingBox is { Length: 6 } bounds && (bounds[2] >= cutHeight || bounds[5] <= cutHeight)
             || panel is { CategoryId: (int)BuiltInCategory.OST_Doors, OwnDoorPlanSymbols: { } door }
-                && SelectDoorPlanSymbol(door.Symbols, door.Transform, cutHeight, panel.BoundingBox) != null;
+                && SelectDoorPlanSymbol(door.Symbols, door.Transform, cutHeight, panel.BoundingBox,
+                    detailLevel: ViewDetail(document, viewId)) != null;
     }
 
     // The reader flags a solid closed only when its face corners agree bit for bit; a pane whose faces meet to within

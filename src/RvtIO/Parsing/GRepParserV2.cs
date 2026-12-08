@@ -2295,18 +2295,31 @@ internal static partial class GRepParserV2
 
     /// <summary>The curve groups a family symbol shows in a plan seen from above: a door's swing or closed leaf, or,
     /// with <paramref name="lineDrawings"/>, the groups of straight lines a window family draws in place of its model
-    /// geometry.</summary>
+    /// geometry. A door whose swing is split between groups of the view detail levels gets one symbol per level.</summary>
     internal static List<DoorPlanSymbol>? ReadDoorPlanSymbols(Cur c, bool lineDrawings = false)
     {
         if (c.PlanCurveCandidates == null) return null;
-        var symbols = new List<DoorPlanSymbol>();
+        var parts = new List<((double Lo, double Hi)? CutRange, ushort Condition, (int Comparison, int Level)? Detail,
+            List<ArcRec> Curves, int[] Styles)>();
         foreach (var group in c.PlanCurveCandidates.GroupBy(candidate => candidate.Filter))
         {
             var conditions = c.QueueChildren.GetValueOrDefault(group.Key)?.Where(index =>
                 c.QueueLinks[index].Field == "m_oConditions").ToArray();
-            if (conditions is not [int condition] || c.Queue[condition].Cls is not (1995 or 1996)
-                || !IsHorizontalPlanCondition(c, condition, out var values))
+            if (conditions is not { Length: 1 or 2 }) continue;
+            var directions = conditions.Where(index => c.Queue[index].Cls is 1995 or 1996).ToArray();
+            if (directions is not [int condition] || !IsHorizontalPlanCondition(c, condition, out var values))
                 continue;
+            (int Comparison, int Level)? detail = null;
+            if (conditions.Length == 2)
+            {
+                int other = conditions[0] == condition ? conditions[1] : conditions[0];
+                if (c.Queue[other].Cls != 1999 || c.QueueInts.GetValueOrDefault(other) is not { } saved
+                    || saved.GetValueOrDefault("m_param") != 3
+                    || !saved.TryGetValue("m_comp", out int comparison) || comparison is < -1 or > 5
+                    || !saved.TryGetValue("m_value", out int level) || level is < 1 or > 3)
+                    continue;
+                detail = (comparison, level);
+            }
             (double Lo, double Hi)? cutRange = null;
             if (c.Queue[condition].Cls == 1995)
             {
@@ -2317,7 +2330,7 @@ internal static partial class GRepParserV2
                 cutRange = (lo, hi);
             }
             // shortcut: require a complete set of direct line and circular-arc children.
-            if (c.QueueChildren[group.Key].Count != group.Count() + 1
+            if (c.QueueChildren[group.Key].Count != group.Count() + conditions.Length
                 || !c.ObjectGInfo.TryGetValue(c.Queue[group.Key].V, out var filterInfo)
                 || (filterInfo.Flags & 0x20u) != 0)
                 continue;
@@ -2330,13 +2343,27 @@ internal static partial class GRepParserV2
                 curves.Add(curve);
             }
             if (curves.Count != group.Count()) continue;
-            bool swing = curves.Any(curve => curve.R > 0) && curves.Any(curve => curve.R == 0);
-            if (lineDrawings ? curves.All(curve => curve.R == 0) : swing || IsRectangularDoorOutline(curves))
-                symbols.Add(new(cutRange, curves, group.Select(item => item.StyleId).ToArray()));
+            parts.Add((cutRange, c.Queue[condition].Cls, detail, curves, group.Select(item => item.StyleId).ToArray()));
         }
+
+        bool IsSymbol(List<ArcRec> curves) => lineDrawings ? curves.All(curve => curve.R == 0)
+            : curves.Any(curve => curve.R > 0) && curves.Any(curve => curve.R == 0) || IsRectangularDoorOutline(curves);
+        var symbols = parts.Where(part => part.Detail == null && IsSymbol(part.Curves))
+            .Select(part => new DoorPlanSymbol(part.CutRange, part.Curves, part.Styles)).ToList();
+        // A door family can draw its leaf in one group and the swing of each detail level in others.
+        if (symbols.Count == 0 && !lineDrawings && parts.Any(part => part.Detail != null))
+            for (int level = 1; level <= 3; level++)
+                foreach (var shown in parts.Where(part => part.Detail is not { } detail
+                        || CompareSerializedInteger(level, detail.Comparison, detail.Level))
+                    .GroupBy(part => (part.Condition, part.CutRange)))
+                {
+                    var curves = shown.SelectMany(part => part.Curves).ToList();
+                    if (IsSymbol(curves))
+                        symbols.Add(new(shown.Key.CutRange, curves,
+                            shown.SelectMany(part => part.Styles).ToArray(), level));
+                }
         return symbols.Count == 0 ? null : symbols;
     }
-
     private static bool IsRectangularDoorOutline(IReadOnlyList<ArcRec> curves)
     {
         if (curves.Count != 4 || curves.Any(curve => curve.R != 0)) return false;

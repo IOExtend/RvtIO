@@ -18,6 +18,10 @@ API between minor releases.
   before.
 - Print the lines of horizontal curtain mullions below the cut whose profile has a groove for the glass. Plans left
   them out because such a mullion has two top faces.
+- Print the saved symbols of doors whose family splits them by view detail level. A curtain wall with such a door
+  printed as one long wall outline without the door.
+- Fade saved door symbols and window plan lines in Hidden Line mechanical and electrical plans, like the rest of the
+  architecture. They printed black before.
 - Print elevation markers that open several views, and those that open none. Both were missing before.
 - Place the labels of a turned elevation marker on the sides it was turned to, and take the sheet and detail number
   of an elevation from its viewport on a sheet. A placed view could show a dash before.

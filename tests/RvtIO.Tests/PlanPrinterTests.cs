@@ -1120,9 +1120,11 @@ public class PlanPrinterTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    public void CollectLevel_CountsADoorTheWallHostsAsCoveringItsCell(bool hosted, bool resolved)
+    [InlineData(true, 2, true)]
+    [InlineData(false, 2, false)]
+    // The door saves its symbol for Medium detail only, so a Coarse plan has nothing to draw for it.
+    [InlineData(true, 1, false)]
+    public void CollectLevel_CountsADoorTheWallHostsAsCoveringItsCell(bool hosted, int viewDetail, bool resolved)
     {
         const int level = 10, view = 30, hostId = 20, typeId = 41, unboundedId = 42;
         var (host, type) = CurtainHost(hostId, typeId, "NewCurtainWallType", [40, unboundedId]);
@@ -1134,11 +1136,14 @@ public class PlanPrinterTests
         {
             Id = 44, CategoryId = (int)BuiltInCategory.OST_Doors, SerializedHostId = hosted ? hostId : 999,
             BoundingBox = [4, 0, 0, 6, 1, 7],
-            OwnDoorPlanSymbols = ([new DoorPlanSymbol(null, [])], [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+            OwnDoorPlanSymbols = ([new DoorPlanSymbol(null, [], DetailLevel: 2)], [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
         };
+        var plan = new Element { Id = view, NativeRootClassName = "DBViewPlan" };
+        plan.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL, "Detail Level",
+            StorageType.Integer, viewDetail));
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
-            Elements = { Level(level, "Level 1", 0), host, pane, post, empty, door, type },
+            Elements = { Level(level, "Level 1", 0), plan, host, pane, post, empty, door, type },
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
         });
 
@@ -4844,6 +4849,49 @@ public class PlanPrinterTests
         Assert.Matches(@"0\.9921 w[^S]* l S", page.Content);
         Assert.Matches(@"\[[\d. ]+\] [\d.]+ d\n0\.2835 w[^S]*1 0 0 RG[^S]* c [^S]*S\n\[\] 0 d", page.Content);
         Assert.Equal(1, Count(page.Content, "[] 0 d"));
+    }
+
+    [Theory]
+    [InlineData(1, null)]
+    [InlineData(2, 2)]
+    [InlineData(3, 3)]
+    public void CollectLevel_DrawsTheDoorSymbolOfTheViewDetailLevel(int viewDetail, int? expected)
+    {
+        const int view = 30, level = 1;
+        var (wall, door) = DoorWithPlanSymbol(directional: false);
+        var saved = door.OwnDoorPlanSymbols!.Value;
+        door.OwnDoorPlanSymbols = ([saved.Symbols[0] with { DetailLevel = 2 }, saved.Symbols[0] with { DetailLevel = 3 }],
+            saved.Transform);
+        var plan = new Element { Id = view, NativeRootClassName = "DBViewPlan" };
+        plan.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL, "Detail Level",
+            StorageType.Integer, viewDetail));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(level, "First", 0), plan, wall, door],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([1], [level]) },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, level, view));
+
+        Assert.Equal(expected, content.DoorSymbols?.Single().Symbol.DetailLevel);
+        // Without a symbol for the level, the swing of the wall opening is approximated.
+        Assert.Equal(expected == null ? 1 : 0, content.DoorGaps.Count);
+        Assert.Null(PlanPrinter.SelectDoorPlanSymbol(door.OwnDoorPlanSymbols.Value.Symbols, saved.Transform, 1,
+            door.BoundingBox));
+    }
+
+    [Theory]
+    [InlineData(false, @"0 0 0 RG")]
+    [InlineData(true, @"0\.6667 0\.6667 0\.6667 RG")]
+    public void DrawDoorPlanSymbol_FadesAsTheContextOfAnotherDiscipline(bool halftone, string ink)
+    {
+        var symbol = new DoorPlanSymbol(null, [new GRepParserV2.ArcRec { C = [0, 0, 0], X = [1, 0, 0], T1 = 3 }]);
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+
+        PlanPrinter.DrawDoorPlanSymbol(page, symbol, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 100,
+            x => x / 100, y => y / 100, null, halftone: halftone);
+
+        Assert.Matches(ink, page.Content);
     }
 
     [Theory]
