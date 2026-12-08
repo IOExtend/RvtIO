@@ -1854,10 +1854,15 @@ while Medium and Fine detail draw both sides and the two ends. The reader walks 
 the plan's link overrides to its `ViewDisplayMgr`, so an otherwise identical Hidden Line plan keeps the bars
 inside the floor hidden.
 
+The area reinforcement of a wall divided into parts prints in the same plans, also where the view hides the Parts
+category: its horizontal bars between the bottom clip and cut plane, and at Medium and Fine detail the circular
+section of each upright bar that the cut plane crosses.
+
 Wireframe plans also project standalone shape-driven bars whose top lies between the bottom clip and cut plane.
 The print follows the saved straight segments and bends in model coordinates. Coarse detail draws the centre
-line. Medium and Fine use the bar diameter to draw the sides and end outlines. Bars intersected by the cut
-plane, curved bars from area systems and per-view reinforcement presentation modes still need separate handling.
+line. Medium and Fine use the bar diameter to draw the sides and end outlines. Standalone bars intersected by the
+cut plane, curved bars from area systems, area reinforcement hosted on an undivided wall and per-view reinforcement
+presentation modes still need separate handling.
 
 Wireframe plans also project closed vertical foundations whose top falls between the bottom clip and cut plane.
 A prismatic cap uses its saved planar perimeter, including decoded openings. A vertical round pile uses its

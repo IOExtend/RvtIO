@@ -2320,6 +2320,50 @@ public class PlanPrinterTests
     [Theory]
     [InlineData(1)]
     [InlineData(3)]
+    public void CollectLevel_DrawsTheBarsOfWallPartsWhoseCategoryTheViewHides(int detail)
+    {
+        const int level = 500, wireframe = 700;
+        var part = new Element { Id = 800, CategoryId = (int)BuiltInCategory.OST_Parts };
+        var floor = new Element { Id = 801, CategoryId = (int)BuiltInCategory.OST_Floors };
+        var inPart = new Element { Id = 802, CategoryId = (int)BuiltInCategory.OST_AreaRein, SerializedHostId = part.Id };
+        var inFloor = new Element { Id = 803, CategoryId = (int)BuiltInCategory.OST_AreaRein, SerializedHostId = floor.Id };
+        var plan = new Element { Id = wireframe };
+        Add(plan, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0), plan, part, floor, inPart, inFloor,
+                Bar(804, inPart, [0, 0, 0], [1, 0, 0], 10),
+                // Crosses the cut plane, and stops under it.
+                Bar(805, inPart, [2, 0, -1], [0, 0, 1], 10),
+                Bar(806, inPart, [3, 0, -1], [0, 0, 1], 2),
+                Bar(807, inFloor, [0, 1, 0], [1, 0, 0], 10) },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [wireframe] = ([4, 8, -1], [level, level, level]) },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+            {
+                [wireframe] = [(int)BuiltInCategory.OST_Parts, (int)BuiltInCategory.OST_Floors],
+            },
+            WireframePlans = new Dictionary<int, bool> { [wireframe] = false },
+        });
+
+        var paths = PlanPrinter.CollectLevel(document, level, wireframe)!.RebarPaths!;
+
+        Assert.Equal(detail == 1 ? 1 : 2, paths.Count);
+        Assert.All(paths[0].Points, point => Assert.Equal(detail == 1 ? 0 : 5, Math.Abs(point.Y), 6));
+        if (detail == 1) return;
+        Assert.True(paths[1].Closed);
+        Assert.All(paths[1].Points, point => Assert.Equal(5, double.Hypot(point.X - 609.6, point.Y), 6));
+
+        static Element Bar(int id, Element system, double[] origin, double[] axis, double length) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_Rebar,
+            RebarBars = new(810, system.Id, null,
+                [[new RebarSegment(false, origin, axis, [], 0, 0, length)]], ModelDiameter: 10 / 304.8),
+        };
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
     public void CollectLevel_ProjectsStandaloneBentBarsOnlyInWireframeAndInRange(int detail)
     {
         const int level = 500, wireframe = 700, hiddenLine = 701;

@@ -49,6 +49,8 @@ API between minor releases.
   color schedule with the solid surface pattern of its material rather than with the shading color under it.
 - Print a steel column of a Coarse graphical column schedule as its stick symbol when its family takes the symbol from
   the project.
+- Print the area reinforcement of a wall divided into parts in a wireframe plan: the horizontal bars in the view range
+  and the sections of the upright bars that the cut plane crosses, also where the view hides the Parts category.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.
