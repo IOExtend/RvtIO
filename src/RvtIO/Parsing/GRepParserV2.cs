@@ -141,6 +141,10 @@ internal static partial class GRepParserV2
         public List<(int Index, int Tag, int StyleId, ArcRec Line)>? ViewLineCandidates;
         public List<(int Index, int StyleId, ArcRec Curve)>? DetailLineCandidates;
         public List<(int Index, int StyleId, ArcRec Curve)>? SymbolLineCandidates;
+        public bool CollectPretagged;
+        public List<(int Index, int StyleId, ArcRec Curve)>? PretaggedCurves;
+        public List<(int Index, PretaggedLabel Label)>? PretaggedLabels;
+        public List<double[]>? PretaggingTranslations;
         public List<(int Filter, uint Handle, uint Flags, bool Filled, int StyleId)>? PlanCurveCandidates;
         public List<(int FaceIndex, uint Handle)>? PlanMaskCandidates;
         public List<(int FaceIndex, int PatternId, uint Color, bool Masking)>? DetailFillCandidates;
@@ -995,7 +999,8 @@ internal static partial class GRepParserV2
         List<SheetImagePlacement>? sheetImages = null, Action<PlanFixtureGraphics>? collectPlanFixtures = null,
         Action<IReadOnlyList<ImportedCadGraphic>>? collectImportedCad = null,
         Action<DetailGraphics>? collectDetailGraphics = null,
-        Action<IReadOnlyList<StyledModelLine>>? collectAnalyticalGraphics = null)
+        Action<IReadOnlyList<StyledModelLine>>? collectAnalyticalGraphics = null,
+        Action<IReadOnlyList<PretaggedSymbol>>? collectPretaggedSymbols = null)
     {
         int payloadStart = blockStart + 14;
         int payloadEnd = (int)Math.Min((long)blockStart + 16 + dataSize, d.Length);
@@ -1020,6 +1025,7 @@ internal static partial class GRepParserV2
             CurrentObjectClass = classId,
             SheetImages = sheetImages,
             ImportedCad = collectImportedCad == null ? null : new(),
+            CollectPretagged = collectPretaggedSymbols != null,
         };
         if (targeted)
         {
@@ -1049,6 +1055,8 @@ internal static partial class GRepParserV2
                         CaptureFacePattern(c, qi, itemStart);
                     if (collectDetailGraphics != null && resyncs == 0 && c.Queue[qi].Cls == 1975)
                         CaptureDetailArray(c, qi, itemStart);
+                    if (c.CollectPretagged && c.Queue[qi].Cls == RichTextClass)
+                        CapturePretaggedLabel(c, qi, itemStart);
                 }
                 catch (DecodeStop)
                 {
@@ -1087,6 +1095,11 @@ internal static partial class GRepParserV2
                 && c.Queue.Skip(1).All(item => item.Cls == 1736)
                 && c.QueueLinks.Skip(1).All(link => link == (0, "m_subNodes")))
                 collectAnalyticalGraphics(analyticalLines);
+            return null;
+        }
+        if (collectPretaggedSymbols != null)
+        {
+            if (BuildPretaggedSymbols(c) is { } symbols) collectPretaggedSymbols(symbols);
             return null;
         }
         if (collectImportedCad != null)
@@ -2883,6 +2896,16 @@ internal static partial class GRepParserV2
             c.Take((int)count * 8);
             return true;
         }
+        if (c.CollectPretagged && f is { Declaring: 1829, Name: "m_pretaggingTranslations", Type: 13, Mods: 80 })
+        {
+            uint count = (uint)c.U32();
+            if (count == uint.MaxValue) return true;
+            if (count > (c.End - c.Pos) / 24) throw Stop;
+            var moves = new List<double[]>((int)count);
+            for (uint index = 0; index < count; index++) moves.Add([c.F64(), c.F64(), c.F64()]);
+            c.PretaggingTranslations = moves;
+            return true;
+        }
         if (c.RootClass == 1829 && f is { Declaring: 1763, Name: "second", Type: 14, Mods: 0, Ref: 1763 })
         {
             if (TfBlockDeserializer.Schemas[1763].Name != "std::pair< int, FamSubInstDescriptor >"
@@ -3111,7 +3134,8 @@ internal static partial class GRepParserV2
             {
                 int value = c.U32();
                 bool captureModelCondition = c.CurrentObjectClass is 1999 or 2002
-                    || c.RootClass == 2007 && (c.CurrentObjectClass is 1995 or 1996) && f.Name == "m_comp";
+                    || c.RootClass == 2007 && (c.CurrentObjectClass is 1995 or 1996) && f.Name == "m_comp"
+                    || c.CollectPretagged && c.CurrentObjectClass == 1996 && f.Name == "m_comp";
                 if (c.CurrentQueueIndex >= 0
                     && ((c.Debug && c.CurrentObjectClass is >= 1992 and <= 2015)
                         || captureModelCondition))

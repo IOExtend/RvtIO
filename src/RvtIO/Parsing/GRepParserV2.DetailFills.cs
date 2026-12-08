@@ -45,6 +45,11 @@ internal static partial class GRepParserV2
     // inside it. An annotation symbol has no such group: its filters stand at the root, with its nested symbols in them.
     internal static void CaptureDetailLine(Cur c, int qi, ArcRec curve)
     {
+        if (c.CollectPretagged)
+        {
+            CapturePretaggedCurve(c, qi, curve);
+            return;
+        }
         if (c.RootClass != 2007 || c.IncludeNonVisible
             || c.QueueLinks[qi] is not (>= 0 and int filter, "m_subNodes") || c.Queue[filter].Cls != 2015) return;
         int node = filter;
@@ -76,12 +81,7 @@ internal static partial class GRepParserV2
         List<DetailSymbolCurve>? result = null;
         foreach (var (index, style, curve) in candidates)
         {
-            if (!Unconditional(index) || !double.IsFinite(curve.T0) || !double.IsFinite(curve.T1) || !(curve.T1 > curve.T0)
-                || curve.R != 0 && (!(curve.R > 0) || curve.T1 - curve.T0 > 2 * Math.PI + 1e-8)) continue;
-            int pieces = curve.R == 0 ? 1 : (int)Math.Ceiling((curve.T1 - curve.T0) / (Math.PI / 48) - 1e-9);
-            var points = Enumerable.Range(0, pieces + 1)
-                .Select(i => curve.Eval(curve.T0 + (curve.T1 - curve.T0) * i / pieces)).ToArray();
-            if (points.Any(point => !point.All(double.IsFinite) || Math.Abs(point[2]) > 1e-8)) continue;
+            if (!Unconditional(index) || SymbolPoints(curve) is not { } points) continue;
             (result ??= []).Add(new(points, style));
         }
         return result;
@@ -95,6 +95,17 @@ internal static partial class GRepParserV2
                     return false;
             return true;
         }
+    }
+
+    // A line or an arc of a symbol's plane as points; an arc becomes chords of at most a ninety-sixth of a turn.
+    private static double[][]? SymbolPoints(ArcRec curve)
+    {
+        if (!double.IsFinite(curve.T0) || !double.IsFinite(curve.T1) || !(curve.T1 > curve.T0)
+            || curve.R != 0 && (!(curve.R > 0) || curve.T1 - curve.T0 > 2 * Math.PI + 1e-8)) return null;
+        int pieces = curve.R == 0 ? 1 : (int)Math.Ceiling((curve.T1 - curve.T0) / (Math.PI / 48) - 1e-9);
+        var points = Enumerable.Range(0, pieces + 1)
+            .Select(i => curve.Eval(curve.T0 + (curve.T1 - curve.T0) * i / pieces)).ToArray();
+        return points.Any(point => !point.All(double.IsFinite) || Math.Abs(point[2]) > 1e-8) ? null : points;
     }
 
     private static bool Visible(Cur cursor, int index) =>

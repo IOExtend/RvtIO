@@ -325,6 +325,14 @@ connections shorten those axes around tees, adjacent transitions and horizontal 
 using the saved paper annotation size. Horizontal tees and elbows print with the fitting pen.
 Vertical tee branches use the pipe rise or drop subcategory.
 
+Floor plans print the annotation symbols of electrical devices, such as switches, sensors and receptacles. The
+type of the device keeps one symbol for each nested annotation family: its lines, its labels, the detail levels it
+shows at, and its anchor point in the family. The anchor moves and scales with the model, while the symbol keeps its
+size on paper. The top of the symbol points away from the face the device is placed on. Only devices on vertical
+faces whose family has Maintain Annotation Orientation set are drawn, and only the annotation seen from above.
+Devices on floors and ceilings, families without that setting, and the annotations of other categories, such as air
+terminals and sprinklers, are not drawn.
+
 Straight matchlines without vertical limits use the profiles stored in their sketches. Their annotation
 pen and fitted line pattern are taken from Object Styles. Supported cropped plans trim the profile to
 the saved annotation crop before fitting the dashes. Wire ends attached by an offset shorter than a quarter of a

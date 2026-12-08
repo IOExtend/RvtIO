@@ -1062,6 +1062,7 @@ public partial class RvtFileReader
         ReadSpanDirectionLegends(rvtInfo, state, readFrames, root);
         ReadCircularAnnotations(rvtInfo, state, readFrames);
         ReadDraftingAnnotationSymbols(rvtInfo, state);
+        ReadDeviceSymbols(rvtInfo, state);
         state.ReaderParameterDefinitions = null;
         state.SymbolPlacementGeometry = null;
         if (state.GridAxes is { } axes)
@@ -3235,6 +3236,7 @@ public partial class RvtFileReader
             RecordLevelDatum(state, seg, bs, ds, cls, eid);
             RecordGridCenterCategory(state, seg, bs, ds, cls, eid);
             RecordTitleBlockLines(state, seg, bs, ds, cls, eid);
+            RecordPretaggedSymbols(state, seg, bs, ds, cls, eid);
             RecordScheduleInstance(state, seg, bs, ds, cls, eid);
             RecordScheduleTable(state, seg, bs, ds, cls, eid);
             RecordSheetRevisions(state, seg, bs, ds, cls, eid);

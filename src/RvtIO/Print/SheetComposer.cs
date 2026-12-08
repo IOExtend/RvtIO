@@ -436,6 +436,8 @@ public static partial class SheetComposer
                     }
                     PlanPrinter.DrawWires(page2, document, viewId, content, drawScale, drawOriginX, drawOriginY,
                         cropped ? (frameX, frameY, frameX + frameWidth, frameY + frameHeight) : null);
+                    PlanPrinter.DrawDeviceSymbols(page2, document, viewId, plan.LevelId, content, drawScale,
+                        drawOriginX, drawOriginY);
                     DetailAnnotations.DrawPlanBreakLines(page2, document, viewId, drawScale,
                         drawOriginX, drawOriginY, content.MinX, content.MinY);
                     PlanPrinter.DrawStairPaths(page2, document, viewId, plan.LevelId, content, drawScale, drawOriginX, drawOriginY);

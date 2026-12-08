@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Print the annotation symbols of electrical devices on floor plans, such as switches, sensors and receptacles, with
+  their letters. The devices were missing their symbols before.
 - Draw the edges where the section box of a saved 3D view cuts a flat face. Ducts and other elements cut by the box
   ended without a line before.
 - Fill the arrowheads of text note leaders whose type names a filled arrow. They printed as two open strokes before.
