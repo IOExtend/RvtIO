@@ -38,7 +38,10 @@ internal sealed record CoarseDuctTap(int HostId, int BranchId, IReadOnlyList<Sty
 internal sealed record CoarsePipeElbow(double[] Corner, double Radius, double[] Start, double[] End,
     IReadOnlyList<StyledModelLine> Strokes);
 internal enum PipeFittingPart { Elbow = 5, Tee = 6, Transition = 7 }
-internal sealed record PlacedPipeFitting(PipeFittingPart Part, double[] Origin, CoarsePipeElbow? Elbow);
+/// <param name="Symbol">For a transition whose family z axis is vertical: the lines it draws in a plan below Fine
+/// detail, at the size of its body.</param>
+internal sealed record PlacedPipeFitting(PipeFittingPart Part, double[] Origin, CoarsePipeElbow? Elbow,
+    IReadOnlyList<StyledModelLine>? Symbol = null);
 internal sealed record PlanFixtureGraphics(List<StyledModelLine> Lines, List<List<double[]>> Masks,
     PlanFixtureProjection? MediumProjection = null, PlanFixtureProjection? CoarseProjection = null)
 {
@@ -197,6 +200,9 @@ internal record GRepData
     public CoarsePipeElbow? PipeElbow { get; set; }
     /// <summary>The curves a family shows below Fine detail only.</summary>
     public List<StyledModelLine>? BelowFineStrokes { get; set; }
+    /// <summary>The curves a family shows below Fine detail in a view along its z axis, those it hides from its sides
+    /// included.</summary>
+    public List<StyledModelLine>? BelowFineTopStrokes { get; set; }
     public bool BodyOnlyInFine { get; set; }
     public bool BodyOnlyAboveCoarse { get; set; }
     public IReadOnlyList<DoorPlanSymbol>? DoorPlanSymbols { get; set; }

@@ -850,6 +850,83 @@ public partial class GRepPlanSymbolReaderTests
         Assert.All(elbow.Strokes, stroke => Assert.Equal(4, stroke.StyleId));
     }
 
+    [Theory]
+    [InlineData(0.25, true)]
+    [InlineData(0.2, false)]
+    public void PipeElbowJoinsAMarkItsFamilyDrawsAsTwoHalves(double secondHalf, bool expected)
+    {
+        var frame = new Frame();
+        int bend = frame.Filter(), marks = frame.Filter();
+        frame.Detail(bend, 3, 0, 3);
+        frame.Detail(marks, 3, 0, 3);
+        frame.Direction(marks, 8, [1, 0, 0], negate: 1);
+        frame.Direction(marks, 8, [0, 1, 0], negate: 1);
+        var arc = Arc(1);
+        arc.C[0] = arc.C[1] = -1;
+        frame.PlanCurve(bend, arc, style: 4);
+        frame.PlanCurve(marks, Line([0, -1, 0], [1, 0, 0], 0, 0.25), style: 4);
+        frame.PlanCurve(marks, Line([0, -1, 0], [-1, 0, 0], 0, secondHalf), style: 4);
+        frame.PlanCurve(marks, Line([-1, -0.25, 0], [0, 1, 0], 0, 0.5), style: 4);
+
+        var elbow = GRepParserV2.ReadCoarsePipeElbow(frame.Cur);
+
+        if (!expected)
+        {
+            Assert.Null(elbow);
+            return;
+        }
+        // Two marks, then the bend.
+        AssertLine(elbow!.Strokes[0], [0.25, -1, 0], [-0.25, -1, 0], 4);
+        AssertLine(elbow.Strokes[1], [-1, -0.25, 0], [-1, 0.25, 0], 4);
+        Assert.Equal(elbow.Start, elbow.Strokes[2].Start);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PipeElbowPassesOverThreeLinesThatAreNotItsMarks(bool otherFirst)
+    {
+        var frame = new Frame();
+        int bend = frame.Filter(), first = frame.Filter(), second = frame.Filter();
+        int marks = otherFirst ? second : first, other = otherFirst ? first : second;
+        foreach (int group in new[] { bend, marks, other }) frame.Detail(group, 3, 0, 3);
+        foreach (int group in new[] { marks, other })
+        {
+            frame.Direction(group, 8, [1, 0, 0], negate: 1);
+            frame.Direction(group, 8, [0, 1, 0], negate: 1);
+        }
+        var arc = Arc(1);
+        arc.C[0] = arc.C[1] = -1;
+        frame.PlanCurve(bend, arc, style: 4);
+        frame.PlanCurve(marks, Line([-0.25, -1, 0], [1, 0, 0], 0, 0.5), style: 4);
+        frame.PlanCurve(marks, Line([-1, -0.25, 0], [0, 1, 0], 0, 0.5), style: 4);
+        for (int i = 0; i < 3; i++) frame.PlanCurve(other, Line([0, i, 0], [1, 0, 0], 0, 0.5), style: 4);
+
+        var elbow = GRepParserV2.ReadCoarsePipeElbow(frame.Cur);
+
+        AssertLine(elbow!.Strokes[0], [-0.25, -1, 0], [0.25, -1, 0], 4);
+    }
+
+    [Theory]
+    [InlineData(1, 0, true, false)]
+    [InlineData(0, 1, true, false)]
+    [InlineData(0, 0, false, false)]
+    public void BelowFineStrokesFromAboveTakeTheGroupsHiddenFromTheSides(double x, double y, bool fromAbove,
+        bool fromSide)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Detail(filter, 3, 0, 3);
+        frame.Direction(filter, 8, [x, y, x == 0 && y == 0 ? 1 : 0], negate: 1);
+        frame.PlanCurve(filter, Line([0, 2, 3], [1, 0, 0]), style: 4);
+
+        var above = GRepParserV2.ReadCoarseStrokes(frame.Cur, belowFine: true, fromAbove: true);
+
+        if (fromAbove) AssertLine(Assert.Single(above!), [0, 2, 3], [2, 2, 3], 4);
+        else Assert.Null(above);
+        Assert.Equal(fromSide, GRepParserV2.ReadCoarseStrokes(frame.Cur, belowFine: true) != null);
+    }
+
     /// <summary>One filter without conditions that holds two lines, in styles 4 and 5, from the given y; the flaw breaks a rule of the
     /// reader for it.</summary>
     private static void AddBranch(Frame frame, string flaw, double y)

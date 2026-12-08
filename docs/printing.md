@@ -348,7 +348,14 @@ a horizontal, leaderless Type Mark label print at the saved tag head using the f
 Medium-detail electrical plans draw horizontal pipe axes inside the saved view range. Reciprocal
 connections shorten those axes around tees, adjacent transitions and horizontal quarter-turn elbows
 using the saved paper annotation size. Horizontal tees and elbows print with the fitting pen.
-Vertical tee branches use the pipe rise or drop subcategory.
+Vertical tee branches use the pipe rise or drop subcategory, and so does the circle of a tee on a
+riser, whose run points along the view and whose branch is level. A family may draw an elbow's end
+mark as one line or as two halves; Coarse mechanical plans read both too. A reducer whose family z
+axis is vertical prints the lines its family shows below Fine detail from above, scaled to the
+annotation size along the connected pipe. Next to a tee or a quarter-turn elbow it takes the far
+end of that fitting's symbol. A reducer gets no symbol when it is placed in another orientation,
+when no pipe is connected to it directly, or when its family lines do not start at its origin.
+Symbols of pipes stacked above each other all print: the lower ones are not hidden.
 
 Floor plans print the annotation symbols of electrical devices, such as switches, sensors and receptacles. The
 type of the device keeps one symbol for each nested annotation family: its lines, its labels, the detail levels it

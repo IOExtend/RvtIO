@@ -48,7 +48,9 @@ internal static partial class ElementBuilder
                 if (elementsById.GetValueOrDefault(element.TypeId)?.SymbolFamilyId is > 0 and int family
                     && state.NativeParams.GetValueOrDefault((uint)family)?.Fields.GetValueOrDefault("1773:m_partType") is int part
                     && part is (int)PipeFittingPart.Elbow or (int)PipeFittingPart.Tee or (int)PipeFittingPart.Transition)
-                    element.PipeFitting = new((PipeFittingPart)part, instance.Transform[9..12], elbow);
+                    element.PipeFitting = new((PipeFittingPart)part, instance.Transform[9..12], elbow,
+                        part == (int)PipeFittingPart.Transition && Math.Abs(instance.Transform[8]) > 1 - 1e-8
+                            ? symbol.BelowFineTopStrokes?.Select(Place).ToArray() : null);
             }
 
             StyledModelLine Place(StyledModelLine line) => line with

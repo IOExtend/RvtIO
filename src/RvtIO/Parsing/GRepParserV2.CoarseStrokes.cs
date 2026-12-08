@@ -5,20 +5,22 @@ namespace RvtIO.Parsing;
 internal static partial class GRepParserV2
 {
     /// <summary>The curves of the groups one detail condition shows: those of Coarse detail, or, with
-    /// <paramref name="belowFine"/>, those a family shows below Fine detail.</summary>
-    internal static List<StyledModelLine>? ReadCoarseStrokes(Cur c, bool belowFine = false)
+    /// <paramref name="belowFine"/>, those a family shows below Fine detail. With <paramref name="fromAbove"/> a group may
+    /// also turn down views along axes other than z.</summary>
+    internal static List<StyledModelLine>? ReadCoarseStrokes(Cur c, bool belowFine = false, bool fromAbove = false)
     {
         List<StyledModelLine>? strokes = null;
         foreach (var group in (c.PlanCurveCandidates ?? []).GroupBy(candidate => candidate.Filter))
         {
             var children = c.QueueChildren[group.Key];
+            var conditions = children.Where(index => c.QueueLinks[index].Field == "m_oConditions").ToArray();
             if (c.Queue[group.Key].Cls != 2015 || c.QueueLinks[group.Key] != (-1, "m_subNodes")
-                || children.Where(index => c.QueueLinks[index].Field == "m_oConditions").ToArray() is not [int condition]
+                || conditions.Where(index => !(fromAbove && HidesSideViewOnly(index))).ToArray() is not [int condition]
                 || c.Queue[condition].Cls != 1999
                 || c.QueueInts.GetValueOrDefault(condition) is not { } values
                 || values.GetValueOrDefault("m_param") != 3 || values.GetValueOrDefault("m_value") != (belowFine ? 3 : 1)
                 || !values.TryGetValue("m_comp", out int comp) || (belowFine ? comp != 0 : comp is not (-1 or 3))
-                || children.Count != group.Count() + 1
+                || children.Count != group.Count() + conditions.Length
                 || !c.ObjectGInfo.TryGetValue(c.Queue[group.Key].V, out var info) || (info.Flags & 0x20u) != 0)
                 continue;
 
@@ -45,7 +47,16 @@ internal static partial class GRepParserV2
             if (branch.Count > 0) (strokes ??= []).AddRange(branch);
         }
         return strokes;
+
+        bool HidesSideViewOnly(int entry) => HiddenViewAxis(c, entry) is { } axis && Math.Abs(axis[2]) < 1e-9;
     }
+
+    /// <summary>The direction of a condition that turns down a view along it, or null for any other condition.</summary>
+    private static List<double>? HiddenViewAxis(Cur c, int entry) => c.Queue[entry].Cls == 1996
+        && c.QueueInts.GetValueOrDefault(entry)?.GetValueOrDefault("m_comp") == 8
+        && c.QueueBytes.GetValueOrDefault(entry)?.GetValueOrDefault("m_negateDirCondition") is [1]
+        && c.QueueDoubles.GetValueOrDefault(entry)?.GetValueOrDefault("m_dir") is { Count: 3 } direction
+            ? direction : null;
 
     /// <summary>True when the representation has faces and every one of them lies in a group shown at one of the given
     /// detail levels only, so that nothing of its body is left at the others.</summary>
@@ -111,11 +122,14 @@ internal static partial class GRepParserV2
                 (arc, arcStyle) = (bend, style);
             }
             else if (conditions.Length == 3 && conditions.Any(i => Along(i, 0)) && conditions.Any(i => Along(i, 1))
-                && curves.Count == 2 && curves.All(item => item.Curve.R == 0 && IsPlanCutCurve(item.Curve)))
+                && curves.Count is 2 or 3 && curves.All(item => item.Curve.R == 0 && IsPlanCutCurve(item.Curve)))
             {
-                if (ticks != null) return null;
-                ticks = curves.Select(item => new StyledModelLine(item.Curve.Eval(item.Curve.T0),
+                var marks = curves.Select(item => new StyledModelLine(item.Curve.Eval(item.Curve.T0),
                     item.Curve.Eval(item.Curve.T1), item.Style)).ToList();
+                if (marks.Count == 3) JoinHalves(marks);
+                if (marks.Count != 2) continue;
+                if (ticks != null) return null;
+                ticks = marks;
             }
         }
         if (arc is not { } circle || ticks == null) return null;
@@ -134,13 +148,30 @@ internal static partial class GRepParserV2
         }
         return new(corner, circle.R, start, end, ticks);
 
-        bool Along(int entry, int axis) => c.Queue[entry].Cls == 1996
-            && c.QueueInts.GetValueOrDefault(entry)?.GetValueOrDefault("m_comp") == 8
-            && c.QueueBytes.GetValueOrDefault(entry)?.GetValueOrDefault("m_negateDirCondition") is [1]
-            && c.QueueDoubles.GetValueOrDefault(entry)?.GetValueOrDefault("m_dir") is { Count: 3 } direction
+        bool Along(int entry, int axis) => HiddenViewAxis(c, entry) is { } direction
             && direction[axis] == 1 && direction[(axis + 1) % 3] == 0 && direction[(axis + 2) % 3] == 0;
 
         static bool TickAt(StyledModelLine tick, double[] point) =>
             Enumerable.Range(0, 3).All(i => Math.Abs((tick.Start[i] + tick.End[i]) / 2 - point[i]) <= 1e-8);
+
+        // A family may draw one mark as two halves that meet at its middle.
+        static void JoinHalves(List<StyledModelLine> marks)
+        {
+            for (int i = 0; i < marks.Count; i++)
+                for (int j = i + 1; j < marks.Count; j++)
+                {
+                    StyledModelLine first = marks[i], second = marks[j];
+                    if (first.StyleId != second.StyleId) continue;
+                    foreach (var (outer, inner) in new[] { (first.Start, first.End), (first.End, first.Start) })
+                        foreach (var (far, near) in new[] { (second.Start, second.End), (second.End, second.Start) })
+                        {
+                            var whole = new StyledModelLine(outer, far, first.StyleId);
+                            if (!TickAt(whole, inner) || !TickAt(whole, near)) continue;
+                            marks[i] = whole;
+                            marks.RemoveAt(j);
+                            return;
+                        }
+                }
+        }
     }
 }
