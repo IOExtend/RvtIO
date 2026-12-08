@@ -83,6 +83,28 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "", "degenerate-geometry", "underdetermined", "inconsistent"], codes);
     }
 
+    // At the narrow width the slanted side crosses the side facing it.
+    [SkippableFact]
+    public void ASlantedSideIsComputedAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(FamilyModelBuilderTests.Trapezoid())),
+            [(Width, 3), (Height, 2)], [(Width, 5), (Height, 4)], [(Width, 0.4), (Height, 2)]);
+
+        Assert.Equal(["", "", "degenerate-geometry"], codes);
+    }
+
+    [SkippableFact]
+    public void SlantedSidesOfASweepAreComputedAsInCSharp()
+    {
+        foreach (var records in new[] { SyntheticSweep.SlantedSide(), SyntheticSweep.Chamfered() })
+        {
+            var codes = AssertSame(Prepared(SyntheticSweep.Built(records)),
+                [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.3)]);
+
+            Assert.Equal([""], codes);
+        }
+    }
+
     // The page needs nothing of a form no type draws but its relations.
     [SkippableFact]
     public void WhatAFormNoTypeDrawsTiesIsComputedAsInCSharp()

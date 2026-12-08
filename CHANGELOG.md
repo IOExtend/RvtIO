@@ -234,7 +234,7 @@ API between minor releases.
   refused. A labelled length of one segment whose flags carry the bit of an equality holds its length: a locked one with the
   flags 136 or 137, an unlocked one with 140 that is not computed from others.
 - A sweep of a sketched profile along a path of straight lines of its sketch, one open chain or a closed loop of right-angle
-  corners along the family axes, with a profile of straight lines along its axes and quarter arcs, and without offsets, an
+  corners along the family axes, with a profile of straight lines and quarter arcs, and without offsets, an
   angle, a flip or segmented arcs, is computed like an extrusion, mitred at its corners. A profile arc is read when its sketch
   holds it: a half of a closed circle, or an arc with an end held at its angle whose other end is placed along both axes of the
   profile by a join to a straight line or by a locked dimension. An unlocked dimension holds a place of the profile only from
@@ -255,7 +255,7 @@ API between minor releases.
   No face tag names a curve of such a profile: where three facets to the quarter do not give the stored faces, an arc takes as
   many facets as there are faces on it along each segment of the path (the same on each), and is kept so only if the faces then
   match. A read with `FineCircularEdges` stores circles cut finer than three to the quarter.
-  A profile family that holds more than one sketch of lines and arcs, a slanted side or an arc that only tangency holds is
+  A profile family that holds more than one sketch of lines and arcs, or an arc that only tangency holds, is
   refused.
 - A circle drawn as several arcs (four quarters, as a round profile family draws it) may leave one end of one arc without an
   angle constraint, as two halves already could: the arcs are of one circle, join end to end and turn four quarters. The
@@ -344,6 +344,11 @@ API between minor releases.
   and such planes passes that comparison unnoticed. The members of the combination are still compared each with its own
   stored faces. A combination without voids is drawn as before, as the faces of its members, whole. Cutting large round
   forms can take a second or two for a type.
+- A profile of an extrusion or of a sweep, a loaded profile family included, may have straight sides that run along no axis
+  of the family: their ends are the places that the joins, dimensions and alignments of the sketch give them, and an end that
+  nothing holds leaves the type `underdetermined`. A sketch with such a side and a perpendicular constraint, or with a
+  horizontal or vertical constraint that is not read to hold a line along an axis (a sketch with points among them), is
+  refused as `unrecognized-reference`, and so is a side that an angular dimension measures. A sweep path stays along the axes.
 
 ### Changed
 

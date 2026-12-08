@@ -296,9 +296,10 @@ internal static class FamilyRelationReader
                             ? HostFaces(FamilyRecordReader.Body(host)?.Faces ?? []) : []));
                     else if (TfClassNames.IsSubclassOf(record.ClassName, "Sketch"))
                     {
-                        constraints.AddRange(record.Slots.Select(record.SlotClass)
-                            .Where(name => name.Contains("Constr", StringComparison.Ordinal))
-                            .Select(name => new FamilySketchConstraint(record.Key, name)));
+                        constraints.AddRange(record.Slots.Select(slot => (Slot: slot, Name: record.SlotClass(slot)))
+                            .Where(item => item.Name.Contains("Constr", StringComparison.Ordinal))
+                            .Select(item => new FamilySketchConstraint(record.Key, item.Name,
+                                item.Name == "VarSketchHorVerConstrObj" ? HeldCurve(record, item.Slot) : null)));
                         angles.AddRange(ArcEndAngles(record));
                     }
                 }
@@ -578,6 +579,15 @@ internal static class FamilyRelationReader
                     return new(record.Key, sketch, false, new double[3], new double[3]);
             }
         }
+
+        /// <summary>The curve a constraint of one element holds, in a sketch without points (see ConstrainedCurve), or null.</summary>
+        private int? HeldCurve(Record sketch, int slot) =>
+            sketch.Find("VarSketch.m_pointRecs#", -1)?.Integer == 0
+                && sketch.Find("VarSketchConstrObj.m_constrElems#", slot)?.Integer == 1
+                && ConstrainedCurve(sketch.Integer("VarSketchConstrObj.m_constrElems@0", slot),
+                    sketch.Integer("Sketch.m_absorbedCurves#", -1), sketch.Places("VarSketch.m_elemRecs", -1)) is int curve
+                && sketch.Find("VarSketchObj.m_objId", curve)?.Integer is long id
+                ? Referenced(id) : null;
 
         /// <summary>The constraints of a sketch that hold the end of an arc at an angle.</summary>
         private IEnumerable<FamilyArcEndAngle> ArcEndAngles(Record sketch)

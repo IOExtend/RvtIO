@@ -364,9 +364,50 @@ public class FamilySweepTests
     }
 
     [Fact]
-    public void ASlantedProfileLineAnUnknownRecordAndAnotherAssociationRefuse()
+    public void ASlantedSideOfAProfileIsSweptAlongThePath()
     {
-        AssertRefused(Pi().WithLine(73, line => line with { Start = [-0.8, 0.3, 0] }), "unsupported-construct", "73");
+        var faces = Faces(SlantedSide(), (Width, 3), (Height, 4), (Depth, 0.3));
+
+        // The area of the profile times the length of the path less four times how far inside the path its middle is.
+        double area = 0.25 * (0.4 + 0.25) / 2;
+        double moment = (0.25 * (0.3 * 0.3 + 0.3 * 0.15 + 0.15 * 0.15) / 3 - 0.25 * 0.1 * 0.1) / 2;
+        Assert.Equal(area * (2 * 4 + 3) - 4 * moment, Volume(faces), 1e-9);
+        // The two ends, a face over the whole path for each side level with it, and one for each leg of the other two sides.
+        Assert.Equal(10, faces.Count);
+        AssertFlatAndLookingOut(faces);
+    }
+
+    // The chamfer starts where a side level with the plane of the path stops: each keeps a face of its own, and the chamfer
+    // one for each leg.
+    [Fact]
+    public void AChamferOfAProfileSweepsAPlaneOfItsOwnOnEachLeg()
+    {
+        var faces = Faces(Chamfered(), (Width, 3), (Height, 4), (Depth, 0.3));
+
+        Assert.Equal(13, faces.Count);
+        AssertFlatAndLookingOut(faces);
+    }
+
+    // The normal of each face is the one its outline runs round, and all its corners lie in the plane across it.
+    private static void AssertFlatAndLookingOut(IReadOnlyList<GeoFace> faces) => Assert.All(faces, face =>
+    {
+        var ring = face.OuterVertices!;
+        var area = new double[3];
+        for (int i = 0; i < ring.Count; i++)
+        {
+            var (p, q) = (ring[i], ring[(i + 1) % ring.Count]);
+            for (int k = 0; k < 3; k++) area[k] += (p[(k + 1) % 3] - q[(k + 1) % 3]) * (p[(k + 2) % 3] + q[(k + 2) % 3]);
+        }
+        double size = Math.Sqrt(area.Sum(component => component * component));
+        for (int k = 0; k < 3; k++) Assert.Equal(area[k] / size, face.Normal[k], 1e-9);
+        Assert.All((face.InnerVertices ?? []).Prepend(ring).SelectMany(corners => corners),
+            corner => Assert.Equal(0, Enumerable.Range(0, 3).Sum(k => face.Normal[k] * (corner[k] - ring[0][k])), 1e-9));
+    });
+
+    [Fact]
+    public void AProfileLineOutOfItsPlaneAnUnknownRecordAndAnotherAssociationRefuse()
+    {
+        AssertRefused(Pi().WithLine(73, line => line with { Start = [-0.8, 0.25, 0.1] }), "unsupported-construct", "73");
         AssertRefused(Pi().Add(new FamilyReferrer(83, "ProfileRefPlane", "ProfileRefPlane.m_masterPlaneId", 80)),
             "unrecognized-reference", "ProfileRefPlane 83");
         AssertRefused(Pi() with { Associations = [new(Sweep, (long)BuiltInParameter.EXTRUSION_END_PARAM, 200)] },
@@ -2162,6 +2203,36 @@ internal static class SyntheticSweep
                 new(60, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 61),
             ], [], new HashSet<long>(), [], Sweeps: [sweep]);
     }
+
+    /// <summary><see cref="Pi"/> with the inner side of its profile slanted: the depth places its lower end and a lock its
+    /// upper one, 0.15 inside the path.</summary>
+    public static FamilyRecords SlantedSide() => Holding71(Pi().WithLine(72, line => line with { End = [-0.85, 0.25, 0] })
+        .WithLine(73, line => line with { Start = [-0.85, 0.25, 0] }).Without(87)
+        .Add(SyntheticFamily.Linear(87, 0, 8, [(82, 0, -1), (72, 0, 0)], [0], [Depth], [0.2]))
+        .Add(SyntheticFamily.Linear(88, 0, 12, [(82, 0, -1), (73, 0, 0)], [1], [-1], [0.15])));
+
+    /// <summary><see cref="Pi"/> with a chamfer (75) between the top of its profile and its outer side.</summary>
+    public static FamilyRecords Chamfered()
+    {
+        var records = Pi().WithLine(73, line => line with { End = [-0.95, 0.25, 0] })
+            .WithLine(74, line => line with { Start = [-1.1, 0.2, 0] }).Without(85)
+            .Add(SyntheticFamily.Linear(85, 1, 12, [(81, 0, -1), (73, 0, -1)], [1], [-1], [0.25]))
+            .Add(SyntheticFamily.Linear(88, 0, 12, [(82, 0, -1), (73, 0, 1)], [1], [-1], [0.05]))
+            .Add(SyntheticFamily.Linear(89, 1, 12, [(81, 0, -1), (74, 0, 0)], [1], [-1], [0.2]));
+        var sweep = records.Sweeps![0];
+        return Holding71(records with
+        {
+            Lines = [.. records.Lines, new(75, 70, true, [-0.95, 0.25, 0], [-1.1, 0.2, 0])],
+            Joints = [.. records.Joints.Where(joint => joint.LineId != 73), new(73, 1, 75, 0), new(75, 1, 74, 0)],
+            Sweeps = [sweep with { Loops = [[new(71, false), new(72, false), new(73, false), new(75, false), new(74, false)]] }],
+        });
+    }
+
+    // Beside a slanted line a horizontal or vertical constraint has to name the line it holds.
+    private static FamilyRecords Holding71(FamilyRecords records) => records with
+    {
+        Constraints = [.. records.Constraints.Select(c => c.ClassName == "VarSketchHorVerConstrObj" ? c with { CurveId = 71 } : c)],
+    };
 
     /// <summary>The sweep of <see cref="Pi"/> along a 3D path: its path is the three lines it was picked from, in a sketch of
     /// model lines that holds a fourth, and the record of the path (59) names the sweep, as the member that stands for the first

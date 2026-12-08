@@ -508,7 +508,7 @@ internal static class FamilySweepBuilder
                 }
             }
 
-        var planes = new List<(int Axis, int Way, double At, List<List<double[]>> Pieces)>();
+        var planes = new List<(double[] Normal, double At, List<List<double[]>> Pieces)>();
         for (int segment = 0; segment < steps; segment++)
         {
             var (side, way) = Side(sweep.Normal, sweep.Steps[segment]);
@@ -522,22 +522,23 @@ internal static class FamilySweepBuilder
                     double a = q.U - p.U, b = q.V - p.V, length = Math.Sqrt(a * a + b * b);
                     List<double[]> quad = [End(sweep, positions, segment, true, p), End(sweep, positions, segment, true, q),
                         End(sweep, positions, segment, false, q), End(sweep, positions, segment, false, p)];
+                    var normal = new double[3];
+                    // Across a side along an axis the part of the normal stays +0, not -0.
+                    if (b != 0) normal[side] = way * b / length;
+                    if (a != 0) normal[sweep.Normal] = -a / length;
                     if (sweep.Arcs?[loop][segments[i]] != null)
                     {
-                        var normal = new double[3];
-                        normal[side] = way * b / length;
-                        normal[sweep.Normal] = -a / length;
                         curved.Add(Face(quad, normal, []));
                         continue;
                     }
-                    // A line of the profile along one of its axes sweeps a plane across the other.
-                    var (axis, faces, at) = Math.Abs(b) <= Math.Abs(a)
-                        ? (sweep.Normal, -Math.Sign(a), p.V) : (side, way * Math.Sign(b), quad[0][side]);
-                    int found = planes.FindIndex(plane => plane.Axis == axis && plane.Way == faces && Math.Abs(plane.At - at) <= Tolerance);
+                    // A line of the profile sweeps a plane along each leg: the one it sweeps level with the plane of the path is
+                    // the same along all of them.
+                    double at = normal[0] * quad[0][0] + normal[1] * quad[0][1] + normal[2] * quad[0][2];
+                    int found = planes.FindIndex(plane => Close(plane.Normal, normal) && Math.Abs(plane.At - at) <= Tolerance);
                     if (found < 0)
                     {
                         found = planes.Count;
-                        planes.Add((axis, faces, at, []));
+                        planes.Add((normal, at, []));
                     }
                     planes[found].Pieces.Add(quad);
                 }
@@ -570,7 +571,7 @@ internal static class FamilySweepBuilder
                 }
             }
         }
-        foreach (var (axis, way, _, pieces) in planes) flat.AddRange(Joined(pieces, axis, way));
+        foreach (var (normal, _, pieces) in planes) flat.AddRange(Joined(pieces, normal));
         return (flat, curved);
     }
 
@@ -581,7 +582,7 @@ internal static class FamilySweepBuilder
 
     /// <summary>The faces that pieces of one plane make: the sides two of them share, run both ways, go, and what is left runs
     /// round the faces and their holes.</summary>
-    private static IEnumerable<GeoFace> Joined(List<List<double[]>> pieces, int axis, int way)
+    private static IEnumerable<GeoFace> Joined(List<List<double[]>> pieces, double[] normal)
     {
         var sides = new List<(double[] From, double[] To)>();
         foreach (var piece in pieces)
@@ -607,7 +608,9 @@ internal static class FamilySweepBuilder
             }
             rings.Add(ring);
         }
-        int u = (axis + 1) % 3, v = (axis + 2) % 3;
+        // Seen along the largest part of the normal the plane is flattened, not folded.
+        int axis = Enumerable.Range(0, 3).MaxBy(i => Math.Abs(normal[i]));
+        int u = (axis + 1) % 3, v = (axis + 2) % 3, way = Math.Sign(normal[axis]);
         var flat = rings.Select(ring => ring.Select(point => (U: point[u], V: point[v])).ToArray()).ToList();
         var area = flat.Select(ring => Enumerable.Range(0, ring.Length)
             .Sum(i => ring[i].U * ring[(i + 1) % ring.Length].V - ring[(i + 1) % ring.Length].U * ring[i].V)).ToList();
@@ -616,8 +619,6 @@ internal static class FamilySweepBuilder
         // A hole is of the smallest face round it.
         var holeOf = Enumerable.Range(0, rings.Count).Except(outer).ToDictionary(hole => hole,
             hole => outer.Where(ring => inside[ring, hole]).OrderBy(ring => Math.Abs(area[ring])).First());
-        var normal = new double[3];
-        normal[axis] = way;
         return outer.Select(ring => Face(rings[ring], (double[])normal.Clone(),
             holeOf.Where(hole => hole.Value == ring).Select(hole => rings[hole.Key]).ToList()));
     }
