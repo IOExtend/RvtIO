@@ -150,6 +150,82 @@ public class SolidQuantitiesTests
     }
 
     [Fact]
+    public void ScratchFacePagesRestoreEveryOptionalFieldAndStoreNothingForAnAbsentOne()
+    {
+        var full = new GeoFace
+        {
+            Envelope = [1],
+            InnerLoops = [[2, 2, 2]],
+            OuterVertices = [[3, 3, 3]],
+            InnerVertices = [[[4, 4, 4]]],
+            AlternativeOuterVertices = [[5, 5, 5]],
+            AnalyticCylinderOrigin = [6],
+            AnalyticCylinderAxis = [7],
+            AnalyticCylinderReferenceDirection = [8],
+            MeshEdgeBounds = [9],
+            MeshPlaneEnvelopeCorners = [10],
+            MeshArcs = [new RvtIO.Internal.Arc([11, 0, 0], [1, 0, 0], [0, 1, 0], 11, 0, 1, 7)],
+            PlaneXAxis = [12],
+            PlaneYAxis = [13],
+            FirstSourceLoop = [[14, 14, 14]],
+            SourceLoops = [[[15, 15, 15]]],
+            EdgeIndices = [16],
+        };
+        var empty = new GeoFace
+        {
+            Envelope = [], InnerLoops = [], OuterVertices = [], InnerVertices = [], AlternativeOuterVertices = [],
+            AnalyticCylinderOrigin = [], AnalyticCylinderAxis = [], AnalyticCylinderReferenceDirection = [],
+            MeshEdgeBounds = [], MeshPlaneEnvelopeCorners = [], MeshArcs = [], PlaneXAxis = [], PlaneYAxis = [],
+            FirstSourceLoop = [], SourceLoops = [], EdgeIndices = [],
+        };
+
+        var restored = Restore(full, out _);
+        var bare = Restore(new GeoFace(), out long absentBytes);
+        var hollow = Restore(empty, out long emptyBytes);
+
+        Assert.Equal(full.Envelope, restored.Envelope);
+        Assert.Equal<double[]>(full.InnerLoops!, restored.InnerLoops!);
+        Assert.Equal<double[]>(full.OuterVertices!, restored.OuterVertices!);
+        Assert.Equal(full.InnerVertices![0][0], restored.InnerVertices![0][0]);
+        Assert.Equal<double[]>(full.AlternativeOuterVertices!, restored.AlternativeOuterVertices!);
+        Assert.Equal(full.AnalyticCylinderOrigin, restored.AnalyticCylinderOrigin);
+        Assert.Equal(full.AnalyticCylinderAxis, restored.AnalyticCylinderAxis);
+        Assert.Equal(full.AnalyticCylinderReferenceDirection, restored.AnalyticCylinderReferenceDirection);
+        Assert.Equal(full.MeshEdgeBounds, restored.MeshEdgeBounds);
+        Assert.Equal(full.MeshPlaneEnvelopeCorners, restored.MeshPlaneEnvelopeCorners);
+        var arc = Assert.Single(restored.MeshArcs!);
+        Assert.Equal(new double[] { 11, 0, 0 }, arc.Centre);
+        Assert.Equal((11d, 0d, 1d, 7u), (arc.Radius, arc.First, arc.Last, arc.Edge));
+        Assert.Equal(full.PlaneXAxis, restored.PlaneXAxis);
+        Assert.Equal(full.PlaneYAxis, restored.PlaneYAxis);
+        Assert.Equal(new double[] { 14, 14, 14 }, Assert.Single(restored.FirstSourceLoop!));
+        Assert.Equal(new double[] { 15, 15, 15 }, Assert.Single(Assert.Single(restored.SourceLoops!)));
+        Assert.Equal(new[] { 16 }, restored.EdgeIndices);
+
+        Assert.All(Optional(bare), Assert.Null);
+        Assert.All(Optional(hollow), value => Assert.Empty((System.Collections.IEnumerable)value!));
+        // An absent field is a clear bit of the face's mask; an empty one still stores its count.
+        Assert.Equal(Optional(bare).Length * sizeof(int), emptyBytes - absentBytes);
+
+        static GeoFace Restore(GeoFace face, out long stored)
+        {
+            var geometry = Geometry(face);
+            var scratch = new MemoryStream();
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(new Element { Geometry = geometry });
+            stored = scratch.Length;
+            return geometry.ReadFaces[0];
+        }
+
+        static object?[] Optional(GeoFace face) =>
+        [
+            face.Envelope, face.InnerLoops, face.OuterVertices, face.InnerVertices, face.AlternativeOuterVertices,
+            face.AnalyticCylinderOrigin, face.AnalyticCylinderAxis, face.AnalyticCylinderReferenceDirection,
+            face.MeshEdgeBounds, face.MeshPlaneEnvelopeCorners, face.MeshArcs, face.PlaneXAxis, face.PlaneYAxis,
+            face.FirstSourceLoop, face.SourceLoops, face.EdgeIndices,
+        ];
+    }
+
+    [Fact]
     public void BoundaryFaceCountLeavesArchivedFacesInScratch()
     {
         var box = Box(0, 0, 0, 2, 3, 4);
