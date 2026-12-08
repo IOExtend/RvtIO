@@ -29,22 +29,20 @@ internal static class ViewPhaseVisibility
     {
         var hidden = info.ViewHiddenElements?.GetValueOrDefault(viewId);
         var leftOut = LeftOut(info, viewId);
-        IReadOnlySet<int>? all = leftOut.Count == 0 ? hidden
-            : hidden == null ? leftOut : new HashSet<int>(leftOut.Concat(hidden));
-        return all == null ? null : WithParts(info, all);
+        if (hidden == null) return leftOut.Count == 0 ? null : leftOut;
+        var all = new HashSet<int>(leftOut.Concat(hidden));
+        AddParts(info, all);
+        return all;
     }
 
     // A stair or railing the view leaves out takes its runs, supports and rails with it.
-    private static IReadOnlySet<int> WithParts(RevitFileInfo info, IReadOnlySet<int> hidden)
+    private static void AddParts(RevitFileInfo info, HashSet<int> hidden)
     {
         var parts = (info.PhaseGroups ??= ElementGroups.Of(info)).PartsByOwner;
         var owners = new Stack<int>(hidden.Where(parts.ContainsKey));
-        if (owners.Count == 0) return hidden;
-        var all = new HashSet<int>(hidden);
         while (owners.TryPop(out int owner))
             foreach (int part in parts[owner])
-                if (all.Add(part) && parts.ContainsKey(part)) owners.Push(part);
-        return all;
+                if (hidden.Add(part) && parts.ContainsKey(part)) owners.Push(part);
     }
 
     /// <summary>Whether the view leaves the element out. For a check per element: no combined set is built.</summary>
@@ -72,6 +70,7 @@ internal static class ViewPhaseVisibility
         leftOut.UnionWith(FilteredOut(info, viewId));
         if (info.ViewsWithoutAnalyticalModels?.Contains(viewId) == true)
             leftOut.UnionWith((info.PhaseGroups ??= ElementGroups.Of(info)).Analytical);
+        if (leftOut.Count > 0) AddParts(info, leftOut);
         return leftOut;
     }
 

@@ -176,6 +176,16 @@ public class ViewPhaseVisibilityTests
         Assert.Equal([1, 7], info.ViewHiddenElements[ViewId].Order());
     }
 
+    [Fact]
+    public void AStairTheViewLeavesOutTakesItsPartsWithIt()
+    {
+        var stair = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_Stairs, NativeHeaderDesignOptionId = 52 };
+        var run = new Element { Id = 2, CategoryId = (int)BuiltInCategory.OST_StairsRuns, SerializedOwningElementId = 1 };
+        var info = Info(View(null, null), OptionSet(50, primary: 51), Option(51, set: 50), Option(52, set: 50), stair, run);
+
+        Assert.Equal([1, 2], ViewPhaseVisibility.LeftOut(info, ViewId).Order());
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
