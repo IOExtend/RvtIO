@@ -7,7 +7,7 @@ internal static partial class TfBlockDeserializer
     internal sealed record LegacyStairRoot(int BaseLevelId, int TopLevelId, int SymbolId, double RiserHeight,
         LegacyStairAnnotation? Up = null, int SketchId = -1);
     internal sealed record LegacyStairAnnotation(bool Arrow, string? Text, double RunPitch, double RunLength, int RunRisers,
-        int RunId = -1);
+        int RunId = -1, double TextOffsetX = 0, double TextOffsetY = 0);
     internal sealed record LegacyStairSymbol(int StairId, StairPlanLine[] Risers, StairPlanLine[] Boundaries,
         double? FirstRiserElevation);
 
@@ -19,7 +19,8 @@ internal static partial class TfBlockDeserializer
         var queue = new List<(ushort, uint)>();
         int bottom = -1, top = -1, symbol = -1, sketch = -1;
         double riserHeight = 0;
-        bool defaultLabelPosition = false;
+        // How far the up label was dragged from its place at the foot of the stair, in model feet.
+        (double X, double Y)? labelOffset = null;
         try
         {
             var fields = SerializationFields(cls) ?? throw Fail;
@@ -40,12 +41,14 @@ internal static partial class TfBlockDeserializer
                 if (field is { Declaring: cls, Name: "m_riserHeight", Type: 7, Mods: 0 } && cursor.Pos - offset == 8)
                     riserHeight = BitConverter.ToDouble(data, offset);
                 if (field is { Declaring: cls, Name: "m_upOffset", Type: 7, Mods: 16, Cnt: 3 } && cursor.Pos - offset == 24)
-                    defaultLabelPosition = BitConverter.ToDouble(data, offset) == 0
-                        && BitConverter.ToDouble(data, offset + 8) == 0 && BitConverter.ToDouble(data, offset + 16) == 0;
+                {
+                    double x = BitConverter.ToDouble(data, offset), y = BitConverter.ToDouble(data, offset + 8);
+                    if (double.IsFinite(x) && double.IsFinite(y)) labelOffset = (x, y);
+                }
                 if (field is { Declaring: cls, Name: "m_stairsIncomplete", Type: 1, Mods: 0 } && cursor.Pos - offset == 1)
                     return data[offset] == 0 && bottom > 0 && top > 0 && bottom != top && symbol > 0
                         ? new(bottom, top, symbol, riserHeight,
-                            ReadLegacyStairAnnotation(cursor, queue, fields.Skip(i + 1), defaultLabelPosition), sketch) : null;
+                            ReadLegacyStairAnnotation(cursor, queue, fields.Skip(i + 1), labelOffset), sketch) : null;
             }
         }
         catch (DecodeFail) { return null; }
@@ -53,7 +56,7 @@ internal static partial class TfBlockDeserializer
     }
 
     private static LegacyStairAnnotation? ReadLegacyStairAnnotation(
-        Cursor cursor, List<(ushort Cls, uint Id)> queue, IEnumerable<TfField> fields, bool defaultLabelPosition)
+        Cursor cursor, List<(ushort Cls, uint Id)> queue, IEnumerable<TfField> fields, (double X, double Y)? labelOffset)
     {
         double pitch = 0, length = 0;
         int risers = 0, runId = -1;
@@ -121,9 +124,10 @@ internal static partial class TfBlockDeserializer
                     }
                 }
             }
-            text = label == 1 && defaultLabelPosition && !string.IsNullOrWhiteSpace(text) && !text.Any(char.IsControl)
+            text = label == 1 && labelOffset != null && !string.IsNullOrWhiteSpace(text) && !text.Any(char.IsControl)
                 ? text : null;
-            return arrow == 1 || text != null ? new(arrow == 1, text, pitch, length, risers, runId) : null;
+            var moved = text == null ? default : labelOffset!.Value;
+            return arrow == 1 || text != null ? new(arrow == 1, text, pitch, length, risers, runId, moved.X, moved.Y) : null;
         }
         catch (DecodeFail) { return null; }
 

@@ -57,7 +57,7 @@ public class LegacyStairPlanTests
     [Theory]
     [InlineData(0, 1, false, false, "RISE")]
     [InlineData(1, 0, false, true, null)]
-    [InlineData(1, 1, true, true, null)]
+    [InlineData(1, 1, true, true, "RISE")]
     [InlineData(0, 0, false, null, null)]
     public void ReadsIndependentArrowAndLabelFlags(int arrow, int label, bool moved, bool? expectedArrow, string? expectedText)
     {
@@ -67,6 +67,8 @@ public class LegacyStairPlanTests
         Assert.NotNull(root);
         Assert.Equal(expectedArrow, root.Up?.Arrow);
         Assert.Equal(expectedText, root.Up?.Text);
+        // A dragged label keeps its saved offset.
+        Assert.Equal(moved ? 0.25 : 0.0, root.Up?.TextOffsetX ?? 0);
     }
 
     [Theory]
@@ -114,8 +116,9 @@ public class LegacyStairPlanTests
     [InlineData(4.4, 6, true, true, 1)]
     [InlineData(5.0, 8, false, false, 1)]
     [InlineData(4.0, 6, false, false, 1.1)]
+    [InlineData(4.0, 6, false, false, 1, 0.5)]
     public void LowerHiddenLinePlanSplitsSavedStairAtTheSelectedRiser(double cut, int course, bool hideAbove,
-        bool hideArrow, double savedPitch)
+        bool hideArrow, double savedPitch, double dragged = 0)
     {
         const int levelId = 10, stairId = 42, viewId = 30;
         const int stair = (int)BuiltInCategory.OST_Stairs, above = (int)BuiltInCategory.OST_StairsOutlinesAboveCut;
@@ -139,7 +142,8 @@ public class LegacyStairPlanTests
             LinePatterns = new Dictionary<int, (string, List<(double, int)>)> { [3] = ("Dash", [(6d / 864, 0), (4d / 864, 1)]) },
             LegacyStairPlans = new Dictionary<int, RevitFileInfo.LegacyStairPlan>
             {
-                [stairId] = new(new(levelId, 11, 43, 0.5, new(true, "RISE", savedPitch, 10, 11)), new(stairId, risers,
+                [stairId] = new(new(levelId, 11, 43, 0.5,
+                    new(true, "RISE", savedPitch, 10, 11, TextOffsetX: dragged, TextOffsetY: -dragged)), new(stairId, risers,
                     [new(0, 0, 0, 10, 0), new(4, 0, 4, 10, 0)], 1.5)),
             },
         });
@@ -158,7 +162,9 @@ public class LegacyStairPlanTests
             Assert.Equal((2 * 304.8, (course - 1) * 304.8), arrows[0].To);
             Assert.Equal((2 * 304.8, 0), arrows[0].From);
         }
-        Assert.Equal(new PlanPrinter.LegacyStairLabel((2 * 304.8, 0), "RISE"), Assert.Single(content.LegacyStairLabels!));
+        // A dragged label moves by its saved offset; the arrow stays on the stair.
+        Assert.Equal(new PlanPrinter.LegacyStairLabel(((2 + dragged) * 304.8, -dragged * 304.8), "RISE"),
+            Assert.Single(content.LegacyStairLabels!));
 
         var page = new PdfDocument().AddPage(PdfPageSize.A3);
         PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,

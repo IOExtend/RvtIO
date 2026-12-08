@@ -153,7 +153,8 @@ public static partial class PlanPrinter
         {
             Point start = Mid(first);
             if (up.Text is { } text)
-                label = new((start.X * FeetToMillimetres, start.Y * FeetToMillimetres), text);
+                label = new(((start.X + up.TextOffsetX) * FeetToMillimetres, (start.Y + up.TextOffsetY) * FeetToMillimetres),
+                    text);
             if (up.Arrow && ArrowPath(up) is { } path)
             {
                 var (tail, tip) = path;
