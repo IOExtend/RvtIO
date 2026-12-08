@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 using RvtIO.BuiltIns;
 using RvtIO.Model;
@@ -359,7 +360,31 @@ public class SolarStudyOverlayTests
     }
 
     [Fact]
-    public void LabelsBothStudyBoundaryDatesWhenOnlyTheYearsDiffer()
+    public void LabelsBothStudyBoundaryDatesWhenOnlyTheYearsDiffer() =>
+        Assert.Equal(2, Regex.Matches(BoundaryDateLabels(), @"\(Mar 18\) Tj").Count);
+
+    [Fact]
+    public void LabelsTheStudyDatesInGlobalizationInvariantMode()
+    {
+        // The mode is fixed when a process starts, so the test assembly runs again and StartupHook draws the labels.
+        string tests = typeof(SolarStudyOverlayTests).Assembly.Location;
+        var start = new ProcessStartInfo(CliExitCodeTests.DotnetExecutable)
+        { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        start.ArgumentList.Add(tests);
+        start.Environment["DOTNET_STARTUP_HOOKS"] = tests;
+        start.Environment["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"] = "1";
+        start.Environment["DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY"] = "1";
+        using var process = Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        Assert.True(process.WaitForExit(120_000), "The process did not end within two minutes.");
+        Task.WaitAll(output, error);
+
+        Assert.True(process.ExitCode == 0, error.Result);
+        Assert.Equal(2, Regex.Matches(output.Result, @"\(Mar 18\) Tj").Count);
+    }
+
+    internal static string BoundaryDateLabels()
     {
         var camera = new ViewCropFrame(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1],
             -80, -80, 80, 80, false);
@@ -368,7 +393,7 @@ public class SolarStudyOverlayTests
 
         overlay.DrawLabels(page);
 
-        Assert.Equal(2, Regex.Matches(page.Content, @"\(Mar 18\) Tj").Count);
+        return page.Content;
     }
 
     private static SolarStudyOverlay CreateLitStudy(ViewCropFrame camera, uint start, uint end, int frame,

@@ -321,6 +321,9 @@ API between minor releases.
 
 ### Fixed
 
+- Print a sheet with a solar study when .NET runs in globalization-invariant mode
+  (`DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, usual in containers): the date labels asked for the `en-US` culture, which
+  does not exist there, and printing ended with an unhandled `CultureNotFoundException`. The labels read as before.
 - A family whose size tables have many rows opens in seconds: each cell of a table, and each part of a formula, was looked
   for among all the fields of the record, which could take hours.
 - Draw the building services of a shaded electrical view in front of its architectural context, as the reference does: a Fine section painted a partition over a flexible duct, a diffuser and a light fixture that stand behind it, so half of the duct and the outline of the fixture were missing. Ducts, flexible ducts, duct terminals and accessories, pipes and their fittings, mechanical and electrical equipment, electrical fixtures, lighting fixtures and lighting devices now paint over the walls, floors, ceilings and other context behind which they stand, and that context neither hides their edges nor clips them. Other views are unchanged.
