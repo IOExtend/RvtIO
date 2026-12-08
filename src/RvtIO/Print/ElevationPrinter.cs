@@ -1082,7 +1082,8 @@ public static partial class ElevationPrinter
                 continue;
             }
             var ductCap = electricalDucts?.Caps.GetValueOrDefault(element.Id);
-            // A column or a framing member has the geometry of the detail level the view is drawn at, not its Fine one.
+            // A column, a framing member or a cable tray fitting has the geometry of the detail level the view is drawn
+            // at, not its Fine one.
             var levelGeometry = viewDetail == 2 ? element.MediumGeometry : null;
             if ((ductCap ?? levelGeometry ?? element.Geometry) is not { Faces.Count: > 0 } geometry) continue;
             List<List<(double X, double Y)>>? curtainOpenings = null;

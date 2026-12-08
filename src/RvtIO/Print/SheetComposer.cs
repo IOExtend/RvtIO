@@ -428,8 +428,12 @@ public static partial class SheetComposer
                         PlanPrinter.DrawMechanicalPlan(page2, document, view, planCrop, plan.LevelId, drawScale,
                             drawOriginX, drawOriginY, content);
                     if (view?.ViewCrop is { } pipeCrop && pipeCrop.Active == cropped)
+                    {
                         PlanPrinter.DrawElectricalPlanPipes(page2, document, view, pipeCrop, plan.LevelId, drawScale,
                             drawOriginX, drawOriginY, content);
+                        PlanPrinter.DrawElectricalPlanTrays(page2, document, view, pipeCrop, plan.LevelId, drawScale,
+                            drawOriginX, drawOriginY, content);
+                    }
                     PlanPrinter.DrawWires(page2, document, viewId, content, drawScale, drawOriginX, drawOriginY,
                         cropped ? (frameX, frameY, frameX + frameWidth, frameY + frameHeight) : null);
                     DetailAnnotations.DrawPlanBreakLines(page2, document, viewId, drawScale,

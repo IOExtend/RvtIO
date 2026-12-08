@@ -29,6 +29,8 @@ API between minor releases.
 - Print what a Fine structural plan with hidden lines shows of the storey under it: the surface patterns of its floors,
   the tops of its walls, the foundations and round piles down to the view depth (dashed where something stands over
   them) and the columns that nothing covers.
+- Print the cable trays and tray fittings of a Medium electrical plan as the outlines of the bodies they have at that
+  detail level.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.

@@ -201,7 +201,7 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal bool HasMediumAlternatives { get; set; }
 
-        /// <summary>The geometry of a structural framing member or column at the Medium detail level, for a view drawn at that level;
+        /// <summary>The geometry of a structural framing member, column or cable tray fitting at the Medium detail level, for a view drawn at that level;
         /// null when the element has no alternatives for it, so the Medium geometry is <see cref="Geometry"/> (the Fine one).</summary>
         [JsonIgnore]
         internal GeometryData? MediumGeometry { get; set; }

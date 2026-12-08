@@ -40,6 +40,48 @@ public static partial class PlanPrinter
         double Y(double y) => (y - content.MinY) / scale + originY;
     }
 
+    /// <summary>A Medium electrical plan shows each cable tray and cable tray fitting of its view range as the outline,
+    /// seen from above, of the body it has at that detail level.</summary>
+    internal static void DrawElectricalPlanTrays(PdfPage page, RvtDocument document, Element view, ViewCropFrame crop,
+        int levelId, double scale, double originX, double originY, PlanContent content)
+    {
+        if (!IsElectrical(view) || view.LookupParameter(BuiltInParameter.VIEW_DETAIL_LEVEL)?.Value is not 2
+            || crop is not { Right: [1, 0, 0], Up: [0, 1, 0] }
+            || document.RawData.PenWidthTable is not { } table
+            || GetPlanRange(document, levelId, view.Id) is not { } range) return;
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
+        var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
+        var clip = crop.Active ? SheetComposer.CropContentRect(crop) : ((double X0, double Y0, double X1, double Y1)?)null;
+        int denominator = (int)Math.Round(scale);
+        foreach (var element in document.Elements)
+        {
+            if (element.CategoryId is not ((int)BuiltInCategory.OST_CableTray
+                    or (int)BuiltInCategory.OST_CableTrayFitting) || element.OwnerViewId is > 0
+                || element.NativeIsSymbol == true || element.IsDiscovered || element.RootClassIs("FamilySymbol")
+                || hidden?.Contains(element.Id) == true || hiddenCategories?.Contains(element.CategoryId.Value) == true
+                || element.BoundingBox is not { Length: 6 } bounds || bounds[5] < range.Bottom || bounds[2] > range.Top
+                || element.Geometry is not { UnresolvedSymbol: false, PlacedSymbolBox: false } fine
+                // A nested part with no solids at Medium marks that body unresolved, though nothing is missing from it.
+                || (element.MediumGeometry ?? fine) is not { Faces.Count: > 0 } body
+                || !PenWidths.TryGetStyle(document, element.CategoryId.Value, false, out int pen, out int rgb)
+                || !PenWidths.TryPenWidth(table, pen, denominator, out double width)) continue;
+            var color = new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
+            var rings = FurnitureFaces(body.Faces.Where(face => !face.ExcludedFromTopPlan))
+                .Select(face => face.Outer).ToList();
+            foreach (var edge in ElevationPrinter.OutlineJoinedRings(rings, element.CategoryId.Value,
+                coverOppositeEdges: true))
+            {
+                double x0 = edge.X1, y0 = edge.Y1, x1 = edge.X2, y1 = edge.Y2;
+                if (clip is { } box && !ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0, box.Y0, box.X1, box.Y1,
+                    out x0, out y0, out x1, out y1)) continue;
+                page.DrawLine(X(x0), Y(y0), X(x1), Y(y1), width, color);
+            }
+        }
+
+        double X(double x) => (x - content.MinX) / scale + originX;
+        double Y(double y) => (y - content.MinY) / scale + originY;
+    }
+
     internal static void DrawMechanicalPlan(PdfPage page, RvtDocument document, Element view, ViewCropFrame crop,
         int levelId, double scale, double originX, double originY, PlanContent content)
     {
