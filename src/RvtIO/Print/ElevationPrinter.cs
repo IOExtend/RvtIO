@@ -673,16 +673,16 @@ public static partial class ElevationPrinter
         bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
         bool engineeringHiddenLine = engineeringSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
-        var electricalPipes = (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double pipeFar
+        var electricalPipes = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double pipeFar
             ? CollectElectricalPipes(document, H, V, D, viewPlaneDepth, pipeFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
-        var electricalDucts = (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double ductFar
+        var electricalDucts = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double ductFar
             ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, ductFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
         // Medium and Fine sections keep the duct bodies and put the diagonals on the end of each duct they cut.
-        var ductCrosses = cut && viewDetail is 2 or 3 && farClipDepth is double crossFar
+        var ductCrosses = !hideModel && cut && viewDetail is 2 or 3 && farClipDepth is double crossFar
             ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, crossFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories, crossesOnly: true)
             : null;
@@ -1891,7 +1891,7 @@ public static partial class ElevationPrinter
                             + 0.0722 * ((colour >> 16) & 255)) / 255);
                 }
                 // The electrical view retains the architectural faces for occlusion and draws their strokes in halftone.
-                if (shadedElectricalView && IsElectricalViewBackground(categoryId))
+                if (shadedElectricalView && IsShadedElectricalBackground(categoryId))
                     faceFills[points] = 1;
                 else if (unassignedServiceMaterials?.Contains(categoryId) == true
                     && (roundServiceFront || face.PlaneSurface && Project(face.Normal, D, 1) < -1 + 1e-9)
@@ -2246,7 +2246,7 @@ public static partial class ElevationPrinter
                 }
                 // A shaded electrical view shows its services through the architectural context.
                 if (spanOccluders != null && face.PlaneSurface && !element.IsDiscovered
-                    && !(shadedElectricalView && IsElectricalViewBackground(categoryId))
+                    && !(shadedElectricalView && IsShadedElectricalBackground(categoryId))
                     && (face.InnerLoops is not { Count: > 0 } loops || patternedOverviewElevation
                         && Math.Max(face.InnerVertices?.Count ?? 0, faceOpenings?.Count ?? 0) >= loops.Count)
                     && (patternedOverviewElevation || face.InnerVertices is not { Count: > 0 } && faceOpenings is not { Count: > 0 })
@@ -3449,10 +3449,10 @@ public static partial class ElevationPrinter
             edges.AddRange(VisibleTerrainEdges(group, plantMasks.Where(mask => mask.Far < group.Key).Select(mask => mask.Points), []));
         if (electricalPipes?.Edges is { Count: > 0 } pipeEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeEdges, keepWindowJambs: false,
-                ignoreArchitecturalContext: true));
+                ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
         if ((electricalDucts ?? ductCrosses)?.Edges is { Count: > 0 } ductEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, ductEdges, keepWindowJambs: false,
-                ignoreArchitecturalContext: true));
+                ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
         // Keep layer edges out of the selection of coincident model edges.
         if (modelLayerEdges != null) edges.AddRange(modelLayerEdges);
         if (clippedCalloutWalls.Count > 0)
@@ -4791,7 +4791,8 @@ public static partial class ElevationPrinter
                     return false;
                 if ((ignoreArchitecturalContext || mechanicalThroughContext
                     && IsSeenThroughContext(edge.CategoryId))
-                    && IsElectricalViewBackground(categoryId)) return false;
+                    && (mechanicalThroughContext ? IsShadedElectricalBackground(categoryId)
+                        : IsElectricalViewBackground(categoryId))) return false;
                 // The glazing of a roof insert can meet its frame along the projected edge of a bevel.
                 // Only the interior of that face can cover the glazing line along the opening.
                 if (roofInsert && !edge.IsCut && source.Transparent && elementId == source.ElementId && cover.Plane != null
@@ -7380,7 +7381,7 @@ public static partial class ElevationPrinter
             bool halftone = content.EngineeringHiddenLine && edge.CategoryId is ((int)BuiltInCategory.OST_Walls
                     or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_StructuralColumns
                     or (int)BuiltInCategory.OST_CurtainWallPanels or (int)BuiltInCategory.OST_CurtainWallMullions)
-                || content.ShadedElectricalView && IsElectricalViewBackground(edge.CategoryId);
+                || content.ShadedElectricalView && IsShadedElectricalBackground(edge.CategoryId);
             if (halftone || content.ShadedElectricalView)
             {
                 int rgb = 0;
@@ -7461,7 +7462,11 @@ public static partial class ElevationPrinter
             or (int)BuiltInCategory.OST_CurtainWallMullions or (int)BuiltInCategory.OST_Windows
             or (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Ceilings or (int)BuiltInCategory.OST_Roofs
             or (int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_StairsRailing
-            or (int)BuiltInCategory.OST_StairsTrisers or (int)BuiltInCategory.OST_GenericModel;
+            or (int)BuiltInCategory.OST_StairsTrisers;
+
+    // A shaded view also fades its generic models; an unshaded one still lets them hide what is behind them.
+    private static bool IsShadedElectricalBackground(int categoryId) =>
+        IsElectricalViewBackground(categoryId) || categoryId == (int)BuiltInCategory.OST_GenericModel;
 
     // The building services a shaded electrical view shows through the architectural context in front of them.
     private static bool IsSeenThroughContext(int categoryId) => categoryId is

@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Leave the pipe and duct symbols out of a view that does not display the model.
 - Keep the surface pattern of a wall that runs at an angle to an elevation: its far side no longer paints over the
   side towards the view.
 - Keep the edges of a round body that its own facets used to hide in a section or elevation, such as the ribs of a

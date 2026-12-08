@@ -10373,6 +10373,23 @@ public class ElevationPrinterTests
         Assert.Contains("0.6667 0.6667 0.6667 RG", page.Content, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Collect_LetsAGenericModelHideADuctAxisOnlyOutsideAShadedView(bool shaded)
+    {
+        var view = CoarseDuctSection();
+        var model = QuadWall(600, [[9, -6, 0], [9, 6, 0], [9, 6, 5], [9, -6, 5]], [1, 0, 0],
+            (int)BuiltInCategory.OST_GenericModel);
+        var document = Document(view, model, CoarseDuct(8, null));
+        if (shaded) document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
+        else document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(shaded, HasDuctAxis(content));
+    }
+
     [Fact]
     public void Collect_LetsAFacetCoverAnEdgeOfItsOwnElementOnlyWhereItIsInFront()
     {
@@ -10715,8 +10732,10 @@ public class ElevationPrinterTests
     // A duct beyond the section plane keeps its end plain, and the rise symbols can be hidden.
     [InlineData(3, false, 1, false, 0)]
     [InlineData(3, true, 1, true, 0)]
+    // A view that does not display the model has no duct to mark.
+    [InlineData(3, true, 1, false, 0, true)]
     public void Collect_PutsTheDiagonalsOnADuctThatAMediumOrFineSectionCuts(
-        int detail, bool crossesPlane, int flowDirection, bool hidden, int diagonals)
+        int detail, bool crossesPlane, int flowDirection, bool hidden, int diagonals, bool modelHidden = false)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
@@ -10732,10 +10751,12 @@ public class ElevationPrinterTests
         // A wall beyond the duct keeps the view from being empty.
         var document = Document(view, duct, QuadWall(602, [[7, -3, 0], [7, 3, 0], [7, 3, 5], [7, -3, 5]], [1, 0, 0]));
         if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [rise] };
+        if (modelHidden) Add(view, BuiltInParameter.VIEW_MODEL_DISPLAY_MODE, StorageType.Integer, 2);
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
 
-        var marks = content.Edges.Where(edge => edge.CategoryId == rise).ToList();
+        var marks = content.Edges.Where(edge => edge.CategoryId is rise or (int)BuiltInCategory.OST_DuctCurvesDrop)
+            .ToList();
         Assert.Equal(diagonals, marks.Count);
         Assert.All(marks, edge =>
         {
