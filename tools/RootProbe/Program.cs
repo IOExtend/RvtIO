@@ -1099,7 +1099,8 @@ static object ReadCurrentDocumentUnits(string path, bool full, bool schemaMaps =
     if (ifcPlan)
     {
         var current = state.OwnDocumentUnitOptions ?? throw new InvalidDataException("Own current document options unavailable");
-        var values = state.OwnDocumentIfcNumericUnitPlan ?? throw new InvalidDataException("Own IFC length/thermal plan unavailable");
+        var values = RvtIO.Ifc.IfcNumericUnitPlan.Create(current.Value, state.OwnDocumentUnitConversions, out var failure)
+            ?? throw new InvalidDataException(failure);
         return new { pipeline = full ? "public Read" : "ReadWithState (shortened)",
             ownerId = state.OwnDocumentUnitsElemId, options = current, numericIfcUnitPlan = IfcUnitPlanBits(values),
             ownSchemaEntries = state.OwnDocumentSchemas?.Units.Entries.Length };
@@ -1297,8 +1298,8 @@ static object Guids(string path, JsonElement refs)
     Console.Error.WriteLine($"episodes={episodes.Guids.Count}/{episodes.X}, records={records?.Count.ToString() ?? "unavailable"}");
     var exportIds = new Dictionary<uint, Guid>();
     foreach (var (id, record) in records ?? new())
-        if (ElementExportIds.EpisodeGuid(record, episodes.Guids, episodes.X) is Guid episode)
-            exportIds[id] = ElementExportIds.ExportId(episode, record.OriginalElementId);
+        if (record.OriginalElementId >= 0 && ElementExportIds.EpisodeGuid(record, episodes.Guids, episodes.X) is Guid episode)
+            exportIds[id] = ElementExportIds.ExportId(episode, (ulong)record.OriginalElementId);
     var byIfcGuid = new Dictionary<string, (uint Id, int Index)>();
     foreach (var (id, exportId) in exportIds)
     {

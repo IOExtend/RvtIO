@@ -31,6 +31,8 @@ internal sealed partial class WideBlockWalker
             TargetQueueIndex.HasValue ? ValueOffset + sizeof(uint) : -1;
     }
 
+    internal readonly record struct ArchiveReference(int Offset, int OwnerQueueIndex, uint Handle, int? QueuedObject = null);
+
     internal enum CaptureKind { Integer, Real, Text, PointerClass }
 
     internal readonly record struct ArchiveKey(int Offset, uint Key, bool Owned);
@@ -44,6 +46,7 @@ internal sealed partial class WideBlockWalker
         public readonly List<int> Queue = [];
         internal List<ArchiveKey>? ArchiveKeys;
         public readonly List<Capture> Captures = [];
+        internal List<ArchiveReference>? ArchiveReferences;
         public Dictionary<string, int>? RootPointers;
         /// <summary>Per queued object (same index as <see cref="Queue"/>) the first position of its fields, -1 when not reached.</summary>
         public readonly List<int> QueueStart = [];
@@ -107,6 +110,7 @@ internal sealed partial class WideBlockWalker
     /// <summary>The most objects and scalars one walk reads (the error is "step budget" beyond it), so that a misaligned walk does not
     /// loop over millions of items without bytes.</summary>
     internal long StepBudget { get; set; } = long.MaxValue;
+    internal bool ValidateLargeNumericArrays { get; init; }
 
     /// <param name="keyOf">The capture key of a scalar field (null: not captured); a fixed array adds "@index".</param>
     /// <param name="recordClassNames">Classes whose objects are returned as <see cref="Walk.Records"/>.</param>
@@ -198,9 +202,9 @@ internal sealed partial class WideBlockWalker
     /// object read again) accepts what was read there (RebarShape: the constraints of the edges lie behind the ESEntityCell of the shape;
     /// their values tell a real start from a misaligned one).</summary>
     internal Walk Run(byte[] data, int offset, int size, int classId, Func<Walk, int, bool>? tailValid = null,
-        bool rootOnly = false, bool captureArchiveKeys = false)
+        bool rootOnly = false, bool captureArchiveKeys = false, bool traceArchiveReferences = false)
     {
-        var walk = new Walk { ArchiveKeys = captureArchiveKeys ? [] : null };
+        var walk = new Walk { ArchiveKeys = captureArchiveKeys ? [] : null, ArchiveReferences = traceArchiveReferences ? [] : null };
         var ctx = new Context(data, offset + 2, offset + size, walk);
         int failedAt = -1;
         try
@@ -263,7 +267,7 @@ internal sealed partial class WideBlockWalker
         int failPos = ctx.Pos;
         int queue = walk.Queue.Count, captures = walk.Captures.Count, records = walk.Records.Count, starts = walk.QueueStart.Count,
             ends = walk.QueueEnd.Count, counts = walk.QueueCountAtStart.Count,
-            keys = walk.ArchiveKeys?.Count ?? 0;
+            keys = walk.ArchiveKeys?.Count ?? 0, references = walk.ArchiveReferences?.Count ?? 0;
         void Rollback()
         {
             walk.Queue.RemoveRange(queue, walk.Queue.Count - queue);
@@ -273,6 +277,7 @@ internal sealed partial class WideBlockWalker
             walk.QueueEnd.RemoveRange(ends, walk.QueueEnd.Count - ends);
             walk.QueueCountAtStart.RemoveRange(counts, walk.QueueCountAtStart.Count - counts);
             if (walk.ArchiveKeys is { } archiveKeys) archiveKeys.RemoveRange(keys, archiveKeys.Count - keys);
+            if (walk.ArchiveReferences is { } archiveReferences) archiveReferences.RemoveRange(references, archiveReferences.Count - references);
         }
         bool TryAt(int position)
         {
@@ -407,7 +412,16 @@ internal sealed partial class WideBlockWalker
             int countAt = c.Pos;
             uint n = U32(c);
             if (n == 0xFFFFFFFF) n = 0;
-            if (n > 5_000_000) throw new Fail("count " + n + " at " + declaring.Name + "." + f.Name);
+            if (n > FixedNumericArrayLayout.IteratedItemLimit)
+            {
+                int width = ValidateLargeNumericArrays && key is null && record is null
+                    ? FixedNumericArrayLayout.CompatibleItemWidth(_classes, f, _classes, f) : 0;
+                if (width == 0) throw new Fail("count " + n + " at " + declaring.Name + "." + f.Name);
+                long bytes = (long)n * width;
+                if (bytes > c.End - c.Pos) throw new Fail("end of payload");
+                Take(c, (int)bytes);
+                return;
+            }
             if (record is EntityFields countedValues) { ReadEntityArray(c, declaring, f, depth, countedValues, (int)n); return; }
             if (key != null) c.Walk.Captures.Add(new(key + "#", CaptureKind.Integer, n, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, countAt));
             // The host type of an empty array is zero (the Revit 2022 walk keeps that zero as the first entry)
@@ -465,13 +479,6 @@ internal sealed partial class WideBlockWalker
                 return;
             }
             case 4:
-            {
-                int p = Take(c, 4);
-                int v = BitConverter.ToInt32(c.D, p);
-                Note(CaptureKind.Integer, v, 0, null, p);
-                if (record != null) record[f.Name] = (long)v;
-                return;
-            }
             case 5:
             {
                 int p = Take(c, 4);
@@ -552,6 +559,7 @@ internal sealed partial class WideBlockWalker
         {
             int offset = c.Pos;
             uint back = U32(c);
+            walk.ArchiveReferences?.Add(new(offset, c.QueueIndex, back));
             if (back is > 2 and < uint.MaxValue) walk.ArchiveKeys?.Add(new(c.Pos - sizeof(uint), back, Owned: false));
             if (key != null) walk.Captures.Add(new(key, CaptureKind.Integer, back, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, offset));
             if (record != null) record[f.Name] = (long)back;
@@ -591,6 +599,7 @@ internal sealed partial class WideBlockWalker
             }
             if (key != null) walk.Captures.Add(new(key, CaptureKind.PointerClass, handle == 0 ? 0 : tag == 0 ? -1 : tag, 0, null,
                 c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, handleAt, queuePosition, TargetQueueIndex: tag != 0 ? walk.Queue.Count - 1 : null));
+            walk.ArchiveReferences?.Add(new(handleAt, c.QueueIndex, handle, tag == 0 ? null : queuePosition));
             if (record != null) record[f.Name] = record is EntityFields ? UnavailableEntityValue : (long)tag;
             if (handle is > 2 and < uint.MaxValue) walk.ArchiveKeys?.Add(new(handleAt, handle, Owned: tag != 0));
             return;
@@ -640,7 +649,7 @@ internal sealed partial class WideBlockWalker
             return;
         }
         {
-            int handleAt = c.Pos;
+            int handleAt = c.Pos, queuePosition = walk.Queue.Count;
             uint handle = U32(c);
             int tag = 0;
             if (handle == 0xFFFFFFFF)
@@ -650,6 +659,7 @@ internal sealed partial class WideBlockWalker
                 if (walk.Queue.Count >= 1_000_000) throw new Fail("queue");
                 walk.Queue.Add(tag);
             }
+            walk.ArchiveReferences?.Add(new(handleAt, c.QueueIndex, handle, tag == 0 ? null : queuePosition));
             if (key != null) walk.Captures.Add(new(key, CaptureKind.PointerClass, handle == 0 ? 0 : tag == 0 ? -1 : tag, 0, null,
                 c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, ValueOffset: handleAt,
                 TargetQueueIndex: tag != 0 ? walk.Queue.Count - 1 : null));

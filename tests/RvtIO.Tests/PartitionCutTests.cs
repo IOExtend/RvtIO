@@ -117,7 +117,7 @@ public class PartitionCutTests
         return items.ToArray();
     }
 
-    private static void Segment(BinaryWriter w, uint channel, uint flags, byte[] records, uint count)
+    private static void Segment(BinaryWriter w, uint channel, uint flags, byte[] records, uint count, uint? bodyBytes = null)
     {
         byte[] payload = GzipMember.Write(records);
         uint size = (uint)payload.Length + 8;
@@ -125,12 +125,81 @@ public class PartitionCutTests
         w.Write(flags);
         w.Write(count);
         w.Write(size);
-        w.Write((uint)(records.Length - count * (channel == 101 ? 12u : 16u)));
+        w.Write(bodyBytes ?? (uint)(records.Length - count * (channel == 101 ? 12u : 16u)));
         w.Write(channel);
         w.Write(19u);
         w.Write(payload);
         w.Write(Id("SegmentCheckback"));
         w.Write(size);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StreamedRecordsPreserveOffsetsAndBoundKnownOmissions(bool omitBody)
+    {
+        byte[] raw = SplitRecords();
+        var (tags, width) = Framing;
+        var reference = new List<(int Channel, ulong Owner, long Offset, byte[] Body, byte[] Item)>();
+        Assert.True(PartitionFraming.Walk(raw, tags, width, record =>
+            reference.Add((record.Channel, record.Owner, record.Offset, record.Body.ToArray(), record.Item.ToArray())),
+            out var failure, out _), failure);
+
+        using var input = new MemoryStream(raw);
+        using var member = new MemoryStream();
+        int index = 0;
+        Assert.True(PartitionFraming.WalkStream(input, tags, width, record =>
+        {
+            var expected = reference[index++];
+            Assert.Equal((expected.Channel, expected.Owner, expected.Offset), (record.Channel, record.Owner, record.Offset));
+            bool omitted = omitBody && record.Channel == 102 && record.Owner == 1;
+            Assert.True((omitted ? ReadOnlySpan<byte>.Empty : expected.Body).SequenceEqual(record.Body.Span));
+            Assert.True((omitted ? ReadOnlySpan<byte>.Empty : expected.Item).SequenceEqual(record.Item.Span));
+        }, out failure, out int blocks, chainBuffer: member, omitBodiesForOwners: omitBody ? new HashSet<ulong> { 1 } : null,
+            streamRecords: true), failure);
+        Assert.Equal(1, blocks);
+        Assert.Equal(reference.Count, index);
+        Assert.InRange(member.Capacity, 1, 64 * 1024);
+    }
+
+    [Fact]
+    public void StreamedRecordsCheckTheFooterOfAnOmittedBody()
+    {
+        byte[] raw = SplitRecords(badFooter: true);
+        var (tags, width) = Framing;
+        using var input = new MemoryStream(raw);
+        Assert.False(PartitionFraming.WalkStream(input, tags, width, _ => { }, out var failure, out _,
+            omitBodiesForOwners: new HashSet<ulong> { 1 }, streamRecords: true));
+        Assert.Equal("record-footer", failure);
+    }
+
+    private static byte[] SplitRecords(bool badFooter = false)
+    {
+        byte[] large = new byte[(1 << 20) + 41];
+        large[0] = 12;
+        large[^1] = 45;
+        byte[] first = Records(102, R(1, large));
+        if (badFooter) first[^1] ^= 1;
+        byte[] rest = Records(102, R(2, [1, 2, 3]), R(uint.MaxValue, []));
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write(9ul);
+        w.Write(Id("ContentMarker")); w.Write(0u); w.Write(2u);
+        Segment(w, 101, 0, Records(101, R(1, [7]), R(2, [8]), R(uint.MaxValue, [])), 3);
+        Segment(w, 102, 2, first[..3], 0, 0);
+        for (int offset = 3; offset < first.Length - 2;)
+        {
+            int end = Math.Min(offset + 32 * 1024, first.Length - 2);
+            Segment(w, 102, 3, first[offset..end], 0, 0);
+            offset = end;
+        }
+        Segment(w, 102, 1, [.. first[^2..], .. rest], 3, (uint)large.Length + 3);
+        Segment(w, 103, 0, Records(103, R(1, [7]), R(2, [8]), R(uint.MaxValue, [])), 3);
+        w.Write(Id("SegmentMarker")); w.Write(new byte[16]);
+        w.Write(Id("SignatureMarker")); w.Write(0u); w.Write(0u);
+        w.Write(Id("ContentMarker")); w.Write(0u); w.Write(uint.MaxValue);
+        w.Flush();
+        return stream.ToArray();
     }
 
     [Theory]

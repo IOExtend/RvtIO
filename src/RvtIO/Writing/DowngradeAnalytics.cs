@@ -24,13 +24,14 @@ internal static class DowngradeAnalytics
 
     internal static IReadOnlyList<Element> Read(
         SchemaDocument schema, byte[]? latest, int width, PartitionFraming.Tags tags,
-        IEnumerable<(string Path, byte[] Stored)> partitions, IReadOnlySet<ulong> omitted,
+        IEnumerable<(string Path, Func<Stream> Open)> partitions, IReadOnlySet<ulong> omitted,
         IReadOnlyDictionary<Guid, SchemaField[]?>? entitySchemas)
     {
         var records = new Dictionary<ulong, Dictionary<int, byte[]>>();
-        foreach (var (_, raw) in partitions.OrderBy(p => int.Parse(p.Path.AsSpan("Partitions/".Length), CultureInfo.InvariantCulture)))
+        foreach (var (_, open) in partitions.OrderBy(p => int.Parse(p.Path.AsSpan("Partitions/".Length), CultureInfo.InvariantCulture)))
         {
-            bool success = PartitionFraming.Walk(raw, tags, width, record =>
+            using var partition = open();
+            bool success = PartitionFraming.WalkStream(partition, tags, width, record =>
             {
                 if (record.Block != 0 || !omitted.Contains(record.Owner)) return;
                 if (!records.TryGetValue(record.Owner, out var owner))

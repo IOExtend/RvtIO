@@ -14,7 +14,7 @@ internal static class LegacyWireReferences
 
     internal static Dictionary<(ulong, int), byte[]> Prepare(
         SchemaDocument source, SchemaDocument target, PartitionFraming.Tags tags, int width,
-        byte[] partition, R22Transcoder transcoder, IReadOnlySet<ulong> dropped)
+        Stream partition, R22Transcoder transcoder, IReadOnlySet<ulong> dropped)
     {
         var edits = new Dictionary<(ulong, int), byte[]>();
         var sourceWire = source.Classes.FirstOrDefault(c => c.Name == "RbsWireType");
@@ -31,7 +31,7 @@ internal static class LegacyWireReferences
         var legacy = new Dictionary<long, (string Class, string Name)>();
         var wires = new Dictionary<ulong, byte[]>();
         var catalogues = new Dictionary<ulong, WideBlockWalker.Walk>();
-        if (!PartitionFraming.Walk(partition, tags, width, record =>
+        if (!PartitionFraming.WalkStream(partition, tags, width, record =>
             {
                 if (record.Block != 0 || record.Channel != 102 || record.Body.Length < sizeof(ushort)) return;
                 int tag = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);

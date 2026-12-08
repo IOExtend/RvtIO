@@ -8,6 +8,22 @@ API between minor releases.
 
 ### Added
 
+- Write the height and offsets of a verified straight basic wall with `RvtWriter.SetParameters`: Unconnected Height
+  (`WALL_USER_HEIGHT_PARAM`), Base Offset (`WALL_BASE_OFFSET`) and, when the top is constrained to a level, Top Offset
+  (`WALL_TOP_OFFSET`). The wall body, its cached solid and bounds, and the verified rectangular openings it hosts are
+  updated together; a cut that the new height or base passes through is rebuilt, and Revit's "Rectangular opening
+  doesn't cut its host" warning is added or removed with it. Joins with other walls, room-bounding walls in a project
+  with spatial elements, unverified dependents or warnings, and positions at Revit's tolerance limits are refused.
+- Write the Base Offset, Top Offset, Base Constraint (`WALL_BASE_CONSTRAINT`) and Top Constraint (`WALL_HEIGHT_TYPE`) of
+  a verified rectangular wall opening.
+- Write the elevation of a main-model level (`LEVEL_ELEV`) that has no dependents or only verified plan views, sketch
+  planes, straight basic walls and rectangular openings, which are moved with it.
+- Write the name (`DATUM_TEXT`) of a level, a straight or radial grid, or a multi-segment grid together with its members.
+- Write the type identity fields of loaded Door, Window and Furniture families that have several types, on a primary or a
+  directly linked derived symbol, also when a global parameter drives them. A value imported from the family is edited on
+  the primary symbol.
+- Accept values in projects whose units display lengths in fractional feet and inches or fractional inches, or angles in
+  degrees and minutes or radians, where the writer must reproduce the displayed value.
 - Add `--export-dpi` to `rvtio print` and `SheetComposeOptions.ExportDpi` for the export quality of the Revit PDF a sheet
   imitates (600 dpi by default, as before). Revit rounds the media of a metric sheet down to the device grid of that
   quality, so a 840 × 594 mm sheet is one device unit lower in a 300 dpi export than in a 600 dpi export; the fitted
@@ -319,11 +335,26 @@ API between minor releases.
   the file and that the saved type hides no longer refuses the family: a type that hides it draws nothing of it and is
   computed, and only a type that shows it is refused with the reason.
 
+### Changed
+
+- `RvtWriteResult.RewrittenRecordCount` also counts the partition records of project elements that a write adds or
+  removes (three records, header, element and geometry, per element), not only the replaced records.
+- The `RvtIO` package now depends on `BouncyCastle.Cryptography`, which computes the SHA-256 of written streams with
+  bounded memory in browser builds.
+- `rvtio downgrade` reads the partition streams while it converts them and writes each converted stream straight into the
+  output, instead of holding all of them in memory.
+
 ### Fixed
 
 - Print a sheet with a solar study when .NET runs in globalization-invariant mode
   (`DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, usual in containers): the date labels asked for the `en-US` culture, which
   does not exist there, and printing ended with an unhandled `CultureNotFoundException`. The labels read as before.
+- `rvtio downgrade` keeps the document storage index of the source project, with its worksharing data, and converts it to
+  the target release, instead of replacing it with the index of the target profile. An index that cannot be read or
+  converted is refused (`contents-transcode-failed`).
+- `rvtio downgrade` no longer changes the release year where it is part of the last save path or the central model path.
+- `rvtio downgrade` converts records with a numeric array of more than five million items when both releases store the
+  items alike, instead of failing on the item count.
 - A family whose size tables have many rows opens in seconds: each cell of a table, and each part of a formula, was looked
   for among all the fields of the record, which could take hours.
 - Draw the building services of a shaded electrical view in front of its architectural context, as the reference does: a Fine section painted a partition over a flexible duct, a diffuser and a light fixture that stand behind it, so half of the duct and the outline of the fixture were missing. Ducts, flexible ducts, duct terminals and accessories, pipes and their fittings, mechanical and electrical equipment, electrical fixtures, lighting fixtures and lighting devices now paint over the walls, floors, ceilings and other context behind which they stand, and that context neither hides their edges nor clips them. Other views are unchanged.

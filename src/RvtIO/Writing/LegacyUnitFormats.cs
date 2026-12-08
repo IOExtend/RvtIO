@@ -9,7 +9,7 @@ internal static class LegacyUnitFormats
 
     internal static Edit? Prepare(string profilePath, SchemaDocument source, SchemaDocument profile,
         PartitionFraming.Tags sourceTags, int sourceWidth, PartitionFraming.Tags profileTags,
-        IReadOnlyList<(string Path, byte[] Stored)> sourcePartitions, R22Transcoder transcoder,
+        IReadOnlyList<(string Path, Func<Stream> Open)> sourcePartitions, R22Transcoder transcoder,
         IReadOnlySet<ulong> dropped)
     {
         if (sourcePartitions.Count != 1 ||
@@ -19,8 +19,9 @@ internal static class LegacyUnitFormats
             profile.Classes.FirstOrDefault(c => c.Name == "UnitsElem") is not { } profileClass)
             return null;
 
-        var (path, raw) = sourcePartitions[0];
-        var element = FindUnits(raw, sourceTags, sourceWidth, sourceClass.Id);
+        var (path, open) = sourcePartitions[0];
+        using var input = open();
+        var element = FindUnits(input, sourceTags, sourceWidth, sourceClass.Id);
         if (element is not { } current || dropped.Contains(current.Owner) ||
             transcoder.Payload(current.Body, 0, current.Body.Length, out _) is not { } projected)
             return null;
@@ -31,18 +32,16 @@ internal static class LegacyUnitFormats
             int.TryParse(e.Name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)).ToArray();
         if (entries.Length != 1) return null;
         using var stream = partitions.OpenStream(entries[0].Name);
-        var bytes = new byte[checked((int)stream.Length)];
-        stream.ReadExactly(bytes);
-        var savedFormats = FindUnits(bytes, profileTags, sizeof(int), profileClass.Id);
+        var savedFormats = FindUnits(stream, profileTags, sizeof(int), profileClass.Id);
         return savedFormats is { } saved && Fill(profile, projected, saved.Body) is { } body
             ? new(path, current.Owner, body) : null;
     }
 
-    private static (ulong Owner, byte[] Body)? FindUnits(byte[] partition, PartitionFraming.Tags tags, int width, int classId)
+    private static (ulong Owner, byte[] Body)? FindUnits(Stream partition, PartitionFraming.Tags tags, int width, int classId)
     {
         (ulong Owner, byte[] Body)? result = null;
         bool repeated = false;
-        if (!PartitionFraming.Walk(partition, tags, width, record =>
+        if (!PartitionFraming.WalkStream(partition, tags, width, record =>
             {
                 if (record.Block != 0 || record.Channel != 102 || record.Body.Length < sizeof(ushort) ||
                     BitConverter.ToUInt16(record.Body.Span) != classId) return;
