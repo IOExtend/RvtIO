@@ -919,7 +919,9 @@ is a drafting view. Its reference text uses the saved label on the view type and
 family. Callouts draw in saved viewer ID order. In the roof connection, the view-owned batt
 insulation supplies its axis and width, and the computed break-line symbols supply the stretched break path and masking side.
 The mask clips the covered model
-and insulation strokes before they reach the PDF. Perpendicular wall cuts and horizontal floor and ceiling cuts use
+and insulation strokes before they reach the PDF. A straight line drawn in a section, detail or elevation view prints with
+the pen, color and pattern of its own line style. Invisible lines, and lines of a subcategory that the view hides, are left
+out. Perpendicular wall cuts and horizontal floor and ceiling cuts use
 stored drafting patterns in the matching material bands when both sides and the exact layer stack are available.
 In opaque cropped details those bands also place the layer boundaries, including layers without a cut pattern.
 Where closed wall and roof cuts share a boundary with material on opposite sides, the shared span uses the projection pen.

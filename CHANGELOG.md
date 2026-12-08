@@ -52,6 +52,8 @@ API between minor releases.
 - Print the area reinforcement of a wall divided into parts in a wireframe plan: the horizontal bars in the view range
   and the sections of the upright bars that the cut plane crosses, also where the view hides the Parts category.
 - Cross the end of a cable tray that a Medium or Fine section cuts, in the line style and color of its rise symbol.
+- Print the lines drawn in section, detail and elevation views with their own line styles, so wide, medium and dashed
+  lines keep their weight and pattern, and leave invisible lines out.
 - Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
   sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
   there, openings in the floor or not.

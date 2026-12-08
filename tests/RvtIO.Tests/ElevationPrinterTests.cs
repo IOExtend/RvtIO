@@ -580,6 +580,46 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_Lines, (int)BuiltInCategory.OST_CurvesWideLines, false, true, true, 70)]
+    [InlineData(BuiltInCategory.OST_Lines, (int)BuiltInCategory.OST_CurvesWideLines, false, false, true, 70)]
+    [InlineData(BuiltInCategory.OST_Lines, (int)BuiltInCategory.OST_CurvesWideLines, true, true, false, 70)]
+    [InlineData(BuiltInCategory.OST_Lines, (int)BuiltInCategory.OST_InvisibleLines, false, true, false, 70)]
+    [InlineData(BuiltInCategory.OST_Lines, 0, false, true, true, 0)]
+    [InlineData(BuiltInCategory.OST_SketchLines, (int)BuiltInCategory.OST_CurvesWideLines, false, true, true, 0)]
+    public void Collect_PrintsADetailLineWithItsOwnStyle(BuiltInCategory category, int styleCategory, bool hidden,
+        bool isDetail, bool drawn, int styleId)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
+        // The line follows the top edge of the wall just behind the view plane.
+        var detail = new Element
+        {
+            Id = 902,
+            CategoryId = (int)category,
+            SerializedOwnerDbViewId = view.Id,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [0, 0, 2], EndPoint = [0, 3, 2] },
+        };
+        Add(detail, BuiltInParameter.BUILDING_CURVE_GSTYLE, StorageType.ElementId, 70);
+        var wall = QuadWall(901, [[-0.01, 0, 0], [-0.01, 3, 0], [-0.01, 3, 2], [-0.01, 0, 2]], [1, 0, 0]);
+        var document = Document(view, wall, detail);
+        if (styleCategory != 0)
+            document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [70] = (styleCategory, -1, 1, 5, 0, -3000010),
+            };
+        if (hidden)
+            document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [styleCategory] };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(
+            document, "section", planeView: view, isDetail: isDetail,
+            cropWindow: SheetComposer.CropContentRect(view.ViewCrop)));
+
+        var edges = content.Edges.Where(edge => edge.CategoryId == (int)category).ToList();
+        Assert.Equal(drawn ? 1 : 0, edges.Count);
+        Assert.All(edges, edge => Assert.Equal(styleId, edge.ViewLineStyleId));
+    }
+
+    [Theory]
     [InlineData(0, true)]
     [InlineData(2, false)]
     public void Collect_KeepsDetailLinesWhenTheViewHidesTheModel(int mode, bool drawWall)

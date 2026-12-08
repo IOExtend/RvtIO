@@ -2908,6 +2908,7 @@ public static partial class ElevationPrinter
         // elements that name the view as their owner (OST_Lines, OST_InsulationLines), with their points in
         // model feet вЂ” they lie on the view plane and belong to no solid, so no face ever reaches them.
         List<CollectedEdge>? insulationLines = null;
+        var drawnLines = new List<CollectedEdge>();
         if (planeView != null)
         {
             foreach (var element in document.Elements)
@@ -2945,8 +2946,20 @@ public static partial class ElevationPrinter
                         out ax, out ay, out bx, out by)) continue;
                     if (Math.Abs(bx - ax) + Math.Abs(by - ay) < 1e-6) continue;
                 }
-                edges.Add(new CollectedEdge(ax, ay, bx, by, 0, 0, -1, -1, 0, 0, 0, 0,
-                    false, element.CategoryId ?? 0));
+                // A drawn curve prints with its own line style. An invisible line, and a line of a subcategory the
+                // view turns off, does not print but still frames the drawing. Sketch curves keep the default pen.
+                int curveStyle = element.LookupParameter(BuiltInParameter.BUILDING_CURVE_GSTYLE)?.Value as int? ?? 0;
+                bool unseen = false;
+                if (document.RawData.GraphicsStylePens?.TryGetValue(curveStyle, out var drawn) == true
+                    && drawn.GStyleType == 1)
+                    unseen = drawn.CategoryId == (int)BuiltInCategory.OST_InvisibleLines
+                        || hiddenCategories?.Contains(drawn.CategoryId) == true;
+                else
+                    curveStyle = 0;
+                if (element.CategoryId == (int)BuiltInCategory.OST_SketchLines) curveStyle = 0;
+                if (!unseen)
+                    drawnLines.Add(new CollectedEdge(ax, ay, bx, by, 0, 0, -1, -1, 0, 0, 0, 0,
+                        false, element.CategoryId ?? 0) { ViewLineStyleId = curveStyle });
                 minX = Math.Min(minX, Math.Min(ax, bx)); maxX = Math.Max(maxX, Math.Max(ax, bx));
                 minY = Math.Min(minY, Math.Min(ay, by)); maxY = Math.Max(maxY, Math.Max(ay, by));
             }
@@ -2957,6 +2970,8 @@ public static partial class ElevationPrinter
             edges = ConsolidateCoincident(edges, keepFineSectionProfiles: fineSection, strokeWidth: strokeWidth,
                 cutWidth: CutWidth, isometricStandIn: isometricStandIn, keepCurtainCategories: keepCurtainCategories,
                 strokeOf: strokeOf);
+        // A line drawn in the view prints over the model edge it follows, so neither stands in for the other.
+        edges.AddRange(drawnLines);
         if (roundElevationEdges is { Count: > 0 })
         {
             // Both sides of a round shaft are distinct even when they are closer than the merge tolerance.
