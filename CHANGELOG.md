@@ -6,6 +6,8 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
 ### Added
 
 - Write the height and offsets of a verified straight basic wall with `RvtWriter.SetParameters`: Unconnected Height
