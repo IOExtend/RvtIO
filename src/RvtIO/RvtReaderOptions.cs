@@ -70,7 +70,7 @@ public class RvtReaderOptions
     /// category or geometry. The other elements of the table keep their geometry and the values read from their own
     /// records. A value that a rule derives from all the elements of the model (which element is a type,
     /// the type given to an element whose own one was not decoded) is derived from the built elements only, as it is for a
-    /// file read by its own class schema, where the records outside the table are never built. For a consumer that draws or
+    /// project read by its own class schema, where the records outside the table are never built. For a consumer that draws or
     /// lists the project, such as a scene. It applies when the element table of the file was read exactly; otherwise every
     /// element is built. It has no effect on a family document (<see cref="RvtDocument.FamilyOwnerId"/>), whose elements are
     /// the content of its family. Off by default.</summary>

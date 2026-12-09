@@ -122,9 +122,36 @@ internal sealed class ExactSurface
         nearest = Combine(radial, height);
         for (int axis = 0; axis < 3; axis++) nearest[axis] += _origin[axis];
         normal = Combine(outRadial, outHeight);
-        turn = onAxis ? double.NaN : Math.Atan2(side * sin, side * cos);
+        // Nearer the axis than a millionth of a foot, the angle of a point is the noise of its numbers: it has none.
+        turn = rho < 1e-6 ? double.NaN : Math.Atan2(side * sin, side * cos);
         // A point of the axis has no direction off it, so only a point of the surface there is one.
         return double.IsFinite(best) && (!onAxis || best < 1e-14);
+    }
+
+    /// <summary>The point of the surface halfway between two points of it in its own coordinates, the angle about the axis and the
+    /// place on the profile, so that it lies between them however flat the surface is. Null when neither has an angle, or when
+    /// they are half a turn apart and there is no one way between.</summary>
+    internal double[]? Between(double[] a, double[] b)
+    {
+        if (!TryLocate(a, out var first, out _, out double turnA, out double alongA)
+            || !TryLocate(b, out var second, out _, out double turnB, out double alongB)) return null;
+        // A point of the axis takes the angle of the other.
+        if (double.IsNaN(turnA)) turnA = turnB;
+        if (double.IsNaN(turnB)) turnB = turnA;
+        static double Way(double from, double to) => Math.IEEERemainder(to - from, 2 * Math.PI);
+        double turned = Way(turnA, turnB), swept = Way(alongA, alongB);
+        if (!(Math.Abs(turned) < Math.PI - 1e-6 && Math.Abs(swept) < Math.PI - 1e-6)) return null;
+
+        (double R, double H) Profile(double[] p, double turn)
+        {
+            double[] d = [p[0] - _origin[0], p[1] - _origin[1], p[2] - _origin[2]];
+            return (Dot(d, _x) * Math.Cos(turn) + Dot(d, _y) * Math.Sin(turn), Dot(d, _z));
+        }
+        var (one, other) = (Profile(first, turnA), Profile(second, turnB));
+        var (r, h) = _radius == 0 ? ((one.R + other.R) / 2, (one.H + other.H) / 2)
+            : (_radial + _radius * Math.Cos(alongA + swept / 2), _height + _radius * Math.Sin(alongA + swept / 2));
+        double middle = turnA + turned / 2, cos = Math.Cos(middle), sin = Math.Sin(middle);
+        return [.. Enumerable.Range(0, 3).Select(k => _origin[k] + r * (cos * _x[k] + sin * _y[k]) + h * _z[k])];
     }
 
     private static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

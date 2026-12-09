@@ -80,7 +80,8 @@ internal sealed record FamilyPlaneRecord(int ElementId, string ClassName, long R
 /// start.</summary>
 internal readonly record struct FamilyProfileCurve(int LineId, bool Reversed);
 
-/// <summary>An extrusion: its start and end offsets from the sketch plane along its normal, what the sketch plane follows
+/// <summary>An extrusion: its start and end offsets from the sketch plane along <c>PlaneNormal</c> (the way it goes, which
+/// is the normal of its sketch or the opposite of it), what the sketch plane follows
 /// (null when nothing), its profile loops as keys of <c>ProfileCurves</c> in order, and the history of its faces and
 /// edges by their geometry tags. <c>FaceMaterials</c> gives the stored material of each face tag, and <c>FaceFacets</c> how
 /// many faces the file stores for it (a curved side is stored as a row of flat ones).</summary>
@@ -183,4 +184,12 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 {
     /// <summary>The lines of the sketch are the shape itself: those of a profile family that a sweep carries.</summary>
     public bool LinesAreShape { get; init; }
+
+    /// <summary>The parameters the records of the family read: every one a record of it names, but for what a record keeps of
+    /// its own and for what is given to an element that has no shape. What a loaded family follows is in <c>Symbols</c>.
+    /// Null when that is not known, for a record or a symbol that is not read.</summary>
+    public IReadOnlySet<long>? UsedParameters { get; init; }
+
+    /// <summary>Whether the family has an array of elements.</summary>
+    public bool HasArrays { get; init; }
 }

@@ -349,6 +349,10 @@ API between minor releases.
   nothing holds leaves the type `underdetermined`. A sketch with such a side and a perpendicular constraint, or with a
   horizontal or vertical constraint that is not read to hold a line along an axis (a sketch with points among them), is
   refused as `unrecognized-reference`, and so is a side that an angular dimension measures. A sweep path stays along the axes.
+- A family that is not computed from its relations (for a curve, a constraint or a form that is not read) still gives every
+  type when its types differ in no parameter that the family reads: no dimension is labelled with one and none is given to a
+  form or to a loaded family. Each type then has the shape the file stores. A family whose types differ in a parameter that
+  is read stays refused, and so does one whose stored shape is not whole or that has only one type.
 
 ### Changed
 
@@ -363,6 +367,21 @@ API between minor releases.
 
 ### Fixed
 
+- The types of a family compute an extrusion on the right side of its sketch: a flipped sketch plane turns it about, and so
+  does a sketch plane that faces against its sketch for an extrusion that keeps to the normal of that plane (one on a
+  reference plane that faces down, for one). Such a family was refused as `saved-state-mismatch`, as its computed faces did
+  not match the stored ones.
+- A size table with a column in the general unit (plain numbers) is read; the family was refused as `unsupported-construct`.
+- Round faces of a family shown smooth (`ElementMeshOptions.SmoothFamilySurfaces`) no longer fold over one another beside
+  their rims where the surface is nearly flat, as on a chamfer: a point that cuts a face finer is taken on its surface
+  midway between its neighbours. A face with a corner off its surface is cut as before.
+- A shared parameter of a family that drives the same shared parameter of a family loaded into it is passed to the loaded
+  family; it was refused as `unrecognized-reference`.
+- A family file of Revit 2023 or earlier other than 2022, read in the 2022 layout (`R22Layout`), reads the forms of the
+  families loaded into it for the type computation. Without them the types that show such a family were refused; a type
+  can still be refused for another reason. The elements the file lists and its exports are unchanged.
+  `MeshSet.FamilyGaps` no longer reports `missing-geometry` for an instance of a loaded family that draws nothing, as for
+  a 2022 file.
 - Print a sheet with a solar study when .NET runs in globalization-invariant mode
   (`DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, usual in containers): the date labels asked for the `en-US` culture, which
   does not exist there, and printing ended with an unhandled `CultureNotFoundException`. The labels read as before.
