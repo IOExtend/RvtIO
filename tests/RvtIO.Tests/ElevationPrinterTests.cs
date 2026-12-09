@@ -10855,7 +10855,7 @@ public class ElevationPrinterTests
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
 
-        var line = Assert.Single(content.Edges.Where(edge => edge.ViewLineStyleId == PipeCenterStyle));
+        var line = Assert.Single(content.Edges, edge => edge.ViewLineStyleId == PipeCenterStyle);
         Assert.Equal(4 * FeetToMillimetres, Length(line), 6);
     }
 
