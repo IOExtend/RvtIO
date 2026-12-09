@@ -8,11 +8,15 @@ Build settings shared by every project live in `Directory.Build.props`; the SDK 
 
 | Package | Version | Used for |
 |---|---|---|
+| BouncyCastle.Cryptography | 2.6.2 | Streaming SHA-256 of written container streams in browser builds. |
 | OpenMcdf | 3.4.0 | Reading the compound file container of `.rvt` / `.rfa` files. |
 | SharpZipLib | 1.4.2 | Raw deflate (`Inflater`, `InflaterInputStream`) and `Adler32` for the chunk streams. |
 
 ### Decisions
 
+- **Browser SHA-256.** The browser implementation of .NET `IncrementalHash` buffers the entire input. The container
+  writer uses Bouncy Castle to compute the same SHA-256 with bounded memory while writing and checking the file.
+  Native builds use the platform's `IncrementalHash`.
 - **OpenMcdf 3.1.0 -> 3.4.0.** 3.1.0 is affected by GHSA-jxpf-xq2m-q525 (fixed in 3.1.3) and GHSA-5qwm-7pvp-w988
   (fixed in 3.1.4): both are unbounded loops on a crafted directory tree with a cycle. The library opens untrusted
   files and enumerates and opens streams, so the code path is reachable and a patched release is required.

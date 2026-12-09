@@ -14,7 +14,7 @@ internal static class FamilyRecordReader
 {
     internal sealed record ElementRecord(string ClassName, bool IsForm, bool IsCombination, bool Exact, long? FamilyId,
         bool Cutting, long? VisibilityFlags, bool VisibilityDriven, long? GroupId, bool IsMember, bool MemberShownAlways,
-        bool CutByOwnStep, long[] Members);
+        bool CutByOwnStep, long[] Members, long? VisibilityParameter = null);
 
     /// <summary>The facts of the elements of the family <paramref name="ownerId"/> (its id in the file).
     /// <paramref name="currentCopies"/> names the partition of the current record of every element that several partitions hold.
@@ -25,7 +25,7 @@ internal static class FamilyRecordReader
         IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0)
     {
         var elements = new Dictionary<int, Element>();
-        foreach (var element in info.Elements)
+        foreach (var element in info.ElementsWithLoadedFamilies)
             if (!element.IsBlockOnly && !(info.ElemTableIsExact && element.IsDiscovered && block == 0))
                 elements.TryAdd(element.Id, element);
 
@@ -113,17 +113,18 @@ internal static class FamilyRecordReader
     }
 
     /// <summary>The document of a family and, as they are asked for, those of the families loaded into it; <paramref name="read"/>
-    /// keeps the data of the blocks read already.</summary>
-    private static FamilyDocumentTree Documents(RootStorage root, RevitFileInfo info, ElementIdMap? ids,
-        IReadOnlyDictionary<ulong, int>? currentCopies, FamilyData data, long ownerId, int block, Dictionary<int, FamilyData> read)
+    /// keeps the data of the documents read already. Two documents can have the same block number.</summary>
+    internal static FamilyDocumentTree Documents(RootStorage root, RevitFileInfo info, ElementIdMap? ids,
+        IReadOnlyDictionary<ulong, int>? currentCopies, FamilyData data, long ownerId, int block,
+        Dictionary<(int Block, long OwnerId), FamilyData> read)
     {
         IReadOnlyList<LoadedFamily>? links = null;
         return new(data, family =>
         {
             links ??= NestedFamilies.Read(root, currentCopies, ownerId, block).Families;
             if (links.Where(link => link.HostFamilyId == family).ToList() is not [var link]) return null;
-            if (!read.TryGetValue(link.Block, out var loaded))
-                read.Add(link.Block, loaded = Read(root, info, ids, link.OwnerId, currentCopies, link.Block));
+            if (!read.TryGetValue((link.Block, link.OwnerId), out var loaded))
+                read.Add((link.Block, link.OwnerId), loaded = Read(root, info, ids, link.OwnerId, currentCopies, link.Block));
             return Documents(root, info, ids, currentCopies, loaded, link.OwnerId, link.Block, read);
         });
     }
@@ -258,6 +259,8 @@ internal static class FamilyRecordReader
             if (id < int.MinValue) throw ParameterWriter.Unverified($"A family type refers to the unknown parameter {id}.");
             string? builtIn = BipNames.Lookup.GetValueOrDefault((int)id);
             var storage = (BuiltInParameter)(int)id is BuiltInParameter.FAMILY_WIDTH_PARAM or BuiltInParameter.FAMILY_HEIGHT_PARAM
+                    or BuiltInParameter.FAMILY_THICKNESS_PARAM or BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM
+                    or BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM
                 ? StorageType.Double : StandaloneFamilyParameterWriter.VerifiedStorage(id) ?? StorageType.None;
             return new((int)id, new Definition { Id = (int)id, Name = builtIn, BuiltInParameter = builtIn }, storage,
                 storage == StorageType.Double ? RvtFileReader.DisplayUnits(null, builtIn) : null);
@@ -333,21 +336,26 @@ internal static class FamilyRecordReader
     private const int MaxCombinationDepth = 64;
 
     /// <summary>A combination has no settings of its own: it shows the forms it combines. What Revit shows of it is
-    /// established only when every solid member is shown.</summary>
+    /// established when every solid member is shown, or the saved type hides them all, and no parameter can show one of them
+    /// without the combination: one that shows the combination shows every solid member, and only that one hides it.</summary>
     internal static (bool? Shown, bool? Hidden) Combined(int key, Dictionary<int, ElementRecord> own,
         ILookup<int, int> membersOf, Dictionary<int, Element> elements, HashSet<int> visited, int depth = 0)
     {
         // A family nests a few levels of combinations; a file with more is not established, rather than followed to the end.
         if (depth > MaxCombinationDepth || !visited.Add(key)) return (null, null);
+        long? parameter = own[key].VisibilityParameter;
+        bool? hidden = null;
         foreach (int member in membersOf[key])
         {
             if (!own.TryGetValue(member, out var record)) return (null, null);
             if (record.Cutting) continue;
             var settings = record.IsCombination ? Combined(member, own, membersOf, elements, visited, depth + 1)
                 : Settings(elements[member], record);
-            if (settings != (true, false)) return (null, null);
+            if (settings is not (true, bool off) || off != (hidden ?? off)
+                || (parameter == null ? off : record.VisibilityParameter != parameter)) return (null, null);
+            hidden = off;
         }
-        return (true, false);
+        return (true, hidden ?? false);
     }
 
     private static (bool? Shown, bool? Hidden) Settings(Element element, ElementRecord record)
@@ -370,9 +378,9 @@ internal static class FamilyRecordReader
         : id is > 0 and <= int.MaxValue ? (int)id : null;
 
     /// <summary>The records of the elements, by element key; null for an element with more than one record. Whether they were
-    /// read, whether every record of a form or of an imported drawing in the block is that of one of the elements, and the
-    /// element that the record of the family <paramref name="ownerId"/> names as standing for its face
-    /// (<see cref="FaceHost"/>).</summary>
+    /// read, whether every record of something with a shape in the block is that of one of the elements (with its geometry,
+    /// unless it is a form) or names another family, and the element that the record of the family
+    /// <paramref name="ownerId"/> names as standing for its face (<see cref="FaceHost"/>).</summary>
     private static (bool Read, bool FormsListed, int? HostStandIn) ReadRecords(RootStorage root, Dictionary<int, Element> elements,
         ElementIdMap? ids, long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, Dictionary<int, ElementRecord?> records, int block)
     {
@@ -398,12 +406,20 @@ internal static class FamilyRecordReader
                 else familyCopiesDiffer |= !record.Body.Span.SequenceEqual(family);
             }
             bool form = FamilyRules.FormClasses.Any(name => walker.IsA(cls, name));
-            if (Key(ids, (long)record.Owner) is not int key || !elements.TryGetValue(key, out var element))
+            int? listed = Key(ids, (long)record.Owner);
+            var element = listed is int at ? elements.GetValueOrDefault(at) : null;
+            if (element == null || !form && !HasGeometry(element))
             {
-                formsListed &= !(form || walker.IsA(cls, FamilyRules.ImportClass));
+                // Something with a shape that is not listed with it. A record that names another family is of that family's
+                // document, which can have the same block number. A drawing imported into one view is no part of the shape.
+                if (formsListed && (form || FamilyRules.OtherShapeClasses.Any(name => walker.IsA(cls, name)))
+                    && !(element != null
+                        && FamilyRules.IsDrawnInViewsOnly(walker.Class(cls)?.Name ?? "?", element.Category, element.OwnerViewId)))
+                    formsListed = walker.Run(record.Body.ToArray(), 0, record.Body.Length, cls).Captures
+                        .FirstOrDefault(c => c.Key == "Element.m_famId") is { Integer: > 0 } named && named.Integer != ownerId;
                 return;
             }
-            if (!form && !HasGeometry(element)) return;
+            int key = listed!.Value;
             byte[] data = record.Body.ToArray();
             // Equal copies are interchangeable; copies that differ leave the element unrecognised.
             if (!bodies.TryAdd(key, data))
@@ -421,7 +437,8 @@ internal static class FamilyRecordReader
                 Value("GeomCombinationMembership.m_alwaysVisible") is not (null or 0),
                 walk.Captures.Any(c => c.Key is "GeomStepList.m_bRepCutOutGList#" or "GeomStepList.m_bRepPostCutOutGList#"
                     && c.Integer > 0),
-                walk.Captures.Where(c => c.Key == "AddGeomToCombinationGStep.m_memberId").Select(c => c.Integer).ToArray()));
+                walk.Captures.Where(c => c.Key == "AddGeomToCombinationGStep.m_memberId").Select(c => c.Integer).ToArray(),
+                VisibilityParameter(walk.Captures)));
         }, new ParameterWriter.Pending());
 
         int? standIn = null;
@@ -430,6 +447,20 @@ internal static class FamilyRecordReader
             && FaceHost(walked.Captures, tag => walker.IsA(tag, "FamilyElemRef")) is long named)
             standIn = Key(ids, named);
         return (true, formsListed, standIn);
+    }
+
+    // The family parameter paired with the "Visible" property of the element, null when none is.
+    internal static long? VisibilityParameter(IReadOnlyList<WideBlockWalker.Capture> captures)
+    {
+        long? parameter = null;
+        foreach (var capture in captures)
+            if (capture.Key == "ParamIdPair.m_famParamId") parameter = capture.Integer;
+            else if (capture.Key == "ParamIdPair.m_elemPropId")
+            {
+                if (capture.Integer == (int)BuiltInParameter.IS_VISIBLE_PARAM) return parameter;
+                parameter = null;
+            }
+        return null;
     }
 
     // Family.m_refTypeIds of a family placed on a face, and of one placed on a work plane.
@@ -455,7 +486,7 @@ internal static class FamilyRecordReader
         ("Family", "m_refTypeIds" or "m_refs") => WideBlockWalker.AllItemsKeyPrefix + declaring.Name + "." + field.Name,
         ("FamilyElemRef", "m_elemId") => declaring.Name + "." + field.Name,
         ("Element", "m_famId") or ("GenSweep", "m_cutting") or ("FamElemVisibility", "m_flags") or
-        ("ParamIdPair", "m_elemPropId") or ("GroupMembership", "m_groupId") or
+        ("ParamIdPair", "m_famParamId") or ("ParamIdPair", "m_elemPropId") or ("GroupMembership", "m_groupId") or
         ("GeomCombinationMembership", "m_alwaysVisible") or ("AddGeomToCombinationGStep", "m_memberId") or
         ("GeomStepList", "m_bRepCutOutGList" or "m_bRepPostCutOutGList") => declaring.Name + "." + field.Name,
         _ => null,

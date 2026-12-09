@@ -1,0 +1,785 @@
+using RvtIO.Geometry.Meshing;
+using RvtIO.Model;
+
+namespace RvtIO.Families;
+
+/// <summary>
+/// The shape of solid forms joined, less the voids cut out of them. A form is a closed set of flat faces that look out of it.
+/// Each face is cut along the lines where the faces of the other forms cross it or lie in it. A piece is part of the shape when
+/// the shape is on one side of it and not on the other, and then looks to the side without it; pieces of one face that are kept
+/// are one face again. So one rule serves the union and the cut, and faces that lie in one another. Its twin in a page is in
+/// <c>family_types.js</c>: a change here is made there too.
+/// </summary>
+internal static class FamilyCombine
+{
+    private const double Same = 1e-7;   // feet: points and planes nearer than this are one
+    private const double Aside = 1e-6;  // feet: how far off a face its two sides are asked about
+    private const double OnSide = 1e-9; // of a triangle: a ray this near a side of one does not count its crossings
+
+    // Directions no face of a form runs along or looks across, tried in turn.
+    private static readonly double[][] Rays =
+    [
+        [0.3141592653, 0.5772156649, 0.7539822368], [-0.6180339887, 0.2718281828, 0.7373], [0.4142135623, -0.7320508075, 0.2360679775],
+        [-0.1428571428, -0.4829, -0.8660254037],
+    ];
+
+    private sealed class Polygon
+    {
+        public required GeoFace Source;
+        public required double[] Origin, Normal, U, V, Low, High;
+        public required List<double[]>[] Loops;           // the outline counter-clockwise about the normal, then the holes
+        public List<(double X, double Y)>[] Flat = [];    // the same loops in the plane of the face
+    }
+
+    private sealed class Body
+    {
+        public bool Void;
+        public GeoFace? Style; // a face of the material all faces of the form have; null where they differ
+        public readonly List<Polygon> Faces = [];
+        public readonly List<(double[] A, double[] B, double[] C)> Triangles = []; // of the faces
+        // The boxes of the faces in space, and those of the triangles seen along the first ray.
+        public Boxes FaceBoxes = null!, TriangleBoxes = null!;
+        public readonly double[] Low = [double.MaxValue, double.MaxValue, double.MaxValue];
+        public readonly double[] High = [double.MinValue, double.MinValue, double.MinValue];
+    }
+
+    /// <summary>Boxes kept in a tree, so that those a test holds for are found without trying each: a form can have tens of
+    /// thousands of faces. The test must hold for a box around one it holds for.</summary>
+    internal sealed class Boxes
+    {
+        private readonly double[][] _low, _high;
+        private readonly int[] _order;
+        // A branch is around the boxes _order[From..To]. Its first half is the branch after it, its second the branch at
+        // Second; Second is 0 where it is not halved.
+        private readonly List<(double[] Low, double[] High, int From, int To, int Second)> _branches = [];
+
+        public Boxes(double[][] low, double[][] high)
+        {
+            (_low, _high) = (low, high);
+            _order = [.. Enumerable.Range(0, low.Length)];
+            if (low.Length > 0) Grow(0, low.Length);
+        }
+
+        private void Grow(int from, int to)
+        {
+            var (low, high) = ((double[])_low[_order[from]].Clone(), (double[])_high[_order[from]].Clone());
+            foreach (int box in _order.AsSpan(from, to - from))
+                for (int axis = 0; axis < low.Length; axis++)
+                    (low[axis], high[axis]) = (Math.Min(low[axis], _low[box][axis]), Math.Max(high[axis], _high[box][axis]));
+            int branch = _branches.Count;
+            _branches.Add((low, high, from, to, 0));
+            if (to - from <= 8) return;
+            // Halved across the longest side.
+            int longest = 0;
+            for (int axis = 1; axis < low.Length; axis++)
+                if (high[axis] - low[axis] > high[longest] - low[longest]) longest = axis;
+            _order.AsSpan(from, to - from).Sort((a, b) => (_low[a][longest] + _high[a][longest]).CompareTo(_low[b][longest] + _high[b][longest]));
+            int half = (from + to) / 2;
+            Grow(from, half);
+            _branches[branch] = (low, high, from, to, _branches.Count);
+            Grow(half, to);
+        }
+
+        /// <summary>The numbers of the boxes the test holds for, rising.</summary>
+        public List<int> Find(Func<double[], double[], bool> holds)
+        {
+            var found = new List<int>();
+            if (_branches.Count > 0) Visit(0);
+            found.Sort();
+            return found;
+
+            void Visit(int branch)
+            {
+                var (low, high, from, to, second) = _branches[branch];
+                if (!holds(low, high)) return;
+                if (second > 0)
+                {
+                    Visit(branch + 1);
+                    Visit(second);
+                    return;
+                }
+                foreach (int box in _order.AsSpan(from, to - from))
+                    if (holds(_low[box], _high[box])) found.Add(box);
+            }
+        }
+    }
+
+    private readonly record struct Point((double X, double Y) Flat, double[] Space);
+
+    /// <summary>The faces of one form of a model, looking out of it, without styles.</summary>
+    internal static List<GeoFace> Shape(FamilyModel model, int form, IReadOnlyList<double> positions, int facetsPerTurn) =>
+        model.Extrusions.FirstOrDefault(extrusion => extrusion.ElementId == form) is { } extruded
+            ? FamilyExtrusionBuilder.Faces(extruded, positions, _ => 0, facetsPerTurn, allOut: true)
+            : model.Revolutions.FirstOrDefault(revolution => revolution.ElementId == form) is { } turned
+                ? FamilyRevolutionBuilder.Faces(turned, positions, _ => 0, facetsPerTurn)
+                : FamilySweepBuilder.Faces(model.Sweeps.Single(sweep => sweep.ElementId == form) with { CapsTurned = false },
+                    positions, facetsPerTurn);
+
+    /// <summary>The faces of the union of <paramref name="solids"/> less the union of <paramref name="voids"/>. A piece of a face of
+    /// a solid that bounds that solid has the styles of the face; a wall of a cut that is a face of another form has those of the
+    /// solid it bounds, as the file stores it. Faces are alike when <paramref name="materialOf"/> gives them one material: that is all
+    /// a mesh keeps of a style, and all the twin in a page knows of one. Null where a side of a piece cannot be told, where the solids
+    /// a wall bounds are not of one material, or where what is kept is not closed.</summary>
+    internal static List<GeoFace>? Join(IReadOnlyList<IReadOnlyList<GeoFace>> solids, IReadOnlyList<IReadOnlyList<GeoFace>> voids,
+        Func<GeoFace, int> materialOf)
+    {
+        var bodies = solids.Select(faces => Read(faces, false, materialOf)).Concat(voids.Select(faces => Read(faces, true, materialOf)))
+            .ToList();
+        var result = new List<GeoFace>();
+        for (int own = 0; own < bodies.Count; own++)
+            foreach (var face in bodies[own].Faces)
+                if (!AddPieces(bodies, own, face, materialOf, result)) return null;
+        return Closed(result) ? result : null;
+    }
+
+    // Whether every side of a face is run back by another: a shape that is not closed has lost a piece. Facets nearer another form
+    // than its two sides are asked at are lost so, and not drawn.
+    private static bool Closed(List<GeoFace> faces)
+    {
+        var corners = new List<double[]>();
+        var cells = new Dictionary<(long, long, long), List<int>>();
+        int Corner(double[] point)
+        {
+            const double Cell = 4 * Aside;
+            long x = (long)Math.Floor(point[0] / Cell), y = (long)Math.Floor(point[1] / Cell), z = (long)Math.Floor(point[2] / Cell);
+            for (long i = x - 1; i <= x + 1; i++)
+                for (long j = y - 1; j <= y + 1; j++)
+                    for (long k = z - 1; k <= z + 1; k++)
+                        if (cells.TryGetValue((i, j, k), out var held))
+                            foreach (int corner in held)
+                            {
+                                var apart = Minus(corners[corner], point);
+                                if (Dot(apart, apart) <= Aside * Aside) return corner;
+                            }
+            if (!cells.TryGetValue((x, y, z), out var cell)) cells[(x, y, z)] = cell = [];
+            cell.Add(corners.Count);
+            corners.Add(point);
+            return corners.Count - 1;
+        }
+        // How many times a side is run from its first corner, less the times it is run back.
+        static void Run(Dictionary<(int, int), int> sides, int a, int b, int times)
+        {
+            if (a == b) return;
+            var side = a < b ? (a, b) : (b, a);
+            sides[side] = sides.GetValueOrDefault(side) + (a < b ? times : -times);
+        }
+
+        var sides = new Dictionary<(int, int), int>();
+        foreach (var face in faces)
+            foreach (var ring in new[] { face.OuterVertices! }.Concat(face.InnerVertices ?? []))
+            {
+                var numbers = ring.ConvertAll(Corner);
+                for (int i = 0; i < numbers.Count; i++) Run(sides, numbers[i], numbers[(i + 1) % numbers.Count], 1);
+            }
+        var left = sides.Where(side => side.Value != 0).ToList();
+        if (left.Count == 0) return true;
+        // A side may be run back by shorter ones: cut those left at the corners that lie along them.
+        var ends = left.SelectMany(side => new[] { side.Key.Item1, side.Key.Item2 }).Distinct().ToList();
+        var parts = new Dictionary<(int, int), int>();
+        foreach (var ((a, b), times) in left)
+        {
+            var along = Minus(corners[b], corners[a]);
+            double length = Dot(along, along);
+            int previous = a;
+            foreach (var (between, _) in ends.Select(end => (end, T: Dot(Minus(corners[end], corners[a]), along) / length))
+                         .Where(at =>
+                         {
+                             if (at.end == a || at.end == b || !(at.T > 0 && at.T < 1)) return false;
+                             var off = Minus(corners[at.end], corners[a]);
+                             off = [off[0] - at.T * along[0], off[1] - at.T * along[1], off[2] - at.T * along[2]];
+                             return Dot(off, off) <= Aside * Aside;
+                         }).OrderBy(at => at.T))
+            {
+                Run(parts, previous, between, times);
+                previous = between;
+            }
+            Run(parts, previous, b, times);
+        }
+        return parts.Values.All(times => times == 0);
+    }
+
+    private static Body Read(IReadOnlyList<GeoFace> faces, bool isVoid, Func<GeoFace, int> materialOf)
+    {
+        var body = new Body { Void = isVoid };
+        var (seenLow, seenHigh) = (new List<double[]>(), new List<double[]>());
+        foreach (var face in faces)
+        {
+            if (face.OuterVertices is not { Count: >= 3 } outer) continue;
+            var loops = new[] { outer }.Concat((face.InnerVertices ?? []).Where(ring => ring.Count >= 3)).Select(ring => ring.ToList()).ToArray();
+            var normal = Newell(outer);
+            double length = Math.Sqrt(Dot(normal, normal));
+            if (!(length > 0)) continue;
+            double sign = Dot(normal, face.Normal) < 0 ? -1 : 1;
+            normal = [sign * normal[0] / length, sign * normal[1] / length, sign * normal[2] / length];
+            // In-plane axes u, v with u x v = n.
+            double[] helper = Math.Abs(normal[0]) <= Math.Abs(normal[1]) && Math.Abs(normal[0]) <= Math.Abs(normal[2]) ? [1, 0, 0]
+                : Math.Abs(normal[1]) <= Math.Abs(normal[2]) ? [0, 1, 0] : [0, 0, 1];
+            var u = Cross(helper, normal);
+            double size = Math.Sqrt(Dot(u, u));
+            u = [u[0] / size, u[1] / size, u[2] / size];
+            var polygon = new Polygon
+            {
+                Source = face, Origin = outer[0], Normal = normal, U = u, V = Cross(normal, u), Loops = loops,
+                Low = [double.MaxValue, double.MaxValue, double.MaxValue], High = [double.MinValue, double.MinValue, double.MinValue],
+            };
+            polygon.Flat = new List<(double X, double Y)>[loops.Length];
+            for (int ring = 0; ring < loops.Length; ring++)
+            {
+                var flat = loops[ring].ConvertAll(point => Project(polygon, point));
+                if (GeTess.SignedArea(flat) < 0 == (ring == 0))
+                {
+                    flat.Reverse();
+                    loops[ring].Reverse();
+                }
+                polygon.Flat[ring] = flat;
+            }
+            foreach (var point in outer)
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    polygon.Low[axis] = Math.Min(polygon.Low[axis], point[axis]);
+                    polygon.High[axis] = Math.Max(polygon.High[axis], point[axis]);
+                    body.Low[axis] = Math.Min(body.Low[axis], point[axis]);
+                    body.High[axis] = Math.Max(body.High[axis], point[axis]);
+                }
+            body.Faces.Add(polygon);
+            var corners = loops.SelectMany(ring => ring).ToList();
+            foreach (var (a, b, c) in Triangles(polygon.Flat))
+            {
+                var (p, q, r) = (Seen(corners[a]), Seen(corners[b]), Seen(corners[c]));
+                body.Triangles.Add((corners[a], corners[b], corners[c]));
+                seenLow.Add([Math.Min(p.X, Math.Min(q.X, r.X)), Math.Min(p.Y, Math.Min(q.Y, r.Y))]);
+                seenHigh.Add([Math.Max(p.X, Math.Max(q.X, r.X)), Math.Max(p.Y, Math.Max(q.Y, r.Y))]);
+            }
+        }
+        body.FaceBoxes = new([.. body.Faces.Select(face => face.Low)], [.. body.Faces.Select(face => face.High)]);
+        body.TriangleBoxes = new([.. seenLow], [.. seenHigh]);
+        if (body.Faces.Count > 0 && body.Faces.TrueForAll(face => materialOf(face.Source) == materialOf(body.Faces[0].Source)))
+            body.Style = body.Faces[0].Source;
+        return body;
+    }
+
+    // Where a point is across the first ray.
+    private static readonly double[] Right = Unit(Cross(Rays[0], [1, 0, 0])), Up = Unit(Cross(Rays[0], Right));
+
+    private static (double X, double Y) Seen(double[] point) => (Dot(point, Right), Dot(point, Up));
+
+    private static double[] Unit(double[] a)
+    {
+        double length = Math.Sqrt(Dot(a, a));
+        return [a[0] / length, a[1] / length, a[2] / length];
+    }
+
+    // The style the solids that hold the point are of; null where they are of more than one material, or a side cannot be told.
+    private static GeoFace? StyleAt(List<Body> bodies, double[] point, Func<GeoFace, int> materialOf)
+    {
+        GeoFace? style = null;
+        foreach (var body in bodies)
+        {
+            if (body.Void) continue;
+            if (Inside(body, point) is not bool inside) return null;
+            if (!inside) continue;
+            if (body.Style == null || style != null && materialOf(style) != materialOf(body.Style)) return null;
+            style = body.Style;
+        }
+        return style;
+    }
+
+    private static List<(int A, int B, int C)> Triangles(IReadOnlyList<(double X, double Y)>[] loops)
+    {
+        var points = new List<(double X, double Y)>();
+        var numbers = new List<int[]>(loops.Length);
+        foreach (var ring in loops)
+        {
+            numbers.Add([.. Enumerable.Range(points.Count, ring.Count)]);
+            points.AddRange(ring);
+        }
+        return GeTess.TriangulateProfile(points, numbers, [.. Enumerable.Range(0, loops.Length).Select(ring => ring == 0)]);
+    }
+
+    // How the corners of a triangle are weighed for a point inside it: its middle, then points off the lines through the middle.
+    private static readonly (int A, int B, int C)[] Weights = [(1, 1, 1), (6, 3, 1), (1, 6, 3), (3, 1, 6)];
+
+    /// <summary>A point well inside a piece that <paramref name="takes"/> accepts, in the largest triangle that has one; the middle
+    /// of the largest triangle where it accepts none in the sixteen largest. Null for a piece without area.</summary>
+    internal static (double X, double Y)? Inner(IReadOnlyList<(double X, double Y)>[] loops,
+        Func<(double X, double Y), bool>? takes = null)
+    {
+        var points = loops.SelectMany(ring => ring).ToList();
+        (double X, double Y)? first = null;
+        foreach (var (p, q, r, _) in Triangles(loops)
+                     .Select(triangle => (P: points[triangle.A], Q: points[triangle.B], R: points[triangle.C]))
+                     .Select(t => (t.P, t.Q, t.R, Area: Math.Abs((t.Q.X - t.P.X) * (t.R.Y - t.P.Y) - (t.Q.Y - t.P.Y) * (t.R.X - t.P.X))))
+                     .Where(t => t.Area > 0).OrderByDescending(t => t.Area).Take(16))
+            foreach (var (a, b, c) in Weights)
+            {
+                var at = ((a * p.X + b * q.X + c * r.X) / (a + b + c), (a * p.Y + b * q.Y + c * r.Y) / (a + b + c));
+                first ??= at;
+                if (takes == null || takes(at)) return at;
+            }
+        return first;
+    }
+
+    // Whether the point is farther from the face than the sides of a piece are asked about.
+    private static bool Clear(Polygon face, double[] point)
+    {
+        if (Math.Abs(Dot(Minus(point, face.Origin), face.Normal)) > 2 * Aside) return true;
+        var at = Project(face, point);
+        return !GeTess.InsideEvenOdd(at, face.Flat) && face.Flat.All(ring => Enumerable.Range(0, ring.Count)
+            .All(k => Distance(at, ring[k], ring[(k + 1) % ring.Count]) > 2 * Aside));
+    }
+
+    private static bool AddPieces(List<Body> bodies, int own, Polygon face, Func<GeoFace, int> materialOf, List<GeoFace> result)
+    {
+        var near = new List<(int Body, Polygon Face)>();
+        for (int other = 0; other < bodies.Count; other++)
+        {
+            if (other == own || !Overlap(face.Low, face.High, bodies[other].Low, bodies[other].High)) continue;
+            foreach (int candidate in bodies[other].FaceBoxes.Find((low, high) => Overlap(face.Low, face.High, low, high)))
+                near.Add((other, bodies[other].Faces[candidate]));
+        }
+        // The face whose styles a piece takes that looks to a side from a point of the face.
+        GeoFace? Style(double[] point, int side) => !bodies[own].Void && side > 0 ? face.Source : StyleAt(bodies,
+            [point[0] - side * Aside * face.Normal[0], point[1] - side * Aside * face.Normal[1], point[2] - side * Aside * face.Normal[2]],
+            materialOf);
+        if (near.Count == 0)
+        {
+            if (Inner(face.Flat) is not { } middle) return true;
+            var at = Space(face, middle);
+            if (Facing(bodies, own, face, at) is not int whole) return false;
+            if (whole == 0) return true;
+            if (Style(at, whole) is not { } of) return false;
+            result.Add(Piece(face, face.Loops[0], face.Loops.Skip(1), whole, of));
+            return true;
+        }
+
+        var segments = new List<(Point A, Point B)>();
+        for (int ring = 0; ring < face.Loops.Length; ring++)
+            for (int i = 0; i < face.Loops[ring].Count; i++)
+            {
+                int next = (i + 1) % face.Loops[ring].Count;
+                segments.Add((new(face.Flat[ring][i], face.Loops[ring][i]), new(face.Flat[ring][next], face.Loops[ring][next])));
+            }
+        var coplanar = new List<(int Body, Polygon Face)>();
+        var offPlane = new List<Polygon>();
+        foreach (var (other, candidate) in near)
+            if (Cut(face, candidate, segments)) coplanar.Add((other, candidate));
+            else offPlane.Add(candidate);
+        // A form may touch a face in a point, or along a line that parts no piece off it: asked there, the answer would be
+        // that of the touch and not of the piece. So a piece is asked about at a point that no face off its plane comes to,
+        // where one of the points tried is such.
+        bool Untouched((double X, double Y) at)
+        {
+            var point = Space(face, at);
+            return offPlane.TrueForAll(other => Clear(other, point));
+        }
+
+        var graph = new Arrangement(segments);
+        // Kept pieces of one kind, the way they look and their material, are one face again; a piece of no kind (0) is not kept.
+        var kinds = new List<(int Side, GeoFace Style)>();
+        var kind = new int[graph.Cycles.Count];
+        for (int cycle = 0; cycle < graph.Cycles.Count; cycle++)
+        {
+            if (graph.Region[cycle] != cycle) continue;
+            var loops = graph.Loops(cycle);
+            // The triangles of a sliver may reach out of it, so a point is also looked up in the loops of the piece.
+            if (Inner(loops, at => GeTess.InsideEvenOdd(at, loops) && Untouched(at)) is not { } middle) continue;
+            if (!GeTess.InsideEvenOdd(middle, face.Flat)) continue;
+            var point = Space(face, middle);
+            // Faces that lie in one another give a piece once: the form listed first does.
+            if (coplanar.Any(held => held.Body < own && GeTess.InsideEvenOdd(Project(held.Face, point), held.Face.Flat))) continue;
+            if (Facing(bodies, own, face, point) is not int side) return false;
+            if (side == 0) continue;
+            if (Style(point, side) is not { } style) return false;
+            int known = kinds.FindIndex(held => held.Side == side && materialOf(held.Style) == materialOf(style));
+            if (known < 0)
+            {
+                known = kinds.Count;
+                kinds.Add((side, style));
+            }
+            kind[cycle] = known + 1;
+        }
+        for (int number = 1; number <= kinds.Count; number++)
+        {
+            var (side, style) = kinds[number - 1];
+            var outlines = new List<(List<int> Corners, double Area)>();
+            var holes = new List<List<int>>();
+            foreach (var loop in graph.Boundaries(kind, number))
+            {
+                double area = graph.Area(loop);
+                if (area > 0) outlines.Add((loop, area));
+                else if (area < 0) holes.Add(loop);
+            }
+            var inside = outlines.Select(_ => new List<List<double[]>>()).ToList();
+            foreach (var hole in holes)
+            {
+                var (a, b) = (graph.Points[hole[0]].Flat, graph.Points[hole[1]].Flat);
+                var middle = ((a.X + b.X) / 2, (a.Y + b.Y) / 2);
+                int held = -1;
+                for (int i = 0; i < outlines.Count; i++)
+                    if ((held < 0 || outlines[i].Area < outlines[held].Area) && GeTess.InsideEvenOdd(middle, [graph.Flat(outlines[i].Corners)]))
+                        held = i;
+                if (held < 0) return false;
+                inside[held].Add([.. hole.Select(corner => graph.Points[corner].Space)]);
+            }
+            for (int i = 0; i < outlines.Count; i++)
+                result.Add(Piece(face, [.. outlines[i].Corners.Select(corner => graph.Points[corner].Space)], inside[i], side, style));
+        }
+        return true;
+    }
+
+    private static GeoFace Piece(Polygon face, IEnumerable<double[]> outline, IEnumerable<IReadOnlyList<double[]>> holes, int side,
+        GeoFace style)
+    {
+        List<double[]> Ring(IEnumerable<double[]> corners)
+        {
+            var ring = corners.Select(point => (double[])point.Clone()).ToList();
+            if (side < 0) ring.Reverse();
+            return ring;
+        }
+        var outer = Ring(outline);
+        var inner = holes.Select(Ring).ToList();
+        return new((double[])outer[0].Clone(), [side * face.Normal[0], side * face.Normal[1], side * face.Normal[2]])
+        {
+            OuterVertices = outer, InnerVertices = inner.Count > 0 ? inner : null, RenderStyleId = style.RenderStyleId,
+            GeometryStyle = style.GeometryStyle, NestedRenderStyleId = style.NestedRenderStyleId,
+        };
+    }
+
+    /// <summary>1 where the shape is behind the point of the face and not before it, so the piece looks as the face does; -1 the
+    /// other way round; 0 where the shape is on both sides or on neither; null where a side cannot be told.</summary>
+    private static int? Facing(List<Body> bodies, int own, Polygon face, double[] point)
+    {
+        var n = face.Normal;
+        double[] behind = [point[0] - Aside * n[0], point[1] - Aside * n[1], point[2] - Aside * n[2]];
+        double[] before = [point[0] + Aside * n[0], point[1] + Aside * n[1], point[2] + Aside * n[2]];
+        bool solidBehind = false, solidBefore = false, voidBehind = false, voidBefore = false;
+        for (int other = 0; other < bodies.Count; other++)
+        {
+            var body = bodies[other];
+            // The form of the face is behind it and not before it.
+            bool? first = other == own ? true : Inside(body, behind), second = other == own ? false : Inside(body, before);
+            if (first == null || second == null) return null;
+            if (body.Void) (voidBehind, voidBefore) = (voidBehind || first.Value, voidBefore || second.Value);
+            else (solidBehind, solidBefore) = (solidBehind || first.Value, solidBefore || second.Value);
+        }
+        bool back = solidBehind && !voidBehind, front = solidBefore && !voidBefore;
+        return back == front ? 0 : back ? 1 : -1;
+    }
+
+    /// <summary>Whether the point is in the form: a ray from it crosses the faces an odd number of times.</summary>
+    private static bool? Inside(Body body, double[] point)
+    {
+        for (int axis = 0; axis < 3; axis++)
+            if (point[axis] < body.Low[axis] || point[axis] > body.High[axis]) return false;
+        var (x, y) = Seen(point);
+        foreach (var ray in Rays)
+        {
+            bool odd = false, told = true;
+            // Most triangles are nowhere near the first ray.
+            foreach (int number in ray == Rays[0]
+                         ? body.TriangleBoxes.Find((low, high) => !(x < low[0] - Aside || x > high[0] + Aside || y < low[1] - Aside
+                             || y > high[1] + Aside))
+                         : Enumerable.Range(0, body.Triangles.Count))
+            {
+                var triangle = body.Triangles[number];
+                var (a, e1, e2) = (triangle.A, Minus(triangle.B, triangle.A), Minus(triangle.C, triangle.A));
+                var p = Cross(ray, e2);
+                double det = Dot(e1, p);
+                var from = Minus(point, a);
+                double scale = Math.Sqrt(Dot(e1, e1) * Dot(e2, e2));
+                if (!(Math.Abs(det) > 1e-12 * scale))
+                {
+                    var n = Cross(e1, e2);
+                    // A ray in the plane of a triangle crosses it nowhere or all along.
+                    if (Math.Abs(Dot(from, n)) <= Same * Math.Sqrt(Dot(n, n))) { told = false; break; }
+                    continue;
+                }
+                double u = Dot(from, p) / det;
+                var q = Cross(from, e1);
+                double v = Dot(ray, q) / det, t = Dot(e2, q) / det;
+                if (!(t > 0) || u < -OnSide || v < -OnSide || u + v > 1 + OnSide) continue;
+                if (u <= OnSide || v <= OnSide || u + v >= 1 - OnSide) { told = false; break; }
+                odd = !odd;
+            }
+            if (told) return odd;
+        }
+        return null;
+    }
+
+    /// <summary>Adds to <paramref name="segments"/> where the other face crosses the plane of the face, or its sides where it lies
+    /// in that plane; true for a face that lies in it.</summary>
+    private static bool Cut(Polygon face, Polygon other, List<(Point A, Point B)> segments)
+    {
+        var heights = other.Loops.Select(ring => ring.ConvertAll(point => Dot(Minus(point, face.Origin), face.Normal))).ToArray();
+        Point On(double[] point) => new(Project(face, point), point);
+        if (heights.All(ring => ring.TrueForAll(height => Math.Abs(height) <= Same)))
+        {
+            foreach (var ring in other.Loops)
+                for (int i = 0; i < ring.Count; i++)
+                    segments.Add((On(ring[i]), On(ring[(i + 1) % ring.Count])));
+            return true;
+        }
+        var crossings = new List<double[]>();
+        for (int ring = 0; ring < other.Loops.Length; ring++)
+            for (int i = 0; i < other.Loops[ring].Count; i++)
+            {
+                int next = (i + 1) % other.Loops[ring].Count;
+                double[] a = other.Loops[ring][i], b = other.Loops[ring][next];
+                double from = heights[ring][i], to = heights[ring][next];
+                if (Math.Abs(from) <= Same) crossings.Add(a);
+                else if (from > Same && to < -Same || from < -Same && to > Same)
+                {
+                    double t = from / (from - to);
+                    crossings.Add([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]);
+                }
+            }
+        if (crossings.Count < 2) return false;
+        var line = Cross(face.Normal, other.Normal);
+        var ordered = crossings.OrderBy(point => Dot(point, line)).ToList();
+        for (int i = 0; i + 1 < ordered.Count; i++)
+        {
+            var (a, b) = (ordered[i], ordered[i + 1]);
+            if (Apart(Project(face, a), Project(face, b)) <= Same) continue;
+            var middle = Project(other, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]);
+            if (GeTess.InsideEvenOdd(middle, other.Flat) || other.Flat.Any(ring => Enumerable.Range(0, ring.Count)
+                    .Any(k => Distance(middle, ring[k], ring[(k + 1) % ring.Count]) <= Same)))
+                segments.Add((On(a), On(b)));
+        }
+        return false;
+    }
+
+    /// <summary>The pieces that segments of a plane part it into: their corners, and the loops around them.</summary>
+    private sealed class Arrangement
+    {
+        public readonly List<Point> Points = [];
+        private readonly Dictionary<(long, long), List<int>> _cells = [];
+        private readonly List<List<int>> _next = []; // the neighbours of each corner, counter-clockwise
+        private readonly Dictionary<(int, int), int> _cycleOf = [];
+        public readonly List<List<int>> Cycles = [];
+
+        /// <summary>The piece each cycle bounds, by the cycle around it: itself for an outline, the outline that holds it for
+        /// a hole, -1 for the plane around everything.</summary>
+        public readonly List<int> Region = [];
+
+        public Arrangement(List<(Point A, Point B)> segments)
+        {
+            var cuts = segments.Select(segment => new List<(double T, Point Point)> { (0, segment.A), (1, segment.B) }).ToList();
+            for (int i = 0; i < segments.Count; i++)
+                for (int j = i + 1; j < segments.Count; j++)
+                    Meet(segments[i], cuts[i], segments[j], cuts[j]);
+
+            var sides = new List<(int A, int B)>();
+            var known = new HashSet<(int, int)>();
+            foreach (var list in cuts)
+            {
+                var corners = list.OrderBy(cut => cut.T).Select(cut => Corner(cut.Point)).ToList();
+                for (int i = 0; i + 1 < corners.Count; i++)
+                {
+                    var (a, b) = (corners[i], corners[i + 1]);
+                    if (a != b && known.Add(a < b ? (a, b) : (b, a))) sides.Add((a, b));
+                }
+            }
+            foreach (var (a, b) in sides)
+            {
+                _next[a].Add(b);
+                _next[b].Add(a);
+            }
+            // A side that ends nowhere bounds no piece.
+            var loose = new Stack<int>(Enumerable.Range(0, Points.Count).Where(corner => _next[corner].Count == 1));
+            while (loose.Count > 0)
+            {
+                int corner = loose.Pop();
+                if (_next[corner].Count != 1) continue;
+                int other = _next[corner][0];
+                _next[corner].Clear();
+                _next[other].Remove(corner);
+                if (_next[other].Count == 1) loose.Push(other);
+            }
+            for (int corner = 0; corner < Points.Count; corner++)
+            {
+                var at = Points[corner].Flat;
+                _next[corner] = [.. _next[corner].OrderBy(other => Math.Atan2(Points[other].Flat.Y - at.Y, Points[other].Flat.X - at.X))];
+            }
+            Trace();
+        }
+
+        private static void Meet((Point A, Point B) first, List<(double T, Point Point)> firstCuts,
+            (Point A, Point B) second, List<(double T, Point Point)> secondCuts)
+        {
+            var (a, b, c, d) = (first.A.Flat, first.B.Flat, second.A.Flat, second.B.Flat);
+            if (Math.Max(a.X, b.X) < Math.Min(c.X, d.X) - Same || Math.Max(c.X, d.X) < Math.Min(a.X, b.X) - Same
+                || Math.Max(a.Y, b.Y) < Math.Min(c.Y, d.Y) - Same || Math.Max(c.Y, d.Y) < Math.Min(a.Y, b.Y) - Same) return;
+            // An end of one on the other cuts the other there.
+            static void End((Point A, Point B) segment, List<(double T, Point Point)> cuts, Point end)
+            {
+                var (p, q) = (segment.A.Flat, segment.B.Flat);
+                double dx = q.X - p.X, dy = q.Y - p.Y, length = dx * dx + dy * dy;
+                if (!(length > 0)) return;
+                double t = ((end.Flat.X - p.X) * dx + (end.Flat.Y - p.Y) * dy) / length;
+                if (t > 0 && t < 1 && Apart(end.Flat, (p.X + t * dx, p.Y + t * dy)) <= Same) cuts.Add((t, end));
+            }
+            End(first, firstCuts, second.A);
+            End(first, firstCuts, second.B);
+            End(second, secondCuts, first.A);
+            End(second, secondCuts, first.B);
+            // They cross where the ends of each are clear of the line of the other, one on either side. Sides that lie along one
+            // another cross nowhere, whatever the last digits of their coordinates say: their ends alone cut them.
+            if (Across(c, d, a, b) is not double s || Across(a, b, c, d) is not double r) return;
+            var (from, to) = (first.A.Space, first.B.Space);
+            var met = new Point((a.X + s * (b.X - a.X), a.Y + s * (b.Y - a.Y)),
+                [from[0] + s * (to[0] - from[0]), from[1] + s * (to[1] - from[1]), from[2] + s * (to[2] - from[2])]);
+            firstCuts.Add((s, met));
+            secondCuts.Add((r, met));
+        }
+
+        // How far along from p to q the line through a and b is crossed; null unless p and q are clear of it, one on either side.
+        private static double? Across((double X, double Y) a, (double X, double Y) b, (double X, double Y) p, (double X, double Y) q)
+        {
+            double dx = b.X - a.X, dy = b.Y - a.Y, length = Math.Sqrt(dx * dx + dy * dy);
+            if (!(length > 0)) return null;
+            double from = (dx * (p.Y - a.Y) - dy * (p.X - a.X)) / length, to = (dx * (q.Y - a.Y) - dy * (q.X - a.X)) / length;
+            return from > Same && to < -Same || from < -Same && to > Same ? from / (from - to) : null;
+        }
+
+        private int Corner(Point point)
+        {
+            const double Cell = 4 * Same;
+            long x = (long)Math.Floor(point.Flat.X / Cell), y = (long)Math.Floor(point.Flat.Y / Cell);
+            for (long i = x - 1; i <= x + 1; i++)
+                for (long j = y - 1; j <= y + 1; j++)
+                    if (_cells.TryGetValue((i, j), out var held))
+                        foreach (int corner in held)
+                            if (Apart(Points[corner].Flat, point.Flat) <= Same) return corner;
+            if (!_cells.TryGetValue((x, y), out var cell)) _cells[(x, y)] = cell = [];
+            cell.Add(Points.Count);
+            Points.Add(point);
+            _next.Add([]);
+            return Points.Count - 1;
+        }
+
+        private void Trace()
+        {
+            for (int corner = 0; corner < Points.Count; corner++)
+                foreach (int other in _next[corner])
+                {
+                    if (_cycleOf.ContainsKey((corner, other))) continue;
+                    var cycle = new List<int>();
+                    var (a, b) = (corner, other);
+                    while (!_cycleOf.ContainsKey((a, b)))
+                    {
+                        _cycleOf[(a, b)] = Cycles.Count;
+                        cycle.Add(a);
+                        // The next side of the piece on the left: the first clockwise from the way back.
+                        (a, b) = (b, _next[b][(_next[b].IndexOf(a) + _next[b].Count - 1) % _next[b].Count]);
+                    }
+                    Cycles.Add(cycle);
+                }
+            // The corners that sides join; a hole is held by an outline of other sides than its own.
+            var group = Enumerable.Repeat(-1, Points.Count).ToArray();
+            for (int corner = 0; corner < Points.Count; corner++)
+            {
+                if (group[corner] >= 0) continue;
+                var open = new Stack<int>([corner]);
+                group[corner] = corner;
+                while (open.Count > 0)
+                    foreach (int other in _next[open.Pop()])
+                        if (group[other] < 0)
+                        {
+                            group[other] = corner;
+                            open.Push(other);
+                        }
+            }
+            var areas = Cycles.ConvertAll(Area);
+            for (int cycle = 0; cycle < Cycles.Count; cycle++)
+            {
+                if (areas[cycle] > 0) { Region.Add(cycle); continue; }
+                int held = -1;
+                var corner = Points[Cycles[cycle][0]].Flat;
+                for (int outline = 0; outline < Cycles.Count; outline++)
+                    if (areas[outline] > 0 && group[Cycles[outline][0]] != group[Cycles[cycle][0]]
+                        && (held < 0 || areas[outline] < areas[held]) && GeTess.InsideEvenOdd(corner, [Flat(Cycles[outline])]))
+                        held = outline;
+                Region.Add(held);
+            }
+        }
+
+        public List<(double X, double Y)> Flat(List<int> loop) => loop.ConvertAll(corner => Points[corner].Flat);
+
+        public double Area(List<int> loop) => GeTess.SignedArea(Flat(loop));
+
+        /// <summary>The outline of the piece of a cycle and its holes.</summary>
+        public IReadOnlyList<(double X, double Y)>[] Loops(int outline) =>
+            [.. new[] { outline }.Concat(Enumerable.Range(0, Cycles.Count).Where(cycle => cycle != outline && Region[cycle] == outline))
+                .Select(cycle => Flat(Cycles[cycle]))];
+
+        /// <summary>The loops around the pieces of a kind, joined where they share a side.</summary>
+        public IEnumerable<List<int>> Boundaries(int[] kind, int number)
+        {
+            bool Kept(int a, int b) => Region[_cycleOf[(a, b)]] is var region && region >= 0 && kind[region] == number;
+            bool Bounds(int a, int b) => Kept(a, b) && !Kept(b, a);
+            var used = new HashSet<(int, int)>();
+            for (int corner = 0; corner < Points.Count; corner++)
+                foreach (int other in _next[corner])
+                {
+                    if (!Bounds(corner, other) || used.Contains((corner, other))) continue;
+                    var loop = new List<int>();
+                    var (a, b) = (corner, other);
+                    while (used.Add((a, b)))
+                    {
+                        loop.Add(a);
+                        int back = _next[b].IndexOf(a), step = 1;
+                        while (step < _next[b].Count && !Bounds(b, _next[b][(back + _next[b].Count - step) % _next[b].Count])) step++;
+                        (a, b) = (b, _next[b][(back + _next[b].Count - step) % _next[b].Count]);
+                    }
+                    yield return loop;
+                }
+        }
+    }
+
+    private static (double X, double Y) Project(Polygon face, double[] point)
+    {
+        var from = Minus(point, face.Origin);
+        return (Dot(from, face.U), Dot(from, face.V));
+    }
+
+    private static double[] Space(Polygon face, (double X, double Y) point) =>
+    [
+        face.Origin[0] + point.X * face.U[0] + point.Y * face.V[0], face.Origin[1] + point.X * face.U[1] + point.Y * face.V[1],
+        face.Origin[2] + point.X * face.U[2] + point.Y * face.V[2],
+    ];
+
+    private static bool Overlap(double[] low, double[] high, double[] otherLow, double[] otherHigh) =>
+        low[0] <= otherHigh[0] + Aside && otherLow[0] <= high[0] + Aside && low[1] <= otherHigh[1] + Aside
+        && otherLow[1] <= high[1] + Aside && low[2] <= otherHigh[2] + Aside && otherLow[2] <= high[2] + Aside;
+
+    private static double Apart((double X, double Y) a, (double X, double Y) b) =>
+        Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
+
+    private static double Distance((double X, double Y) point, (double X, double Y) a, (double X, double Y) b)
+    {
+        double dx = b.X - a.X, dy = b.Y - a.Y, length = dx * dx + dy * dy;
+        double t = length > 0 ? Math.Clamp(((point.X - a.X) * dx + (point.Y - a.Y) * dy) / length, 0, 1) : 0;
+        return Apart(point, (a.X + t * dx, a.Y + t * dy));
+    }
+
+    private static double[] Newell(IReadOnlyList<double[]> ring)
+    {
+        var origin = ring[0];
+        double x = 0, y = 0, z = 0;
+        for (int i = 0; i < ring.Count; i++)
+        {
+            double[] a = Minus(ring[i], origin), b = Minus(ring[(i + 1) % ring.Count], origin);
+            x += (a[1] - b[1]) * (a[2] + b[2]);
+            y += (a[2] - b[2]) * (a[0] + b[0]);
+            z += (a[0] - b[0]) * (a[1] + b[1]);
+        }
+        return [x, y, z];
+    }
+
+    private static double[] Minus(double[] a, double[] b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+
+    private static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+    private static double[] Cross(double[] a, double[] b) =>
+        [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}

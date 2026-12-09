@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using RvtIO.Parsing;
 
 namespace RvtIO.Writing;
@@ -93,6 +95,69 @@ internal static class PageCodec
         var padded = new byte[checked(content.Length + padding)];
         content.CopyTo(padded);
         return Encode(padded);
+    }
+
+    /// <summary>Writes the same padded pages as <see cref="EncodePadded"/> with one page of working storage.</summary>
+    internal sealed class PagedOutput(Stream output) : IDisposable
+    {
+        private readonly byte[] page = new byte[PagedGzipStream.PageStride];
+        private readonly ContainerStreamHash hash = new();
+        private int used;
+        private long length;
+
+        internal void Write(ReadOnlySpan<byte> bytes)
+        {
+            while (!bytes.IsEmpty)
+            {
+                int take = Math.Min(bytes.Length, PagedGzipStream.PageDataLength - used);
+                bytes[..take].CopyTo(page.AsSpan(used));
+                used += take;
+                bytes = bytes[take..];
+                if (used == PagedGzipStream.PageDataLength)
+                {
+                    Seal(page, FullPageLanes);
+                    WriteStored(page);
+                    used = 0;
+                }
+            }
+        }
+
+        internal ContainerEntry Finish()
+        {
+            var (lanes, codeBits, parityBits, tap) = TailLayout(Math.Max(used, MinTailLength));
+            int tailLength = (lanes * codeBits + 7) / 8;
+            page.AsSpan(used, tailLength - used).Clear();
+            var tail = page.AsSpan(0, tailLength);
+            Seal(tail, lanes, codeBits, parityBits, tap);
+            WriteStored(tail);
+            return new ContainerEntry(true, length, hash.Finish());
+        }
+
+        private void WriteStored(ReadOnlySpan<byte> data)
+        {
+            output.Write(data);
+            hash.Append(data);
+            length += data.Length;
+        }
+
+        public void Dispose() => hash.Dispose();
+    }
+
+    internal static PageCheck VerifyStream(Stream stored)
+    {
+        stored.Position = 0;
+        long remaining = stored.Length;
+        var buffer = new byte[PagedGzipStream.PageStride];
+        int page = 0;
+        for (; remaining >= buffer.Length; page++, remaining -= buffer.Length)
+        {
+            stored.ReadExactly(buffer);
+            if (!IsSealed(buffer, FullPageLanes))
+                return new PageCheck(PageCheckStatus.BadPage, page);
+        }
+        var tail = buffer.AsSpan(0, (int)remaining);
+        stored.ReadExactly(tail);
+        return new PageCheck(Verify(tail).Status, page);
     }
 
     /// <summary>Number of zero bytes to append to content of this length so that <see cref="Encode"/> accepts it: 0 when the last
@@ -218,9 +283,34 @@ internal static class PageCodec
 
     private static bool IsSealed(ReadOnlySpan<byte> block, int lanes)
     {
+        if (lanes == FullPageLanes && block.Length == PagedGzipStream.PageStride)
+            return IsFullPageSealed(block);
         byte[] copy = block.ToArray();
         Seal(copy, lanes);
         return copy.AsSpan().SequenceEqual(block);
+    }
+
+    private static bool IsFullPageSealed(ReadOnlySpan<byte> block)
+    {
+        const int dataBits = FullPageLanes * LaneDataBits;
+        const int codeBits = LaneDataBits + ParityBitsPerLane;
+        const int paddingStart = FullPageLanes * codeBits % 8;
+        if (block[^1] >> paddingStart != 0) return false;
+
+        Span<ulong> planes = stackalloc ulong[ParityBitsPerLane * 4];
+        int head = CalculateParity(block, FullPageLanes, codeBits, ParityBitsPerLane, 9, planes, 4);
+        for (int plane = 0; plane < ParityBitsPerLane; plane++)
+        {
+            int slot = (head + plane) % ParityBitsPerLane * 4;
+            int bit = dataBits + plane * FullPageLanes;
+            for (int word = 0; word < 4; word++)
+            {
+                ulong actual = Read64(block, bit + word * 64);
+                if (word == 3) actual &= ulong.MaxValue >> 1;
+                if (actual != planes[slot + word]) return false;
+            }
+        }
+        return true;
     }
 
     /// <summary>Clears the bits after the data, then writes the parity planes and zero byte padding.</summary>
@@ -254,6 +344,11 @@ internal static class PageCodec
     private static int CalculateParity(ReadOnlySpan<byte> block, int lanes, int codeBits, int parityBits, int tap,
         Span<ulong> planes, int words)
     {
+        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && lanes == FullPageLanes
+            && block.Length == PagedGzipStream.PageStride && codeBits == LaneDataBits + ParityBitsPerLane
+            && parityBits == ParityBitsPerLane && tap == 9)
+            return CalculateFullPageParity(block, MemoryMarshal.Cast<ulong, Vector128<ulong>>(planes));
+
         // Divide the interleaved lane polynomials together. After the data, roll in the omitted zeros and the parity degree.
         int dataBitsPerLane = codeBits - parityBits;
         int fullCodeBits = (1 << parityBits) - 1;
@@ -273,6 +368,39 @@ internal static class PageCodec
                 if (lastBits != 0) carry[words - 1] &= (1UL << lastBits) - 1;
             }
             head = slot;
+        }
+        return head;
+    }
+
+    private static int CalculateFullPageParity(ReadOnlySpan<byte> block, Span<Vector128<ulong>> planes)
+    {
+        const int steps = LaneDataBits + ParityBitsPerLane;
+        var lastLanes = Vector128.Create(ulong.MaxValue, ulong.MaxValue >> 1);
+        ref byte data = ref MemoryMarshal.GetReference(block);
+        planes.Clear();
+        int head = 0, bit = (LaneDataBits - 1) * FullPageLanes;
+        for (int step = 0; step < steps; step++, bit -= FullPageLanes)
+        {
+            head = head == 0 ? ParityBitsPerLane - 1 : head - 1;
+            int carry = 2 * head;
+            int tapped = 2 * (head >= 2 ? head - 2 : head + 9);
+            var low = planes[carry];
+            var high = planes[carry + 1];
+            planes[tapped] ^= low;
+            planes[tapped + 1] ^= high;
+            if (bit < 0) continue;
+
+            nuint offset = (nuint)(bit >> 3);
+            int shift = bit & 7;
+            var dataLow = Vector128.LoadUnsafe(ref data, offset).AsUInt64();
+            var dataHigh = Vector128.LoadUnsafe(ref data, offset + 16).AsUInt64();
+            if (shift != 0)
+            {
+                dataLow = (dataLow >> shift) | (Vector128.LoadUnsafe(ref data, offset + 8).AsUInt64() << (64 - shift));
+                dataHigh = (dataHigh >> shift) | (Vector128.LoadUnsafe(ref data, offset + 24).AsUInt64() << (64 - shift));
+            }
+            planes[carry] = low ^ dataLow;
+            planes[carry + 1] = high ^ (dataHigh & lastLanes);
         }
         return head;
     }

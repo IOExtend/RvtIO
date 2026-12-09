@@ -1,4 +1,5 @@
 using RvtIO.Families;
+using RvtIO.Model;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -189,9 +190,45 @@ public class FamilyModelBuilderTests
             "unsupported-construct", "41");
 
     [Fact]
-    public void ASlantedLineIsUnsupported() =>
-        AssertRefused(SyntheticFamily.Leaf().WithLine(41, line => line with { End = [1.5, -0.4, 0] }),
-            "unsupported-construct", "41");
+    public void ASlantedSideFollowsWhatHoldsItsEnds()
+    {
+        var (corners, _, _) = Shape(Trapezoid(), 4, 2);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (1.5, 0.5), (-2, 0.5)], corners);
+    }
+
+    [Fact]
+    public void ASlantedSideNothingHoldsAtAnEndLeavesTheShapeUnderdetermined() =>
+        Assert.Equal("underdetermined", Solve(Trapezoid().Without(36), 4).Refusal?.Code);
+
+    // A right angle, or a horizontal or vertical constraint that does not name a line along an axis, would hold the slanted
+    // side in a way the model does not keep.
+    [Theory]
+    [InlineData("VarSketchLSegPerpToLSegConstrObj", null)]
+    [InlineData("VarSketchHorVerConstrObj", null)]
+    [InlineData("VarSketchHorVerConstrObj", 42)]
+    public void AConstraintThatMayHoldASlantedSideIsRefused(string name, int? curve)
+    {
+        var records = Trapezoid();
+
+        AssertRefused(records with { Constraints = [.. records.Constraints, new(40, name, curve)] },
+            "unrecognized-reference", $"{name} of sketch 40");
+    }
+
+    [Fact]
+    public void ALineThatLeavesThePlaneOfTheSketchIsUnsupported() =>
+        AssertRefused(SyntheticFamily.Leaf().WithLine(42, line => line with { End = [1.5, 0.5, 0.2] }),
+            "unsupported-construct", "42");
+
+    // The leaf with its back side shorter at the right: the end of the lower side stays on the right plane, and the end of the
+    // upper side is half a foot from it, so the side between them is slanted.
+    internal static FamilyRecords Trapezoid() => SyntheticFamily.Leaf().Without(31)
+        .WithLine(42, line => line with { End = [1.0, 0.5, 0] }).WithLine(43, line => line with { Start = [1.0, 0.5, 0] })
+        .Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (41, 0, 1)))
+        .Add(SyntheticFamily.Linear(36, 0, 12, [(43, 0, 0), (3, 0, -1)], [1], [-1], [0.5])) with
+        {
+            Constraints = [new(40, "VarSketchPPConstrObj"), new(40, "VarSketchHorVerConstrObj", 41)],
+        };
 
     [Fact]
     public void ASlantedDimensionIsUnsupported()
@@ -296,6 +333,26 @@ public class FamilyModelBuilderTests
     public void AnUnknownAssociationRefuses() =>
         AssertRefused(SyntheticFamily.Leaf() with { Associations = [new(SyntheticFamily.Extrusion, -1234, Width)] },
             "unrecognized-reference", "-1234");
+
+    // A line of a sketch is never part of the shape, so a parameter that shows or hides it changes nothing of the forms.
+    [Fact]
+    public void AParameterThatShowsALineOfASketchChangesNothing()
+    {
+        var records = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(41, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 201)],
+        };
+
+        var (corners, start, end) = Shape(records, 5, 4);
+
+        Assert.Equal(Shape(SyntheticFamily.Leaf(), 5, 4).Corners, corners);
+        Assert.Equal((0, 4), (start, end));
+    }
+
+    [Fact]
+    public void AnyOtherAssociationOfALineRefuses() =>
+        AssertRefused(SyntheticFamily.Leaf() with { Associations = [new(41, -1234, Width)] },
+            "unrecognized-reference", "association -1234 of element 41");
 
     [Fact]
     public void AnUnknownSketchConstraintRefuses() =>
@@ -409,6 +466,152 @@ public class FamilyModelBuilderTests
         Assert.Equal((0, 5), (start, end));
     }
 
+    // Revit 2022 writes the flags of an equality on some locked labelled lengths of one segment, and drives them as any
+    // other: there is nothing to keep equal in one segment.
+    [Theory]
+    [InlineData(136)]
+    [InlineData(137)]
+    public void ALockedLabelledLengthWithTheEqualityBitHoldsItsLength(long flags)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with { Dimensions = leaf.Dimensions.Select(d => d.Id == 24 ? d with { Flags = flags, SegmentFlags = [1] } : d).ToList() };
+
+        var (_, start, end) = Shape(records, 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    [Theory]
+    [InlineData(0, Height)]
+    [InlineData(1, -1)]
+    [InlineData(0, -1)]
+    public void AnyOtherLengthWithTheFlags137Refuses(long segment, long parameter)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24
+                ? d with { Flags = 137, SegmentFlags = [segment], ParameterIds = [parameter] } : d).ToList(),
+        };
+
+        AssertRefused(records, "unrecognized-reference", "flags 137 of dimension 24");
+    }
+
+    // Revit 2022 writes the flags 140 on some unlocked labelled lengths of one segment too: no equality either.
+    [Fact]
+    public void AnUnlockedLabelledLengthWithTheFlags140HoldsItsLength()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with { Dimensions = leaf.Dimensions.Select(d => d.Id == 24 ? d with { Flags = 140, SegmentFlags = [0] } : d).ToList() };
+
+        var (_, start, end) = Shape(records, 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    [Theory]
+    [InlineData(140, 1, Height, false)]
+    [InlineData(140, 0, -1, false)]
+    [InlineData(140, 0, Height, true)]
+    [InlineData(136, 0, Height, false)]
+    public void AnyOtherLengthWithTheEqualityBitRefuses(long flags, long segment, long parameter, bool driven)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24
+                ? d with { Flags = flags, SegmentFlags = [segment], ParameterIds = [parameter], DrivenSegments = new HashSet<int>(driven ? [0] : []) }
+                : d).ToList(),
+        };
+
+        AssertRefused(records, "unrecognized-reference", "segments of dimension 24");
+    }
+
+    /// <summary>The box with its height measured from a face of a host, element 60, newer than the top plane: nothing but
+    /// the length tells where the face is. <paramref name="faces"/> are the stored faces of the host across the height, by
+    /// their tags from 1; the one measured from has the tag 1.</summary>
+    private static FamilyRecords Hosted(bool hostFirst, params double[] faces)
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with { PlaneHost = null });
+        var host = new FamilyPlaneRecord(60, "SWall", 0, [], [],
+            Faces: [.. faces.Select((at, i) => new FamilyHostFace(i + 1, [0, 0, at], [0, 0, 1]))]);
+        FamilyReference face = new(60, 1, -1), top = new(8, 0, -1);
+        return leaf with
+        {
+            Planes = [.. leaf.Planes.Where(p => p.ElementId != 7), host],
+            Referrers = [.. leaf.Referrers.Where(r => r.TargetId != 7)],
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24
+                ? d with { Axis = [0, 0, hostFirst ? 1 : -1], References = hostFirst ? [face, top] : [top, face] } : d).ToList(),
+        };
+    }
+
+    // The file stores no plane for a face of a host. The saved length and the way of its dimension say where the face is,
+    // and the host stays there in every type.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHostFaceTakesItsPlaceFromASavedLength(bool hostFirst)
+    {
+        var (_, start, end) = Shape(Hosted(hostFirst, 0, 10), 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    // The face referred to must be stored there, and be the first or the last along the axis: one inside the host can be
+    // a side of an opening, which goes with the family.
+    [Theory]
+    [InlineData()]
+    [InlineData(-1.0, 10.0)]
+    [InlineData(0.0, -1.0, 10.0)]
+    [InlineData(10.0, 0.0)]
+    public void AHostFaceWithoutItsOuterStoredFaceThereRefuses(params double[] faces) =>
+        AssertRefused(Hosted(true, faces), "unrecognized-reference", "host face measured by 24");
+
+    [Fact]
+    public void AHostReferenceToAPartOfAFaceIsNotPlacedByALength()
+    {
+        var hosted = Hosted(true, 0, 10);
+        var records = hosted with
+        {
+            Dimensions = hosted.Dimensions.Select(d => d.Id == 24 ? d with { References = [new(60, 1, 0), new(8, 0, -1)] } : d).ToList(),
+        };
+
+        AssertRefused(records, "unrecognized-reference", "host face measured by 24");
+    }
+
+    // The host stays, but a centre plane that holds its group stays too: a type that changes what is between them is not
+    // computed, as nothing shows which of the two Revit moves.
+    [Fact]
+    public void ASavedLengthToAHostFaceDoesNotLoosenACentrePlane()
+    {
+        var hosted = Hosted(true, -1, 10);
+        var records = hosted with
+        {
+            Planes = [.. hosted.Planes, new(7, "RefPlane", 7, [0, 0, 0], [0, 0, 1])],
+            Dimensions = [.. hosted.Dimensions.Select(d => d.Id == 24 ? d with { SegmentValues = [3] } : d),
+                SyntheticFamily.Linear(25, 2, 12, [(7, 0, -1), (8, 0, -1)], [1], [-1], [2])],
+        };
+
+        var (_, start, end) = Shape(records, 3, 3);
+        Assert.Equal((0, 2), (start, end));
+        Assert.Equal("inconsistent", Solve(records, 3, 5).Refusal!.Code);
+    }
+
+    // A node the element does not take its shape from, a curved face and a face without a tag are no faces of a host that
+    // a length can be read from.
+    [Fact]
+    public void TheFacesOfAHostAreItsTaggedPlanarOnes()
+    {
+        static GeoFace Face(int tag, bool planar = true, uint? flags = 0, int node = 1) => new()
+        {
+            Origin = [0, 0, tag], Normal = [0, 0, 1], GInfoTag = tag, GInfoFlags = flags, PlaneSurface = planar, GeometryNode = node,
+        };
+
+        var faces = FamilyRelationReader.HostFaces([Face(1), Face(2, planar: false), Face(3, flags: null), Face(4, node: -1)]);
+
+        Assert.Equal([1], faces.Select(face => face.Tag));
+    }
+
     [Fact]
     public void AMaterialOfAFaceIsKeptForItsSide()
     {
@@ -421,6 +624,38 @@ public class FamilyModelBuilderTests
         Assert.Equal(12, materials[new(FamilyFaceKind.StartCap, 0)]);
         Assert.Equal(11, materials[new(FamilyFaceKind.EndCap, 0)]);
         Assert.Equal(13, materials[new(FamilyFaceKind.Side, 0, 1)]);
+    }
+
+    // Paint lies over whatever material an element has, so a material parameter does not take it off a face.
+    [Fact]
+    public void APaintedFaceUnderAMaterialParameterKeepsItsPaint()
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with
+        {
+            PaintedFaces = new Dictionary<int, int> { [3] = 13, [99] = 14 },
+        });
+
+        var bound = Assert.Single(Model(leaf with { Associations = [new(SyntheticFamily.Extrusion, -1002107, 200)] }).Extrusions);
+
+        // Tag 99 is of no face of the form.
+        var (face, paint) = Assert.Single(bound.Paint!);
+        Assert.Equal((new FamilyFaceKey(FamilyFaceKind.Side, 0, 1), 13), (face, paint));
+        // Without a parameter the stored materials already say what each face has.
+        Assert.Null(Assert.Single(Model(leaf).Extrusions).Paint);
+    }
+
+    // Separate loops have an end face each and one key for them all, so paint on one cannot be told from the others.
+    [Fact]
+    public void PaintOnOneOfTheFacesOfAnEndIsRefused()
+    {
+        var leaf = SyntheticFamily.Leaf() with { Associations = [new(SyntheticFamily.Extrusion, -1002107, 200)] };
+
+        AssertRefused(leaf.WithExtrusion(e => e with
+        {
+            FaceHistory = new Dictionary<int, int[]>(e.FaceHistory) { [50] = e.FaceHistory[0] },
+            FaceMaterials = new Dictionary<int, int> { [0] = 13, [50] = 13 },
+            PaintedFaces = new Dictionary<int, int> { [0] = 13 },
+        }), "unsupported-construct", "paint");
     }
 
     [Fact]

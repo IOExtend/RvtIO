@@ -263,6 +263,57 @@ public class FamilyEmptyContentTests
         AssertRefused(records.Add(new FamilyReferrer(87, "SketchPlane", "OnDatumPlaneRef.OneElementMovablePlaneRef.m_datumPlaneId", 82)), "84");
     }
 
+    // A group 70 of a drawing of the views and of an instance: a sketch 81 of no form, its lines 83 and 85, its sketch plane
+    // 87 and a dimension 84 between the lines, and a dimension 62 with a label from a plane to the line 83.
+    private static FamilyRecords Grouped(int plane = 9, bool shown = false)
+    {
+        var records = Between(With([Placed(Instance) with { Shown = shown }],
+            SyntheticFamily.Linear(62, 0, 8, [(plane, 0, -1), (83, 0, -1)], [0], [100], [3]),
+            SyntheticFamily.Linear(84, 0, 8, [(83, 0, -1), (85, 0, -1)], [0], [-1], [1])));
+        FamilyReferrer Held(int member, string className) => new(member, className, "ElementGroupMembership.GroupMembership.m_groupId", 70);
+        records = records with
+        {
+            Lines = [.. records.Lines, new(83, 81, true, [0, 0, 0], [0, 1, 0]), new(85, 81, true, [1, 0, 0], [1, 1, 0])],
+            Referrers = [.. records.Referrers, new(87, "SketchPlane", "SketchPlane.m_userId", 81),
+                new(81, "VarSketch", "Sketch.m_sketchPlaneId", 87), new(62, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 83),
+                Held(Instance, "FamilyInstance"), Held(81, "VarSketch"), Held(83, "CurveElem"), Held(84, "LinearDimString"),
+                Held(85, "CurveElem"), Held(87, "SketchPlane"), new(75, "ElementGroupType", "ElementGroupType.m_definingGroupInstId", 70)],
+        };
+        return new[] { Instance, 81, 83, 84, 85, 87 }.Aggregate(records, (all, member) =>
+            all.Add(new FamilyReferrer(70, "ElementGroup", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", member)));
+    }
+
+    // What the group holds together goes with its line, and no type draws any of it: a pinned plane is not carried along.
+    [Fact]
+    public void ADimensionFromAPinnedPlaneToAGroupOfDrawingsMovesNothing() => AssertBuilt(Grouped());
+
+    // The group could carry a plane that nothing else holds. A centre plane that is not pinned does not hold against all.
+    [Theory]
+    [InlineData(10)]
+    [InlineData(1)]
+    public void AGroupMeasuredToAPlaneThatCanMoveIsStillRefused(int plane) => AssertRefused(Grouped(plane), "ElementGroup 70");
+
+    [Fact]
+    public void AGroupThatHoldsAShownInstanceIsStillRefused() => AssertRefused(Grouped(shown: true), "ElementGroup 70");
+
+    // A group cannot stretch as far as two ties along one axis may ask.
+    [Fact]
+    public void AGroupTiedTwiceAlongAnAxisIsStillRefused() => AssertRefused(Grouped()
+        .Add(SyntheticFamily.Linear(63, 0, 8, [(9, 0, -1), (85, 0, -1)], [0], [101], [4]))
+        .Add(new FamilyReferrer(63, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 85)), "ElementGroup 70");
+
+    [Theory]
+    // the group holds a form as well; a form stands on a line of it; its sketch is that of a form; its sketch plane is that of
+    // another sketch too; another group holds it, which can hold what the family shows; a dimension measures the group
+    [InlineData(70, "ElementGroup", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", SyntheticFamily.Extrusion)]
+    [InlineData(50, "ExtrusionElem", "ElementPlaneRef.m_elemId", 83)]
+    [InlineData(81, "VarSketch", "SketchBase.m_userId", 80)]
+    [InlineData(87, "SketchPlane", "SketchPlane.m_userId", 40)]
+    [InlineData(71, "ElementGroup", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 70)]
+    [InlineData(90, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 70)]
+    public void AGroupThatTouchesTheShapeIsStillRefused(int record, string className, string field, int target) =>
+        AssertRefused(Grouped().Add(new FamilyReferrer(record, className, field, target)), "ElementGroup 70");
+
     // The instance goes where the plane it stands on goes, and so would what it is locked to.
     [Theory]
     [InlineData(true)]

@@ -9,6 +9,40 @@ public class PageCodecTests
     private const int PageData = PagedGzipStream.PageDataLength;
     private const int PageStride = PagedGzipStream.PageStride;
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(43)]
+    [InlineData(44)]
+    [InlineData(PageData - 1)]
+    [InlineData(PageData)]
+    [InlineData(PageData + 1)]
+    [InlineData(2 * PageData + 173)]
+    public void PagedOutputMatchesTheArrayEncoder(int length)
+    {
+        byte[] content = Random(length, 123);
+        byte[] expected = PageCodec.EncodePadded(content);
+        using var destination = new MemoryStream();
+        using var output = new PageCodec.PagedOutput(destination);
+        for (int offset = 0; offset < content.Length; offset += 313)
+            output.Write(content.AsSpan(offset, Math.Min(313, content.Length - offset)));
+        var entry = output.Finish();
+
+        Assert.Equal(expected, destination.ToArray());
+        Assert.Equal(expected.Length, entry.Length);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(expected)), entry.Sha256);
+        Assert.Equal(PageCodec.Verify(expected), PageCodec.VerifyStream(destination));
+    }
+
+    [Fact]
+    public void VerifyStreamReportsTheFirstCorruptFullPage()
+    {
+        byte[] stored = PageCodec.EncodePadded(Random(3 * PageData, 123));
+        stored[PageStride + 32] ^= 1;
+        using var stream = new MemoryStream(stored, writable: false);
+
+        Assert.Equal(new PageCheck(PageCheckStatus.BadPage, 1), PageCodec.VerifyStream(stream));
+    }
+
     private static byte[] Random(int length, int seed)
     {
         var data = new byte[length];

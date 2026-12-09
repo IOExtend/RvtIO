@@ -625,7 +625,8 @@ internal sealed class SolarStudyOverlay
             double horizon = Horizon(dec, 0);
             if (!(horizon > 0 && horizon < Math.PI)) return;
             var rise = ProjectSun(dec, -horizon, 1.07f);
-            var culture = russian ? CultureInfo.GetCultureInfo("ru-RU") : CultureInfo.GetCultureInfo("en-US");
+            // The invariant month names are the English ones, and globalization-invariant mode has no named cultures.
+            var culture = russian ? CultureInfo.GetCultureInfo("ru-RU") : CultureInfo.InvariantCulture;
             page.DrawStyledText(day.ToString(russian ? "d MMMM" : "MMM d", culture), rise.X,
                 rise.Y - Radius * 0.0099, TextSize(0.03945), PdfTextAlignment.Left, 0, false, ink);
         }

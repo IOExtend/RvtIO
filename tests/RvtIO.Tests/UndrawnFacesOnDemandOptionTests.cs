@@ -676,7 +676,7 @@ public class UndrawnFacesOnDemandOptionTests
         Assert.Equal(0, state.UndrawnFaces.Left.Value);
     }
 
-    /// <summary>A file read by its own class schema builds no element from a record outside the element table: the block of
+    /// <summary>A project read by its own class schema builds no element from a record outside the element table: the block of
     /// such an owner gives up its faces, and no geometry is made for an element that will not be. A definition that is a
     /// block alone is built, and gets its geometry.</summary>
     [Fact]

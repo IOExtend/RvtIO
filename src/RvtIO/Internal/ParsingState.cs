@@ -36,6 +36,14 @@ internal class ParsingState : JsonReadFacts
     /// (<see cref="Meshes.ElementMeshOptions.SmoothFamilySurfaces"/>).</summary>
     internal bool KeepSurfaces { get; init; }
 
+    /// <summary>Set for a family file of 32-bit element ids that is read in the <see cref="R22View"/>.</summary>
+    internal bool RewrittenFamily { get; init; }
+
+    /// <summary>Whether elements are built for the records outside the element table. A file read by its own class schema
+    /// has the elements of its table only; a <see cref="RewrittenFamily"/> builds the rest too, apart from the elements it
+    /// lists (<see cref="Model.RevitFileInfo.LoadedFamilyElements"/>).</summary>
+    internal bool BuildsRecordsOutsideTheTable => WideSchema == null || RewrittenFamily;
+
     /// <summary>Set with <see cref="RvtReaderOptions.UndrawnFacesOnDemand"/>: a decoded block remembers where its bytes lie until
     /// <see cref="UndrawnFaces"/> is chosen.</summary>
     internal bool KeepBlockSources { get; init; }

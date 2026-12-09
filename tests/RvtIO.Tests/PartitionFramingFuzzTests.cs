@@ -100,6 +100,116 @@ public class PartitionFramingFuzzTests
     }
 
     [Fact]
+    public void Walk_StreamReadsPageSizedRangesAndChecksTailsAfterTheTerminal()
+    {
+        byte[] raw = PaddedLargeStream();
+        byte[] body = RandomBytes(2 * PagedGzipStream.PageDataLength, 42);
+        using var stored = new PageSizedReads(raw);
+        var channels = new List<int>();
+        Assert.True(PartitionFraming.WalkStream(stored, FramingTags(), 4, record =>
+        {
+            Assert.Equal(1001ul, record.Owner);
+            Assert.True(body.AsSpan().SequenceEqual(record.Body.Span));
+            channels.Add(record.Channel);
+        }, out var failure, out _), failure);
+        Assert.Equal(new[] { 101, 102, 103 }, channels);
+
+        raw[TailOffsets(raw.Length)[^1] + 1] = 1;
+        Assert.False(PartitionFraming.WalkStream(stored, FramingTags(), 4, _ => { }, out failure, out _));
+        Assert.Equal("page-framing", failure);
+    }
+
+    [Fact]
+    public void WalkStream_ReusesTheBorrowedChainBuffer()
+    {
+        using var input = new PageSizedReads(WithTails(LargePayload()));
+        using var chain = new MemoryStream();
+        chain.WriteByte(42);
+        Assert.True(PartitionFraming.WalkStream(input, FramingTags(), 4, _ => { }, out var failure, out _,
+            chainBuffer: chain), failure);
+        byte[] first = chain.GetBuffer();
+        Assert.NotEmpty(first);
+
+        int records = 0;
+        Assert.True(PartitionFraming.WalkStream(input, FramingTags(), 4, _ => records++, out failure, out _,
+            chainBuffer: chain), failure);
+        Assert.Equal(3, records);
+        Assert.Same(first, chain.GetBuffer());
+    }
+
+    [Fact]
+    public void VerifyStreamRecords_BuffersPhysicalPagesWithoutChangingTheirOrderOrBytes()
+    {
+        byte[] raw = WithTails(Padded(LargePayload(), 33 * PagedGzipStream.PageDataLength + 700));
+        using var control = new MeasuredReads(raw);
+        using var buffered = new MeasuredReads(raw);
+
+        Verify(control, bufferPages: false);
+        Verify(buffered, bufferPages: true);
+        Assert.Equal(34, control.ReadCalls);
+        Assert.Equal(3, buffered.ReadCalls);
+
+        void Verify(MeasuredReads input, bool bufferPages)
+        {
+            int next = 0;
+            Assert.True(PartitionFraming.VerifyStreamRecords(input, FramingTags(), 4, out var failure,
+                (page, index) =>
+                {
+                    Assert.Equal(next / PagedGzipStream.PageStride, index);
+                    Assert.True(raw.AsSpan(next, Math.Min(PagedGzipStream.PageStride, raw.Length - next))
+                        .SequenceEqual(page.Span));
+                    next += page.Length;
+                }, bufferPages: bufferPages), failure);
+            Assert.Equal(raw.Length, next);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WalkStream_BufferedReadsStillCheckTailsAfterTheTerminal(bool rejectReadAhead)
+    {
+        byte[] raw = PaddedLargeStream();
+        using var input = new MeasuredReads(raw, rejectReadAhead);
+        int records = 0;
+        Assert.True(PartitionFraming.WalkStream(input, FramingTags(), 4, _ => records++, out var failure, out _,
+            bufferPages: true), failure);
+        Assert.Equal(3, records);
+        Assert.Equal(rejectReadAhead, input.RejectedReads > 0);
+
+        raw[TailOffsets(raw.Length)[^1] + 1] = 1;
+        Assert.False(PartitionFraming.WalkStream(input, FramingTags(), 4, _ => { }, out failure, out _,
+            bufferPages: true));
+        Assert.Equal("page-framing", failure);
+    }
+
+    private sealed class MeasuredReads(byte[] bytes, bool rejectReadAhead = false) : MemoryStream(bytes, writable: false)
+    {
+        internal int ReadCalls { get; private set; }
+        internal int RejectedReads { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (rejectReadAhead && buffer.Length > PagedGzipStream.PageStride)
+            {
+                RejectedReads++;
+                throw new IOException("This stream rejects reads larger than a physical page.");
+            }
+            ReadCalls++;
+            return base.Read(buffer);
+        }
+    }
+
+    private sealed class PageSizedReads(byte[] bytes) : MemoryStream(bytes, writable: false)
+    {
+        public override int Read(Span<byte> buffer)
+        {
+            Assert.InRange(buffer.Length, 1, PagedGzipStream.PageStride);
+            return base.Read(buffer);
+        }
+    }
+
+    [Fact]
     public void Walk_ChecksTheTagOfEveryPageTailBeforeItReadsARecord()
     {
         byte[] clean = PaddedLargeStream();

@@ -11,6 +11,11 @@
     <NoWarn>$(NoWarn);CS1573</NoWarn>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(RvtIOExactZlibHeaders)' != ''">
+    <DefineConstants>$(DefineConstants);RVTIO_EXACT_ZLIB</DefineConstants>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(BuildNativeCoreOnly)' == 'true'">
     <IsPackable>false</IsPackable>
   </PropertyGroup>
@@ -23,6 +28,7 @@
     <InternalsVisibleTo Include="RvtIO.Tests" />
     <InternalsVisibleTo Include="RvtIO.Cli" />
     <InternalsVisibleTo Include="RvtIO.RootProbe" />
+    <InternalsVisibleTo Include="IOExtend.Operations" Condition="'$(IOExtendParallelDowngradeGzip)' == 'true' or '$(IOExtendDowngradePayloadCache)' == 'true' or '$(IOExtendParallelDowngradeRecords)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup>
@@ -44,6 +50,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
     <PackageReference Include="OpenMcdf" />
     <PackageReference Include="SharpZipLib" />
   </ItemGroup>

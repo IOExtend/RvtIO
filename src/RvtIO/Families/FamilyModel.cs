@@ -40,7 +40,12 @@ internal readonly record struct FamilyArcSegment(int CenterU, int CenterV, int R
 /// </summary>
 internal sealed record FamilyExtrusion(int ElementId, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, int Axis, int Start,
     int End, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId, long? VisibilityParameterId,
-    IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null);
+    IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
+{
+    /// <summary>The faces painted over the material that <c>MaterialParameterId</c> gives; null when no parameter gives one or
+    /// no face is painted.</summary>
+    public IReadOnlyDictionary<FamilyFaceKey, int>? Paint { get; init; }
+}
 
 /// <summary>
 /// A whole turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
@@ -53,12 +58,63 @@ internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyLi
     int AxisPosition, int PlanePosition, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId,
     long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null);
 
+/// <summary>The way a segment of the path of a sweep runs: along the axis <c>Axis</c>, with it (1) or against it (-1).</summary>
+internal readonly record struct FamilyStep(int Axis, int Way);
+
+/// <summary>Two corners of a profile that no join of its sketch makes one: a type where they part has no closed profile.</summary>
+internal readonly record struct FamilyGap(FamilyVertex First, FamilyVertex Second);
+
 /// <summary>
-/// A combination of forms: the shape of the family is that of the extrusions and revolutions <c>Members</c> names, which are
-/// all solid and always shown, and which no other combination holds. Its faces are those of its members, whole: the union
-/// is not trimmed where they overlap.
+/// The one arc of a path of a sweep that is the whole path and turns through an angle the type gives: <c>Radius</c> and
+/// <c>Angle</c> (in radians) are the variables of its radius and of the angle, and <c>Centre</c> is the direction from where
+/// the profile stands to the centre of the arc, along an axis of the plane of the path. The path then holds one corner, where the
+/// profile stands, and one step, the way the path leaves it.
 /// </summary>
-internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Members);
+internal readonly record struct FamilyTurn(int Radius, int Angle, FamilyStep Centre);
+
+/// <summary>
+/// A sweep of closed loops of straight lines and arcs along a path of straight segments in the plane across the axis
+/// <c>Normal</c>, each along another of its axes than the one before, which meet at mitres. <c>Path</c> holds the corners of
+/// the path: segment i runs from corner i to the next one (the first again in a <c>Closed</c> path) the way <c>Steps[i]</c>
+/// says. The loops are drawn on the segment <c>On</c>, in the plane across it; the component along its axis is not used. A
+/// point of a profile keeps its distance from each segment to the side of it the profile plane has it on, and its coordinate
+/// along <c>Normal</c>. <c>Arcs</c> is as that of an extrusion. A corner of an open path may be rounded by a quarter arc that is
+/// tangent to both its legs: <c>Bends[i]</c> is the variable of its radius for corner i, or -1 for a corner without one (the list
+/// is empty for a path without arcs). The corner is then where the two legs would meet, and each leg ends that radius short of
+/// it; a leg of the path that is no line of the file (before an arc that starts the path, after one that ends it, between two arcs)
+/// is the rest of the way to that corner, which the radius uses up.
+/// </summary>
+internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<FamilyVertex> Path, IReadOnlyList<FamilyStep> Steps,
+    bool Closed, int On, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, long? MaterialParameterId, long? VisibilityParameterId,
+    IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
+{
+    public IReadOnlyList<FamilyGap> Gaps { get; init; } = [];
+
+    public IReadOnlyList<int> Bends { get; init; } = [];
+
+    /// <summary>Set for a path that is one arc of any angle (<c>Path</c> and <c>Steps</c> then hold its one corner and one step).</summary>
+    public FamilyTurn? Turn { get; init; }
+
+    /// <summary>How far each arc of the path turns in one division, in radians: the arc that is the whole path first, then the arcs
+    /// round the corners in order. An arc is cut in as many divisions of its step as it takes to turn through its angle; the file says
+    /// the step (see <see cref="FamilySweepBuilder"/>), and an arc that has none is cut in divisions of 22.5 degrees.</summary>
+    public IReadOnlyList<double> RingSteps { get; init; } = [];
+
+    /// <summary>Set when the file stores the end faces of an open path looking into the solid, both of them (see
+    /// <see cref="FamilySweepBuilder"/>); they are then built so, in every type.</summary>
+    public bool CapsTurned { get; init; }
+}
+
+/// <summary>
+/// A combination of forms: the shape of the family is that of the extrusions, revolutions and sweeps <c>Members</c> names, which
+/// are always shown with it, and which no other combination holds. Without voids its faces are those of its members, whole: the
+/// union is not trimmed where they overlap. With <c>Voids</c>, the members that are cut out, its shape is the union of the
+/// others less the union of those (see <see cref="FamilyCombine"/>).
+/// </summary>
+internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Members)
+{
+    public IReadOnlyList<int> Voids { get; init; } = [];
+}
 
 /// <summary>
 /// A family loaded into the family and placed in it. <c>Origin</c> holds the variables of the three coordinates of the point
@@ -75,9 +131,19 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 {
     public IReadOnlyList<FamilyRevolution> Revolutions { get; init; } = [];
 
+    public IReadOnlyList<FamilySweep> Sweeps { get; init; } = [];
+
     public IReadOnlyList<FamilyCombination> Combinations { get; init; } = [];
 
     public IReadOnlyList<FamilyPlacement> Placements { get; init; } = [];
+
+    /// <summary>The forms no type draws that relations name (voids, forms not shown at the Fine detail level): their variables
+    /// take part in the relations, and nothing but the saved state looks at them.</summary>
+    public IReadOnlyList<FamilyExtrusion> UnseenExtrusions { get; init; } = [];
+
+    public IReadOnlyList<FamilyRevolution> UnseenRevolutions { get; init; } = [];
+
+    public IReadOnlyList<FamilySweep> UnseenSweeps { get; init; } = [];
 }
 
 /// <summary>The value of every variable for one type, or why there is none.</summary>

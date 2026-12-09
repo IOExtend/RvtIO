@@ -65,6 +65,21 @@ public sealed class FamilyTypeTableTests
         Assert.All(lengths, p => Assert.Equal(304.8, p.ConversionFactor));
     }
 
+    [Theory]
+    [InlineData(BuiltInParameter.FAMILY_THICKNESS_PARAM)]
+    [InlineData(BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM)]
+    [InlineData(BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM)]
+    public void ThicknessAndRoughSizesAreLengthsOfEachType(BuiltInParameter builtIn)
+    {
+        var number = StandaloneFamilyParameterTests.BuiltInNumber.Elevation with { Id = (int)builtIn };
+        var types = Open(s => s.CreateSource(number: number)).FamilyTypes!;
+
+        var sizes = types.Types.Select(t => Of(t, (int)builtIn)).ToArray();
+        Assert.All(sizes, p => Assert.Equal(StorageType.Double, p.StorageType));
+        Assert.Equal([number.A, number.B], sizes.Select(p => (double)p.Value!));
+        Assert.All(sizes, p => Assert.Equal("mm", p.UnitSymbol));
+    }
+
     [Fact]
     public void WideIdsAreTheElementKeys()
     {

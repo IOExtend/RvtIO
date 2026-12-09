@@ -24,8 +24,9 @@ internal static class FamilyTypeProgram
         var model = prepared.Model!;
         var nested = prepared.Nested ?? new Dictionary<int, NestedPlacementState>();
         var shapes = nested.Values.Select(state => state.Shape).Distinct().ToList();
-        var forms = model.Extrusions.Select(extrusion => (extrusion.MaterialParameterId, extrusion.VisibilityParameterId))
-            .Concat(model.Revolutions.Select(revolution => (revolution.MaterialParameterId, revolution.VisibilityParameterId)))
+        var forms = model.Extrusions.Select(form => (form.ElementId, form.MaterialParameterId, form.VisibilityParameterId))
+            .Concat(model.Revolutions.Select(form => (form.ElementId, form.MaterialParameterId, form.VisibilityParameterId)))
+            .Concat(model.Sweeps.Select(form => (form.ElementId, form.MaterialParameterId, form.VisibilityParameterId)))
             .ToList();
         // The parameters of the host a page reads.
         var read = model.Equations.Select(equation => equation.ParameterId)
@@ -33,20 +34,24 @@ internal static class FamilyTypeProgram
             .Concat(model.Placements.Select(placement => placement.VisibilityParameterId))
             .OfType<long>().Distinct().Order().ToList();
 
-        // The stored face of each face of a form: the material it has without a parameter, and what gives it one without its own.
+        // The stored face of each face of a form: the material it has without a parameter or the paint no parameter changes, and
+        // what gives it one without its own.
         var extrusions = model.Extrusions.ToDictionary(extrusion => extrusion.ElementId);
+        var finishes = forms.ToDictionary(form => form.ElementId, form => form.MaterialParameterId);
         var faces = prepared.Faces!.Select(pair =>
         {
             var ((element, key), held) = (pair.Key, pair.Value);
             bool extruded = extrusions.TryGetValue(element, out var extrusion);
-            int own = extruded ? extrusion!.Materials.GetValueOrDefault(key) : Math.Max(held.RenderStyleId ?? 0, 0);
+            int paint = 0;
+            bool painted = extruded && extrusion!.Paint?.TryGetValue(key, out paint) == true;
+            int own = painted ? paint
+                : extruded ? extrusion!.Materials.GetValueOrDefault(key) : Math.Max(held.RenderStyleId ?? 0, 0);
             int fallback = materialOf(new GeoFace([0, 0, 0], [0, 0, 1])
             {
                 GeometryStyle = held.GeometryStyle, NestedRenderStyleId = held.NestedRenderStyleId,
             });
-            long? parameter = extruded ? extrusion!.MaterialParameterId
-                : model.Revolutions.Single(revolution => revolution.ElementId == element).MaterialParameterId;
-            return (Element: element, Key: key, Own: own, Fallback: fallback, Parameter: parameter);
+            return (Element: element, Key: key, Own: own, Fallback: fallback, Painted: painted,
+                Parameter: painted ? null : finishes[element]);
         }).ToList();
         var candidates = faces.SelectMany(face => face.Parameter is long parameter
                 ? types.Where(values => values.ContainsKey(parameter)).Select(values => (int)values[parameter])
@@ -76,7 +81,9 @@ internal static class FamilyTypeProgram
             foreach (var element in faces.GroupBy(face => face.Element))
             {
                 json.WriteStartObject(Id(element.Key));
-                foreach (var face in element) Integers(Key(face.Key), [face.Own, face.Fallback]);
+                // A third number marks a painted face.
+                foreach (var face in element)
+                    Integers(Key(face.Key), face.Painted ? [face.Own, face.Fallback, 1] : [face.Own, face.Fallback]);
                 json.WriteEndObject();
             }
             json.WriteEndObject();
@@ -188,22 +195,23 @@ internal static class FamilyTypeProgram
                 static ReadOnlySpan<byte> Singles(double[] values, double scale) =>
                     MemoryMarshal.AsBytes<float>(Array.ConvertAll(values, value => (float)(value * scale)));
             }
+            void Corners(IEnumerable<FamilyVertex> vertices)
+            {
+                json.WriteStartArray();
+                foreach (var vertex in vertices)
+                {
+                    json.WriteStartArray();
+                    json.WriteNumberValue(vertex.X);
+                    json.WriteNumberValue(vertex.Y);
+                    json.WriteNumberValue(vertex.Z);
+                    json.WriteEndArray();
+                }
+                json.WriteEndArray();
+            }
             void Loops(IReadOnlyList<IReadOnlyList<FamilyVertex>> loops)
             {
                 json.WriteStartArray("loops");
-                foreach (var loop in loops)
-                {
-                    json.WriteStartArray();
-                    foreach (var vertex in loop)
-                    {
-                        json.WriteStartArray();
-                        json.WriteNumberValue(vertex.X);
-                        json.WriteNumberValue(vertex.Y);
-                        json.WriteNumberValue(vertex.Z);
-                        json.WriteEndArray();
-                    }
-                    json.WriteEndArray();
-                }
+                foreach (var loop in loops) Corners(loop);
                 json.WriteEndArray();
             }
             void Arcs(IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs)
@@ -295,12 +303,58 @@ internal static class FamilyTypeProgram
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
+                json.WriteStartArray("sweeps");
+                foreach (var sweep in written.Sweeps)
+                {
+                    json.WriteStartObject();
+                    json.WriteNumber("id", sweep.ElementId);
+                    json.WriteNumber("normal", sweep.Normal);
+                    json.WritePropertyName("path");
+                    Corners(sweep.Path);
+                    json.WriteStartArray("steps");
+                    foreach (var step in sweep.Steps)
+                    {
+                        json.WriteStartArray();
+                        json.WriteNumberValue(step.Axis);
+                        json.WriteNumberValue(step.Way);
+                        json.WriteEndArray();
+                    }
+                    json.WriteEndArray();
+                    json.WriteBoolean("closed", sweep.Closed);
+                    json.WriteNumber("on", sweep.On);
+                    Loops(sweep.Loops);
+                    Arcs(sweep.Arcs);
+                    json.WriteStartArray("gaps");
+                    foreach (var gap in sweep.Gaps) Corners([gap.First, gap.Second]);
+                    json.WriteEndArray();
+                    Integers("bends", sweep.Bends.Select(radius => (long)radius));
+                    json.WriteStartArray("ringSteps");
+                    foreach (double step in sweep.RingSteps) Number(null, step);
+                    json.WriteEndArray();
+                    json.WriteBoolean("capsTurned", sweep.CapsTurned);
+                    if (sweep.Turn is { } turn)
+                    {
+                        json.WriteStartObject("turn");
+                        json.WriteNumber("radius", turn.Radius);
+                        json.WriteNumber("angle", turn.Angle);
+                        json.WriteStartArray("centre");
+                        json.WriteNumberValue(turn.Centre.Axis);
+                        json.WriteNumberValue(turn.Centre.Way);
+                        json.WriteEndArray();
+                        json.WriteEndObject();
+                    }
+                    Optional("material", sweep.MaterialParameterId);
+                    Optional("visibility", sweep.VisibilityParameterId);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
                 json.WriteStartArray("combinations");
                 foreach (var combination in written.Combinations)
                 {
                     json.WriteStartObject();
                     json.WriteNumber("id", combination.ElementId);
                     Integers("members", combination.Members.Select(id => (long)id));
+                    Integers("voids", combination.Voids.Select(id => (long)id));
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
