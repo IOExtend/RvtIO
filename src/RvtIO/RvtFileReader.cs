@@ -145,7 +145,7 @@ public partial class RvtFileReader
                 r22View: false, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
                 projectInfo, transmissionData, episodeTable, elemRecHistories, elemRecOwners, tfSchemas, ownPartitionWallParts,
                 staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, projectElementsOnly,
-                keepSurfaces: familyOwnerId != null);
+                familyDocument: familyOwnerId != null);
             wideInfo.IsStandaloneFamily = isStandaloneFamily;
             wideInfo.FamilyOwnerId = familyOwnerId;
             WideModel = wideInfo;
@@ -176,9 +176,10 @@ public partial class RvtFileReader
             r22View, partitionStreams, framedStreams, wideSchema, elemTable, elemWorksets, fileMetadata,
             projectInfo, transmissionData, episodeTable, elemRecHistories, elemRecOwners, tfSchemas, ownPartitionWallParts,
             staleCopiesRemoved, routing, elemTableIsExact, previewBase64, previewMime, diag, LogPhase, ids, projectElementsOnly,
-            keepSurfaces: familyOwnerId != null, progress);
+            familyDocument: familyOwnerId != null, progress);
         rvtInfo.IsStandaloneFamily = isStandaloneFamily;
         rvtInfo.FamilyOwnerId = familyOwnerId;
+        rvtInfo.FineCircularEdges = state.FineCircularEdges;
         if (!releasePartitions) storage = ExtensibleStorageReader.Read(root, elemTableIsExact, framedStreams);
         storage?.Apply(rvtInfo);
         if (owner is long familyId) rvtInfo.Family = FamilyRecordReader.Read(root, rvtInfo, ids, familyId, routing.Current);
@@ -250,7 +251,7 @@ public partial class RvtFileReader
         Action<string> LogPhase,
         ElementIdMap? ids,
         bool projectElementsOnly,
-        bool keepSurfaces,
+        bool familyDocument,
         IProgress<RvtReadProgress>? progress = null)
     {
         if (ids != null && !r22View)
@@ -265,7 +266,8 @@ public partial class RvtFileReader
             PlacedFaces = _options.PlacedFacesOnDemand ? new() : null,
             ShareEqualVertices = _options.ShareEqualVertices,
             FineCircularEdges = _options.FineCircularEdges,
-            KeepSurfaces = keepSurfaces,
+            KeepSurfaces = familyDocument,
+            RewrittenFamily = familyDocument && r22View && WideElementRecords.IdWidth(wideSchema!) == sizeof(int),
             KeepBlockSources = _options.UndrawnFacesOnDemand,
             // Without the measures at the other detail levels nothing but the placements reads a block again.
             UndrawnFaces = _options.UndrawnFacesOnDemand ? new() { LeaveBlocks = !_options.DetailLevelQuantities } : null,
@@ -930,9 +932,9 @@ public partial class RvtFileReader
         PrePropagateBipDoubles(state, diag);
 
         LogPhase("Parameter keys remapped");
-        // a file with 64-bit ids lists the elements of its element table only (the record and stream heuristics also find ids of the
-        // loaded families' own documents)
-        var extraRecordIds = state.WideSchema != null ? new List<uint>() : state.Records.Keys
+        // of the releases other than 2022 a file lists the elements of its element table only (the record and stream heuristics
+        // also find ids of the loaded families' own documents); a family of 32-bit ids in the 2022 layout builds the others apart
+        var extraRecordIds = !state.BuildsRecordsOutsideTheTable ? new List<uint>() : state.Records.Keys
             .Where(k => !state.ElemTable.ContainsKey(k))
             .OrderBy(k => k).ToList();
 
@@ -964,7 +966,7 @@ public partial class RvtFileReader
                 state.BuiltWithoutDecodedGeometry = undecoded.Count(id => !leftOut.Contains(id));
         }
         else
-            BuildOrderedElements(extraRecordIds.Count, rvtInfo.Elements,
+            BuildOrderedElements(extraRecordIds.Count, state.RewrittenFamily ? rvtInfo.LoadedFamilyElements = [] : rvtInfo.Elements,
                 (index, parameterIds) => ElementBuilder.CreateDiscoveredElement(extraRecordIds[index], state, parameterIds));
         LogPhase("Discovered elements built");
 
@@ -1058,6 +1060,11 @@ public partial class RvtFileReader
         };
         var elementsById = ElementBuilder.PostProcess(rvtInfo, state, diag, releaseExportData: releasePartitions,
             releaseDecodedGeometry: releaseReaderState, detailLevelQuantities: _options.DetailLevelQuantities);
+        // The elements of the loaded families are processed among themselves, after the listed ones: they get what the family
+        // types are computed from (whether a form is visible, say), and the rules over all elements do not see them with the rest.
+        if (rvtInfo.LoadedFamilyElements is { } loaded)
+            ElementBuilder.PostProcess(new RevitFileInfo { Metadata = rvtInfo.Metadata, Elements = [.. loaded] }, state,
+                detailLevelQuantities: false);
         ReadFamilyAnnotations(rvtInfo, state, readFrames);
         ReadSpanDirectionLegends(rvtInfo, state, readFrames, root);
         ReadCircularAnnotations(rvtInfo, state, readFrames);

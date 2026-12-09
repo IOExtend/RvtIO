@@ -53,6 +53,9 @@ internal sealed class FamilyFormulas
     /// <summary>The size tables of the document.</summary>
     internal IReadOnlyList<SizeTable> Tables { get; }
 
+    /// <summary>Whether the document has the parameter.</summary>
+    internal bool Defines(long id) => _rows.ContainsKey(id);
+
     /// <summary>The parameters a formula gives the value of.</summary>
     internal IReadOnlySet<long> Driven => _rows.Values.Where(row => row.Formula != null).Select(row => row.Id).ToHashSet();
 

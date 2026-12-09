@@ -40,7 +40,12 @@ internal readonly record struct FamilyArcSegment(int CenterU, int CenterV, int R
 /// </summary>
 internal sealed record FamilyExtrusion(int ElementId, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, int Axis, int Start,
     int End, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId, long? VisibilityParameterId,
-    IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null);
+    IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
+{
+    /// <summary>The faces painted over the material that <c>MaterialParameterId</c> gives; null when no parameter gives one or
+    /// no face is painted.</summary>
+    public IReadOnlyDictionary<FamilyFaceKey, int>? Paint { get; init; }
+}
 
 /// <summary>
 /// A whole turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
