@@ -6,6 +6,8 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
 ### Added
 
 - Close the ducts and other solids of categories Revit never cuts where the section box of a saved 3D view cuts through
