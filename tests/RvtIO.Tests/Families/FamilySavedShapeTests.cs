@@ -1,0 +1,92 @@
+using RvtIO.Families;
+using RvtIO.Meshes;
+using RvtIO.Model;
+using Xunit;
+
+namespace RvtIO.Tests.Families;
+
+/// <summary>A family whose types differ in nothing that shapes it has the shape the file stores in every type.</summary>
+public class FamilySavedShapeTests
+{
+    [Theory]
+    [InlineData(2, new long[] { 1 }, new long[] { 2 }, new long[0], true)] // what differs is read by nothing
+    [InlineData(2, new long[] { 1, 2 }, new long[] { 2 }, new long[0], false)]
+    [InlineData(2, new long[0], new long[] { 2 }, new long[0], true)] // nothing differs
+    [InlineData(1, new long[0], new long[0], new long[0], false)] // no other type to switch to
+    [InlineData(2, new long[] { 1 }, new long[0], new long[] { 1 }, false)] // a loaded family follows what differs
+    [InlineData(2, new long[] { 1 }, new long[0], new long[] { 2 }, true)]
+    public void TypesShapeAlikeWhenNothingReadsWhatDiffers(int count, long[] differing, long[] used, long[] followed, bool alike) =>
+        Assert.Equal(alike, ElementMeshes.ShapeAlike(Types(count, differing), Records(used, followed)));
+
+    // Where an array takes its count is not established, so anything that differs could be it.
+    [Theory]
+    [InlineData(new long[] { 1 }, false)]
+    [InlineData(new long[0], true)]
+    public void TypesOfAFamilyWithAnArrayDifferInNothing(long[] differing, bool alike) =>
+        Assert.Equal(alike, ElementMeshes.ShapeAlike(Types(2, differing), Records([], []) with { HasArrays = true }));
+
+    private static RvtFamilyTypes Types(int count, long[] differing)
+    {
+        static RvtFamilyType Type(string name) => new(name, [new Parameter { Id = 1 }, new Parameter { Id = 2 }]);
+        return new(0, new[] { Type("a"), Type("b") }.Take(count).ToArray())
+        {
+            StoredAlike = new long[] { 1, 2 }.Except(differing).ToHashSet(),
+        };
+    }
+
+    private static FamilyRecords Records(long[] used, long[] followed)
+    {
+        var symbol = new FamilySymbolRecord(10, 20, [.. followed.Select(id => new FamilyAssociation(10, 30, id))],
+            new Dictionary<int, FamilyLocalPlane>());
+        return new([], [], [], [], [], [], [], [], new HashSet<long>(), [], Symbols: [symbol]) { UsedParameters = used.ToHashSet() };
+    }
+
+    // The fixture has a curve no type computes, and types that differ only in what a schedule lists.
+    [SkippableFact]
+    public void TypesThatDifferInDataOnlyAreTheSavedShape()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/data-only-types.rfa"), new RvtReaderOptions { R22Layout = true });
+        var types = document.RawData.Family!.Types!;
+
+        var shapes = Enumerable.Range(0, types.Types.Count)
+            .Select(index => ElementMeshes.ComputeFamilyType(document, index)).ToList();
+
+        Assert.True(types.Types.Count > 1);
+        Assert.All(shapes, shape => Assert.Null(shape.Refusal));
+        var saved = Points(shapes[types.CurrentIndex]);
+        Assert.NotEmpty(saved);
+        Assert.All(shapes, shape => Assert.Equal(saved, Points(shape)));
+        var drawn = ElementMeshes.Extract(document).Elements.SelectMany(element => element.Meshes).SelectMany(mesh => mesh.Positions).ToList();
+        Assert.Equal((drawn.Min(), drawn.Max()), (saved.Min(), saved.Max()));
+
+        static List<double> Points(RvtFamilyTypeMeshes shape) =>
+            shape.Elements!.SelectMany(element => element.Meshes).SelectMany(mesh => mesh.Positions).ToList();
+    }
+
+    // Faces read without the stored points of their circles are not cut finer: the cut can open them.
+    [SkippableFact]
+    public void TheSavedShapeIsCutFinerOnlyWhereItsCirclesWereReadWhole()
+    {
+        string path = TestFiles.FindRelative("families/data-only-types.rfa");
+
+        Assert.Equal(Triangles(false, false), Triangles(false, true));
+        Assert.True(Triangles(true, true) > Triangles(true, false));
+
+        int Triangles(bool fine, bool smooth)
+        {
+            var document = RvtDocument.Open(path, new RvtReaderOptions { R22Layout = true, FineCircularEdges = fine });
+            return ElementMeshes.ComputeFamilyType(document, document.FamilyTypes!.CurrentIndex, smooth).Elements!
+                .SelectMany(element => element.Meshes).Sum(mesh => mesh.Indices.Length / 3);
+        }
+    }
+
+    // Its types differ in a size that a dimension gives the family, whose curve is not computed.
+    [SkippableFact]
+    public void TypesThatDifferInASizeStayRefused()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/driven-curve-types.rfa"), new RvtReaderOptions { R22Layout = true });
+
+        Assert.All(Enumerable.Range(0, document.RawData.Family!.Types!.Types.Count),
+            index => Assert.Equal("unsupported-construct", ElementMeshes.ComputeFamilyType(document, index).Refusal?.Code));
+    }
+}

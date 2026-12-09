@@ -1,5 +1,6 @@
 using OpenMcdf;
 using RvtIO.Families;
+using RvtIO.Meshes;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -38,6 +39,45 @@ public class NestedFamilyDocumentTests
         // The host stays what it was: the block 0 read of its own owner.
         Assert.Empty(FamilyRecordReader.Read(root, document.RawData, null, document.FamilyOwnerId!.Value, null).Elements
             .Where(fact => fact.ElementId == KombiGripExtrusion));
+    }
+
+    // A family of Revit 2021 read in the 2022 layout computes the types that show the families loaded into it. The elements it
+    // lists stay those of its table: the many elements of the loaded families would change what the rules over all the
+    // elements make of the host's own ones.
+    [SkippableFact]
+    public void AFamilyOfAnotherReleaseComputesTheTypesOfItsLoadedFamilies()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/loaded-forms-2021.rfa"),
+            new RvtReaderOptions { R22Layout = true });
+
+        Assert.DoesNotContain(document.RawData.Elements, element => element.IsDiscovered);
+        Assert.All(Enumerable.Range(0, document.RawData.Family!.Types!.Types.Count),
+            index => Assert.Null(ElementMeshes.ComputeFamilyType(document, index).Refusal));
+    }
+
+    // A loaded assembly can place only parts without forms, which just schedules list. With the documents of the loaded
+    // families read, an instance of it is known to draw nothing, so it is no gap in the shape.
+    [SkippableFact]
+    public void AnAssemblyOfAnotherReleaseThatDrawsNothingIsNoGap()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/empty-assembly-2021.rfa"),
+            new RvtReaderOptions { R22Layout = true });
+
+        Assert.Empty(ElementMeshes.Extract(document).FamilyGaps);
+    }
+
+    // Of the other releases only that is read so: for a project, a family with 64-bit ids (its records outside the table are
+    // not known to be loaded families' only) and a family read by its own schema nothing outside the table is built.
+    [SkippableTheory]
+    [InlineData("2020/Test_2020.rvt", true)]
+    [InlineData("2025/rac_advanced_sample_family.rfa", true)]
+    [InlineData("families/stray-record-2021.rfa", false)]
+    public void OtherFilesBuildTheElementsOfTheirTableOnly(string file, bool r22Layout)
+    {
+        var info = RvtDocument.Open(TestFiles.FindRelative(file), new RvtReaderOptions { R22Layout = r22Layout }).RawData;
+
+        Assert.Null(info.LoadedFamilyElements);
+        Assert.DoesNotContain(info.Elements, element => element.IsDiscovered);
     }
 
     // The documents of two loaded families can have the same block number, in different partitions. The fixture has such a

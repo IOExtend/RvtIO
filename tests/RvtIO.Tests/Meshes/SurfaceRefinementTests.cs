@@ -137,6 +137,65 @@ public class SurfaceRefinementTests
         Assert.Equal(exact, Volume(triangles), exact * 5e-3);
     }
 
+    // A chamfer is a cone that is nearly flat. Along the normal of such a surface the middle of a long chord lands past the
+    // edge of the patch, and the triangles fold over one another: a cut point is taken between its ends on the surface itself.
+    [Fact]
+    public void ANearlyFlatConeIsCutWithoutFoldingOverItsRims()
+    {
+        var chamfer = ExactSurface.RevolvedLine(O, X, Y, Z, 9, 0, -1, 0.5)!;
+        var faces = Turned(chamfer, (9, 0), (8, 0.5), 6);
+
+        var triangles = Triangles(SurfaceRefinement.Refine(faces));
+
+        Assert.Equal(0, OpenEdges(triangles));
+        Assert.All(triangles.SelectMany(t => t), p => Assert.InRange(p[2], -1e-6, 0.5 + 1e-6));
+        double exact = Math.PI / 3 * 0.5 * (81 + 72 + 64);
+        Assert.Equal(exact, Volume(triangles), exact * 2e-3);
+    }
+
+    // The same for a revolved arc: the belt of a torus beside its top, from 60 to 90 degrees of its profile.
+    [Fact]
+    public void ANearlyFlatBeltOfATorusIsCutWithoutFoldingOverItsRims()
+    {
+        var torus = ExactSurface.RevolvedCircle(O, X, Y, Z, 8, 0, 1)!;
+        double low = Math.Sqrt(3) / 2;
+        var faces = Turned(torus, (8.5, low), (8, 1), 6);
+
+        var triangles = Triangles(SurfaceRefinement.Refine(faces));
+
+        Assert.Equal(0, OpenEdges(triangles));
+        Assert.All(triangles.SelectMany(t => t), p => Assert.InRange(p[2], low - 1e-6, 1 + 1e-6));
+        // The discs of radius 8 + sqrt(1 - h^2) between the two heights.
+        static double Stacked(double h) => 65 * h - h * h * h / 3 + 8 * (h * Math.Sqrt(1 - h * h) + Math.Asin(h));
+        double exact = Math.PI * (Stacked(1) - Stacked(low));
+        Assert.Equal(exact, Volume(triangles), exact * 2e-3);
+    }
+
+    // A flat side can cut a nearly flat cone along chords: the stored patch then has corners off the cone that nothing can put
+    // on it. Points midway on the cone would stand out past those chords and swell the patch.
+    [Fact]
+    public void APatchWithACornerOffItsSurfaceIsNotSwollenByTheCut()
+    {
+        var cone = ExactSurface.RevolvedLine(O, X, Y, Z, 2, 0, 1, 0.2)!;
+        // A quarter of it from radius 2 to 13: the middle of its outer edge is on the chord, and a corner of its inner edge too.
+        double[] low = [2, 0, 0], high = [13, 0, 2.2], middle = [6.5, 6.5, 2.2], far = [0, 13, 2.2], near = [0, Math.Sqrt(2), 0];
+        var patch = Patch(cone, low, high, middle, far, near);
+
+        var refined = SurfaceRefinement.Refine([patch, Patch(null, far, middle, high, [13, 0, 3.2]), Patch(null, near, low, [2, 0, -1])]);
+
+        var cut = refined.Where(face => face.Surface != null).ToList();
+        Assert.True(cut.Count > 1);
+        double stored = Area(Triangles([patch]));
+        Assert.InRange(Area(Triangles(cut)), 0.98 * stored, 1.02 * stored);
+    }
+
+    private static double Area(IEnumerable<double[][]> triangles) => triangles.Sum(t =>
+    {
+        double[] a = [t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]], b = [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]];
+        return Math.Sqrt(Math.Pow(a[1] * b[2] - a[2] * b[1], 2) + Math.Pow(a[2] * b[0] - a[0] * b[2], 2)
+            + Math.Pow(a[0] * b[1] - a[1] * b[0], 2)) / 2;
+    });
+
     // The stored patches can have a corner on the chord of a neighbour, off the surface, that the neighbour does not name (the
     // side of a cylinder split between the corners of its end). Such a corner is put on the surface, and the neighbour takes it.
     [Fact]
@@ -282,13 +341,16 @@ public class SurfaceRefinementTests
     }
 
     // The apex of a cone has no angle about the axis: the straight sides that end there are not cut for the turn of the cone.
-    [Fact]
-    public void TheSidesOfAConeAreNotCutTowardsItsApex()
+    // A file can leave it a hair beside the axis, where its angle would be the noise of its numbers.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e-8)]
+    public void TheSidesOfAConeAreNotCutTowardsItsApex(double beside)
     {
         const double half = Math.PI / 6;
         var cone = ExactSurface.Cone(O, X, Y, Z, half)!;
         double[] Rim(int i) => [Math.Sin(half) * Math.Cos(Math.PI / 3 * i), Math.Sin(half) * Math.Sin(Math.PI / 3 * i), Math.Cos(half)];
-        var faces = Enumerable.Range(0, 6).Select(i => Patch(cone, [0, 0, 0], Rim(i + 1), Rim(i))).ToList();
+        var faces = Enumerable.Range(0, 6).Select(i => Patch(cone, [0, beside, 0], Rim(i + 1), Rim(i))).ToList();
         faces.Add(Flat([.. Enumerable.Range(0, 6).Select(Rim)]));
 
         var triangles = Triangles(SurfaceRefinement.Refine(faces));
