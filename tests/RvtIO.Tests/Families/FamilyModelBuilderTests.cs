@@ -626,6 +626,38 @@ public class FamilyModelBuilderTests
         Assert.Equal(13, materials[new(FamilyFaceKind.Side, 0, 1)]);
     }
 
+    // Paint lies over whatever material an element has, so a material parameter does not take it off a face.
+    [Fact]
+    public void APaintedFaceUnderAMaterialParameterKeepsItsPaint()
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with
+        {
+            PaintedFaces = new Dictionary<int, int> { [3] = 13, [99] = 14 },
+        });
+
+        var bound = Assert.Single(Model(leaf with { Associations = [new(SyntheticFamily.Extrusion, -1002107, 200)] }).Extrusions);
+
+        // Tag 99 is of no face of the form.
+        var (face, paint) = Assert.Single(bound.Paint!);
+        Assert.Equal((new FamilyFaceKey(FamilyFaceKind.Side, 0, 1), 13), (face, paint));
+        // Without a parameter the stored materials already say what each face has.
+        Assert.Null(Assert.Single(Model(leaf).Extrusions).Paint);
+    }
+
+    // Separate loops have an end face each and one key for them all, so paint on one cannot be told from the others.
+    [Fact]
+    public void PaintOnOneOfTheFacesOfAnEndIsRefused()
+    {
+        var leaf = SyntheticFamily.Leaf() with { Associations = [new(SyntheticFamily.Extrusion, -1002107, 200)] };
+
+        AssertRefused(leaf.WithExtrusion(e => e with
+        {
+            FaceHistory = new Dictionary<int, int[]>(e.FaceHistory) { [50] = e.FaceHistory[0] },
+            FaceMaterials = new Dictionary<int, int> { [0] = 13, [50] = 13 },
+            PaintedFaces = new Dictionary<int, int> { [0] = 13 },
+        }), "unsupported-construct", "paint");
+    }
+
     [Fact]
     public void MaterialAndVisibilityParametersAreCarried()
     {

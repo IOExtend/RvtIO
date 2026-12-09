@@ -668,9 +668,11 @@ public static class ElementMeshes
     internal static bool IsShown(long? visibilityParameterId, IReadOnlyDictionary<long, double> values) =>
         visibilityParameterId is not long parameter || values.TryGetValue(parameter, out double value) && value != 0;
 
-    /// <summary>The material of each face in a type: that of the parameter that gives it, else the stored one.</summary>
+    /// <summary>The material of each face in a type: that of the parameter that gives it, unless the face is painted, else
+    /// the stored one.</summary>
     private static Func<FamilyExtrusion, FamilyFaceKey, int> MaterialIn(IReadOnlyDictionary<long, double> values) =>
         (extrusion, key) => extrusion.MaterialParameterId is not long parameter ? extrusion.Materials.GetValueOrDefault(key)
+            : extrusion.Paint != null && extrusion.Paint.TryGetValue(key, out int paint) ? paint
             : values.TryGetValue(parameter, out double material) ? (int)material : 0;
 
     /// <summary>The elements of a family document that are listed (shown or hidden by the saved type), in document order, each

@@ -353,9 +353,18 @@ API between minor releases.
   type when its types differ in no parameter that the family reads: no dimension is labelled with one and none is given to a
   form or to a loaded family. Each type then has the shape the file stores. A family whose types differ in a parameter that
   is read stays refused, and so does one whose stored shape is not whole or that has only one type.
+- A face of an extrusion that is painted over the material a family parameter gives keeps its paint in every type, in the
+  computed shape and in the page; before, such a family failed the comparison with its saved type. Paint on one of several
+  faces at one end of an extrusion is refused as `unsupported-construct`, and a cut through a painted solid is refused as
+  `degenerate-geometry` in a type where the faces of the solid differ in material. Paint on a revolution or a sweep whose
+  material a parameter gives is not read yet.
 
 ### Changed
 
+- The scene of a family file takes the computed meshes of its saved type where that type is computed, with
+  `RvtSceneOptions.FineCircularEdges` or without. More families are computed now, so their scenes can differ from those of
+  version 0.7.0: round forms are cut finer and carry the normals of their surfaces, and the members of a combination without
+  voids are drawn whole, not trimmed where they overlap, so the area and volume of the meshes can differ.
 - `RvtWriteResult.RewrittenRecordCount` also counts the partition records of project elements that a write adds or
   removes (three records, header, element and geometry, per element), not only the replaced records.
 - The `RvtIO` package now depends on `BouncyCastle.Cryptography`, which computes the SHA-256 of written streams with

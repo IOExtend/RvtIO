@@ -113,7 +113,7 @@ internal static class FamilyRelationReader
         "FaceHist.m_keys", "EdgeHistEntry.m_id", "EdgeHist.m_keys",
         "ParamIdPair.m_famParamId", "ParamIdPair.m_elemPropId",
         "Trf.m_3x3", "Trf.m_or", "InstInfoBase.m_symbolId", "FamilyInstance.m_masterSymbolId", "InsertableInst.m_hostId",
-        "FamilySymbol.m_familyId", "Face.m_pSurf",
+        "FamilySymbol.m_familyId", "Face.m_pSurf", "GeomMaterialMarker.m_geomTag",
     ];
 
     /// <summary>The fields read of a sweep besides its references. A schema that lacks one refuses the sweeps that need it, so
@@ -874,7 +874,22 @@ internal static class FamilyRelationReader
                 record.Find("ExtrusionElem.m_alwaysRefPlaneNorm", -1)?.Integer is null or 0 ? null : Frame(plane).Column)
                 ?? throw new Unread($"frame of the sketch plane of {key}");
             return new(key, sketch.Key, start, end, origin, way, host, loops, profile, faces, edges,
-                Materials(elements[key]), Facets(elements[key]));
+                Materials(elements[key]), Facets(elements[key])) { PaintedFaces = Paint(record) };
+        }
+
+        /// <summary>The material each paint mark of a form puts over a face, by the tag of the face; null when it has none.
+        /// Marks that give one face two materials leave it without a known one.</summary>
+        private Dictionary<int, int>? Paint(Record record)
+        {
+            Dictionary<int, int>? paint = null;
+            foreach (int mark in record.Slots.Where(slot => record.SlotClass(slot) == "GeomMaterialMarker"))
+            {
+                int tag = (int)record.Integer("GeomMaterialMarker.m_geomTag", mark);
+                int material = Referenced(record.Integer("GeomMaterialMarker.m_materialId", mark));
+                paint ??= [];
+                paint[tag] = paint.TryGetValue(tag, out int other) && other != material ? int.MinValue : material;
+            }
+            return paint;
         }
 
         /// <summary>A revolution: its sketch, the angles of its sweep, the loops of lines and arcs that are its profile (each
