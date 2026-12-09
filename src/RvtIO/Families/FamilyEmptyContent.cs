@@ -13,6 +13,9 @@ internal static class FamilyEmptyContent
     // Families nest a few levels; a deeper chain is not established.
     private const int MaxDepth = 32;
 
+    // The field of a group that names a member of it.
+    private const string GroupMemberField = "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId";
+
     /// <summary>Whether nothing of the family can be drawn in any type: every element of it is no part of its shape, or is an
     /// instance without geometry of a family that draws nothing. A void counts as drawn: it can cut what the family is placed
     /// in.</summary>
@@ -56,7 +59,7 @@ internal static class FamilyEmptyContent
     {
         // Taken from all the dimensions: one of those left out can be what ties a plane to a pinned one.
         var standing = Standing(records);
-        var placed = PruneInstances(records, standing);
+        var placed = PruneGroups(PruneInstances(records, standing));
         if (records.UndrawnForms is not { Count: > 0 } forms) return placed;
         // A form no type draws that a dimension names carries what that ties: it is computed with its sketches.
         var named = placed.Dimensions.Where(d => !d.OnlyShows).SelectMany(d => d.References).Select(r => r.ElementId).ToHashSet();
@@ -71,12 +74,14 @@ internal static class FamilyEmptyContent
         }, forms.Where(id => !computed.Contains(id)), standing);
     }
 
+    // A level or a pinned plane stays where it is against anything.
+    private static bool Holds(FamilyPlaneRecord plane) => plane.ClassName == "Level" || plane.Pinned;
+
     /// <summary>The planes that stand where they are whatever the parameters are: those that stay
     /// (<see cref="FamilyPlaneRecord.Stays"/>), but for a centre plane or one that defines the origin that dimensions along its
     /// normal tie to a level or a pinned plane, which then holds it.</summary>
     private static HashSet<int> Standing(FamilyRecords records)
     {
-        static bool Holds(FamilyPlaneRecord plane) => plane.ClassName == "Level" || plane.Pinned;
         var tied = new Dictionary<int, int>[] { [], [], [] };
         foreach (var dimension in records.Dimensions.Where(d => !d.OnlyShows))
             if (FamilyModelBuilder.AxisOf(dimension.Axis) is int along)
@@ -111,14 +116,60 @@ internal static class FamilyEmptyContent
                         || r.Field == "SketchPlane.m_userId" && users[r.RecordId].All(own.Contains))
                         changed |= own.Add(r.RecordId);
             }
-            var inside = records.Dimensions.Where(d => own.Contains(d.Id) || d.References.Any(r => own.Contains(r.ElementId))).ToList();
-            var known = own.Concat(inside.Select(d => d.Id)).Append(form).ToHashSet();
-            if (inside.All(d => d.References.All(r => own.Contains(r.ElementId) || standing.Contains(r.ElementId)))
-                && records.Referrers.All(r => !own.Contains(r.TargetId) || known.Contains(r.RecordId)))
+            dropped.UnionWith(DimensionsWithin(records, own, form, standing));
+        }
+        return Without(records, dropped);
+    }
+
+    // What a group can hold besides instances: no type draws any of it.
+    private static readonly HashSet<string> Drawings = ["CurveElem", "VarSketch", "SketchPlane", "LinearDimString", "Alignment"];
+
+    /// <summary>The records without the dimensions of the groups of drawings and of instances no type shows, when nothing else
+    /// reaches into them and at most one dimension along an axis ties each to a level or a pinned plane. What a group holds
+    /// moves together, but such a plane is not carried along.</summary>
+    private static FamilyRecords PruneGroups(FamilyRecords records)
+    {
+        var groups = records.Referrers.Where(r => r is { ClassName: "ElementGroup", Field: GroupMemberField })
+            .ToLookup(r => r.RecordId, r => r.TargetId);
+        if (groups.Count == 0) return records;
+        var classes = records.Referrers.DistinctBy(r => r.RecordId).ToDictionary(r => r.RecordId, r => r.ClassName);
+        var unseen = (records.Instances ?? []).Where(instance => !instance.Shown).Select(instance => instance.Id).ToHashSet();
+        var held = records.Planes.Where(Holds).Select(plane => plane.ElementId).ToHashSet();
+        var dropped = new HashSet<FamilyDimensionRecord>(ReferenceEqualityComparer.Instance);
+        foreach (var group in groups)
+        {
+            var own = group.ToHashSet();
+            // A sketch of a form names it, and a sketch plane of the group can be that of a sketch outside it. What names the
+            // group itself, such as a group around it or a dimension, can carry it along with more than it holds.
+            if (!own.All(id => unseen.Contains(id) || Drawings.Contains(classes.GetValueOrDefault(id, "")))
+                || records.Referrers.Any(r => own.Contains(r.RecordId)
+                    && (r.Field == "SketchBase.m_userId" || r.Field == "SketchPlane.m_userId" && !own.Contains(r.TargetId)))
+                || records.Referrers.Any(r => r.TargetId == group.Key && r.RecordId != group.Key && !own.Contains(r.RecordId)
+                    && r.Field != "ElementGroupType.m_definingGroupInstId"))
+                continue;
+            var inside = DimensionsWithin(records, own, group.Key, held);
+            // shortcut: two ties along an axis could ask the group to stretch; allow two that never move once a family has them.
+            if (inside.Where(d => !d.OnlyShows && d.References.Any(r => !own.Contains(r.ElementId)))
+                    .GroupBy(d => FamilyModelBuilder.AxisOf(d.Axis)).All(ties => ties.Count() == 1))
                 dropped.UnionWith(inside);
         }
-        return dropped.Count == 0 ? records : records with { Dimensions = records.Dimensions.Where(d => !dropped.Contains(d)).ToList() };
+        return Without(records, dropped);
     }
+
+    // The dimensions in a part of the family, or that name something in it, if they name nothing outside it but planes that
+    // stand and nothing else refers to anything in it; none otherwise.
+    private static IReadOnlyList<FamilyDimensionRecord> DimensionsWithin(FamilyRecords records, HashSet<int> own, int owner,
+        HashSet<int> standing)
+    {
+        var inside = records.Dimensions.Where(d => own.Contains(d.Id) || d.References.Any(r => own.Contains(r.ElementId))).ToList();
+        var known = own.Concat(inside.Select(d => d.Id)).Append(owner).ToHashSet();
+        return inside.All(d => d.References.All(r => own.Contains(r.ElementId) || standing.Contains(r.ElementId)))
+            && records.Referrers.All(r => !own.Contains(r.TargetId) || known.Contains(r.RecordId))
+            ? inside : [];
+    }
+
+    private static FamilyRecords Without(FamilyRecords records, HashSet<FamilyDimensionRecord> dropped) =>
+        dropped.Count == 0 ? records : records with { Dimensions = records.Dimensions.Where(d => !dropped.Contains(d)).ToList() };
 
     /// <summary>The planes that lengths from plane to plane, each labelled or locked, hold to one that stands: each goes where
     /// those say, whatever is locked to it.</summary>
@@ -148,8 +199,7 @@ internal static class FamilyEmptyContent
         var instances = (records.Instances ?? []).Where(instance => !instance.Shown).ToList();
         if (instances.Count == 0) return records;
         var unseen = instances.Select(instance => instance.Id).ToHashSet();
-        var groups = records.Referrers
-            .Where(r => r is { ClassName: "ElementGroup", Field: "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId" })
+        var groups = records.Referrers.Where(r => r is { ClassName: "ElementGroup", Field: GroupMemberField })
             .GroupBy(r => r.RecordId, r => r.TargetId).ToList();
         for (bool changed = true; changed;)
         {

@@ -358,6 +358,10 @@ API between minor releases.
   faces at one end of an extrusion is refused as `unsupported-construct`, and a cut through a painted solid is refused as
   `degenerate-geometry` in a type where the faces of the solid differ in material. Paint on a revolution or a sweep whose
   material a parameter gives is not read yet.
+- A group of drawings (lines and their sketches, sketch planes, dimensions) and of instances that no type shows no longer
+  refuses the types of a family when only dimensions tie it to the rest, at most one along each axis, and each starts at a
+  level or a pinned plane: what the group holds is no part of the shape, and it cannot carry such a plane along. A group
+  tied to anything else, or held by another group, is refused as before.
 
 ### Changed
 
