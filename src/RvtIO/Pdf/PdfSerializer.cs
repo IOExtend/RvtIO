@@ -46,7 +46,10 @@ internal static class PdfSerializer
         int ImageId(int index) => firstPage + pages.Count * 2 + index;
         int PatternId(int index) => ImageId(document.Images.Count) + index;
         int GradientId(int index) => PatternId(document.LinePatterns.Count) + index;
-        int outlinesId = GradientId(document.VerticalGradients.Count);
+        int OverlayId(int index) => GradientId(document.VerticalGradients.Count) + index;
+        int outlinesId = OverlayId(pages.Sum(p => p.Overlays.Count));
+        // The overlay forms are written after the pages that name them.
+        var overlays = new List<(string Dictionary, byte[] Payload)>();
 
         var offsets = new List<long>();
         long position = 0;
@@ -159,27 +162,66 @@ internal static class PdfSerializer
             if (bold != null) fonts += $" /F3 {boldId} 0 R";
             for (int k = 0; k < document.AdditionalFonts.Count; k++)
                 fonts += $" /F{k + 4} {AdditionalFontId(k)} 0 R";
-            var xobjects = new StringBuilder();
+            var images = new StringBuilder();
             for (int k = 0; k < page.Images.Count; k++)
-                xobjects.Append($"/Im{k} {ImageId(document.ImageIndex(page.Images[k]))} 0 R ");
-            string resources = $"/Resources << /Font << {fonts} >>";
-            if (xobjects.Length > 0) resources += $" /XObject << {xobjects.ToString().TrimEnd()} >>";
-            if (page.LinePatternIndices.Count > 0)
-                resources += $" /Pattern << {string.Join(" ", page.LinePatternIndices.Order()
-                    .Select(index => $"/P{index} {PatternId(index)} 0 R"))} >>";
-            if (page.VerticalGradientIndices.Count > 0)
-                resources += $" /Shading << {string.Join(" ", page.VerticalGradientIndices.Order()
-                    .Select(index => $"/Sh{index} {GradientId(index)} 0 R"))} >>";
-            if (page.FillOpacities.Count > 0)
-                resources += $" /ExtGState << {string.Join(" ", page.FillOpacities.Select((opacity, index) =>
-                    $"/Gs{index} << /Type /ExtGState /ca {Number(opacity)} >>"))} >>";
-            resources += " >>";
+                images.Append($"/Im{k} {ImageId(document.ImageIndex(page.Images[k]))} 0 R ");
+            var states = page.FillOpacities.Select((opacity, index) =>
+                $"/Gs{index} << /Type /ExtGState /ca {Number(opacity)} >>").ToList();
+            // The page and its overlay forms name the same resources; only the page names the forms.
+            string Resources(string xobjects, IReadOnlyList<string> graphicsStates)
+            {
+                string text = $"/Resources << /Font << {fonts} >>";
+                if (xobjects.Length > 0) text += $" /XObject << {xobjects.TrimEnd()} >>";
+                if (page.LinePatternIndices.Count > 0)
+                    text += $" /Pattern << {string.Join(" ", page.LinePatternIndices.Order()
+                        .Select(index => $"/P{index} {PatternId(index)} 0 R"))} >>";
+                if (page.VerticalGradientIndices.Count > 0)
+                    text += $" /Shading << {string.Join(" ", page.VerticalGradientIndices.Order()
+                        .Select(index => $"/Sh{index} {GradientId(index)} 0 R"))} >>";
+                if (graphicsStates.Count > 0) text += $" /ExtGState << {string.Join(" ", graphicsStates)} >>";
+                return text + " >>";
+            }
+
+            string body = page.Content;
+            string pageObjects = images.ToString();
+            var pageStates = states;
+            string group = string.Empty;
+            if (page.Overlays.Count > 0)
+            {
+                // A form covers the page as its content sees it, which a paper fit moves and scales.
+                var (scale, offsetX, offsetY) = page.PaperFit ?? (1, 0, 0);
+                // Written as differences, so that a page without a fit has no minus zero in its box.
+                string box = $"[{Number((0 - offsetX) / scale)} {Number((0 - offsetY) / scale)} " +
+                    $"{Number((width - offsetX) / scale)} {Number((height - offsetY) / scale)}]";
+                var kept = new StringBuilder();
+                var forms = new StringBuilder(pageObjects);
+                int from = 0;
+                for (int k = 0; k < page.Overlays.Count; k++)
+                {
+                    var (start, length, under) = page.Overlays[k];
+                    kept.Append(body, from, start - from).Append(under)
+                        .Append("q /Darken gs /Fm").Append(k).Append(" Do Q\n");
+                    from = start + length;
+                    byte[] drawn = Encoding.ASCII.GetBytes(body.Substring(start, length));
+                    byte[] packed = document.Compress ? Zlib(drawn) : drawn;
+                    forms.Append($"/Fm{k} {OverlayId(overlays.Count)} 0 R ");
+                    overlays.Add(($"<< /Type /XObject /Subtype /Form /BBox {box} " +
+                        "/Group << /S /Transparency /I true /CS /DeviceRGB >> " +
+                        Resources(images.ToString(), states) + $" /Length {packed.Length}" +
+                        (document.Compress ? " /Filter /FlateDecode" : string.Empty) + " >>", packed));
+                }
+                body = kept.Append(body, from, body.Length - from).ToString();
+                pageObjects = forms.ToString();
+                pageStates = [.. states, "/Darken << /Type /ExtGState /BM /Darken >>"];
+                group = " /Group << /S /Transparency /CS /DeviceRGB >>";
+            }
+
             BeginObject(PageId(i));
             Raw($"<< /Type /Page /Parent {PagesId} 0 R /MediaBox [0 0 {Number(width)} {Number(height)}] "
-                + resources + $" /Contents {ContentId(i)} 0 R >>\n");
+                + Resources(pageObjects, pageStates) + group + $" /Contents {ContentId(i)} 0 R >>\n");
             EndObject();
 
-            string operators = page.RoundLineCaps ? "1 J\n" + page.Content : page.Content;
+            string operators = page.RoundLineCaps ? "1 J\n" + body : body;
             if (page.PaperFit is { } fit)
             {
                 string transform = FormattableString.Invariant(
@@ -283,6 +325,15 @@ internal static class PdfSerializer
             BeginObject(GradientId(k));
             Raw($"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 {Number(bottomY)} 0 {Number(topY)}] " +
                 $"/Function << /FunctionType 2 /Domain [0 1] /C0 [{Rgb(bottom)}] /C1 [{Rgb(top)}] /N 1 >> >>\n");
+            EndObject();
+        }
+
+        for (int k = 0; k < overlays.Count; k++)
+        {
+            BeginObject(OverlayId(k));
+            Raw(overlays[k].Dictionary + "\nstream\n");
+            WriteBytes(overlays[k].Payload);
+            Raw("\nendstream\n");
             EndObject();
         }
 

@@ -286,6 +286,73 @@ public sealed class PdfPage
 
     internal string Content => _content.ToString();
 
+    /// <summary>The stretches of <see cref="Content"/> that print as a group over what lies below them, in drawing order.
+    /// The group darkens the page, so the white it paints hides nothing drawn before it. <c>Under</c> is painted onto
+    /// the page first and holds the white of the stretch that does cover: every white fill outside a projection, and
+    /// the areas given to <see cref="CoverBelow"/>.</summary>
+    internal List<(int Start, int Length, string Under)> Overlays { get; } = [];
+
+    // The covering paths of the stretch being drawn with the clips in force, which are positions in the content. The
+    // list is held only while a stretch may still become an overlay.
+    private List<(string Path, (int Start, int End)[] Clips, bool EvenOdd)>? _covers;
+    private readonly List<(int Start, int End)> _clips = [];
+    private readonly Stack<int> _clipMarks = new();
+    private int _projections, _projectedFills;
+
+    /// <summary>White filled until <see cref="EndProjection"/> only hides lines of the view being drawn, as the faces
+    /// in front of a projected line do. It does not cover what an overlay lies on.</summary>
+    internal void BeginProjection() => _projections++;
+
+    internal void EndProjection() => _projections--;
+
+    /// <summary>Covers what an overlay lies on, as a region the view cuts does, and draws nothing on the page
+    /// itself.</summary>
+    internal void CoverBelow(IEnumerable<IReadOnlyList<(double X, double Y)>> rings, bool evenOdd = false)
+    {
+        if (_covers == null) return;
+        int start = _content.Length;
+        AppendFillRings(rings);
+        if (_content.Length > start)
+            _covers.Add((_content.ToString(start, _content.Length - start), [.. _clips], evenOdd));
+        _content.Length = start;
+    }
+
+    /// <summary>Starts a stretch of the drawing that may become an overlay.</summary>
+    internal (int Content, int ProjectedFills) BeginOverlay()
+    {
+        _covers = [];
+        return (_content.Length, _projectedFills);
+    }
+
+    /// <summary>Ends the stretch begun at <paramref name="start"/>, which must close every clip and graphics state it
+    /// opens. With <paramref name="over"/> it becomes an overlay, unless it holds no white of a projection: then it
+    /// covers only what it should and stays as it is.</summary>
+    internal void EndOverlay((int Content, int ProjectedFills) start, bool over)
+    {
+        if (over && _covers != null && _projectedFills != start.ProjectedFills)
+        {
+            var under = new StringBuilder();
+            foreach (var (path, clips, evenOdd) in _covers)
+            {
+                under.Append("q ");
+                foreach (var clip in clips) under.Append(_content, clip.Start, clip.End - clip.Start);
+                under.Append("1 g\n").Append(path).Append(evenOdd ? "f* Q\n" : "f Q\n");
+            }
+            Overlays.Add((start.Content, _content.Length - start.Content, under.ToString()));
+        }
+        _covers = null;
+    }
+
+    // Takes the path of a white fill that was just appended from pathStart on, before its paint operator.
+    private void NoteWhite(int pathStart, bool evenOdd = false)
+    {
+        if (_content.Length == pathStart) return;
+        if (_projections > 0) _projectedFills++;
+        else _covers?.Add((_content.ToString(pathStart, _content.Length - pathStart), [.. _clips], evenOdd));
+    }
+
+    private static bool IsWhite(PdfColor color) => color.R >= 1 && color.G >= 1 && color.B >= 1;
+
     /// <summary>The document the page belongs to: the font and the used characters live there.</summary>
     internal PdfDocument Owner => _document;
 
@@ -379,8 +446,11 @@ public sealed class PdfPage
         _content.Append(Number(outline.R)).Append(' ').Append(Number(outline.G)).Append(' ')
             .Append(Number(outline.B)).Append(" RG\n");
         FillColor(fill);
+        int path = _content.Length;
         AppendArc(centerX, centerY, radius, 0, 360);
-        _content.Append("h B\n");
+        _content.Append("h ");
+        if (IsWhite(fill)) NoteWhite(path);
+        _content.Append("B\n");
     }
 
     private void AppendArc(double centerX, double centerY, double radius, double startDegrees, double span)
@@ -438,12 +508,14 @@ public sealed class PdfPage
             _content.Append(Number(ink.R)).Append(' ').Append(Number(ink.G)).Append(' ')
                 .Append(Number(ink.B)).Append(" RG\n");
         if (fillColor is PdfColor fill) FillColor(fill);
+        int path = _content.Length;
         for (int i = 0; i < points.Count; i++)
         {
             _content.Append(Number(Points(points[i].X))).Append(' ').Append(Number(Points(points[i].Y)))
                     .Append(i == 0 ? " m " : " l ");
         }
         if (closed) _content.Append("h ");
+        if (fillColor is { } filled && IsWhite(filled)) NoteWhite(path);
         _content.Append(stroke && fillColor != null ? "B\n" : stroke ? "S\n" : "f\n");
     }
 
@@ -576,14 +648,18 @@ public sealed class PdfPage
             _content.Append("q /Gs").Append(index).Append(" gs\n");
         }
         Fill(gray);
+        int path = _content.Length;
         AppendFillRings(rings);
+        if (gray >= 1 && opacity >= 1) NoteWhite(path);
         _content.Append(opacity < 1 ? "f\nQ\n" : "f\n");
     }
 
     internal void FillPolygons(IEnumerable<IReadOnlyList<(double X, double Y)>> rings, PdfColor color, bool evenOdd = false)
     {
         FillColor(color);
+        int path = _content.Length;
         AppendFillRings(rings);
+        if (IsWhite(color)) NoteWhite(path, evenOdd);
         _content.Append(evenOdd ? "f*\n" : "f\n");
     }
 
@@ -601,15 +677,20 @@ public sealed class PdfPage
 
     internal void BeginPolygonClip(IEnumerable<IReadOnlyList<(double X, double Y)>> rings, bool evenOdd = true)
     {
+        _clipMarks.Push(_clips.Count);
         _content.Append("q ");
+        int start = _content.Length;
         AppendFillRings(rings);
         _content.Append(evenOdd ? "W* n\n" : "W n\n");
+        _clips.Add((start, _content.Length));
     }
 
     internal void IntersectPolygonClip(IEnumerable<IReadOnlyList<(double X, double Y)>> rings)
     {
+        int start = _content.Length;
         AppendFillRings(rings);
         _content.Append("W* n\n");
+        _clips.Add((start, _content.Length));
     }
 
     /// <summary>Starts a clipping region: everything drawn until <see cref="EndClip"/> is cut to the rectangle.</summary>
@@ -619,12 +700,20 @@ public sealed class PdfPage
     /// <param name="height">Height, millimetres.</param>
     public void BeginClip(double x, double y, double width, double height)
     {
-        _content.Append("q ").Append(Number(Points(x))).Append(' ').Append(Number(Points(y))).Append(' ')
+        _clipMarks.Push(_clips.Count);
+        _content.Append("q ");
+        int start = _content.Length;
+        _content.Append(Number(Points(x))).Append(' ').Append(Number(Points(y))).Append(' ')
             .Append(Number(Points(width))).Append(' ').Append(Number(Points(height))).Append(" re W n\n");
+        _clips.Add((start, _content.Length));
     }
 
     /// <summary>Ends the clipping region started by <see cref="BeginClip"/>.</summary>
-    public void EndClip() => _content.Append("Q\n");
+    public void EndClip()
+    {
+        if (_clipMarks.TryPop(out int mark)) _clips.RemoveRange(mark, _clips.Count - mark);
+        _content.Append("Q\n");
+    }
 
 
 
@@ -697,8 +786,10 @@ public sealed class PdfPage
         bool stroke = widthMillimetres > 0;
         if (stroke) Stroke(widthMillimetres, 0);
         if (fillGray is double fill) Fill(fill);
+        int path = _content.Length;
         _content.Append(Number(Points(x))).Append(' ').Append(Number(Points(y))).Append(' ')
                 .Append(Number(Points(width))).Append(' ').Append(Number(Points(height))).Append(" re ");
+        if (fillGray >= 1) NoteWhite(path);
         _content.Append(stroke && fillGray != null ? "B\n" : stroke ? "S\n" : "f\n");
     }
 

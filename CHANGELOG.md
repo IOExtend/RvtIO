@@ -321,6 +321,10 @@ API between minor releases.
 
 ### Fixed
 
+- Keep a section, elevation or 3D view of a sheet from erasing the view it reaches onto, such as a column detail over
+  an uncropped plan. The white with which it hides its own lines removed parts of the earlier view. Such a view is now
+  written as a transparency group that darkens the page, while its cut regions, solid fills and text backgrounds still
+  cover what lies below.
 - Print an uncropped plan on a sheet wherever it reaches, over the title block too, as the reference does: it was clipped at the edge of the title block strip, which cut off the right part of a wide plan.
 - Draw the elevation marks of plans on sheets where the reference draws them: marks of any mark family (not only the metric circle family) and marks of uncropped plans were missing. A plan that hides the elevation category, or a view of one discipline looking at the elevation of another, draws no mark; a coordination view draws all of them. The pointer now ends where its family ends and carries the view name, and the mark of a view that is on no sheet shows dashes instead of an empty detail number.
 - Draw the section lines of plans on sheets as the reference does. Sections whose name does not contain "section", sections that save no view axes of their own and marks past the model of an uncropped plan were missing; a straight line now runs over the width of its section view, except in the plan the section was drawn in, which keeps its own line. A plan that hides the section category, or a view of one discipline looking at the section of another, draws no mark; a coordination view draws all of them, and sections that share one cut draw one mark. A plan shows a section only when the crop of the section reaches into the view range of the plan. A line that reaches past its plan is now drawn over the viewports placed after that plan, which painted out its head.

@@ -2014,6 +2014,14 @@ project name and its number come from the project information element when the p
 them), plus: a logo area, the project area, a revision table
 (No. / Description / Date) and the sheet information (name, number, issue date, drawn by, checked by)).
 
+Views that reach onto one another do not erase each other's lines, as in the reference export. An elevation, section
+or 3D view that hides its own projected lines with white and overlaps a view placed before it is written as a
+transparency group that darkens the page, so that this white stays inside the group. What the reference paints still
+covers the earlier view: the cut regions, solid filled regions, and the other white fills of the view, such as masking
+regions and text backgrounds, are painted onto the page under the group. Lines of the earlier view that the reference draws over a cut
+region of a later one, as it did with a grid line of a plan, are covered. Plan views erase as before. Sheets whose
+views are apart contain no transparency from this.
+
 Title-block notes use their RTF font size and stored alignment. Labels use the linked font's cap height, their
 stored alignment and rotation, and the saved text width when wrapping is enabled. The scale field uses the
 sheet's override when present or reports the printed scale. Sheets with multiple scales show "As indicated". 3D views

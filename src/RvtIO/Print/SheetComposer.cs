@@ -270,11 +270,13 @@ public static partial class SheetComposer
         }
 
 
+        var drawnFrames = new List<(double Left, double Bottom, double Right, double Top)>();
         foreach (var element in document.Elements)
         {
             if (element.OwnerViewId != sheet.Id) continue;
             if (element.CategoryId != (int)BuiltInCategory.OST_Viewports) continue;
             if (element.ViewportViewId is not int viewId) continue;
+            var viewportStart = page2.BeginOverlay();
             Element? view = document.GetElement(viewId);
             string name = view?.Name ?? ("view " + viewId);
             int scale = view?.LookupParameter(BuiltInParameter.VIEW_SCALE)?.Value is int value && value > 0
@@ -291,10 +293,16 @@ public static partial class SheetComposer
                 centerY = offset[1] * FeetToMillimetres - originY;
             }
             double frameX = centerX, frameY = centerY, frameWidth = 0, frameHeight = 0;
+            // Where a viewport paints besides its frame: the picture it places, or a strip beside the frame.
+            (double Left, double Bottom, double Right, double Top)? painted = null;
+            double labelStrip = 0;
             var raster = options.ViewportImages?.GetValueOrDefault(element.Id);
             bool rendered = raster != null;
             if (raster != null)
+            {
                 page2.DrawImage(raster.Image, raster.X, raster.Y, raster.Width, raster.Height);
+                painted = (raster.X, raster.Y, raster.X + raster.Width, raster.Y + raster.Height);
+            }
             else if (placed && view?.RootClassName == "DBViewGraphSchedColumn")
             {
                 if (document.RawData.GraphicalColumnPlacements?.GetValueOrDefault(element.Id) is { } placement
@@ -362,6 +370,7 @@ public static partial class SheetComposer
                         x = Math.Min(centerX - width / 2, stripLeft - width);
                     }
                     page2.DrawImage(jpeg, x, centerY - height / 2, width, height);
+                    painted = (x, centerY - height / 2, x + width, centerY + height / 2);
                 }
             }
             else if (placed && plans.TryGetValue(viewId, out var plan))
@@ -709,6 +718,7 @@ public static partial class SheetComposer
                     // past the crop-mapped right edge), so the clip leaves a label strip on the right when the
                     // view draws levels; the placed frame itself is unchanged.
                     double clipExtra = elevation.Levels.Count > 0 ? 45 : 0;
+                    labelStrip = clipExtra;
                     page2.BeginClip(frameX, frameY, Math.Max(0, frameWidth + clipExtra), Math.Max(0, frameHeight));
                     ElevationPrinter.DrawContent(page2, elevation, scale, cropOriginX, cropOriginY,
                         direction == "section" ? 0.82 : 1, document, (cropX0, cropY0, cropX1, cropY1),
@@ -848,6 +858,13 @@ public static partial class SheetComposer
                     }
                 }
             }
+            // Revit's views do not erase one another: a view reaching onto one already drawn goes over it as an
+            // overlay, so that the white with which it hides its own projected lines leaves the lines below.
+            if (painted == null && frameWidth > 0 && frameHeight > 0)
+                painted = (frameX, frameY, frameX + frameWidth + labelStrip, frameY + frameHeight);
+            page2.EndOverlay(viewportStart, painted is { } drawn && drawnFrames.Any(other => other.Left < drawn.Right
+                && drawn.Left < other.Right && other.Bottom < drawn.Top && drawn.Bottom < other.Top));
+            if (painted is { } area) drawnFrames.Add(area);
             // The scale of the sheet follows its drawn viewports; a 3D view does not take part in it.
             if (placed && frameWidth > 0 && view?.RootClassName != "DBView3d")
             {

@@ -229,6 +229,8 @@ internal static class FilledRegions
         {
             if (grids.Count == 0)
             {
+                // A solid fill of any colour is opaque, also over the views below.
+                page.CoverBelow(rings, evenOdd: true);
                 page.FillPolygons(rings, color, evenOdd: true);
                 return;
             }

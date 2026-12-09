@@ -7009,6 +7009,8 @@ public static partial class ElevationPrinter
             page.FillPolygonUnion(terrainShadows, terrainShadowFill);
             page.EndClip();
         }
+        // From here to the foreground site the white only hides what stands behind: cut regions are filled later.
+        page.BeginProjection();
         if (content.SiteSilhouettes is { } silhouettes)
         {
             var background = silhouettes.Where(ring => content.ForegroundSite?.Sources.Contains(ring) != true).ToList();
@@ -7249,6 +7251,7 @@ public static partial class ElevationPrinter
             page.FillPolygonUnion(site.Shade.Select(ToPage), fill * site.Light);
             page.EndClip();
         }
+        page.EndProjection();
 
         List<(double X, double Y)> ToPage(List<(double X, double Y)> ring) =>
             ring.Select(point => (ToX(point.X), ToY(point.Y))).ToList();
@@ -7330,7 +7333,9 @@ public static partial class ElevationPrinter
         if (content.SectionBillboards is { Count: > 0 } billboards)
         {
             page.BeginClip(ToX(clipX0), ToY(clipY0), (clipX1 - clipX0) / scale, (clipY1 - clipY0) / scale);
+            page.BeginProjection();
             page.FillPolygonUnion(billboards.Select(ToPage), 1);
+            page.EndProjection();
             page.EndClip();
         }
         if (content.DetailCutFaces is { } cutFaces)
@@ -7346,7 +7351,10 @@ public static partial class ElevationPrinter
         {
             page.BeginClip(ToX(clipX0), ToY(clipY0), (clipX1 - clipX0) / scale, (clipY1 - clipY0) / scale);
             foreach (var (color, rings) in solidCuts)
+            {
+                page.CoverBelow(rings.Select(ToPage), evenOdd: true);
                 page.FillPolygons(rings.Select(ToPage), color, evenOdd: true);
+            }
             page.EndClip();
         }
         if (content.SiteOutlines is { Count: > 0 } siteEdges)
@@ -7468,6 +7476,8 @@ public static partial class ElevationPrinter
             {
                 var polygons = group.Select(p => ClipToWindow(p.Polygon, clipX0, clipX1, clipY0, clipY1)
                     .Select(point => (ToX(point.X), ToY(point.Y))).ToList());
+                // A cut pattern marks a cut region, which covers the views below although only its lines are drawn.
+                foreach (var polygon in polygons) page.CoverBelow([polygon]);
                 double anchorX = ToX(group.Key.AnchorX), anchorY = ToY(group.Key.AnchorY);
                 var grids = group.Key.Grids;
                 double draftingPen = group.Key.PenWidth ?? 0.1;

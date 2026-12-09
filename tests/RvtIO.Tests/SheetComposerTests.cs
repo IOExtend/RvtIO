@@ -113,6 +113,34 @@ public class SheetComposerTests
     }
 
     [Theory]
+    [InlineData(105, 1)]
+    [InlineData(500, 0)]
+    public void Render_ViewReachingOntoAnotherGoesOverItAsAnOverlay(double secondX, int overlays)
+    {
+        var sheet = Sheet(100, "S203", "Massing");
+        var wall = Wall(600, 500, 0, 0, 5000, 0);
+        wall.Geometry = new() { Faces = [new() { Normal = [0, -1, 0], OuterVertices = [[0, 0, 0], [16, 0, 0], [16, 0, 9], [0, 0, 9]] }] };
+        var elements = new List<Element> { sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), Level(500, "Level 1"), wall };
+        foreach (var (id, x) in new[] { (30, 100.0), (35, secondX) })
+        {
+            var view = View(id, "3D " + id, 0);
+            view.NativeRootClassName = "DBView3d";
+            elements.AddRange([view, Viewport(id + 1, sheet.Id, id, x, 120)]);
+        }
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = elements });
+
+        var page = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages);
+
+        Assert.Equal(overlays, page.Overlays.Count);
+        // Only the later view is lifted: the first one has drawn its white faces before the lifted stretch.
+        foreach (var overlay in page.Overlays)
+        {
+            Assert.Contains("1 1 1 rg", page.Content[..overlay.Start]);
+            Assert.Contains("1 1 1 rg", page.Content.Substring(overlay.Start, overlay.Length));
+        }
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(false, false)]
     [InlineData(null, false)]
