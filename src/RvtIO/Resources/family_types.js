@@ -2443,8 +2443,9 @@
           for (const face of built) {
             const stored = data.faces[part]?.[face.key];
             if (stored === undefined) return refusal('degenerate-geometry', part);
-            // The material of the parameter that gives it, else the stored one; else what gives a face without one its own.
-            const own = form.material === null ? stored[0] : Math.trunc(values.get(form.material) ?? 0);
+            // The material of the parameter that gives it unless the face is painted, else the stored one; else what gives a face
+            // without one its own.
+            const own = form.material === null || stored[2] ? stored[0] : Math.trunc(values.get(form.material) ?? 0);
             face.material = own > 0 && materials.has(own) ? own : stored[1];
           }
           solids.push(built);

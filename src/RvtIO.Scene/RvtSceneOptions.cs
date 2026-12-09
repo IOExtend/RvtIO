@@ -39,8 +39,9 @@ public sealed class RvtSceneOptions
     /// <summary>Draws the circular edges of cylinders with the points the file stores, so a circle looks round instead of a polygon
     /// of about eight sides. It is <see cref="RvtReaderOptions.FineCircularEdges"/> of the read, and for a family file it also cuts
     /// the curved faces finer on their surfaces (<see cref="RvtIO.Meshes.ElementMeshOptions.SmoothFamilySurfaces"/>); default false,
-    /// which keeps the scene equal to Revit's low detail level. More faces are built, so a viewer of a single family asks for it and
-    /// a viewer of a large project leaves it off.</summary>
+    /// which keeps the scene equal to Revit's low detail level, except in a family file whose saved type is computed: its scene
+    /// takes the computed meshes of that type, whose round forms are cut fine with the option or without. More faces are built,
+    /// so a viewer of a single family asks for it and a viewer of a large project leaves it off.</summary>
     public bool FineCircularEdges { get; set; }
 
     /// <summary>Gives the types of a family file other than its saved one as a program a page computes them with

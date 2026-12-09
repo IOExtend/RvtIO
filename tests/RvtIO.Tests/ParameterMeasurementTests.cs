@@ -14,6 +14,14 @@ public sealed class ParameterMeasurementTests
             new(TypeIdClass, "ForgeTypeId", 0, 1, [], [])],
     }, (_, _) => null, []);
 
+    // A column of a size table says its unit. A column of plain numbers has the general unit, which is the internal one.
+    [Theory]
+    [InlineData("autodesk.unit.unit:general-1.0.1", 1.0)]
+    [InlineData("autodesk.unit.unit:millimeters-1.0.1", 0.001 / 0.3048)]
+    [InlineData("autodesk.unit.unit:gradians-1.0.1", null)]
+    public void AUnitGivesHowManyInternalUnitsItIs(string unit, double? factor) =>
+        Assert.Equal(factor, ParameterMeasurement.InternalPerUnit(unit));
+
     [Theory]
     [InlineData(UnitType.UT_Length, "feet", DisplayUnitType.DUT_DECIMAL_FEET, "footSingleQuote", UnitSymbolType.UST_FOOT_SINGLE_QUOTE, "'", "ft", "'")]
     [InlineData(UnitType.UT_Length, "inches", DisplayUnitType.DUT_DECIMAL_INCHES, "inchDoubleQuote", UnitSymbolType.UST_INCH_DOUBLE_QUOTE, "\"", "in", "\"")]

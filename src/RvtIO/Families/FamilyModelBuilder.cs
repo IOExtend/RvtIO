@@ -1954,9 +1954,13 @@ internal static class FamilyModelBuilder
                 }
                 IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs = !extrusion.Loops.Any(loop => loop.Any(key => Arc(key) != null))
                     ? null : [.. extrusion.Loops.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(Arc)])];
+                long? materialParameter = Bound(BuiltInParameter.MATERIAL_ID_PARAM);
                 return new FamilyExtrusion(extrusion.Id, loops, axis, lower, Variable(high),
-                    Materials(extrusion, swapped), Bound(BuiltInParameter.MATERIAL_ID_PARAM),
-                    Bound(BuiltInParameter.IS_VISIBLE_PARAM), arcs);
+                    Materials(extrusion, extrusion.FaceMaterials, swapped), materialParameter,
+                    Bound(BuiltInParameter.IS_VISIBLE_PARAM), arcs)
+                {
+                    Paint = materialParameter == null ? null : Paint(extrusion, swapped),
+                };
             }).ToList();
             long? BoundOf(int element, BuiltInParameter property) => records.Associations
                 .Where(a => a.ElementId == element && a.ElementPropertyId == (long)property)
@@ -2040,11 +2044,27 @@ internal static class FamilyModelBuilder
             };
         }
 
-        /// <summary>The stored materials by the faces of the model, whose start cap is the lower one.</summary>
-        private static Dictionary<FamilyFaceKey, int> Materials(FamilyExtrusionRecord extrusion, bool swapped)
+        /// <summary>The paint over the material a parameter gives, by the faces of the model; null when no face is painted. A
+        /// mark of a tag no face has paints nothing.</summary>
+        private static Dictionary<FamilyFaceKey, int>? Paint(FamilyExtrusionRecord extrusion, bool swapped)
+        {
+            if (extrusion.PaintedFaces is not { } marks) return null;
+            var paint = Materials(extrusion, marks.Where(mark => extrusion.FaceHistory.ContainsKey(mark.Key)), swapped);
+            // The faces of one end share a key: a stored one without the paint of another cannot be told from it.
+            var bare = extrusion.FaceMaterials.Keys.Concat(extrusion.FaceFacets?.Keys ?? [])
+                .Where(tag => !marks.ContainsKey(tag) && extrusion.FaceHistory.ContainsKey(tag))
+                .Select(tag => KeyValuePair.Create(tag, 0));
+            if (Materials(extrusion, bare, swapped).Keys.Any(paint.ContainsKey))
+                throw Unsupported($"paint of element {extrusion.Id}");
+            return paint.Count > 0 ? paint : null;
+        }
+
+        /// <summary>Materials given by face tag, by the faces of the model, whose start cap is the lower one.</summary>
+        private static Dictionary<FamilyFaceKey, int> Materials(FamilyExtrusionRecord extrusion,
+            IEnumerable<KeyValuePair<int, int>> byTag, bool swapped)
         {
             var materials = new Dictionary<FamilyFaceKey, int>();
-            foreach (var (tag, material) in extrusion.FaceMaterials)
+            foreach (var (tag, material) in byTag)
             {
                 if (!extrusion.FaceHistory.TryGetValue(tag, out var face))
                     throw Unrecognized($"face tag {tag} of element {extrusion.Id}");

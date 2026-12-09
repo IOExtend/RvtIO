@@ -30,6 +30,22 @@ public class NestedFamilyLinkTests
     public void TheFamilyOfADocumentIsTheOneNotLoadedIntoIt(long[] owners, long[] loaded, long? own) =>
         Assert.Equal(own, NestedFamilies.OwnFamily(owners, loaded.ToHashSet()));
 
+    // A shared parameter is one element for the host and every family loaded into it, so no pair of a loaded family names
+    // it: it is itself there.
+    [Fact]
+    public void ASharedParameterIsPairedWithItself()
+    {
+        var pairs = NestedFamilies.WithShared(new Dictionary<long, long> { [10] = 20 }, [30, 10]);
+
+        Assert.Equal([(10L, 20L), (30L, 30L)], pairs.Select(pair => (pair.Key, pair.Value)).Order());
+    }
+
+    // No record of a loaded family pairs a shared parameter: the pairs of each hold the shared parameters of the file as
+    // themselves.
+    [SkippableFact]
+    public void ALoadedFamilyOfAFileHasTheSharedParametersAsThemselves() =>
+        Assert.All(LoadedFamilies(), family => Assert.Contains(family.HostToNested, pair => pair.Key == pair.Value));
+
     // The two flange families of the valve: «(Общ)_DIN_2633_PN16_(15-1000)_Фланец приварной» and «Фланец(Обобщ)».
     [SkippableTheory]
     [InlineData(10164755L, 8, 9999520L)]

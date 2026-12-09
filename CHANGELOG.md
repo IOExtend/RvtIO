@@ -358,9 +358,26 @@ API between minor releases.
   nothing holds leaves the type `underdetermined`. A sketch with such a side and a perpendicular constraint, or with a
   horizontal or vertical constraint that is not read to hold a line along an axis (a sketch with points among them), is
   refused as `unrecognized-reference`, and so is a side that an angular dimension measures. A sweep path stays along the axes.
+- A family that is not computed from its relations (for a curve, a constraint or a form that is not read) still gives every
+  type when its types differ in no parameter that the family reads: no dimension is labelled with one and none is given to a
+  form or to a loaded family. Each type then has the shape the file stores. A family whose types differ in a parameter that
+  is read stays refused, and so does one whose stored shape is not whole or that has only one type.
+- A face of an extrusion that is painted over the material a family parameter gives keeps its paint in every type, in the
+  computed shape and in the page; before, such a family failed the comparison with its saved type. Paint on one of several
+  faces at one end of an extrusion is refused as `unsupported-construct`, and a cut through a painted solid is refused as
+  `degenerate-geometry` in a type where the faces of the solid differ in material. Paint on a revolution or a sweep whose
+  material a parameter gives is not read yet.
+- A group of drawings (lines and their sketches, sketch planes, dimensions) and of instances that no type shows no longer
+  refuses the types of a family when only dimensions tie it to the rest, at most one along each axis, and each starts at a
+  level or a pinned plane: what the group holds is no part of the shape, and it cannot carry such a plane along. A group
+  tied to anything else, or held by another group, is refused as before.
 
 ### Changed
 
+- The scene of a family file takes the computed meshes of its saved type where that type is computed, with
+  `RvtSceneOptions.FineCircularEdges` or without. More families are computed now, so their scenes can differ from those of
+  version 0.7.0: round forms are cut finer and carry the normals of their surfaces, and the members of a combination without
+  voids are drawn whole, not trimmed where they overlap, so the area and volume of the meshes can differ.
 - The compact JSON of a file of a release other than Revit 2022 measures the saved geometry by the class schema of the
   file in its second read, instead of reading the file converted to the Revit 2022 layout. `rvtio` with several outputs
   takes these measures from the same second read, instead of from the model of its IFC read. Some curve elements that
@@ -377,6 +394,21 @@ API between minor releases.
 
 ### Fixed
 
+- The types of a family compute an extrusion on the right side of its sketch: a flipped sketch plane turns it about, and so
+  does a sketch plane that faces against its sketch for an extrusion that keeps to the normal of that plane (one on a
+  reference plane that faces down, for one). Such a family was refused as `saved-state-mismatch`, as its computed faces did
+  not match the stored ones.
+- A size table with a column in the general unit (plain numbers) is read; the family was refused as `unsupported-construct`.
+- Round faces of a family shown smooth (`ElementMeshOptions.SmoothFamilySurfaces`) no longer fold over one another beside
+  their rims where the surface is nearly flat, as on a chamfer: a point that cuts a face finer is taken on its surface
+  midway between its neighbours. A face with a corner off its surface is cut as before.
+- A shared parameter of a family that drives the same shared parameter of a family loaded into it is passed to the loaded
+  family; it was refused as `unrecognized-reference`.
+- A family file of Revit 2023 or earlier other than 2022, read in the 2022 layout (`R22Layout`), reads the forms of the
+  families loaded into it for the type computation. Without them the types that show such a family were refused; a type
+  can still be refused for another reason. The elements the file lists and its exports are unchanged.
+  `MeshSet.FamilyGaps` no longer reports `missing-geometry` for an instance of a loaded family that draws nothing, as for
+  a 2022 file.
 - A partition of a later release too large to scan for element records as one array (about 2 GiB) no longer leaves the
   read without categories and native parameters while the diagnostic blames the `ElementHeader` schema: a partition whose
   framing holds is scanned item by item, and one that cannot be scanned is reported as the reader limit

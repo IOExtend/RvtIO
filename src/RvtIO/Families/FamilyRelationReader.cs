@@ -46,6 +46,17 @@ internal static class FamilyRelationReader
             || named.Contains(fact.ElementId) && IsUnseenForm(fact));
     }
 
+    /// <summary>The way the offsets of an extrusion run from a sketch of normal <paramref name="normal"/>: along it, or
+    /// against it when the sketch plane is flipped. An extrusion that keeps to the normal of its sketch plane
+    /// (<paramref name="facing"/>, else null) also turns about when that plane faces against the sketch. Null when the
+    /// plane faces neither way.</summary>
+    internal static double[]? ExtrusionWay(double[] normal, bool flipped, double[]? facing)
+    {
+        double side = facing == null ? 1 : normal.Zip(facing, (a, b) => a * b).Sum();
+        if (Math.Abs(Math.Abs(side) - 1) > 1e-6) return null;
+        return side < 0 != flipped ? [.. normal.Select(value => -value)] : normal;
+    }
+
     // The planar faces of the stored geometry of a host, which a length can be measured from.
     internal static FamilyHostFace[] HostFaces(IReadOnlyList<GeoFace> faces) =>
         [.. TaggedFaces(faces).Where(face => face.PlaneSurface)
@@ -96,12 +107,13 @@ internal static class FamilyRelationReader
         "RefPlaneBase.m_definesOrigin",
         "Sketch.m_pPlane", "Sketch.m_sketchPlaneId", "Sketch.m_elemIdsPairSet", "ElementIdPlusIndex.m_elementId",
         "ElementIdPlusIndex.m_index", "CurveHistEntry.m_id", "CurveHist.m_keys",
-        "SketchPlane.m_oPlaneRef", "OneElementMovablePlaneRef.m_datumPlaneId",
+        "SketchPlane.m_oPlaneRef", "SketchPlane.m_flipZ", "OneElementMovablePlaneRef.m_datumPlaneId",
+        "ExtrusionElem.m_alwaysRefPlaneNorm",
         "ExtrusionHelper.m_sketchId", "RevolutionElem.m_sketchId", "RevolutionCurveData.m_axis", "ParamValueDouble.m_paramId", "ParamValueDouble.m_value", "FaceHistEntry.m_id",
         "FaceHist.m_keys", "EdgeHistEntry.m_id", "EdgeHist.m_keys",
         "ParamIdPair.m_famParamId", "ParamIdPair.m_elemPropId",
         "Trf.m_3x3", "Trf.m_or", "InstInfoBase.m_symbolId", "FamilyInstance.m_masterSymbolId", "InsertableInst.m_hostId",
-        "FamilySymbol.m_familyId", "Face.m_pSurf",
+        "FamilySymbol.m_familyId", "Face.m_pSurf", "GeomMaterialMarker.m_geomTag",
     ];
 
     /// <summary>The fields read of a sweep besides its references. A schema that lacks one refuses the sweeps that need it, so
@@ -197,6 +209,8 @@ internal static class FamilyRelationReader
         private readonly Dictionary<int, Record> _symbols = [];
         private readonly Dictionary<int, long> _styleTypes = [];
         private readonly List<string> _unsupported = [];
+        /// <summary>A symbol that is not read: a loaded family could follow any parameter through it.</summary>
+        private bool _symbolUnread;
 
         public FamilyRecords? Read(IReadOnlyList<FamilyElementFacts> facts)
         {
@@ -242,6 +256,8 @@ internal static class FamilyRelationReader
                     _styleTypes[key] = type.Integer;
                 var family = walk.Captures.FirstOrDefault(c => c.AtRoot && c.Key.EndsWith("Element.m_famId", StringComparison.Ordinal));
                 string className = walker.Class(cls)?.Name ?? "?";
+                if (className == "FamilySymbol" && (!walk.Exact || differing.Contains(key))
+                    && (family.Key == null || family.Integer == -1 || family.Integer == ownerId)) _symbolUnread = true;
                 // The record of another family: the content of a nested one. A symbol of a loaded family belongs to none
                 // (-1), and the instances of the family name it.
                 if (family.Key != null && family.Integer != ownerId)
@@ -315,7 +331,11 @@ internal static class FamilyRelationReader
             foreach (var record in _symbols.Values.OrderBy(record => record.Key))
             {
                 try { symbols.Add(Symbol(record)); }
-                catch (Unread unread) { _unsupported.Add(unread.Message); }
+                catch (Unread unread)
+                {
+                    _unsupported.Add(unread.Message);
+                    _symbolUnread = true;
+                }
             }
 
             var byId = lines.ToDictionary(line => line.Id);
@@ -347,7 +367,36 @@ internal static class FamilyRelationReader
                 _own.Values.Where(record => record.ClassName == "ControlIconElem").Select(record => record.Key).ToHashSet(),
                 revolutions, combinations, instances, symbols, turns,
                 facts.Where(fact => FamilyContent.IsUndrawnForm(fact)).Select(fact => fact.ElementId).ToHashSet(),
-                facts.Where(IsImport).Select(fact => fact.ElementId).ToHashSet(), sweeps);
+                facts.Where(IsImport).Select(fact => fact.ElementId).ToHashSet(), sweeps)
+            {
+                UsedParameters = UsedParameters(references),
+                HasArrays = _own.Values.Any(record => TfClassNames.IsSubclassOf(record.ClassName, "BaseArray")),
+            };
+        }
+
+        /// <summary>What a record keeps of a parameter for itself: the value it has of it, or its place in a list.</summary>
+        private static readonly HashSet<string> OwnValues = ["NamedParam.m_paramId", "GroupAndParamsPair.m_paramIds"];
+
+        /// <summary>Elements that are no part of the shape: what a parameter gives one moves and shows no solid.</summary>
+        private static readonly HashSet<string> NoShape = ["ConnectorElem", "CurveElem", "TagNote"];
+
+        /// <summary>See <see cref="FamilyRecords.UsedParameters"/>: null when a record is not read, which could name any.</summary>
+        private HashSet<long>? UsedParameters(HashSet<string> references)
+        {
+            if (_symbolUnread || _unsupported.Any(entry => entry.StartsWith("record of ", StringComparison.Ordinal))) return null;
+            var used = new HashSet<long>();
+            foreach (var record in _own.Values)
+            {
+                foreach (var (_, name, value) in record.Values)
+                {
+                    string field = value.DeclaringClass + "." + value.Field;
+                    if (value.Kind != WideBlockWalker.CaptureKind.Integer || name.EndsWith('#') || !references.Contains(field)
+                        || OwnValues.Contains(field) || field == "ParamIdPair.m_famParamId" && NoShape.Contains(record.ClassName)) continue;
+                    long parameter = ParameterKey(value.Integer);
+                    if (parameter != record.Key) used.Add(parameter); // The definition of a parameter names itself.
+                }
+            }
+            return used;
         }
 
         private static bool Holds(List<SchemaField>? arguments, int reference) =>
@@ -480,19 +529,25 @@ internal static class FamilyRelationReader
         }
 
         /// <summary>What the work plane <paramref name="host"/> of an instance follows and its normal: the third axis of its
-        /// frame. The file does not say whether a frame is stored by its axes or by their rows, so a frame whose third axis
-        /// differs between the two readings is not read.</summary>
+        /// frame. A frame whose third column and third row differ is not read: no instance has been checked against that.</summary>
         private (FamilyReference? Follows, double[] Normal) WorkPlane(Record instance, int host)
         {
             var plane = Own(host, $"host of instance {instance.Key}");
-            if (plane.ClassName != "SketchPlane"
-                || plane.Slots.Where(i => plane.Find("Trf.m_3x3@0/0", i) != null).ToArray() is not [var frame])
-                throw new Unread($"host {host} of instance {instance.Key}");
-            double[] column = [.. Enumerable.Range(0, 3).Select(row => plane.Real($"Trf.m_3x3@{row}/2", frame))];
-            double[] row = [.. Enumerable.Range(0, 3).Select(c => plane.Real($"Trf.m_3x3@2/{c}", frame))];
+            if (plane.ClassName != "SketchPlane") throw new Unread($"host {host} of instance {instance.Key}");
+            var (column, row) = Frame(plane);
             if (Enumerable.Range(0, 3).Any(i => Math.Abs(Math.Abs(column[i]) - Math.Abs(row[i])) > 1e-9))
                 throw new Unread($"frame of work plane {host}");
             return (Follows(plane), column);
+        }
+
+        /// <summary>The third column and the third row of the frame of a sketch plane. The column is the way the plane faces: the
+        /// stored faces of extrusions agree with it where the two differ.</summary>
+        private static (double[] Column, double[] Row) Frame(Record plane)
+        {
+            if (plane.Slots.Where(i => plane.Find("Trf.m_3x3@0/0", i) != null).ToArray() is not [var frame])
+                throw new Unread($"frame of sketch plane {plane.Key}");
+            return ([.. Enumerable.Range(0, 3).Select(row => plane.Real($"Trf.m_3x3@{row}/2", frame))],
+                [.. Enumerable.Range(0, 3).Select(column => plane.Real($"Trf.m_3x3@2/{column}", frame))]);
         }
 
         /// <summary>A symbol of a loaded family: the family it is of, the parameters of the host its parameters follow, and its
@@ -814,8 +869,27 @@ internal static class FamilyRelationReader
             }
 
             var host = Host(sketch);
-            return new(key, sketch.Key, start, end, origin, normal, host, loops, profile, faces, edges,
-                Materials(elements[key]), Facets(elements[key]));
+            var plane = PlaneOfSketch(sketch);
+            var way = ExtrusionWay(normal, plane.Integer("SketchPlane.m_flipZ") != 0,
+                record.Find("ExtrusionElem.m_alwaysRefPlaneNorm", -1)?.Integer is null or 0 ? null : Frame(plane).Column)
+                ?? throw new Unread($"frame of the sketch plane of {key}");
+            return new(key, sketch.Key, start, end, origin, way, host, loops, profile, faces, edges,
+                Materials(elements[key]), Facets(elements[key])) { PaintedFaces = Paint(record) };
+        }
+
+        /// <summary>The material each paint mark of a form puts over a face, by the tag of the face; null when it has none.
+        /// Marks that give one face two materials leave it without a known one.</summary>
+        private Dictionary<int, int>? Paint(Record record)
+        {
+            Dictionary<int, int>? paint = null;
+            foreach (int mark in record.Slots.Where(slot => record.SlotClass(slot) == "GeomMaterialMarker"))
+            {
+                int tag = (int)record.Integer("GeomMaterialMarker.m_geomTag", mark);
+                int material = Referenced(record.Integer("GeomMaterialMarker.m_materialId", mark));
+                paint ??= [];
+                paint[tag] = paint.TryGetValue(tag, out int other) && other != material ? int.MinValue : material;
+            }
+            return paint;
         }
 
         /// <summary>A revolution: its sketch, the angles of its sweep, the loops of lines and arcs that are its profile (each
@@ -1275,8 +1349,10 @@ internal static class FamilyRelationReader
         }
 
         /// <summary>What the sketch plane of a sketch follows; null when it follows nothing.</summary>
-        private FamilyReference? Host(Record sketch) =>
-            Follows(Own(Referenced(sketch.Integer("Sketch.m_sketchPlaneId")), "sketch plane of sketch " + sketch.Key));
+        private FamilyReference? Host(Record sketch) => Follows(PlaneOfSketch(sketch));
+
+        private Record PlaneOfSketch(Record sketch) =>
+            Own(Referenced(sketch.Integer("Sketch.m_sketchPlaneId")), "sketch plane of sketch " + sketch.Key);
 
         /// <summary>What a sketch plane follows; null when it follows nothing.</summary>
         private FamilyReference? Follows(Record plane)

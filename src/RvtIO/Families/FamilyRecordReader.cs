@@ -25,7 +25,7 @@ internal static class FamilyRecordReader
         IReadOnlyDictionary<ulong, int>? currentCopies, int block = 0)
     {
         var elements = new Dictionary<int, Element>();
-        foreach (var element in info.Elements)
+        foreach (var element in info.ElementsWithLoadedFamilies)
             if (!element.IsBlockOnly && !(info.ElemTableIsExact && element.IsDiscovered && block == 0))
                 elements.TryAdd(element.Id, element);
 

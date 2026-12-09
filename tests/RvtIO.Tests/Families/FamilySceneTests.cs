@@ -349,6 +349,25 @@ public sealed class FamilySceneTests
     }
 
     [Fact]
+    public void APaintedFaceKeepsItsPaintInEveryType()
+    {
+        var records = SyntheticFamily.Leaf().WithExtrusion(e => e with { PaintedFaces = new Dictionary<int, int> { [3] = Steel } }) with
+        {
+            Associations = [new(Extrusion, (long)BuiltInParameter.MATERIAL_ID_PARAM, Finish)],
+        };
+        var concrete = Value(Finish, StorageType.ElementId, Material);
+
+        // The side of tag 3 faces along X, and the file stores it in steel while the parameter says concrete.
+        var result = Scene(Computed([Type("A", 3, concrete), Type("B", 4, concrete)], records,
+            alter: faces => faces.Single(face => face.Normal[0] > 0.5).RenderStyleId = Steel));
+
+        var wider = result.FamilyTypes!.Types[1];
+        Assert.True(wider.Refusal == null, wider.Refusal?.Detail);
+        Assert.Contains(wider.Instances!, instance => instance.MaterialId == Steel);
+        Assert.Contains(wider.Instances!, instance => instance.MaterialId == Material);
+    }
+
+    [Fact]
     public void TheSceneHoldsNothingOfOtherTypes()
     {
         var info = Computed([Type("A", 3), Type("B", 4)]);
