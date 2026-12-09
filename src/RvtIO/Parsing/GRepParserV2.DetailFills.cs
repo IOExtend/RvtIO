@@ -97,15 +97,16 @@ internal static partial class GRepParserV2
         }
     }
 
-    // A line or an arc of a symbol's plane as points; an arc becomes chords of at most a ninety-sixth of a turn.
-    private static double[][]? SymbolPoints(ArcRec curve)
+    // A line or an arc of a symbol's plane as points; an arc becomes chords of at most a ninety-sixth of a turn. A
+    // curve that need not be flat is seen along the symbol's third axis.
+    private static double[][]? SymbolPoints(ArcRec curve, bool flat = true)
     {
         if (!double.IsFinite(curve.T0) || !double.IsFinite(curve.T1) || !(curve.T1 > curve.T0)
             || curve.R != 0 && (!(curve.R > 0) || curve.T1 - curve.T0 > 2 * Math.PI + 1e-8)) return null;
         int pieces = curve.R == 0 ? 1 : (int)Math.Ceiling((curve.T1 - curve.T0) / (Math.PI / 48) - 1e-9);
         var points = Enumerable.Range(0, pieces + 1)
             .Select(i => curve.Eval(curve.T0 + (curve.T1 - curve.T0) * i / pieces)).ToArray();
-        return points.Any(point => !point.All(double.IsFinite) || Math.Abs(point[2]) > 1e-8) ? null : points;
+        return points.Any(point => !point.All(double.IsFinite) || flat && Math.Abs(point[2]) > 1e-8) ? null : points;
     }
 
     private static bool Visible(Cur cursor, int index) =>

@@ -274,6 +274,34 @@ public class SheetComposerTests
         Assert.Equal([618108, 618109, 618110, 618111, 618112, 618113], order.TakeLast(6));
     }
 
+    [SkippableTheory]
+    [InlineData(false)]
+    // A read that reports its progress decodes the geometry before the walk instead of beside it.
+    [InlineData(true)]
+    public void Read_LegendComponentsKeepTheirPlanSymbols(bool reportsProgress)
+    {
+        const string file = "rme_advanced_sample_project.rvt";
+        string path = TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file);
+        var document = RvtDocument.Open(path,
+            new RvtReaderOptions { Progress = reportsProgress ? new Progress<RvtReadProgress>() : null });
+
+        var components = document.Elements.Where(element => element.OwnerViewId == 609068
+            && element.RootClassName == "LegendComponent").OrderBy(element => element.Id).ToList();
+
+        Assert.Equal([609109, 609149, 609184, 609220], components.Select(element => element.Id));
+        // Three symbols are flat: four filled arrow heads each, with the lines of the diffuser and the arrow stems.
+        foreach (var component in components.Where(element => element.Id != 609184))
+        {
+            Assert.Equal(4, component.DetailSymbolFills!.Count);
+            Assert.NotEmpty(component.DetailSymbolLines!);
+            Assert.NotNull(component.DetailSymbolPlacement);
+        }
+        Assert.Equal(6 + 4, components[0].DetailSymbolLines!.Count);
+        // The sidewall diffuser is shown as a body, which is not projected.
+        Assert.Null(components[2].DetailSymbolFills);
+        Assert.Null(components[2].DetailSymbolLines);
+    }
+
     [Theory]
     [InlineData(false, false, 100, true)]
     [InlineData(true, false, 100, false)]

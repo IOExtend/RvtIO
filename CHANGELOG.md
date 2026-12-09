@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Print legend components that show a flat symbol, with their lines and filled arrowheads, such as the diffusers of a
+  mechanical legend. Legend components were left out. One that shows a three-dimensional body is still left out.
 - Print horizontal text notes whose anchor or alignment was not supported before, such as a centered title under a
   detail or the heading of a legend. They were left out. Spaces at the start of a note line now count toward its
   wrapping width.

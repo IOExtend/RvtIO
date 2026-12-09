@@ -168,6 +168,11 @@ Span-direction legends print the symbol's four spans at their saved lengths and 
 arrowheads at the tips. The selected type's family parameter associations control which strokes and
 solid regions are visible. The reference lines used as family constraints stay in the family editor.
 
+A legend component keeps the graphics of its saved view of a family type. A flat symbol prints with its lines, arcs
+and filled faces, in the line styles it was saved with, at the model pen widths of the view's scale; ellipses, splines
+and text in it are not drawn. A component that keeps a face without a fill shows a three-dimensional body; it is left
+out, since the body would have to be projected.
+
 An unplaced detail group can retain a numbered sheet in the RVT. When its saved group extent is available,
 the composer centers the geometry on custom paper from the group bounds. It uses model pens for the
 detail curves and omits the synthetic paper frame and title block. The paper dimensions are rounded to

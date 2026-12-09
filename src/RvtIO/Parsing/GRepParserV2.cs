@@ -1000,7 +1000,8 @@ internal static partial class GRepParserV2
         Action<IReadOnlyList<ImportedCadGraphic>>? collectImportedCad = null,
         Action<DetailGraphics>? collectDetailGraphics = null,
         Action<IReadOnlyList<StyledModelLine>>? collectAnalyticalGraphics = null,
-        Action<IReadOnlyList<PretaggedSymbol>>? collectPretaggedSymbols = null)
+        Action<IReadOnlyList<PretaggedSymbol>>? collectPretaggedSymbols = null,
+        Action<DetailGraphics>? collectLegendHolder = null)
     {
         int payloadStart = blockStart + 14;
         int payloadEnd = (int)Math.Min((long)blockStart + 16 + dataSize, d.Length);
@@ -1025,7 +1026,8 @@ internal static partial class GRepParserV2
             CurrentObjectClass = classId,
             SheetImages = sheetImages,
             ImportedCad = collectImportedCad == null ? null : new(),
-            CollectPretagged = collectPretaggedSymbols != null,
+            // A legend component's record takes its curves the same way: every one whose own flags show it.
+            CollectPretagged = collectPretaggedSymbols != null || collectLegendHolder != null,
         };
         if (targeted)
         {
@@ -1100,6 +1102,11 @@ internal static partial class GRepParserV2
         if (collectPretaggedSymbols != null)
         {
             if (BuildPretaggedSymbols(c) is { } symbols) collectPretaggedSymbols(symbols);
+            return null;
+        }
+        if (collectLegendHolder != null)
+        {
+            if (BuildLegendHolderGraphics(c) is { } holder) collectLegendHolder(holder);
             return null;
         }
         if (collectImportedCad != null)

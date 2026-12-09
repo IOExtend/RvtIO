@@ -67,7 +67,8 @@ internal static class FilledRegions
         {
             if (element.DetailSymbolFills == null && element.DetailSymbolLines == null || !Visible(element)
                 || breaks?.Any(detail => detail.ElementId == element.Id) == true
-                || element.Transform is not { Origin.Length: 3, BasisX.Length: 3, BasisY.Length: 3, BasisZ.Length: 3 } placement
+                || (element.DetailSymbolPlacement ?? element.Transform)
+                    is not { Origin.Length: 3, BasisX.Length: 3, BasisY.Length: 3, BasisZ.Length: 3 } placement
                 || Math.Abs(Project(placement.BasisZ, right)) > 1e-6 || Math.Abs(Project(placement.BasisZ, up)) > 1e-6)
                 continue;
 
@@ -176,6 +177,8 @@ internal static class FilledRegions
             void DrawStroke(StyledModelLine stroke)
             {
                 if (document.RawData.GraphicsStylePens?.TryGetValue(stroke.StyleId, out var style) != true
+                    || style.CategoryId == (int)BuiltInCategory.OST_InvisibleLines
+                    || hiddenCategories?.Contains(style.CategoryId) == true
                     || style.LinePatternId != -3000010 || style.Color is < 0 or > 0xffffff
                     || document.RawData.PenWidthTable is not { } pens
                     || !PenWidths.TryPenWidth(pens, style.PenNumber, (int)Math.Round(scale), out double width))

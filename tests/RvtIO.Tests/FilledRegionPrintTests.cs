@@ -180,11 +180,51 @@ public class FilledRegionPrintTests
     }
 
     [Theory]
+    [InlineData("shown", true)]
+    [InlineData("invisible lines", false)]
+    [InlineData("hidden subcategory", false)]
+    public void Draw_FollowsTheLineStyleOfAFilledFaceOutline(string variant, bool outlined)
+    {
+        var view = new Element
+        {
+            Id = 5, ViewOrigin = [0, 0, 0],
+            ViewHorizontalDirection = [1, 0, 0], ViewVerticalDirection = [0, 1, 0],
+        };
+        var detail = new Element
+        {
+            Id = 6,
+            SerializedOwnerDbViewId = view.Id,
+            Transform = new() { Origin = [0, 0, 0], BasisX = [1, 0, 0], BasisY = [0, 1, 0], BasisZ = [0, 0, 1] },
+            DetailSymbolFills = [new([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], 7, 100, 0,
+                Outline: [new([0, 0, 0], [1, 0, 0], 101)])],
+        };
+        int category = variant == "invisible lines" ? (int)BuiltIns.BuiltInCategory.OST_InvisibleLines : 100;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, detail],
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)> { [7] = ("Solid", []) },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)> { [101] = (category, -1, 1, 1, 255, -3000010) },
+            ViewHiddenCategories = variant == "hidden subcategory"
+                ? new Dictionary<int, HashSet<int>> { [view.Id] = [100] } : null,
+            PenWidthTable = (new Dictionary<int, double[]> { [10] = [0.5 / 864d] }, []),
+        });
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+
+        FilledRegions.Draw(page, document, view, 10, 20, 30, 0, 0);
+
+        // The face keeps its black fill; its red outline is drawn only in a visible style.
+        Assert.Contains("0 0 0 rg", page.Content);
+        Assert.Equal(outlined, page.Content.Contains("1 0 0 RG", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData("solid", true, false)]
     [InlineData("dashed", true, true)]
     [InlineData("dashed arc", true, true)]
     [InlineData("hidden subcategory", false, false)]
     [InlineData("invisible lines", false, false)]
+    // A legend component has no transform of its own; its graphics bring their placement.
+    [InlineData("own placement", true, false)]
     public void Draw_StrokesTheLinesOfADetailFamily(string variant, bool drawn, bool dashed)
     {
         var view = new Element
@@ -205,6 +245,7 @@ public class FilledRegionPrintTests
             // A family of lines alone has no filled face.
             DetailSymbolLines = [new(points, 101)],
         };
+        if (variant == "own placement") (detail.DetailSymbolPlacement, detail.Transform) = (detail.Transform, null);
         int category = variant == "invisible lines" ? (int)BuiltIns.BuiltInCategory.OST_InvisibleLines : 100;
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {

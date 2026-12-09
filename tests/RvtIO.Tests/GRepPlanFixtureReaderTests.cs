@@ -293,6 +293,51 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     [Theory]
+    [InlineData("shown", 1, 1)]
+    // A face above the plane of the view, and a line that rises from it, are seen from the front.
+    [InlineData("raised", 1, 1)]
+    [InlineData("hidden face without fill", 0, 1)]
+    [InlineData("hidden group", 0, 0)]
+    [InlineData("conditional filter", 0, 0)]
+    // A face without a fill belongs to a body, which would have to be projected.
+    [InlineData("face without fill", 0, 0)]
+    [InlineData("tilted face", 0, 0)]
+    public void BuildLegendHolderGraphics_TakesTheShownFlatGraphics(string variant, int fills, int lines)
+    {
+        var frame = new Frame();
+        int Seen(ushort cls, int parent, uint flags = 0)
+        {
+            int node = frame.Node(cls, parent, "m_subNodes");
+            frame.Cur.ObjectGInfo[frame.Cur.Queue[node].V] = (0, 0, 0, flags);
+            return node;
+        }
+        int filter = Seen(2015, Seen(2009, Seen(2009, -1), variant == "hidden group" ? 0x20u : 0));
+        if (variant == "conditional filter") frame.Node(1996, filter, "m_oConditions");
+        AddFace(frame, filter, variant == "tilted face" ? new Spec { SurfaceXz = 0.5 } : new Spec(), 0, null);
+        var (face, handle) = Assert.Single(frame.Cur.PlanMaskCandidates!);
+        bool hiddenFace = variant == "hidden face without fill";
+        frame.Cur.ObjectGInfo[(int)handle] = (0, 0, 17, hiddenFace ? 0x20u : DisplaySurface);
+        if (variant is not "face without fill" && !hiddenFace)
+            frame.Cur.DetailFillCandidates = [(face, 5, GRepParserV2.DetailColorFromStyle, false)];
+        if (variant == "raised") frame.Cur.DirectSurfaceByFace[handle].O[2] = 0.5;
+        int curve = frame.Node(1736, filter, "m_subNodes");
+        var shape = new GRepParserV2.ArcRec { T0 = 0, T1 = 2 };
+        shape.X = variant == "raised" ? [0.6, 0, 0.8] : [1, 0, 0];
+        frame.Cur.PretaggedCurves = [(curve, 101, shape)];
+
+        var graphics = GRepParserV2.BuildLegendHolderGraphics(frame.Cur);
+
+        Assert.Equal(fills, graphics?.Fills?.Count ?? 0);
+        Assert.Equal(lines, graphics?.Lines?.Count ?? 0);
+        if (fills > 0)
+        {
+            var fill = Assert.Single(graphics!.Fills!);
+            Assert.Equal((5, 17), (fill.PatternId, fill.StyleId));
+            Assert.Equal(4, Assert.Single(fill.Rings).Count);
+        }
+    }
+
+    [Theory]
     [InlineData("line", 1)]
     [InlineData("nested groups", 1)]
     // A quarter of a turn, in chords of a ninety-sixth.

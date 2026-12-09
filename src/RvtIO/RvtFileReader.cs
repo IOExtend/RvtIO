@@ -3441,6 +3441,7 @@ public partial class RvtFileReader
         }
         state.CollectedGReps = null;
         ReadOwnWallPlanarBodies(state, wallGeometryCandidates);
+        ReadLegendHolders(state, wallGeometryCandidates);
 
         void ScanForMissing(HashSet<uint> missingIds)
         {

@@ -263,6 +263,8 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<int, IReadOnlyList<StyledModelLine>> AnalyticalMemberGraphics { get; } = new();
     public Dictionary<uint, DetailGraphics> DetailGraphicsByElement { get; } = new();
     internal Dictionary<uint, (int BlockCount, IReadOnlyList<PretaggedSymbol>? Symbols)> PretaggedSymbols { get; } = new();
+    /// <summary>The graphics of legend components, by the record that holds them.</summary>
+    internal Dictionary<uint, DetailGraphics> LegendHolderGraphics { get; } = new();
 
     /// <summary>Keeps the first detail graphics read for an element, except that a block of lines alone gives way to
     /// a later one with filled faces or a repetition. The first annotation symbol curves are kept beside them.</summary>

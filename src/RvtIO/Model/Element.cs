@@ -418,6 +418,9 @@ namespace RvtIO.Model
         internal Parsing.TfBlockDeserializer.RegionSketch? FilledRegionSketch { get; set; }
         internal IReadOnlyList<Internal.DetailSymbolFill>? DetailSymbolFills { get; set; }
         internal IReadOnlyList<Internal.DetailSymbolCurve>? DetailSymbolLines { get; set; }
+        /// <summary>Where the detail graphics stand, for an element whose graphics are not placed by
+        /// <see cref="Transform"/>.</summary>
+        internal InstanceTransform? DetailSymbolPlacement { get; set; }
         internal Internal.AnnotationSymbolDrawing? AnnotationSymbol { get; set; }
         internal Internal.DeviceSymbolPlacement? DeviceSymbol { get; set; }
         internal Internal.PlacedRepeatingDetail? RepeatingDetail { get; set; }

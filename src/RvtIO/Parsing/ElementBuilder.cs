@@ -7489,6 +7489,18 @@ internal static partial class ElementBuilder
                     && attributes.Fields.GetValueOrDefault("m_detail") == repetition.SymbolId
                     && state.DetailGraphicsByElement.GetValueOrDefault((uint)repetition.SymbolId)?.Fills is { Count: > 0 } fills)
                     detail.RepeatingDetail = new(repetition, fills);
+                // A legend component places the record that holds its graphics, once.
+                else if (detail.Geometry?.Instances is [{ Transform: { Length: 12 } held } holder]
+                    && state.LegendHolderGraphics.GetValueOrDefault((uint)holder.SymbolId) is { } legend
+                    && StoredClass((uint)detail.Id) == "LegendComponent"
+                    && IsRigidPlacement(held))
+                {
+                    (detail.DetailSymbolFills, detail.DetailSymbolLines) = (legend.Fills, legend.Lines);
+                    detail.DetailSymbolPlacement = new InstanceTransform
+                    {
+                        BasisX = held[0..3], BasisY = held[3..6], BasisZ = held[6..9], Origin = held[9..12],
+                    };
+                }
             }
             string? StoredClass(uint id) => state.NativeRootClassNames.GetValueOrDefault(id)
                 ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(id));
