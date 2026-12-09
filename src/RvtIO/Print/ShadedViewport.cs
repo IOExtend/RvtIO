@@ -8,7 +8,7 @@ using ShadowReceiver = RvtIO.Print.ViewportShadows.Receiver;
 
 namespace RvtIO.Print;
 
-internal static class ShadedViewport
+internal static partial class ShadedViewport
 {
     private readonly record struct Point(double X, double Y, double Depth);
     private readonly record struct AnalyticalStroke(Point From, Point To, double Width, int Color);
@@ -123,11 +123,15 @@ internal static class ShadedViewport
         double Distance(double[] point, double[] outward, double offset) =>
             offset - Dot(point[0], point[1], point[2], outward);
 
-        List<(double[] Point, bool IncomingEdge)> Clip(List<double[]> ring)
+        List<(double[] Point, bool IncomingEdge)> Clip(List<double[]> ring) => ClipExcept(ring, -1);
+
+        // A ring on a plane of the box is not clipped by that plane, where rounding would decide its side.
+        List<(double[] Point, bool IncomingEdge)> ClipExcept(List<double[]> ring, int onPlane)
         {
             var clipped = ring.Select(point => (Point: point, IncomingEdge: true)).ToList();
-            foreach (var (_, outward, offset) in planes)
+            foreach (var (index, outward, offset) in planes)
             {
+                if (index == onPlane) continue;
                 if (clipped.Count < 3) break;
                 clipped = ElevationPrinter.ClipHalfPlane3(clipped, point => Distance(point, outward, offset));
             }
@@ -489,24 +493,8 @@ internal static class ShadedViewport
                     if (fullOutlines && planes.Length > 0 && face.PlaneSurface && !face.PolygonMesh)
                         boxEdges = SectionBoxEdges(ring, face.InnerVertices, category);
                 }
-                int surfaceColor = material.Color;
-                bool filled = false;
-                if (showPatterns && display?.CategoryProjectionFills?.GetValueOrDefault(category) is { PatternId: > 0 } fill
-                    && document.RawData.FillPatterns?.GetValueOrDefault(fill.PatternId) is { Grids.Count: 0 })
-                {
-                    surfaceColor = fill.Color == 0xffffff ? 0xfefefe : fill.Color;
-                    pattern = null;
-                    filled = true;
-                }
-                double transmission = transparency is > 0 and int percent ? percent / 100d : material.Transmission;
-                if (sceneLight is { } light)
-                {
-                    if (materialId <= 0 && !filled) surfaceColor = 0x808080;
-                    surfaceColor = ShadeColor(surfaceColor, display?.Surfaces == 8
-                        ? RealisticAmbient + RealisticSun * Math.Max(0, Dot(light.Sun.X, light.Sun.Y, light.Sun.Z, normal))
-                        : SolarFaceLight(normal, light.Sun, lightHalf,
-                        light.Intensity, material.Shininess, material.Smoothness));
-                }
+                var (surfaceColor, filled, transmission) = Paint(materialId, normal, category, transparency);
+                if (filled) pattern = null;
                 AddSurface(rings.Select(loop => loop.Select(Project).ToArray()).ToArray(), normal, facing,
                     surfaceColor, transmission, pattern, edges,
                     contours: terrainContours.Count > 0 && normal[2] > 0
@@ -547,6 +535,68 @@ internal static class ShadedViewport
                     }
                 }
             }
+            // A saved view closes the solid its section box cuts through with a face on the box. A category that Revit
+            // cuts would show the cut graphics of its layers there, which are not drawn.
+            if (fullOutlines && planes.Length > 0 && PenWidths.NeverCuts(document, category)) AddSectionCaps();
+
+            void AddSectionCaps()
+            {
+                var solid = geometry.Faces.Where(face => !face.Retired
+                    && !ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories)).ToList();
+                foreach (var (index, outward, offset) in planes)
+                {
+                    double facing = Dot(outward[0], outward[1], outward[2], camera.Look);
+                    if (facing >= -1e-8) continue;
+                    foreach (var (cap, materialId) in SectionCaps(solid, outward, offset))
+                    {
+                        var clipped = cap.Select(loop => ClipExcept(loop, index)).Where(loop => loop.Count >= 3).ToArray();
+                        if (clipped.Length == 0) continue;
+                        var rings = clipped.Select(loop => loop.Select(vertex => Project(vertex.Point)).ToArray()).ToArray();
+                        var (color, _, transmission) = Paint(materialId, outward, category, transparency);
+                        ViewportSurfaceEdges? edges = null;
+                        if (showEdges)
+                        {
+                            var own = new List<((double X, double Y) Start, (double X, double Y) End)>();
+                            var boxMade = new List<((double X, double Y) Start, (double X, double Y) End)>();
+                            for (int ring = 0; ring < rings.Length; ring++)
+                            for (int i = 0; i < rings[ring].Length; i++)
+                            {
+                                var a = rings[ring][(i + rings[ring].Length - 1) % rings[ring].Length];
+                                var b = rings[ring][i];
+                                (clipped[ring][i].IncomingEdge ? own : boxMade).Add(((a.X, a.Y), (b.X, b.Y)));
+                            }
+                            // Another plane of the box closes each loop along it, across an opening too.
+                            var (width, ink) = Pen(category);
+                            edges = new([.. own, .. CoveredOddTimes(boxMade)], width, ink);
+                        }
+                        AddSurface(rings, outward, facing, color, transmission, edges: edges);
+                    }
+                }
+            }
+        }
+
+        (int Color, bool Filled, double Transmission) Paint(int materialId, double[] normal, int category,
+            int? transparency)
+        {
+            var material = Material(materialId);
+            int color = material.Color;
+            bool filled = false;
+            if (showPatterns && display?.CategoryProjectionFills?.GetValueOrDefault(category) is { PatternId: > 0 } fill
+                && document.RawData.FillPatterns?.GetValueOrDefault(fill.PatternId) is { Grids.Count: 0 })
+            {
+                color = fill.Color == 0xffffff ? 0xfefefe : fill.Color;
+                filled = true;
+            }
+            double transmission = transparency is > 0 and int percent ? percent / 100d : material.Transmission;
+            if (sceneLight is { } light)
+            {
+                if (materialId <= 0 && !filled) color = 0x808080;
+                color = ShadeColor(color, display?.Surfaces == 8
+                    ? RealisticAmbient + RealisticSun * Math.Max(0, Dot(light.Sun.X, light.Sun.Y, light.Sun.Z, normal))
+                    : SolarFaceLight(normal, light.Sun, lightHalf,
+                    light.Intensity, material.Shininess, material.Smoothness));
+            }
+            return (color, filled, transmission);
         }
         bool AtBoxCorner(double[] point, int side) => planes.Any(plane => plane.Index < 4
             && plane.Index / 2 != side / 2 && Math.Abs(Distance(point, plane.Outward, plane.Offset)) < 1e-7);

@@ -6171,7 +6171,7 @@ public static partial class ElevationPrinter
         }
     }
 
-    private static bool PointInPolygon(double x, double y, List<(double X, double Y)> polygon)
+    internal static bool PointInPolygon(double x, double y, List<(double X, double Y)> polygon)
     {
         bool inside = false;
         for (int i = 0, j = polygon.Count - 1; i < polygon.Count; j = i++)

@@ -431,8 +431,11 @@ and scale. The projection uses the RVT material colours (Flat Colors the stored 
 of the material's appearance asset, see below), the saved switches for edges and surface patterns,
 and the view's element and category visibility, including the visibility of an element's owner. It follows the
 crop and the section box when enabled. With edges on, a planar face also gets an edge where the box cuts it, in
-the cut pen of its category, or in the projection pen for a category that Revit never cuts; the cut itself is not
-capped. For surface transparency, the element override takes precedence over
+the cut pen of its category, or in the projection pen for a category that Revit never cuts. A solid of a category
+that Revit never cuts, such as a duct, gets a face on the box where the box cuts through it, in its material and with
+its outline. The face is left out when the cut does not close or the faces around it differ in material. Solids of
+the other categories stay open there: Revit shows the cut graphics of their layers, which are not drawn. For surface
+transparency, the element override takes precedence over
 the category override and material. Standalone shape-driven bars in their ordinary non-solid, obscured mode
 use the saved centre lines and projection pen. The centre lines are depth-tested against solids and show
 through transparent surfaces. Realistic appearance textures, other graphics overrides, per-position

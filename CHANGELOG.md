@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Close the ducts and other solids of categories Revit never cuts where the section box of a saved 3D view cuts through
+  them. Their ends printed open before.
 - Print legend components that show a flat symbol, with their lines and filled arrowheads, such as the diffusers of a
   mechanical legend. Legend components were left out. One that shows a three-dimensional body is still left out.
 - Print horizontal text notes whose anchor or alignment was not supported before, such as a centered title under a
