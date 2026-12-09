@@ -37,6 +37,14 @@ jobs:
           if ($start -lt 0) { throw "CHANGELOG.md has no entry for $version" }
           $notes = @()
           for ($i = $start + 1; $i -lt $changelog.Count -and -not $changelog[$i].StartsWith('## ['); $i++) { $notes += $changelog[$i] }
+          # GitHub refuses a release body over 125000 characters, and the packages are pushed before the release is made:
+          # a longer section is cut before an entry and linked in full.
+          $text = $notes -join "`n"
+          if ($text.Length -gt 120000) {
+            $cut = $text.LastIndexOf("`n- ", 120000, [StringComparison]::Ordinal)
+            $link = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_REF_NAME/CHANGELOG.md"
+            $notes = @($text.Substring(0, $cut), '', "The list is cut here because GitHub limits release notes. [CHANGELOG.md]($link) has all of it.")
+          }
           $notes | Set-Content -LiteralPath release-notes.md -Encoding utf8
       - run: dotnet restore RvtIO.slnx
       - run: dotnet build RvtIO.slnx -c Release --no-restore

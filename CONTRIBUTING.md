@@ -125,6 +125,7 @@ Write commit messages in the imperative mood, for example,
 Push a tag matching the package version, such as `v0.2.0`, to run `release.yml`.
 The workflow builds and tests the solution, attaches packages, symbols, source and checksums to a GitHub release published at once (not a draft),
 and publishes the NuGet packages through Trusted Publishing. The release notes are the section of `CHANGELOG.md` for the version, so add that section before the tag.
+A section longer than GitHub accepts is cut at an entry and linked in full.
 The NuGet policy must name this repository, `release.yml`, the configured NuGet profile and the `RvtIO*` package pattern.
 
 ## Licensing contributions
