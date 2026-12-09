@@ -361,6 +361,10 @@ API between minor releases.
 
 ### Changed
 
+- The scene of a family file takes the computed meshes of its saved type where that type is computed, with
+  `RvtSceneOptions.FineCircularEdges` or without. More families are computed now, so their scenes can differ from those of
+  version 0.7.0: round forms are cut finer and carry the normals of their surfaces, and the members of a combination without
+  voids are drawn whole, not trimmed where they overlap, so the area and volume of the meshes can differ.
 - `RvtWriteResult.RewrittenRecordCount` also counts the partition records of project elements that a write adds or
   removes (three records, header, element and geometry, per element), not only the replaced records.
 - The `RvtIO` package now depends on `BouncyCastle.Cryptography`, which computes the SHA-256 of written streams with
