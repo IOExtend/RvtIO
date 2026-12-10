@@ -24,7 +24,7 @@ dotnet build src/RvtIO.Scene/RvtIO.Scene.csproj -c Release -p:BuildNativeCoreOnl
 
 - Run focused tests while iterating, then the Release suite, on both net8.0 and net10.0 where applicable. CI runs on Windows, Linux and macOS. For packaging changes, also run `dotnet pack RvtIO.slnx -c Release --no-build -o artifacts`. Do not publish packages or create release tags as part of validation.
 - For export changes, compare before/after IFC and JSON from identical inputs/options, keeping outputs outside the repository. Use fixed timestamps where needed. Verify affected GLB, CSV, Scene or PDF outputs too; test CLI changes through the actual CLI. For performance work, use the reproducible benchmark described in CONTRIBUTING.md rather than comparing different machines or builds.
-- Synthetic tests are the default. Real Revit fixtures require `RVTIO_TEST_FILES` and are skipped when unavailable. Do not report skipped tests or unperformed native Revit checks as passing.
+- Synthetic tests are the default. Real Revit tests look for private fixtures through `RVTIO_TEST_FILES` or an uncommitted `test_files` directory. See [fixture setup](docs/test-fixtures.md). Report skipped tests and any native Revit checks you did not run.
 
 ## Clean-room and pull requests
 
