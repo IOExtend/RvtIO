@@ -819,7 +819,8 @@ lines of ducts, flexible ducts, duct fittings, accessories and air terminals, pi
 pipe fittings and accessories are drawn with the projection style of that line style where only faces
 of another element of these categories hide them; where any other face, a stair or furniture in front
 of them too, hides them they stay hidden. A facet edge without a depth along it, which is kept or
-hidden by what is in front of its middle, never becomes a hidden line. The inside,
+hidden by what is in front of its middle, never becomes a hidden line, nor do the single lines of pipes
+and ducts at Coarse detail and the ends of ducts seen end on: no element is known for them. The inside,
 outside and single-line gaps of the settings are read but not drawn, and plans draw no such lines yet.
 Visible HVAC zones use sections of their saved spaces. Coarse elevations use rectangular space
 sections. Fine sections also follow closed outlines with horizontal and vertical sides, including

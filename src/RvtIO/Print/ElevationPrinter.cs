@@ -3600,15 +3600,16 @@ public static partial class ElevationPrinter
         // shortcut: use wholly nearer masks for site meshes until their edges carry per-point depths.
         foreach (var group in viewLines.GroupBy(edge => edge.NearDepth))
             edges.AddRange(VisibleTerrainEdges(group, plantMasks.Where(mask => mask.Far < group.Key).Select(mask => mask.Points), []));
+        // shortcut: the single-line pipes and ducts and the duct ends below name no element they belong to, so another
+        // service only hides them and none of them becomes a hidden line.
         if (electricalPipes?.Edges is { Count: > 0 } pipeEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeEdges, keepWindowJambs: false,
-                ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView,
-                serviceHiddenLines: serviceHiddenLines));
+                ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
         // An engineering view shows its ducts through the building; other sections hide what lies behind it.
         if ((electricalDucts ?? ductEnds)?.Edges is { Count: > 0 } ductEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, ductEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: electricalDucts != null || engineeringSection,
-                mechanicalThroughContext: shadedElectricalView, serviceHiddenLines: serviceHiddenLines));
+                mechanicalThroughContext: shadedElectricalView));
         if (pipeCenterLines is { Count: > 0 })
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeCenterLines, keepWindowJambs: false,
                 mechanicalThroughContext: shadedElectricalView));
