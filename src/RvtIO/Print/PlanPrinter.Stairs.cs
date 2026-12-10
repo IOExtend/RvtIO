@@ -18,7 +18,8 @@ public static partial class PlanPrinter
     {
         internal LegacyStairCover? RiserCover { get; init; }
     }
-    internal readonly record struct LegacyStairLabel(Point Anchor, string Text);
+    internal readonly record struct LegacyStairLabel(Point Anchor, string Text, double CapHeight = 0,
+        bool Opaque = true, bool Down = false);
     internal sealed record LegacyStairCover(double FirstRise, Point LeftFoot, Point RightFoot,
         Point LeftCut, Point RightCut, LegacyStairStroke Cut)
     {
@@ -49,10 +50,15 @@ public static partial class PlanPrinter
                 || isHidden(stair)) continue;
 
             // The upper view draws the flight arriving at the saved top level, including the portion
-            // that is below the plan's view depth.
+            // that is below the plan's view depth, and labels the way down at its last riser.
             if (plan.Root.TopLevelId == levelId)
+            {
                 foreach (var line in plan.Symbol.Risers.Concat(plan.Symbol.Boundaries))
                     (lines ??= []).Add(LegacyStroke((line.X1, line.Y1), (line.X2, line.Y2), LegacyStairCategory));
+                if (plan.Root.Down is { } down && plan.Symbol.Risers is [.., var top])
+                    (labels ??= []).Add(LegacyLabel(document, stair, top, down.Text, down.OffsetX, down.OffsetY) with
+                        { Down = true });
+            }
             else if (plan.Root.BaseLevelId == levelId && cutHeight is double cut
                 && LegacyStairAscent(document, stair, plan, cut, railings?[id] ?? [],
                     out var label, out var cover) is { } ascent)
@@ -63,6 +69,16 @@ public static partial class PlanPrinter
             }
         }
         return lines;
+    }
+
+    /// <summary>A label centred on the middle of a riser, moved by its saved offset, in its stair type's text.</summary>
+    private static LegacyStairLabel LegacyLabel(RvtDocument document, Element stair,
+        TfBlockDeserializer.StairPlanLine riser, string text, double offsetX, double offsetY)
+    {
+        var style = document.RawData.LegacyStairTextStyles?.TryGetValue(stair.TypeId, out var found) == true
+            ? found : (CapHeight: 0d, Opaque: true);
+        return new((((riser.X1 + riser.X2) / 2 + offsetX) * FeetToMillimetres,
+            ((riser.Y1 + riser.Y2) / 2 + offsetY) * FeetToMillimetres), text, style.CapHeight, style.Opaque);
     }
 
     private static List<LegacyStairStroke>? LegacyStairAscent(RvtDocument document, Element stair,
@@ -132,16 +148,19 @@ public static partial class PlanPrinter
         {
             AddSupport(sides.Left, -thickness, a);
             AddSupport(sides.Right, thickness, b);
-            cover = new(firstRise, PlanPoint(ShiftAcross(a0, -thickness)), PlanPoint(ShiftAcross(b0, thickness)),
-                PlanPoint(OuterCut(a, -thickness)), PlanPoint(OuterCut(b, thickness)), cutLine);
         }
         else
         {
             for (int i = 0; i < boundaries.Length; i++)
                 Add(boundaries[i], i == sideA || i == sideB);
-            if (leftStringer is 0 && rightStringer is 0)
-                cover = flight;
         }
+        // The flight up to the cut hides the floor pattern under it, out to the outer faces of its stringers, also
+        // where the stair turns higher up.
+        if (thickness > 0)
+            cover = new(firstRise, PlanPoint(ShiftAcross(a0, -thickness)), PlanPoint(ShiftAcross(b0, thickness)),
+                PlanPoint(OuterCut(a, -thickness)), PlanPoint(OuterCut(b, thickness)), cutLine);
+        else if (leftStringer is 0 && rightStringer is 0)
+            cover = flight;
         if (thickness > 0 || leftStringer is 0 && rightStringer is 0)
         {
             foreach (var railing in railings)
@@ -151,9 +170,8 @@ public static partial class PlanPrinter
         }
         if (plan.Root.Up is { } up)
         {
-            Point start = Mid(first);
             if (up.Text is { } text)
-                label = new((start.X * FeetToMillimetres, start.Y * FeetToMillimetres), text);
+                label = LegacyLabel(document, stair, first, text, up.TextOffsetX, up.TextOffsetY);
             if (up.Arrow && ArrowPath(up) is { } path)
             {
                 var (tail, tip) = path;
@@ -520,14 +538,14 @@ public static partial class PlanPrinter
         static bool SamePoint(Point a, Point b) => Math.Abs(a.X - b.X) < tolerance && Math.Abs(a.Y - b.Y) < tolerance;
     }
 
-    internal sealed record FloorClippedStairFill(List<Point> Ring, List<List<List<Point>>> Covers);
+    internal sealed record FloorClippedFill(List<Point> Ring, List<List<List<Point>>> Covers);
 
     private static bool CollectSavedStair(RvtDocument document, Element stair, int viewId, int levelId,
         (double Bottom, double Cut, double Top) range,
         IEnumerable<Element> topRails, IEnumerable<Element> railings, HashSet<int> savedTopRails,
         List<List<Point>> fills, List<ProjectedStairStroke> railingStrokes, List<ProjectedStairStroke> outlineStrokes,
         Func<List<FramingFloorCover>> getFloors,
-        List<FloorClippedStairFill> clippedFills, ref List<(double X1, double Y1, double X2, double Y2, int StyleId)>? lines)
+        List<FloorClippedFill> clippedFills, ref List<(double X1, double Y1, double X2, double Y2, int StyleId)>? lines)
     {
         // shortcut: one run with linear side paths and at most one landing.
         if (stair.SerializedStairCore is not { Length: > 0 } components)

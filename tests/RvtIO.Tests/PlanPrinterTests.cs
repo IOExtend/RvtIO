@@ -589,8 +589,11 @@ public class PlanPrinterTests
     [InlineData(3.0, 9.0, 0, 2, false, false)]
     [InlineData(3.0, 9.0, 1, 1, false, false)]
     [InlineData(3.0, 9.0, 1, 2, true, false)]
+    [InlineData(3.0, 4.0, 1, 2, false, true, 3.0)]
+    [InlineData(3.0, 4.0, 1, 2, false, false, 1.5)]
     public void DrawContent_DashesAFramingMemberUnderAFloorInAFineStructuralPlanThatShowsHiddenLines(
-        double? floorHeight, double floorEnd, int hiddenLineMode, int discipline, bool hideCategory, bool dashed)
+        double? floorHeight, double floorEnd, int hiddenLineMode, int discipline, bool hideCategory, bool dashed,
+        double? wallHeight = null)
     {
         const int level = 10, view = 30, material = 80, fill = 90, hiddenStyle = 73, linePattern = 74;
         const int hiddenCategory = (int)BuiltInCategory.OST_HiddenStructuralFramingLines;
@@ -635,6 +638,23 @@ public class PlanPrinterTests
                     ],
                 },
             });
+        // A wall top that takes over where the floor ends.
+        if (wallHeight is double top)
+            elements.Add(new Element
+            {
+                Id = 42, CategoryId = (int)BuiltInCategory.OST_Walls, NativeRootClassName = "Wall",
+                Geometry = new GeometryData
+                {
+                    Faces =
+                    [
+                        new()
+                        {
+                            Normal = [0, 0, 1], PlaneSurface = true,
+                            OuterVertices = [[floorEnd, -1, top], [9, -1, top], [9, 2, top], [floorEnd, 2, top]],
+                        },
+                    ],
+                },
+            });
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
             Elements = elements,
@@ -659,13 +679,17 @@ public class PlanPrinterTests
         var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, level, view));
         var profile = Assert.Single(content.FramingProfiles!);
         Assert.Equal(dashed, profile.Hidden);
-        // A member under a floor is neither filled nor does it hide anything behind it.
+        // A member under a floor is neither filled nor does it hide anything behind it. Any other member hides what is
+        // behind it, cut back to what a floor over it leaves open.
         Assert.Equal(dashed, profile.Fill == null);
-        Assert.Equal(dashed, content.FurnitureFillRings is not { Count: > 0 });
+        Assert.Equal(dashed, content.FurnitureFillRings is not { Count: > 0 }
+            && content.FloorClippedBeamMasks is not { Count: > 0 });
         var page = new PdfDocument().AddPage(PdfPageSize.A3);
         PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document,
             clipRect: (-1000, -1000, 10000, 10000), planViewId: view);
         Assert.Equal(dashed, page.Content.Contains("] 0 d", StringComparison.Ordinal));
+        // The 69.1 pt long edges carry three periods of 18 pt, the rest split between their two end dashes.
+        Assert.Equal(dashed, page.Content.Contains("[12.06 9 9 9 9 9 12.06 9] 0 d", StringComparison.Ordinal));
         Assert.Equal(dashed, page.Content.Contains("0 0.502 0 RG", StringComparison.Ordinal));
         Assert.Equal(!dashed, page.Content.Contains("0.502 0.251 0.251 rg", StringComparison.Ordinal));
     }
@@ -1096,9 +1120,11 @@ public class PlanPrinterTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    public void CollectLevel_CountsADoorTheWallHostsAsCoveringItsCell(bool hosted, bool resolved)
+    [InlineData(true, 2, true)]
+    [InlineData(false, 2, false)]
+    // The door saves its symbol for Medium detail only, so a Coarse plan has nothing to draw for it.
+    [InlineData(true, 1, false)]
+    public void CollectLevel_CountsADoorTheWallHostsAsCoveringItsCell(bool hosted, int viewDetail, bool resolved)
     {
         const int level = 10, view = 30, hostId = 20, typeId = 41, unboundedId = 42;
         var (host, type) = CurtainHost(hostId, typeId, "NewCurtainWallType", [40, unboundedId]);
@@ -1110,11 +1136,14 @@ public class PlanPrinterTests
         {
             Id = 44, CategoryId = (int)BuiltInCategory.OST_Doors, SerializedHostId = hosted ? hostId : 999,
             BoundingBox = [4, 0, 0, 6, 1, 7],
-            OwnDoorPlanSymbols = ([new DoorPlanSymbol(null, [])], [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+            OwnDoorPlanSymbols = ([new DoorPlanSymbol(null, [], DetailLevel: 2)], [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
         };
+        var plan = new Element { Id = view, NativeRootClassName = "DBViewPlan" };
+        plan.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL, "Detail Level",
+            StorageType.Integer, viewDetail));
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
-            Elements = { Level(level, "Level 1", 0), host, pane, post, empty, door, type },
+            Elements = { Level(level, "Level 1", 0), plan, host, pane, post, empty, door, type },
             PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
         });
 
@@ -1155,6 +1184,42 @@ public class PlanPrinterTests
         var content = PlanPrinter.CollectLevel(document, level, view)!;
 
         Assert.Equal(resolved, content.ResolvedCurtainWalls?.Contains(hostId) == true);
+    }
+
+    [Fact]
+    public void CollectLevel_ProjectsEveryTopFaceOfAMullionBelowTheCut()
+    {
+        const int level = 10, view = 30;
+        var host = Wall(20, level, 0, 0, 10, 0);
+        // A profile with a groove for the glass: two top faces at one height and the floor of the groove below them.
+        static List<double[]> Strip(double from, double to, double z) =>
+            [[0, from, z], [10, from, z], [10, to, z], [0, to, z]];
+        var sill = new Element
+        {
+            Id = 40, CategoryId = (int)BuiltInCategory.OST_CurtainWallMullions, SerializedHostId = host.Id,
+            BoundingBox = [0, 0, 1.8, 10, 0.5, 2],
+            Geometry = new GeometryData
+            {
+                Faces =
+                [
+                    new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = Strip(0, 0.1, 2) },
+                    new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = Strip(0.1, 0.2, 1.9) },
+                    new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = Strip(0.2, 0.5, 2) },
+                ],
+                BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2] }],
+            },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Level 1", 0), host, sill },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        Assert.All(content.CurtainProfiles!, profile => Assert.False(profile.IsCut));
+        Assert.Equal(new[] { 0.0, 0.2 },
+            content.CurtainProfiles!.Select(profile => Math.Round(profile.Ring.Min(p => p.Y) / 304.8, 6)));
     }
 
     [Fact]
@@ -1396,11 +1461,14 @@ public class PlanPrinterTests
         if (path == null) throw new SkipException("The Revit 2022 architectural sample is not available.");
         var document = RvtDocument.Open(path);
         var marks = Assert.IsAssignableFrom<IReadOnlyList<RevitFileInfo.PlanElevationMark>>(document.RawData.PlanElevationMarks);
-        Assert.Equal(4, marks.Count);
-        Assert.All(marks, mark =>
+        // Four markers open an elevation each; another four at the same places have no views.
+        Assert.Equal(8, marks.Count);
+        Assert.Equal(4, marks.Count(mark => mark.Arrows.Count == 0));
+        Assert.All(marks, mark => Assert.True(mark.BodyId > 0));
+        Assert.All(marks.SelectMany(mark => mark.Arrows), arrow =>
         {
-            Assert.True(mark.BodyId > 0 && mark.ArrowSymbolId > 0);
-            Assert.NotNull(document.GetElement(mark.ViewId)?.ViewCrop);
+            Assert.True(arrow.SymbolId > 0);
+            Assert.NotNull(document.GetElement(arrow.ViewId)?.ViewCrop);
         });
 
         var sheet = Assert.Single(document.Elements, e =>
@@ -1416,8 +1484,9 @@ public class PlanPrinterTests
             PdfPage page = pdf.AddPage(PdfPageSize.A1.Landscape);
             PlanElevationMarks.Draw(page, document, view, crop, 100, 200, 200);
             Assert.Equal(name == "Level 1" ? 4 : 0, page.Content.Split(" h B\n").Length - 1);
+            Assert.Equal(name == "Level 1" ? 8 : 0, page.Content.Split(" h S\n").Length - 1);
             if (pdf.Font != null)
-                Assert.Equal(name == "Level 1" ? 8 : 0, page.Content.Split(" Tj ET\n").Length - 1);
+                Assert.Equal(name == "Level 1" ? 12 : 0, page.Content.Split(" Tj ET\n").Length - 1);
         }
     }
 
@@ -2296,6 +2365,50 @@ public class PlanPrinterTests
     [Theory]
     [InlineData(1)]
     [InlineData(3)]
+    public void CollectLevel_DrawsTheBarsOfWallPartsWhoseCategoryTheViewHides(int detail)
+    {
+        const int level = 500, wireframe = 700;
+        var part = new Element { Id = 800, CategoryId = (int)BuiltInCategory.OST_Parts };
+        var floor = new Element { Id = 801, CategoryId = (int)BuiltInCategory.OST_Floors };
+        var inPart = new Element { Id = 802, CategoryId = (int)BuiltInCategory.OST_AreaRein, SerializedHostId = part.Id };
+        var inFloor = new Element { Id = 803, CategoryId = (int)BuiltInCategory.OST_AreaRein, SerializedHostId = floor.Id };
+        var plan = new Element { Id = wireframe };
+        Add(plan, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0), plan, part, floor, inPart, inFloor,
+                Bar(804, inPart, [0, 0, 0], [1, 0, 0], 10),
+                // Crosses the cut plane, and stops under it.
+                Bar(805, inPart, [2, 0, -1], [0, 0, 1], 10),
+                Bar(806, inPart, [3, 0, -1], [0, 0, 1], 2),
+                Bar(807, inFloor, [0, 1, 0], [1, 0, 0], 10) },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [wireframe] = ([4, 8, -1], [level, level, level]) },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+            {
+                [wireframe] = [(int)BuiltInCategory.OST_Parts, (int)BuiltInCategory.OST_Floors],
+            },
+            WireframePlans = new Dictionary<int, bool> { [wireframe] = false },
+        });
+
+        var paths = PlanPrinter.CollectLevel(document, level, wireframe)!.RebarPaths!;
+
+        Assert.Equal(detail == 1 ? 1 : 2, paths.Count);
+        Assert.All(paths[0].Points, point => Assert.Equal(detail == 1 ? 0 : 5, Math.Abs(point.Y), 6));
+        if (detail == 1) return;
+        Assert.True(paths[1].Closed);
+        Assert.All(paths[1].Points, point => Assert.Equal(5, double.Hypot(point.X - 609.6, point.Y), 6));
+
+        static Element Bar(int id, Element system, double[] origin, double[] axis, double length) => new()
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_Rebar,
+            RebarBars = new(810, system.Id, null,
+                [[new RebarSegment(false, origin, axis, [], 0, 0, length)]], ModelDiameter: 10 / 304.8),
+        };
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
     public void CollectLevel_ProjectsStandaloneBentBarsOnlyInWireframeAndInRange(int detail)
     {
         const int level = 500, wireframe = 700, hiddenLine = 701;
@@ -2433,6 +2546,73 @@ public class PlanPrinterTests
                 Geometry = new() { Faces = faces, BrepSolids = [new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, faces.Count)] }] },
             };
         }
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0, true, false, false, false)]
+    [InlineData(1, 0, 0, true, false, false, true)]
+    [InlineData(2, 0, 0, true, false, false, false)]
+    [InlineData(0, 3, 0, true, false, false, true)]
+    [InlineData(0, 0, 7000, true, false, false, true)]
+    [InlineData(0, 0, 0, false, false, false, true)]
+    [InlineData(0, 0, 0, true, true, true, false)]
+    [InlineData(1, 0, 0, true, true, true, true)]
+    public void DrawContent_DraftsTheSurfacePatternOfAFloorTopOnce(int colouredRoom, double roomTop, double roomX,
+        bool samePattern, bool slopedCover, bool solidLines, bool drawsRoomHatch)
+    {
+        IReadOnlyList<TfBlockDeserializer.PatternGrid> sand =
+            [new(0, 0, 0, 0, 0.02, solidLines ? [] : [0.02, 0.02], Target: 0, Orientation: 0)];
+        const int level = 10, view = 30, material = 80, fill = 81;
+        var plan = new Element { Id = view, ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -10, -10, 30, 30, false) };
+        Add(plan, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 1);
+        var floor = new Element
+        {
+            Id = 90, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new() { Faces = [Top(0, 20, 0, 0), Top(5, 10, 2, slopedCover ? 1 : 0)] },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(level, "Main", 0), plan, floor],
+            UnshadedHiddenLineViews = new HashSet<int> { view },
+            OpaqueViewsWithSurfacePatterns = new HashSet<int> { view },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (-1, fill, 0x404080) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+                { [fill] = ("Sand", sand) },
+        });
+        List<(double X, double Y)> office = [(roomX, 0), (roomX + 1000, 0), (roomX + 1000, 1000), (roomX, 1000)];
+        var colours = new Dictionary<string, uint>();
+        if (colouredRoom != 0) colours[colouredRoom == 1 ? "Office" : "Corridor"] = 0x00c0c0;
+        var content = new PlanPrinter.PlanContent([], [], [], [], [], [], [], [],
+            [(office, "Office", "101", 10), ([(2000, 0), (3000, 0), (3000, 1000)], "Corridor", "102", 5)],
+            [], [], 0, 0, 6096, 6096, RoomColors: colours);
+
+        string without = Print(content);
+        string with = Print(content with
+        {
+            RoomPatterns = [([.. office], samePattern ? sand : [.. sand], roomTop)],
+        });
+
+        // The whole top is drafted in the material's colour, and the lower top gives way to the higher floor.
+        Assert.Contains("0.502 0.251 0.251 RG", without, StringComparison.Ordinal);
+        var clips = without.Split("W* n\n", StringSplitOptions.None);
+        Assert.Equal(slopedCover ? 2 : 3, clips.Length - 1);
+        Assert.StartsWith(clips[0][(clips[0].LastIndexOf("q ", StringComparison.Ordinal) + 2)..], clips[1], StringComparison.Ordinal);
+        Assert.Equal(2, clips[1].Split(" m ", StringSplitOptions.None).Length - 1);
+        Assert.Equal(drawsRoomHatch, with != without);
+
+        string Print(PlanPrinter.PlanContent drawn)
+        {
+            var page = new PdfDocument().AddPage(PdfPageSize.A3);
+            PlanPrinter.DrawContent(page, drawn, 100, 20, 20, document: document, planViewId: view,
+                planLevelId: level, drawFallbackDimensions: false);
+            return page.Content;
+        }
+        static GeoFace Top(double from, double to, double height, double rise) => new()
+        {
+            PlaneSurface = true, Normal = rise == 0 ? [0, 0, 1] : [0, -0.196, 0.981], RenderStyleId = material,
+            OuterVertices = [[from, from, height], [to, from, height], [to, to, height + rise], [from, to, height + rise]],
+        };
     }
 
     [Fact]
@@ -2779,6 +2959,62 @@ public class PlanPrinterTests
 
         var rotated = PlanPrinter.InViewBasis(content, [0, 1, 0], [-1, 0, 0]);
         Assert.Equal((3 * 304.8, -2 * 304.8, 0.5 * 304.8), Assert.Single(rotated.DetailCircles!));
+    }
+
+    // A line drawn in a plan view prints over the model in its line style. Another view's line, a hidden one, one whose
+    // line style the view hides, one drawn as an invisible line and one without a decoded style stay out.
+    [Theory]
+    [InlineData(700, false, false, true, true)]
+    [InlineData(701, false, false, true, false)]
+    [InlineData(700, true, false, true, false)]
+    [InlineData(700, false, true, true, false)]
+    [InlineData(700, false, false, false, false)]
+    [InlineData(700, false, false, true, false, (int)BuiltInCategory.OST_InvisibleLines)]
+    public void CollectLevel_CollectsTheLinesDrawnInTheViewItself(
+        int owner, bool hiddenElement, bool hiddenStyle, bool styled, bool visible, int styleCategory = 71)
+    {
+        const int level = 500, view = 700, id = 800, style = 70;
+        var line = new Element
+        {
+            Id = id, CategoryId = (int)BuiltInCategory.OST_Lines, NativeRootClassName = "CurveElem",
+            SerializedOwnerDbViewId = owner,
+            Location = new() { CurveType = "Line", StartPoint = [2, 3, 0], EndPoint = [6, 3, 0] },
+        };
+        if (styled) Add(line, BuiltInParameter.BUILDING_CURVE_GSTYLE, StorageType.ElementId, style);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = { Level(level, "Main", 0), Wall(600, level, 0, 0, 10, 0), line },
+            ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = hiddenElement ? [id] : [] },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+                { [view] = hiddenStyle ? [styleCategory] : [] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [style] = (styleCategory, -1, 1, 1, 0, -3000010) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        if (!visible)
+        {
+            Assert.Null(content.DetailLines);
+            return;
+        }
+        var drawn = Assert.Single(PlanPrinter.InViewBasis(content, [0, 1, 0], [-1, 0, 0]).DetailLines!);
+        Assert.Equal(3 * 304.8, drawn.X1, 6);
+        Assert.Equal(-2 * 304.8, drawn.Y1, 6);
+        Assert.Equal(3 * 304.8, drawn.X2, 6);
+        Assert.Equal(-6 * 304.8, drawn.Y2, 6);
+        Assert.Equal(style, drawn.StyleId);
+
+        var with = Lines(content);
+        Assert.Equal(1, with - Lines(PlanPrinter.CollectLevel(document, level)!));
+
+        int Lines(PlanPrinter.PlanContent plan)
+        {
+            var pdf = new PdfDocument();
+            PlanPrinter.DrawContent(pdf.AddPage(PdfPageSize.A3), plan, 100, 20, 20, 0.9, null, document,
+                planViewId: view);
+            return Count(Content(pdf), " l S");
+        }
     }
 
     [Theory]
@@ -3672,7 +3908,13 @@ public class PlanPrinterTests
         Assert.Equal(5, mark.Length);
         Assert.Equal(3.92255 * 304.8, Math.Abs(mark[0].X1 - mark[^1].X2), 2);
         Assert.Equal(Math.Abs(mark[0].X1 - mark[^1].X2), Math.Abs(mark[0].Y1 - mark[^1].Y2), 5);
-        Assert.Contains(lines, line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_StairsOutlinesAboveCut);
+        // Above the cut the sides follow the slope, so their dashes are fitted along the sloped length.
+        var aboveCut = Assert.IsType<List<PlanPrinter.ProjectedStairStroke>>(content.StairOutlineStrokes);
+        Assert.All(aboveCut, stroke =>
+        {
+            Assert.Equal((int)BuiltInCategory.OST_StairsOutlinesAboveCut, styles[stroke.StyleId].CategoryId);
+            Assert.InRange(stroke.Projection, 0.5, 0.999);
+        });
         var railBounds = document.GetElement(665842)!.BoundingBox!;
         double outerRailX = railBounds[3] * 304.8;
         Assert.Contains(lines, line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_RailingTopRail
@@ -3748,11 +3990,18 @@ public class PlanPrinterTests
         Assert.Contains(lines, line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_RailingTopRail
             && Math.Abs(line.X1 - innerRailX) < 1e-6 && Math.Abs(line.X2 - innerRailX) < 1e-6
             && Math.Min(line.Y1, line.Y2) < treadY && treadY < Math.Max(line.Y1, line.Y2));
-        foreach (var edge in plan.Left.Concat(plan.Right))
-            Assert.Contains(lines, line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_StairsOutlines
-                && line.X1 == edge.X1 * 304.8 && line.Y1 == edge.Y1 * 304.8
-                && line.X2 == edge.X2 * 304.8 && line.Y2 == edge.Y2 * 304.8);
-        var mask = Assert.Single(content.FurnitureFillRings!, ring =>
+        // The arrival floor hides the inner side and the start of the outer one.
+        var sides = lines.Where(line => styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_StairsOutlines).ToList();
+        static bool Same(double actual, double feet) => Math.Abs(actual - feet * 304.8) < 1e-6;
+        foreach (var edge in plan.Left.Skip(1))
+            Assert.Contains(sides, line => Same(line.X1, edge.X1) && Same(line.Y1, edge.Y1)
+                && Same(line.X2, edge.X2) && Same(line.Y2, edge.Y2));
+        var first = plan.Left[0];
+        var uncovered = Assert.Single(sides, line => Same(line.Y1, first.Y1) && Same(line.Y2, first.Y2) && Same(line.X2, first.X2));
+        Assert.InRange(uncovered.X1, first.X1 * 304.8 + 1, first.X2 * 304.8 - 1);
+        foreach (var edge in plan.Right)
+            Assert.DoesNotContain(sides, line => Same(line.Y1, edge.Y1) && Same(line.Y2, edge.Y2));
+        var mask = Assert.Single(content.FloorClippedStairFills!.Select(fill => fill.Ring), ring =>
             ring.Contains((plan.Treads[0].X1 * 304.8, plan.Treads[0].Y1 * 304.8))
             && ring.Contains((plan.Treads[^1].X2 * 304.8, plan.Treads[^1].Y2 * 304.8)));
         Assert.Equal(plan.Left.Length + plan.Right.Length + 2, mask.Count);
@@ -3765,10 +4014,13 @@ public class PlanPrinterTests
 
         document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = [rail.Id] };
         var withoutRail = PlanPrinter.CollectLevel(document, level, view)!;
-        Assert.Contains(withoutRail.FixtureLines!, line =>
+        // Without the rail the nosing runs on to the edge of the arrival floor, where the outer side starts too.
+        var open = Assert.Single(withoutRail.FixtureLines!, line =>
             styles[line.StyleId].CategoryId == (int)BuiltInCategory.OST_StairsNosingLines
-            && line.X1 == tread.X1 * 304.8 && line.Y1 == treadY
-            && line.X2 == tread.X2 * 304.8 && line.Y2 == treadY);
+            && Math.Abs(line.Y1 - treadY) < 1e-6 && Math.Abs(line.Y2 - treadY) < 1e-6);
+        Assert.Equal(outerNosingX, Math.Max(open.X1, open.X2), 6);
+        Assert.Equal(uncovered.X1, Math.Min(open.X1, open.X2), 0);
+        Assert.True(Math.Min(open.X1, open.X2) < innerRailX);
 
         document.RawData.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [view] = [pathAnnotation.Id] };
         var hidden = pdf.AddPage(PdfPageSize.A1.Landscape);
@@ -3824,6 +4076,25 @@ public class PlanPrinterTests
             PlanPrinter.WrapPlanNoteText(page, "Walking bridge to carport", size, width, wrap: true));
         Assert.Equal(["Walking bridge to carport"],
             PlanPrinter.WrapPlanNoteText(page, "Walking bridge to carport", size, width, wrap: false));
+    }
+
+    [Fact]
+    public void WrapPlanNoteText_CountsTheSpacesAParagraphStartsWith()
+    {
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+        const double size = 3;
+        double width = page.MeasureText("Spread footing (F)", size) + page.MeasureText(" ", size) / 2;
+
+        Assert.Equal(["Spread footing (F)"],
+            PlanPrinter.WrapPlanNoteText(page, "Spread footing (F)", size, width, wrap: true));
+        Assert.Equal([" Spread footing", "(F)"],
+            PlanPrinter.WrapPlanNoteText(page, " Spread footing (F)", size, width, wrap: true));
+        // A first word too wide for the line stays on it rather than leaving an empty line before it.
+        Assert.Equal(["  Spread", "footing"],
+            PlanPrinter.WrapPlanNoteText(page, "  Spread footing", size, page.MeasureText("footing", size), wrap: true));
+        // A caller that splits long words never cuts a word that fits because of the indent.
+        Assert.Equal(["footing"], PlanPrinter.WrapPlanNoteText(page, "  footing", size,
+            page.MeasureText("footing", size), wrap: true, breakLongWords: true));
     }
 
     [Fact]
@@ -3981,6 +4252,308 @@ public class PlanPrinterTests
     }
 
     [Theory]
+    [InlineData(false, false, true)]
+    // The rail of a stair railing and a railing with a top rail of its own are drawn elsewhere.
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    // One rail alone is a single solid.
+    [InlineData(false, false, true, false)]
+    public void CollectLevel_DrawsAFreeStandingRailingAsSeenFromAbove(bool onStair, bool topped, bool seen,
+        bool twoRails = true)
+    {
+        const int levelId = 10, viewId = 30;
+        // A rail 1 foot wide over a narrower one, which it hides.
+        var geometry = ExtrudePlanRing([(0, 0), (8, 0), (8, 1), (0, 1)]);
+        var lower = ExtrudePlanRing([(0, 0.25), (8, 0.25), (8, 0.75), (0, 0.75)]);
+        foreach (var vertex in geometry.Faces.SelectMany(face => face.OuterVertices!)) vertex[2] = vertex[2] > 0 ? 3 : 2.5;
+        foreach (var vertex in lower.Faces.SelectMany(face => face.OuterVertices!)) vertex[2] = vertex[2] > 0 ? 1 : 0.5;
+        geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        if (twoRails)
+        {
+            geometry.Faces.AddRange(lower.Faces);
+            geometry.BrepSolids.Add(new() { IsClosed = true, FaceIndices = [6, 7, 8, 9, 10, 11] });
+        }
+        var railing = new Element
+        {
+            Id = 20, CategoryId = (int)BuiltInCategory.OST_StairsRailing, BoundingBox = [0, 0, 0.5, 8, 1, 3],
+            Geometry = geometry, SerializedRailingStairHostId = onStair ? 40 : null,
+        };
+        Add(railing, BuiltInParameter.LEVEL_PARAM, StorageType.ElementId, levelId);
+        var elements = new List<Element> { Level(levelId, "First", 0), Wall(21, levelId, 0, 5, 8, 5), railing };
+        if (topped)
+            elements.Add(new Element
+            {
+                Id = 22, CategoryId = (int)BuiltInCategory.OST_RailingTopRail, SerializedOwningElementId = 20,
+            });
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = elements,
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [levelId, levelId, levelId]) },
+            OpaquePlanViews = new HashSet<int> { viewId },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+
+        var lines = content.TopViewLines ?? [];
+        Assert.Equal(seen, lines.Count > 0);
+        Assert.All(lines, line => Assert.Equal((int)BuiltInCategory.OST_StairsRailing, line.CategoryId));
+        // Seen whole, the railing leaves no filled faces of its own and masks what is under it.
+        Assert.Equal(seen, content.Furniture.Count == 0);
+        Assert.Equal(seen, content.FurnitureFillRings is { Count: > 0 });
+        // Only the outline of the upper rail shows: no line of the hidden one, 76 and 229 mm from the edge.
+        Assert.All(lines.Where(line => line.Y1 == line.Y2), line => Assert.True(
+            Math.Abs(line.Y1) < 0.01 || Math.Abs(line.Y1 - 304.8) < 0.01, $"line at {line.Y1}"));
+    }
+
+    [Theory]
+    // Equipment shows where it starts under the cut (4 feet), in a plan of any discipline.
+    [InlineData(BuiltInCategory.OST_ElectricalEquipment, 2.0, 5.0, true, true)]
+    [InlineData(BuiltInCategory.OST_ElectricalEquipment, 2.0, 5.0, false, true)]
+    [InlineData(BuiltInCategory.OST_ElectricalEquipment, 5.0, 6.0, true, false)]
+    [InlineData(BuiltInCategory.OST_ElectricalEquipment, -3.0, -1.0, true, false)]
+    // A light with no symbol of its own shows up to the top of the range (8 feet), in an electrical plan only.
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 5.0, 6.0, true, true)]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 9.0, 10.0, true, false)]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 5.0, 6.0, false, false)]
+    // A symbol cut to the bounds of its instance can leave a solid open: its outline remains.
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 5.0, 6.0, true, true, true)]
+    // A light with a plan symbol draws that instead, and only a Medium plan draws the body of one without.
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 5.0, 6.0, true, false, false, true)]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 5.0, 6.0, true, false, false, false, 3)]
+    [InlineData(BuiltInCategory.OST_ElectricalEquipment, 2.0, 5.0, true, true, false, false, 3)]
+    // The body decides, not the outline of the header, which here reaches down into the range.
+    [InlineData(BuiltInCategory.OST_LightingFixtures, 9.0, 10.0, true, false, false, false, 2, true)]
+    public void CollectLevel_DrawsElectricalEquipmentAndPlainLightsAsSeenFromAbove(BuiltInCategory category, double low,
+        double high, bool electrical, bool seen, bool open = false, bool symbol = false, int detail = 2, bool header = false)
+    {
+        const int levelId = 10, viewId = 30;
+        var geometry = ExtrudePlanRing([(0, 0), (2, 0), (2, 1), (0, 1)]);
+        foreach (var vertex in geometry.Faces.SelectMany(face => face.OuterVertices!)) vertex[2] = vertex[2] > 0 ? high : low;
+        geometry.BrepSolids = [new() { IsClosed = !open, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        geometry.PlacedSymbolClipped = open;
+        geometry.BoundingBox = [0, 0, low, 2, 1, high];
+        var family = new Element
+        {
+            Id = 20, CategoryId = (int)category, NativeRootClassName = "FamilyInstance",
+            BoundingBox = [0, 0, header ? 3 : low, 2, 1, high], BoundingBoxIsHeaderOutline = header,
+            Geometry = geometry,
+            PlacedPlanFixtureGraphics = symbol ? new PlanFixtureGraphics([], []) : null,
+        };
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, electrical ? 8 : 1);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(levelId, "First", 0), Wall(21, levelId, 0, 5, 8, 5), family, view],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [levelId, levelId, levelId]) },
+            OpaquePlanViews = new HashSet<int> { viewId },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+
+        var lines = content.TopViewLines ?? [];
+        Assert.Equal(seen, lines.Count > 0);
+        // Equipment masks what it stands over; a light, which may hang over the room, does not.
+        Assert.Equal(seen && category == BuiltInCategory.OST_ElectricalEquipment,
+            content.FurnitureFillRings is { Count: > 0 });
+        if (!seen) return;
+        // The 2 by 1 foot outline, all four sides, in the pen of the category of the family.
+        Assert.All(lines, line => Assert.Equal((int)category, line.CategoryId));
+        Assert.Equal(["x 0", "x 610", "y 0", "y 305"], lines
+            .Select(line => line.X1 == line.X2 ? $"x {Math.Round(line.X1):0}" : line.Y1 == line.Y2 ? $"y {Math.Round(line.Y1):0}" : "slant")
+            .Distinct().Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void DrawContent_KeepsServicesFullInAnEngineeringPlanThatFadesTheBuilding()
+    {
+        const int viewId = 30;
+        const int equipment = (int)BuiltInCategory.OST_ElectricalEquipment, railings = (int)BuiltInCategory.OST_StairsRailing;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view],
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [80] = (equipment, -1, 1, 1, 0, -3000010),
+                [81] = (railings, -1, 1, 1, 0, -3000010),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.72 / 864] }, []),
+        });
+        var content = new PlanPrinter.PlanContent([], [], [], [], [], [], [], [], [], [], [], 0, 0, 4000, 3000)
+        {
+            TopViewLines = [(0, 1000, 4000, 1000, equipment), (0, 2000, 4000, 2000, railings)],
+        };
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            drawFallbackDimensions: false);
+
+        Assert.Contains("0.72 w\n0 G\n0 0 0 RG\n", page.Content);
+        Assert.Contains("0.72 w\n0 G\n0.6667 0.6667 0.6667 RG", page.Content);
+    }
+
+    [Theory]
+    [InlineData(false, 9.0)]
+    [InlineData(true, 9.0)]
+    [InlineData(false, 4.0)]
+    public void DrawContent_OutlinesAColumnThatEndsUnderTheCutInItsProjectionPen(bool round, double cut)
+    {
+        const int levelId = 10, viewId = 30;
+        var column = Column(20, levelId, 0, 0, 4, 4);
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        column.BoundingBox = [0, 0, 0, 4, 4, 8];
+        var geometry = ExtrudePlanRing([(0, 2), (2, 0), (4, 2), (2, 4)]);
+        if (round)
+        {
+            geometry.Faces[0].PlaneSurface = geometry.Faces[1].PlaneSurface = true;
+            foreach (var side in geometry.Faces.Skip(2))
+            {
+                side.CurvedSurface = true;
+                side.AnalyticCylinderAxis = [0, 0, 1];
+                side.AnalyticCylinderOrigin = [2, 2, 0];
+                side.AnalyticCylinderRadius = 2;
+            }
+            geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        }
+        column.Geometry = geometry;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(levelId, "Level 1", 0), column],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([cut], [levelId]) },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [70] = ((int)BuiltInCategory.OST_StructuralColumns, -1, 1, 1, 0, -1),
+                [71] = ((int)BuiltInCategory.OST_StructuralColumns, -1, 2, 2, 0, -1),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.35 / 304.8] }, []),
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, drawFallbackDimensions: false);
+
+        bool below = cut > 8;
+        Assert.Equal(below, Assert.Single(content.ColumnProfiles!).Value.Below);
+        Assert.Equal(below, page.Content.Contains("0.2835 w", StringComparison.Ordinal));
+        Assert.Equal(!below, page.Content.Contains("0.9921 w", StringComparison.Ordinal));
+        Assert.Equal(round, page.Content.Contains(" c ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(4.0, true)]
+    // A base plate or a sloped top makes the column wider than it is just under its top.
+    [InlineData(5.0, false)]
+    public void CollectLevel_OutlinesAColumnUnderTheCutOnlyWhereItsTopIsAsWideAsItsBox(double boxWidth, bool outlined)
+    {
+        var column = Column(20, 10, 0, 0, 4, 4);
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        column.BoundingBox = [0, 0, 0, boxWidth, 4, 8];
+        column.Geometry = ExtrudePlanRing([(0, 0), (4, 0), (4, 4), (0, 4)]);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(10, "First", 0), column],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [30] = ([9], [10]) },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, 10, 30));
+
+        Assert.Equal(outlined, content.ColumnProfiles?.Values.Single().Below == true);
+    }
+
+    // A column outside the crop of a viewport, such as one of a lower level, does not move the dimension chain.
+    [Fact]
+    public void DrawContent_KeepsTheDimensionChainByTheColumnsTheCropShows()
+    {
+        static List<string> Chain(params (double X, double Y, double Width, double Height)[] columns)
+        {
+            var content = new PlanPrinter.PlanContent([(1, 0, 0, 4000, 0, 200)], [.. columns],
+                [(0, -500, 0, 500, "A"), (4000, -500, 4000, 500, "B")], [], [], [], [], [], [], [], [], 0, 0, 4000, 9300);
+            using var output = new MemoryStream();
+            using (var canvas = new SvgPlanCanvas(output, PdfPageSize.A1, 10, null, 100, 100, 10, 20, 20, 0, 0, 4000, 9300))
+                PlanPrinter.DrawContent(canvas, content, 100, 20, 20, clipRect: (-500, -500, 4500, 2000), drawGrids: false);
+            return System.Text.Encoding.UTF8.GetString(output.ToArray()).Split('\n')
+                .Where(line => line.Contains("<line") && line.Contains("stroke-width=\"0.15\"")).ToList();
+        }
+
+        var chain = Chain();
+
+        Assert.NotEmpty(chain);
+        Assert.Equal(chain, Chain((0, 9000, 300, 300)));
+    }
+
+    // A column that the cut plane of a plan passes through is cut there, whatever level it stands on. One that ends under
+    // the cut, one whose cut outline cannot be read, a family type and the content of a loaded family stay out.
+    [Theory]
+    [InlineData(2, true, false, false, true)]
+    [InlineData(5, true, false, false, false)]
+    [InlineData(2, false, false, false, false)]
+    [InlineData(2, true, true, false, false)]
+    [InlineData(2, true, false, true, false)]
+    public void CollectLevel_CutsAColumnOfAnotherLevelThatCrossesTheCutPlane(
+        double cutOffset, bool readable, bool familyType, bool familyContent, bool cut)
+    {
+        const int lower = 10, upper = 11, view = 30;
+        var column = Column(20, lower, 0, 0, 4, 4);
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        column.BoundingBox = [0, 0, 0, 4, 4, 8];
+        var geometry = ExtrudePlanRing([(0, 0), (4, 0), (4, 4), (0, 4)]);
+        if (!readable) geometry.Faces[2].CurvedSurface = true;
+        column.Geometry = geometry;
+        if (familyType)
+        {
+            column.NativeRootClassName = "FamilySymbol";
+            column.NativeRootClassChain = ["FamilySymbol"];
+        }
+        if (familyContent) column.SerializedFamilyId = 40;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(lower, "First", 0), Level(upper, "Second", 4), column],
+            PlanViewRanges = new Dictionary<int, (double[], int[])>
+                { [view] = ([cutOffset, 8, -4], [upper, upper, upper]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, upper, view);
+
+        // The level holds nothing else, so without the column it has no plan at all.
+        if (!cut)
+        {
+            Assert.Null(content);
+            return;
+        }
+        Assert.Single(Assert.IsType<PlanPrinter.PlanContent>(content).Columns);
+        Assert.False(Assert.Single(content!.ColumnProfiles!.Values).Below);
+    }
+
+    [Theory]
+    [InlineData(1.0, true)]
+    // A curved side that is not a vertical cylinder leaves the column without a cut outline.
+    [InlineData(0.0, false)]
+    public void CollectLevel_CutsAColumnAcrossTheVerticalCylindersOfItsFillets(double axisZ, bool cuts)
+    {
+        var column = Column(20, 10, 0, 0, 4, 4);
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        var geometry = ExtrudePlanRing([(0, 0), (4, 0), (4, 3), (3, 4), (0, 4)]);
+        var fillet = geometry.Faces[4];
+        fillet.CurvedSurface = true;
+        fillet.AnalyticCylinderAxis = [1 - axisZ, 0, axisZ];
+        fillet.AnalyticCylinderOrigin = [3, 3, 0];
+        fillet.AnalyticCylinderRadius = 1;
+        column.Geometry = geometry;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(10, "First", 0), column],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [30] = ([4], [10]) },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, 10, 30));
+
+        Assert.Equal(cuts ? 5 : null, content.ColumnProfiles?.Values.Single().Ring.Count);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     [InlineData(true, true)]
@@ -4109,6 +4682,47 @@ public class PlanPrinterTests
             $"{color}{x1 * 72 / 25.4:0.####} {y * 72 / 25.4:0.####} m {x2 * 72 / 25.4:0.####} {y * 72 / 25.4:0.####} l S"), page.Content);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void DrawContent_CoversWithACutColumnOnlyOutsideAWireframeView(bool round, bool wireframe)
+    {
+        const int levelId = 10, viewId = 30;
+        var column = Column(20, levelId, 0, 0, 4, 4);
+        column.CategoryId = (int)BuiltInCategory.OST_StructuralColumns;
+        var geometry = ExtrudePlanRing([(0, 2), (2, 0), (4, 2), (2, 4)]);
+        if (round)
+        {
+            geometry.Faces[0].PlaneSurface = geometry.Faces[1].PlaneSurface = true;
+            foreach (var side in geometry.Faces.Skip(2))
+            {
+                side.CurvedSurface = true;
+                side.AnalyticCylinderAxis = [0, 0, 1];
+                side.AnalyticCylinderOrigin = [2, 2, 0];
+                side.AnalyticCylinderRadius = 2;
+            }
+            geometry.BrepSolids = [new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        }
+        column.Geometry = geometry;
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(levelId, "Level 1", 0), column, new Element { Id = viewId }],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4], [levelId]) },
+            WireframePlans = wireframe ? new Dictionary<int, bool> { [viewId] = false } : null,
+        });
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, levelId, viewId));
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId,
+            drawFallbackDimensions: false);
+
+        Assert.Equal(round, Assert.Single(content.ColumnProfiles!.Values).Circle.HasValue);
+        Assert.Equal(!wireframe, page.Content.Contains("1 1 1 rg", StringComparison.Ordinal));
+        Assert.Equal(round ? 4 : 0, System.Text.RegularExpressions.Regex.Matches(page.Content, " c ").Count);
+    }
+
     private static Element Grid(int id, double x1, double y1, double x2, double y2) => new()
     {
         Id = id,
@@ -4225,6 +4839,78 @@ public class PlanPrinterTests
         Assert.Equal(savedSymbol ? 2 : directional ? 0 : 1, Count(page.Content, " l S"));
         Assert.Equal(savedSymbol || !directional, page.Content.Contains(" c ", StringComparison.Ordinal));
         Assert.Equal(!savedSymbol && !directional, page.Content.Contains("0.4 G", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DrawDoorPlanSymbol_InksEachCurveInItsOwnSavedLineStyle()
+    {
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [47] = ((int)BuiltInCategory.OST_DoorsPanelProjection, -1, 2, 2, 0, -3000010),
+                [70] = (71, -1, 1, 1, 0x0000ff, 840),
+            },
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [0.1 / 304.8, 0.35 / 304.8] }, []),
+            LinePatterns = new Dictionary<int, (string, List<(double, int)>)> { [840] = ("Dash", [(9d / 864, 0), (9d / 864, 1)]) },
+        });
+        var symbol = new DoorPlanSymbol(null,
+        [
+            new GRepParserV2.ArcRec { C = [0, 0, 0], X = [1, 0, 0], T1 = 3 },
+            new GRepParserV2.ArcRec { C = [0, 0, 0], X = [1, 0, 0], Y = [0, 1, 0], R = 3, T1 = Math.PI / 2 },
+        ], [47, 70]);
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+
+        PlanPrinter.DrawDoorPlanSymbol(page, symbol, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 100,
+            x => x / 100, y => y / 100, null, 0.18, document);
+
+        // The leaf takes the wide solid pen, the swing the thin dashed one in the colour of its style.
+        Assert.Matches(@"0\.9921 w[^S]* l S", page.Content);
+        Assert.Matches(@"\[[\d. ]+\] [\d.]+ d\n0\.2835 w[^S]*1 0 0 RG[^S]* c [^S]*S\n\[\] 0 d", page.Content);
+        Assert.Equal(1, Count(page.Content, "[] 0 d"));
+    }
+
+    [Theory]
+    [InlineData(1, null)]
+    [InlineData(2, 2)]
+    [InlineData(3, 3)]
+    public void CollectLevel_DrawsTheDoorSymbolOfTheViewDetailLevel(int viewDetail, int? expected)
+    {
+        const int view = 30, level = 1;
+        var (wall, door) = DoorWithPlanSymbol(directional: false);
+        var saved = door.OwnDoorPlanSymbols!.Value;
+        door.OwnDoorPlanSymbols = ([saved.Symbols[0] with { DetailLevel = 2 }, saved.Symbols[0] with { DetailLevel = 3 }],
+            saved.Transform);
+        var plan = new Element { Id = view, NativeRootClassName = "DBViewPlan" };
+        plan.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL, "Detail Level",
+            StorageType.Integer, viewDetail));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(level, "First", 0), plan, wall, door],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([1], [level]) },
+        });
+
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(document, level, view));
+
+        Assert.Equal(expected, content.DoorSymbols?.Single().Symbol.DetailLevel);
+        // Without a symbol for the level, the swing of the wall opening is approximated.
+        Assert.Equal(expected == null ? 1 : 0, content.DoorGaps.Count);
+        Assert.Null(PlanPrinter.SelectDoorPlanSymbol(door.OwnDoorPlanSymbols.Value.Symbols, saved.Transform, 1,
+            door.BoundingBox));
+    }
+
+    [Theory]
+    [InlineData(false, @"0 0 0 RG")]
+    [InlineData(true, @"0\.6667 0\.6667 0\.6667 RG")]
+    public void DrawDoorPlanSymbol_FadesAsTheContextOfAnotherDiscipline(bool halftone, string ink)
+    {
+        var symbol = new DoorPlanSymbol(null, [new GRepParserV2.ArcRec { C = [0, 0, 0], X = [1, 0, 0], T1 = 3 }]);
+        var page = new PdfDocument().AddPage(PdfPageSize.A4);
+
+        PlanPrinter.DrawDoorPlanSymbol(page, symbol, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 100,
+            x => x / 100, y => y / 100, null, halftone: halftone);
+
+        Assert.Matches(ink, page.Content);
     }
 
     [Theory]
@@ -4764,6 +5450,132 @@ public class PlanPrinterTests
         };
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void CollectLevel_DrawsAWindowThatKeepsItsModelOutOfPlanByItsOwnLines(bool modelLeftOut, bool hideGlass)
+    {
+        const int viewId = 30, wallId = 100, glassStyle = 70, frameStyle = 71;
+        const int glass = -2000016, frame = -2000018;
+        const double mm = 304.8;
+        var view = new Element { Id = viewId };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 1);
+        var wall = Wall(wallId, 1, 0, 0.25, 10, 0.25, 0.5);
+        wall.Geometry = new GeometryData
+        {
+            Faces = [new() { PlaneSurface = true, Normal = [0, 0, 1],
+                OuterVertices = [[2, 0, 3], [4, 0, 3], [4, 0.5, 3], [2, 0.5, 3]] }],
+        };
+        double[] placement = [1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0, 3];
+        var window = new Element
+        {
+            Id = 200, CategoryId = (int)BuiltInCategory.OST_Windows,
+            OwnSingleFamilyCutout = (300, wallId, placement,
+                new FamilyCutLoopData([[0, 0, 0], [2, 0, 0], [2, 0, 4], [0, 0, 4]], [0, -1, 0], 0)),
+            OwnWindowPlanSymbols = ([new DoorPlanSymbol((0, 2), [
+                new GRepParserV2.ArcRec { C = [0, 0.25, 0], X = [1, 0, 0], T1 = 2 },
+                new GRepParserV2.ArcRec { C = [0, 0, 0], X = [0, 1, 0], T1 = 0.5 },
+            ], [glassStyle, frameStyle])], placement),
+            Geometry = new GeometryData { Faces = [new() { ExcludedFromTopPlan = modelLeftOut,
+                OuterVertices = [[2, 0, 5], [4, 0, 5], [4, 0.5, 5]] }] },
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Level(1, "First", 0), view, wall, window],
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [viewId] = ([4, 8, 0], [1, 1, 1]) },
+            UnshadedHiddenLineViews = new HashSet<int> { viewId },
+            ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [viewId] = hideGlass ? [glass] : [] },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [glassStyle] = (glass, -1, 1, 1, 0, -1), [frameStyle] = (frame, -1, 2, 2, 0, -1) },
+        });
+
+        var plan = PlanPrinter.CollectLevel(document, 1, viewId)!;
+        if (!modelLeftOut)
+        {
+            Assert.Null(plan.DoorSymbols);
+            Assert.Empty(plan.BareWindowSills!);
+            Assert.Single(plan.WindowGaps);
+            return;
+        }
+
+        Assert.Empty(plan.WindowGaps);
+        Assert.Equal(hideGlass ? [frameStyle] : [glassStyle, frameStyle],
+            Assert.Single(plan.DoorSymbols!).Symbol.StyleIds!);
+        // The wall top under the opening shows both wall faces and covers what lies below it.
+        Assert.Equal(4, Assert.Single(plan.BareWindowSills!).Count);
+        foreach (double face in new[] { 0, 0.5 * mm })
+            Assert.Contains(plan.WindowSillJoints!, edge => Math.Abs(edge.Y1 - face) < 1e-6
+                && Math.Abs(edge.Y2 - face) < 1e-6 && Math.Abs(Math.Abs(edge.X2 - edge.X1) - 2 * mm) < 1e-6);
+        Assert.Equal(WhiteFills(plan with { BareWindowSills = null }) + 1, WhiteFills(plan));
+
+        int WhiteFills(PlanPrinter.PlanContent content)
+        {
+            var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+            PlanPrinter.DrawContent(page, content, 100, 20, 20, document: document, planViewId: viewId);
+            return page.Content.Split("1 1 1 rg").Length - 1;
+        }
+    }
+
+    // A wall tag shows the type mark of its wall; a straight leader runs from the symbol back to the wall line. A saved
+    // distance that disagrees with the wall leaves the tag out.
+    [SkippableTheory]
+    [InlineData(null, 1, 4)]
+    [InlineData(3d, 1, 5)]
+    [InlineData(-3d, 0, 0)]
+    [InlineData(3d, 0, 0, true)]
+    public void DrawContent_PrintsASavedWallTagWithItsLeader(double? offset, int texts, int lines,
+        bool tagsHidden = false)
+    {
+        const int viewId = 30, symbol = 900;
+        var wall = Wall(100, 1, 0, 0, 0, 10);
+        wall.TypeId = 500;
+        var type = new Element { Id = 500, CategoryId = (int)BuiltInCategory.OST_Walls };
+        Add(type, BuiltInParameter.ALL_MODEL_TYPE_MARK, StorageType.String, "A1");
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("No TrueType font was found on this machine.");
+
+        var (textsWithout, linesWithout) = Drawn(null);
+        var (textsWith, linesWith) = Drawn([new(100, symbol, -3, 4, offset)]);
+
+        Assert.Equal(texts, textsWith - textsWithout);
+        Assert.Equal(lines, linesWith - linesWithout);
+
+        (int Texts, int Lines) Drawn(List<RevitFileInfo.PlanOpeningTag>? tags)
+        {
+            var document = RvtDocument.FromInfo(new RevitFileInfo
+            {
+                Elements = [Level(1, "First", 0), wall, type],
+                ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+                    { [viewId] = tagsHidden ? [(int)BuiltInCategory.OST_WallTags] : [] },
+                PlanOpeningTags = tags == null ? null
+                    : new Dictionary<int, List<RevitFileInfo.PlanOpeningTag>> { [viewId] = tags },
+                PlanOpeningTagStyles = new Dictionary<int, RevitFileInfo.PlanOpeningTagStyle>
+                {
+                    [symbol] = new(new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.01, 0.08, 1, 0,
+                        (int)BuiltInParameter.ALL_MODEL_TYPE_MARK, "", ""), 10,
+                        [new(0.02, 0, 0, 0.02, 0), new(0, 0.02, -0.02, 0, 0), new(-0.02, 0, 0, -0.02, 0),
+                            new(0, -0.02, 0.02, 0, 0)], []),
+                },
+            });
+            var pdf = new PdfDocument { Font = font };
+            PlanPrinter.DrawContent(pdf.AddPage(PdfPageSize.A3), PlanPrinter.CollectLevel(document, 1, viewId)!, 100,
+                20, 20, 0.9, null, document, planViewId: viewId);
+            return (Count(Content(pdf), " Tj ET"), Count(Content(pdf), " l S"));
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 10, -3, 4, 3, 0, 4)]
+    [InlineData(10, 0, 4, 3, 3, 4, 0)]
+    [InlineData(10, 10, 4, 3, 3, null, null)]
+    public void WallLeaderEnd_DropsTheTagHeadOnAnAxisAlignedWallLine(double toX, double toY, double x, double y,
+        double offset, int? endX, int? endY)
+    {
+        var end = PlanPrinter.WallLeaderEnd(Wall(100, 1, 0, 0, toX, toY), x, y, offset);
+
+        Assert.Equal(endX == null ? null : (endX.Value, endY!.Value), end);
+    }
+
     // A saved tag of the view's own, or none, over a wall with a door D1 and a window W1; counts the texts drawn. The door
     // is hidden through its category or through its own id.
     private static int OpeningTagTexts(bool savedDoorTag, bool doorsHidden, bool windowTagged = false,
@@ -5006,6 +5818,7 @@ public class PlanPrinterTests
         string content = Content(pdf);
 
         Assert.Contains(" re B", content);
+        Assert.True(Assert.Single(pdf.Pages).RoundLineCaps);
     }
 
     [Fact]
@@ -5190,6 +6003,32 @@ public class PlanPrinterTests
         int count = 0, at = 0;
         while ((at = text.IndexOf(value, at, StringComparison.Ordinal)) >= 0) { count++; at += value.Length; }
         return count;
+    }
+
+    [Theory]
+    [InlineData(1000, 0, 500)]
+    [InlineData(1000, 0, -500)]
+    [InlineData(-1000, 0, 500)]
+    [InlineData(-1000, 0, -500)]
+    [InlineData(0, 1000, 500)]
+    [InlineData(0, 1000, -500)]
+    [InlineData(0, -1000, 500)]
+    [InlineData(0, -1000, -500)]
+    public void DrawContent_SwingsADoorThroughAQuarterTurnWhateverTheWallDirection(double x, double y, double side)
+    {
+        // The middle of the plan, which picks the side the door opens to, lies on one side of the wall or the other.
+        double middleX = x == 0 ? side : x / 2, middleY = y == 0 ? side : y / 2;
+        var content = new PlanPrinter.PlanContent(
+            Walls: [(1, 0, 0, x, y, 200)], Columns: [], Grids: [],
+            Gaps: new Dictionary<int, List<(double From, double To)>> { [1] = [(100, 900)] },
+            WindowGaps: [], DoorGaps: [(1, 100, 900)], FloorLoops: [], OpeningLoops: [], Rooms: [], Furniture: [],
+            Tags: [], MinX: middleX - 1500, MinY: middleY - 1500, MaxX: middleX + 1500, MaxY: middleY + 1500);
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        PlanPrinter.DrawContent(page, content, 100, 20, 20, drawFallbackDimensions: false);
+
+        // A quarter turn is one Bezier segment; three quarters would be three.
+        Assert.Equal(2, page.Content.Split(" c ").Length);
     }
 
     [Fact]

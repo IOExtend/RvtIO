@@ -138,7 +138,11 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, (int Head, int Tail)>? SectionMarkerSymbols { get; set; }
 
         internal sealed record PlanElevationMark(int Id, double X, double Y, int BodyId, double ArrowHalfAngle, bool Filled,
-            int ArrowId, int ViewId, int ArrowSymbolId, double CoarserScale);
+            IReadOnlyList<PlanElevationArrow> Arrows);
+
+        /// <summary>One pointer of an elevation marker and the view it opens. The slot is its place among the four,
+        /// counted clockwise from the one that points left on a marker that is not turned.</summary>
+        internal sealed record PlanElevationArrow(int Slot, int Id, int ViewId, int SymbolId, double CoarserScale);
 
         /// <summary>ScheduleInstance element id -> the DBViewSchedule it shows and its top-left origin in sheet
         /// feet, for the instances whose block decoded exactly once.</summary>
@@ -175,6 +179,15 @@ namespace RvtIO.Model
         [System.Text.Json.Serialization.JsonIgnore]
         internal IReadOnlyDictionary<int, Parsing.TfBlockDeserializer.ViewDatumExtents>? DatumExtents { get; set; }
         internal IReadOnlyDictionary<int, (double X, double Y)>? SectionTraceOrigins { get; set; }
+
+        /// <summary>Upright view id -> section annotation id -> the ends of that section line the view moved.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, IReadOnlyDictionary<int, (double Head, double Tail)>>? SectionViewEnds { get; set; }
+
+        /// <summary>Section annotation element id -> the view the section was drawn in, which keeps a section line of
+        /// its own there.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal IReadOnlyDictionary<int, int>? SectionCreationViews { get; set; }
 
         [System.Text.Json.Serialization.JsonIgnore]
         internal IReadOnlyDictionary<int, Parsing.TfBlockDeserializer.DatumHead>? DatumHeads { get; set; }
@@ -221,7 +234,12 @@ namespace RvtIO.Model
             double TickSizeFeet)
         {
             internal bool CurvedLeaderForMovedText { get; init; }
+            /// <summary>The labels hide what is behind them.</summary>
+            internal bool OpaqueText { get; init; }
             internal Parsing.TfBlockDeserializer.UnitFormatOption? AlternateFormatBelow { get; init; }
+            /// <summary>The angle between the two strokes of an open arrow, in radians; 0 for diagonal ticks. The
+            /// tick size is then the length of the arrow along the dimension line.</summary>
+            internal double ArrowAngle { get; init; }
         }
 
         internal IReadOnlyDictionary<int, List<CircularAnnotation>>? CircularAnnotations { get; set; }
@@ -244,9 +262,13 @@ namespace RvtIO.Model
 
         internal IReadOnlyDictionary<int, List<PlanOpeningTag>>? PlanOpeningTags { get; set; }
         internal IReadOnlyDictionary<int, PlanOpeningTagStyle>? PlanOpeningTagStyles { get; set; }
-        internal sealed record PlanOpeningTag(int ElementId, int SymbolId, double X, double Y);
+        // A saved tag of a door, window or wall. LeaderOffset is set for a wall tag with a straight leader: the signed
+        // distance of the head from the wall line the leader runs back to.
+        internal sealed record PlanOpeningTag(int ElementId, int SymbolId, double X, double Y, double? LeaderOffset = null);
         internal IReadOnlyDictionary<int, List<PlanLightingTag>>? PlanLightingTags { get; set; }
         internal sealed record PlanLightingTag(int ElementId, int SymbolId, double X, double Y);
+        internal IReadOnlyDictionary<int, List<PlanWireTag>>? PlanWireTags { get; set; }
+        internal sealed record PlanWireTag(int WireId, int SymbolId, double X, double Y);
         internal IReadOnlyDictionary<int, List<ElectricalEquipmentTag>>? ElectricalEquipmentTags { get; set; }
         internal sealed record ElectricalEquipmentTag(int ElementId, int SymbolId, double X, double Y, double Z);
         internal IReadOnlyDictionary<int, List<StructuralSectionTag>>? StructuralSectionTags { get; set; }
@@ -297,10 +319,14 @@ namespace RvtIO.Model
             Parsing.TfBlockDeserializer.LegacyStairSymbol Symbol);
         internal IReadOnlyDictionary<int, Parsing.TfBlockDeserializer.SavedRailingPlanLoop[]>? LegacyRailingPlans { get; set; }
         internal IReadOnlyDictionary<int, LegacyStairPlan>? LegacyStairPlans { get; set; }
+        /// <summary>By stair type id: the cap height in feet of the up and down labels and whether they hide what is behind them.</summary>
+        internal IReadOnlyDictionary<int, (double CapHeight, bool Opaque)>? LegacyStairTextStyles { get; set; }
         internal sealed record PlanStairPath(int Id, int HostId, double ArrowSize, double ArrowAngle,
             string? DownText, double CapHeight, double TextX, double TextY, bool OpaqueText);
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenElements { get; set; }
         internal IReadOnlyDictionary<int, HashSet<int>>? ViewHiddenCategories { get; set; }
+        /// <summary>The detail items of each drafting or legend view from back to front, as the view stores them.</summary>
+        internal IReadOnlyDictionary<int, IReadOnlyList<int>>? ViewDrawOrder { get; set; }
         /// <summary>The filters each view lists, in the stored order, with whether the view shows what they select.</summary>
         internal IReadOnlyDictionary<int, IReadOnlyList<ViewFilterSetting>>? ViewFilters { get; set; }
         /// <summary>The view filters of the file (ParameterFilterElement) by element id, those whose stored rules were read completely.</summary>
@@ -311,6 +337,8 @@ namespace RvtIO.Model
         internal System.Collections.Concurrent.ConcurrentDictionary<int, HashSet<int>> LeftOutByView { get; } = new();
         internal ViewPhaseVisibility.ElementGroups? PhaseGroups { get; set; }
         internal IReadOnlySet<int>? OpaquePlanViews { get; set; }
+        /// <summary>The views that do not show analytical model categories.</summary>
+        internal IReadOnlySet<int>? ViewsWithoutAnalyticalModels { get; set; }
         /// <summary>Wireframe plan ids paired with their model surface-pattern setting.</summary>
         internal IReadOnlyDictionary<int, bool>? WireframePlans { get; set; }
         internal IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
@@ -340,6 +368,11 @@ namespace RvtIO.Model
         internal (int Brightness, int PenNumber)? HalftoneUnderlay { get; set; }
         internal double? PipeFittingAnnotationSize { get; set; }
         internal double? DuctFittingAnnotationSize { get; set; }
+        /// <summary>The one-line symbols of conduits and cable trays seen end-on: the size on paper in feet and the saved
+        /// symbol types of a run going away from the viewer (drop) and coming toward it (rise).</summary>
+        internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }
+        internal (double PaperSize, int Drop, int Rise)? CableTrayRiseDropSymbol { get; set; }
+        internal Parsing.HomeRunArrowSettings? HomeRunArrows { get; set; }
         internal sealed record PlanNote(string Text, double FontPoints, double X, double Y,
             double WidthFeet, double HeightFeet, bool Wrap, bool HasBorder, bool Opaque, double PaddingFeet,
             int CategoryId, bool ArcLeaders, IReadOnlyList<Parsing.TfBlockDeserializer.PlanNoteLeader> Leaders,
@@ -349,7 +382,13 @@ namespace RvtIO.Model
             internal SpatialNoteLayout? SpatialLayout { get; init; }
             internal DraftingNoteAnchor? DraftingAnchor { get; init; }
             internal bool RegularArial { get; init; }
+            internal bool ArrowFilled { get; init; }
+            internal NoteAnchor? Anchor { get; init; }
         }
+
+        /// <summary>Where a note's box sits on its saved point and how its lines align, each from 0 to 1: left to
+        /// right, top to bottom, left to right.</summary>
+        internal sealed record NoteAnchor(double Side, double Level, double Alignment);
 
         internal sealed record SpatialNoteLayout(double[] Origin, double[] Base, double[] Up, bool RightAligned,
             bool RegularArial = false);

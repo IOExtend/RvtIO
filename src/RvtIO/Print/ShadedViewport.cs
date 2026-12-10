@@ -8,7 +8,7 @@ using ShadowReceiver = RvtIO.Print.ViewportShadows.Receiver;
 
 namespace RvtIO.Print;
 
-internal static class ShadedViewport
+internal static partial class ShadedViewport
 {
     private readonly record struct Point(double X, double Y, double Depth);
     private readonly record struct AnalyticalStroke(Point From, Point To, double Width, int Color);
@@ -76,6 +76,7 @@ internal static class ShadedViewport
         var annotation = solar is { AnnotationVisible: true } ? solar : null;
         bool showPatterns = (view.SolarStudy?.ShowSurfacePatterns ?? display?.ShowSurfacePatterns) == true;
         bool showEdges = (view.SolarStudy?.ShowEdges ?? display?.ShowEdges) == true;
+        bool fullOutlines = display != null && view.SolarStudy == null;
         var patternOrigin = Project([0, 0, 0]);
         var pens = new Dictionary<(int Category, bool Cut), (double Width, int Color)>();
         (double Width, int Color) Pen(int category, bool cut = false)
@@ -122,11 +123,15 @@ internal static class ShadedViewport
         double Distance(double[] point, double[] outward, double offset) =>
             offset - Dot(point[0], point[1], point[2], outward);
 
-        List<(double[] Point, bool IncomingEdge)> Clip(List<double[]> ring)
+        List<(double[] Point, bool IncomingEdge)> Clip(List<double[]> ring) => ClipExcept(ring, -1);
+
+        // A ring on a plane of the box is not clipped by that plane, where rounding would decide its side.
+        List<(double[] Point, bool IncomingEdge)> ClipExcept(List<double[]> ring, int onPlane)
         {
             var clipped = ring.Select(point => (Point: point, IncomingEdge: true)).ToList();
-            foreach (var (_, outward, offset) in planes)
+            foreach (var (index, outward, offset) in planes)
             {
+                if (index == onPlane) continue;
                 if (clipped.Count < 3) break;
                 clipped = ElevationPrinter.ClipHalfPlane3(clipped, point => Distance(point, outward, offset));
             }
@@ -182,6 +187,8 @@ internal static class ShadedViewport
         double left = double.PositiveInfinity, right = double.NegativeInfinity;
         double bottom = double.PositiveInfinity, top = double.NegativeInfinity;
         bool rebarPainted = false;
+        // The part of a face outline that lies beyond its face.
+        double outlineReach = 0;
         // Strokes that print over the shaded image at their full width: Revit draws the outline of a surface on top of the
         // surface and of the panes in front of it, so the tint of a transparent pane does not dim it.
         var inkLines = new List<(Point From, Point To, double Width, int Color)>();
@@ -203,6 +210,9 @@ internal static class ShadedViewport
             if (surface.Transmission >= 1 && (display == null || surface.Edges == null)
                 || outer.Length < 3 || outer.Any(point => !double.IsFinite(point.X)
                 || !double.IsFinite(point.Y) || !double.IsFinite(point.Depth))) return;
+            if (fullOutlines && surface.Transmission == 0)
+                outlineReach = Math.Max(outlineReach,
+                    Math.Max(surface.Edges?.Width ?? 0, surface.CutEdges?.Width ?? 0) / 2);
             left = Math.Min(left, outer.Min(p => p.X));
             right = Math.Max(right, outer.Max(p => p.X));
             bottom = Math.Min(bottom, outer.Min(p => p.Y));
@@ -407,8 +417,10 @@ internal static class ShadedViewport
             bool solarRoofWindow = showEdges && view.SolarStudy != null && category == (int)BuiltInCategory.OST_Windows
                 && element.SerializedHostId is > 0 and int roofId
                 && document.GetElement(roofId)?.CategoryId == (int)BuiltInCategory.OST_Roofs;
-            var cylinderEdges = solarRailing || showEdges && display is { Surfaces: 7 }
-                ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, camera.Look) : null;
+            // A Realistic view outlines the round bodies; the lines along a fillet are the edges of its neighbours.
+            var cylinderEdges = solarRailing || showEdges && display is { Surfaces: 7 or 8 }
+                ? ElevationPrinter.CylinderOutlineEdges(element.Id, geometry, camera.Look,
+                    closedOnly: !solarRailing && display!.Surfaces == 8) : null;
             foreach (var face in geometry.Faces)
             {
                 if (face.OuterVertices is not { Count: >= 3 } ring || face.Retired
@@ -453,7 +465,7 @@ internal static class ShadedViewport
                 }
                 // shortcut: saved planar boundary loops, until non-planar source edges are projected.
                 ViewportSurfaceEdges? edges = null;
-                ViewportSurfaceEdges? slabCutEdges = null;
+                ViewportSurfaceEdges? boxEdges = null;
                 if (showEdges)
                 {
                     bool[]? incoming = cylinderEdges?.GetValueOrDefault(face);
@@ -472,35 +484,22 @@ internal static class ShadedViewport
                     {
                         edges = SourceEdges(loops, category);
                         if (view.SolarStudy != null && category == (int)BuiltInCategory.OST_Floors)
-                            slabCutEdges = SourceEdges(loops, category, sectionCut: true);
+                            boxEdges = SourceEdges(loops, category, sectionCut: true);
                     }
                     else if (face.PolygonMesh && category == (int)BuiltInCategory.OST_Entourage
                         || display != null && face.PlaneSurface && !face.PolygonMesh)
                         edges = SourceEdges([ring], category);
+                    // A saved view also strokes the edges that its section box makes across a face.
+                    if (fullOutlines && planes.Length > 0 && face.PlaneSurface && !face.PolygonMesh)
+                        boxEdges = SectionBoxEdges(ring, face.InnerVertices, category);
                 }
-                int surfaceColor = material.Color;
-                bool filled = false;
-                if (showPatterns && display?.CategoryProjectionFills?.GetValueOrDefault(category) is { PatternId: > 0 } fill
-                    && document.RawData.FillPatterns?.GetValueOrDefault(fill.PatternId) is { Grids.Count: 0 })
-                {
-                    surfaceColor = fill.Color == 0xffffff ? 0xfefefe : fill.Color;
-                    pattern = null;
-                    filled = true;
-                }
-                double transmission = transparency is > 0 and int percent ? percent / 100d : material.Transmission;
-                if (sceneLight is { } light)
-                {
-                    if (materialId <= 0 && !filled) surfaceColor = 0x808080;
-                    surfaceColor = ShadeColor(surfaceColor, display?.Surfaces == 8
-                        ? RealisticAmbient + RealisticSun * Math.Max(0, Dot(light.Sun.X, light.Sun.Y, light.Sun.Z, normal))
-                        : SolarFaceLight(normal, light.Sun, lightHalf,
-                        light.Intensity, material.Shininess, material.Smoothness));
-                }
+                var (surfaceColor, filled, transmission) = Paint(materialId, normal, category, transparency);
+                if (filled) pattern = null;
                 AddSurface(rings.Select(loop => loop.Select(Project).ToArray()).ToArray(), normal, facing,
                     surfaceColor, transmission, pattern, edges,
                     contours: terrainContours.Count > 0 && normal[2] > 0
                         ? ContoursOnFace(terrainContours, rings[0], normal) : null,
-                    cutEdges: slabCutEdges);
+                    cutEdges: boxEdges);
                 if (terrainSides.Length == 0 || element.CategoryId != (int)BuiltInCategory.OST_Topography
                     || normal[2] <= 0) continue;
                 for (int i = 0; i < clipped.Count; i++)
@@ -536,6 +535,68 @@ internal static class ShadedViewport
                     }
                 }
             }
+            // A saved view closes the solid its section box cuts through with a face on the box. A category that Revit
+            // cuts would show the cut graphics of its layers there, which are not drawn.
+            if (fullOutlines && planes.Length > 0 && PenWidths.NeverCuts(document, category)) AddSectionCaps();
+
+            void AddSectionCaps()
+            {
+                var solid = geometry.Faces.Where(face => !face.Retired
+                    && !ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories)).ToList();
+                foreach (var (index, outward, offset) in planes)
+                {
+                    double facing = Dot(outward[0], outward[1], outward[2], camera.Look);
+                    if (facing >= -1e-8) continue;
+                    foreach (var (cap, materialId) in SectionCaps(solid, outward, offset))
+                    {
+                        var clipped = cap.Select(loop => ClipExcept(loop, index)).Where(loop => loop.Count >= 3).ToArray();
+                        if (clipped.Length == 0) continue;
+                        var rings = clipped.Select(loop => loop.Select(vertex => Project(vertex.Point)).ToArray()).ToArray();
+                        var (color, _, transmission) = Paint(materialId, outward, category, transparency);
+                        ViewportSurfaceEdges? edges = null;
+                        if (showEdges)
+                        {
+                            var own = new List<((double X, double Y) Start, (double X, double Y) End)>();
+                            var boxMade = new List<((double X, double Y) Start, (double X, double Y) End)>();
+                            for (int ring = 0; ring < rings.Length; ring++)
+                            for (int i = 0; i < rings[ring].Length; i++)
+                            {
+                                var a = rings[ring][(i + rings[ring].Length - 1) % rings[ring].Length];
+                                var b = rings[ring][i];
+                                (clipped[ring][i].IncomingEdge ? own : boxMade).Add(((a.X, a.Y), (b.X, b.Y)));
+                            }
+                            // Another plane of the box closes each loop along it, across an opening too.
+                            var (width, ink) = Pen(category);
+                            edges = new([.. own, .. CoveredOddTimes(boxMade)], width, ink);
+                        }
+                        AddSurface(rings, outward, facing, color, transmission, edges: edges);
+                    }
+                }
+            }
+        }
+
+        (int Color, bool Filled, double Transmission) Paint(int materialId, double[] normal, int category,
+            int? transparency)
+        {
+            var material = Material(materialId);
+            int color = material.Color;
+            bool filled = false;
+            if (showPatterns && display?.CategoryProjectionFills?.GetValueOrDefault(category) is { PatternId: > 0 } fill
+                && document.RawData.FillPatterns?.GetValueOrDefault(fill.PatternId) is { Grids.Count: 0 })
+            {
+                color = fill.Color == 0xffffff ? 0xfefefe : fill.Color;
+                filled = true;
+            }
+            double transmission = transparency is > 0 and int percent ? percent / 100d : material.Transmission;
+            if (sceneLight is { } light)
+            {
+                if (materialId <= 0 && !filled) color = 0x808080;
+                color = ShadeColor(color, display?.Surfaces == 8
+                    ? RealisticAmbient + RealisticSun * Math.Max(0, Dot(light.Sun.X, light.Sun.Y, light.Sun.Z, normal))
+                    : SolarFaceLight(normal, light.Sun, lightHalf,
+                    light.Intensity, material.Shininess, material.Smoothness));
+            }
+            return (color, filled, transmission);
         }
         bool AtBoxCorner(double[] point, int side) => planes.Any(plane => plane.Index < 4
             && plane.Index / 2 != side / 2 && Math.Abs(Distance(point, plane.Outward, plane.Offset)) < 1e-7);
@@ -557,21 +618,35 @@ internal static class ShadedViewport
         }
         ViewportSurfaceEdges? SourceEdges(IReadOnlyList<List<double[]>> loops, int category, bool sectionCut = false)
         {
-            var lines = new List<((double X, double Y) Start, (double X, double Y) End)>();
-            foreach (var loop in loops)
-            {
-                var clipped = Clip(loop);
-                for (int i = 0; i < clipped.Count; i++)
-                {
-                    // Edges created by the section box use the cut pen. Saved edges use the projection pen.
-                    if (clipped[i].IncomingEdge == sectionCut) continue;
-                    var a = Project(clipped[(i + clipped.Count - 1) % clipped.Count].Point);
-                    var b = Project(clipped[i].Point);
-                    lines.Add(((a.X, a.Y), (b.X, b.Y)));
-                }
-            }
+            var lines = loops.SelectMany(loop => LoopLines(loop, sectionCut)).ToList();
             if (lines.Count == 0) return null;
             var (edgeWidth, color) = Pen(category, cut: sectionCut);
+            return new(lines, edgeWidth, color);
+        }
+
+        // The edges of a loop after clipping: those the section box made, or those the loop had already.
+        IEnumerable<((double X, double Y) Start, (double X, double Y) End)> LoopLines(List<double[]> loop, bool sectionCut)
+        {
+            var clipped = Clip(loop);
+            for (int i = 0; i < clipped.Count; i++)
+            {
+                // Edges created by the section box use the cut pen. Saved edges use the projection pen.
+                if (clipped[i].IncomingEdge == sectionCut) continue;
+                var a = Project(clipped[(i + clipped.Count - 1) % clipped.Count].Point);
+                var b = Project(clipped[i].Point);
+                yield return ((a.X, a.Y), (b.X, b.Y));
+            }
+        }
+
+        ViewportSurfaceEdges? SectionBoxEdges(List<double[]> outline, IReadOnlyList<List<double[]>>? openings, int category)
+        {
+            // Clipping closes each loop along the box, across notches and openings too. The face ends only along the
+            // parts that an odd number of these lines cover.
+            var lines = CoveredOddTimes((openings ?? []).Prepend(outline)
+                .SelectMany(loop => LoopLines(loop, sectionCut: true)).ToList());
+            if (lines.Count == 0) return null;
+            // A category that Revit never cuts keeps its projection pen.
+            var (edgeWidth, color) = Pen(category, cut: !PenWidths.NeverCuts(document, category));
             return new(lines, edgeWidth, color);
         }
 
@@ -627,12 +702,31 @@ internal static class ShadedViewport
         int limit = solarGraphics ? 3072 : 2048;
         int columns = (int)Math.Clamp(Math.Ceiling(width * pixelsPerMillimetre), 1, limit);
         int rows = (int)Math.Clamp(Math.Ceiling(height * pixelsPerMillimetre), 1, limit);
+        double stepX = width / columns, stepY = height / rows;
+        if (outlineReach > 0)
+        {
+            // Add whole pixels around the model for the outer half of its outermost outlines, so the pixels over the
+            // model stay where they are. A crop still ends the picture.
+            // A picture thinner than a pixel has a step far below it, which must not multiply the count.
+            int Added(double room, double step) => (int)Math.Clamp(Math.Floor(room / step), 0,
+                Math.Ceiling(outlineReach / Math.Max(step, 1 / pixelsPerMillimetre)));
+            int west = Added(left - clipLeft, stepX), east = Added(clipRight - right, stepX);
+            int south = Added(bottom - clipBottom, stepY), north = Added(clipTop - top, stepY);
+            left -= west * stepX;
+            bottom -= south * stepY;
+            top += north * stepY;
+            columns += west + east;
+            rows += south + north;
+            width = columns * stepX;
+            height = rows * stepY;
+        }
         var depth = new double[columns * rows];
         var rgbBytes = new byte[depth.Length * 3];
         var shadowReceivers = shadows != null ? new ShadowReceiver[depth.Length] : null;
         Array.Fill(depth, double.PositiveInfinity);
         Array.Fill(rgbBytes, byte.MaxValue);
-        double stepX = width / columns, stepY = height / rows;
+        // The edge ink a face has put on each of its pixels: coverage in the high byte over the colour.
+        var faceEdgeInk = outlineReach > 0 ? new int[depth.Length] : null;
         for (int i = 0; i < surfaces.Count; i++)
         {
             var surface = surfaces[i];
@@ -665,6 +759,7 @@ internal static class ShadedViewport
                         if (!(z < depth[pixel])) continue;
                         depth[pixel] = z;
                         if (shadowReceivers != null) shadowReceivers[pixel] = surface.Receiver;
+                        if (faceEdgeInk != null) faceEdgeInk[pixel] = 0;
                         if (surface.Pattern == null && surface.Edges == null && surface.Contours == null && surface.CutEdges == null)
                         {
                             rgbBytes[3 * pixel] = (byte)surface.Rgb;
@@ -675,6 +770,9 @@ internal static class ShadedViewport
                         double patternInk = surface.Pattern?.Coverage(x, y, stepX, stepY) ?? 0;
                         double edgeInk = surface.Edges?.Coverage(x, y, stepX, stepY) ?? 0;
                         double cutInk = surface.CutEdges?.Coverage(x, y, stepX, stepY) ?? 0;
+                        if (faceEdgeInk != null && (edgeInk > 0 || cutInk > 0))
+                            faceEdgeInk[pixel] = (int)Math.Round(Math.Min(Math.Max(edgeInk, cutInk), 1) * 255) << 24
+                                | (cutInk > edgeInk ? surface.CutEdges! : surface.Edges!).Color;
                         var primary = surface.Contours?.Primary;
                         var secondary = surface.Contours?.Secondary;
                         double primaryInk = primary?.Coverage(x, y, stepX, stepY) ?? 0;
@@ -697,6 +795,7 @@ internal static class ShadedViewport
         if (shadows != null && shadowReceivers != null)
             shadedAt = shadows.Apply(rgbBytes, depth, shadowReceivers, columns, rows, left, top, stepX, stepY,
                 anchorX, anchorY, factor, solarShadows);
+        if (faceEdgeInk != null) PaintOutlineHalves(faceEdgeInk);
         CompositePanes();
         PaintInk();
         annotation?.Paint(rgbBytes, columns, rows, left, top, stepX, stepY, depth, solarShadows,
@@ -719,6 +818,51 @@ internal static class ShadedViewport
                     var p = Project(point);
                     return (p.X, p.Y);
                 });
+        }
+
+        // An edge is inked with its face, which gives the half of the stroke that lies on the face. Where the other half
+        // hangs over the background or over something clearly farther, it is inked here, before the panes, so that a
+        // pane in front tints both halves alike.
+        void PaintOutlineHalves(int[] onFaces)
+        {
+            var ink = new float[depth.Length];
+            var inkColor = new int[depth.Length];
+            var inkDepth = new double[depth.Length];
+            foreach (var (surface, edges) in surfaces.Where(surface => surface.Transmission == 0)
+                .SelectMany(surface => new[] { surface.Edges, surface.CutEdges }.OfType<ViewportSurfaceEdges>(),
+                    (surface, edges) => (surface, edges)))
+            {
+                var origin = surface.Rings[0][0];
+                // How far the face itself can recede across the width of the stroke.
+                double slack = (Math.Abs(surface.DepthX) + Math.Abs(surface.DepthY)) * (edges.Width / 2 + stepX) + 1e-6;
+                edges.Visit(left, top, stepX, stepY, columns, rows, (pixel, coverage, x, y) =>
+                {
+                    double z = origin.Depth + (x - origin.X) * surface.DepthX + (y - origin.Y) * surface.DepthY;
+                    if (!(depth[pixel] > z + slack)) return;
+                    // The nearer stroke wins; of two at one depth, the one that covers more of the pixel.
+                    if (ink[pixel] > 0 && (z > inkDepth[pixel] + slack
+                        || z >= inkDepth[pixel] - slack && coverage <= ink[pixel])) return;
+                    ink[pixel] = (float)coverage;
+                    inkColor[pixel] = edges.Color;
+                    inkDepth[pixel] = z;
+                });
+            }
+            for (int pixel = 0; pixel < ink.Length; pixel++)
+            {
+                if (!(ink[pixel] > 0)) continue;
+                // A face that shares the edge has inked part of the same stroke already: add only what is missing.
+                int level = (int)Math.Round(ink[pixel] * 255);
+                int done = (onFaces[pixel] & 0xffffff) == inkColor[pixel] ? onFaces[pixel] >>> 24 : 0;
+                if (level <= done) continue;
+                double add = (level - done) / (255d - done);
+                for (int channel = 0; channel < 3; channel++)
+                {
+                    double shade = rgbBytes[3 * pixel + channel];
+                    rgbBytes[3 * pixel + channel] = (byte)Math.Round(
+                        shade + (((inkColor[pixel] >> (channel * 8)) & 255) - shade) * add);
+                }
+                if (level >= 128) depth[pixel] = inkDepth[pixel];
+            }
         }
 
         void PaintInk()
@@ -868,6 +1012,41 @@ internal static class ShadedViewport
                 return null;
         }
         return placement;
+    }
+
+    /// <summary>The parts of the straight lines that an odd number of the lines along them cover.</summary>
+    private static List<((double X, double Y) Start, (double X, double Y) End)> CoveredOddTimes(
+        IReadOnlyList<((double X, double Y) Start, (double X, double Y) End)> lines)
+    {
+        const double tolerance = 1e-6;
+        var result = new List<((double X, double Y) Start, (double X, double Y) End)>();
+        var taken = new bool[lines.Count];
+        var ends = new List<double>();
+        for (int i = 0; i < lines.Count; i++)
+        {
+            var origin = lines[i].Start;
+            double dx = lines[i].End.X - origin.X, dy = lines[i].End.Y - origin.Y, length = double.Hypot(dx, dy);
+            if (taken[i] || !(length > tolerance)) continue;
+            double ux = dx / length, uy = dy / length;
+            double Off((double X, double Y) point) => Math.Abs((point.X - origin.X) * uy - (point.Y - origin.Y) * ux);
+            double Along((double X, double Y) point) => (point.X - origin.X) * ux + (point.Y - origin.Y) * uy;
+            ends.Clear();
+            for (int j = i; j < lines.Count; j++)
+            {
+                var (start, end) = lines[j];
+                if (taken[j] || Off(start) > tolerance || Off(end) > tolerance) continue;
+                taken[j] = true;
+                ends.Add(Along(start));
+                ends.Add(Along(end));
+            }
+            ends.Sort();
+            // Every end changes the count by one, so every other span between the sorted ends has an odd count.
+            for (int k = 0; k + 1 < ends.Count; k += 2)
+                if (ends[k + 1] - ends[k] > tolerance)
+                    result.Add(((origin.X + ux * ends[k], origin.Y + uy * ends[k]),
+                        (origin.X + ux * ends[k + 1], origin.Y + uy * ends[k + 1])));
+        }
+        return result;
     }
 
     private static bool ValidOutline(double[]? bounds) =>

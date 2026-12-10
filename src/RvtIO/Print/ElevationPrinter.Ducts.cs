@@ -11,13 +11,14 @@ public static partial class ElevationPrinter
 
     private static ElectricalDuctGraphics CollectElectricalDucts(RvtDocument document,
         double[] horizontal, double[] vertical, double[] look, double near, double far, int scale,
-        IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories)
+        IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories, bool endsOnly = false)
     {
         const int ducts = (int)BuiltInCategory.OST_DuctCurves;
         const int fittings = (int)BuiltInCategory.OST_DuctFitting;
         const int flexDucts = (int)BuiltInCategory.OST_FlexDuctCurves;
         const int rise = (int)BuiltInCategory.OST_DuctCurvesRiseDrop;
         const int drop = (int)BuiltInCategory.OST_DuctCurvesDrop;
+        const int trays = (int)BuiltInCategory.OST_CableTray;
         const double tolerance = 1e-7;
         double clearance = (document.RawData.DuctFittingAnnotationSize ?? 0) * scale / 2;
         if (!double.IsFinite(clearance)) clearance = 0;
@@ -28,11 +29,9 @@ public static partial class ElevationPrinter
         var v = Pt3.From(vertical);
         var d = Pt3.From(look);
         double curveTolerance = 0.01 * Math.Max(scale, 1);
-        double reach = 0;
         foreach (var element in document.Elements)
         {
-            if (!Visible(element)) continue;
-            reach = 0;
+            if (!Visible(element) || endsOnly && element.CategoryId is not (ducts or trays)) continue;
 
             if (element is { CategoryId: flexDucts, FlexDuctAxisNodes: { } nodes })
             {
@@ -68,25 +67,23 @@ public static partial class ElevationPrinter
                 continue;
             }
 
-            if (element is not { CategoryId: ducts, MechanicalPlanStrokes: [var axis] }) continue;
+            bool tray = element.CategoryId == trays;
+            if ((tray ? element.CarrierStrokes : element.CategoryId == ducts ? element.MechanicalPlanStrokes : null)
+                is not [var axis]) continue;
             var start = OnView(axis.Start);
             var end = OnView(axis.End);
             if (start.Depth > end.Depth) (start, end) = (end, start);
-            // A run parallel to the view plane that the cutting plane passes through keeps its single line: the axis
-            // lies in front of the plane, within the body's own depth.
-            if (end.Depth - start.Depth <= tolerance && element.BoundingBox is { Length: 6 } body)
-            {
-                var depths = new[] { 0, 3 }.SelectMany(x => new[] { 1, 4 }.SelectMany(y => new[] { 2, 5 }
-                    .Select(z => Project([body[x], body[y], body[z]], look)))).ToList();
-                reach = (depths.Max() - depths.Min()) / 2;
-            }
+            double width = Math.Abs(end.X - start.X), height = Math.Abs(end.Y - start.Y);
+            bool sideOn = end.Depth - start.Depth <= tolerance && width + height > tolerance;
+            // A run seen from the side is replaced also when its axis is in front of the cutting plane: it then has no
+            // line, and the part of its body behind the plane has no outline either.
             if (!double.IsFinite(start.Depth) || !double.IsFinite(end.Depth)
-                || start.Depth > far || end.Depth + reach < near)
+                || start.Depth > far || end.Depth < near && !sideOn)
                 continue;
 
-            double width = Math.Abs(end.X - start.X), height = Math.Abs(end.Y - start.Y);
-            if (end.Depth - start.Depth <= tolerance && width + height > tolerance)
+            if (sideOn)
             {
+                if (endsOnly) continue;
                 var joinedStart = AdjustDuctEnd(document, element, 0, axis.Start, axis.End, clearance, Visible,
                     out var startTap);
                 var joinedEnd = AdjustDuctEnd(document, element, 1, axis.End, axis.Start, clearance, Visible,
@@ -100,7 +97,10 @@ public static partial class ElevationPrinter
             }
 
             if (width + height > tolerance || element.Geometry == null) continue;
-            int category = start.Depth < near - tolerance ? rise : drop;
+            bool cutEnd = start.Depth < near - tolerance;
+            // Where the other trays keep their bodies, only a tray the section cuts is marked.
+            if (endsOnly && tray && !cutEnd) continue;
+            int category = tray ? (int)BuiltInCategory.OST_CableTrayRiseDrop : cutEnd ? rise : drop;
             if (hiddenCategories?.Contains(category) == true)
             {
                 replaced.Add(element.Id);
@@ -128,14 +128,28 @@ public static partial class ElevationPrinter
             var p1 = (right, bottom, depth);
             var p2 = (right, top, depth);
             var p3 = (left, top, depth);
-            Edge(p0, p1, category);
-            Edge(p1, p2, category);
-            Edge(p2, p3, category);
-            Edge(p3, p0, category);
-            Edge(p0, p2, category);
-            // Ducts with resolved flow have the full cross. An unassigned run uses the common diagonal.
-            if (element.SerializedConnectorGraph?.Any(port => port.Direction is 1 or 2) == true)
-                Edge(p1, p3, category);
+            // The outline and the diagonals print in the line style of the rise or drop symbol, with its own color and
+            // line pattern.
+            int symbolStyle = document.RawData.GraphicsStylePens?.FirstOrDefault(entry => entry.Value is
+                { OwnerId: -1, GStyleType: 1 } && entry.Value.CategoryId == category).Key ?? 0;
+            Edge(p0, p1, category, symbolStyle);
+            Edge(p1, p2, category, symbolStyle);
+            Edge(p2, p3, category, symbolStyle);
+            Edge(p3, p0, category, symbolStyle);
+            // The system type a duct stores names its symbol, also when the duct belongs to no system. A cable tray
+            // has the full cross. A duct without a readable symbol has the cross when its flow is resolved.
+            int? symbol = tray || element.SerializedCurveSystemTypeId is not int systemType ? null
+                : document.GetElement(systemType)?.LookupParameter(BuiltInParameter.RBS_SYSTEM_RISEDROP_PARAM)?.Value as int?;
+            var (slash, backslash) = symbol switch
+            {
+                0 or 1 or 10 => (false, false), // no symbol, outline, filled outline
+                2 or 3 => (true, true), // cross
+                4 or 5 => (true, false), // slash
+                6 or 7 => (false, true), // backslash
+                _ => (true, tray || element.SerializedConnectorGraph?.Any(port => port.Direction is 1 or 2) == true),
+            };
+            if (slash) Edge(p0, p2, category, symbolStyle);
+            if (backslash) Edge(p1, p3, category, symbolStyle);
 
             double shift = (depth - start.Depth) / FeetToMillimetres;
             var ring = cap.OuterVertices!.Select(point => new[]
@@ -159,7 +173,9 @@ public static partial class ElevationPrinter
         }
         return new(edges, replaced, caps);
 
-        bool Visible(Element element) => element.CategoryId is ducts or fittings or flexDucts
+        // The Coarse lines of cable trays come from CollectCableCarriers; only their cut ends are marked here.
+        bool Visible(Element element) => (element.CategoryId is ducts or fittings or flexDucts
+                || endsOnly && element.CategoryId == trays)
             && !element.IsDiscovered && element.NativeIsSymbol != true && !element.RootClassIs("FamilySymbol")
             && hiddenElements?.Contains(element.Id) != true
             && hiddenCategories?.Contains(element.CategoryId.Value) != true;
@@ -200,7 +216,6 @@ public static partial class ElevationPrinter
             int style = 0)
         {
             if (a.Depth > b.Depth) (a, b) = (b, a);
-            if (b.Depth < near - tolerance && b.Depth + reach >= near) a.Depth = b.Depth = near;
             if (a.Depth > far + tolerance || b.Depth < near - tolerance) return;
             double from = Math.Max(a.Depth, near), to = Math.Min(b.Depth, far);
             double span = b.Depth - a.Depth;

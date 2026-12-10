@@ -12,13 +12,26 @@ internal static partial class ElementBuilder
         foreach (var element in elements)
         {
             if (element.CategoryId is not ((int)BuiltInCategory.OST_DuctFitting or (int)BuiltInCategory.OST_PipeFitting
-                or (int)BuiltInCategory.OST_DuctAccessory or (int)BuiltInCategory.OST_PipeAccessory)
+                or (int)BuiltInCategory.OST_DuctAccessory or (int)BuiltInCategory.OST_PipeAccessory
+                or (int)BuiltInCategory.OST_ConduitFitting or (int)BuiltInCategory.OST_CableTrayFitting)
                 || element.NativeIsSymbol == true
                 || state.GrepBlocks.GetValueOrDefault((uint)element.Id)?.Instances is not [var instance]
                 || !IsRigidPlacement(instance.Transform)
                 || !state.GrepBlocks.TryGetValue((uint)instance.SymbolElemId, out var symbol))
                 continue;
 
+            if (element.CategoryId is (int)BuiltInCategory.OST_ConduitFitting or (int)BuiltInCategory.OST_CableTrayFitting)
+            {
+                // A conduit fitting draws what its family shows below Fine detail, a tray fitting what it shows at Coarse.
+                bool conduit = element.CategoryId == (int)BuiltInCategory.OST_ConduitFitting;
+                if ((conduit ? symbol.BelowFineStrokes : symbol.CoarseStrokes) is { Count: > 0 } lines)
+                {
+                    element.CarrierStrokes = lines.Select(Place).ToArray();
+                    element.CarrierLinesReplaceBody = (conduit ? symbol.BodyOnlyInFine : symbol.BodyOnlyAboveCoarse)
+                        && symbol.Instances.Count == 0;
+                }
+                continue;
+            }
             if (symbol.CoarseStrokes is { Count: > 0 } strokes)
                 element.MechanicalPlanStrokes = strokes.Select(Place).ToArray();
             if (element.CategoryId == (int)BuiltInCategory.OST_PipeFitting)
@@ -35,7 +48,9 @@ internal static partial class ElementBuilder
                 if (elementsById.GetValueOrDefault(element.TypeId)?.SymbolFamilyId is > 0 and int family
                     && state.NativeParams.GetValueOrDefault((uint)family)?.Fields.GetValueOrDefault("1773:m_partType") is int part
                     && part is (int)PipeFittingPart.Elbow or (int)PipeFittingPart.Tee or (int)PipeFittingPart.Transition)
-                    element.PipeFitting = new((PipeFittingPart)part, instance.Transform[9..12], elbow);
+                    element.PipeFitting = new((PipeFittingPart)part, instance.Transform[9..12], elbow,
+                        part == (int)PipeFittingPart.Transition && Math.Abs(instance.Transform[8]) > 1 - 1e-8
+                            ? symbol.BelowFineTopStrokes?.Select(Place).ToArray() : null);
             }
 
             StyledModelLine Place(StyledModelLine line) => line with

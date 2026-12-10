@@ -77,7 +77,12 @@ internal sealed record ReinforcementData(Dictionary<uint, RebarBars> Bars, Dicti
 {
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
+    internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }
+    internal (double PaperSize, int Drop, int Rise)? CableTrayRiseDropSymbol { get; set; }
     internal Dictionary<uint, ViewModelDisplay> SectionDisplays { get; } = [];
+    internal HashSet<int> ViewsWithoutAnalyticalModels { get; } = [];
+    internal Dictionary<uint, ElectricalCircuit> Circuits { get; } = [];
+    internal HomeRunArrowSettings? HomeRunArrows { get; set; }
 }
 
 /// <summary>
@@ -144,6 +149,8 @@ internal static partial class RebarReader
             "RebarRoundingDataItem" => field.Name is "m_totalLengthRounding" or "m_totalLengthRoundingMethod",
             "RbsPipeSettingsElem" => field.Name is "m_bPipeUseAnnoScaleFor1LineFittings" or "m_dPipeFittingAnnotationSize",
             "RbsDuctSettingsElem" => field.Name == "m_dDuctFittingAnnotationSize",
+            "ConduitSettingsElem" or "CableTraySettingsElem" =>
+                field.Name is "m_dRiseDropAnnotationSize" or "m_e1LineDropType" or "m_e1LineRiseType",
             _ => false,
         };
         if (!wanted || field.Type == 9)
@@ -191,6 +198,8 @@ internal static partial class RebarReader
         var reinforcement = new ReinforcementData(result, joists, areaPlanes, wireframePlans, threeDimensionalDisplay,
             columnSchedules, columnPlacements, new(), new());
         var wire = schema.ByName("RbsWireCurve")?.Id;
+        var circuit = schema.ByName("RbsElectricalSystem")?.Id;
+        var wireSettings = schema.ByName("RbsWireSettingsElem")?.Id;
         var matchline = schema.ByName("Matchline")?.Id;
         var rebar = schema.ByName("Rebar")?.Id;
         var system = schema.ByName("RebarSystem")?.Id;
@@ -211,6 +220,8 @@ internal static partial class RebarReader
         var graphicalViewport = schema.ByName("GCSViewport")?.Id;
         var pipeSettings = schema.ByName("RbsPipeSettingsElem")?.Id;
         var ductSettings = schema.ByName("RbsDuctSettingsElem")?.Id;
+        var conduitSettings = schema.ByName("ConduitSettingsElem")?.Id;
+        var traySettings = schema.ByName("CableTraySettingsElem")?.Id;
         if (rebar == null || system == null || inSystem == null || barType == null || settings == null || shape == null || joist == null || joistType == null) return reinforcement;
         var walker = new WideBlockWalker(schema.Document, Key, [], captureRootPointers: true, ids: ids);
         if (entitySchemas != null) walker.UseEntitySchemas(entitySchemas, passUnknownEntities);
@@ -229,7 +240,12 @@ internal static partial class RebarReader
         var matchlineSketches = new Dictionary<uint, uint>();
         bool heldLayout = HeldLayout(schema);
         double rounding = 0;
-        int pipeSettingsCount = 0, ductSettingsCount = 0;
+        int pipeSettingsCount = 0, ductSettingsCount = 0, conduitSettingsCount = 0, traySettingsCount = 0, wireSettingsCount = 0;
+        void NoteAnalyticalModels(uint viewId, WideBlockWalker.Walk view)
+        {
+            ViewCategoryFilterReader.Read(walker, view, out bool? excluded);
+            if (excluded == true) reinforcement.ViewsWithoutAnalyticalModels.Add((int)viewId);
+        }
         WideElementRecords.BuildIndex(streams, schema, wanted, (id, data, offset, size, cls) =>
         {
             if (cls == ductSettings)
@@ -256,10 +272,38 @@ internal static partial class RebarReader
                         ? sizeOnPaper : null;
                 return;
             }
+            if (cls == conduitSettings || cls == traySettings)
+            {
+                bool conduit = cls == conduitSettings;
+                string owner = conduit ? "ConduitSettingsElem" : "CableTraySettingsElem";
+                var settingsWalk = walker.Run(data, offset, size, cls);
+                var captured = settingsWalk.Captures.Where(field => field.AtRoot).ToList();
+                double diameter = captured.FirstOrDefault(field => field.Key == owner + ".m_dRiseDropAnnotationSize").Real;
+                (double, int, int)? symbol = (conduit ? ++conduitSettingsCount : ++traySettingsCount) == 1 && settingsWalk.Exact
+                    && diameter > 0 && double.IsFinite(diameter)
+                    && captured.Where(field => field.Key == owner + ".m_e1LineDropType").ToArray() is [var drop]
+                    && captured.Where(field => field.Key == owner + ".m_e1LineRiseType").ToArray() is [var rise]
+                        ? (diameter, (int)drop.Integer, (int)rise.Integer) : null;
+                if (conduit) reinforcement.ConduitRiseDropSymbol = symbol;
+                else reinforcement.CableTrayRiseDropSymbol = symbol;
+                return;
+            }
             if (cls == wire)
             {
                 if (PlanWireReader.Read(walker.Run(data, offset, size, cls)) is { } path)
                     reinforcement.PlanWires.TryAdd(id, path);
+                return;
+            }
+            if (cls == circuit)
+            {
+                if (PlanWireReader.ReadCircuit(walker.Run(data, offset, size, cls)) is { } read)
+                    reinforcement.Circuits.TryAdd(id, read);
+                return;
+            }
+            if (cls == wireSettings)
+            {
+                var read = PlanWireReader.ReadArrowSettings(walker.Run(data, offset, size, cls));
+                reinforcement.HomeRunArrows = ++wireSettingsCount == 1 ? read : null;
                 return;
             }
             if (cls == matchline)
@@ -274,7 +318,10 @@ internal static partial class RebarReader
                 if (GraphicalColumnScheduleReader.ReadView(view) is { } schedule)
                     columnSchedules.TryAdd((int)id, schedule with
                     {
+                        HiddenCategories = ViewCategoryFilterReader.Read(walker, view, out _),
                         CategoryProjection = ViewProjectionStyleReader.Category(walker, view, (int)BuiltInCategory.OST_StructuralColumns),
+                        StickProjection = ViewProjectionStyleReader.Category(walker, view,
+                            (int)BuiltInCategory.OST_StructuralColumnStickSymbols),
                         ElementProjections = ViewProjectionStyleReader.Elements(walker, view),
                     });
                 return;
@@ -289,6 +336,7 @@ internal static partial class RebarReader
             {
                 // The file schema reaches the display manager through inline RVT link overrides.
                 var view = walker.Run(data, offset, size, cls);
+                NoteAnalyticalModels(id, view);
                 if (view.Exact && view.RootPointers?.TryGetValue("DBView.m_pViewDisplayMgr", out int manager) == true
                     && walker.Class(view.Queue[manager])?.Name == "ViewDisplayMgr"
                     && view.Captures.Any(field => field is { Key: "ViewDisplayModel.m_surfaces", Integer: 1 }
@@ -301,6 +349,7 @@ internal static partial class RebarReader
             if (cls == threeDimensionalView || cls == sectionView)
             {
                 var view = walker.Run(data, offset, size, cls);
+                NoteAnalyticalModels(id, view);
                 if (view.Exact && view.RootPointers?.TryGetValue("DBView.m_pViewDisplayMgr", out int manager) == true
                     && walker.Class(view.Queue[manager])?.Name == "ViewDisplayMgr")
                 {

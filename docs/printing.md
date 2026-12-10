@@ -60,10 +60,12 @@ The library API is `RvtIO.Print.PlanPrinter`: `Levels(document)` returns the pri
 `WriteSvg(document, output, levelId, scale, options)` writes the same SVG as UTF-8 and leaves the destination stream open.
 PDF and SVG share geometry, scale, and paper layout. Use finite, non-negative margins that leave a positive area on the paper.
 
-Axis-aligned floor plans on sheets print the supported circular elevation marker with one attached view.
-The marker's position and body and pointer families come from the RVT. The pointer follows the view direction,
-and the labels read its detail and sheet numbers from the placed viewport. The saved crop, cut height,
-coarsest scale and hidden elements determine which markers appear.
+Axis-aligned floor plans on sheets print the supported circular elevation marker with up to four attached views.
+The marker's position and body and pointer families come from the RVT. Each pointer follows its view direction,
+and the labels read the detail and sheet numbers from the placed viewport. The saved crop, cut height,
+coarsest scale and hidden elements determine which markers and pointers appear. A marker without any view prints
+as a circle with a dash. The circle names the sheet when the shown views share it and stays empty when they are on
+different sheets. On a turned marker the sheet and detail numbers stay level while their places turn with the marker, and a view name runs along the side of its pointer, never upside down.
 On sheets, walls in a plan with a saved unshaded hidden-line style use a white base under their outlines.
 At the saved cut height, closed wall sections use the model faces and their opening loops. The cut retains
 mitred ends, jambs and shared-wall joins. Saved hosted opening spans remain clear even where the model section
@@ -88,7 +90,7 @@ The projected outline keeps distinct edges of thin facets before testing them fo
 Plans also print closed horizontal detail circles with the default line style from the owning
 view, using their stored centre and radius, view visibility and the Lines projection pen.
 Plans cut supported closed curtain panels and mullions at the saved cut height and use their category cut pens.
-Horizontal mullions below the cut and within the saved plan range project their top face with the projection pen.
+Horizontal mullions below the cut and within the saved plan range project their highest faces with the projection pen.
 Curtain outlines respect the viewport crop, category visibility, and hidden components and hosts.
 Some narrow curtain cells contain mullions and a saved panel record without drawable geometry. When the
 closed cuts of the panels and mullions cover the host from end to end, the plan prints those profiles
@@ -128,7 +130,8 @@ On a sheet, a drafting viewport prints its owned straight detail lines and circu
 view origin, scale and crop. Line styles supply the model pen weight, color and pattern. The sheet also prints
 the supported text notes and circular family annotations at their saved locations. Horizontal notes with
 bottom-left, middle-left or middle-right anchors retain their saved frames, wrapping, opaque backgrounds,
-uniform underlining and decoded leaders. On Windows, regular Arial notes use the 384 dpi layout metrics
+uniform underlining and decoded leaders. A leader of a text note, here or in a model view, ends with the filled
+or open arrow that its text type names. On Windows, regular Arial notes use the 384 dpi layout metrics
 for their baselines, line widths and wrapping. An embedded CAD import
 prints the supported lines, circular arcs, polylines and labels from its saved symbol, with the
 import instance's transform and layer styles. Plain multiline labels keep their saved lines and pitch.
@@ -136,6 +139,15 @@ Labels use their saved alignment and embed Arial Narrow or Arial Black when the 
 Filled polylines and planar fills use their saved colors. Continuous CAD hatches follow the
 saved grid spacing and origin and are clipped to the face boundaries, including holes.
 Nested CAD blocks keep their saved transforms when placed in the viewport.
+
+A drafting or legend viewport also prints its filled regions and the fills and lines of its detail components.
+They and the detail lines are drawn from back to front in the order the view stores, so a masking region of a
+component hides the lines drawn before it. Without a stored order the filled items go under the lines.
+Elements and categories that the drafting or legend view hides are left out.
+
+A drafting viewport prints a generic annotation symbol that has no fixed text with the lines and arcs its type
+shows, including those of nested symbols, in the annotation pens, then its leaders with their filled or open
+arrowheads. The labels and filled regions of these symbols are not drawn.
 
 ## Legends and sheet notes
 
@@ -145,12 +157,21 @@ their opaque backgrounds and uniform RTF underlining. Sheet-owned detail curves 
 row of the finest scale (the row nearest to 1:1) and round caps. Supported centered sheet notes use their saved alignment and bold style, and their
 opaque background follows the text laid out on the page.
 
+The other horizontal notes of plans, drafting views, legends and sheets, unless italic, are placed from their saved
+anchor: the left, center or right side and the top, middle or bottom of the note box. Their lines are left aligned
+or aligned like that side, and they keep wrapping, bold and underline, frames, backgrounds and leaders.
+
 Legend family instances with a saved paper-scale placement use their stored outlines and label previews.
 A solid filled region prints when its closed sketch and the matching inked edges are available. The
 structural sample's legend prints its rebar tag, grid head, spot elevation and view title this way.
 Span-direction legends print the symbol's four spans at their saved lengths and keep the authored
 arrowheads at the tips. The selected type's family parameter associations control which strokes and
 solid regions are visible. The reference lines used as family constraints stay in the family editor.
+
+A legend component keeps the graphics of its saved view of a family type. A flat symbol prints with its lines, arcs
+and filled faces, in the line styles it was saved with, at the model pen widths of the view's scale; ellipses, splines
+and text in it are not drawn. A component that keeps a face without a fill shows a three-dimensional body; it is left
+out, since the body would have to be projected.
 
 An unplaced detail group can retain a numbered sheet in the RVT. When its saved group extent is available,
 the composer centers the geometry on custom paper from the group bounds. It uses model pens for the
@@ -171,7 +192,8 @@ outlines in the default Revit PDF halftone. Walls, floors, structural columns an
 panels and mullions keep their category pens and use the original stroke color blended with white.
 
 The same halftone applies to wall outlines, curtain profiles, stairs, railings and generic model
-strokes in Hidden Line mechanical and electrical plans. The leaf and swing of a door that has no saved
+strokes in Hidden Line mechanical and electrical plans. A saved door symbol, and the lines a window family draws
+for its plan, take the faded colour of each of their line styles there. The leaf and swing of a door that has no saved
 symbol take the faded colour of the Doors category and its projection pen there (0.1 mm at 1:100 on the
 electrical sample: E201 1.09 to 1.07, E301 1.19 to 1.18). Lighting fixture and wiring glyphs retain
 their saved strokes. Medium-detail plans print the saved front cut pattern of a wall type with a single
@@ -217,6 +239,9 @@ when the run extends below the plan's view depth. The view's visibility and wall
 the resulting projection.
 The owning stair determines completeness. Its uniquely linked symbol can retain the incomplete
 flag and still supply validated riser and boundary curves.
+The upper plan also prints the stair's saved down label when the stair has it enabled: centred over
+the last riser, moved by its saved offset, in the text of the stair type. A view that hides the up or
+down text subcategory leaves out that label. The down arrow of these stairs is not drawn.
 
 On the saved base level, a straight initial flight uses the first riser's saved elevation, the
 riser height and the view cut elevation to place the diagonal break. The lower plan draws the
@@ -253,8 +278,8 @@ Zone visibility and phase apply before drawing with the saved Boundary subcatego
 
 A Hidden Line engineering section at Coarse detail draws each duct, duct fitting, flex duct and pipe as the single
 line saved for the plan, inked with the projection pen of its category (the Object Styles pen at the section scale),
-as the reference does. The line of a run that the cutting plane passes through is kept: its axis lies in front of
-the plane, within the depth of the run's saved body. Fine and Medium sections keep the outlines of the body.
+as the reference does. A run or a pipe seen from the side whose axis is in front of the cutting plane has no line,
+also when the plane passes through its body. Fine and Medium sections keep the outlines of the body.
 
 ## Clipped shaded views and itemized equipment schedules
 
@@ -299,6 +324,25 @@ feet, read when it is at least a quarter of a foot. The wire is cut where its sa
 half size around the end, and the arc is drawn again between the two cut points around the same middle vertex
 with the weight recomputed from the new chord, so it bulges more than the part of the saved curve it replaces.
 An end without the flag runs to its saved point.
+Where the view prints the annotation symbol of a device, the same offset vector holds, in paper feet along the x and z
+axes of the device, the point on the symbol the wire starts from. The device is the one the wire's connector names, and the arc is
+drawn again from that point around the same middle vertex.
+
+Wires carry filled arrows that point toward their panel, one for each circuit. A home run, with one end at a device and
+the other connected to nothing, shows them at the free end for every circuit that the wires of the view reach through
+the connectors of the devices. A wire further on shows them at its home run end for the circuits behind it, when none
+of those circuits is also on the home run side and every circuit has a number. The arrowhead is the type the project's
+wiring settings name. The arrows are filled and outlined with the pen and colour of the home run arrows subcategory of
+wires, and a view that turns it off prints none. Each arrow points along the tangent of the wire with its tip one arrow size beyond its place, and
+the places step back from the end by the arrow size, taken as a share of the wire's length in the parameter of the
+curve. Circuits of more than one pole, the setting of a single arrow, and arrowheads that are not filled arrows are not
+drawn.
+
+A saved wire tag without a leader whose label holds the circuits of the wire prints them at the tag's saved head. A home
+run lists the circuit numbers in rising order and writes one `<unnamed>` when none of its circuits has a number yet, as
+does a wire connected to nothing. Tags of other wires are not drawn, nor are numbers that are not whole numbers when a
+home run carries more than one.
+
 The electrical discipline suppresses generated room fills, tags and legends.
 Decoded room schemes, authored tags and placed legends remain available. Medium-detail electrical plans
 print the saved plan linework of lighting fixtures whose placed body bounds intersect the primary
@@ -313,13 +357,28 @@ a horizontal, leaderless Type Mark label print at the saved tag head using the f
 Medium-detail electrical plans draw horizontal pipe axes inside the saved view range. Reciprocal
 connections shorten those axes around tees, adjacent transitions and horizontal quarter-turn elbows
 using the saved paper annotation size. Horizontal tees and elbows print with the fitting pen.
-Vertical tee branches use the pipe rise or drop subcategory.
+Vertical tee branches use the pipe rise or drop subcategory, and so does the circle of a tee on a
+riser, whose run points along the view and whose branch is level. A family may draw an elbow's end
+mark as one line or as two halves; Coarse mechanical plans read both too. A reducer whose family z
+axis is vertical prints the lines its family shows below Fine detail from above, scaled to the
+annotation size along the connected pipe. Next to a tee or a quarter-turn elbow it takes the far
+end of that fitting's symbol. A reducer gets no symbol when it is placed in another orientation,
+when no pipe is connected to it directly, or when its family lines do not start at its origin.
+Symbols of pipes stacked above each other all print: the lower ones are not hidden.
+
+Floor plans print the annotation symbols of electrical devices, such as switches, sensors and receptacles. The
+type of the device keeps one symbol for each nested annotation family: its lines, its labels, the detail levels it
+shows at, and its anchor point in the family. The anchor moves and scales with the model, while the symbol keeps its
+size on paper. The top of the symbol points away from the face the device is placed on. Only devices on vertical
+faces whose family has Maintain Annotation Orientation set are drawn, and only the annotation seen from above.
+Devices on floors and ceilings, families without that setting, and the annotations of other categories, such as air
+terminals and sprinklers, are not drawn.
 
 Straight matchlines without vertical limits use the profiles stored in their sketches. Their annotation
 pen and fitted line pattern are taken from Object Styles. Supported cropped plans trim the profile to
 the saved annotation crop before fitting the dashes. Wire ends attached by an offset shorter than a quarter of a
-foot, the opaque symbol that hides a wire end running to a device centre, home-run
-decorations, circuit tags, type-dependent tag outlines, lighting fixture display in the view depth
+foot to something without an annotation symbol, the opaque symbol that hides a wire end running to a device centre, wire
+tick marks, tags of wires between devices, type-dependent tag outlines, lighting fixture display in the view depth
 below the primary range, and families without a decoded symbol still need display support.
 
 ## Graphical column schedules
@@ -371,7 +430,12 @@ On a sheet, a supported Flat Colors or Realistic 3D view uses its saved orthogra
 and scale. The projection uses the RVT material colours (Flat Colors the stored shading colour, Realistic the colour
 of the material's appearance asset, see below), the saved switches for edges and surface patterns,
 and the view's element and category visibility, including the visibility of an element's owner. It follows the
-crop and the section box when enabled. For surface transparency, the element override takes precedence over
+crop and the section box when enabled. With edges on, a planar face also gets an edge where the box cuts it, in
+the cut pen of its category, or in the projection pen for a category that Revit never cuts. A solid of a category
+that Revit never cuts, such as a duct, gets a face on the box where the box cuts through it, in its material and with
+its outline. The face is left out when the cut does not close or the faces around it differ in material. Solids of
+the other categories stay open there: Revit shows the cut graphics of their layers, which are not drawn. For surface
+transparency, the element override takes precedence over
 the category override and material. Standalone shape-driven bars in their ordinary non-solid, obscured mode
 use the saved centre lines and projection pen. The centre lines are depth-tested against solids and show
 through transparent surfaces. Realistic appearance textures, other graphics overrides, per-position
@@ -632,9 +696,14 @@ one, and with it the only stroke. A joint between two flat facets of one curved 
 (the two halves of a cylinder are one surface), so it inks only where the surface turns away from the viewer.
 The curved patches of an element's own cylinders are not projected, except those of piles and columns: the
 face a patch was cut from marks the surface it belongs to, as the mesh marker of a placed facet does, so a pile
-inks as the two silhouettes of its cylinder. Every facet of a column that faces the view takes part, however steeply
-it turns from the view plane, so that the joint where the surface turns away is found at the full width of the column;
-the two halves of a cylinder are one surface even when the file stores their radius and origin differing in the last bit.
+inks as the two silhouettes of its cylinder. Every facet of a round part of a structural foundation, column or framing
+member that faces the view takes part, however narrow and however steeply it turns from the view plane, so that the
+joint where the surface turns away is found at the full width of the part; the two halves of a cylinder are one surface
+even when the file stores their radius and origin differing in the last bit.
+A rail of a railing that runs along a curve is a surface of revolution, kept as facets too small to ink one by one.
+Its facets that are turned one way are joined on the page and only the outline of the whole is drawn. Each line is
+hidden by what is nearer than the facet edge it follows. Where one bent part of a railing passes in front of another
+bent part of it, the two are outlined as one.
 In patterned elevations with cast shadows, a round pile entirely between the view planes uses the tangents of
 its saved analytic cylinder when both caps match it. The pile has one continuous fill and a shadow receiver
 at the cylinder axis depth, so adjacent facets leave no seams in either fill.
@@ -682,6 +751,12 @@ A view saved at the Medium detail level draws a structural column or framing mem
 geometry before. The reader keeps that geometry beside the Fine one when the member stores alternatives for it, and a view at the
 Coarse or Fine level reads the Fine one. The planar end face of a framing member with a saved hole (the end of a tube) clears the hole in
 the fill and no longer covers what lies behind it.
+
+An elevation or section also draws the lines a framing member or column family shows at the view's detail level from every direction
+except along a few of its own axes, such as the webs of an open web joist at the Medium level, where the member's solids are only the
+two chords. The faces of the member itself hide such a line where they stand in front of it, as they now do every line a family draws.
+A joined or cut member takes these lines like the other lines of its family: from the graphics it keeps for its cut, or else from
+its symbol.
 
 A serialized Face whose GInfo flags lack the active bit (0x80000; 0x8204 is what remains of a Face after a cut) is an earlier state
 of its solid: elevations, sections, details and shaded views leave it out. A framing member that ends at a column had such a closed
@@ -753,14 +828,24 @@ nor clip their edges.
 In Coarse electrical elevations, straight ducts parallel to the view plane print their saved axes.
 End-on rectangular ducts use the decoded face at the near end or at the view plane when the duct
 crosses it. The corresponding Rise
-or Drop style inks the rectangle and its diagonal marks. For the supported default symbols, a
-resolved connector direction supplies the second diagonal. Duct fittings use their saved Coarse
+or Drop line style inks the rectangle and its diagonal marks. The system type that a duct stores names
+the marks: both diagonals for a cross, one for a slash or a backslash, none for No Symbol or an
+outline. The filled variants print without their fill. A duct whose symbol is missing or is another
+shape, such as a wye, gets one diagonal, and the second one when its connectors have a resolved flow
+direction. Duct fittings use their saved Coarse
 strokes and projection styles, clipped to the view planes. Verified connections to right-angle elbows
 and horizontal taps set axis endpoints from the saved fitting annotation size. Vertical taps with a
 rectangular branch draw from the host axis using the saved branch width and fitting length.
 Flexible ducts in these views use the Hermite spline of their saved drive curve, with the
 Flex Ducts projection pen. The spline follows the near and far planes of the view and its
 projected strokes remain visible through the halftone architectural context.
+Medium and Fine sections keep the bodies, except that a rectangular duct seen end on shows its end, filled
+like any other face, with the same rectangle and marks, whether the section cuts it or it lies beyond. A line
+that coincides with the outline of that end, such as the outline of the fitting behind, still prints. A section
+does not cut ducts, so one that the section plane passes through keeps its whole body. The cut end of a cable
+tray prints its end, its outline and both diagonals in the line style and color of the tray's rise symbol
+subcategory. Outside mechanical and electrical views, the building in front hides these marks. The dashed
+hidden lines that Revit draws for a duct behind another duct are not printed.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than their pens (in an elevation the mean of the projection pens of their
@@ -916,7 +1001,9 @@ is a drafting view. Its reference text uses the saved label on the view type and
 family. Callouts draw in saved viewer ID order. In the roof connection, the view-owned batt
 insulation supplies its axis and width, and the computed break-line symbols supply the stretched break path and masking side.
 The mask clips the covered model
-and insulation strokes before they reach the PDF. Perpendicular wall cuts and horizontal floor and ceiling cuts use
+and insulation strokes before they reach the PDF. A straight line drawn in a section, detail or elevation view prints with
+the pen, color and pattern of its own line style. Invisible lines, and lines of a subcategory that the view hides, are left
+out. Perpendicular wall cuts and horizontal floor and ceiling cuts use
 stored drafting patterns in the matching material bands when both sides and the exact layer stack are available.
 In opaque cropped details those bands also place the layer boundaries, including layers without a cut pattern.
 Where closed wall and roof cuts share a boundary with material on opposite sides, the shared span uses the projection pen.
@@ -942,9 +1029,12 @@ The printed grade stays inside the model crop. The hatch uses the site material 
 Its stroke width comes from the Topography Surface cut pen at the printed view scale.
 Upright sections and elevations that cut terrain use the inset terrain plane for the vertical faces of
 legacy topography linked to a building pad. The terrain cut pen inks their visible spans at the view scale.
-Nearer model cuts cover coincident spans of the terrain side.
+Nearer model cuts cover coincident spans of the terrain side. A detail view prints the side over the face
+of the floor or slab edge that it runs along, as the reference does.
 In opaque hidden-line construction sections, closed wall, floor, foundation, pad and layered roof cut
 profiles use a white base. The base covers projected surfaces and clips the spans of model edges behind the cut.
+Closed cuts of slab edges and beams cover the soil in the same way. At 1:100 and coarser, Fine sections with
+surface patterns enabled also fill them with the cut pattern of their material.
 In Fine sections the verified closed cuts of ceilings and curtain mullions also mask projected geometry.
 The ceiling profile is traced around decoded openings, so those openings leave farther geometry visible.
 In opaque fine and overview sections, an oblique wall face also covers coplanar floor-side edges that run
@@ -1854,10 +1944,15 @@ while Medium and Fine detail draw both sides and the two ends. The reader walks 
 the plan's link overrides to its `ViewDisplayMgr`, so an otherwise identical Hidden Line plan keeps the bars
 inside the floor hidden.
 
+The area reinforcement of a wall divided into parts prints in the same plans, also where the view hides the Parts
+category: its horizontal bars between the bottom clip and cut plane, and at Medium and Fine detail the circular
+section of each upright bar that the cut plane crosses.
+
 Wireframe plans also project standalone shape-driven bars whose top lies between the bottom clip and cut plane.
 The print follows the saved straight segments and bends in model coordinates. Coarse detail draws the centre
-line. Medium and Fine use the bar diameter to draw the sides and end outlines. Bars intersected by the cut
-plane, curved bars from area systems and per-view reinforcement presentation modes still need separate handling.
+line. Medium and Fine use the bar diameter to draw the sides and end outlines. Standalone bars intersected by the
+cut plane, curved bars from area systems, area reinforcement hosted on an undivided wall and per-view reinforcement
+presentation modes still need separate handling.
 
 Wireframe plans also project closed vertical foundations whose top falls between the bottom clip and cut plane.
 A prismatic cap uses its saved planar perimeter, including decoded openings. A vertical round pile uses its
@@ -1906,6 +2001,8 @@ saved segment text offsets and plain text below the value. Supported moved label
 leader when enabled, and a straight witness line uses its saved gap where one was edited.
 Continuous dimensions can print an explicitly formatted alternate unit below the line, including
 fractional feet and inches. The upper row uses the project length format.
+A supported style ends in a diagonal tick or in open arrows. A dimension with arrows is unsupported when one of
+its segments is shorter than four arrow lengths on paper, where the reference moves the arrows outside.
 A sheet plan without visible dimension elements omits the generated grid chain. The grid approximation remains available
 when only unsupported dimensions are visible, and in standalone level plans.
 
@@ -1916,6 +2013,14 @@ on the right of the page (built from the sheet's own parameters and the project 
 project name and its number come from the project information element when the project information stream does not carry
 them), plus: a logo area, the project area, a revision table
 (No. / Description / Date) and the sheet information (name, number, issue date, drawn by, checked by)).
+
+Views that reach onto one another do not erase each other's lines, as in the reference export. An elevation, section
+or 3D view that hides its own projected lines with white and overlaps a view placed before it is written as a
+transparency group that darkens the page, so that this white stays inside the group. What the reference paints still
+covers the earlier view: the cut regions, solid filled regions, and the other white fills of the view, such as masking
+regions and text backgrounds, are painted onto the page under the group. Lines of the earlier view that the reference draws over a cut
+region of a later one, as it did with a grid line of a plan, are covered. Plan views erase as before. Sheets whose
+views are apart contain no transparency from this.
 
 Title-block notes use their RTF font size and stored alignment. Labels use the linked font's cap height, their
 stored alignment and rotation, and the saved text width when wrapping is enabled. The scale field uses the
@@ -2059,7 +2164,9 @@ Doors draw saved leaf lines and circular swing arcs using the computed family va
 instance placement. The plan's cut height selects the symbol's saved range. For direction-only
 symbols, including doors in curtain walls, the cut must cross the placed door's vertical bounds.
 Sliding door leaves can use a saved rectangular symbol. The visible frame is cut from closed solids in its
-frame subcategory and printed using its cut pen.
+frame subcategory and printed using its cut pen. A family can limit curve groups to some view detail levels.
+When no group shown at every level is a symbol by itself, the groups of the plan's detail level are joined, such
+as a leaf line with its swing.
 Wall openings come from the family's cut loop. The swing approximation covers cut-loop openings
 without a matching symbol.
 On a sheet, a plan leaves out the walls, columns, floors and rooms that its view hides, by element or by category, as
@@ -3244,7 +3351,8 @@ residual is not missing geometry in most places:
   examined, not all of them. On S206 solid strokes beyond the plane had lain on the reference's dashed level line. On
   M601 and A2 they had run a point or two beside a heavy reference stroke, with our own stroke for it still there.
   On E301 they had also crossed its hatches and gray fills. The square duct sections that the reference fills gray on
-  E301 now print white: their gray came from geometry beyond the plane. No sample has an opening, a windowed detail
+  E301 then printed white, their gray having come from geometry beyond the plane; Medium and Fine sections have since
+  filled the duct ends themselves. No sample has an opening, a windowed detail
   or a round shaft across a far plane, and no sample view clips with a line; unit tests cover those paths.
   Measured later with the compensated gray error at 100 dpi, the far side's flag also decides for a stored mode 0: a
   detail section no longer prints the parapet and cornice at the far end of a long building above its roof, one detail

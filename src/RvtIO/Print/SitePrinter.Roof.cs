@@ -377,7 +377,7 @@ public static partial class SitePrinter
                 || element.OwnDoorPlanSymbols is not { } display) continue;
 
             var symbol = PlanPrinter.SelectDoorPlanSymbol(display.Symbols, display.Transform, range.Cut, box,
-                allowProjection: true);
+                allowProjection: true, detailLevel: PlanPrinter.ViewDetail(document, viewId));
             if (symbol == null) continue;
             var transform = display.Transform;
             if (basis != null)

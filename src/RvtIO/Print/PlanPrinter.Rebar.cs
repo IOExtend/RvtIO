@@ -32,17 +32,29 @@ public static partial class PlanPrinter
             }
             if (bars.SystemId <= 0 || document.GetElement(bars.SystemId) is not
                     { CategoryId: (int)BuiltInCategory.OST_AreaRein, SerializedHostId: int hostId } system
-                || document.GetElement(hostId) is not { CategoryId: (int)BuiltInCategory.OST_Floors } floor
-                || isHidden(system) || isHidden(floor)) continue;
+                || document.GetElement(hostId) is not
+                    { CategoryId: (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_Parts } host
+                || isHidden(system)) continue;
+
+            // A view of the original walls hides the Parts category, and the bars of those parts stay in it.
+            bool inPart = host.CategoryId == (int)BuiltInCategory.OST_Parts;
+            if (!inPart && isHidden(host)) continue;
 
             foreach (var path in bars.ModelPaths ?? bars.Bars)
             {
-                // A straight horizontal bar is a centre line at Coarse detail and has flat ends at finer detail.
                 if (path is not [{ IsArc: false } bar]) continue;
                 double z1 = bar.Origin[2] + bar.Axis[2] * bar.Start;
                 double z2 = bar.Origin[2] + bar.Axis[2] * bar.End;
-                if (!double.IsFinite(z1) || !double.IsFinite(z2) || Math.Abs(z1 - z2) > 1e-8
-                    || z1 < bottom || z1 > cut || z2 < bottom || z2 > cut) continue;
+                if (!double.IsFinite(z1) || !double.IsFinite(z2)) continue;
+                // An upright bar of a wall part that the cut plane crosses shows its section.
+                if (inPart && double.Hypot(bar.Axis[0], bar.Axis[1]) < 1e-8
+                    && Math.Min(z1, z2) < cut && Math.Max(z1, z2) > cut)
+                {
+                    AddPlanBarProjection(paths, path, bars.ModelDiameter / 2, coarse);
+                    continue;
+                }
+                // A straight horizontal bar is a centre line at Coarse detail and has flat ends at finer detail.
+                if (Math.Abs(z1 - z2) > 1e-8 || z1 < bottom || z1 > cut || z2 < bottom || z2 > cut) continue;
                 double x1 = (bar.Origin[0] + bar.Axis[0] * bar.Start) * FeetToMillimetres;
                 double y1 = (bar.Origin[1] + bar.Axis[1] * bar.Start) * FeetToMillimetres;
                 double x2 = (bar.Origin[0] + bar.Axis[0] * bar.End) * FeetToMillimetres;

@@ -1068,6 +1068,8 @@ public partial class RvtFileReader
         ReadFamilyAnnotations(rvtInfo, state, readFrames);
         ReadSpanDirectionLegends(rvtInfo, state, readFrames, root);
         ReadCircularAnnotations(rvtInfo, state, readFrames);
+        ReadDraftingAnnotationSymbols(rvtInfo, state);
+        ReadDeviceSymbols(rvtInfo, state);
         state.ReaderParameterDefinitions = null;
         state.SymbolPlacementGeometry = null;
         if (state.GridAxes is { } axes)
@@ -1405,9 +1407,14 @@ public partial class RvtFileReader
         foreach (var (id, showPatterns) in reinforcement.WireframePlans) state.WireframePlans[id] = showPatterns;
         foreach (var (id, display) in reinforcement.ThreeDimensionalDisplay) state.ThreeDimensionalDisplay[id] = display;
         state.SectionDisplays = reinforcement.SectionDisplays;
+        state.ViewsWithoutAnalyticalModels = reinforcement.ViewsWithoutAnalyticalModels;
         state.PlanWires = reinforcement.PlanWires;
+        state.ElectricalCircuits = reinforcement.Circuits;
+        state.HomeRunArrows = reinforcement.HomeRunArrows;
         state.PipeFittingAnnotationSize = reinforcement.PipeFittingAnnotationSize;
         state.DuctFittingAnnotationSize = reinforcement.DuctFittingAnnotationSize;
+        state.ConduitRiseDropSymbol = reinforcement.ConduitRiseDropSymbol;
+        state.CableTrayRiseDropSymbol = reinforcement.CableTrayRiseDropSymbol;
         state.Matchlines = reinforcement.Matchlines;
         state.GraphicalColumnSchedules = reinforcement.ColumnSchedules;
         state.GraphicalColumnPlacements = reinforcement.ColumnPlacements;
@@ -3216,8 +3223,17 @@ public partial class RvtFileReader
             RecordFillPattern(state, seg, bs, ds, cls, eid);
             if (cls == 1471 && TfBlockDeserializer.ExtractViewDatumExtents(seg, bs, ds, cls) is { } datumExtents)
             {
-                var previous = state.DatumExtents.GetValueOrDefault(datumExtents.ViewId);
-                state.DatumExtents[datumExtents.ViewId] = (previous.BlockCount + 1, datumExtents);
+                // Counted apart: a record that only moves section line ends says nothing about the view's datums.
+                if (datumExtents.EmptyPlanMap || datumExtents.Datums.Count > 0 || datumExtents.Sections?.Count > 0)
+                {
+                    var previous = state.DatumExtents.GetValueOrDefault(datumExtents.ViewId);
+                    state.DatumExtents[datumExtents.ViewId] = (previous.BlockCount + 1, datumExtents);
+                }
+                if (datumExtents.SectionEnds is { Count: > 0 } sectionEnds)
+                {
+                    var previous = state.SectionViewEnds.GetValueOrDefault(datumExtents.ViewId);
+                    state.SectionViewEnds[datumExtents.ViewId] = (previous.BlockCount + 1, sectionEnds);
+                }
             }
             if (cls is 2109 or 2301)
                 state.DatumHeads[(int)eid] = state.DatumHeads.ContainsKey((int)eid)
@@ -3229,6 +3245,7 @@ public partial class RvtFileReader
             RecordLevelDatum(state, seg, bs, ds, cls, eid);
             RecordGridCenterCategory(state, seg, bs, ds, cls, eid);
             RecordTitleBlockLines(state, seg, bs, ds, cls, eid);
+            RecordPretaggedSymbols(state, seg, bs, ds, cls, eid);
             RecordScheduleInstance(state, seg, bs, ds, cls, eid);
             RecordScheduleTable(state, seg, bs, ds, cls, eid);
             RecordSheetRevisions(state, seg, bs, ds, cls, eid);
@@ -3431,6 +3448,7 @@ public partial class RvtFileReader
         }
         state.CollectedGReps = null;
         ReadOwnWallPlanarBodies(state, wallGeometryCandidates);
+        ReadLegendHolders(state, wallGeometryCandidates);
 
         void ScanForMissing(HashSet<uint> missingIds)
         {
@@ -3509,7 +3527,7 @@ public partial class RvtFileReader
                     BlockParser.ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Segment, job.Start, job.Size);
                     if (planFixtures[index] is { } graphics)
                         state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
-                    if (detailGraphics[index] is { } fills) state.DetailGraphicsByElement.TryAdd(job.Eid, fills);
+                    if (detailGraphics[index] is { } fills) state.AddDetailGraphics(job.Eid, fills);
                     if (geometry == null) unreadable?.Add(new(job.Segment, job.Start, job.Size));
                     if (StoreFirstDecodableGRep(state, job.Eid, geometry)) count++;
                 });
@@ -3546,7 +3564,7 @@ public partial class RvtFileReader
             BlockParser.ReadCurveOnlyDisplayGraphics(state, candidate.Eid, candidate.Segment, candidate.Start, candidate.Size);
             if (planFixtures[index] is { } graphics)
                 state.PlanFixtureGraphicsBySymbol.TryAdd(jobs[index].Eid, graphics);
-            if (detailGraphics[index] is { } fills) state.DetailGraphicsByElement.TryAdd(jobs[index].Eid, fills);
+            if (detailGraphics[index] is { } fills) state.AddDetailGraphics(jobs[index].Eid, fills);
             if (failed[index])
             {
                 var job = jobs[index];

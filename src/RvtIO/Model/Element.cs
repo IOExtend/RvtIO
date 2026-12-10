@@ -201,7 +201,7 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal bool HasMediumAlternatives { get; set; }
 
-        /// <summary>The geometry of a structural framing member or column at the Medium detail level, for a view drawn at that level;
+        /// <summary>The geometry of a structural framing member, column or cable tray fitting at the Medium detail level, for a view drawn at that level;
         /// null when the element has no alternatives for it, so the Medium geometry is <see cref="Geometry"/> (the Fine one).</summary>
         [JsonIgnore]
         internal GeometryData? MediumGeometry { get; set; }
@@ -417,6 +417,12 @@ namespace RvtIO.Model
         internal Parsing.TfBlockDeserializer.BreakLineProfile? DetailBreak { get; set; }
         internal Parsing.TfBlockDeserializer.RegionSketch? FilledRegionSketch { get; set; }
         internal IReadOnlyList<Internal.DetailSymbolFill>? DetailSymbolFills { get; set; }
+        internal IReadOnlyList<Internal.DetailSymbolCurve>? DetailSymbolLines { get; set; }
+        /// <summary>Where the detail graphics stand, for an element whose graphics are not placed by
+        /// <see cref="Transform"/>.</summary>
+        internal InstanceTransform? DetailSymbolPlacement { get; set; }
+        internal Internal.AnnotationSymbolDrawing? AnnotationSymbol { get; set; }
+        internal Internal.DeviceSymbolPlacement? DeviceSymbol { get; set; }
         internal Internal.PlacedRepeatingDetail? RepeatingDetail { get; set; }
         internal (int ForegroundId, int BackgroundId, int BackgroundColor, int CategoryId, bool Masking)? FilledRegionStyle { get; set; }
         internal (double X, double Y, double Radius)? DetailCircle { get; set; }
@@ -452,8 +458,15 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal (int SymbolId, int HostId, double[] Transform, FamilyCutLoopData Loop)? OwnSingleFamilyCutout { get; set; }
         internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnDoorPlanSymbols { get; set; }
+        internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnWindowPlanSymbols { get; set; }
         internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics { get; set; }
         internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? MechanicalPlanStrokes { get; set; }
+        /// <summary>The one-line drawing of a conduit or cable tray (its location line) or of one of their fittings (the
+        /// lines its family shows), in model feet.</summary>
+        internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? CarrierStrokes { get; set; }
+        /// <summary>True for a conduit or tray and for a fitting whose family shows none of its body where it shows the
+        /// lines; a junction box keeps its body and only adds the lines.</summary>
+        internal bool CarrierLinesReplaceBody { get; set; }
         /// <summary>Saved Hermite nodes: parameter, position in feet, and tangent.</summary>
         internal double[][]? FlexDuctAxisNodes { get; set; }
         internal RvtIO.Internal.CoarseDuctTap? MechanicalPlanTap { get; set; }
@@ -590,6 +603,7 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal Parsing.RebarBars? RebarBars { get; set; }
         internal Parsing.PlanWire? PlanWire { get; set; }
+        internal Parsing.ElectricalCircuit? ElectricalCircuit { get; set; }
         internal IReadOnlyList<Parsing.MatchlineSegment>? Matchline { get; set; }
 
         [JsonIgnore]

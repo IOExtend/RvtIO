@@ -81,6 +81,20 @@ public class RtfTextTests
         Assert.Equal(underlined, hasUnderline);
     }
 
+    [Theory]
+    [InlineData(@"{\rtf1\i\fs19 NO SCALE\par}", "NO SCALE", true)]
+    [InlineData(@"{\rtf1\i Note\i0\par}", "Note", true)]
+    [InlineData(@"{\rtf1{\i Note} body}", "Note body", false)]
+    [InlineData(@"{\rtf1\i Note\plain body}", "Notebody", false)]
+    [InlineData(@"{\rtf1 body}", "body", false)]
+    public void Parse_ReportsItalicOnlyWhenTheVisibleTextSharesIt(string rtf, string text, bool italic)
+    {
+        byte[] bytes = Encoding.ASCII.GetBytes(rtf);
+        var parsed = RtfText.Parse(bytes, 0, bytes.Length, out _, out bool slanted);
+        Assert.Equal(text, parsed?.Text);
+        Assert.Equal(italic, slanted);
+    }
+
     [Fact]
     public void Parse_SkipsAGeneratorGroup()
     {

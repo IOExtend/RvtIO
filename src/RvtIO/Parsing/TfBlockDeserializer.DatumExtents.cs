@@ -5,8 +5,11 @@ internal static partial class TfBlockDeserializer
     internal sealed record DatumLeader(double[] End, double[] Elbow, double[] Anchor);
     internal sealed record DatumExtent(double FreeEnd, double BubbleEnd, byte Overrides, DatumLeader? BubbleLeader,
         double? FreeEnd3d = null, double? BubbleEnd3d = null, DatumLeader? FreeEndLeader = null);
+    /// <param name="SectionEnds">In an upright view, the head and tail ends of a straight section line that the view
+    /// moved, by section annotation id: feet down from the section's own point, zero for an end left in place.</param>
     internal sealed record ViewDatumExtents(int ViewId, double[] Normal, Dictionary<int, DatumExtent> Datums,
-        IReadOnlyDictionary<int, SectionTraceExtent>? Sections = null, bool EmptyPlanMap = false);
+        IReadOnlyDictionary<int, SectionTraceExtent>? Sections = null, bool EmptyPlanMap = false,
+        IReadOnlyDictionary<int, (double Head, double Tail)>? SectionEnds = null);
     internal sealed record SectionTraceExtent(double Start, double End, int SegmentCount);
     internal sealed record DatumHead(int SymbolId, int GridBubblePosition, double? EndSegmentLength = null,
         bool? BubbleAtEnd1 = null, bool? BubbleAtEnd2 = null, int LevelLineCategory = 0);
@@ -77,6 +80,7 @@ internal static partial class TfBlockDeserializer
         var datumIndices = new Dictionary<int, int>();
         var sectionIndices = new Dictionary<int, int>();
         var sections = new Dictionary<int, SectionTraceExtent>();
+        var sectionEnds = new Dictionary<int, (double Head, double Tail)>();
         var leaders = new Dictionary<int, (int DatumId, bool FreeEnd)>();
         var records = new Dictionary<int, DatumExtent>();
         double[]? normal = null;
@@ -206,6 +210,10 @@ internal static partial class TfBlockDeserializer
                         }
                         else ReadField(cursor, field, queue, 1, null);
                     }
+                    if (sectionIndices.TryGetValue(i, out int uprightId) && uprightId > 0 && Math.Abs(normal[2]) < 1e-6
+                        && continuous && !hideLine && head == 1 && tail == 2 && segments == 1
+                        && double.IsFinite(startExtent) && double.IsFinite(endExtent) && (startExtent != 0 || endExtent != 0))
+                        sectionEnds[uprightId] = (startExtent, endExtent);
                     // A straight trace can supply only the first cropped endpoint. Use its saved uncut
                     // end when the second cropped coordinate is zero and the two start coordinates agree.
                     if (segments == 1 && startExtent == startUncropped && endExtent == 0 && startExtent >= endExtent)
@@ -221,8 +229,8 @@ internal static partial class TfBlockDeserializer
             }
         }
         catch (DecodeFail) { return null; }
-        return cursor.Pos == end && (records.Count > 0 || sections.Count > 0)
-            ? new ViewDatumExtents(viewId, normal, records, sections) : null;
+        return cursor.Pos == end && (records.Count > 0 || sections.Count > 0 || sectionEnds.Count > 0)
+            ? new ViewDatumExtents(viewId, normal, records, sections, SectionEnds: sectionEnds) : null;
 
         double[] ReadPoint() => [ReadF64(cursor), ReadF64(cursor), ReadF64(cursor)];
     }

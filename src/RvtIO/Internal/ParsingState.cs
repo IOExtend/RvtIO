@@ -8,6 +8,8 @@ internal class ParsingState : JsonReadFacts
     internal Dictionary<uint, TfBlockDeserializer.RegionSketch> FilledRegionSketches { get; } = new();
     internal double? PipeFittingAnnotationSize { get; set; }
     internal double? DuctFittingAnnotationSize { get; set; }
+    internal (double PaperSize, int Drop, int Rise)? ConduitRiseDropSymbol { get; set; }
+    internal (double PaperSize, int Drop, int Rise)? CableTrayRiseDropSymbol { get; set; }
     public Dictionary<uint, OwnPartitionParts.WallParts>? OwnPartitionWallParts { get; set; }
     public Dictionary<uint, int> OwnWallSide0Ids { get; } = new();
     /// <summary>Face-history table of the first BaseWallGStep of the current own wall root (see
@@ -224,6 +226,8 @@ internal class ParsingState : JsonReadFacts
     /// <summary>The bars of the reinforcement elements (Rebar, RebarInSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>
     public Dictionary<uint, Parsing.RebarBars> RebarBars { get; } = new();
     public IReadOnlyDictionary<uint, PlanWire>? PlanWires { get; set; }
+    internal IReadOnlyDictionary<uint, ElectricalCircuit>? ElectricalCircuits { get; set; }
+    internal HomeRunArrowSettings? HomeRunArrows { get; set; }
     public IReadOnlyDictionary<uint, IReadOnlyList<MatchlineSegment>>? Matchlines { get; set; }
 
     /// <summary>The beam systems (JoistSystem) by element id, read by <see cref="Parsing.RebarReader"/>.</summary>
@@ -266,6 +270,22 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, PlanFixtureGraphics> PlanFixtureGraphicsBySymbol { get; } = new();
     public Dictionary<int, IReadOnlyList<StyledModelLine>> AnalyticalMemberGraphics { get; } = new();
     public Dictionary<uint, DetailGraphics> DetailGraphicsByElement { get; } = new();
+    internal Dictionary<uint, (int BlockCount, IReadOnlyList<PretaggedSymbol>? Symbols)> PretaggedSymbols { get; } = new();
+    /// <summary>The graphics of legend components, by the record that holds them.</summary>
+    internal Dictionary<uint, DetailGraphics> LegendHolderGraphics { get; } = new();
+
+    /// <summary>Keeps the first detail graphics read for an element, except that a block of lines alone gives way to
+    /// a later one with filled faces or a repetition. The first annotation symbol curves are kept beside them.</summary>
+    internal void AddDetailGraphics(uint elementId, DetailGraphics graphics)
+    {
+        if (!DetailGraphicsByElement.TryGetValue(elementId, out var kept))
+            DetailGraphicsByElement[elementId] = graphics;
+        else if (kept is { Fills: null, Repetition: null }
+            && (graphics.Fills != null || graphics.Repetition != null || kept.Lines == null && graphics.Lines != null))
+            DetailGraphicsByElement[elementId] = graphics with { SymbolLines = kept.SymbolLines ?? graphics.SymbolLines };
+        else if (kept.SymbolLines == null && graphics.SymbolLines != null)
+            DetailGraphicsByElement[elementId] = kept with { SymbolLines = graphics.SymbolLines };
+    }
     public Dictionary<int, IReadOnlyList<ImportedCadGraphic>> ImportedCadGraphics { get; } = new();
     internal Dictionary<uint, (int BlockCount, TfBlockDeserializer.OwnRailingQuantityInput? Input)> RailingQuantityInputs { get; } = new();
 
@@ -568,6 +588,7 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, bool> WireframePlans { get; } = new();
     public Dictionary<uint, ViewModelDisplay> ThreeDimensionalDisplay { get; } = new();
     public IReadOnlyDictionary<uint, ViewModelDisplay>? SectionDisplays { get; set; }
+    public IReadOnlySet<int>? ViewsWithoutAnalyticalModels { get; set; }
     public IReadOnlyDictionary<int, GraphicalColumnSchedule>? GraphicalColumnSchedules { get; set; }
     public IReadOnlyDictionary<int, GraphicalColumnPlacement>? GraphicalColumnPlacements { get; set; }
     public (List<Model.GridAxis> Paths, HashSet<int> Members)? GridAxes { get; set; }
@@ -577,6 +598,7 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, (int BlockCount, Parsing.TfBlockDeserializer.LevelDatum? Datum)> LevelDatums { get; } = new();
 
     public Dictionary<int, (int BlockCount, Parsing.TfBlockDeserializer.ViewDatumExtents Extents)> DatumExtents { get; } = new();
+    public Dictionary<int, (int BlockCount, IReadOnlyDictionary<int, (double Head, double Tail)> Ends)> SectionViewEnds { get; } = new();
     public Dictionary<int, Parsing.TfBlockDeserializer.DatumHead?> DatumHeads { get; } = new();
 
     /// <summary>GridAttributes block (class 2109) -> the center-segment category id whose projection
