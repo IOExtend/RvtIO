@@ -6,8 +6,6 @@ API between minor releases.
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-09
-
 ### Added
 
 - Close the ducts and other solids of categories Revit never cuts where the section box of a saved 3D view cuts through
@@ -118,6 +116,49 @@ API between minor releases.
 - Print the "UP" label of a stair that was dragged from its default place in a plan, at the saved position; it was
   left out before.
 - Hide the floor pattern under the cut flight of a stair with stringers that turns higher up, as for a straight stair.
+
+### Fixed
+
+- Keep a section, elevation or 3D view of a sheet from erasing the view it reaches onto, such as a column detail over
+  an uncropped plan. The white with which it hides its own lines removed parts of the earlier view. Such a view is now
+  written as a transparency group that darkens the page, while its cut regions, solid fills and text backgrounds still
+  cover what lies below.
+- Print an uncropped plan on a sheet wherever it reaches, over the title block too, as the reference does: it was clipped at the edge of the title block strip, which cut off the right part of a wide plan.
+- Draw the elevation marks of plans on sheets where the reference draws them: marks of any mark family (not only the metric circle family) and marks of uncropped plans were missing. A plan that hides the elevation category, or a view of one discipline looking at the elevation of another, draws no mark; a coordination view draws all of them. The pointer now ends where its family ends and carries the view name, and the mark of a view that is on no sheet shows dashes instead of an empty detail number.
+- Draw the section lines of plans on sheets as the reference does. Sections whose name does not contain "section", sections that save no view axes of their own and marks past the model of an uncropped plan were missing; a straight line now runs over the width of its section view, except in the plan the section was drawn in, which keeps its own line. A plan that hides the section category, or a view of one discipline looking at the section of another, draws no mark; a coordination view draws all of them, and sections that share one cut draw one mark. A plan shows a section only when the crop of the section reaches into the view range of the plan. A line that reaches past its plan is now drawn over the viewports placed after that plan, which painted out its head.
+- Print the columns of a plan as the reference does in two more cases that printed as a heavy bounding rectangle: a column that ends under the cut shows its outline in the projection pen of its category, under the cut columns (a wide round column under a steel one painted over it as a square), and a rolled steel section with fillets is cut to its profile.
+- Draw a railing that stands off any stair and under the cut of a plan as seen from above, as the reference does: its flat parts printed as grey strips with black edges, and the sides too short for them were missing.
+- Swing the door symbol of a plan through a quarter circle in every wall direction: where the door had no symbol of its own to print, half of the wall directions drew the other three quarters, a near circle around the hinge.
+- Draw the electrical equipment of plans as seen from above, and in electrical plans the light fixtures whose families have no plan symbol, as the reference does: panels, transformers and exit signs were missing.
+- Ink the outline of a narrow rounded corner in a Consistent Colors section, as the reference does: facets too small to be drawn left a thin steel member without its top and bottom lines.
+- Print round piles and the rounded parts of structural framing at their full width in elevations and sections, as the
+  reference does. The facets beside the silhouette were left out, so a round pile printed narrower than it is.
+- Print the surface pattern of a round column that a join or a cut changed, as the reference does: such a column stayed blank. In an overview section the cut pattern of a layered wall now uses the same thin pen as that of a single-layer wall.
+- Keep a sheet with slanted hatching drawable at high zoom: each slanted hatch tile was as long as the page, for which viewers built on MuPDF tried to allocate gigabytes and failed.
+- Print the fixed texts of a view title family, such as a note that a detail has no scale, and print an italic Arial text of a title block or view title in Arial Italic, as the reference does: the view title texts were missing and italic texts printed upright.
+- Print the drafting surface pattern of a floor over its whole top in an architectural plan, as the reference does: it printed only inside rooms, so a slab outside every room, such as an entry slab, stayed blank, and a pattern of solid lines did not print at all. A higher floor hides the pattern of the floor under it.
+- Print the mark of a section wide enough to cross a cropped plan where its saved cut line stands outside it, cut to the annotation crop of the plan, as the reference does: such a mark was missing. Of two sections in one plane, the one that reaches the plan gets the mark.
+- Print in a section view the mark of another section whose width, though not its saved cut line, crosses the view, or that stands within a tenth of a degree of square to it, as the reference does: such marks were missing. A callout of another section no longer marks the view, and a view that turns sections off shows none.
+- Print the cut of a pipe, conduit or round hollow section that a section view cuts square to its axis as a circle, as the reference does: it printed as the polygon of the model facets, eight sides for a tube.
+- Stop at the annotation crop of a section a level end that follows the model, though the view saved a record for that level, as the reference does: such a level line ran on across the sheet.
+- Print the lines and arcs of a detail component family in their line styles, as the reference does: only the filled and masking regions of a family printed, so the cross of a lumber section or the dashed voids of a precast plank were missing. Lines the family shows only at one detail level or view direction stay out.
+- Leave a cut column open in a wireframe plan, as the reference does: its white fill hid the reinforcement and the other lines under it.
+- Print the outer grid lines of a schedule that shows grid lines but no outline, as the reference does: its title, header and rows had no left and right rules, and the title had no top rule, nor had the first row of a schedule that shows neither title nor headers.
+- Print on a sheet the columns of other levels that the cut plane of a plan passes through, as the reference does: only columns based on the plan's own level were drawn, so a framing plan missed the columns standing from the foundation to the roof. A column whose cut outline cannot be read stays out.
+- Print on a sheet the straight lines drawn in a plan view itself, each in its line style, as the reference does: only detail circles were printed, so dashed outlines drawn over a plan were missing. Invisible lines and lines of a style the view hides stay out.
+- Print the wall tags a plan saves, with the straight leader back to the wall, as the reference does: only door and window tags were printed.
+- Print the windows whose family keeps its model geometry out of plan with the plan lines the family draws instead, as the reference does: such a window printed as an empty opening. The wall top under it is drawn across the opening and hides the floor edges and hatching below.
+- Print each line of a saved door plan symbol in its own line style, as the reference does: a swing arc printed as heavy as the cut leaf, and a dashed one printed solid.
+- Draw the linear dimensions whose style ends in open arrows, as the reference does: they were left out. Each segment gets its two arrows inside its witness lines; a dimension with a segment too short for them, which the reference lays out with the arrows outside, is still left out. A witness line now keeps its extension on the far side of the dimension line from where the witness line starts, also when the element stands closer to the dimension line than the witness gap.
+- Leave out the line of a duct run or a pipe seen from the side in a Coarse Hidden Line engineering section when its axis
+  is in front of the cutting plane, also when the plane passes through it. Such a run kept its line before.
+- In a Fine structural plan that shows hidden lines, count a framing member that runs on under a wall past the edge of
+  the floor as covered, and centre the dash pattern on each edge of its outline.
+
+## [0.8.0] - 2026-12-09
+
+### Added
+
 - Write the height and offsets of a verified straight basic wall with `RvtWriter.SetParameters`: Unconnected Height
   (`WALL_USER_HEIGHT_PARAM`), Base Offset (`WALL_BASE_OFFSET`) and, when the top is constrained to a level, Top Offset
   (`WALL_TOP_OFFSET`). The wall body, its cached solid and bounds, and the verified rectangular openings it hosts are
@@ -143,8 +184,8 @@ API between minor releases.
   compound host take the cut-pattern color of their materials instead of black. In a view of the mechanical or
   electrical discipline the pattern keeps a third of its color, as the reference does.
 - Draw the ducts, duct fittings, flex ducts and pipes of a Coarse Hidden Line engineering section as single lines in
-  the projection pen of their category, as the reference does, instead of the outlines of their bodies. A run or a pipe
-  seen from the side whose axis is in front of the cutting plane has no line, also when the plane passes through it.
+  the projection pen of their category, as the reference does, instead of the outlines of their bodies; a run that the
+  cutting plane passes through keeps its line.
 - Leave out of a view the elements that one of its filters hides, as the reference does: a filter that the view switches
   on and does not show selects an element by its categories and its text rules (begins with, contains, ends with,
   equals, their inverse, "and" and "or"), compared without regard to case, for example on the system classification of
@@ -178,8 +219,7 @@ API between minor releases.
 - Keep the cut pattern of a beam or slab in a cropped detail section when the solid has rounded edges: curved patches
   that lie wholly off the cut plane no longer leave the cut unhatched.
 - Draw framing under a floor in a Fine structural plan that shows hidden lines with the dashed Hidden Structural
-  Framing Lines style, as Revit does. A member that runs on under a wall past the edge of the floor counts as covered,
-  and the pattern is centred on each edge of its outline.
+  Framing Lines style, as Revit does.
 - Print the cut of a wall in a Coarse section with the coarse-scale fill (solid pattern and color) saved in the
   wall type's compound structure.
 - Draw reinforcement in a Coarse section as Revit does: a line on the axis of a bar along the view and a filled
@@ -491,37 +531,6 @@ API between minor releases.
 
 ### Fixed
 
-- Keep a section, elevation or 3D view of a sheet from erasing the view it reaches onto, such as a column detail over
-  an uncropped plan. The white with which it hides its own lines removed parts of the earlier view. Such a view is now
-  written as a transparency group that darkens the page, while its cut regions, solid fills and text backgrounds still
-  cover what lies below.
-- Print an uncropped plan on a sheet wherever it reaches, over the title block too, as the reference does: it was clipped at the edge of the title block strip, which cut off the right part of a wide plan.
-- Draw the elevation marks of plans on sheets where the reference draws them: marks of any mark family (not only the metric circle family) and marks of uncropped plans were missing. A plan that hides the elevation category, or a view of one discipline looking at the elevation of another, draws no mark; a coordination view draws all of them. The pointer now ends where its family ends and carries the view name, and the mark of a view that is on no sheet shows dashes instead of an empty detail number.
-- Draw the section lines of plans on sheets as the reference does. Sections whose name does not contain "section", sections that save no view axes of their own and marks past the model of an uncropped plan were missing; a straight line now runs over the width of its section view, except in the plan the section was drawn in, which keeps its own line. A plan that hides the section category, or a view of one discipline looking at the section of another, draws no mark; a coordination view draws all of them, and sections that share one cut draw one mark. A plan shows a section only when the crop of the section reaches into the view range of the plan. A line that reaches past its plan is now drawn over the viewports placed after that plan, which painted out its head.
-- Print the columns of a plan as the reference does in two more cases that printed as a heavy bounding rectangle: a column that ends under the cut shows its outline in the projection pen of its category, under the cut columns (a wide round column under a steel one painted over it as a square), and a rolled steel section with fillets is cut to its profile.
-- Draw a railing that stands off any stair and under the cut of a plan as seen from above, as the reference does: its flat parts printed as grey strips with black edges, and the sides too short for them were missing.
-- Swing the door symbol of a plan through a quarter circle in every wall direction: where the door had no symbol of its own to print, half of the wall directions drew the other three quarters, a near circle around the hinge.
-- Draw the electrical equipment of plans as seen from above, and in electrical plans the light fixtures whose families have no plan symbol, as the reference does: panels, transformers and exit signs were missing.
-- Ink the outline of a narrow rounded corner in a Consistent Colors section, as the reference does: facets too small to be drawn left a thin steel member without its top and bottom lines.
-- Print round piles and the rounded parts of structural framing at their full width in elevations and sections, as the
-  reference does. The facets beside the silhouette were left out, so a round pile printed narrower than it is.
-- Print the surface pattern of a round column that a join or a cut changed, as the reference does: such a column stayed blank. In an overview section the cut pattern of a layered wall now uses the same thin pen as that of a single-layer wall.
-- Keep a sheet with slanted hatching drawable at high zoom: each slanted hatch tile was as long as the page, for which viewers built on MuPDF tried to allocate gigabytes and failed.
-- Print the fixed texts of a view title family, such as a note that a detail has no scale, and print an italic Arial text of a title block or view title in Arial Italic, as the reference does: the view title texts were missing and italic texts printed upright.
-- Print the drafting surface pattern of a floor over its whole top in an architectural plan, as the reference does: it printed only inside rooms, so a slab outside every room, such as an entry slab, stayed blank, and a pattern of solid lines did not print at all. A higher floor hides the pattern of the floor under it.
-- Print the mark of a section wide enough to cross a cropped plan where its saved cut line stands outside it, cut to the annotation crop of the plan, as the reference does: such a mark was missing. Of two sections in one plane, the one that reaches the plan gets the mark.
-- Print in a section view the mark of another section whose width, though not its saved cut line, crosses the view, or that stands within a tenth of a degree of square to it, as the reference does: such marks were missing. A callout of another section no longer marks the view, and a view that turns sections off shows none.
-- Print the cut of a pipe, conduit or round hollow section that a section view cuts square to its axis as a circle, as the reference does: it printed as the polygon of the model facets, eight sides for a tube.
-- Stop at the annotation crop of a section a level end that follows the model, though the view saved a record for that level, as the reference does: such a level line ran on across the sheet.
-- Print the lines and arcs of a detail component family in their line styles, as the reference does: only the filled and masking regions of a family printed, so the cross of a lumber section or the dashed voids of a precast plank were missing. Lines the family shows only at one detail level or view direction stay out.
-- Leave a cut column open in a wireframe plan, as the reference does: its white fill hid the reinforcement and the other lines under it.
-- Print the outer grid lines of a schedule that shows grid lines but no outline, as the reference does: its title, header and rows had no left and right rules, and the title had no top rule, nor had the first row of a schedule that shows neither title nor headers.
-- Print on a sheet the columns of other levels that the cut plane of a plan passes through, as the reference does: only columns based on the plan's own level were drawn, so a framing plan missed the columns standing from the foundation to the roof. A column whose cut outline cannot be read stays out.
-- Print on a sheet the straight lines drawn in a plan view itself, each in its line style, as the reference does: only detail circles were printed, so dashed outlines drawn over a plan were missing. Invisible lines and lines of a style the view hides stay out.
-- Print the wall tags a plan saves, with the straight leader back to the wall, as the reference does: only door and window tags were printed.
-- Print the windows whose family keeps its model geometry out of plan with the plan lines the family draws instead, as the reference does: such a window printed as an empty opening. The wall top under it is drawn across the opening and hides the floor edges and hatching below.
-- Print each line of a saved door plan symbol in its own line style, as the reference does: a swing arc printed as heavy as the cut leaf, and a dashed one printed solid.
-- Draw the linear dimensions whose style ends in open arrows, as the reference does: they were left out. Each segment gets its two arrows inside its witness lines; a dimension with a segment too short for them, which the reference lays out with the arrows outside, is still left out. A witness line now keeps its extension on the far side of the dimension line from where the witness line starts, also when the element stands closer to the dimension line than the witness gap.
 - The types of a family compute an extrusion on the right side of its sketch: a flipped sketch plane turns it about, and so
   does a sketch plane that faces against its sketch for an extrusion that keeps to the normal of that plane (one on a
   reference plane that faces down, for one). Such a family was refused as `saved-state-mismatch`, as its computed faces did
