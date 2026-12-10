@@ -11680,6 +11680,87 @@ public class ElevationPrinterTests
             terminalEdges.Where(edge => edge.ViewLineStyleId == 0).Select(EndsInFeet).Order());
     }
 
+    [Theory]
+    // A Fine hidden-line engineering section outlines the pipe and draws the part that a duct in front hides as a
+    // hidden line; the duct the section cuts hides what is behind its cut without one.
+    [InlineData(4, 3, true)]
+    [InlineData(8, 3, true)]
+    // An architectural section and a Medium one leave the patches out.
+    [InlineData(1, 3, false)]
+    [InlineData(4, 2, false)]
+    public void Collect_OutlinesAPipeSavedAsCylinderPatchesInAFineHiddenLineEngineeringSection(int discipline,
+        int detailLevel, bool outlined)
+    {
+        const int lineStyle = 500, hiddenStyle = 71;
+        const double radius = 0.05;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        // An upright pipe behind the section plane, saved as four quarter patches of one cylinder with three facets
+        // each and no mesh of its own, as Revit saves a pipe.
+        var faces = new List<GeoFace>();
+        for (int i = 0; i < 12; i++)
+        {
+            double from = i * 30 * Math.PI / 180, to = (i + 1) * 30 * Math.PI / 180, middle = (from + to) / 2;
+            double[] Corner(double angle, double z) => [8 + radius * Math.Cos(angle), radius * Math.Sin(angle), z];
+            faces.Add(new()
+            {
+                Normal = [Math.Cos(middle), Math.Sin(middle), 0], CurvedSurface = true, GeometryNode = 1,
+                SourceFace = 6 + (uint)(i / 3), AnalyticCylinderRadius = radius,
+                OuterVertices = [Corner(from, 1), Corner(to, 1), Corner(to, 3), Corner(from, 3)],
+            });
+        }
+        var pipe = new Element
+        {
+            Id = 600, CategoryId = (int)BuiltInCategory.OST_PipeCurves,
+            Geometry = new()
+            {
+                Faces = faces,
+                MeshNodes = [new GeometryNode(1, 0, [.. Enumerable.Range(0, 4).Select(Quarter)], 3)],
+            },
+        };
+        // A duct in front of the pipe and the cut of one the section passes through.
+        var duct = QuadWall(601, [[9, -1, 1.5], [9, 1, 1.5], [9, 1, 2], [9, -1, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        var cutDuct = QuadWall(602, [[10, -1, 2.5], [10, 1, 2.5], [10, 1, 2.8], [10, -1, 2.8]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        var document = Document(view, pipe, duct, cutDuct);
+        document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+        document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = 1 };
+        document.RawData.MepHiddenLines = new(true, lineStyle, 0, 0, 0);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [hiddenStyle] = (lineStyle, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var pipeEdges = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_PipeCurves
+            && Math.Abs(edge.X1 - edge.X2) < 1e-6).ToArray();
+        if (!outlined)
+        {
+            Assert.Empty(pipeEdges);
+            return;
+        }
+        // The two silhouettes, and no joint between the facets that face the view.
+        Assert.Equal(new[] { "-0.05,1--0.05,1.5", "-0.05,2--0.05,2.5", "-0.05,2.8--0.05,3", "0.05,1-0.05,1.5",
+                "0.05,2-0.05,2.5", "0.05,2.8-0.05,3" }.Order(StringComparer.Ordinal),
+            pipeEdges.Where(edge => edge.ViewLineStyleId == 0).Select(EndsInFeet).Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { "-0.05,1.5--0.05,2", "0.05,1.5-0.05,2" }.Order(StringComparer.Ordinal),
+            pipeEdges.Where(edge => edge.ViewLineStyleId == hiddenStyle).Select(EndsInFeet).Order(StringComparer.Ordinal));
+
+        static BrFace Quarter(int quarter) => new()
+        {
+            Marker = 6 + quarter, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+            Cylinder = new()
+            {
+                Radius = radius, Origin = [8, 0, 1], Axis = [0, 0, 1], Ref = [1, 0, 0], UScale = 1,
+                AngleLo = quarter * Math.PI / 2, AngleHi = (quarter + 1) * Math.PI / 2, HeightLo = 0, HeightHi = 2,
+            },
+        };
+    }
+
     [Fact]
     public void Collect_EndsTheMepHiddenLineGapWhereTheEdgeLeavesTheReachOfTheSideItCrosses()
     {

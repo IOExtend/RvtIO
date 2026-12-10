@@ -280,6 +280,10 @@ A Hidden Line engineering section at Coarse detail draws each duct, duct fitting
 line saved for the plan, inked with the projection pen of its category (the Object Styles pen at the section scale),
 as the reference does. A run or a pipe seen from the side whose axis is in front of the cutting plane has no line,
 also when the plane passes through its body. Fine and Medium sections keep the outlines of the body.
+A Fine Hidden Line mechanical or electrical section draws a pipe, a pipe fitting or a flexible duct
+whole by the saved patches of its round surfaces, which the file keeps without a mesh of their own:
+the joints between facets that face the view are not drawn, the silhouettes are, and those lines are
+hidden by their depth along them where they pass behind other faces.
 
 ## Clipped shaded views and itemized equipment schedules
 
@@ -829,8 +833,11 @@ By Discipline or All draws hidden lines where the document's Mechanical Settings
 lines of ducts, flexible ducts, duct fittings, accessories and air terminals, pipes, flexible pipes,
 pipe fittings and accessories are drawn with the projection style of that line style where only faces
 of another element of these categories hide them; where any other face, a stair or furniture in front
-of them too, hides them they stay hidden. The rise or drop symbol at the end of a duct that a Medium or
-Fine section sees end on is the duct's: its own faces do not hide it, and where an air terminal or
+of them too, hides them they stay hidden. The end face a section cuts through a duct, which lies in the
+section plane, hides what stands behind it without a hidden line, as the reference prints it; a pipe
+the section cuts has no such face yet. The
+rise or drop symbol at the end of a duct that a Medium or Fine section sees end on is the duct's: its
+own faces do not hide it, and where an air terminal or
 another duct or pipe in front hides it, it is a hidden line too. A facet edge without a depth along
 it, which is kept or hidden by what is in front of its middle, never becomes a hidden line. Where an
 edge passes from sight behind the outline of such a face, the hidden line keeps the inside gap of the
