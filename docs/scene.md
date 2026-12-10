@@ -129,8 +129,9 @@ family with the values its associations take from the type, and placed by the or
 plane of an instance that a dimension measures and that misses its origin, and a flat face of the shape the file stores for its
 symbol or a reference line of it across the dimension that a dimension measures, stays as far from it as in the saved type, so
 a type that gives the instance other values is not computed),
-placed by reference planes, dimensions, radius and diameter dimensions, alignments and joined sketch lines the reader
-recognizes, with no cuts but those of a combination, and no formula on a parameter that moves the shape, and only when what
+placed by reference planes (one drawn in the sketch of a form among them when it stands across the plane of that sketch, which
+is not the sketch of the profile of a sweep), dimensions, radius and diameter dimensions, alignments and joined sketch lines the
+reader recognizes, with no cuts but those of a combination, and no formula on a parameter that moves the shape, and only when what
 is computed for the saved type is what the file stores for it. A control icon (the arrow that flips a form) of the family
 is not a relation; a dimension to it that no parameter labels is ignored. The code of a refusal says what stands in the way:
 

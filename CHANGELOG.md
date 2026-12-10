@@ -32,6 +32,11 @@ API between minor releases.
   instance, or to a straight reference line of the symbol that runs across the dimension, even through the point the
   instance stands at: either stays where the saved type has it. A face that does not face the way the dimension measures, a
   line along it, and a tag that a face and a line of the symbol share are refused as before.
+- A reference plane drawn in the sketch of an extrusion, blend or revolution, or of the path of a sweep, no longer refuses
+  every type of the family (`unrecognized-reference`) when it stands across the plane of that sketch: the sketch plane moves
+  along its normal, which leaves such a plane where it is, and the dimensions to it place it as any other plane. One that
+  lies along the sketch plane, and one drawn in the sketch of the profile of a sweep, whose frame also slides along the
+  path, are refused as before.
 - An instance of a loaded family on a work plane whose frame has a third row that differs from its third column is no longer
   refused (`unsupported-construct`, "frame of work plane"): the plane faces the way its third column says, as it does for
   extrusions, and the instance stands with its third axis that way. Hidden model text on such a plane is read the same way.

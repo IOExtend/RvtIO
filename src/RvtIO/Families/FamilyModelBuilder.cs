@@ -1890,6 +1890,13 @@ internal static class FamilyModelBuilder
                                 && records.Joints.Any(j => j.LineId == referrer.RecordId && j.OtherLineId == referrer.TargetId && j.OtherEnd >= 0)
                                 && _lines.TryGetValue(referrer.RecordId, out var side) && Direction(side) is int along
                                 && _lines.TryGetValue(referrer.TargetId, out var next) && Direction(next) == along,
+                        // A reference plane drawn in the sketch of a form that stands across the plane of the sketch stays where it is
+                        // when that plane moves along its normal: the dimensions to it place it as any other. The frame of the sketch
+                        // of the profile of a sweep also slides along the path, so a plane drawn there is not read.
+                        "RefPlane" => referrer.Field == "SketchMembership.GroupMembership.m_groupId"
+                            && records.Planes.FirstOrDefault(plane => plane.ElementId == referrer.RecordId) is { Normal.Length: 3 } member
+                            && SketchNormal(referrer.TargetId) is { } across
+                            && Math.Abs(Enumerable.Range(0, 3).Sum(i => member.Normal[i] * across[i])) <= Tolerance,
                         "AngularDim" => EverySegment(referrer.RecordId, angle => _freeAngles.Contains(angle) || AngleApart(angle)
                             || _turnAngles.Contains(angle) || HoldUnturned(angle, model, unturned)),
                         "ExtentElem" or "DBViewPlan" or "DBViewSection" or "DBView3d" or "SunAndShadowSettings" or "Opening"
@@ -1899,6 +1906,12 @@ internal static class FamilyModelBuilder
                 if (!known) throw Unrecognized($"{referrer.ClassName} {referrer.RecordId}");
             }
         }
+
+        // The normal of the plane of a sketch of a form that moves only along that normal: not the sketch of a sweep profile.
+        private double[]? SketchNormal(int sketch) =>
+            _extrusions.Values.FirstOrDefault(extrusion => extrusion.SketchId == sketch || extrusion.Blend?.TopSketchId == sketch)?.PlaneNormal
+            ?? _revolutions.Values.FirstOrDefault(revolution => revolution.SketchId == sketch)?.PlaneNormal
+            ?? _sweeps.Values.FirstOrDefault(sweep => sweep.PathSketchId == sketch)?.PathNormal;
 
         // Whether a sweep that is not read names the plane as one its profile stands on.
         private bool OfUnreadSweep(int plane) => records.Referrers.Any(referrer => referrer is { ClassName: "SweepElem" } && referrer.TargetId == plane

@@ -383,6 +383,47 @@ public class FamilyModelBuilderTests
         AssertRefused(SyntheticFamily.Leaf().Add(new FamilyReferrer(41, "CurveElem",
             "CurveElemDriver.std::pair< ElementId, SideAlignment >.first", other)), "unrecognized-reference", "CurveElem 41");
 
+    // A reference plane drawn in the sketch of a form is a member of that sketch. One that stands across the plane of the sketch
+    // stays where it is when that plane moves along its normal, so its membership moves nothing: the dimensions to it place it as
+    // any other. One that lies along the plane of the sketch would follow it, which is not read; nor is one in the sketch of the
+    // profile of a sweep, whose frame also slides along the path.
+    [Theory]
+    [InlineData("leaf", 40, 1, 0, 0, true)]
+    [InlineData("leaf", 40, 0, -1, 0, true)]
+    [InlineData("leaf", 40, 0, 0, 1, false)]
+    [InlineData("leaf", 40, 0, 0, -1, false)]
+    [InlineData("blend", SyntheticFamily.TopSketch, 1, 0, 0, true)]
+    [InlineData("blend", SyntheticFamily.TopSketch, 0, 0, 1, false)]
+    [InlineData("revolution", 40, 1, 0, 0, true)]
+    [InlineData("revolution", 40, 0, 1, 0, false)]
+    [InlineData("sweep", 60, 1, 0, 0, true)]
+    [InlineData("sweep", 60, 0, 1, 0, false)]
+    [InlineData("sweep", 70, 1, 0, 0, false)]
+    public void AReferencePlaneInTheSketchOfAFormMovesNothingWhereItStandsAcrossTheSketchPlane(string form, int sketch, double x,
+        double y, double z, bool read)
+    {
+        var records = form switch
+        {
+            "blend" => SyntheticFamily.Blend(),
+            "revolution" => SyntheticRevolution.Cylinder(),
+            "sweep" => SyntheticSweep.Pi(),
+            _ => SyntheticFamily.Leaf(),
+        };
+        var drawn = (records with { Planes = [.. records.Planes, new(19, "RefPlane", 14, [0.5, 0.2, 1], [x, y, z])] })
+            .Add(new FamilyReferrer(19, "RefPlane", "SketchMembership.GroupMembership.m_groupId", sketch));
+
+        if (read) Model(drawn);
+        else AssertRefused(drawn, "unrecognized-reference", "RefPlane 19");
+    }
+
+    [Fact]
+    public void AnotherReferenceOfAReferencePlaneThatStandsAcrossTheSketchPlaneRefuses()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        AssertRefused((leaf with { Planes = [.. leaf.Planes, new(19, "RefPlane", 14, [0.5, 0.2, 1], [1, 0, 0])] })
+            .Add(new FamilyReferrer(19, "RefPlane", "RefPlane.m_hostId", 40)), "unrecognized-reference", "RefPlane 19");
+    }
+
     [Fact]
     public void AnUnknownAssociationRefuses() =>
         AssertRefused(SyntheticFamily.Leaf() with { Associations = [new(SyntheticFamily.Extrusion, -1234, Width)] },
