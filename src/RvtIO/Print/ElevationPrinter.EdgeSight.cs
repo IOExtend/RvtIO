@@ -127,6 +127,44 @@ public static partial class ElevationPrinter
         return joined;
     }
 
+    /// <summary>The stretches of [from, to] between joined stretches, however short.</summary>
+    private static IEnumerable<(double From, double To)> Between(List<(double From, double To)> without,
+        double from, double to)
+    {
+        double cursor = from;
+        foreach (var (start, end) in without)
+        {
+            if (end <= cursor || start >= to) continue;
+            if (Math.Min(start, to) > cursor) yield return (cursor, Math.Min(start, to));
+            cursor = Math.Max(cursor, end);
+        }
+        if (to > cursor) yield return (cursor, to);
+    }
+
+    /// <summary>The sine of the angle at which an edge crosses the outline of one of the rings at a point of it: the
+    /// greatest over the sides that pass within 0.001 mm of the point, null where no side crosses there.</summary>
+    // shortcut: at a corner of a ring the steeper of its two sides counts.
+    private static double? CrossingSine(CollectedEdge edge, double at, IEnumerable<List<(double X, double Y)>> rings)
+    {
+        double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1, length = Math.Sqrt(dx * dx + dy * dy);
+        double x = edge.X1 + dx * at, y = edge.Y1 + dy * at;
+        double? steepest = null;
+        foreach (var ring in rings)
+            for (int i = 0; i < ring.Count; i++)
+            {
+                var a = ring[i];
+                var b = ring[(i + 1) % ring.Count];
+                double ex = b.X - a.X, ey = b.Y - a.Y, sideSquared = ex * ex + ey * ey;
+                if (sideSquared < 1e-18) continue;
+                double along = Math.Clamp(((x - a.X) * ex + (y - a.Y) * ey) / sideSquared, 0, 1);
+                double offX = a.X + ex * along - x, offY = a.Y + ey * along - y;
+                if (offX * offX + offY * offY > 1e-6) continue;
+                double sine = Math.Abs(dx * ey - dy * ex) / (length * Math.Sqrt(sideSquared));
+                if (sine > 1e-6 && sine > (steepest ?? 0)) steepest = sine;
+            }
+        return steepest;
+    }
+
     /// <summary>Adds the pieces of an edge between joined stretches, within [from, to]. An edge nothing is taken from
     /// stays the same object, however short; a cut piece of 0.1 mm or less is dropped. A cut view line keeps its dash
     /// origin.</summary>

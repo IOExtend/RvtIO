@@ -11,9 +11,10 @@ API between minor releases.
 - Print the parts of ducts, pipes, their fittings, accessories and air terminals that another of them hides as hidden
   lines in a section or elevation of a mechanical, electrical or plumbing discipline that shows hidden lines, with the
   line style of Mechanical Settings (Hidden Line), as Revit does. They were left out. The reader takes these settings
-  from the file (`MEPHiddenLineSettingsElem`). Where anything else hides such a part, it stays hidden. The gaps the
-  settings leave at either end of a hidden line, the hidden facet edges of round bodies and hidden lines in plans are
-  not drawn yet.
+  from the file (`MEPHiddenLineSettingsElem`). Where anything else hides such a part, it stays hidden. Where such a
+  part passes from sight behind the outline of another duct or pipe, the hidden line stops the inside gap of the
+  settings short of that outline and the visible line the outside gap, as Revit does. The hidden facet edges of round
+  bodies, the single-line gap and hidden lines in plans are not drawn yet.
 - Print spot coordinates on plans: the symbol of their type at the end of the shoulder, the leader with its filled
   arrowhead, and the north and east values Revit saved, each after its indicator. They were left out. A spot
   coordinate whose shoulder runs to the left, or whose text shows an elevation, lies below the shoulder or turns with
