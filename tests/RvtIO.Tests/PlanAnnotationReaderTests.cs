@@ -1135,4 +1135,160 @@ public class PlanAnnotationReaderTests
 
         Assert.Empty(ElementBuilder.BuildSiteContourLabels(state));
     }
+
+    // Spot coordinates
+
+    private const uint Spot = 1500, SpotStyle = 1510, SpotFont = 1520, SpotArrow = 1530, SpotSymbol = 1540;
+
+    private static ParsingState Spots()
+    {
+        var state = new ParsingState();
+        var spot = Item(state, Spot);
+        spot.SpotPoint = [10, 20, 0];
+        spot.SpotValues = [0, 42, 9];
+        foreach (var (key, value) in new (string, int)[]
+        {
+            ("m_id", (int)Spot), ("m_ownerDBViewId", (int)View), ("m_styleSymbolId", (int)SpotStyle), ("160:m_flags", 12),
+            ("160:m_useEqualityFormula", 0), ("160:m_showLabelGP", 0), ("m_displayElevation", 0),
+            ("3657:m_leader", 1), ("3657:m_leaderLine", 1), ("3657:m_bendLeader", 1),
+        }) Int(state, Spot, key, value);
+        foreach (var (key, value) in new (string, double)[]
+        {
+            ("3657:m_bendOrPosPtOffset@0", 3), ("3657:m_bendOrPosPtOffset@1", 2), ("3657:m_bendOrPosPtOffset@2", 0),
+            ("3657:m_bendOffsetOriented@0", 0), ("3657:m_bendOffsetOriented@1", 0), ("3657:m_horizLeaderLength", 6),
+        }) Real(state, Spot, key, value);
+        foreach (var (key, value) in new (string, int)[]
+        {
+            ("174:m_dimensionStyleType", 5), ("174:m_textAlignment", 1), ("174:linearFormatUsesDefault", 1),
+            ("174:m_alternateUnits", 0),
+            ("173:m_seTopValue", 1), ("173:m_seBotValue", 2), ("173:m_seIndType", 0), ("173:m_seTextLoc", 0),
+            ("173:m_seTextOrientation", 0), ("173:m_seIncludeElevation", 0), ("173:m_seVerticalFlip", 0),
+            ("173:m_seRotateWithComponent", 0), ("625:m_bBold", 0), ("625:m_bItalic", 0), ("625:m_bUnderline", 0),
+            ("625:m_background", 0), ("625:m_fontId", (int)SpotFont), ("625:m_categoryId", 60),
+            ("174:m_arrowHeadStyleId", (int)SpotArrow),
+        }) Int(state, SpotStyle, key, value);
+        Text(state, SpotStyle, "173:m_seIndNS", "N");
+        Text(state, SpotStyle, "173:m_seIndEW", "E");
+        Real(state, SpotStyle, "173:m_seHorizOffset", 0.02);
+        Parameter(state, SpotStyle, BuiltInParameter.TEXT_DIST_TO_LINE, 0.005);
+        Parameter(state, SpotStyle, BuiltInParameter.TEXT_WIDTH_SCALE, 1);
+        Item(state, SpotStyle).ElementIds.Add(((int)BuiltInParameter.SPOT_ELEV_SYMBOL, (int)SpotSymbol));
+        Real(state, SpotFont, "1923:m_size", 0.008);
+        Text(state, SpotFont, "1923:m_name", "Arial");
+        Int(state, SpotArrow, "2295:m_tickType", 8);
+        Int(state, SpotArrow, "2295:m_arrowFilled", 1);
+        Parameter(state, SpotArrow, BuiltInParameter.ARROW_SIZE, 0.005);
+        Parameter(state, SpotArrow, BuiltInParameter.LEADER_ARROW_WIDTH, 0.35);
+        state.DetailGraphicsByElement[SpotSymbol] = new(null, null,
+            SymbolLines: [new([[0, 0, 0], [0.05, 0, 0]], 70)],
+            SymbolFills: [new([[[0, 0, 0], [0, -0.006, 0], [0.006, 0, 0]]], 80, 71, 0)]);
+        return state;
+    }
+
+    private static readonly Dictionary<string, Action<ParsingState>> SpotDefects = new()
+    {
+        ["no_point"] = s => Item(s, Spot).SpotPoint = null,
+        ["no_values"] = s => Item(s, Spot).SpotValues = null,
+        ["two_values"] = s => Item(s, Spot).SpotValues = [42, 9],
+        ["value_not_a_number"] = s => Item(s, Spot).SpotValues = [0, double.NaN, 9],
+        ["point_far"] = s => Item(s, Spot).SpotPoint = [2_000_000, 0, 0],
+        ["other_id"] = s => Int(s, Spot, "m_id", 11),
+        ["no_view"] = s => Int(s, Spot, "m_ownerDBViewId", 0),
+        ["no_style"] = s => Int(s, Spot, "m_styleSymbolId", 0),
+        ["flags"] = s => Int(s, Spot, "160:m_flags", 8),
+        ["equality_formula"] = s => Int(s, Spot, "160:m_useEqualityFormula", 1),
+        ["label"] = s => Int(s, Spot, "160:m_showLabelGP", 1),
+        ["multi_reference"] = s => Int(s, Spot, "159:m_multiReferenceAnnotationId", 5),
+        ["cells"] = s => Item(s, Spot).CellClasses = [1],
+        ["elevation_shown"] = s => Int(s, Spot, "m_displayElevation", 1),
+        ["no_leader"] = s => Int(s, Spot, "3657:m_leader", 0),
+        ["no_leader_line"] = s => Int(s, Spot, "3657:m_leaderLine", 0),
+        ["straight_leader"] = s => Int(s, Spot, "3657:m_bendLeader", 0),
+        ["oriented_bend"] = s => Real(s, Spot, "3657:m_bendOffsetOriented@0", 0.1),
+        ["no_shoulder"] = s => Real(s, Spot, "3657:m_horizLeaderLength", 0),
+        ["shoulder_to_the_left"] = s => Real(s, Spot, "3657:m_bendOrPosPtOffset@0", -3),
+        ["bend_out_of_plane"] = s => Real(s, Spot, "3657:m_bendOrPosPtOffset@2", 1),
+        ["style_missing"] = s => s.NativeParams.Remove(SpotStyle),
+        ["style_type"] = s => Int(s, SpotStyle, "174:m_dimensionStyleType", 4),
+        ["style_alignment"] = s => Int(s, SpotStyle, "174:m_textAlignment", 2),
+        ["style_own_format"] = s => Int(s, SpotStyle, "174:linearFormatUsesDefault", 0),
+        ["style_alternate_units"] = s => Int(s, SpotStyle, "174:m_alternateUnits", 1),
+        ["style_prefix"] = s => Text(s, SpotStyle, "174:m_prefix", "~"),
+        ["style_suffix"] = s => Text(s, SpotStyle, "174:m_suffix", "m"),
+        ["east_on_top"] = s => Int(s, SpotStyle, "173:m_seTopValue", 2),
+        ["north_below"] = s => Int(s, SpotStyle, "173:m_seBotValue", 1),
+        ["indicator_after"] = s => Int(s, SpotStyle, "173:m_seIndType", 1),
+        ["text_below"] = s => Int(s, SpotStyle, "173:m_seTextLoc", 1),
+        ["text_along_leader"] = s => Int(s, SpotStyle, "173:m_seTextOrientation", 1),
+        ["elevation_included"] = s => Int(s, SpotStyle, "173:m_seIncludeElevation", 1),
+        ["flipped"] = s => Int(s, SpotStyle, "173:m_seVerticalFlip", 1),
+        ["rotating"] = s => Int(s, SpotStyle, "173:m_seRotateWithComponent", 1),
+        ["bold"] = s => Int(s, SpotStyle, "625:m_bBold", 1),
+        ["no_north_indicator"] = s => Text(s, SpotStyle, "173:m_seIndNS", " "),
+        ["two_line_indicator"] = s => Text(s, SpotStyle, "173:m_seIndEW", "E\nX"),
+        ["no_offset"] = s => Item(s, SpotStyle).DoubleFields.Remove("173:m_seHorizOffset"),
+        ["background_unknown"] = s => Int(s, SpotStyle, "625:m_background", 2),
+        ["text_gap_missing"] = s => Parameter(s, SpotStyle, BuiltInParameter.TEXT_DIST_TO_LINE, null),
+        ["text_widened"] = s => Parameter(s, SpotStyle, BuiltInParameter.TEXT_WIDTH_SCALE, 1.2),
+        ["no_symbol"] = s => Item(s, SpotStyle).ElementIds = new(),
+        ["symbol_without_lines"] = s => s.DetailGraphicsByElement[SpotSymbol] = new(null, null),
+        ["font_missing"] = s => s.NativeParams.Remove(SpotFont),
+        ["text_height_foot"] = s => Real(s, SpotFont, "1923:m_size", 1),
+        ["arrow_missing"] = s => s.NativeParams.Remove(SpotArrow),
+        ["arrow_open"] = s => Int(s, SpotArrow, "2295:m_arrowFilled", 0),
+        ["tick"] = s => Int(s, SpotArrow, "2295:m_tickType", 0),
+        ["arrow_size_missing"] = s => Parameter(s, SpotArrow, BuiltInParameter.ARROW_SIZE, null),
+        ["arrow_straight"] = s => Parameter(s, SpotArrow, BuiltInParameter.LEADER_ARROW_WIDTH, Math.PI),
+    };
+
+    public static IEnumerable<object[]> SpotDefectNames => Names(SpotDefects.Keys);
+
+    [Fact]
+    public void SpotCoordinate_IsReadWithItsValuesSymbolAndType()
+    {
+        var info = new RevitFileInfo();
+
+        RvtFileReader.ReadSpotCoordinates(info, Spots());
+
+        var spot = Assert.Single(Assert.Single(info.SpotCoordinates!, entry => entry.Key == (int)View).Value);
+        Assert.Equal((int)Spot, spot.ElementId);
+        Assert.Equal(new double[] { 10, 20, 0 }, spot.Point);
+        Assert.Equal(new double[] { 13, 22, 0 }, spot.Bend);
+        Assert.Equal((6d, 9d, 42d), (spot.ShoulderLength, spot.North, spot.East));
+        var style = spot.Style;
+        Assert.Equal((0.008, 0.005, 0.02, "N", "E", true, true, 60, 0.005, 0.35),
+            (style.TextHeightFeet, style.TextGapFeet, style.TextOffsetFeet, style.NorthIndicator, style.EastIndicator,
+                style.OpaqueText, style.RegularArial, style.LineCategory, style.ArrowSizeFeet, style.ArrowAngle));
+        Assert.Equal(70, Assert.Single(style.SymbolCurves).StyleId);
+        Assert.Equal(80, Assert.Single(style.SymbolFills).PatternId);
+    }
+
+    [Theory]
+    [InlineData(1, false, "Arial")]
+    [InlineData(0, true, "Times New Roman")]
+    public void SpotCoordinate_ReadsItsTextBackgroundAndFace(int background, bool opaque, string face)
+    {
+        var state = Spots();
+        Int(state, SpotStyle, "625:m_background", background);
+        Text(state, SpotFont, "1923:m_name", face);
+        var info = new RevitFileInfo();
+
+        RvtFileReader.ReadSpotCoordinates(info, state);
+
+        var style = Assert.Single(Assert.Single(info.SpotCoordinates!).Value).Style;
+        Assert.Equal((opaque, face == "Arial"), (style.OpaqueText, style.RegularArial));
+    }
+
+    [Theory]
+    [MemberData(nameof(SpotDefectNames))]
+    public void SpotCoordinate_OutsideTheSupportedLayoutIsLeftOut(string defect)
+    {
+        var state = Spots();
+        SpotDefects[defect](state);
+        var info = new RevitFileInfo();
+
+        RvtFileReader.ReadSpotCoordinates(info, state);
+
+        Assert.Null(info.SpotCoordinates);
+    }
 }

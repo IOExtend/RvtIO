@@ -1236,8 +1236,9 @@ internal static partial class GRepParserV2
             var repetition = ReadRepeatingDetail(c);
             var lines = ReadDetailSymbolLines(c);
             var symbolLines = ReadAnnotationSymbolLines(c);
-            if (fills != null || repetition != null || lines != null || symbolLines != null)
-                collectDetailGraphics(new(fills, repetition, lines, symbolLines));
+            var symbolFills = ReadAnnotationSymbolFills(c);
+            if (fills != null || repetition != null || lines != null || symbolLines != null || symbolFills != null)
+                collectDetailGraphics(new(fills, repetition, lines, symbolLines, symbolFills));
         }
         var built = BuildRepresentation(c, requireCompleteWalk, measureSourceNodes, measureLighting, measureFills, bodyMeasure);
         if (built != null && c.Pos == c.End)

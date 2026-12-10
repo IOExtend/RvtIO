@@ -455,6 +455,28 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     [Theory]
+    [InlineData("fills alone", "curves and fills", 2, 2)]
+    [InlineData("curves and fills", "fills alone", 1, 1)]
+    [InlineData("curves and fills", "curves and fills", 1, 1)]
+    [InlineData("fills alone", "fills alone", null, 1)]
+    [InlineData("curves alone", "fills alone", 1, null)]
+    public void AddDetailGraphics_KeepsTheFilledFacesOfASymbolWithItsCurves(string first, string second,
+        int? curveStyle, int? fillStyle)
+    {
+        DetailGraphics Symbol(string kind, int style) => new(null, null,
+            SymbolLines: kind == "fills alone" ? null : [new([[0, 0, 0], [1, 0, 0]], style)],
+            SymbolFills: kind == "curves alone" ? null : [new([[[0, 0], [1, 0], [0, 1]]], 0, style, 0)]);
+        var state = new ParsingState();
+
+        state.AddDetailGraphics(7, Symbol(first, 1));
+        state.AddDetailGraphics(7, Symbol(second, 2));
+
+        var graphics = state.DetailGraphicsByElement[7];
+        Assert.Equal(curveStyle, graphics.SymbolLines?.Single().StyleId);
+        Assert.Equal(fillStyle, graphics.SymbolFills?.Single().StyleId);
+    }
+
+    [Theory]
     [InlineData(false, true, "fills")]
     [InlineData(true, false, "fills")]
     [InlineData(true, true, "fills")]

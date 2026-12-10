@@ -14,8 +14,10 @@ internal sealed record RepeatingDetailPlacement(int SymbolId, int Count, double[
 /// <summary>One line or arc of a detail family in the family's plane; an arc is a run of short chords.</summary>
 internal sealed record DetailSymbolCurve(IReadOnlyList<double[]> Points, int StyleId);
 /// <param name="SymbolLines">The curves of an annotation symbol, in paper feet of the symbol's plane.</param>
+/// <param name="SymbolFills">The filled faces of an annotation symbol, in paper feet of the symbol's plane.</param>
 internal sealed record DetailGraphics(IReadOnlyList<DetailSymbolFill>? Fills, RepeatingDetailPlacement? Repetition,
-    IReadOnlyList<DetailSymbolCurve>? Lines = null, IReadOnlyList<DetailSymbolCurve>? SymbolLines = null);
+    IReadOnlyList<DetailSymbolCurve>? Lines = null, IReadOnlyList<DetailSymbolCurve>? SymbolLines = null,
+    IReadOnlyList<DetailSymbolFill>? SymbolFills = null);
 /// <summary>A label of an annotation kept with a family type: its text, its top left corner and reading direction in the
 /// symbol's plane in paper feet, and the font size of the stored text in points.</summary>
 internal sealed record PretaggedLabel(string Text, double X, double Y, double DirectionX, double DirectionY, double FontPoints);

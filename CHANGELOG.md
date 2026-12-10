@@ -8,6 +8,10 @@ API between minor releases.
 
 ### Added
 
+- Print spot coordinates on plans: the symbol of their type at the end of the shoulder, the leader with its filled
+  arrowhead, and the north and east values Revit saved, each after its indicator. They were left out. A spot
+  coordinate whose shoulder runs to the left, or whose text shows an elevation, lies below the shoulder or turns with
+  the leader, is still left out.
 - The types of a family compute a blend (`BlendElem`) whose two profiles are on parallel sketch planes and have as many
   curves each, a line joined to a line and an arc to an arc of as many quarter turns, as the file pairs them: the
   profile at its start, the one at its end, and its offsets (`BLEND_START_PARAM`, `BLEND_END_PARAM`) follow the

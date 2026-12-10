@@ -2006,6 +2006,17 @@ its segments is shorter than four arrow lengths on paper, where the reference mo
 A sheet plan without visible dimension elements omits the generated grid chain. The grid approximation remains available
 when only unsupported dimensions are visible, and in standalone level plans.
 
+Axis-aligned plans print spot coordinates whose leader bends once into a horizontal shoulder to the right of the bend.
+The north and east values are the ones Revit saved with the element, in the project length format, each after the
+indicator of its type, north above east. The symbol of the type stands at the end of the shoulder, turned so that its
+long arm runs back under the text, with its lines and solid filled faces. The leader ends in the type's filled
+arrowhead at the marked point. The two lines of text form one left-aligned block: its middle stands back from the end
+of the shoulder by the type's horizontal offset and its bottom rises above the shoulder by the type's text gap.
+Regular Arial uses the system font layout Revit uses. In the reference export the text sits about 0.09 mm higher than
+this gap gives. Revit prints the circle of the symbol with ten chords, where the print uses the finer chords stored
+for the symbol. A spot coordinate with a shoulder to the left, an elevation in its text, another order of the values,
+indicators after the values, text below the shoulder or turned with the leader is not printed.
+
 Measured on the Revit sample project (rac_basic_sample_project.rvt, six sheets A001 and A101 to A105): all six pages are
 841 x 594 mm (A1, the size of the "A1 metric" title block), and sheet A102 draws "Level 1" at (180, 453) mm and
 "Level 2" at (530, 453) mm at 1:100, the positions the reference PDF export shows. The linework of the title block family is decoded from the symbol (its GLine objects, in symbol feet at the sheet position, each in its graphics style's annotation pen); the fixed texts (TextNoteData + RtfData) and labels (TagNoteData, resolved from the sheet and project parameters) are drawn at their anchors; where the linework decoded the composer draws it instead of the page border and the title block strip
