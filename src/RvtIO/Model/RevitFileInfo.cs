@@ -385,6 +385,9 @@ namespace RvtIO.Model
         /// which fills each visible face with its material's shading colour.</summary>
         internal IReadOnlySet<int>? ConsistentColorSectionViews { get; set; }
         internal IReadOnlySet<int>? ShadedPlansWithSurfacePatterns { get; set; }
+        /// <summary>The opaque plans saved with the Shading style and edges, lit by ambient light alone (30 and no sun),
+        /// keyed by view id with their Show Hidden Lines value (0 none, 1 by discipline, 2 all).</summary>
+        internal IReadOnlyDictionary<int, int>? AmbientShadedPlans { get; set; }
         // Saved Shading with Edges views, keyed by view id with their native DBViewSection kind.
         internal IReadOnlyDictionary<int, int>? ShadedVerticalViewKinds { get; set; }
         internal IReadOnlySet<int>? ShadedVerticalViewsWithSurfacePatterns { get; set; }

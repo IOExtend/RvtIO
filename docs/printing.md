@@ -299,8 +299,13 @@ length in plan, prints its rise or drop symbol instead: the outline of its top f
 backslash or cross that its system type names. The symbol takes the Rise / Drop subcategory of ducts
 where the cut plane passes through the duct and the Drop subcategory where the whole duct lies under
 or over it, with that subcategory's pen and line pattern, and none where the view hides that
-subcategory. The grey fill Revit gives the symbol, the fill of filled symbols, the lines of other ducts
-that it hides and the symbol of a duct turned in plan are not drawn yet. Shaded plans draw supported continuous
+subcategory. In a plan saved with the Shading style, edges and ambient light alone, the top face is an
+opaque face: it is filled with the grey of a face with no material (197 of 255) when neither the face nor
+the Ducts category assigns one, and the parts of lower duct and pipe traces that pass under it are
+hidden. A view that shows hidden lines draws those parts in the line style of Mechanical Settings, without
+the inside and outside gaps, as Revit prints them there; mechanical equipment in such a plan takes the
+same grey. Other plan styles, the fill of filled symbols and the symbol of a duct turned in plan are not
+drawn yet. Shaded plans draw supported continuous
 floor patterns at their saved position and spacing, clip them to the face and its openings, and apply
 the saved halftone brightness.
 

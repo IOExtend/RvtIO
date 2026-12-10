@@ -1979,10 +1979,7 @@ public static partial class ElevationPrinter
                     && (roundServiceFront || face.PlaneSurface && Project(face.Normal, D, 1) < -1 + 1e-9)
                     && face.RenderStyleId is null or -1 && face.NestedRenderStyleId is null or -1
                     && face.PolyMeshStyle <= 0)
-                {
-                    // Keep the PDF gray above 197/255 after four-decimal serialization.
-                    faceFills[points] = 0.7726;
-                }
+                    faceFills[points] = UnpaintedAmbientGrey;
                 if (fineSection && IsStairBodyCategory(categoryId) && face.PlaneSurface
                     && Math.Abs(facing - 1) < 1e-9 && Math.Abs(minDepth - depth) < 1e-6
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 })
@@ -7778,6 +7775,10 @@ public static partial class ElevationPrinter
         or (int)BuiltInCategory.OST_Conduit or (int)BuiltInCategory.OST_ConduitFitting
         or (int)BuiltInCategory.OST_CableTray or (int)BuiltInCategory.OST_CableTrayFitting
         or (int)BuiltInCategory.OST_Sprinklers;
+
+    /// <summary>The grey of a face with no material facing the viewer in a view shaded with ambient light alone, kept
+    /// above 197/255 after four-decimal serialization.</summary>
+    internal const double UnpaintedAmbientGrey = 0.7726;
 
     /// <summary>The projection style of the line style that Mechanical Settings draw hidden ducts and pipes with, or 0
     /// when the document turns those lines off or the style is not the only projection style of its subcategory.</summary>
