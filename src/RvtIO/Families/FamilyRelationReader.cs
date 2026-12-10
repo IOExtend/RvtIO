@@ -533,7 +533,7 @@ internal static class FamilyRelationReader
         }
 
         /// <summary>What the work plane <paramref name="host"/> of an instance follows and its normal: the third axis of its
-        /// frame. A frame whose third column and third row differ is not read: no instance has been checked against that.</summary>
+        /// frame.</summary>
         private (FamilyReference? Follows, double[] Normal) WorkPlane(Record instance, int host)
         {
             var plane = Own(host, $"host of instance {instance.Key}");
@@ -542,15 +542,9 @@ internal static class FamilyRelationReader
             return (Follows(plane), normal);
         }
 
-        // The third axis of the frame of a sketch plane. A frame whose third column and third row differ is not read: no work
-        // plane has been checked against that.
-        private static double[] Normal(Record plane)
-        {
-            var (column, row) = Frame(plane);
-            if (Enumerable.Range(0, 3).Any(i => Math.Abs(Math.Abs(column[i]) - Math.Abs(row[i])) > 1e-9))
-                throw new Unread($"frame of work plane {plane.Key}");
-            return column;
-        }
+        // The third axis of the frame of a sketch plane: its third column. Where the third row differs, the stored faces of
+        // extrusions and the third axis of every instance that stands on such a plane agree with the column.
+        private static double[] Normal(Record plane) => Frame(plane);
 
         /// <summary>The model texts no type shows that a dimension names (<see cref="FamilyRecords.HiddenTexts"/>).</summary>
         private Dictionary<int, FamilyTextRecord> HiddenTexts(IEnumerable<FamilyElementFacts> facts,
@@ -607,19 +601,42 @@ internal static class FamilyRelationReader
             return connectors;
         }
 
-        /// <summary>The third column and the third row of the frame of a sketch plane. The column is the way the plane faces: the
-        /// stored faces of extrusions agree with it where the two differ.</summary>
-        private static (double[] Column, double[] Row) Frame(Record plane)
+        /// <summary>The third column of the frame of a sketch plane, the way the plane faces: where the third row differs, the
+        /// stored faces of extrusions agree with the column.</summary>
+        private static double[] Frame(Record plane)
         {
             if (plane.Slots.Where(i => plane.Find("Trf.m_3x3@0/0", i) != null).ToArray() is not [var frame])
                 throw new Unread($"frame of sketch plane {plane.Key}");
-            return ([.. Enumerable.Range(0, 3).Select(row => plane.Real($"Trf.m_3x3@{row}/2", frame))],
-                [.. Enumerable.Range(0, 3).Select(column => plane.Real($"Trf.m_3x3@2/{column}", frame))]);
+            return [.. Enumerable.Range(0, 3).Select(row => plane.Real($"Trf.m_3x3@{row}/2", frame))];
         }
 
-        /// <summary>A symbol of a loaded family: the family it is of, the parameters of the host its parameters follow, and its
-        /// reference planes by tag (the faces that are no planes are left out: nothing aligns to them here).</summary>
+        /// <summary>A symbol of a loaded family: the family it is of, the parameters of the host its parameters follow, its
+        /// reference planes by tag (the faces that are no planes are left out: nothing aligns to them here), and, by tag, its
+        /// straight reference lines and the planar faces of the shape the file stores for it. A tag two lines share, or one whose
+        /// faces are not all on one plane, names none.</summary>
         private FamilySymbolRecord Symbol(Record record)
+        {
+            var lines = new Dictionary<int, FamilyLocalLine>();
+            var shared = new HashSet<int>();
+            foreach (var (slot, name, value) in record.Values)
+                if (name == "GInfo.m_tag" && record.SlotClass(slot) == "GLine"
+                    && !lines.TryAdd((int)value.Integer, new(record.Vector("GLine.m_origin", slot), record.Vector("GLine.m_dirVec", slot))))
+                    shared.Add((int)value.Integer);
+            foreach (int tag in shared) lines.Remove(tag);
+            var faces = new Dictionary<int, FamilyLocalPlane>();
+            if (elements.TryGetValue(record.Key, out var element) && FamilyRecordReader.Body(element) is { } body)
+                foreach (var tagged in TaggedFaces(body.Faces).GroupBy(face => face.GInfoTag))
+                {
+                    var first = tagged.First();
+                    if (tagged.All(face => face.PlaneSurface && face.Normal.Length == 3 && face.Origin.Length == 3
+                            && Enumerable.Range(0, 3).All(i => Math.Abs(face.Normal[i] - first.Normal[i]) <= 1e-9)
+                            && Math.Abs(Enumerable.Range(0, 3).Sum(i => first.Normal[i] * (face.Origin[i] - first.Origin[i]))) <= 1e-9))
+                        faces.Add(tagged.Key, new(first.Origin, first.Normal));
+                }
+            return SymbolPlanes(record) with { Faces = faces, Lines = lines };
+        }
+
+        private FamilySymbolRecord SymbolPlanes(Record record)
         {
             var associations = new List<FamilyAssociation>();
             Associations(record, associations);
@@ -938,7 +955,7 @@ internal static class FamilyRelationReader
             var host = Host(sketch);
             var plane = PlaneOfSketch(sketch);
             var way = ExtrusionWay(normal, plane.Integer("SketchPlane.m_flipZ") != 0,
-                record.Find("ExtrusionElem.m_alwaysRefPlaneNorm", -1)?.Integer is null or 0 ? null : Frame(plane).Column)
+                record.Find("ExtrusionElem.m_alwaysRefPlaneNorm", -1)?.Integer is null or 0 ? null : Frame(plane))
                 ?? throw new Unread($"frame of the sketch plane of {key}");
             return new(key, sketch.Key, start, end, origin, way, host, loops, profile, faces, edges,
                 Materials(elements[key]), Facets(elements[key])) { PaintedFaces = Paint(record) };

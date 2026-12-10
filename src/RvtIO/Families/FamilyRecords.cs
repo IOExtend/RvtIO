@@ -165,6 +165,9 @@ internal sealed record FamilyHostFace(int Tag, double[] Origin, double[] Normal)
 /// <summary>A plane of a symbol in the frame of the symbol: a point on it and its unit normal.</summary>
 internal sealed record FamilyLocalPlane(double[] Origin, double[] Normal);
 
+/// <summary>A reference line of a symbol in the frame of the symbol: a point on it and its direction.</summary>
+internal sealed record FamilyLocalLine(double[] Origin, double[] Direction);
+
 /// <summary>A family loaded into the family and placed in it: its element and symbol (keys), and where it stands in the frame of
 /// the family: the image of the origin, and of each of the three axes of the symbol. <c>HostId</c> is the element the instance
 /// stands on (-1 for none); when it is a work plane, <c>Host</c> is what that plane follows (null when nothing) and
@@ -180,6 +183,14 @@ internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<F
 {
     /// <summary>The numbers the symbol holds for its parameters, by the id of each parameter in the file.</summary>
     public IReadOnlyDictionary<long, double> Values { get; init; } = new Dictionary<long, double>();
+
+    /// <summary>The planar faces of the shape the file stores for the symbol, by geometry tag, each tag on one plane: where the
+    /// saved type of the loaded family has them.</summary>
+    public IReadOnlyDictionary<int, FamilyLocalPlane> Faces { get; init; } = new Dictionary<int, FamilyLocalPlane>();
+
+    /// <summary>The straight reference lines of the symbol by geometry tag, where the saved type of the loaded family has
+    /// them.</summary>
+    public IReadOnlyDictionary<int, FamilyLocalLine> Lines { get; init; } = new Dictionary<int, FamilyLocalLine>();
 }
 
 /// <summary>A model text: the normal of the work plane it stands on, and whether it is pinned (Element.m_locked).</summary>

@@ -1140,21 +1140,51 @@ internal static class FamilyModelBuilder
         /// <summary>The coordinate along <paramref name="axis"/> of a plane of the symbol of an instance, which is the coordinate
         /// of the point the instance stands at when the plane goes through it. Where a plane that does not goes depends on the
         /// parameters of the family it is of: it stands as far from that point as the saved type has it, in the types that give
-        /// the instance what the saved type does (see <see cref="FamilyHeldPlane"/>).</summary>
+        /// the instance what the saved type does (see <see cref="FamilyHeldPlane"/>). So does a planar face of the shape the file
+        /// stores for the symbol, or a straight reference line of it across the axis, wherever it is.</summary>
         private int OnInstance(FamilyInstanceRecord instance, FamilyReference reference, int axis, int source)
         {
             CheckInstance(instance);
-            if (reference.SubTag != -1 || !_symbols[instance.SymbolId].Planes.TryGetValue(reference.GeometryTag, out var plane))
-                throw Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {instance.Id}");
-            double[] normal = [.. Enumerable.Range(0, 3).Select(row => Enumerable.Range(0, 3).Sum(column => plane.Normal[column] * instance.Basis[column][row]))];
-            string what = $"plane {reference.GeometryTag} of instance {instance.Id} measured by {source}";
-            if (AxisOf(normal) != axis) throw Unsupported(what);
+            var symbol = _symbols[instance.SymbolId];
+            int tag = reference.GeometryTag;
+            if (reference.SubTag != -1) throw Unrecognized($"reference of {source} to tag {tag} of element {instance.Id}");
+            // A vector of the symbol as the stand turns it into the frame of the family.
+            double[] Turned(double[] vector) =>
+                [.. Enumerable.Range(0, 3).Select(row => Enumerable.Range(0, 3).Sum(column => vector[column] * instance.Basis[column][row]))];
+            if (symbol.Planes.TryGetValue(tag, out var plane))
+            {
+                string what = $"plane {tag} of instance {instance.Id} measured by {source}";
+                if (AxisOf(Turned(plane.Normal)) != axis) throw Unsupported(what);
+                // The stand is a turn or a reflection, so the plane is as far from the point along its turned normal as in the symbol.
+                double distance = Enumerable.Range(0, 3).Sum(i => plane.Normal[i] * plane.Origin[i]);
+                return Math.Abs(distance) <= Tolerance ? OriginNode(instance, axis)
+                    : HeldNode(instance, tag, axis, Turned(plane.Normal)[axis] * distance, what);
+            }
+            // A face of the stored shape or a reference line is where the saved type has it even through the origin. A tag both
+            // have does not say which is measured.
+            if (symbol.Faces.ContainsKey(tag) && symbol.Lines.ContainsKey(tag))
+                throw Unrecognized($"reference of {source} to tag {tag} of element {instance.Id}");
+            if (symbol.Faces.TryGetValue(tag, out var face))
+            {
+                string what = $"face {tag} of instance {instance.Id} measured by {source}";
+                return AxisOf(Turned(face.Normal)) == axis ? HeldNode(instance, tag, axis, Turned(face.Origin)[axis], what)
+                    : throw Unsupported(what);
+            }
+            if (symbol.Lines.TryGetValue(tag, out var line))
+            {
+                string what = $"line {tag} of instance {instance.Id} measured by {source}";
+                return Math.Abs(Turned(line.Direction)[axis]) <= Tolerance ? HeldNode(instance, tag, axis, Turned(line.Origin)[axis], what)
+                    : throw Unsupported(what);
+            }
+            throw Unrecognized($"reference of {source} to tag {tag} of element {instance.Id}");
+        }
+
+        /// <summary>The coordinate along <paramref name="axis"/> of what the symbol of an instance has <paramref name="offset"/>
+        /// from the point the instance stands at in the saved type, held there (see <see cref="FamilyHeldPlane"/>).</summary>
+        private int HeldNode(FamilyInstanceRecord instance, int tag, int axis, double offset, string what)
+        {
             int origin = OriginNode(instance, axis);
-            // The stand is a turn or a reflection, so the plane is as far from the point along its turned normal as in the symbol.
-            double distance = Enumerable.Range(0, 3).Sum(i => plane.Normal[i] * plane.Origin[i]);
-            if (Math.Abs(distance) <= Tolerance) return origin;
-            double offset = normal[axis] * distance;
-            int node = Keyed(("instance plane", instance.Id, reference.GeometryTag, axis), instance.Origin[axis] + offset, instance.Id);
+            int node = Keyed(("instance plane", instance.Id, tag, axis), instance.Origin[axis] + offset, instance.Id);
             _equations.Add(new([(node, 1), (origin, -1)], null, 1, offset, instance.Id, false));
             if (!_heldPlanes.ContainsKey(instance.Id))
                 _heldPlanes.Add(instance.Id, new(instance.Id, [.. records.Associations

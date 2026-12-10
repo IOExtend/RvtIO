@@ -156,7 +156,8 @@ internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSy
 internal sealed record FamilyStay(IReadOnlyList<int> Variables, int ElementId);
 
 /// <summary>
-/// A plane of a placed instance of a loaded family that misses the point the instance stands at, and that a dimension measures.
+/// A plane of a placed instance of a loaded family that misses the point the instance stands at, or a planar face of the shape
+/// the file stores for its symbol or a reference line of it wherever it is, that a dimension measures.
 /// Where it stands depends on what the loaded family is given; the model holds it as far from that point as the saved type has
 /// it, which is where it is in every type that gives the instance what the saved type does: the same number for each of
 /// <c>Inputs</c>, the parameters of the host that the instance and its symbols follow, the type of the instance among them. A
@@ -182,7 +183,8 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     /// <summary>The groups of related coordinates that no element of a checked kind holds (see <see cref="FamilyStay"/>).</summary>
     public IReadOnlyList<FamilyStay> Stays { get; init; } = [];
 
-    /// <summary>The planes of instances that stand where the saved type has them (see <see cref="FamilyHeldPlane"/>).</summary>
+    /// <summary>The planes, faces and lines of instances that stand where the saved type has them (see
+    /// <see cref="FamilyHeldPlane"/>).</summary>
     public IReadOnlyList<FamilyHeldPlane> HeldPlanes { get; init; } = [];
 
     /// <summary>The forms no type draws that relations name (voids, forms not shown at the Fine detail level): their variables

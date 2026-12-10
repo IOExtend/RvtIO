@@ -28,6 +28,13 @@ API between minor releases.
   (`unsupported-construct`), whether or not it shows the instance. Where some type gives one of those a value that is
   neither a number nor the same text in every type, and the types do not store it alike, which types give the instance
   the same is not known: every type is refused as before. The page computes the same.
+- The same holds for a dimension or alignment to a flat face of the shape the file stores for the symbol of such an
+  instance, or to a straight reference line of the symbol that runs across the dimension, even through the point the
+  instance stands at: either stays where the saved type has it. A face that does not face the way the dimension measures, a
+  line along it, and a tag that a face and a line of the symbol share are refused as before.
+- An instance of a loaded family on a work plane whose frame has a third row that differs from its third column is no longer
+  refused (`unsupported-construct`, "frame of work plane"): the plane faces the way its third column says, as it does for
+  extrusions, and the instance stands with its third axis that way. Hidden model text on such a plane is read the same way.
 - The types of a family no longer refuse an unlabelled, unlocked dimension of one segment with the flags 140 that the
   family's dimension manager does not compute from others: as a labelled one, it is a length, since one segment has nothing
   to be equal to, and it holds what any unlocked length holds.

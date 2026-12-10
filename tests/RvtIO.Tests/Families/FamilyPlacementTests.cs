@@ -12,11 +12,25 @@ public class FamilyPlacementTests
     private const int Instance = 60, Symbol = 61, Host = 52;
     private static readonly double[][] Identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 
+    // The reference planes of the symbol, the planar faces of the shape the file stores for it (tags 11 to 16) and its reference
+    // lines (16 and 21 to 23).
     private static FamilySymbolRecord Planes() => new(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>
     {
         [1] = new([0, 0, 0], [1, 0, 0]), [2] = new([0.5, 0, 0], [1, 0, 0]), [3] = new([0, 0, 0], [0, 1, 0]),
         [4] = new([0, 0, 0], [0, 0, 1]), [5] = new([0, 0.5, 0], [0, 1, 0]),
-    });
+    })
+    {
+        Faces = new Dictionary<int, FamilyLocalPlane>
+        {
+            [11] = new([0, 0.2, 0.3], [1, 0, 0]), [12] = new([0.5, 0.2, 0.3], [1, 0, 0]), [13] = new([0, 0, 0], [0, 1, 0]),
+            [15] = new([0.1, 0.5, 0.3], [0, 1, 0]), [16] = new([0.5, 0, 0], [1, 0, 0]),
+        },
+        Lines = new Dictionary<int, FamilyLocalLine>
+        {
+            [16] = new([0.2, 0, 0], [0, 1, 0]), [21] = new([0.5, 0.2, 0], [0, 1, 0]), [22] = new([0.3, 0.5, 0], [0, 0, 1]),
+            [23] = new([0, 0, 0], [1, 0, 0]),
+        },
+    };
 
     // The stands an instance may have, each row the image of an axis of its symbol.
     private static double[][] Stand(string name) => name switch
@@ -184,6 +198,62 @@ public class FamilyPlacementTests
 
         Assert.Equal(computed ? "" : "unsupported-construct plane 2 of instance 60 measured by 62",
             refusal == null ? "" : $"{refusal.Code} {refusal.Detail}");
+    }
+
+    // A planar face of the shape the file stores for the symbol, or a reference line of the symbol, is where the saved type of the
+    // family it is of has it, like a reference plane at a distance from the origin (above): the face of tag 12 and the line of
+    // tag 21, across the first axis of the symbol half a foot from the origin, and the face of tag 15 and the line of tag 22,
+    // across the first axis of the family once a quarter turn lays the second axis of the symbol along it.
+    [Theory]
+    [InlineData("identity", 12, 1.0, 3.5, "face")]
+    [InlineData("half turn", 12, 2.0, 4.5, "face")]
+    [InlineData("quarter turn", 15, 2.0, 4.5, "face")]
+    [InlineData("quarter turn mirrored", 15, 2.0, 4.5, "face")]
+    [InlineData("identity", 21, 1.0, 3.5, "line")]
+    [InlineData("half turn", 21, 2.0, 4.5, "line")]
+    [InlineData("quarter turn", 22, 2.0, 4.5, "line")]
+    [InlineData("quarter turn back", 22, 1.0, 3.5, "line")]
+    public void AFaceOrAReferenceLineOfTheSymbolStandsAsFarFromTheOriginAsSaved(string stand, int tag, double stored, double wide,
+        string kind)
+    {
+        var model = Built(Held(stand, tag, stored));
+
+        var placement = Assert.Single(model.Placements);
+        Assert.Equal(stored, Solved(model, width: 3)[placement.Origin[0]], 1e-9);
+        Assert.Equal(wide, Solved(model, width: 8)[placement.Origin[0]], 1e-9);
+        var held = Assert.Single(model.HeldPlanes);
+        Assert.Equal([103L, 104L], held.Inputs);
+        Assert.Equal($"{kind} {tag} of instance 60 measured by 62", held.Detail);
+    }
+
+    // Unlike a reference plane through the origin, which is the origin in any type, a face through it is where the shape of the
+    // saved type has it: another type of the family it is of can move it.
+    [Fact]
+    public void AFaceThroughTheOriginIsHeldToo()
+    {
+        var model = Built(Held("identity", 11, 1.5));
+
+        var placement = Assert.Single(model.Placements);
+        Assert.Equal(4, Solved(model, width: 8)[placement.Origin[0]], 1e-9);
+        Assert.Equal("face 11 of instance 60 measured by 62", Assert.Single(model.HeldPlanes).Detail);
+    }
+
+    // A face that does not face the axis of the dimension, or a line that runs along it, gives no place along that axis.
+    [Theory]
+    [InlineData(13, "face 13 of instance 60 measured by 62")]
+    [InlineData(23, "line 23 of instance 60 measured by 62")]
+    public void AFaceOrALineThatDoesNotStandAcrossTheAxisOfTheDimensionIsRefused(int tag, string detail)
+    {
+        AssertRefused(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, tag, -1))),
+            "unsupported-construct", detail);
+    }
+
+    // A tag that a face and a line of the symbol both have does not say which of them is measured.
+    [Fact]
+    public void ATagAFaceAndALineOfTheSymbolShareIsRefused()
+    {
+        AssertRefused(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 16, -1))),
+            "unrecognized-reference", "reference of 62 to tag 16 of element 60");
     }
 
     // A plane through the origin is the origin in any type: it holds nothing.
