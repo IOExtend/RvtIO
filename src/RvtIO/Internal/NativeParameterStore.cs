@@ -31,8 +31,59 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         bufferWriter = new BinaryWriter(writeBuffer, Encoding.UTF8, leaveOpen: true);
     }
 
+    /// <summary>What a record holds that a pass looks for in every record of the file. A record kept in scratch has these
+    /// facts noted when it is stored, so that a pass decodes only the records that can be what it looks for.</summary>
+    [Flags]
+    internal enum Features : ulong
+    {
+        None = 0,
+        PlanDimension = 1 << 0,
+        ElevationMarker = 1 << 1,
+        PlanNote = 1 << 2,
+        StairPath = 1 << 3,
+        RoomColorScheme = 1 << 4,
+        SiteContourLabels = 1 << 5,
+        SiteContours = 1 << 6,
+        ViewDesignOptions = 1 << 7,
+        ViewHiddenElements = 1 << 8,
+        ViewHiddenCategories = 1 << 9,
+        ViewFilters = 1 << 10,
+        ParameterFilter = 1 << 11,
+        DisplayStyle = 1 << 12,
+        SectionViewType = 1 << 13,
+        Halftone = 1 << 14,
+        FamilyMember = 1 << 15,
+        PlanTag = 1 << 16,
+    }
+
     private readonly record struct Entry(NativeParams? Resident, PartitionChunks.Chunk? Stored,
-        IReadOnlyList<ExtensibleStorageEntity>? Entities);
+        IReadOnlyList<ExtensibleStorageEntity>? Entities, Features Features = Features.None);
+
+    private static Features FeaturesOf(NativeParams value)
+    {
+        var fields = value.Fields;
+        var features = Features.None;
+        if (value is { DimensionLine: not null, DimensionReferences: not null, DimensionValues: not null }) features |= Features.PlanDimension;
+        if (value.CapturedDoubleFields?.ContainsKey("2247:m_pos@0") == true) features |= Features.ElevationMarker;
+        if (value.PlanNoteText != null) features |= Features.PlanNote;
+        if (value.SiteContourLabels != null) features |= Features.SiteContourLabels;
+        if (value.SiteContours != null) features |= Features.SiteContours;
+        if (value.ViewDesignOptions is { Count: > 0 }) features |= Features.ViewDesignOptions;
+        if (value.ViewHiddenElements != null) features |= Features.ViewHiddenElements;
+        if (value.ViewHiddenCategories != null) features |= Features.ViewHiddenCategories;
+        if (value.ViewFilters is { Count: > 0 }) features |= Features.ViewFilters;
+        if (value.ParameterFilter != null) features |= Features.ParameterFilter;
+        if (value.CapturedDoubleFields?.ContainsKey("3934:m_headLocation@0") == true) features |= Features.PlanTag;
+        if (fields.Count == 0) return features;
+        if (fields.ContainsKey("1990:m_attrId")) features |= Features.PlanTag;
+        if (fields.ContainsKey("3702:m_stairsLinkElementId")) features |= Features.StairPath;
+        if (fields.ContainsKey("693:m_roomColorScheme")) features |= Features.RoomColorScheme;
+        if (fields.ContainsKey("4108:m_surfaces")) features |= Features.DisplayStyle;
+        if (fields.ContainsKey("1016:m_sectionViewType")) features |= Features.SectionViewType;
+        if (fields.ContainsKey("2140:m_halftoneBrightness")) features |= Features.Halftone;
+        if (fields.TryGetValue("m_famId", out int family) && family > 0) features |= Features.FamilyMember;
+        return features;
+    }
 
     public NativeParams this[uint id]
     {
@@ -51,6 +102,14 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     public int Count => entries.Count;
     public IEnumerable<uint> Keys => entries.Keys;
     public IEnumerable<NativeParams> Values => entries.Values.Select(Read);
+
+    /// <summary>The records that can have all of <paramref name="required"/>, in the order of the store. A record kept in scratch is
+    /// decoded only if it has them; a record kept in memory is always given, as the caller tests it anyway.</summary>
+    internal IEnumerable<KeyValuePair<uint, NativeParams>> Having(Features required)
+    {
+        foreach (var (id, entry) in entries)
+            if (backing == null || (entry.Features & required) == required) yield return new(id, Read(entry));
+    }
     public bool ContainsKey(uint id) => entries.ContainsKey(id);
     internal void Remove(uint id)
     {
@@ -144,7 +203,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
                 bytes.SetLength(0);
                 bytes.Capacity = 64 * 1024;
             }
-            return new(null, chunk, value.ExtensibleStorage);
+            return new(null, chunk, value.ExtensibleStorage, FeaturesOf(value));
         }
     }
 
@@ -179,7 +238,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     private NativeParams Read(Entry entry)
     {
         if (entry.Resident is { } resident) return resident;
-        var reader = new ParameterArchiveReader(backing!.Read(entry.Stored!));
+        var reader = new ParameterArchiveReader(backing!.ReadTemporarily(entry.Stored!));
         var parameters = new NativeParams { ExtensibleStorage = entry.Entities };
         ReadPairs(ref reader, ref parameters.ElementIds, static (ref ParameterArchiveReader r) => r.ReadInt32());
         ReadPairs(ref reader, ref parameters.Ints, static (ref ParameterArchiveReader r) => r.ReadInt32());

@@ -47,7 +47,7 @@ public partial class RvtFileReader
         var symbols = new HashSet<int>();
         var viewportTitles = new Dictionary<int, RevitFileInfo.ViewportTitle>();
         var titleSymbols = new HashSet<int>();
-        foreach (var (id, native) in state.NativeParams)
+        foreach (var (id, native) in state.NativeParams.Having(NativeParameterStore.Features.PlanTag))
         {
             var fields = native.Fields;
             if (fields.GetValueOrDefault("m_id") != (int)id) continue;

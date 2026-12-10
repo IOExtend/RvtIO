@@ -96,9 +96,30 @@ internal sealed class SceneMeshScratch
     }
 
     internal sealed class StoredArray<T>(PartitionChunks.Backing backing, PartitionChunks.Chunk[] pages,
-        int count, int pageSize) : IReadOnlyList<T> where T : unmanaged
+        int count, int pageSize) : IReadOnlyList<T>, ICollection<T> where T : unmanaged
     {
         public int Count => count;
+
+        // A caller that wants every element can copy page by page instead of enumerating one element at a time.
+        bool ICollection<T>.IsReadOnly => true;
+        void ICollection<T>.Add(T item) => throw new NotSupportedException();
+        void ICollection<T>.Clear() => throw new NotSupportedException();
+        bool ICollection<T>.Remove(T item) => throw new NotSupportedException();
+        bool ICollection<T>.Contains(T item)
+        {
+            var comparer = EqualityComparer<T>.Default;
+            foreach (var value in this)
+                if (comparer.Equals(value, item)) return true;
+            return false;
+        }
+
+        void ICollection<T>.CopyTo(T[] array, int arrayIndex)
+        {
+            ArgumentNullException.ThrowIfNull(array);
+            ArgumentOutOfRangeException.ThrowIfNegative(arrayIndex);
+            if (array.Length - arrayIndex < count) throw new ArgumentException("The destination is too small.", nameof(array));
+            CopyTo(0, array.AsSpan(arrayIndex, count));
+        }
 
         public T this[int index]
         {

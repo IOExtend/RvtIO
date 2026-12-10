@@ -37,12 +37,13 @@ public class GRepBlockDecodeTests
         using var encoded = new MemoryStream();
         using var geometryWriter = new BinaryWriter(encoded);
         Assert.True(new BrowserGRepWire(writer: geometryWriter).TryWrite(new GRepData { GStyleElemId = 99 }));
-        int size = checked((int)encoded.Length);
+        int size = checked((int)encoded.Length) + 1;
         using var reply = new MemoryStream();
         using var replyWriter = new BinaryWriter(reply);
         replyWriter.Write(16 + size);
         replyWriter.Write(2);
         replyWriter.Write(size);
+        replyWriter.Write(false);
         replyWriter.Write(encoded.ToArray());
         replyWriter.Write(duplicate ? 2 : 0);
         replyWriter.Write(0);
@@ -75,6 +76,37 @@ public class GRepBlockDecodeTests
         }
     }
 
+    [Fact]
+    public void BrowserGeometryRestoresTheDeferredQuantityViewOfAWorkerResult()
+    {
+        BlockParser.PendingGRep[] jobs = [new(new byte[16], 10, 0, 0, false), new(new byte[16], 11, 0, 0, false)];
+        using var reply = new MemoryStream();
+        using var replyWriter = new BinaryWriter(reply);
+        var geometry = new List<byte[]>();
+        foreach (var deferred in new[] { true, false })
+        {
+            using var encoded = new MemoryStream();
+            using var encodedWriter = new BinaryWriter(encoded);
+            Assert.True(new BrowserGRepWire(writer: encodedWriter).TryWrite(new GRepData { GStyleElemId = 99 }));
+            encodedWriter.Flush();
+            geometry.Add([(byte)(deferred ? 1 : 0), .. encoded.ToArray()]);
+        }
+        replyWriter.Write(16 + geometry.Sum(item => item.Length));
+        for (int index = 0; index < geometry.Count; index++)
+        {
+            replyWriter.Write(index);
+            replyWriter.Write(geometry[index].Length);
+            replyWriter.Write(geometry[index]);
+        }
+        for (int i = 0; i < 3; i++) replyWriter.Write(0);
+        var applied = new List<bool?>();
+
+        BrowserPendingGeometry.Decode(jobs, _ => reply.ToArray(), _ => false,
+            _ => throw new InvalidOperationException("The worker results must not be replayed."),
+            (_, data) => applied.Add(data!.CoarseQuantityAvailability));
+
+        Assert.Equal(new bool?[] { null, false }, applied);
+    }
     private sealed class BufferedGeometryQueue(Func<byte[], byte[]> dispatch) : BrowserSourceGeometry.IQueue
     {
         private readonly byte[] buffer = new byte[512];
@@ -184,14 +216,36 @@ public class GRepBlockDecodeTests
         Assert.Equal(new uint[] { 10, 11 }, resolved.OrderBy(id => id));
     }
 
+    [Fact]
+    public void BrowserGeometrySendsARecordAbovePacketSizeAloneToTheQueueUpToTheSingleLimit()
+    {
+        const uint small = 300_000, large = 2_000_000, tooLarge = BrowserPendingGeometry.MaxSinglePacketBytes;
+        BlockParser.PendingGRep Job(uint eid, uint size) => new(new byte[size + BrowserPendingGeometry.BlockHeaderSize], eid, 0, size, false);
+        BlockParser.PendingGRep[] jobs = [Job(10, small), Job(11, large), Job(12, small), Job(13, tooLarge)];
+        var events = new List<string>();
+        var queue = new PendingGeometryQueue(events);
+
+        BrowserPendingGeometry.Decode(jobs, null, _ => false, job =>
+        {
+            events.Add($"local {job.Eid}");
+            return null;
+        }, (_, _) => { }, queue);
+
+        Assert.Equal(["submit 0", "submit 1", "collect 0", "local 10", "submit 2", "collect 1", "local 11",
+            "collect 2", "local 12", "local 13"], events);
+        Assert.Equal(new[] { small, large, small }.Select(size => (int)size + BrowserPendingGeometry.BlockHeaderSize + BrowserPendingGeometry.FrameHeaderSize),
+            queue.PacketLengths);
+    }
     private sealed class PendingGeometryQueue(List<string> events) : BrowserSourceGeometry.IQueue
     {
         private int nextTicket;
         public int Capacity => 2;
+        public List<int> PacketLengths { get; } = [];
         public int Submit(Span<byte> packet)
         {
             int ticket = nextTicket++;
             events.Add($"submit {ticket}");
+            PacketLengths.Add(packet.Length);
             return ticket;
         }
 

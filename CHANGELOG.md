@@ -371,6 +371,8 @@ API between minor releases.
   refuses the types of a family when only dimensions tie it to the rest, at most one along each axis, and each starts at a
   level or a pinned plane: what the group holds is no part of the shape, and it cannot carry such a plane along. A group
   tied to anything else, or held by another group, is refused as before.
+- Report the number of elements of the element table in `RvtReadProgress.Elements`, with a second `metadata` update as
+  soon as the table is read, so that a host can size its memory for the read before the heavy phases begin.
 
 ### Changed
 
@@ -391,6 +393,17 @@ API between minor releases.
   output, instead of holding all of them in memory.
 - In browser builds the downgrade writer reads a partition stream in windows of up to 16 pages instead of one page per
   read. Page checks and the output are unchanged.
+- Note the rare facts of a parameter record kept in scratch (view display style, section type, plan annotations, family
+  document membership and the like) when it is stored. The passes that look for them in every record of the file decode
+  only the records that can have them, and read the same result.
+- Let the browser geometry workers decode the blocks that carry a deferred quantity view (door and window hidden variants)
+  and the blocks above one packet of 1 MiB, up to 8 MiB, which the main thread decoded alone while the workers waited.
+  The reader makes the quantity view again, lazily, from the same block, so the geometry is the same.
+- Leave out the SHA-256 digests of the wall records of a single-partition file when the read is a scene read. Only the export
+  keeps the provenance that they confirm; the scene is the same, and such a file unpacks sooner in the browser.
+- Read the stored parameter records and the stored geometry records of up to 256 KiB into a buffer of the thread instead
+  of a new array each, and keep them out of the chunk cache. The large arrays that these reads made set off a full
+  collection of the heap every few dozen megabytes, so a large model now reads sooner in the browser.
 
 ### Fixed
 

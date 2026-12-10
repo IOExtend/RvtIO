@@ -39,7 +39,8 @@ reports them in this order and never returns to an earlier phase. A file can ski
 `r22-layout` is the rewrite that follows, which can take as long as the phases around it.
 `Completed` and `Total` count partition streams (`partitions`), the streams the rewrite reads (`r22-layout`), block scan
 passes (`element-blocks`) or decoded stream bytes (`parameter-stream`). `Completed` does not decrease within a phase.
-A zero total means the reader has no work count for that update. Counts describe units within one phase. `complete`
+A zero total means the reader has no work count for that update. A second `metadata` update carries `Elements`, the number of
+elements in the file's element table, as soon as the table is read. Counts describe units within one phase. `complete`
 (1 of 1) is the last update of a read.
 
 A host that runs the library in a browser can hand work to its workers with the static members of `RvtFileReader`:

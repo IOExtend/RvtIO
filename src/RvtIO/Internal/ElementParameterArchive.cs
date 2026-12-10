@@ -348,7 +348,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         lock (readLock)
         {
             if (ReferenceEquals(cached, block)) return cachedParameters!;
-            var reader = new ParameterArchiveReader(backing.Read(block));
+            var reader = new ParameterArchiveReader(backing.ReadTemporarily(block));
             var parameters = new Parameter[list.Count];
             for (int i = 0; i < parameters.Length; i++)
             {
@@ -389,7 +389,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
     private void RemovePresentPositiveParameterIds(PartitionChunks.Chunk block, int count, HashSet<int> ids)
     {
-        var reader = new ParameterArchiveReader(backing.Read(block));
+        var reader = new ParameterArchiveReader(backing.ReadTemporarily(block));
         for (int index = 0; index < count; index++)
         {
             int id = reader.ReadInt32();
@@ -654,7 +654,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             store.output.SetLength(length);
             var combined = store.output.GetBuffer().AsSpan(0, length);
             combined[..suffixLength].CopyTo(combined[previous.Length..]);
-            store.backing.Read(previous).CopyTo(combined);
+            store.backing.ReadTemporarily(previous).CopyTo(combined);
             ReplaceBlock(combined);
         }
 
@@ -668,7 +668,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         {
             // An unchanged edit keeps its previous block and decoded cache entry.
             if (phaseEdits == PhaseFields.None && block != null && Count == parameters.Count && data.Length == block.Length
-                && data.SequenceEqual(store.backing.Read(block))) return;
+                && data.SequenceEqual(store.backing.ReadTemporarily(block))) return;
             ReplaceBlock(data);
             Count = parameters.Count;
             this.needsMainModelName = needsMainModelName;
