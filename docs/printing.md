@@ -306,10 +306,11 @@ or over it, with that subcategory's pen and line pattern, and none where the vie
 subcategory. In a plan saved with the Shading style, edges and ambient light alone, the top face is an
 opaque face: it is filled with the grey of a face with no material (197 of 255) when neither the face nor
 the Ducts category assigns one, and the parts of lower duct and pipe traces that pass under it are
-hidden. A view that shows hidden lines draws those parts in the line style of Mechanical Settings, without
-the inside and outside gaps, as Revit prints them there; mechanical equipment in such a plan takes the
-same grey. Other plan styles, the fill of filled symbols and the symbol of a duct turned in plan are not
-drawn yet. Shaded plans draw supported continuous
+hidden. A top that has a material hides them too but is left unfilled: the colour of a material is not
+drawn there yet. A view that shows hidden lines draws those parts in the line style of Mechanical
+Settings, without the inside and outside gaps, as Revit prints them there; mechanical equipment in such
+a plan takes the same grey. Other plan styles, the fill of filled symbols and the symbol of a duct turned
+in plan are not drawn yet. Shaded plans draw supported continuous
 floor patterns at their saved position and spacing, clip them to the face and its openings, and apply
 the saved halftone brightness.
 
@@ -709,12 +710,13 @@ other edge is drawn once, and what nearer mass hides of it is left out too (see 
 project onto one another, the one nearest the viewer stands for all of them: a face between them can hide a farther
 one, and with it the only stroke. A joint between two flat facets of one curved surface is not an edge of the model
 (the two halves of a cylinder are one surface), so it inks only where the surface turns away from the viewer.
-The curved patches of an element's own cylinders are not projected, except those of piles and columns: the
-face a patch was cut from marks the surface it belongs to, as the mesh marker of a placed facet does, so a pile
-inks as the two silhouettes of its cylinder. Every facet of a round part of a structural foundation, column or framing
-member that faces the view takes part, however narrow and however steeply it turns from the view plane, so that the
-joint where the surface turns away is found at the full width of the part; the two halves of a cylinder are one surface
-even when the file stores their radius and origin differing in the last bit.
+The curved patches of an element's own cylinders are not projected, except those of piles and columns, and those of
+pipes, pipe fittings and flexible ducts in a Fine shaded electrical section or a Fine Hidden Line mechanical or
+electrical section: the face a patch was cut from marks the surface it belongs to, as the mesh marker of a placed
+facet does, so a pile inks as the two silhouettes of its cylinder. Every facet of a round part of a structural
+foundation, column or framing member that faces the view takes part, however narrow and however steeply it turns from
+the view plane, so that the joint where the surface turns away is found at the full width of the part; the two halves
+of a cylinder are one surface even when the file stores their radius and origin differing in the last bit.
 A rail of a railing that runs along a curve is a surface of revolution, kept as facets too small to ink one by one.
 Its facets that are turned one way are joined on the page and only the outline of the whole is drawn. Each line is
 hidden by what is nearer than the facet edge it follows. Where one bent part of a railing passes in front of another

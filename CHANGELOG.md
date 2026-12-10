@@ -15,10 +15,10 @@ API between minor releases.
   from the file (`MEPHiddenLineSettingsElem`). Where anything else hides such a part, it stays hidden. Where such a
   part passes from sight behind the outline of another duct or pipe, the hidden line stops the inside gap of the
   settings short of that outline and the visible line the outside gap, as Revit does. The end face a section cuts
-  through a duct hides what is behind it without a hidden line, as Revit does. The rise or drop symbol of a
-  duct seen end on behind an air terminal or another duct or pipe is a hidden line too; it was left out. The hidden
-  facet edges of round bodies, the single-line gap and hidden lines in plans, other than under the rise or drop symbol
-  of a shaded Coarse plan, are not drawn yet.
+  through a duct hides what is behind it without a hidden line, as Revit does. In a Medium or Fine section the rise
+  or drop symbol of a duct seen end on behind an air terminal or another duct or pipe is a hidden line too; it was
+  left out. The hidden facet edges of round bodies, the single-line gap and hidden lines in plans, other than under
+  the rise or drop symbol of a shaded Coarse plan, are not drawn yet.
 - Print the pipes, pipe fittings and flexible ducts of a Fine Hidden Line mechanical or electrical section by their
   silhouettes, as Revit does, with the parts that a duct or pipe in front hides as hidden lines. Only their centre
   lines were drawn: the file saves their round surfaces as patches without a mesh, and these were left out.
@@ -28,7 +28,8 @@ API between minor releases.
   It was left out. In a plan saved with the Shading style and ambient light alone, the top face is filled with the grey
   of a face with no material, and the parts of lower duct and pipe traces under it are hidden, drawn in the hidden-line
   style of Mechanical Settings without gaps where the view shows hidden lines, as Revit does. Mechanical equipment in
-  such a plan takes the same grey instead of a darker one. The top in other plan styles is not filled or opaque yet.
+  such a plan takes the same grey instead of a darker one. A top that has a material still hides those parts but is
+  not filled yet, and the top in other plan styles is not filled or opaque yet.
 - Print spot coordinates on plans: the symbol of their type at the end of the shoulder, the leader with its filled
   arrowhead, and the north and east values Revit saved, each after its indicator. They were left out. A spot
   coordinate whose shoulder runs to the left, or whose text shows an elevation, lies below the shoulder or turns with
