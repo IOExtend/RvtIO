@@ -374,6 +374,7 @@ internal static class FamilyRelationReader
                 UsedParameters = UsedParameters(references),
                 HasArrays = _own.Values.Any(record => TfClassNames.IsSubclassOf(record.ClassName, "BaseArray")),
                 HiddenTexts = HiddenTexts(facts, dimensions),
+                Connectors = Connectors(dimensions),
             };
         }
 
@@ -570,6 +571,40 @@ internal static class FamilyRelationReader
                 catch (Unread unread) { _unsupported.Add(unread.Message); }
             }
             return texts;
+        }
+
+        /// <summary>The connectors on reference planes that a dimension names (<see cref="FamilyRecords.Connectors"/>). One bound
+        /// to a loop of edges, or standing on anything else, is left out: where it is follows what it stands on, so what places
+        /// it holds that, and the dimension is refused where it is measured. So is one whose own planes are not two planes of
+        /// different tags; a dimension to it that is left out for other reasons then refuses nothing.</summary>
+        private Dictionary<int, FamilyConnectorRecord> Connectors(IReadOnlyList<FamilyDimensionRecord> dimensions)
+        {
+            var named = dimensions.SelectMany(dimension => dimension.References).Select(reference => reference.ElementId).ToHashSet();
+            var connectors = new Dictionary<int, FamilyConnectorRecord>();
+            foreach (var record in _own.Values.Where(record => record.ClassName == "ConnectorElem" && named.Contains(record.Key)))
+            {
+                int[] Of(string className) => [.. record.Slots.Where(slot => record.SlotClass(slot) == className)];
+                try
+                {
+                    if (Of("EdgeLoopRef").Length > 0 || Of("GeomOnPlaneRef") is not [var on]
+                        || !_own.TryGetValue(Referenced(record.Integer("GeomRef.m_elemId", on)), out var host)
+                        || host.ClassName != "RefPlane") continue;
+                    // Its own planes through its centre, as its faces of tags 1 and 2 hold them.
+                    var planes = new Dictionary<int, double[]>();
+                    foreach (int face in Of("Face"))
+                    {
+                        int surface = record.Pointer("Face.m_pSurf", face);
+                        if (record.SlotClass(surface) == "Plane"
+                            && planes.TryAdd((int)record.Integer("GInfo.m_tag", face), Surface(record, surface).Normal)) continue;
+                        planes.Clear();
+                        break;
+                    }
+                    if (planes.Count != 2) continue;
+                    connectors.Add(record.Key, new(host.Key, planes, record.Integer("Element.m_locked") != 0));
+                }
+                catch (Unread unread) { _unsupported.Add(unread.Message); }
+            }
+            return connectors;
         }
 
         /// <summary>The third column and the third row of the frame of a sketch plane. The column is the way the plane faces: the

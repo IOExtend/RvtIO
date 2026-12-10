@@ -749,6 +749,84 @@ public class FamilyModelBuilderTests
             _ => SyntheticFamily.Leaf().Add(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Text, 92, -1))),
         }, "unrecognized-reference", $"element {Text}");
 
+    // A connector on the top plane (normal along z) with its own planes 1 and 2 through its centre, facing x and y. Free in the
+    // plane it stands on, it follows what it is locked to there and moves nothing else.
+    private const int Connector = 62;
+
+    private static FamilyRecords WithConnector(params FamilyDimensionRecord[] dimensions) =>
+        WithConnector(new FamilyConnectorRecord(8, new Dictionary<int, double[]> { [1] = [1, 0, 0], [2] = [0, -1, 0] }, false), dimensions);
+
+    private static FamilyRecords WithConnector(FamilyConnectorRecord connector, params FamilyDimensionRecord[] dimensions) =>
+        dimensions.Aggregate(SyntheticFamily.Leaf() with
+        {
+            Connectors = new Dictionary<int, FamilyConnectorRecord> { [Connector] = connector },
+        }, (records, dimension) => records.Add(dimension));
+
+    [Fact]
+    public void DimensionsThatOnlyPlaceAConnectorChangeNothing()
+    {
+        var (corners, start, end) = Shape(WithConnector(
+            SyntheticFamily.Linear(37, 0, 12, [(Connector, 1, -1), (2, 0, -1)], [1], [-1], [0]),
+            SyntheticFamily.Alignment(38, 1, (5, 0, -1), (Connector, 2, -1))), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    [Theory]
+    // Two along one axis hold the planes they measure from a distance apart.
+    [InlineData("two along one axis")]
+    // A label sets a parameter.
+    [InlineData("labelled")]
+    // A pinned connector holds what is locked to it.
+    [InlineData("pinned")]
+    // Off the plane it stands on it does not move.
+    [InlineData("across its host")]
+    // Its plane that faces y is no place along x.
+    [InlineData("by a plane it does not face")]
+    // Another reference to it may be a place on a face or an edge.
+    [InlineData("by another reference")]
+    // A part of its plane is no plane.
+    [InlineData("by a part of its plane")]
+    // A connector that is not listed may be bound to a loop of edges or stand on a face.
+    [InlineData("not listed")]
+    // What a line end is locked to places that end.
+    [InlineData("to a line")]
+    public void ADimensionThatDoesMoreThanPlaceAConnectorIsUnrecognized(string placing) =>
+        AssertRefused(placing switch
+        {
+            "two along one axis" => WithConnector(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 1, -1)),
+                SyntheticFamily.Alignment(38, 0, (Connector, 1, -1), (3, 0, -1))),
+            "labelled" => WithConnector(SyntheticFamily.Linear(37, 0, 8, [(2, 0, -1), (Connector, 1, -1)], [0], [Width], [3])),
+            "pinned" => WithConnector(new FamilyConnectorRecord(8, new Dictionary<int, double[]> { [1] = [1, 0, 0], [2] = [0, 1, 0] }, true),
+                SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 1, -1))),
+            "across its host" => WithConnector(new FamilyConnectorRecord(2, new Dictionary<int, double[]> { [1] = [1, 0, 0], [2] = [0, 1, 0] }, false),
+                SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 1, -1))),
+            "by a plane it does not face" => WithConnector(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 2, -1))),
+            "by another reference" => WithConnector(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 0, -1))),
+            "by a part of its plane" => WithConnector(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 1, 0))),
+            "to a line" => WithConnector(SyntheticFamily.Alignment(37, 0, (41, 0, 0), (Connector, 1, -1))),
+            _ => SyntheticFamily.Leaf().Add(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 1, -1))),
+        }, "unrecognized-reference", $"element {Connector}");
+
+    // A centre plane holds its group only against younger elements: a connector older than it would hold the plane it is
+    // locked to, which is not computed.
+    [Fact]
+    public void AConnectorOlderThanTheCentrePlaneOfWhatItPlacesIsRefused()
+    {
+        const int older = -62;
+        var records = SyntheticFamily.Leaf() with
+        {
+            Connectors = new Dictionary<int, FamilyConnectorRecord>
+            {
+                [older] = new(8, new Dictionary<int, double[]> { [1] = [1, 0, 0], [2] = [0, 1, 0] }, false),
+            },
+        };
+
+        AssertRefused(records.Add(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (older, 1, -1))), "unverified-anchor", $"{older}");
+    }
+
     [SkippableFact]
     public void EveryPrivateFamilyBuildsOrRefuses()
     {

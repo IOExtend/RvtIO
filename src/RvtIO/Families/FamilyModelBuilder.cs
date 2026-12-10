@@ -182,6 +182,8 @@ internal static class FamilyModelBuilder
         // The angles of the arcs that are the whole path of a sweep, which the model reads as the variable that places their far end.
         private readonly HashSet<FamilyAngularDimension> _turnAngles = [];
         private readonly HashSet<int> _turnArcs = [];
+        // The loose elements the left-out dimensions place, and the plane each is placed on.
+        private readonly List<(int Element, int Plane)> _placedLoose = [];
         // The segments of each angular dimension, each an angle between two things.
         private readonly ILookup<int, FamilyAngularDimension> _angles =
             (records.AngularDimensions ?? []).ToLookup(angle => angle.Id);
@@ -225,7 +227,7 @@ internal static class FamilyModelBuilder
             HoldAngles();
             var dimensions = records.Dimensions
                 .Where(dimension => !dimension.References.Any(reference => _apartLines.Contains(reference.ElementId))
-                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesHiddenText(dimension))
+                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension))
                 .Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
             Join();
             RelateArcs(axes, turns);
@@ -1002,20 +1004,36 @@ internal static class FamilyModelBuilder
             return dimension.OnlyShows ? true : throw Unrecognized($"reference of {Text(dimension.Id)} to element {icon.Value.ElementId}");
         }
 
-        /// <summary>Whether the dimension only places a model text no type shows: unlabelled, it measures from the unpinned text to
-        /// a plane along an axis of the work plane the text stands on, and no other dimension places the text along that axis.
-        /// The text moves nothing else, so the dimension holds nothing of the shape. Any other dimension to the text is refused
-        /// where it is measured.</summary>
-        private bool OnlyPlacesHiddenText(FamilyDimensionRecord dimension)
+        /// <summary>Whether the dimension only places an element nothing else hangs from, a model text no type shows or a connector
+        /// on a reference plane: unlabelled, it measures from the element to a plane along an axis the element is free to move
+        /// along (<see cref="MovesAlong"/>), and no other dimension places the element along that axis. The element moves nothing
+        /// else, so the dimension holds nothing of the shape. Any other dimension to it is refused where it is measured.</summary>
+        private bool OnlyPlacesLooseElement(FamilyDimensionRecord dimension)
         {
-            if (records.HiddenTexts is not { } texts || dimension.References is not [var first, var second]
-                || texts.ContainsKey(first.ElementId) == texts.ContainsKey(second.ElementId)
+            if (dimension.References is not [var first, var second] || IsLoose(first.ElementId) == IsLoose(second.ElementId)
                 || !dimension.HasKnownFlags || dimension.IsEquality || dimension.ParameterIds.Any(parameter => parameter != -1)
                 || AxisOf(dimension.Axis) is not int axis) return false;
-            var (text, plane) = texts.ContainsKey(first.ElementId) ? (first.ElementId, second.ElementId) : (second.ElementId, first.ElementId);
-            return !texts[text].Pinned && _planes.ContainsKey(plane) && Math.Abs(texts[text].Normal[axis]) <= Tolerance
-                && records.Dimensions.Count(other =>
-                    other.References.Any(reference => reference.ElementId == text) && AxisOf(other.Axis) == axis) == 1;
+            var (loose, plane) = IsLoose(first.ElementId) ? (first, second.ElementId) : (second, first.ElementId);
+            if (!MovesAlong(loose, axis) || !_planes.ContainsKey(plane) || records.Dimensions.Count(other =>
+                    other.References.Any(reference => reference.ElementId == loose.ElementId) && AxisOf(other.Axis) == axis) != 1)
+                return false;
+            _placedLoose.Add((loose.ElementId, plane));
+            return true;
+        }
+
+        private bool IsLoose(int element) =>
+            records.HiddenTexts?.ContainsKey(element) == true || records.Connectors?.ContainsKey(element) == true;
+
+        /// <summary>Whether what the reference names moves freely along the axis: an unpinned text along an axis of its work plane,
+        /// an unpinned connector by one of its own planes that faces along the axis, in the plane it stands on.</summary>
+        private bool MovesAlong(FamilyReference reference, int axis)
+        {
+            if (records.HiddenTexts?.GetValueOrDefault(reference.ElementId) is { } text)
+                return !text.Pinned && Math.Abs(text.Normal[axis]) <= Tolerance;
+            var connector = records.Connectors![reference.ElementId];
+            return !connector.Pinned && reference.SubTag == -1 && connector.CentrePlanes.TryGetValue(reference.GeometryTag, out var normal)
+                && Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance
+                && _planes.TryGetValue(connector.Host, out var host) && host.Normal.Length == 3 && Math.Abs(host.Normal[axis]) <= Tolerance;
         }
 
         private int[] Measured(FamilyDimensionRecord dimension)
@@ -1963,6 +1981,10 @@ internal static class FamilyModelBuilder
         // no such element: what moves one against the other is not computed.
         private void Anchor(IEnumerable<int> shown)
         {
+            // A loose element counts among the elements of the plane a left-out dimension places it on: older than what holds
+            // the group otherwise, it would hold that plane, which is not computed.
+            foreach (var (element, plane) in _placedLoose)
+                if (_keys.TryGetValue(("datum", plane), out int datum)) _nodes[Root(datum)].Elements.Add(element);
             var parent = new Dictionary<int, int>();
             int Find(int node) => FindGroup(parent, node);
             foreach (var equation in _equations)

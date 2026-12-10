@@ -184,6 +184,10 @@ internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<F
 /// <summary>A model text: the normal of the work plane it stands on, and whether it is pinned (Element.m_locked).</summary>
 internal sealed record FamilyTextRecord(double[] Normal, bool Pinned);
 
+/// <summary>A connector on a reference plane, bound to no loop of edges: the plane, the normals of its own planes through its
+/// centre by geometry tag (ConnectorElem faces), and whether it is pinned (Element.m_locked).</summary>
+internal sealed record FamilyConnectorRecord(int Host, IReadOnlyDictionary<int, double[]> CentrePlanes, bool Pinned);
+
 /// <summary>What the records of a family say about the placing of its forms, as plain values.
 /// <c>UnsupportedContent</c> names what is shown and cannot be recomputed. <c>FormulaParameterIds</c> are the parameters a
 /// formula or a measurement sets: the value a type stores for one is the value it has, so it is used as stored.
@@ -214,4 +218,7 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>The model texts no type shows that a dimension names. Null when that is not read.</summary>
     public IReadOnlyDictionary<int, FamilyTextRecord>? HiddenTexts { get; init; }
+
+    /// <summary>The connectors on reference planes that a dimension names. Null when that is not read.</summary>
+    public IReadOnlyDictionary<int, FamilyConnectorRecord>? Connectors { get; init; }
 }

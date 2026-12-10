@@ -14,6 +14,13 @@ API between minor releases.
   some type still refuses its computed types. An unlabelled dimension or alignment from a plane to unpinned model text no
   type shows, the only one that places the text along that axis and along an axis of the text's work plane, no longer
   refuses the types: the text moves nothing else. Any other dimension to model text is refused as before.
+- The types of a family no longer refuse an unlabelled dimension or alignment from a plane to one of the two planes of a
+  connector (`ConnectorElem`) through its centre, when the connector stands on a reference plane, is bound to no loop of
+  edges, is not pinned, and the dimension measures along the way that plane of the connector faces, in the reference plane,
+  and is the only one that places the connector along that axis: the connector follows the plane and moves nothing else.
+  Any other dimension to a connector, including one to a connector on a face or on an edge loop, is refused as before. A
+  connector or hidden model text placed this way that is older than the centre or origin plane holding the plane it is
+  placed on would hold that plane instead: such a family is refused as `unverified-anchor`.
 - The types of a family compute an arc of an extrusion or revolution profile that turns no whole quarters, such as a
   chamfer or a segment of a circle cut by lines. An end the sketch holds at its angle stays at that angle from the
   centre. Any other end is where the circle meets the line or plane that holds it, on the side of the centre where the
