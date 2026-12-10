@@ -1046,6 +1046,25 @@ public class SheetComposerTests
         }
     }
 
+    /// <summary>Sheet S101 of the structural sample saved by a later release, read in the Revit 2022 layout, prints the spot
+    /// coordinate of its Level 2 plan with the values the Revit 2022 file prints: the values are formatted by the file's own
+    /// units element, as for that file.</summary>
+    [SkippableTheory]
+    [InlineData("2024")]
+    [InlineData("2026")]
+    public void Render_SpotCoordinateOfALaterReleasePrintsItsFormattedValues(string release)
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative(Path.Combine(release, "rstbasicsampleproject.rvt")),
+            new RvtReaderOptions { R22Layout = true });
+        var sheet = Assert.Single(SheetComposer.Sheets(document), sheet => sheet.Number == "S101");
+        var page = Assert.Single(SheetComposer.RenderSheets(document, [sheet.SheetId]).Pages);
+        if (page.Owner.Font is not { } font) throw new SkipException("A PDF font is required.");
+        string Shown(string value) => $"<{string.Concat(value.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)))}> Tj";
+
+        Assert.Contains(Shown("N 2799"), page.Content);
+        Assert.Contains(Shown("E 13062"), page.Content);
+    }
+
     [SkippableFact]
     public void Render_CenteredNoteMaskCoversOnlyTheLaidOutText()
     {
