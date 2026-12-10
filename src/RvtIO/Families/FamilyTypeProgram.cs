@@ -268,7 +268,6 @@ internal static class FamilyTypeProgram
                     json.WriteNumber("source", equation.SourceElementId);
                     json.WriteBoolean("weak", equation.IsWeak);
                     json.WriteBoolean("offset", equation.IsOffset);
-                    json.WriteBoolean("mayBeEmpty", equation.MayBeEmpty);
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();

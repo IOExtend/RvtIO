@@ -50,7 +50,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
     [InlineData(typeof(FamilyVariable), "Anchored Stored")]
-    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MayBeEmpty ParameterId Sign SourceElementId Terms")]
+    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak ParameterId Sign SourceElementId Terms")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
     [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
@@ -419,6 +419,16 @@ public class FamilyTypeProgramTests
         var codes = AssertSame(Prepared(SyntheticSweep.Built(loose)), Angled(Math.PI / 4), Angled(Math.PI / 3));
 
         Assert.Equal(["", "unverified-anchor"], codes);
+    }
+
+    [SkippableFact]
+    public void ALabelledDimensionOfNoLengthIsComputedAsInCSharp()
+    {
+        const long Apron = 102;
+        var codes = AssertSame(Prepared(Model(SyntheticFamily.RaisedApron(Apron))), [(Width, 3), (Height, 2), (Apron, 0.5)],
+            [(Width, 3), (Height, 2), (Apron, 0)], [(Width, 3), (Height, 2), (Apron, -0.5)]);
+
+        Assert.Equal(["", "", "degenerate-geometry"], codes);
     }
 
     // The width of a box whose X group nothing of a checked kind holds is also locked at the saved one: another width contradicts

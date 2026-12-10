@@ -5,8 +5,8 @@ namespace RvtIO.Families;
 /// <summary>
 /// Whether the profiles of solved variable values still describe the forms of the family: every segment keeps a length
 /// and its direction, segments meet only where consecutive ones of a loop share a corner, every loop stays inside the
-/// loops it was inside, an extrusion ends above its start, and a labelled dimension is more than zero, or not less
-/// where the family itself is saved with none.
+/// loops it was inside, an extrusion ends above its start, and a labelled dimension is not below zero: Revit saves labelled
+/// dimensions of no length, and what one collapses is refused by these checks of the forms.
 /// </summary>
 internal static class FamilyContourChecks
 {
@@ -17,7 +17,7 @@ internal static class FamilyContourChecks
     {
         foreach (var equation in model.Equations)
             if (!equation.IsOffset && equation.ParameterId is long parameter && values.TryGetValue(parameter, out double value)
-                && !(value > Tolerance || equation.MayBeEmpty && value >= -Tolerance))
+                && !(value >= -Tolerance))
                 return Refused(parameter);
         var stored = model.Variables.Select(variable => variable.Stored).ToArray();
         foreach (var extrusion in model.Extrusions)

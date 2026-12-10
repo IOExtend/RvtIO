@@ -30,9 +30,8 @@ API between minor releases.
   A type that moves one of them, or changes the radius or angle of an arc of a sweep path that starts in the group, is
   refused as `unverified-anchor` as before; one whose values contradict each other is refused as `inconsistent` first. Such
   a group of a profile family a sweep is drawn with stays where the host's saved type has it. The page computes the same.
-  A family whose types differ in nothing that
-  shapes it takes the shape the file stores also where its relations, which no longer refuse, do not compute the saved
-  type.
+  A family whose types differ in nothing that shapes it takes the shape the file stores also where its relations, which
+  no longer refuse, do not compute the saved type.
 - Such a dimension from a connector or from hidden model text may also end at a whole straight line across the axis it
   measures along, when the line is older than the connector or text, not only at a plane: what is younger than the line
   cannot hold the place of the line. A dimension to the end of a line, along a line, or to a line younger than what it
@@ -167,6 +166,9 @@ API between minor releases.
   visibility is still taken only when every member takes it too.
 - The types of a family read the structural material (`STRUCTURAL_MATERIAL_PARAM`) of each type as an element id; it was
   read without a value, and the types whose forms take it were refused as `underdetermined`.
+- A type may give a labelled dimension no length also where the family is saved with one: Revit saves labelled dimensions
+  of no length. Such a type was refused as `degenerate-geometry`; a form it collapses or turns inside out still is, and
+  so is a labelled length below zero. The page computes the same.
 
 ### Fixed
 

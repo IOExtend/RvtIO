@@ -117,8 +117,8 @@ public class FamilyModelBuilderTests
         Assert.Equal((0, 5), (start, end));
     }
 
-    // The parameter of an extrusion end is an offset from the sketch plane: zero or below is a valid place for it, while
-    // the same value of a labelled dimension would collapse a segment.
+    // The parameter of an extrusion end is an offset from the sketch plane: zero or below is a valid place for it, while a
+    // labelled dimension is no length below zero.
     [Theory]
     [InlineData(0)]
     [InlineData(-0.5)]
@@ -137,7 +137,7 @@ public class FamilyModelBuilderTests
     }
 
     // A dimension runs along its axis from each reference to the next: the only thing that tells which way a segment the
-    // file saves without a length grows. The family is saved so, which is why a type may give that segment none.
+    // file saves without a length grows.
     [Theory]
     [InlineData(1)]
     [InlineData(-1)]
@@ -154,6 +154,28 @@ public class FamilyModelBuilderTests
             Assert.Null(solution.Refusal);
             Assert.Equal(apron * way, solution.Positions![model.Extrusions[0].Start], 1e-12);
             Assert.Equal(code, FamilyContourChecks.Check(model, solution.Positions!, values)?.Code);
+        }
+    }
+
+    // Revit saves labelled dimensions of no length, so a type may give one none where the file has one; what that collapses
+    // is refused by the forms, and a length below zero is none Revit takes.
+    [Fact]
+    public void ASegmentSavedWithALengthMayHaveNoneInAType()
+    {
+        const long Apron = 102;
+        var model = Model(SyntheticFamily.RaisedApron(Apron));
+
+        // The label refuses a length below zero; the extrusion refuses an end that meets its start.
+        foreach (var (value, refused) in new (double, long?)[] { (0.5, null), (0, null), (-0.5, Apron), (2, SyntheticFamily.Extrusion) })
+        {
+            var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Apron] = value };
+            var solution = FamilySolver.Solve(model, values);
+
+            Assert.Null(solution.Refusal);
+            Assert.Equal(value, solution.Positions![model.Extrusions[0].Start], 1e-12);
+            var refusal = FamilyContourChecks.Check(model, solution.Positions!, values);
+            Assert.Equal(refused is { } id ? FormattableString.Invariant($"degenerate-geometry {id}") : null,
+                refusal is null ? null : $"{refusal.Code} {refusal.Detail}");
         }
     }
 
@@ -1055,6 +1077,17 @@ internal static class SyntheticFamily
         return (leaf with { Planes = [.. leaf.Planes, new(9, "RefPlane", 12, [0, 0, 0], [0, 0, 1])] })
             .Add(Linear(35, 2, 8, [(7, 0, -1), (9, 0, -1)], [0], [parameter], [0]) with { Axis = [0, 0, way] })
             .Add(Alignment(36, 2, (9, 0, -1), (Extrusion, 1, -1)));
+    }
+
+    /// <summary>The <see cref="Apron"/> saved half a foot above the level.</summary>
+    public static FamilyRecords RaisedApron(long parameter)
+    {
+        var apron = Apron(parameter, 1);
+        return (apron with
+        {
+            Planes = [.. apron.Planes.Select(plane => plane.ElementId == 9 ? plane with { Origin = [0, 0, 0.5] } : plane)],
+            Dimensions = [.. apron.Dimensions.Select(d => d.Id == 35 ? d with { SegmentValues = [0.5] } : d)],
+        }).WithExtrusion(extrusion => extrusion with { Start = 0.5 });
     }
 
     public static FamilyRecords Without(this FamilyRecords records, int dimension) =>

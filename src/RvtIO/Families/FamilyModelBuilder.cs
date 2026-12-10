@@ -102,7 +102,7 @@ internal static class FamilyModelBuilder
         private sealed record ArcShape(int Way, int Quarters, (int U, int V) StartDirection, (int U, int V) EndDirection);
 
         private sealed record Equation(List<(int Node, int Coefficient)> Terms, long? Parameter, int Sign, double Constant,
-            int Source, bool IsWeak, bool IsOffset = false, bool MayBeEmpty = false, bool IsAssumed = false);
+            int Source, bool IsWeak, bool IsOffset = false, bool IsAssumed = false);
 
         // The ends of arcs that the sketch holds at no angle, of a circle drawn as several arcs.
         private readonly HashSet<(int Line, int End)> _unheldEnds = [];
@@ -1915,9 +1915,9 @@ internal static class FamilyModelBuilder
             // 1 or -1 for the way segment i runs along the axis. The axis of a dimension points from each reference to the
             // next, which still tells the way of a segment saved without a length.
             int Way(int i) => Math.Sign(Empty(i) ? dimension.Axis[AxisOf(dimension.Axis)!.Value] : Stored(i + 1) - Stored(i));
-            void Hold(long? parameter, int sign, double constant, bool weak, (int Node, int Coefficient)[] terms, bool mayBeEmpty = false)
+            void Hold(long? parameter, int sign, double constant, bool weak, (int Node, int Coefficient)[] terms)
             {
-                _equations.Add(new([.. terms], parameter, sign, constant, dimension.Id, weak, MayBeEmpty: mayBeEmpty));
+                _equations.Add(new([.. terms], parameter, sign, constant, dimension.Id, weak));
                 if (!weak) _heldCaps.UnionWith(terms.Select(term => Root(term.Node)));
             }
 
@@ -1937,7 +1937,7 @@ internal static class FamilyModelBuilder
                 double value = dimension.IsAlignment ? 0
                     : (Stored(i + 1) < Stored(i) ? -1 : 1) * Math.Abs(dimension.SegmentValues[i]);
                 if (dimension.ParameterIds[i] is var parameter && parameter != -1)
-                    Hold(parameter, Way(i), 0, false, length, Empty(i));
+                    Hold(parameter, Way(i), 0, false, length);
                 else if (dimension.SegmentFlags[i] == FamilyRules.LockedSegmentFlag) Hold(null, 1, value, false, length);
                 else if (!dimension.DrivenSegments.Contains(i)) Hold(null, 1, value, true, length);
             }
@@ -2056,7 +2056,7 @@ internal static class FamilyModelBuilder
             }
             var equations = _equations.Select(e => new FamilyEquation(
                 [.. e.Terms.Select(term => new FamilyTerm(Variable(term.Node), term.Coefficient))],
-                e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, e.MayBeEmpty)).ToList();
+                e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset)).ToList();
 
             // An arc of a profile in the plane square to the axis, run from its end when the loop runs it that way. One of any turn
             // runs between the corners of the loop (Quarters 0).

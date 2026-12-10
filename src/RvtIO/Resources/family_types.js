@@ -647,8 +647,7 @@
   const check = (model, positions, values) => {
     for (const equation of model.equations) {
       if (!equation.offset && equation.parameter !== null && values.has(equation.parameter)
-        && !(values.get(equation.parameter) > TOLERANCE
-          || equation.mayBeEmpty && values.get(equation.parameter) >= -TOLERANCE)) {
+        && !(values.get(equation.parameter) >= -TOLERANCE)) {
         return refusal('degenerate-geometry', equation.parameter);
       }
     }

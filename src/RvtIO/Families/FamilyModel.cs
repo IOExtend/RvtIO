@@ -9,11 +9,11 @@ internal readonly record struct FamilyTerm(int Variable, int Coefficient);
 /// Σ Coefficient·variable = <c>Sign</c>·the value of <c>ParameterId</c> when it is set, otherwise <c>Constant</c>.
 /// <c>SourceElementId</c> is the record of the family the relation comes from. A weak relation, from an unlocked dimension,
 /// holds only what the others leave free. An offset relation places an end of an extrusion from its sketch plane: its
-/// parameter may be zero or below, where a labelled dimension has to be above zero; so does an angle that its label holds.
-/// A segment the family is saved without a length of may have none in a type, but not less.
+/// parameter may be below zero, where a labelled dimension may have no length but not less; so may an angle that its label
+/// holds.
 /// </summary>
 internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
-    int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MayBeEmpty = false);
+    int SourceElementId, bool IsWeak = false, bool IsOffset = false);
 
 /// <summary>The variables of a profile vertex; the component along the axis of its extrusion is not used.</summary>
 internal readonly record struct FamilyVertex(int X, int Y, int Z);
