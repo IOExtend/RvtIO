@@ -181,6 +181,9 @@ internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<F
     public IReadOnlyDictionary<long, double> Values { get; init; } = new Dictionary<long, double>();
 }
 
+/// <summary>A model text: the normal of the work plane it stands on, and whether it is pinned (Element.m_locked).</summary>
+internal sealed record FamilyTextRecord(double[] Normal, bool Pinned);
+
 /// <summary>What the records of a family say about the placing of its forms, as plain values.
 /// <c>UnsupportedContent</c> names what is shown and cannot be recomputed. <c>FormulaParameterIds</c> are the parameters a
 /// formula or a measurement sets: the value a type stores for one is the value it has, so it is used as stored.
@@ -208,4 +211,7 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>Whether the family has an array of elements.</summary>
     public bool HasArrays { get; init; }
+
+    /// <summary>The model texts no type shows that a dimension names. Null when that is not read.</summary>
+    public IReadOnlyDictionary<int, FamilyTextRecord>? HiddenTexts { get; init; }
 }

@@ -225,7 +225,7 @@ internal static class FamilyModelBuilder
             HoldAngles();
             var dimensions = records.Dimensions
                 .Where(dimension => !dimension.References.Any(reference => _apartLines.Contains(reference.ElementId))
-                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension))
+                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesHiddenText(dimension))
                 .Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
             Join();
             RelateArcs(axes, turns);
@@ -1000,6 +1000,22 @@ internal static class FamilyModelBuilder
                 .Select(reference => (FamilyReference?)reference).FirstOrDefault();
             if (icon == null) return false;
             return dimension.OnlyShows ? true : throw Unrecognized($"reference of {Text(dimension.Id)} to element {icon.Value.ElementId}");
+        }
+
+        /// <summary>Whether the dimension only places a model text no type shows: unlabelled, it measures from the unpinned text to
+        /// a plane along an axis of the work plane the text stands on, and no other dimension places the text along that axis.
+        /// The text moves nothing else, so the dimension holds nothing of the shape. Any other dimension to the text is refused
+        /// where it is measured.</summary>
+        private bool OnlyPlacesHiddenText(FamilyDimensionRecord dimension)
+        {
+            if (records.HiddenTexts is not { } texts || dimension.References is not [var first, var second]
+                || texts.ContainsKey(first.ElementId) == texts.ContainsKey(second.ElementId)
+                || !dimension.HasKnownFlags || dimension.IsEquality || dimension.ParameterIds.Any(parameter => parameter != -1)
+                || AxisOf(dimension.Axis) is not int axis) return false;
+            var (text, plane) = texts.ContainsKey(first.ElementId) ? (first.ElementId, second.ElementId) : (second.ElementId, first.ElementId);
+            return !texts[text].Pinned && _planes.ContainsKey(plane) && Math.Abs(texts[text].Normal[axis]) <= Tolerance
+                && records.Dimensions.Count(other =>
+                    other.References.Any(reference => reference.ElementId == text) && AxisOf(other.Axis) == axis) == 1;
         }
 
         private int[] Measured(FamilyDimensionRecord dimension)

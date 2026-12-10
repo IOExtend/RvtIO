@@ -701,6 +701,54 @@ public class FamilyModelBuilderTests
         Assert.Equal((200L, 201L), (model.Extrusions[0].MaterialParameterId, model.Extrusions[0].VisibilityParameterId));
     }
 
+    // A model text no type shows stands on its work plane (here the level, normal along z) and moves nothing else. What places it
+    // along an axis of that plane, alone, holds nothing of the shape.
+    private const int Text = 60;
+
+    private static FamilyRecords WithHiddenText(params FamilyDimensionRecord[] dimensions) => WithHiddenText(false, dimensions);
+
+    private static FamilyRecords WithHiddenText(bool pinned, params FamilyDimensionRecord[] dimensions) =>
+        dimensions.Aggregate(SyntheticFamily.Leaf() with
+        {
+            HiddenTexts = new Dictionary<int, FamilyTextRecord> { [Text] = new([0, 0, 1], pinned) },
+        }, (records, dimension) => records.Add(dimension));
+
+    [Fact]
+    public void AlignmentsThatOnlyPlaceAHiddenModelTextChangeNothing()
+    {
+        var (corners, start, end) = Shape(WithHiddenText(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Text, 92, -1)),
+            SyntheticFamily.Alignment(38, 1, (Text, 73, -1), (5, 0, -1))), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    [Theory]
+    // Two along one axis hold the planes they measure from a distance apart.
+    [InlineData("two along one axis")]
+    // Along the normal of its work plane it is where that plane is.
+    [InlineData("along the normal")]
+    // A label sets a parameter.
+    [InlineData("labelled")]
+    // A text that is not listed may be shown.
+    [InlineData("not listed")]
+    // A pinned text holds what is aligned to it.
+    [InlineData("pinned")]
+    // What a line end is locked to places that end.
+    [InlineData("to a line")]
+    public void ADimensionThatDoesMoreThanPlaceAHiddenModelTextIsUnrecognized(string placing) =>
+        AssertRefused(placing switch
+        {
+            "two along one axis" => WithHiddenText(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Text, 92, -1)),
+                SyntheticFamily.Alignment(38, 0, (Text, 92, -1), (3, 0, -1))),
+            "along the normal" => WithHiddenText(SyntheticFamily.Alignment(37, 2, (8, 0, -1), (Text, 92, -1))),
+            "labelled" => WithHiddenText(SyntheticFamily.Linear(37, 0, 8, [(2, 0, -1), (Text, 92, -1)], [0], [Width], [3])),
+            "pinned" => WithHiddenText(true, SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Text, 92, -1))),
+            "to a line" => WithHiddenText(SyntheticFamily.Alignment(37, 0, (41, 0, 0), (Text, 92, -1))),
+            _ => SyntheticFamily.Leaf().Add(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Text, 92, -1))),
+        }, "unrecognized-reference", $"element {Text}");
+
     [SkippableFact]
     public void EveryPrivateFamilyBuildsOrRefuses()
     {

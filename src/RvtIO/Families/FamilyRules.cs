@@ -45,7 +45,10 @@ internal static class FamilyRules
 
     /// <summary>The other classes whose elements have a shape of their own: imported drawings, model text, free forms and
     /// direct shapes. A record of one that no element is listed for keeps its document from being taken to draw nothing.</summary>
-    internal static readonly string[] OtherShapeClasses = [ImportClass, "Text3dElem", "FreeFormElement", "DirectShape"];
+    internal static readonly string[] OtherShapeClasses = [ImportClass, TextClass, "FreeFormElement", "DirectShape"];
+
+    /// <summary>The class of model text: letters cut from a solid, standing on a work plane.</summary>
+    internal const string TextClass = "Text3dElem";
 
     /// <summary>The values of Dimension.m_flags, of a linear dimension or of an alignment, that occur in families whose
     /// relations were checked against Revit 2022; any other value is not recognised.</summary>

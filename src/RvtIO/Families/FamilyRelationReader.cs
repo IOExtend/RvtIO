@@ -373,6 +373,7 @@ internal static class FamilyRelationReader
             {
                 UsedParameters = UsedParameters(references),
                 HasArrays = _own.Values.Any(record => TfClassNames.IsSubclassOf(record.ClassName, "BaseArray")),
+                HiddenTexts = HiddenTexts(facts, dimensions),
             };
         }
 
@@ -536,10 +537,39 @@ internal static class FamilyRelationReader
         {
             var plane = Own(host, $"host of instance {instance.Key}");
             if (plane.ClassName != "SketchPlane") throw new Unread($"host {host} of instance {instance.Key}");
+            var normal = Normal(plane);
+            return (Follows(plane), normal);
+        }
+
+        // The third axis of the frame of a sketch plane. A frame whose third column and third row differ is not read: no work
+        // plane has been checked against that.
+        private static double[] Normal(Record plane)
+        {
             var (column, row) = Frame(plane);
             if (Enumerable.Range(0, 3).Any(i => Math.Abs(Math.Abs(column[i]) - Math.Abs(row[i])) > 1e-9))
-                throw new Unread($"frame of work plane {host}");
-            return (Follows(plane), column);
+                throw new Unread($"frame of work plane {plane.Key}");
+            return column;
+        }
+
+        /// <summary>The model texts no type shows that a dimension names (<see cref="FamilyRecords.HiddenTexts"/>).</summary>
+        private Dictionary<int, FamilyTextRecord> HiddenTexts(IEnumerable<FamilyElementFacts> facts,
+            IReadOnlyList<FamilyDimensionRecord> dimensions)
+        {
+            var named = dimensions.SelectMany(dimension => dimension.References).Select(reference => reference.ElementId).ToHashSet();
+            var texts = new Dictionary<int, FamilyTextRecord>();
+            foreach (var fact in facts.Where(fact => fact is { ClassName: FamilyRules.TextClass, ShownInFine: false } && named.Contains(fact.ElementId)))
+            {
+                try
+                {
+                    var text = Own(fact.ElementId, "record of model text");
+                    int host = Referenced(text.Integer("Text3dElem.m_hostId"));
+                    var plane = Own(host, $"host of model text {fact.ElementId}");
+                    if (plane.ClassName != "SketchPlane") throw new Unread($"host {host} of model text {fact.ElementId}");
+                    texts.Add(fact.ElementId, new(Normal(plane), text.Integer("Element.m_locked") != 0));
+                }
+                catch (Unread unread) { _unsupported.Add(unread.Message); }
+            }
+            return texts;
         }
 
         /// <summary>The third column and the third row of the frame of a sketch plane. The column is the way the plane faces: the

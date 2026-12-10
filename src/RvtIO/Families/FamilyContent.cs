@@ -32,9 +32,9 @@ internal static class FamilyContent
     {
         if (facts.DrawsNothing || facts.DrawnInViewsOnly || FamilyRules.IsNeverShown(facts.ClassName))
             return (FamilyContentKind.Excluded, null);
-        // An element that only places forms adds nothing: each of those is classified itself. An imported drawing is geometry of
-        // its own, shown and hidden as a form is.
-        if (!facts.IsForm && facts.ClassName != FamilyRules.ImportClass)
+        // An element that only places forms adds nothing: each of those is classified itself. An imported drawing and a model text
+        // are geometry of their own, shown and hidden as a form is.
+        if (!facts.IsForm && facts.ClassName is not (FamilyRules.ImportClass or FamilyRules.TextClass))
             return facts.HasGeometry && !facts.PlacesOwnFormsOnly ? (FamilyContentKind.Gap, UnknownGeometryGap) : (FamilyContentKind.Excluded, null);
         // A void is never shown. The faces of the forms it cuts are stored uncut: the combination of both holds the shape.
         if (facts.Cutting) return (FamilyContentKind.Excluded, null);

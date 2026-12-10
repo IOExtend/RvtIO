@@ -29,6 +29,11 @@ public sealed class FamilyContentTests
     [InlineData("ImportInstance", false, true, false, true, false, "Shown", null)]
     [InlineData("ImportInstance", false, true, false, true, true, "Hidden", null)]
     [InlineData("MasterImportSymbol", false, true, false, null, null, "Excluded", null)]
+    // Model text likewise.
+    [InlineData("Text3dElem", false, true, false, true, false, "Shown", null)]
+    [InlineData("Text3dElem", false, true, false, false, false, "Excluded", null)]
+    [InlineData("Text3dElem", false, true, false, true, true, "Hidden", null)]
+    [InlineData("Text3dElem", false, false, false, true, false, "Gap", "missing-geometry")]
     public void ContentIsClassified(string className, bool isForm, bool hasGeometry, bool cutting, bool? shownInFine,
         bool? hidden, string kind, string? gap)
     {

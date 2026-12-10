@@ -8,6 +8,12 @@ API between minor releases.
 
 ### Added
 
+- The meshes and the scene of a family file show and hide model text (`Text3dElem`) as its settings say, as they do an
+  imported drawing: text shown at the Fine detail level is drawn, text that is not is left out. Model text made the shape
+  incomplete before (`unknown-geometry`), which refused every computed type of the family. A family that shows model text in
+  some type still refuses its computed types. An unlabelled dimension or alignment from a plane to unpinned model text no
+  type shows, the only one that places the text along that axis and along an axis of the text's work plane, no longer
+  refuses the types: the text moves nothing else. Any other dimension to model text is refused as before.
 - The types of a family compute an arc of an extrusion or revolution profile that turns no whole quarters, such as a
   chamfer or a segment of a circle cut by lines. An end the sketch holds at its angle stays at that angle from the
   centre. Any other end is where the circle meets the line or plane that holds it, on the side of the centre where the
