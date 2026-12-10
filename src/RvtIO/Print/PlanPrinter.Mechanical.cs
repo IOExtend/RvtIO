@@ -134,6 +134,10 @@ public static partial class PlanPrinter
                             (start[0] + dx * high) * FeetToMillimetres, (start[1] + dy * high) * FeetToMillimetres, width, color);
                     }
                 }
+                // A duct seen end on has no line in the plan: it shows its rise or drop symbol instead.
+                if (category == (int)BuiltInCategory.OST_DuctCurves && strokes is [var riser]
+                    && Math.Abs(riser.End[0] - riser.Start[0]) + Math.Abs(riser.End[1] - riser.Start[1]) <= 1e-9)
+                    DrawRiseDrop(element, Math.Min(riser.Start[2], riser.End[2]), Math.Max(riser.Start[2], riser.End[2]));
                 continue;
             }
 
@@ -152,12 +156,54 @@ public static partial class PlanPrinter
                 Draw(edge.X1, edge.Y1, edge.X2, edge.Y2, pen, ink);
         }
 
-        void Draw(double x0, double y0, double x1, double y1, double width, PdfColor ink)
+        // The outline of the top of the duct and the diagonals its system type names, in the style of the rise and drop
+        // symbol where the cut plane passes through the duct and of the drop symbol where it does not.
+        void DrawRiseDrop(Element duct, double low, double high)
         {
-            if (Math.Abs(x1 - x0) + Math.Abs(y1 - y0) > 1e-6
+            if (high < range.Bottom || low > range.Top) return;
+            int symbolCategory = low < range.Cut && high > range.Cut
+                ? (int)BuiltInCategory.OST_DuctCurvesRiseDrop : (int)BuiltInCategory.OST_DuctCurvesDrop;
+            if (hiddenCategories?.Contains(symbolCategory) == true
+                || duct.Geometry?.Faces.Where(face => face is
+                        { PlaneSurface: true, OuterVertices.Count: 4, InnerLoops: not { Count: > 0 },
+                            InnerVertices: not { Count: > 0 } }
+                        && face.Normal[2] > 1 - 1e-7).Take(2).ToArray() is not [var top])
+                return;
+            var corners = top.OuterVertices!.Select(point => (X: point[0] * FeetToMillimetres,
+                Y: point[1] * FeetToMillimetres)).ToArray();
+            double left = corners.Min(point => point.X), right = corners.Max(point => point.X);
+            double bottom = corners.Min(point => point.Y), upper = corners.Max(point => point.Y);
+            // shortcut: a duct turned in plan is left without a symbol until the corners its diagonals join are known.
+            if (!(right - left > 1e-6 && upper - bottom > 1e-6)
+                || !HasCorner(left, bottom) || !HasCorner(left, upper) || !HasCorner(right, bottom) || !HasCorner(right, upper))
+                return;
+            var style = document.RawData.GraphicsStylePens?.FirstOrDefault(entry => entry.Value is
+                { OwnerId: -1, GStyleType: 1 } && entry.Value.CategoryId == symbolCategory);
+            var (width, ink) = Pen(symbolCategory, style?.Key ?? 0);
+            double[]? dashes = style is { } found && LinePatterns.TryGetPatternDashes(document, found.Value.LinePatternId,
+                out var pattern) ? pattern : null;
+            Draw(left, bottom, right, bottom, width, ink, dashes);
+            Draw(right, bottom, right, upper, width, ink, dashes);
+            Draw(right, upper, left, upper, width, ink, dashes);
+            Draw(left, upper, left, bottom, width, ink, dashes);
+            var (slash, backslash) = ElevationPrinter.RiseDropDiagonals(document, duct, tray: false);
+            if (slash) Draw(left, bottom, right, upper, width, ink, dashes);
+            if (backslash) Draw(right, bottom, left, upper, width, ink, dashes);
+
+            bool HasCorner(double x, double y) =>
+                corners.Any(point => Math.Abs(point.X - x) <= 1e-6 && Math.Abs(point.Y - y) <= 1e-6);
+        }
+
+        void Draw(double x0, double y0, double x1, double y1, double width, PdfColor ink, double[]? dashes = null)
+        {
+            if (!(Math.Abs(x1 - x0) + Math.Abs(y1 - y0) > 1e-6
                 && ElevationPrinter.ClipSegment(x0, y0, x1, y1, box.X0, box.Y0, box.X1, box.Y1,
-                    out x0, out y0, out x1, out y1))
-                page.DrawLine(X(x0), Y(y0), X(x1), Y(y1), width, ink);
+                    out x0, out y0, out x1, out y1)))
+                return;
+            if (dashes != null)
+                page.SetDashPoints(LinePatterns.FitEndpointDashes(double.Hypot(x1 - x0, y1 - y0) / scale * 72 / 25.4, dashes));
+            page.DrawLine(X(x0), Y(y0), X(x1), Y(y1), width, ink);
+            if (dashes != null) page.ResetDash();
         }
 
         (double Width, PdfColor Color) Pen(int category, int styleId)

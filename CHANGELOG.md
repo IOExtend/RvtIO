@@ -13,8 +13,13 @@ API between minor releases.
   line style of Mechanical Settings (Hidden Line), as Revit does. They were left out. The reader takes these settings
   from the file (`MEPHiddenLineSettingsElem`). Where anything else hides such a part, it stays hidden. Where such a
   part passes from sight behind the outline of another duct or pipe, the hidden line stops the inside gap of the
-  settings short of that outline and the visible line the outside gap, as Revit does. The hidden facet edges of round
-  bodies, the single-line gap and hidden lines in plans are not drawn yet.
+  settings short of that outline and the visible line the outside gap, as Revit does. The rise or drop symbol of a
+  duct seen end on behind an air terminal or another duct or pipe is a hidden line too; it was left out. The hidden
+  facet edges of round bodies, the single-line gap and hidden lines in plans are not drawn yet.
+- Print the rise or drop symbol of an upright duct on a Coarse mechanical plan: the outline of its top face with the
+  slash, backslash or cross of its system type, in the pen and line pattern of the Rise / Drop subcategory of ducts
+  where the cut plane passes through it and of the Drop subcategory where it lies wholly under or over the cut plane.
+  It was left out. Its grey fill and the lines of other ducts that it hides are not drawn yet.
 - Print spot coordinates on plans: the symbol of their type at the end of the shoulder, the leader with its filled
   arrowhead, and the north and east values Revit saved, each after its indicator. They were left out. A spot
   coordinate whose shoulder runs to the left, or whose text shows an elevation, lies below the shoulder or turns with

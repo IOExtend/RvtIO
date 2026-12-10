@@ -4762,8 +4762,10 @@ public static partial class ElevationPrinter
             var analyticFaces = analyticEdgeFaces?.GetValueOrDefault(edge);
             double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1, length = Math.Sqrt(dx * dx + dy * dy);
             var source = edge.FaceA >= 0 ? faceOccluders[edge.FaceA] : default;
-            // A duct or pipe that another one hides is drawn as a hidden line there. Its own faces only hide it.
-            int serviceOwner = serviceHiddenLines != null && !edge.IsCut && IsMepHiddenLineCategory(edge.CategoryId)
+            // A duct or pipe that another one hides is drawn as a hidden line there. Its own faces only hide it. The
+            // rise or drop symbol of a duct seen end on is the duct's.
+            int serviceOwner = serviceHiddenLines != null && !edge.IsCut && (IsMepHiddenLineCategory(edge.CategoryId)
+                    || edge.CategoryId is (int)BuiltInCategory.OST_DuctCurvesRiseDrop or (int)BuiltInCategory.OST_DuctCurvesDrop)
                 ? edge.SilhouetteOwnerId ?? source.ElementId : 0;
             // A wall end can continue below the slab that separates it from the glazed facade.
             bool wallEndBelowFloor = elevationFloorCuts is { Count: > 0 } && !edge.IsCut
@@ -4867,26 +4869,32 @@ public static partial class ElevationPrinter
                         if (Math.Min(to, end) > Math.Max(from, start))
                             hidden.AddRange(Between(byOther, Math.Max(from, start), Math.Min(to, end)));
                 // Where the edge passes from sight behind the outline of a service, the settings leave a gap before
-                // the outline and another after it, each measured square to the outline.
+                // the outline and another after it, each measured square to the side of the outline it crosses and
+                // within the stretch it belongs to.
                 var outsideGaps = new List<(double From, double To)>();
                 var insideGaps = new List<(double From, double To)>();
                 if (serviceGaps.Inside > 0 || serviceGaps.Outside > 0)
+                {
+                    var rings = serviceFaces.Select(f => faces[f].Points).ToList();
                     foreach (var (start, end) in Between(covered, 0, 1))
                         foreach (var (from, to) in hidden)
                         {
-                            if (Math.Abs(end - from) < 1e-9
-                                && CrossingSine(edge, end, serviceFaces.Select(f => faces[f].Points)) is double into)
+                            if (Math.Abs(end - from) < 1e-9)
                             {
-                                outsideGaps.Add((end - serviceGaps.Outside / (length * into), end));
-                                insideGaps.Add((from, from + serviceGaps.Inside / (length * into)));
+                                if (GapReach(edge, end, serviceGaps.Outside, rings) is { } outside)
+                                    outsideGaps.Add((Math.Max(start, end - outside.Back), end));
+                                if (GapReach(edge, from, serviceGaps.Inside, rings) is { } inside)
+                                    insideGaps.Add((from, Math.Min(to, from + inside.Ahead)));
                             }
-                            if (Math.Abs(start - to) < 1e-9
-                                && CrossingSine(edge, start, serviceFaces.Select(f => faces[f].Points)) is double outOf)
+                            if (Math.Abs(start - to) < 1e-9)
                             {
-                                outsideGaps.Add((start, start + serviceGaps.Outside / (length * outOf)));
-                                insideGaps.Add((to - serviceGaps.Inside / (length * outOf), to));
+                                if (GapReach(edge, start, serviceGaps.Outside, rings) is { } outside)
+                                    outsideGaps.Add((start, Math.Min(end, start + outside.Ahead)));
+                                if (GapReach(edge, to, serviceGaps.Inside, rings) is { } inside)
+                                    insideGaps.Add((Math.Max(from, to - inside.Back), to));
                             }
                         }
+                }
                 AddPieces(kept, edge, outsideGaps.Count > 0 ? JoinStretches(covered.Concat(outsideGaps)) : covered);
                 var gaps = JoinStretches(insideGaps);
                 foreach (var (from, to) in hidden) AddPieces(serviceHiddenLines!, edge, gaps, from, to);
