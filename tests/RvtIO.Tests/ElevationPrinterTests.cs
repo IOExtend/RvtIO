@@ -11602,29 +11602,37 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(BuiltInCategory.OST_DuctCurves, 4, 1, true, true)]
-    [InlineData(BuiltInCategory.OST_PipeCurves, 16, 2, true, true)]
-    [InlineData(BuiltInCategory.OST_DuctCurves, 8, 1, true, true)]
+    [InlineData(BuiltInCategory.OST_DuctCurves, 4, 1, true, true, false)]
+    [InlineData(BuiltInCategory.OST_PipeCurves, 16, 2, true, true, false)]
+    [InlineData(BuiltInCategory.OST_DuctCurves, 8, 1, true, true, false)]
+    // A Fine shaded electrical section draws them too.
+    [InlineData(BuiltInCategory.OST_DuctCurves, 8, 1, true, true, true)]
+    [InlineData(BuiltInCategory.OST_DuctCurves, 8, 0, true, false, true)]
     // Only another duct or pipe leaves a hidden line; anything else hides what is behind it.
-    [InlineData(BuiltInCategory.OST_GenericModel, 4, 1, true, false)]
+    [InlineData(BuiltInCategory.OST_GenericModel, 4, 1, true, false, false)]
     // An architectural view, a view without hidden lines and a document that turns them off show none.
-    [InlineData(BuiltInCategory.OST_DuctCurves, 1, 1, true, false)]
-    [InlineData(BuiltInCategory.OST_DuctCurves, 4, 0, true, false)]
-    [InlineData(BuiltInCategory.OST_DuctCurves, 4, 1, false, false)]
+    [InlineData(BuiltInCategory.OST_DuctCurves, 1, 1, true, false, false)]
+    [InlineData(BuiltInCategory.OST_DuctCurves, 4, 0, true, false, false)]
+    [InlineData(BuiltInCategory.OST_DuctCurves, 4, 1, false, false, false)]
     public void Collect_DrawsTheEdgesThatAnotherServiceHidesWithTheMepHiddenLineStyle(
-        BuiltInCategory coverCategory, int discipline, int hiddenLineMode, bool drawHiddenLines, bool hiddenLines)
+        BuiltInCategory coverCategory, int discipline, int hiddenLineMode, bool drawHiddenLines, bool hiddenLines,
+        bool shaded)
     {
         const int lineStyle = 500, hiddenStyle = 71;
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
         Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        if (shaded)
+            view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+                -5, -1, 5, 6, true) { FarClip = 5 };
         // A duct, pipe or other body in front of an air terminal that reaches out beside it.
         var cover = QuadWall(600, [[9, -3, 1], [9, 3, 1], [9, 3, 2], [9, -3, 2]], [1, 0, 0], (int)coverCategory);
         var terminal = QuadWall(601, [[8, 2, 1.25], [8, 4, 1.25], [8, 4, 1.75], [8, 2, 1.75]], [1, 0, 0],
             (int)BuiltInCategory.OST_DuctTerminal);
         var document = Document(view, cover, terminal);
         document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = hiddenLineMode };
+        if (shaded) document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 0 };
         document.RawData.MepHiddenLines = new(drawHiddenLines, lineStyle, 0, 0, 0);
         document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
         {

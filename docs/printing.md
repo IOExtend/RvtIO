@@ -828,18 +828,20 @@ seen from follows from its winding, corrected where the file winds one half the 
 lines are hidden where they pass behind other faces, by their depth along the line. A family that
 reaches past the far clip of the view is not outlined.
 A section or elevation of the Mechanical, Electrical or Plumbing discipline whose Show Hidden Lines is
-By Discipline or All draws hidden lines where the document's Mechanical Settings turn them on
-(`MEPHiddenLineSettingsElem`, class 2391: `m_drawHiddenLine`, `m_lineStyleId`). The edges and family
-lines of ducts, flexible ducts, duct fittings, accessories and air terminals, pipes, flexible pipes,
-pipe fittings and accessories are drawn with the projection style of that line style where only faces
-of another element of these categories hide them; where any other face, a stair or furniture in front
-of them too, hides them they stay hidden. The end face a section cuts through a duct, which lies in the
-section plane, hides what stands behind it without a hidden line, as the reference prints it; a pipe
-the section cuts has no such face yet. The
-rise or drop symbol at the end of a duct that a Medium or Fine section sees end on is the duct's: its
-own faces do not hide it, and where an air terminal or
-another duct or pipe in front hides it, it is a hidden line too. A facet edge without a depth along
-it, which is kept or hidden by what is in front of its middle, never becomes a hidden line. Where an
+By Discipline or All, in the Hidden Line style or Shaded with edges, draws hidden lines where the document's
+Mechanical Settings turn them on (`MEPHiddenLineSettingsElem`, class 2391: `m_drawHiddenLine`,
+`m_lineStyleId`). The edges and family lines of ducts, flexible ducts, duct fittings, accessories and
+air terminals, pipes, flexible pipes, pipe fittings and accessories are drawn with the projection style
+of that line style where only faces of another element of these categories hide them; where any other
+face, a stair or furniture in front of them too, hides them they stay hidden. The end face a section
+cuts through a duct, which lies in the section plane, hides what stands behind it without a hidden
+line, as the reference prints it; a pipe the section cuts has no such face yet. The rise or drop symbol
+at the end of a duct that a Medium or Fine section sees end on is the duct's: its own faces do not hide
+it, and where an air terminal or another duct or pipe in front hides it, it is a hidden line too. Where
+that end meets the back face of a duct in front, as an open end against a riser the section passes
+through, the reference hides the symbol without a hidden line; that case is still drawn as one. A facet
+edge without a depth along it, which is kept or hidden by what is in front of its middle, never becomes
+a hidden line. Where an
 edge passes from sight behind the outline of such a face, the hidden line keeps the inside gap of the
 settings (`m_insideGap`) away from that outline and the visible rest of the edge the outside gap
 (`m_outsideGap`), both lengths on paper measured square to the side of the outline it crosses, as
