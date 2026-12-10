@@ -418,6 +418,9 @@ API between minor releases.
 - Hold the stored fields that the parameter-list rules read as one array of numbers in each element, instead of a
   dictionary of its own. A large model kept one of these dictionaries in many of its elements after it was read, and every
   full collection of the heap in the browser went through them. The fields and their values are the same.
+- Keep the references of the elements of a scene read as they are stored while the read follows them. Two passes read
+  them through the editable list, which replaced the compact array of every element with a list for the rest of the read
+  and brought the long lists kept in scratch back into memory. The references are the same.
 
 ### Fixed
 
