@@ -100,16 +100,19 @@
       else return refusalOfIds('underdetermined', [equation.parameter]);
     }
     const pivots = new Map(); // reduced: each row holds its own pivot, with 1, and free variables
+    const reduce = (row) => {
+      for (const variable of [...row.coefficients.keys()].filter((key) => pivots.has(key))) {
+        subtract(row, pivots.get(variable), row.coefficients.get(variable));
+      }
+      return row;
+    };
     const reduced = (e) => {
       const row = { coefficients: new Map(), right: targets[e] };
       for (const [variable, coefficient] of model.equations[e].terms) {
         if (model.anchored[variable]) row.right -= coefficient * model.stored[variable];
         else addTo(row, variable, fraction(BigInt(coefficient), 1n));
       }
-      for (const variable of [...row.coefficients.keys()].filter((key) => pivots.has(key))) {
-        subtract(row, pivots.get(variable), row.coefficients.get(variable));
-      }
-      return row;
+      return reduce(row);
     };
     const hold = (row) => {
       // A row left without variables repeats or contradicts the others: the check of the equations tells which.
@@ -126,13 +129,51 @@
       pivots.set(pivot, row);
     };
 
+    const determined = (variable) => model.anchored[variable] || pivots.get(variable)?.coefficients.size === 1;
+    const valueOf = (variable) => (model.anchored[variable] ? model.stored[variable] : pivots.get(variable).right);
+    const place = (variable, value) => hold(reduce({ coefficients: new Map([[variable, fraction(1n, 1n)]]), right: value }));
+    const arcEnds = model.arcEnds ?? [];
+    // Places the ends of arcs whose circle is known and that the relations leave free on one coordinate, or on both when the
+    // sketch holds them at their angle, as long as that places more: what an end places follows it.
+    const placeArcEnds = () => {
+      for (let placed = true; placed;) {
+        placed = false;
+        for (const [u, v, centreU, centreV, radiusOf, angle, source] of arcEnds) {
+          if (!determined(centreU) || !determined(centreV) || !determined(radiusOf)) continue;
+          const knowsU = determined(u);
+          const knowsV = determined(v);
+          if ((knowsU && knowsV) || (angle === null && !knowsU && !knowsV)) continue;
+          const radius = valueOf(radiusOf);
+          if (angle !== null) {
+            if (!knowsU) place(u, valueOf(centreU) + radius * Math.cos(angle));
+            if (!knowsV) place(v, valueOf(centreV) + radius * Math.sin(angle));
+            placed = true;
+            continue;
+          }
+          const [known, across, knownCentre, acrossCentre] = knowsU ? [u, v, centreU, centreV] : [v, u, centreV, centreU];
+          const offset = valueOf(known) - valueOf(knownCentre);
+          // False for a value that is not a number too: the line misses the circle.
+          if (!(Math.abs(offset) <= radius + TOLERANCE)) return refusalOfIds('inconsistent', [source]);
+          const root = Math.sqrt(Math.max(0, radius * radius - offset * offset));
+          const saved = model.stored[across] - model.stored[acrossCentre];
+          // Saved where the line touches the circle, the end has no side of the centre to go to once it cuts it.
+          if (!(Math.abs(saved) > TOLERANCE) && root > TOLERANCE) return refusalOfIds('underdetermined', [source]);
+          place(across, valueOf(acrossCentre) + Math.sign(saved) * root);
+          placed = true;
+        }
+      }
+      return null;
+    };
+
     const all = model.equations.map((_, e) => e);
     for (const e of all) if (!model.equations[e].weak) hold(reduced(e));
+    const strongMiss = placeArcEnds();
+    if (strongMiss !== null) return strongMiss;
     // A weak equation about nothing the strong ones leave free yields to them. The others must all hold together.
     const yielding = new Set(all.filter((e) => model.equations[e].weak && reduced(e).coefficients.size === 0));
     for (const e of all) if (model.equations[e].weak && !yielding.has(e)) hold(reduced(e));
-
-    const determined = (variable) => model.anchored[variable] || pivots.get(variable)?.coefficients.size === 1;
+    const weakMiss = placeArcEnds();
+    if (weakMiss !== null) return weakMiss;
     const undetermined = [
       ...model.extrusions.filter((extrusion) => !usedByExtrusion(extrusion).every(determined)),
       ...model.revolutions.filter((revolution) => !usedByRevolution(revolution).every(determined)),
@@ -153,21 +194,46 @@
       for (const [variable, coefficient] of model.equations[e].terms) sum += coefficient * positions[variable];
       return !(Math.abs(sum - targets[e]) <= TOLERANCE);
     }).map((e) => model.equations[e].source);
+    // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
+    for (const [u, v, centreU, centreV, radiusOf, angle, source] of arcEnds) {
+      if (![u, v, centreU, centreV, radiusOf].every(determined)) continue;
+      const du = positions[u] - positions[centreU];
+      const dv = positions[v] - positions[centreV];
+      const radius = positions[radiusOf];
+      const on = angle !== null
+        ? Math.abs(du - radius * Math.cos(angle)) <= TOLERANCE && Math.abs(dv - radius * Math.sin(angle)) <= TOLERANCE
+        : Math.abs(Math.sqrt(du * du + dv * dv) - radius) <= TOLERANCE;
+      if (!on) broken.push(source);
+    }
     return broken.length > 0 ? refusalOfIds('inconsistent', broken) : { positions };
   };
 
   // ---- The profiles (FamilyContourChecks). A point of a profile is [u, v].
 
-  // The points between the ends of an arc, in the order it is run, where it is cut into its facets.
-  const between = (arc, positions, facetsPerTurn) => {
+  // The points between the ends of an arc, in the order it is run, where it is cut into its facets. An arc of no whole quarters
+  // (quarters 0) runs from the corner `start` to the corner `end`.
+  const between = (arc, positions, facetsPerTurn, start, end) => {
     const [centreU, centreV, radius, way, startQuarter, quarters, stored] = arc;
-    const facets = facetsPerTurn > 0 ? Math.max(stored, Math.ceil(quarters * facetsPerTurn / 4)) : stored;
+    const cu = positions[centreU];
+    const cv = positions[centreV];
+    const r = positions[radius];
     const points = [];
+    if (quarters === 0) {
+      const first = Math.atan2(start[1] - cv, start[0] - cu);
+      let turn = way * (Math.atan2(end[1] - cv, end[0] - cu) - first);
+      turn -= 2 * Math.PI * Math.floor(turn / (2 * Math.PI));
+      const cut = facetsPerTurn > 0 ? Math.max(stored, Math.ceil(turn / (2 * Math.PI) * facetsPerTurn)) : stored;
+      for (let facet = 1; facet < cut; facet++) {
+        const angle = first + way * turn * facet / cut;
+        points.push([cu + r * Math.cos(angle), cv + r * Math.sin(angle)]);
+      }
+      return points;
+    }
+    const facets = facetsPerTurn > 0 ? Math.max(stored, Math.ceil(quarters * facetsPerTurn / 4)) : stored;
     for (let facet = 1; facet < facets; facet++) {
       // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
       const angle = Math.PI / 2 * (startQuarter + way * quarters * facet / facets);
-      points.push([positions[centreU] + positions[radius] * Math.cos(angle),
-        positions[centreV] + positions[radius] * Math.sin(angle)]);
+      points.push([cu + r * Math.cos(angle), cv + r * Math.sin(angle)]);
     }
     return points;
   };
@@ -179,12 +245,13 @@
     return loops.map((loop, l) => {
       const points = [];
       const segments = [];
+      const corner = (i) => [positions[loop[i][u]], positions[loop[i][v]]];
       for (let i = 0; i < loop.length; i++) {
-        points.push([positions[loop[i][u]], positions[loop[i][v]]]);
+        points.push(corner(i));
         segments.push(i);
         const arc = arcs === null ? null : arcs[l][i];
         if (arc === null) continue;
-        for (const point of between(arc, positions, facetsPerTurn)) {
+        for (const point of between(arc, positions, facetsPerTurn, corner(i), corner((i + 1) % loop.length))) {
           points.push(point);
           segments.push(i);
         }
@@ -296,15 +363,18 @@
     const axis = positions[revolution.axisPosition];
     // An arc is in the two axes that follow the normal; one of them is across the axis of the turn, the other along it.
     const acrossFirst = 3 - revolution.axis - revolution.normal === (revolution.normal + 1) % 3;
+    // A corner in the two axes that follow the normal, which the arcs are in.
+    const inPlane = (corner) => [positions[corner[(revolution.normal + 1) % 3]], positions[corner[(revolution.normal + 2) % 3]]];
     return profiles(revolution, positions).map((loop, l) => {
       const points = [];
       const segments = [];
+      const corners = revolution.loops[l];
       for (let i = 0; i < loop.length; i++) {
         points.push(loop[i]);
         segments.push(i);
         const arc = revolution.arcs === null ? null : revolution.arcs[l][i];
         if (arc === null) continue;
-        for (const [u, v] of between(arc, positions, facetsPerTurn)) {
+        for (const [u, v] of between(arc, positions, facetsPerTurn, inPlane(corners[i]), inPlane(corners[(i + 1) % loop.length]))) {
           points.push(acrossFirst ? [u - axis, v] : [v - axis, u]);
           segments.push(i);
         }

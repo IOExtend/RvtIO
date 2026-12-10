@@ -8,6 +8,12 @@ API between minor releases.
 
 ### Added
 
+- The types of a family compute an arc of an extrusion or revolution profile that turns no whole quarters, such as a
+  chamfer or a segment of a circle cut by lines. An end the sketch holds at its angle stays at that angle from the
+  centre. Any other end is where the circle meets the line or plane that holds it, on the side of the centre where the
+  file has it. A type whose line misses the circle is refused as inconsistent. A type whose saved end touches the circle
+  where the line meets it, so the end has no side to go to, is refused as underdetermined. The page computes the same.
+  Arcs of blends and sweeps still need whole quarter turns.
 - The types of a family compute a blend (`BlendElem`) whose two profiles are on parallel sketch planes and have as many
   curves each, a line joined to a line and an arc to an arc of as many quarter turns, as the file pairs them: the
   profile at its start, the one at its end, and its offsets (`BLEND_START_PARAM`, `BLEND_END_PARAM`) follow the

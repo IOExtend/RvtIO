@@ -272,6 +272,18 @@ internal static class FamilyTypeProgram
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
+                // [u, v, centre u, centre v, radius, angle or null, source]
+                json.WriteStartArray("arcEnds");
+                foreach (var end in written.ArcEnds)
+                {
+                    json.WriteStartArray();
+                    foreach (int item in new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }) json.WriteNumberValue(item);
+                    if (end.Angle is double angle) Number(null, angle);
+                    else json.WriteNullValue();
+                    json.WriteNumberValue(end.SourceElementId);
+                    json.WriteEndArray();
+                }
+                json.WriteEndArray();
                 json.WriteStartArray("extrusions");
                 foreach (var extrusion in written.Extrusions)
                 {

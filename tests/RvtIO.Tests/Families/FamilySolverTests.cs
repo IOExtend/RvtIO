@@ -134,6 +134,100 @@ public class FamilySolverTests
         Assert.Null(solution.Positions);
     }
 
+    private const long Radius = 101;
+    private const long Height = 102;
+
+    // An arc about the anchored point (0, 0) of the radius the type gives (2), whose end (3, 4) is cut by a line that the
+    // height the type gives holds: the end lies where the line meets the circle, (0.8, 0.6) as saved. 5 and 6 are the anchored
+    // ends of the extrusion; 7 is a point that a relation places from the end, half a foot further along U.
+    private static FamilyModel ArcModel(double storedU = 0.8, double? angle = null, bool height = true,
+        params FamilyEquation[] more)
+    {
+        FamilyVariable[] variables =
+        [
+            new(0, true), new(0, true), new(1, false), new(storedU, false), new(0.6, false), new(0, true), new(0.1, true),
+            new(storedU + 0.5, false),
+        ];
+        FamilyEquation[] equations =
+        [
+            new([new(2, 1)], Radius, 1, 0, 11),
+            .. height ? [new FamilyEquation([new(4, 1)], Height, 1, 0, 12)] : Array.Empty<FamilyEquation>(),
+            Constant(0.5, 13, (7, 1), (3, -1)),
+            .. more,
+        ];
+        var extrusion = new FamilyExtrusion(20, [[new(0, 1, -1), new(7, 1, -1), new(3, 4, -1)]], 2, 5, 6,
+            new Dictionary<FamilyFaceKey, int>(), null, null);
+        return new(variables, equations, [extrusion]) { ArcEnds = [new(3, 4, 0, 1, 2, angle, 30)] };
+    }
+
+    private static Dictionary<long, double> ArcValues(double radius, double height = 0.6) =>
+        new() { [Radius] = radius, [Height] = height };
+
+    [Theory]
+    [InlineData(0.8, 1, 0.8)]
+    [InlineData(0.8, 1.3, 1.1532562594670797)] // √(1.3² - 0.6²)
+    [InlineData(-0.8, 1.3, -1.1532562594670797)] // the end stays on the side of the centre it is saved on
+    public void AnEndOfAnArcCutByALineIsWhereTheLineMeetsTheCircle(double storedU, double radius, double u)
+    {
+        var solution = FamilySolver.Solve(ArcModel(storedU), ArcValues(radius));
+
+        Assert.Null(solution.Refusal);
+        Assert.Equal(u, solution.Positions![3], 1e-12);
+        Assert.Equal(0.6, solution.Positions[4], 1e-12);
+        Assert.Equal(u + 0.5, solution.Positions[7], 1e-12); // what the end places follows it
+    }
+
+    [Fact]
+    public void ALineTheCircleDoesNotReachIsInconsistent() =>
+        Assert.Equal(new RvtFamilyRefusal("inconsistent", "30"), FamilySolver.Solve(ArcModel(), ArcValues(0.5)).Refusal);
+
+    [Fact]
+    public void AnEndThatNothingButTheCircleHoldsIsUnderdetermined() =>
+        Assert.Equal("underdetermined", FamilySolver.Solve(ArcModel(height: false), ArcValues(1.3)).Refusal!.Code);
+
+    [Fact]
+    public void AnEndSavedWhereTheLineTouchesTheCircleHasNoSideToGoTo()
+    {
+        Assert.Null(FamilySolver.Solve(ArcModel(0), ArcValues(0.6)).Refusal); // it stays where it touches
+        Assert.Equal(new RvtFamilyRefusal("underdetermined", "30"), FamilySolver.Solve(ArcModel(0), ArcValues(1.3)).Refusal);
+    }
+
+    // Asked only what the relations determine, the solver does not stop at a line that misses the circle: the point 7 that
+    // nothing places is found.
+    [Fact]
+    public void WhatTheRelationsLeaveFreeIsFoundWhateverTheValuesDoToTheEndsOfArcs()
+    {
+        var model = ArcModel();
+        var loose = model with { Equations = [.. model.Equations.Where(equation => equation.SourceElementId != 13)] };
+
+        Assert.Equal(new RvtFamilyRefusal("inconsistent", "30"), FamilySolver.Solve(loose, ArcValues(0.5)).Refusal);
+        Assert.Equal("underdetermined", FamilySolver.Solve(loose, ArcValues(0.5), structureOnly: true).Refusal!.Code);
+    }
+
+    // A saved side that is no number leaves the end no number, which no relation holds: a refusal, not an exception.
+    [Fact]
+    public void AnEndSavedOnNoSideThatIsANumberIsInconsistent() =>
+        Assert.Equal("inconsistent", FamilySolver.Solve(ArcModel(double.NaN), ArcValues(0.6)).Refusal!.Code);
+
+    [Fact]
+    public void AnEndHeldAtItsAngleIsTheCentrePlusTheRadiusThatWay()
+    {
+        var solution = FamilySolver.Solve(ArcModel(angle: Math.Atan2(0.6, 0.8), height: false), ArcValues(2));
+
+        Assert.Null(solution.Refusal);
+        Assert.Equal(1.6, solution.Positions![3], 1e-12);
+        Assert.Equal(1.2, solution.Positions[4], 1e-12);
+    }
+
+    [Fact]
+    public void AnEndThatTheRelationsPutOffTheCircleIsInconsistent()
+    {
+        var model = ArcModel(more: Constant(0.8, 14, (3, 1)));
+
+        Assert.Null(FamilySolver.Solve(model, ArcValues(1)).Refusal);
+        Assert.Equal(new RvtFamilyRefusal("inconsistent", "30"), FamilySolver.Solve(model, ArcValues(1.3)).Refusal);
+    }
+
     [Fact]
     public void RedundantConsistentEquationsAreAccepted()
     {

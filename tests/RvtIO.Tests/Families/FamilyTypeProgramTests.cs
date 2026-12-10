@@ -42,7 +42,8 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Why")]
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations.
     [InlineData(typeof(FamilyModel),
-        "Combinations Equations Extrusions Placements Revolutions Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
+        "ArcEnds Combinations Equations Extrusions Placements Revolutions Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
+    [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]
     [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingSteps Steps Turn VisibilityParameterId")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
@@ -186,6 +187,41 @@ public class FamilyTypeProgramTests
 
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], disc);
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], rounded);
+    }
+
+    // A plate whose corner (3, 4) is the end of an arc about (0, 0) of the radius of the parameter, cut by the line the height
+    // holds; the point 7 is half a foot along from it. The third type is one whose circle misses the line, the fourth one whose end
+    // the sketch holds at its angle.
+    [SkippableFact]
+    public void AnEndOfAnArcOnItsCircleIsPlacedAsInCSharp()
+    {
+        FamilyVariable[] variables =
+            [new(0, true), new(0, true), new(1, false), new(-0.8, false), new(0.6, false), new(0, true), new(0.1, true), new(-0.3, false)];
+        FamilyModel Plate(double? angle) => new(variables,
+            [new([new(2, 1)], Radius, 1, 0, 70), new([new(4, 1)], Height, 1, 0, 71), new([new(7, 1), new(3, -1)], null, 1, 0.5, 72)],
+            [new FamilyExtrusion(50, [[new(0, 1, -1), new(7, 1, -1), new(3, 4, -1)]], 2, 5, 6, new Dictionary<FamilyFaceKey, int>(),
+                null, null)])
+        { ArcEnds = [new(3, 4, 0, 1, 2, angle, 60)] };
+
+        var cut = AssertSame(Prepared(Plate(null)), [(Radius, 1), (Height, 0.6)], [(Radius, 1.3), (Height, 0.6)],
+            [(Radius, 0.5), (Height, 0.6)]);
+        var held = AssertSame(Prepared(Plate(Math.Atan2(0.6, -0.8)) with { Equations = Plate(null).Equations.Where(e => e.SourceElementId != 71).ToList() }),
+            [(Radius, 1)], [(Radius, 2)]);
+
+        Assert.Equal(["", "", "inconsistent"], cut);
+        Assert.Equal(["", ""], held);
+    }
+
+    // Arcs of no whole quarters, whose ends lie where lines meet their circles: a plate cut by them, and a turn of a profile with one.
+    [SkippableFact]
+    public void ArcsOfAnyTurnAreComputedAsInCSharp()
+    {
+        var plate = AssertSame(Prepared(SyntheticArcs.Segment()), [(Radius, 1), (Height, 0.6)], [(Radius, 1.3), (Height, 0.6)],
+            [(Radius, 1), (Height, 0.3)], [(Radius, 0.6), (Height, 0.6)], [(Radius, 0.5), (Height, 0.6)], [(Radius, 1), (Height, 0)]);
+        var turned = AssertSame(Prepared(SyntheticRevolution.Domed()), [(Width, 1)], [(Width, 1.5)], [(Width, 0.5)], [(Width, 0.6)]);
+
+        Assert.Equal(["", "", "", "", "inconsistent", "degenerate-geometry"], plate);
+        Assert.Equal(["", "", "inconsistent", "degenerate-geometry"], turned);
     }
 
     [SkippableFact]

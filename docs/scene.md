@@ -119,9 +119,12 @@ in the file.
 
 A family is computed only when it is made of extrusions whose profiles are straight sides in the plane of the sketch (the ends
 of a side that runs along no axis of the family must each be held, and no angular dimension may measure it) and
-arcs whose ends lie on the axes through their centre, a whole number of quarter turns, and whose centre and radius the family fixes (a circle is two such arcs, or one closed arc),
-and of revolutions of a whole turn whose profile is closed loops of straight lines about a line of the sketch along an axis of
-its plane (each surface is cut into 18 facets; a revolution of an arc or a part of a turn is not computed),
+arcs whose centre and radius the family fixes and whose ends lie on the axes through their centre, a whole number of quarter
+turns apart, or, in the profile of an extrusion that is not a blend and of a revolution, anywhere on their circle: at the
+angle the sketch holds an end at, else where the line that meets the end cuts the circle, on the side of the centre where
+the file has it (a circle is two such arcs, or one closed arc),
+and of revolutions of a whole turn whose profile is closed loops of straight lines and such arcs about a line of the sketch
+along an axis of its plane (each surface is cut into 18 facets; a revolution of an arc or a part of a turn is not computed),
 and of combinations of such forms (without voids, drawn as the faces of their members, whole, and the trimmed faces the file
 stores for the joined shape compared by their box only; with voids, drawn as the solid members joined less the void members,
 and their flat faces and openings compared with the stored ones), and of instances of a family loaded into it (each solved from the document of the loaded
