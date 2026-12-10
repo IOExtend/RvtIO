@@ -541,9 +541,25 @@ public class FamilyModelBuilderTests
         Assert.Equal((0, 5), (start, end));
     }
 
+    // One segment has nothing to be equal to: unlocked and unlabelled, the flags 140 make a length as the flags 12 do.
+    [Fact]
+    public void AnUnlockedUnlabelledLengthWithTheFlags140IsALength()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        FamilyRecords With(long flags) => leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24 ? d with { Flags = flags, SegmentFlags = [0], ParameterIds = [-1] } : d).ToList(),
+        };
+
+        var (corners, start, end) = Shape(With(140), 3, 5);
+        var (lengthCorners, lengthStart, lengthEnd) = Shape(With(12), 3, 5);
+
+        Assert.Equal(lengthCorners, corners);
+        Assert.Equal((lengthStart, lengthEnd), (start, end));
+    }
+
     [Theory]
     [InlineData(140, 1, Height, false)]
-    [InlineData(140, 0, -1, false)]
     [InlineData(140, 0, Height, true)]
     [InlineData(136, 0, Height, false)]
     public void AnyOtherLengthWithTheEqualityBitRefuses(long flags, long segment, long parameter, bool driven)

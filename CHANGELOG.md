@@ -21,6 +21,9 @@ API between minor releases.
   Any other dimension to a connector, including one to a connector on a face or on an edge loop, is refused as before. A
   connector or hidden model text placed this way that is older than the centre or origin plane holding the plane it is
   placed on would hold that plane instead: such a family is refused as `unverified-anchor`.
+- The types of a family no longer refuse an unlabelled, unlocked dimension of one segment with the flags 140 that the
+  family's dimension manager does not compute from others: as a labelled one, it is a length, since one segment has nothing
+  to be equal to, and it holds what any unlocked length holds.
 - Such a dimension from a connector or from hidden model text may also end at a whole straight line across the axis it
   measures along, when the line is older than the connector or text, not only at a plane: what is younger than the line
   cannot hold the place of the line. A dimension to the end of a line, along a line, or to a line younger than what it

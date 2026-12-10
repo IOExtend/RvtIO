@@ -16,10 +16,11 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
         && (Flags & FamilyRules.EqualityDimensionFlag) == 0 && ParameterIds.All(parameter => parameter == -1)
         && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag);
 
-    // Revit 2022 writes the equality bit on some labelled lengths of one segment and drives them as any other length:
-    // 136 and 137 on locked ones, 140 on unlocked ones that the dimension manager does not compute from others.
-    private bool IsLengthWithEqualityBit => !IsAlignment && ParameterIds is [not -1]
-        && (Flags is 136 or 137 && SegmentFlags is [FamilyRules.LockedSegmentFlag]
+    // Revit 2022 writes the equality bit on some lengths of one segment and drives them as any other length: 136 and 137 on
+    // locked labelled ones, 140 on unlocked ones that the dimension manager does not compute from others, labelled or not.
+    // One segment has nothing to be equal to.
+    private bool IsLengthWithEqualityBit => !IsAlignment
+        && (Flags is 136 or 137 && ParameterIds is [not -1] && SegmentFlags is [FamilyRules.LockedSegmentFlag]
             || Flags is 140 && SegmentFlags is [FamilyRules.UnlockedSegmentFlag] && DrivenSegments.Count == 0);
 
     /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
