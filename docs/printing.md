@@ -294,7 +294,13 @@ Supported fittings use the linework saved on the placed symbol for that detail l
 and crop bound these traces. Equipment and air terminals use their projected body outlines when their
 bodies fit inside the view range. The viewport uses the saved grid head when no per-view datum override
 is present. Rectangular perpendicular duct taps use reciprocal fitting and duct connectors, with the
-symbol starting at the host duct's saved connector position. Shaded plans draw supported continuous
+symbol starting at the host duct's saved connector position. An upright duct, whose saved axis has no
+length in plan, prints its rise or drop symbol instead: the outline of its top face with the slash,
+backslash or cross that its system type names. The symbol takes the Rise / Drop subcategory of ducts
+where the cut plane passes through the duct and the Drop subcategory where the whole duct lies under
+or over it, with that subcategory's pen and line pattern, and none where the view hides that
+subcategory. The grey fill Revit gives the symbol, the fill of filled symbols, the lines of other ducts
+that it hides and the symbol of a duct turned in plan are not drawn yet. Shaded plans draw supported continuous
 floor patterns at their saved position and spacing, clip them to the face and its openings, and apply
 the saved halftone brightness.
 
@@ -818,10 +824,18 @@ By Discipline or All draws hidden lines where the document's Mechanical Settings
 lines of ducts, flexible ducts, duct fittings, accessories and air terminals, pipes, flexible pipes,
 pipe fittings and accessories are drawn with the projection style of that line style where only faces
 of another element of these categories hide them; where any other face, a stair or furniture in front
-of them too, hides them they stay hidden. A facet edge without a depth along it, which is kept or
-hidden by what is in front of its middle, never becomes a hidden line, nor do the single lines of pipes
-and ducts at Coarse detail and the ends of ducts seen end on: no element is known for them. The inside,
-outside and single-line gaps of the settings are read but not drawn, and plans draw no such lines yet.
+of them too, hides them they stay hidden. The rise or drop symbol at the end of a duct that a Medium or
+Fine section sees end on is the duct's: its own faces do not hide it, and where an air terminal or
+another duct or pipe in front hides it, it is a hidden line too. A facet edge without a depth along
+it, which is kept or hidden by what is in front of its middle, never becomes a hidden line, nor do the
+single lines of pipes and ducts at Coarse detail: no element is known for them. Where an
+edge passes from sight behind the outline of such a face, the hidden line keeps the inside gap of the
+settings (`m_insideGap`) away from that outline and the visible rest of the edge the outside gap
+(`m_outsideGap`), both lengths on paper measured square to the side of the outline it crosses, as
+far as that side and the circles of the gap about its ends reach, and never past the hidden or
+visible stretch the gap belongs to; where two sides of the outline meet there, the steeper one
+counts. The end of an edge that the service hides whole keeps its corner. The single-line gap is
+read but not drawn, and plans draw no such lines yet.
 Visible HVAC zones use sections of their saved spaces. Coarse elevations use rectangular space
 sections. Fine sections also follow closed outlines with horizontal and vertical sides, including
 steps between floors or ceilings. A unique matching room-bounding wall can set a vertical side at
@@ -862,8 +876,8 @@ like any other face, with the same rectangle and marks, whether the section cuts
 that coincides with the outline of that end, such as the outline of the fitting behind, still prints. A section
 does not cut ducts, so one that the section plane passes through keeps its whole body. The cut end of a cable
 tray prints its end, its outline and both diagonals in the line style and color of the tray's rise symbol
-subcategory. Outside mechanical and electrical views, the building in front hides these marks. The dashed
-hidden lines that Revit draws for a duct behind another duct are not printed.
+subcategory. Outside mechanical and electrical views, the building in front hides these marks. A duct behind
+another duct prints the dashed hidden lines described above where the view and Mechanical Settings show them.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than their pens (in an elevation the mean of the projection pens of their

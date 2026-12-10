@@ -127,6 +127,77 @@ public static partial class ElevationPrinter
         return joined;
     }
 
+    /// <summary>The stretches of [from, to] between joined stretches, however short.</summary>
+    private static IEnumerable<(double From, double To)> Between(List<(double From, double To)> without,
+        double from, double to)
+    {
+        double cursor = from;
+        foreach (var (start, end) in without)
+        {
+            if (end <= cursor || start >= to) continue;
+            if (Math.Min(start, to) > cursor) yield return (cursor, Math.Min(start, to));
+            cursor = Math.Max(cursor, end);
+        }
+        if (to > cursor) yield return (cursor, to);
+    }
+
+    /// <summary>How far an edge stays within <paramref name="gap"/> of the side of the rings that it crosses at a point
+    /// of it, back and ahead from that point in the parameter of the edge: the side that passes within 0.001 mm of the
+    /// point at the steepest angle counts, with its ends; null where no side crosses there or the gap is none.</summary>
+    // shortcut: at a corner of a ring the steeper of its two sides counts.
+    private static (double Back, double Ahead)? GapReach(CollectedEdge edge, double at, double gap,
+        IEnumerable<List<(double X, double Y)>> rings)
+    {
+        double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1, length = Math.Sqrt(dx * dx + dy * dy);
+        if (!(gap > 0) || !(length > 0)) return null;
+        double ux = dx / length, uy = dy / length;
+        double x = edge.X1 + dx * at, y = edge.Y1 + dy * at;
+        double steepest = 0;
+        (double X, double Y) from = default, to = default;
+        foreach (var ring in rings)
+            for (int i = 0; i < ring.Count; i++)
+            {
+                var a = ring[i];
+                var b = ring[(i + 1) % ring.Count];
+                double ex = b.X - a.X, ey = b.Y - a.Y, sideSquared = ex * ex + ey * ey;
+                if (sideSquared < 1e-18) continue;
+                double along = Math.Clamp(((x - a.X) * ex + (y - a.Y) * ey) / sideSquared, 0, 1);
+                double offX = a.X + ex * along - x, offY = a.Y + ey * along - y;
+                if (offX * offX + offY * offY > 1e-6) continue;
+                double sine = Math.Abs(ux * ey - uy * ex) / Math.Sqrt(sideSquared);
+                if (sine > 1e-6 && sine > steepest) (steepest, from, to) = (sine, a, b);
+            }
+        if (steepest == 0) return null;
+
+        // The points of the line of the edge within the gap of the side form one stretch: the part between the two
+        // lines parallel to the side, as far as the side reaches, and the parts within the circles about its ends.
+        double lo = 0, hi = 0;
+        Circle(from);
+        Circle(to);
+        double sideLength = Math.Sqrt((to.X - from.X) * (to.X - from.X) + (to.Y - from.Y) * (to.Y - from.Y));
+        double wx = (to.X - from.X) / sideLength, wy = (to.Y - from.Y) / sideLength;
+        double across = (x - from.X) * -wy + (y - from.Y) * wx, acrossRate = ux * -wy + uy * wx;
+        double low = (-gap - across) / acrossRate, high = (gap - across) / acrossRate;
+        if (low > high) (low, high) = (high, low);
+        double alongSide = (x - from.X) * wx + (y - from.Y) * wy, alongRate = ux * wx + uy * wy;
+        if (Math.Abs(alongRate) > 1e-12)
+        {
+            double first = -alongSide / alongRate, last = (sideLength - alongSide) / alongRate;
+            low = Math.Max(low, Math.Min(first, last));
+            high = Math.Min(high, Math.Max(first, last));
+        }
+        if (low <= high) (lo, hi) = (Math.Min(lo, low), Math.Max(hi, high));
+        return (-lo / length, hi / length);
+
+        void Circle((double X, double Y) centre)
+        {
+            double b = ux * (x - centre.X) + uy * (y - centre.Y);
+            double c = (x - centre.X) * (x - centre.X) + (y - centre.Y) * (y - centre.Y) - gap * gap;
+            if (b * b - c is var square and >= 0)
+                (lo, hi) = (Math.Min(lo, -b - Math.Sqrt(square)), Math.Max(hi, -b + Math.Sqrt(square)));
+        }
+    }
+
     /// <summary>Adds the pieces of an edge between joined stretches, within [from, to]. An edge nothing is taken from
     /// stays the same object, however short; a cut piece of 0.1 mm or less is dropped. A cut view line keeps its dash
     /// origin.</summary>

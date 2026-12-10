@@ -685,6 +685,11 @@ public static partial class ElevationPrinter
             && document.RawData.ViewHiddenLineModes?.GetValueOrDefault(planeView.Id) is 1 or 2
             ? MepHiddenLineStyle(document) : 0;
         var serviceHiddenLines = mepHiddenLineStyle > 0 ? new List<CollectedEdge>() : null;
+        // The gaps are lengths on paper: inside the outline of the service in front, on the hidden line, and outside it.
+        var serviceGaps = mepHiddenLineStyle > 0 && document.RawData.MepHiddenLines is { } hiddenLineSettings
+            ? (hiddenLineSettings.InsideGap * FeetToMillimetres * (viewportScale ?? viewScale),
+                hiddenLineSettings.OutsideGap * FeetToMillimetres * (viewportScale ?? viewScale))
+            : default((double Inside, double Outside));
         var electricalPipes = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double pipeFar
             ? CollectElectricalPipes(document, H, V, D, viewPlaneDepth, pipeFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
@@ -2917,7 +2922,8 @@ public static partial class ElevationPrinter
             opaqueFineSection: opaqueFineSection,
             patternedOverviewElevation: patternedOverviewElevation, elevationFloorCuts: elevationFloorCuts,
             curtainHost: keepCurtainCategories ? id => document.GetElement(id)?.SerializedCurtainHostId : null,
-            ruledCovers: ruledCovers, ductEndCaps: ductEnds?.Caps, serviceHiddenLines: serviceHiddenLines);
+            ruledCovers: ruledCovers, ductEndCaps: ductEnds?.Caps, serviceHiddenLines: serviceHiddenLines,
+            serviceGaps: serviceGaps);
         if (keepStairDepths)
         {
             var stairEdges = occluded.Where(edge => IsStairBodyCategory(edge.CategoryId) && !edge.IsCut)
@@ -2928,7 +2934,7 @@ public static partial class ElevationPrinter
         }
         if (viewLines.Count > 0)
             viewLines = OccludeEdges(faces, faceOccluders, viewLines, keepWindowJambs: false,
-                furnitureCovers: furnitureCovers, serviceHiddenLines: serviceHiddenLines);
+                furnitureCovers: furnitureCovers, serviceHiddenLines: serviceHiddenLines, serviceGaps: serviceGaps);
         if (drawTerrainCut)
         {
             var visibleComponentEdges = occluded.Where(edge => HasCoincidentComponents(edge.CategoryId, !cut))
@@ -3600,8 +3606,8 @@ public static partial class ElevationPrinter
         // shortcut: use wholly nearer masks for site meshes until their edges carry per-point depths.
         foreach (var group in viewLines.GroupBy(edge => edge.NearDepth))
             edges.AddRange(VisibleTerrainEdges(group, plantMasks.Where(mask => mask.Far < group.Key).Select(mask => mask.Points), []));
-        // shortcut: the single-line pipes and ducts and the duct ends below name no element they belong to, so another
-        // service only hides them and none of them becomes a hidden line.
+        // shortcut: the single-line pipes and ducts below name no element they belong to, so another service only hides
+        // them and none of them becomes a hidden line. The duct ends of a Medium or Fine section name their duct.
         if (electricalPipes?.Edges is { Count: > 0 } pipeEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
@@ -3609,7 +3615,8 @@ public static partial class ElevationPrinter
         if ((electricalDucts ?? ductEnds)?.Edges is { Count: > 0 } ductEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, ductEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: electricalDucts != null || engineeringSection,
-                mechanicalThroughContext: shadedElectricalView));
+                mechanicalThroughContext: shadedElectricalView, serviceHiddenLines: serviceHiddenLines,
+                serviceGaps: serviceGaps));
         if (pipeCenterLines is { Count: > 0 })
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeCenterLines, keepWindowJambs: false,
                 mechanicalThroughContext: shadedElectricalView));
@@ -4689,7 +4696,9 @@ public static partial class ElevationPrinter
     /// overlapping its cells; the edge's own incident faces never occlude it. A point
     /// on the boundary of a nearer face counts as inside (half a millimetre): stacked wall layers and window frames
     /// project their edges onto the silhouette of the mass in front, and the reference draws that silhouette
-    /// once.</summary>
+    /// once. With serviceHiddenLines, the stretches of a duct or pipe that only other ducts and pipes hide go there;
+    /// serviceGaps, in millimetres of the model, are taken from such a stretch and from the visible edge beside it
+    /// where the edge crosses the outline of the service in front.</summary>
     private static List<CollectedEdge> OccludeEdges(
         List<(List<(double X, double Y)> Points, double Depth, bool Outline)> faces,
         List<(double MinDepth, int ElementId, int? HostId, int CategoryId,
@@ -4706,7 +4715,7 @@ public static partial class ElevationPrinter
         double? roofInsertCutDepth = null,
         IReadOnlyDictionary<int, List<OcclusionFacet>>? ruledCovers = null,
         IReadOnlyDictionary<int, GeometryData>? ductEndCaps = null,
-        List<CollectedEdge>? serviceHiddenLines = null)
+        List<CollectedEdge>? serviceHiddenLines = null, (double Inside, double Outside) serviceGaps = default)
     {
         const int Cells = 128;
         int firstServiceHiddenLine = serviceHiddenLines?.Count ?? 0;
@@ -4746,14 +4755,18 @@ public static partial class ElevationPrinter
         var behind = new List<(double From, double To)>();
         var deep = new List<(double From, double To)>();
         var stretches = new List<(double From, double To, bool Rail, bool Service)>();
+        // The faces of other services that took a stretch from the edge.
+        var serviceFaces = new List<int>();
         for (int number = 1; number <= edges.Count; number++)
         {
             var edge = edges[number - 1];
             var analyticFaces = analyticEdgeFaces?.GetValueOrDefault(edge);
             double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1, length = Math.Sqrt(dx * dx + dy * dy);
             var source = edge.FaceA >= 0 ? faceOccluders[edge.FaceA] : default;
-            // A duct or pipe that another one hides is drawn as a hidden line there. Its own faces only hide it.
-            int serviceOwner = serviceHiddenLines != null && !edge.IsCut && IsMepHiddenLineCategory(edge.CategoryId)
+            // A duct or pipe that another one hides is drawn as a hidden line there. Its own faces only hide it. The
+            // rise or drop symbol of a duct seen end on is the duct's.
+            int serviceOwner = serviceHiddenLines != null && !edge.IsCut && (IsMepHiddenLineCategory(edge.CategoryId)
+                    || edge.CategoryId is (int)BuiltInCategory.OST_DuctCurvesRiseDrop or (int)BuiltInCategory.OST_DuctCurvesDrop)
                 ? edge.SilhouetteOwnerId ?? source.ElementId : 0;
             // A wall end can continue below the slab that separates it from the glazed facade.
             bool wallEndBelowFloor = elevationFloorCuts is { Count: > 0 } && !edge.IsCut
@@ -4826,6 +4839,7 @@ public static partial class ElevationPrinter
             double farthest = ownPlane == null ? edge.MidDepth
                 : Math.Max(ownPlane.At(edge.X1, edge.Y1), ownPlane.At(edge.X2, edge.Y2));
             stretches.Clear();
+            serviceFaces.Clear();
             foreach (int cell in CellsAlong(edge, minX, minY, cellW, cellH, Cells))
                 if (grid[cell] is { } bucket)
                     foreach (int f in bucket)
@@ -4842,18 +4856,49 @@ public static partial class ElevationPrinter
             var covered = JoinStretches(stretches.Select(stretch => (stretch.From, stretch.To)));
             covered.RemoveAll(stretch => (stretch.To - stretch.From) * length <= 0.1
                 && (stretch.From > 1e-9 || stretch.To < 1 - 1e-9));
-            AddPieces(kept, edge, covered);
-            if (stretches.Any(stretch => stretch.Service))
+            if (!stretches.Any(stretch => stretch.Service)) AddPieces(kept, edge, covered);
+            else
             {
                 // What only other services cover is drawn as a hidden line.
                 var byService = JoinStretches(stretches.Where(stretch => stretch.Service)
                     .Select(stretch => (stretch.From, stretch.To)));
                 var byOther = JoinStretches(stretches.Where(stretch => !stretch.Service)
                     .Select(stretch => (stretch.From, stretch.To)));
+                var hidden = new List<(double From, double To)>();
                 foreach (var (from, to) in covered)
                     foreach (var (start, end) in byService)
                         if (Math.Min(to, end) > Math.Max(from, start))
-                            AddPieces(serviceHiddenLines!, edge, byOther, Math.Max(from, start), Math.Min(to, end));
+                            hidden.AddRange(Between(byOther, Math.Max(from, start), Math.Min(to, end)));
+                // Where the edge passes from sight behind the outline of a service, the settings leave a gap before
+                // the outline and another after it, each measured square to the side of the outline it crosses and
+                // within the stretch it belongs to.
+                var outsideGaps = new List<(double From, double To)>();
+                var insideGaps = new List<(double From, double To)>();
+                if (serviceGaps.Inside > 0 || serviceGaps.Outside > 0)
+                {
+                    var rings = serviceFaces.Select(f => faces[f].Points).ToList();
+                    foreach (var (start, end) in Between(covered, 0, 1))
+                        foreach (var (from, to) in hidden)
+                        {
+                            if (Math.Abs(end - from) < 1e-9)
+                            {
+                                if (GapReach(edge, end, serviceGaps.Outside, rings) is { } outside)
+                                    outsideGaps.Add((Math.Max(start, end - outside.Back), end));
+                                if (GapReach(edge, from, serviceGaps.Inside, rings) is { } inside)
+                                    insideGaps.Add((from, Math.Min(to, from + inside.Ahead)));
+                            }
+                            if (Math.Abs(start - to) < 1e-9)
+                            {
+                                if (GapReach(edge, start, serviceGaps.Outside, rings) is { } outside)
+                                    outsideGaps.Add((start, Math.Min(end, start + outside.Ahead)));
+                                if (GapReach(edge, to, serviceGaps.Inside, rings) is { } inside)
+                                    insideGaps.Add((Math.Max(from, to - inside.Back), to));
+                            }
+                        }
+                }
+                AddPieces(kept, edge, outsideGaps.Count > 0 ? JoinStretches(covered.Concat(outsideGaps)) : covered);
+                var gaps = JoinStretches(insideGaps);
+                foreach (var (from, to) in hidden) AddPieces(serviceHiddenLines!, edge, gaps, from, to);
             }
             if (behindRailings == null) continue;
             // What only a railing covers waits for the railing pass.
@@ -4951,7 +4996,10 @@ public static partial class ElevationPrinter
                 if (deep.Count == 0) return;
                 foreach (var (from, to) in JoinStretches(behind))
                     if (deep.Any(part => part.From >= from - 1e-9 && part.To <= to + 1e-9))
+                    {
                         stretches.Add((from, to, rail, service));
+                        if (service && (serviceFaces.Count == 0 || serviceFaces[^1] != f)) serviceFaces.Add(f);
+                    }
             }
 
             bool HidesAtMiddle(int f)
