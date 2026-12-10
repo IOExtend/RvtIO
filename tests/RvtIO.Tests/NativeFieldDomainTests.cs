@@ -34,8 +34,8 @@ public class NativeFieldDomainTests
         string[] expected = familyInstance
             ? ["160:m_flags", "37:m_dummy", "1794:m_masterSymbolId", "527:m_leader"]
             : ["160:m_flags", "527:m_leader"];
-        Assert.Equal(expected, element.NativeListFields!.Keys);
-        Assert.Equal(expected.Select(key => native.Fields[key]), element.NativeListFields.Values);
+        Assert.Equal(expected, element.NativeListFields!.Value.Keys);
+        Assert.Equal(expected.Select(key => native.Fields[key]), element.NativeListFields.Value.Values);
         Assert.Null(native.CapturedDoubleFields);
         Assert.Null(native.CapturedStringFields);
     }

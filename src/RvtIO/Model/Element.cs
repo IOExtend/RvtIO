@@ -1553,7 +1553,13 @@ namespace RvtIO.Model
 
         /// <summary>Values of the schema fields the parameter-list rules read (<see cref="RvtIO.Parsing.TfBlockDeserializer.ListFactFieldKeys"/>),
         /// keyed Declaring:Name; a field the record did not hold is absent.</summary>
-        internal Dictionary<string, int>? NativeListFields { get; set; }
+        internal NativeListFieldValues? NativeListFields
+        {
+            get => _nativeListFields is { } stored ? NativeListFieldValues.FromStored(stored) : null;
+            set => _nativeListFields = value?.Stored;
+        }
+
+        private long[]? _nativeListFields;
 
         /// <summary>Values of the schema fields the room of a family instance is found from
         /// (<see cref="RvtIO.Parsing.TfBlockDeserializer.RoomRuleFieldKeys"/>), keyed Declaring:Name; a field the record did not hold is
