@@ -12,7 +12,8 @@ internal static class BrowserPendingGeometry
     internal const int MaxPacketBytes = 1024 * 1024;
     // A record too big to share a packet travels alone, up to this many bytes, when a worker queue can take it.
     internal const int MaxSinglePacketBytes = 8 * 1024 * 1024;
-    private const int MaxRecordBytes = 8 * 1024 * 1024;
+    private const int MaxRecordBytes = 48 * 1024 * 1024;
+    private const int MaxReplyBytes = 64 * 1024 * 1024;
 
     internal static Func<byte[], byte[]>? WorkerDecoder { get; set; }
     internal static Func<BrowserSourceGeometry.IQueue?>? QueueFactory { get; set; }
@@ -216,7 +217,7 @@ internal static class BrowserPendingGeometry
         var codec = new BrowserGRepWire(writer: writer);
         for (int position = 0; position < packet.Length;)
         {
-            if (boundOutput && output.Length + FrameHeaderSize >= 2L * MaxRecordBytes) break;
+            if (boundOutput && output.Length + FrameHeaderSize >= MaxReplyBytes) break;
             if (packet.Length - position < FrameHeaderSize + BlockHeaderSize)
                 throw new InvalidDataException("Incomplete geometry header.");
             int index = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(position));
@@ -229,7 +230,7 @@ internal static class BrowserPendingGeometry
             writer.Write(index);
             long resultStart = output.Position;
             writer.Write(0);
-            if (bounded != null) bounded.Limit = Math.Min(output.Position + MaxRecordBytes, 2L * MaxRecordBytes);
+            if (bounded != null) bounded.Limit = Math.Min(output.Position + MaxRecordBytes, MaxReplyBytes);
             bool supported;
             try { supported = writeResult(start, size, writer, codec); }
             catch (GeometryResultTooLarge) { supported = false; }
