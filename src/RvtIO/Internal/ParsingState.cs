@@ -132,6 +132,10 @@ internal class ParsingState : JsonReadFacts
     /// named AppInfoManager and its unique owned UnitsTracking. Not a first UnitsElem.</summary>
     public uint? OwnDocumentUnitsElemId { get; set; }
 
+    /// <summary>The units element the wide read recorded in <see cref="OwnUnitOptions"/> from the file's own block, until the
+    /// continuous walk of the rewritten streams meets the Revit 2022 copy of that block (see RecordOwnUnitOptions); null otherwise.</summary>
+    public uint? WideUnitsElemAwaitingCopy { get; set; }
+
     /// <summary>The unit id of the Length format option of a file with 64-bit ids (see ReadWideDocumentUnits); null when not read.</summary>
     public string? WideLengthUnit { get; set; }
 

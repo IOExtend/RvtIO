@@ -1648,11 +1648,12 @@ public partial class RvtFileReader
             Fail($"the UnitsElem block {document.UnitsElemId} does not have the format option shape");
             return;
         }
-        // kept apart from OwnUnitOptions, which the continuous walk revokes for these files (it counts the block a second time)
+        // kept apart from OwnUnitOptions, which the continuous walk revokes when the rewritten copy of the block reads differently
         string? issue = "the UnitsElem is not document accessible";
         if (access == 1) state.WideLengthUnit = ProjectLengthUnits.StoredLengthUnit(options, out issue);
         if (state.WideLengthUnit == null) state.WideLengthUnitIssue = issue;
         state.OwnUnitOptions[document.UnitsElemId] = (1, new TfBlockDeserializer.UnitsElemOptions(document.UnitsElemId, family, access, 0, 0, options));
+        state.WideUnitsElemAwaitingCopy = document.UnitsElemId;
         diag?.WriteLine($"Wide document units: UnitsElem {document.UnitsElemId}, {options.Options.Length} format options, unit schemas {document.Units.Entries.Length}");
     }
 
@@ -2698,9 +2699,24 @@ public partial class RvtFileReader
         var units = start >= 0 && start <= segment.Length - 16
             && BitConverter.ToUInt32(segment, start) == owner
             ? TfBlockDeserializer.ExtractOwnUnitOptions(segment, start, size, classId) : null;
+        if (state.WideUnitsElemAwaitingCopy == owner)
+        {
+            // The rewritten copy of the block the wide read decoded from the file itself: the same element, not a second block,
+            // when the Revit 2022 reading of the copy agrees with it. A further block of the owner counts as usual.
+            state.WideUnitsElemAwaitingCopy = null;
+            if (state.OwnUnitOptions.TryGetValue(owner, out var read) && read.BlockCount == 1
+                && read.Options is { } wide && units is { } copy && SameUnitOptions(wide, copy)) return;
+        }
         state.OwnUnitOptions[owner] = state.OwnUnitOptions.TryGetValue(owner, out var existing)
             ? (existing.BlockCount + 1, null) : (1, units);
     }
+
+    /// <summary>Whether two readings of a units element agree in ownership and every format setting (not in their byte ranges).</summary>
+    internal static bool SameUnitOptions(TfBlockDeserializer.UnitsElemOptions a, TfBlockDeserializer.UnitsElemOptions b) =>
+        a.OwnerId == b.OwnerId && a.FamilyId == b.FamilyId && a.DocumentAccess == b.DocumentAccess
+        && a.Value.UniversalUnitSystem == b.Value.UniversalUnitSystem && a.Value.DecimalSymbol == b.Value.DecimalSymbol
+        && a.Value.DigitGroupingSymbol == b.Value.DigitGroupingSymbol && a.Value.DigitGroupingAmount == b.Value.DigitGroupingAmount
+        && a.Value.Options.AsSpan().SequenceEqual(b.Value.Options);
 
     internal static void RecordHostTypeCompoundStructure(
         ParsingState state, byte[] segment, int start, uint size, ushort classId, uint owner)
