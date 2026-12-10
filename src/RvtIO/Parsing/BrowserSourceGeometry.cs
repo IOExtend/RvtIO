@@ -56,13 +56,6 @@ internal static class BrowserSourceGeometry
             if (job.Length > BrowserPendingGeometry.MaxPacketBytes - HeaderBytes)
             {
                 SubmitPending();
-                if (pipeline != null && job.Length <= BrowserPendingGeometry.MaxSinglePacketBytes - HeaderBytes)
-                {
-                    // The record travels alone in a packet, so a worker decodes it while this thread goes on with the next records.
-                    AddToPacket(job);
-                    SubmitPending();
-                    return;
-                }
                 if (pipeline == null || (job.Stored == null && job.Data.Length > MaxQueuedLocalBytes))
                 {
                     Flush();
@@ -76,11 +69,7 @@ internal static class BrowserSourceGeometry
                 return;
             }
             if (packet.Length + HeaderBytes + job.Length > BrowserPendingGeometry.MaxPacketBytes) SubmitPending();
-            AddToPacket(job);
-        }
 
-        private void AddToPacket(Job job)
-        {
             Span<byte> header = stackalloc byte[HeaderBytes];
             header.Clear();
             BinaryPrimitives.WriteInt32LittleEndian(header, pending.Count);

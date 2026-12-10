@@ -278,7 +278,7 @@ public class NativeGRepReaderTests
         byte[] first = [10, 11, 12, 13];
         var stored = new PartitionChunks.Block(first, 1, 2, backing);
         byte[] second = [20, 21, 22, 23];
-        byte[] large = new byte[BrowserPendingGeometry.MaxSinglePacketBytes];
+        byte[] large = new byte[BrowserPendingGeometry.MaxPacketBytes];
         byte[] last = [40, 41, 42, 43];
         var committed = new List<long>();
         using var batch = new BrowserSourceGeometry.Batch(null, null, (job, result) =>
@@ -305,25 +305,6 @@ public class NativeGRepReaderTests
         Assert.Equal(3, batch.MaxQueued);
     }
 
-    [Fact]
-    public void SourceRecordAbovePacketSizeTravelsAloneToTheWorker()
-    {
-        using var worker = new RecordingGeometryQueue(false);
-        byte[] small = [10, 11, 12, 13];
-        byte[] large = new byte[BrowserPendingGeometry.MaxPacketBytes + 1];
-        var committed = new List<(long Owner, bool Accepted)>();
-        using var batch = new BrowserSourceGeometry.Batch(null, null,
-            (job, result) => committed.Add((job.Owner, result.HasValue)), pipeline: worker);
-
-        batch.Add(new(101, small, 1, 2, null));
-        batch.Add(new(202, large, 0, large.Length, null));
-        batch.Add(new(303, small, 1, 2, null));
-        batch.Flush();
-
-        Assert.Equal(3, worker.Submitted);
-        Assert.Equal(0, batch.LocalWithPendingPackets);
-        Assert.Equal(new[] { (101L, true), (202L, true), (303L, true) }, committed);
-    }
     private sealed class RecordingGeometryQueue(bool failFirstPacket) : BrowserSourceGeometry.IQueue
     {
         private readonly List<byte[]> replies = [];
