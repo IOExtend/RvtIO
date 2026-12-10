@@ -49,6 +49,21 @@ public sealed class FamilyTypeTableTests
         Assert.All(comments, p => Assert.Equal(StorageType.String, p.StorageType));
     }
 
+    // The forms of the fixture take the structural material of the type.
+    [SkippableFact]
+    public void TheStructuralMaterialOfATypeIsAnElement()
+    {
+        var types = RvtDocument.Open(TestFiles.FindRelative("families/void-blend.rfa"), new RvtReaderOptions { R22Layout = true })
+            .FamilyTypes!;
+
+        Assert.All(types.Types, type =>
+        {
+            var material = Of(type, (int)BuiltInParameter.STRUCTURAL_MATERIAL_PARAM);
+            Assert.Equal(StorageType.ElementId, material.StorageType);
+            Assert.IsType<int>(material.Value);
+        });
+    }
+
     [Theory]
     [InlineData(2022, "autodesk.spec.aec:length-2.0.0")]
     [InlineData(2020, "autodesk.spec.aec:length")]

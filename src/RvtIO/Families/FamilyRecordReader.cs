@@ -258,10 +258,14 @@ internal static class FamilyRecordReader
         {
             if (id < int.MinValue) throw ParameterWriter.Unverified($"A family type refers to the unknown parameter {id}.");
             string? builtIn = BipNames.Lookup.GetValueOrDefault((int)id);
-            var storage = (BuiltInParameter)(int)id is BuiltInParameter.FAMILY_WIDTH_PARAM or BuiltInParameter.FAMILY_HEIGHT_PARAM
-                    or BuiltInParameter.FAMILY_THICKNESS_PARAM or BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM
-                    or BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM
-                ? StorageType.Double : StandaloneFamilyParameterWriter.VerifiedStorage(id) ?? StorageType.None;
+            var storage = (BuiltInParameter)(int)id switch
+            {
+                BuiltInParameter.FAMILY_WIDTH_PARAM or BuiltInParameter.FAMILY_HEIGHT_PARAM or BuiltInParameter.FAMILY_THICKNESS_PARAM
+                    or BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM or BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM => StorageType.Double,
+                // The material forms may take from the type.
+                BuiltInParameter.STRUCTURAL_MATERIAL_PARAM => StorageType.ElementId,
+                _ => StandaloneFamilyParameterWriter.VerifiedStorage(id) ?? StorageType.None,
+            };
             return new((int)id, new Definition { Id = (int)id, Name = builtIn, BuiltInParameter = builtIn }, storage,
                 storage == StorageType.Double ? RvtFileReader.DisplayUnits(null, builtIn) : null);
         }

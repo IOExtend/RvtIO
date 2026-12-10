@@ -8,6 +8,14 @@ API between minor releases.
 
 ### Added
 
+- The types of a family compute a blend (`BlendElem`) whose two profiles are on parallel sketch planes and have as many
+  curves each, a line joined to a line and an arc to an arc of as many quarter turns, as the file pairs them: the
+  profile at its start, the one at its end, and its offsets (`BLEND_START_PARAM`, `BLEND_END_PARAM`) follow the
+  relations of the family like those of an extrusion, and its end faces look into the solid or out of it as the file
+  stores them (a void blend is stored inside out, its end faces too). Each arc is cut into the facets the file has for
+  it, which may differ between the two ends; a side face then runs from each point where a facet of either end begins to
+  the next one, a point that is no corner of its own end lying on the facet there. The page computes the same. A blend
+  whose profiles have different numbers of curves, or vertex connections of their own, is refused as before.
 - Close the ducts and other solids of categories Revit never cuts where the section box of a saved 3D view cuts through
   them. Their ends printed open before.
 - Print legend components that show a flat symbol, with their lines and filled arrowheads, such as the diffusers of a
@@ -116,6 +124,14 @@ API between minor releases.
 - Print the "UP" label of a stair that was dragged from its default place in a plan, at the saved position; it was
   left out before.
 - Hide the floor pattern under the cut flight of a stair with stringers that turns higher up, as for a straight stair.
+
+### Changed
+
+- A material that a parameter gives a combination of forms no longer refuses the types of a family when only the voids
+  of the combination do not take it: a void shows no material, and the faces it cuts are of the solid they cut. A
+  visibility is still taken only when every member takes it too.
+- The types of a family read the structural material (`STRUCTURAL_MATERIAL_PARAM`) of each type as an element id; it was
+  read without a value, and the types whose forms take it were refused as `underdetermined`.
 
 ### Fixed
 

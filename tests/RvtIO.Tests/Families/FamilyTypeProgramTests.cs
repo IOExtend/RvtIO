@@ -51,7 +51,8 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MayBeEmpty ParameterId Sign SourceElementId Terms")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
-    [InlineData(typeof(FamilyExtrusion), "Arcs Axis ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
+    [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
+    [InlineData(typeof(FamilyBlend), "Arcs EndInward Loop StartInward")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius StartQuarter Way")]
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId Loops MaterialParameterId Materials Normal PlanePosition VisibilityParameterId")]
     [InlineData(typeof(FamilyCombination), "ElementId Members Voids")]
@@ -81,6 +82,25 @@ public class FamilyTypeProgramTests
             [(Width, double.NaN), (Height, 2)]);
 
         Assert.Equal(["", "", "degenerate-geometry", "underdetermined", "inconsistent"], codes);
+    }
+
+    // The bottom of the blend follows the width; its top stays, and its end face looks into the solid as stored.
+    [SkippableFact]
+    public void ABlendIsComputedAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(SyntheticFamily.Blend(topInward: true))),
+            [(Width, 3), (Height, 2)], [(Width, 5), (Height, 4)], [(Width, 0), (Height, 2)]);
+
+        Assert.Equal(["", "", "degenerate-geometry"], codes);
+    }
+
+    // Each circle of a blend has facets of its own, more than the page cuts a circle into, so the sides meet the facets of both.
+    [SkippableFact]
+    public void ABlendOfCirclesIsComputedAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Cone()), [(Width, 3)], [(Width, 0.5)]);
+
+        Assert.Equal(["", ""], codes);
     }
 
     // The painted face keeps its paint in the page too, where the type gives the others another material.
@@ -790,6 +810,22 @@ public class FamilyTypeProgramTests
                     new Dictionary<FamilyFaceKey, int>(), null, null),
             ],
         };
+    }
+
+    // A blend along Z from 0 to 1 of a circle about the origin of the radius of the parameter, in halves of 400 facets, to one
+    // of the radius 1 in halves of 370.
+    private static FamilyModel Cone()
+    {
+        // Variables: 0 the centre and the start, 1 the radius at the start, 2 its negative, 3 the end, 4 and 5 the radius at the end.
+        FamilyVariable[] variables = [new(0, true), new(2, false), new(-2, false), new(1, true), new(1, true), new(-1, true)];
+        IReadOnlyList<FamilyArcSegment?> Halves(int radius, int facets) =>
+            [new FamilyArcSegment(0, 0, radius, 1, 0, 2, facets), new FamilyArcSegment(0, 0, radius, 1, 2, 2, facets)];
+        var extrusion = new FamilyExtrusion(50, [[new(1, 0, -1), new(2, 0, -1)]], 2, 0, 3, new Dictionary<FamilyFaceKey, int>(),
+            null, null, [Halves(1, 400)])
+        {
+            Blend = new([new(4, 0, -1), new(5, 0, -1)], Halves(4, 370), false, false),
+        };
+        return new FamilyModel(variables, [new([new(1, 1)], Width, 1, 0, 70), new([new(2, 1)], Width, -1, 0, 71)], [extrusion]);
     }
 
     /// <summary>The model with a stored face for each face it has at its stored positions, and its forms as the elements.</summary>

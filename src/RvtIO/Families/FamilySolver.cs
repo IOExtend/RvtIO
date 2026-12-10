@@ -77,14 +77,14 @@ internal static class FamilySolver
 
     private static IEnumerable<int> UsedBy(FamilyExtrusion extrusion)
     {
-        foreach (var loop in extrusion.Loops)
+        foreach (var loop in extrusion.Blend is { } blend ? extrusion.Loops.Append(blend.Loop) : extrusion.Loops)
             foreach (var vertex in loop)
             {
                 if (extrusion.Axis != 0) yield return vertex.X;
                 if (extrusion.Axis != 1) yield return vertex.Y;
                 if (extrusion.Axis != 2) yield return vertex.Z;
             }
-        foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
+        foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).Concat(extrusion.Blend?.Arcs ?? []).OfType<FamilyArcSegment>())
         {
             yield return arc.CenterU;
             yield return arc.CenterV;

@@ -45,7 +45,19 @@ internal sealed record FamilyExtrusion(int ElementId, IReadOnlyList<IReadOnlyLis
     /// <summary>The faces painted over the material that <c>MaterialParameterId</c> gives; null when no parameter gives one or
     /// no face is painted.</summary>
     public IReadOnlyDictionary<FamilyFaceKey, int>? Paint { get; init; }
+
+    /// <summary>The profile at <c>End</c> of a blend, whose one loop is then the profile at <c>Start</c>; null for an
+    /// extrusion, which has the same profile at both ends.</summary>
+    public FamilyBlend? Blend { get; init; }
 }
+
+/// <summary>
+/// The end profile of a blend (<see cref="FamilyExtrusion.Blend"/>): one closed loop, with its arcs as <c>Arcs</c> of an
+/// extrusion has them, whose segment i side faces join to segment i of the loop at the start: a line to a line, an arc to an arc
+/// of as many quarters, each with facets of its own. Each end face looks into the solid or out of it as the file stores it.
+/// </summary>
+internal sealed record FamilyBlend(IReadOnlyList<FamilyVertex> Loop, IReadOnlyList<FamilyArcSegment?>? Arcs, bool StartInward,
+    bool EndInward);
 
 /// <summary>
 /// A whole turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
