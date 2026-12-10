@@ -105,25 +105,29 @@ internal static partial class ElementBuilder
             if (held > faces.Count) return;
         }
         foreach (uint root in roots) Keep(root, state.GrepBlocks, source.Blocks);
-        static void Keep(uint owner, GRepBlockStore decoded, System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> kept)
+        static void Keep(uint owner, GRepBlockStore decoded, System.Collections.Concurrent.ConcurrentDictionary<uint, GRepBlockStore.Kept> kept)
         {
-            if (!decoded.TryGetValue(owner, out var block) || !kept.TryAdd(owner, block)) return;
+            if (!GRepBlockStore.Kept.TryGet(decoded, owner, out var block) || !kept.TryAdd(owner, block)) return;
             foreach (var instance in block.Instances)
                 if (instance.SymbolElemId > 0) Keep((uint)instance.SymbolElemId, decoded, kept);
         }
 
         if (geometry.PlacedSymbolClipped) Interlocked.Increment(ref source.LeftClipped.Value);
-        geometry.LeaveFacesToDemand(FactsOf(geometry, faces), PlacedFacesOf(source, grep, elemId, elem.Id, transformOnly));
+        geometry.LeaveFacesToDemand(FactsOf(geometry, faces), PlacedFacesOf(source, ownBlock: grep != null, elemId, elem.Id, transformOnly));
     }
 
-    // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read.
-    private static Func<List<GeoFace>> PlacedFacesOf(ParsingState.PlacedFaceSource source, GRepData? grep, uint elemId, int id, bool transformOnly) => () =>
+    // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read, nor the block of the
+    // element, which the source holds.
+    private static Func<List<GeoFace>> PlacedFacesOf(ParsingState.PlacedFaceSource source, bool ownBlock, uint elemId, int id, bool transformOnly) => () =>
     {
         Interlocked.Increment(ref source.Rebuilt.Value);
         var again = new Element { Id = id };
         var from = source.State;
-        if (grep != null)
+        if (ownBlock)
         {
+            // kept with the blocks of the symbols when the faces were left to demand
+            if (!from.GrepBlocks.TryGetValue(elemId, out var grep))
+                throw new InvalidOperationException($"The geometry block of element {id} is not held for its placed faces.");
             again.Geometry = new GeometryData();
             ExpandInstanceGeometry(again, grep, from);
         }
