@@ -107,6 +107,11 @@ internal static class FamilyModelBuilder
         // The ends of arcs that the sketch holds at no angle, of a circle drawn as several arcs.
         private readonly HashSet<(int Line, int End)> _unheldEnds = [];
 
+        // The arcs of profiles of extrusions and revolutions that turn no whole quarters from the axes through their centres, and
+        // their ends, which lie on their circles (see FamilyArcEnd): the coordinates of the end, of the centre and the radius.
+        private readonly HashSet<int> _anyTurn = [];
+        private readonly List<(int U, int V, int CentreU, int CentreV, int Radius, double? Angle, int Source)> _arcEnds = [];
+
         /// <summary>The normal of the plane of the path of a sweep, the leg its profile is drawn on, and the way each leg runs.
         /// A leg is a line of the path (<c>Legs</c> is the index of its curve) or, where an arc starts or ends the path or follows
         /// another, the rest of the way to the corner the arc rounds (-1). <c>Bends[i]</c> is the index of the arc curve that rounds
@@ -273,8 +278,8 @@ internal static class FamilyModelBuilder
             // The relations of the model start with these, in their order.
             var without = model with { Equations = [.. model.Equations.Where((_, i) => i >= _equations.Count || !_equations[i].IsAssumed)] };
             var any = model.Equations.Select(equation => equation.ParameterId).OfType<long>().Distinct().ToDictionary(id => id, _ => 0.0);
-            if (FamilySolver.Solve(without, any).Refusal?.Code == "underdetermined"
-                && FamilySolver.Solve(model, any).Refusal?.Code != "underdetermined")
+            if (FamilySolver.Solve(without, any, structureOnly: true).Refusal?.Code == "underdetermined"
+                && FamilySolver.Solve(model, any, structureOnly: true).Refusal?.Code != "underdetermined")
                 throw Unsupported($"curve {_equations[assumed].Source}");
         }
 
@@ -300,7 +305,12 @@ internal static class FamilyModelBuilder
                 foreach (int key in loop)
                 {
                     var line = _lines[extrusion.ProfileCurves[key].LineId];
-                    if (line.Arc != null)
+                    // An arc of no whole quarters ends where the relations put its ends on its circle; a blend joins the points of
+                    // its arcs in order, which needs arcs of quarters, and a sweep takes a loaded profile without the ends.
+                    if (line.Arc != null && QuarterShape(line, axis) == null && extrusion.Blend == null && !records.LinesAreShape
+                        && TurnsAnyWay(line, axis))
+                        _anyTurn.Add(line.Id);
+                    else if (line.Arc != null)
                     {
                         Shape(line, axis);
                         // A half of a closed circle has no ends of its own to hold: the circle is where its centre and radius put it.
@@ -694,7 +704,7 @@ internal static class FamilyModelBuilder
             var held = HeldEnds(line);
             if (held[0] == held[1]) throw Unsupported($"curve {line.Id}");
             int end = held[0] ? 0 : 1;
-            var radial = Towards(line, normal, end == 0 ? arc.StartAngle : arc.EndAngle);
+            var radial = Towards(line, normal, end == 0 ? arc.StartAngle : arc.EndAngle) ?? throw Unsupported($"curve {line.Id}");
             double turned = Math.Abs(arc.EndAngle - arc.StartAngle);
             if (!(turned > Tolerance && turned <= Math.PI + Tolerance)) throw Unsupported($"curve {line.Id}");
             if (!(Math.Abs(angle.Value - turned) <= Tolerance)) throw new Refused("inconsistent", Text(angle.Id));
@@ -918,8 +928,12 @@ internal static class FamilyModelBuilder
                         || !(Math.Abs(line.Start[normal] - revolution.PlaneOrigin[normal]) <= Tolerance
                             && Math.Abs(line.End[normal] - revolution.PlaneOrigin[normal]) <= Tolerance))
                         throw Unsupported($"curve {line.Id}");
-                    // Refuses an arc whose ends are not on the axes through its centre.
-                    if (line.Arc != null) Shape(line, normal);
+                    // An arc whose ends are not on the axes through its centre ends where the relations put its ends on its circle.
+                    if (line.Arc != null && QuarterShape(line, normal) == null)
+                    {
+                        if (!TurnsAnyWay(line, normal)) throw Unsupported($"curve {line.Id}");
+                        _anyTurn.Add(line.Id);
+                    }
                 }
             }
             return (axis, normal);
@@ -1207,7 +1221,9 @@ internal static class FamilyModelBuilder
         /// <summary>The arc of a curve whose plane is square to <paramref name="axis"/>, when it makes one to three quarter
         /// turns and both its ends lie on the axes through its centre, which is what lets the ends be linear in the centre and
         /// the radius.</summary>
-        private static ArcShape Shape(FamilySketchLine line, int axis)
+        private static ArcShape Shape(FamilySketchLine line, int axis) => QuarterShape(line, axis) ?? throw Unsupported($"curve {line.Id}");
+
+        private static ArcShape? QuarterShape(FamilySketchLine line, int axis)
         {
             var arc = line.Arc!;
             var normal = Normal(arc);
@@ -1216,15 +1232,15 @@ internal static class FamilyModelBuilder
             int whole = (int)Math.Round(quarters);
             if (AxisOf(normal) != axis || !(Math.Abs(quarters - whole) <= Tolerance) || whole is < 1 or > 3
                 || !(arc.Radius > Tolerance))
-                throw Unsupported($"curve {line.Id}");
-            return new(Math.Sign(normal[axis]) * Math.Sign(sweep), whole, Towards(line, axis, arc.StartAngle),
-                Towards(line, axis, arc.EndAngle));
+                return null;
+            return Towards(line, axis, arc.StartAngle) is { } start && Towards(line, axis, arc.EndAngle) is { } end
+                ? new(Math.Sign(normal[axis]) * Math.Sign(sweep), whole, start, end) : null;
         }
 
         /// <summary>The direction from the centre of an arc square to <paramref name="axis"/> to its point at <paramref name="angle"/>,
         /// as its components along the two axes that follow: one is 1 or -1 and the other 0, the point lying on an axis through the
-        /// centre. Refuses any other.</summary>
-        private static (int U, int V) Towards(FamilySketchLine line, int axis, double angle)
+        /// centre. Null for any other.</summary>
+        private static (int U, int V)? Towards(FamilySketchLine line, int axis, double angle)
         {
             var arc = line.Arc!;
             int u = (axis + 1) % 3, v = (axis + 2) % 3;
@@ -1232,7 +1248,37 @@ internal static class FamilyModelBuilder
             // Compared as doubles: a frame of any size is refused, and no int is made of one that does not fit.
             double du = Math.Round(along(u)), dv = Math.Round(along(v));
             return Math.Abs(du) + Math.Abs(dv) == 1 && Math.Abs(along(u) - du) <= Tolerance
-                && Math.Abs(along(v) - dv) <= Tolerance ? ((int)du, (int)dv) : throw Unsupported($"curve {line.Id}");
+                && Math.Abs(along(v) - dv) <= Tolerance ? ((int)du, (int)dv) : null;
+        }
+
+        // The quarter turns an arc makes, a part of one counted as one.
+        private int Quarters(FamilySketchLine line, int axis) => _anyTurn.Contains(line.Id)
+            ? (int)Math.Ceiling(Math.Abs(line.Arc!.EndAngle - line.Arc.StartAngle) / (Math.PI / 2) - Tolerance)
+            : Shape(line, axis).Quarters;
+
+        /// <summary>Whether the arc of a curve, square to <paramref name="axis"/> in a frame of unit axes at right angles, turns more
+        /// than nothing and less than a whole turn about a radius above zero: an arc of any turn, which the model takes whatever
+        /// the quarters (see <see cref="FamilyArcEnd"/>).</summary>
+        private static bool TurnsAnyWay(FamilySketchLine line, int axis)
+        {
+            var arc = line.Arc!;
+            double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            double sweep = Math.Abs(arc.EndAngle - arc.StartAngle);
+            return line.CircleId == null && AxisOf(Normal(arc)) == axis && arc.Radius > Tolerance
+                && Math.Abs(Dot(arc.XAxis, arc.XAxis) - 1) <= Tolerance && Math.Abs(Dot(arc.YAxis, arc.YAxis) - 1) <= Tolerance
+                && Math.Abs(Dot(arc.XAxis, arc.YAxis)) <= Tolerance && sweep > Tolerance && sweep < 2 * Math.PI - Tolerance;
+        }
+
+        /// <summary>The way an arc of any turn turns in the two axes that follow <paramref name="axis"/>, and the directions from its
+        /// centre to its start and to its end there, in radians from the first axis towards the second.</summary>
+        private static (int Way, double Start, double End) AnyTurn(FamilySketchLine line, int axis)
+        {
+            var arc = line.Arc!;
+            int u = (axis + 1) % 3, v = (axis + 2) % 3;
+            double AngleAt(double angle) => Math.Atan2(Math.Cos(angle) * arc.XAxis[v] + Math.Sin(angle) * arc.YAxis[v],
+                Math.Cos(angle) * arc.XAxis[u] + Math.Sin(angle) * arc.YAxis[u]);
+            return (Math.Sign(Normal(arc)[axis]) * Math.Sign(arc.EndAngle - arc.StartAngle), AngleAt(arc.StartAngle),
+                AngleAt(arc.EndAngle));
         }
 
         // The halves of a closed circle share its centre and radius, and are the element it is.
@@ -1259,6 +1305,17 @@ internal static class FamilyModelBuilder
             foreach (var (axis, curves, turned) in profiles)
                 foreach (var line in curves.Where(line => line.Arc != null && !_turnArcs.Contains(line.Id)).DistinctBy(line => line.Id))
                 {
+                    // An end of an arc of any turn is on its circle: at its angle where the sketch holds it there, else where the
+                    // circle meets what holds the end.
+                    if (_anyTurn.Contains(line.Id))
+                    {
+                        var (_, start, finish) = AnyTurn(line, axis);
+                        var held = HeldEnds(line);
+                        foreach (var (end, angle) in new[] { (0, start), (1, finish) })
+                            _arcEnds.Add((Slot(line, end, (axis + 1) % 3), Slot(line, end, (axis + 2) % 3), Centre(line, (axis + 1) % 3),
+                                Centre(line, (axis + 2) % 3), Radius(line), held[end] ? angle : null, line.Id));
+                        continue;
+                    }
                     var shape = Shape(line, axis);
                     foreach (var (end, direction) in new[] { (0, shape.StartDirection), (1, shape.EndDirection) })
                         foreach (var (component, along) in new[] { ((axis + 1) % 3, direction.U), ((axis + 2) % 3, direction.V) })
@@ -1899,6 +1956,10 @@ internal static class FamilyModelBuilder
                 int first = Find(places[0]);
                 foreach (int node in places) parent[Find(node)] = Find(first);
             }
+            // An end of an arc of any turn hangs from its centre along each axis, as the equations of one of quarters tie them.
+            foreach (var end in _arcEnds)
+                foreach (var (place, centre) in new[] { (end.U, end.CentreU), (end.V, end.CentreV) })
+                    parent[Find(Root(place))] = Find(Root(centre));
             var used = shown.Select(node => Find(Root(node))).ToHashSet();
             var hostFaces = _savedHostFaces.Select(Root).ToHashSet();
             foreach (var group in parent.Keys.ToList().GroupBy(Find).Where(g => used.Contains(g.Key) && g.Count() > 1))
@@ -1939,9 +2000,16 @@ internal static class FamilyModelBuilder
                 [.. e.Terms.Select(term => new FamilyTerm(Variable(term.Node), term.Coefficient))],
                 e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, e.MayBeEmpty)).ToList();
 
-            // An arc of a profile in the plane square to the axis, run from its end when the loop runs it that way.
+            // An arc of a profile in the plane square to the axis, run from its end when the loop runs it that way. One of any turn
+            // runs between the corners of the loop (Quarters 0).
             FamilyArcSegment Segment(FamilySketchLine line, int axis, bool reversed, int facets)
             {
+                if (_anyTurn.Contains(line.Id))
+                {
+                    int turn = AnyTurn(line, axis).Way;
+                    return new(Variable(Centre(line, (axis + 1) % 3)), Variable(Centre(line, (axis + 2) % 3)), Variable(Radius(line)),
+                        reversed ? -turn : turn, 0, 0, facets);
+                }
                 var shape = Shape(line, axis);
                 var (start, way) = reversed ? (shape.EndDirection, -shape.Way) : (shape.StartDirection, shape.Way);
                 return new(Variable(Centre(line, (axis + 1) % 3)), Variable(Centre(line, (axis + 2) % 3)),
@@ -1971,7 +2039,7 @@ internal static class FamilyModelBuilder
                     int facets = (extrusion.Blend != null ? extrusion.Blend.ArcFacets?.GetValueOrDefault(key)
                         : extrusion.FaceHistory.Where(face => face.Value is [3, var drawn] && drawn == key)
                             .Select(face => extrusion.FaceFacets?.GetValueOrDefault(face.Key)).FirstOrDefault(count => count > 0))
-                        is > 0 and int stored ? stored : 3 * Shape(line, axis).Quarters;
+                        is > 0 and int stored ? stored : 3 * Quarters(line, axis);
                     return Segment(line, axis, curve.Reversed, facets);
                 }
                 IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs = !extrusion.Loops.Any(loop => loop.Any(key => Arc(key) != null))
@@ -2009,7 +2077,7 @@ internal static class FamilyModelBuilder
                     var line = _lines[curve.LineId];
                     // Along the profile a quarter turn has the facets of one of a whole turn, so a circle is cut alike both ways.
                     return line.Arc == null ? null : Segment(line, normal, curve.Reversed,
-                        Shape(line, normal).Quarters * (int)Math.Ceiling(FamilyRevolutionBuilder.Facets / 4.0));
+                        Quarters(line, normal) * (int)Math.Ceiling(FamilyRevolutionBuilder.Facets / 4.0));
                 }
                 IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs = !Curves(revolution).Any(line => line.Arc != null)
                     ? null : [.. revolution.Loops.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(Arc)])];
@@ -2074,6 +2142,8 @@ internal static class FamilyModelBuilder
                 UnseenExtrusions = [.. extrusions.Where(form => !IsDrawn(form.ElementId))],
                 UnseenRevolutions = [.. revolutions.Where(form => !IsDrawn(form.ElementId))],
                 UnseenSweeps = [.. sweeps.Where(form => !IsDrawn(form.ElementId))],
+                ArcEnds = [.. _arcEnds.Select(end => new FamilyArcEnd(Variable(end.U), Variable(end.V), Variable(end.CentreU),
+                    Variable(end.CentreV), Variable(end.Radius), end.Angle, end.Source))],
             };
         }
 
