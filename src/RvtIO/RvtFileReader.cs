@@ -3327,8 +3327,15 @@ public partial class RvtFileReader
         var units = start >= 0 && start <= segment.Length - 16
             && BitConverter.ToUInt32(segment, start) == owner
             ? TfBlockDeserializer.ExtractOwnUnitOptions(segment, start, size, classId) : null;
-        state.OwnUnitOptions[owner] = state.OwnUnitOptions.TryGetValue(owner, out var existing)
-            ? (existing.BlockCount + 1, null) : (1, units);
+        bool first = !state.OwnUnitOptions.TryGetValue(owner, out var existing);
+        if (first && units != null)
+        {
+            var options = units.Value.Options;
+            for (int index = 0; index < options.Length; index++)
+                if (state.SharedUnitFormatOptions.TryGetValue(options[index], out var shared)) options[index] = shared;
+                else state.SharedUnitFormatOptions.Add(options[index], options[index]);
+        }
+        state.OwnUnitOptions[owner] = first ? (1, units) : (existing.BlockCount + 1, null);
     }
 
     internal static void RecordHostTypeCompoundStructure(

@@ -234,6 +234,8 @@ API between minor releases.
   read has them in its scratch, instead of decoded. A large Revit 2022 file read for a scene in the browser held a great
   many decoded objects for these faces, which the scene does not read, and every full collection of the heap went
   through them. The faces are the same when they are read.
+- Hold one instance of each format option that the units elements of a model hold, instead of a copy in each. A model
+  with many loaded families holds much the same options in the units element of every family.
 
 ### Fixed
 

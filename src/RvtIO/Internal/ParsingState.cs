@@ -127,6 +127,11 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, (int BlockCount, TfBlockDeserializer.UnitsElemOptions? Options)>
         OwnUnitOptions { get; } = new();
 
+    /// <summary>One instance of each format option that <see cref="OwnUnitOptions"/> holds: a model holds much the same options in
+    /// the units element of every family it has loaded.</summary>
+    internal Dictionary<TfBlockDeserializer.UnitFormatOption, TfBlockDeserializer.UnitFormatOption> SharedUnitFormatOptions { get; }
+        = new(TfBlockDeserializer.SameUnitFormatOption.Instance);
+
     /// <summary>Positive owner reached through the CRC-checked Global/Latest root's
     /// named AppInfoManager and its unique owned UnitsTracking. Not a first UnitsElem.</summary>
     public uint? OwnDocumentUnitsElemId { get; set; }
