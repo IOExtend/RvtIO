@@ -827,7 +827,8 @@ of another element of these categories hide them; where any other face, a stair 
 of them too, hides them they stay hidden. The rise or drop symbol at the end of a duct that a Medium or
 Fine section sees end on is the duct's: its own faces do not hide it, and where an air terminal or
 another duct or pipe in front hides it, it is a hidden line too. A facet edge without a depth along
-it, which is kept or hidden by what is in front of its middle, never becomes a hidden line. Where an
+it, which is kept or hidden by what is in front of its middle, never becomes a hidden line, nor do the
+single lines of pipes and ducts at Coarse detail: no element is known for them. Where an
 edge passes from sight behind the outline of such a face, the hidden line keeps the inside gap of the
 settings (`m_insideGap`) away from that outline and the visible rest of the edge the outside gap
 (`m_outsideGap`), both lengths on paper measured square to the side of the outline it crosses, as
