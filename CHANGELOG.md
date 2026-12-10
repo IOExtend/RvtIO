@@ -6,6 +6,25 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- The types of a family compute a blend (`BlendElem`) whose two profiles are on parallel sketch planes and have as many
+  curves each, a line joined to a line and an arc to an arc of as many quarter turns, as the file pairs them: the profile
+  at its start, the one at its end, and its offsets (`BLEND_START_PARAM`, `BLEND_END_PARAM`) follow the relations of the
+  family like those of an extrusion, and its end faces look into the solid or out of it as the file stores them (a void
+  blend is stored inside out, its end faces too). Each arc is cut into the facets the file has for it, which may differ
+  between the two ends; a side face then runs from each point where a facet of either end begins to the next one, a
+  point that is no corner of its own end lying on the facet there. The page computes the same. A blend whose profiles have different numbers of curves, or vertex connections of
+  their own, is refused as before.
+
+### Changed
+
+- A material that a parameter gives a combination of forms no longer refuses the types of a family when only the voids
+  of the combination do not take it: a void shows no material, and the faces it cuts are of the solid they cut. A
+  visibility is still taken only when every member takes it too.
+- The types of a family read the structural material (`STRUCTURAL_MATERIAL_PARAM`) of each type as an element id; it was
+  read without a value, and the types whose forms take it were refused as `underdetermined`.
+
 ## [0.8.0] - 2026-12-09
 
 ### Added

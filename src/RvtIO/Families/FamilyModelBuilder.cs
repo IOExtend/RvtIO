@@ -283,8 +283,11 @@ internal static class FamilyModelBuilder
         private int CheckProfile(FamilyExtrusionRecord extrusion)
         {
             if (AxisOf(extrusion.PlaneNormal) is not int axis) throw Unsupported($"sketch plane of {extrusion.Id}");
-            foreach (var loop in extrusion.Loops)
+            if (extrusion.Blend != null && extrusion.Loops.Count != 2) throw Unsupported($"profile of {extrusion.Id}");
+            for (int index = 0; index < extrusion.Loops.Count; index++)
             {
+                var loop = extrusion.Loops[index];
+                int sketch = extrusion.Blend != null && index == 1 ? extrusion.Blend.TopSketchId : extrusion.SketchId;
                 // Two arcs make a circle, an arc and a line a segment of one.
                 bool arcs = loop.Any(key => extrusion.ProfileCurves.TryGetValue(key, out var curve)
                     && _lines.TryGetValue(curve.LineId, out var line) && line.Arc != null);
@@ -292,7 +295,7 @@ internal static class FamilyModelBuilder
                 // Every curve of the loop is a line of the sketch before any is looked at with the others (a circle of two arcs).
                 foreach (int key in loop)
                     if (!extrusion.ProfileCurves.TryGetValue(key, out var curve)
-                        || !_lines.TryGetValue(curve.LineId, out var line) || line.SketchId != extrusion.SketchId)
+                        || !_lines.TryGetValue(curve.LineId, out var line) || line.SketchId != sketch)
                         throw Unrecognized($"profile curve {key} of {extrusion.Id}");
                 foreach (int key in loop)
                 {
@@ -316,6 +319,14 @@ internal static class FamilyModelBuilder
                 }
             }
             if (extrusion.Loops.Count == 0) throw Unsupported($"profile of {extrusion.Id}");
+            // A side of a blend joins a line to a line, or an arc to an arc of as many quarters: their points are joined in order.
+            if (extrusion.Blend != null && (extrusion.Loops[0].Count != extrusion.Loops[1].Count
+                || extrusion.Loops[0].Zip(extrusion.Loops[1]).Any(pair =>
+                {
+                    var (bottom, top) = (_lines[extrusion.ProfileCurves[pair.First].LineId], _lines[extrusion.ProfileCurves[pair.Second].LineId]);
+                    return bottom.Arc == null ? top.Arc != null : top.Arc == null || Shape(bottom, axis).Quarters != Shape(top, axis).Quarters;
+                })))
+                throw Unsupported($"profiles of blend {extrusion.Id}");
             return axis;
         }
 
@@ -332,6 +343,7 @@ internal static class FamilyModelBuilder
 
         // The sketches the forms are drawn in; a profile that a family draws has none here.
         private HashSet<int> FormSketches() => _extrusions.Values.Select(e => e.SketchId)
+            .Concat(_extrusions.Values.Where(e => e.Blend != null).Select(e => e.Blend!.TopSketchId))
             .Concat(_revolutions.Values.Select(r => r.SketchId))
             .Concat(_sweeps.Values.SelectMany(s => new[] { s.PathSketchId, s.ProfileSketchId })).Where(id => id > 0).ToHashSet();
 
@@ -1102,11 +1114,13 @@ internal static class FamilyModelBuilder
                 {
                     [1] when axis == ext => Cap(extrusion, false),
                     [2] when axis == ext => Cap(extrusion, true),
-                    [3, var key] when axis != ext && Across(key) => Slot(Line(key), -1, axis),
+                    // The sides of a blend lean from one profile to the other.
+                    [3, var key] when axis != ext && extrusion.Blend == null && Across(key) => Slot(Line(key), -1, axis),
                     _ => throw unknown,
                 };
             }
-            if (!extrusion.EdgeHistory.TryGetValue(reference.GeometryTag, out var edge)) throw unknown;
+            // An edge of a blend is not read.
+            if (extrusion.Blend != null || !extrusion.EdgeHistory.TryGetValue(reference.GeometryTag, out var edge)) throw unknown;
             switch (edge)
             {
                 // The edge of a profile curve on the end cap (0) or the start cap (1).
@@ -1634,10 +1648,13 @@ internal static class FamilyModelBuilder
             foreach (var association in records.Associations)
             {
                 // The shape of a combination is that of its members: nothing else of it is read, but a material or a visibility
-                // that every member takes too, which is the same whichever of the two it is taken from.
+                // that every member takes too, which is the same whichever of the two it is taken from. A void shows no material:
+                // the faces it cuts are of the solid they cut.
+                bool material = (BuiltInParameter)association.ElementPropertyId == BuiltInParameter.MATERIAL_ID_PARAM;
                 if (_combinations.TryGetValue(association.ElementId, out var combination)
-                    && !((BuiltInParameter)association.ElementPropertyId is BuiltInParameter.MATERIAL_ID_PARAM or BuiltInParameter.IS_VISIBLE_PARAM
-                        && combination.Members.All(member => records.Associations.Contains(association with { ElementId = member }))))
+                    && !((material || (BuiltInParameter)association.ElementPropertyId == BuiltInParameter.IS_VISIBLE_PARAM)
+                        && combination.Members.Except(material ? combination.Voids ?? [] : []).All(member =>
+                            records.Associations.Contains(association with { ElementId = member }))))
                     throw Unrecognized($"association {association.ElementPropertyId} of element {association.ElementId}");
                 bool onExtrusion = _extrusions.ContainsKey(association.ElementId);
                 bool onOther = _revolutions.ContainsKey(association.ElementId) || _sweeps.ContainsKey(association.ElementId);
@@ -1647,8 +1664,10 @@ internal static class FamilyModelBuilder
                 // A line is never part of the shape (but in a profile family): showing or hiding it changes nothing of the forms.
                 if (property == BuiltInParameter.IS_VISIBLE_PARAM && !records.LinesAreShape && modelLines.Contains(association.ElementId))
                     continue;
-                bool known = onExtrusion && property is BuiltInParameter.MATERIAL_ID_PARAM or BuiltInParameter.IS_VISIBLE_PARAM
-                        or BuiltInParameter.EXTRUSION_START_PARAM or BuiltInParameter.EXTRUSION_END_PARAM
+                bool blend = onExtrusion && _extrusions[association.ElementId].Blend != null;
+                bool known = onExtrusion && (property is BuiltInParameter.MATERIAL_ID_PARAM or BuiltInParameter.IS_VISIBLE_PARAM
+                        || (blend ? property is BuiltInParameter.BLEND_START_PARAM or BuiltInParameter.BLEND_END_PARAM
+                            : property is BuiltInParameter.EXTRUSION_START_PARAM or BuiltInParameter.EXTRUSION_END_PARAM))
                     || onOther && property is BuiltInParameter.MATERIAL_ID_PARAM or BuiltInParameter.IS_VISIBLE_PARAM;
                 if (!known)
                     throw Unrecognized($"association {association.ElementPropertyId} of element {association.ElementId}");
@@ -1693,7 +1712,7 @@ internal static class FamilyModelBuilder
                         // shortcut: a plane the profile of an unread sweep is aligned to is not dragged when its path moves; upgrade
                         // with a check against Revit of a family where that happens.
                         "LinearDimString" or "Alignment" or "RadialDim" or "VarSketch" or "ExtrusionElem" or "RevolutionElem" or "SweepElem"
-                            or "SketchPlane" => true,
+                            or "BlendElem" or "SketchPlane" => true,
                         // The record of the 3D path of a sweep names that sweep as the one it is the path of, and holds the plane the
                         // profile stands on among its members, as a sketch holds its lines.
                         "Path3d" => referrer.Field == "SketchBase.m_userId" ? _sweeps.ContainsKey(referrer.TargetId)
@@ -1834,10 +1853,11 @@ internal static class FamilyModelBuilder
             int plane = PlaneNode(extrusion.PlaneHost, extrusion.PlaneOrigin[axis], axis, extrusion.Id);
 
             int start = Cap(extrusion, false), end = Cap(extrusion, true);
+            bool blend = extrusion.Blend != null;
             foreach (var (cap, offset, property) in new[]
             {
-                (start, extrusion.Start, BuiltInParameter.EXTRUSION_START_PARAM),
-                (end, extrusion.End, BuiltInParameter.EXTRUSION_END_PARAM),
+                (start, extrusion.Start, blend ? BuiltInParameter.BLEND_START_PARAM : BuiltInParameter.EXTRUSION_START_PARAM),
+                (end, extrusion.End, blend ? BuiltInParameter.BLEND_END_PARAM : BuiltInParameter.EXTRUSION_END_PARAM),
             })
             {
                 long? bound = records.Associations.Where(a => a.ElementId == extrusion.Id
@@ -1946,20 +1966,33 @@ internal static class FamilyModelBuilder
                     var curve = extrusion.ProfileCurves[key];
                     var line = _lines[curve.LineId];
                     if (line.Arc == null) return null;
-                    // The file stores a curved side as a row of flat faces, as many as its face tag has faces.
-                    int facets = extrusion.FaceHistory.Where(face => face.Value is [3, var side] && side == key)
-                        .Select(face => extrusion.FaceFacets?.GetValueOrDefault(face.Key)).FirstOrDefault(count => count > 0)
-                        ?? 3 * Shape(line, axis).Quarters;
+                    // The file stores a curved side as a row of flat faces, as many as its face tag has faces; an arc of a blend has
+                    // facets of its own, which the faces of its side meet.
+                    int facets = (extrusion.Blend != null ? extrusion.Blend.ArcFacets?.GetValueOrDefault(key)
+                        : extrusion.FaceHistory.Where(face => face.Value is [3, var drawn] && drawn == key)
+                            .Select(face => extrusion.FaceFacets?.GetValueOrDefault(face.Key)).FirstOrDefault(count => count > 0))
+                        is > 0 and int stored ? stored : 3 * Shape(line, axis).Quarters;
                     return Segment(line, axis, curve.Reversed, facets);
                 }
                 IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs = !extrusion.Loops.Any(loop => loop.Any(key => Arc(key) != null))
                     ? null : [.. extrusion.Loops.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(Arc)])];
+                // The profile at the start of a blend is the lower one: its top when its end is below its start.
+                FamilyBlend? blend = null;
+                if (extrusion.Blend is { } other)
+                {
+                    var (first, second) = swapped ? (1, 0) : (0, 1);
+                    blend = new(loops[second], arcs?[second], swapped ? other.TopInward : other.BottomInward,
+                        swapped ? other.BottomInward : other.TopInward);
+                    loops = [loops[first]];
+                    if (arcs != null) arcs = [arcs[first]];
+                }
                 long? materialParameter = Bound(BuiltInParameter.MATERIAL_ID_PARAM);
                 return new FamilyExtrusion(extrusion.Id, loops, axis, lower, Variable(high),
                     Materials(extrusion, extrusion.FaceMaterials, swapped), materialParameter,
                     Bound(BuiltInParameter.IS_VISIBLE_PARAM), arcs)
                 {
                     Paint = materialParameter == null ? null : Paint(extrusion, swapped),
+                    Blend = blend,
                 };
             }).ToList();
             long? BoundOf(int element, BuiltInParameter property) => records.Associations
@@ -2068,7 +2101,8 @@ internal static class FamilyModelBuilder
             {
                 if (!extrusion.FaceHistory.TryGetValue(tag, out var face))
                     throw Unrecognized($"face tag {tag} of element {extrusion.Id}");
-                for (int loop = 0; loop < extrusion.Loops.Count; loop++)
+                // A blend has one loop at each end, the first of the model's.
+                for (int loop = 0; loop < (extrusion.Blend != null ? 1 : extrusion.Loops.Count); loop++)
                 {
                     FamilyFaceKey? key = face switch
                     {

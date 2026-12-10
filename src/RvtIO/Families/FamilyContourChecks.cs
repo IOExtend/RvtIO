@@ -79,6 +79,13 @@ internal static class FamilyContourChecks
     internal static List<(double U, double V)[]> Profiles(FamilyExtrusion extrusion, IReadOnlyList<double> positions) =>
         [.. Outlines(extrusion, positions).Select(outline => outline.Points)];
 
+    /// <summary>The outline of the profile at the end of a blend, as <see cref="Outlines(FamilyExtrusion, IReadOnlyList{double}, int)"/>
+    /// has that at the start: segment i of the one is joined to segment i of the other.</summary>
+    internal static ((double U, double V)[] Points, int[] Segments) EndOutline(FamilyExtrusion extrusion, IReadOnlyList<double> positions,
+        int facetsPerTurn = 0) =>
+        Outlines([extrusion.Blend!.Loop], extrusion.Blend.Arcs == null ? null : [extrusion.Blend.Arcs], extrusion.Axis, positions,
+            facetsPerTurn)[0];
+
     /// <summary>[i, j] is true when loop j lies inside loop i; the loops do not meet each other.</summary>
     internal static bool[,] Nesting(IReadOnlyList<(double U, double V)[]> loops)
     {
@@ -94,9 +101,11 @@ internal static class FamilyContourChecks
         double height = positions[extrusion.End] - positions[extrusion.Start];
         if (!(height > Tolerance && double.IsFinite(height))) return false;
         // A radius that is not above zero is no arc.
-        foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
+        foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).Concat(extrusion.Blend?.Arcs ?? []).OfType<FamilyArcSegment>())
             if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))) return false;
-        return OutlinesHold(Profiles(extrusion, positions), Profiles(extrusion, stored));
+        // The profile at the end of a blend holds as the one at the start does, and so keeps the way it turns.
+        return OutlinesHold(Profiles(extrusion, positions), Profiles(extrusion, stored))
+            && (extrusion.Blend == null || OutlinesHold([EndOutline(extrusion, positions).Points], [EndOutline(extrusion, stored).Points]));
     }
 
     /// <summary>Whether the outlines of a profile keep what <paramref name="saved"/>, those of its stored positions, have: every

@@ -52,12 +52,13 @@
 
   const usedByExtrusion = (extrusion) => {
     const used = [];
-    for (const loop of extrusion.loops) {
+    const blend = extrusion.blend ?? null;
+    for (const loop of blend === null ? extrusion.loops : [...extrusion.loops, ...blend.loops]) {
       for (const vertex of loop) {
         for (let axis = 0; axis < 3; axis++) if (extrusion.axis !== axis) used.push(vertex[axis]);
       }
     }
-    for (const loop of extrusion.arcs ?? []) {
+    for (const loop of [...(extrusion.arcs ?? []), ...(blend?.arcs ?? [])]) {
       for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2]);
     }
     used.push(extrusion.start, extrusion.end);
@@ -274,8 +275,12 @@
   const extrusionHolds = (extrusion, positions, stored) => {
     const height = positions[extrusion.end] - positions[extrusion.start];
     if (!(height > TOLERANCE && Number.isFinite(height)) || !radiiHold(extrusion.arcs, positions)) return false;
-    return outlinesHold(outlines(extrusion, extrusion.axis, positions, 0).map((outline) => outline.points),
-      outlines(extrusion, extrusion.axis, stored, 0).map((outline) => outline.points));
+    // The profile at the end of a blend holds as the one at the start does, and so keeps the way it turns.
+    const blend = extrusion.blend ?? null;
+    if (blend !== null && !radiiHold(blend.arcs, positions)) return false;
+    const holds = (profile) => outlinesHold(outlines(profile, extrusion.axis, positions, 0).map((outline) => outline.points),
+      outlines(profile, extrusion.axis, stored, 0).map((outline) => outline.points));
+    return holds(extrusion) && (blend === null || holds(blend));
   };
 
   // ---- Revolutions (FamilyRevolutionBuilder). A corner of a profile is [distance from the axis, position along it].
@@ -590,13 +595,17 @@
     const inside = nesting(loops);
     const depth = loops.map((_, loop) => inside.filter((row) => row[loop]).length);
     // 1 for a loop drawn counter-clockwise seen from the end of the axis, -1 for the other way round.
-    const turn = loops.map((loop) => {
+    const turnOf = (loop) => {
       let sum = 0;
       for (let i = 0; i < loop.length; i++) {
         sum += loop[i][0] * loop[(i + 1) % loop.length][1] - loop[(i + 1) % loop.length][0] * loop[i][1];
       }
       return Math.sign(sum);
-    });
+    };
+    const turn = loops.map(turnOf);
+    // A blend has the outline of its other profile at its end, whose segments its sides join to those of the start in order.
+    const blend = extrusion.blend ?? null;
+    const ends = blend === null ? null : outlines(blend, extrusion.axis, positions, facetsPerTurn)[0];
     const pointAt = (corner, along) => {
       const point = [0, 0, 0];
       point[(extrusion.axis + 1) % 3] = corner[0];
@@ -604,12 +613,13 @@
       point[extrusion.axis] = along;
       return point;
     };
-    // The corners of a loop, counter-clockwise (way 1) or clockwise (way -1) seen from the end of the axis.
-    const ringOf = (loop, along, way) => {
-      const ring = loops[loop].map((corner) => pointAt(corner, along));
-      if (turn[loop] !== way) ring.reverse();
+    // The corners of an outline, counter-clockwise (way 1) or clockwise (way -1) seen from the end of the axis.
+    const cornersOf = (outline, along, way) => {
+      const ring = outline.map((corner) => pointAt(corner, along));
+      if (turnOf(outline) !== way) ring.reverse();
       return ring;
     };
+    const ringOf = (loop, along, way) => cornersOf(loops[loop], along, way);
     const ofArcs = (loop) => extrusion.arcs !== null && extrusion.arcs[loop].every((arc) => arc !== null);
 
     const start = positions[extrusion.start];
@@ -621,11 +631,12 @@
       // The file stores the caps of a loop of arcs alone, a circle, facing inward, and those of the other loops outward.
       const circle = !allOut && ofArcs(loop) && holes.every(ofArcs);
       for (const [kind, along, way] of [[START_CAP, start, -1], [END_CAP, end, 1]]) {
-        const facing = circle ? -way : way;
+        const inward = blend === null ? circle : !allOut && (kind === START_CAP ? blend.startInward : blend.endInward);
+        const facing = inward ? -way : way;
         const normal = [0, 0, 0];
         normal[extrusion.axis] = facing;
         faces.push({
-          key: keyOf(kind, loop, -1), outer: ringOf(loop, along, facing),
+          key: keyOf(kind, loop, -1), outer: ends !== null && kind === END_CAP ? cornersOf(ends.points, along, facing) : ringOf(loop, along, facing),
           inner: holes.length > 0 ? holes.map((hole) => ringOf(hole, along, -facing)) : null, normal,
         });
       }
@@ -633,9 +644,27 @@
     for (let loop = 0; loop < loops.length; loop++) {
       // The right side of a segment is outside a counter-clockwise loop; the solid of a hole lies outside it.
       const outward = depth[loop] % 2 === 0 ? turn[loop] : -turn[loop];
+      if (ends !== null) {
+        // The side of a blend leans from a segment at the start to the one at the end it is joined to.
+        for (let segment = 0; segment < extrusion.loops[loop].length; segment++) {
+          const below = rowOf(loops[loop], shapes[loop].segments, segment);
+          const above = rowOf(ends.points, ends.segments, segment);
+          const cuts = cutsOf(below.length - 1, above.length - 1);
+          for (let i = 0; i + 1 < cuts.length; i++) {
+            const leaning = [pointAt(atCut(below, cuts[i]), start), pointAt(atCut(below, cuts[i + 1]), start),
+              pointAt(atCut(above, cuts[i + 1]), end), pointAt(atCut(above, cuts[i]), end)];
+            if (outward < 0) leaning.reverse();
+            const [x, y, z] = newell(leaning);
+            const size = Math.sqrt(x * x + y * y + z * z);
+            faces.push({ key: keyOf(SIDE, loop, segment), outer: leaning, inner: null, normal: [x / size, y / size, z / size] });
+          }
+        }
+        continue;
+      }
       for (let i = 0; i < loops[loop].length; i++) {
         const a = loops[loop][i];
         const b = loops[loop][(i + 1) % loops[loop].length];
+        const key = keyOf(SIDE, loop, shapes[loop].segments[i]);
         const length = Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
         const normal = [0, 0, 0];
         normal[(extrusion.axis + 1) % 3] = outward * (b[1] - a[1]) / length;
@@ -643,10 +672,44 @@
         const quad = [pointAt(a, start), pointAt(b, start), pointAt(b, end), pointAt(a, end)];
         if (outward < 0) quad.reverse();
         // A curved segment is a row of flat faces, which all go by the segment.
-        faces.push({ key: keyOf(SIDE, loop, shapes[loop].segments[i]), outer: quad, inner: null, normal });
+        faces.push({ key, outer: quad, inner: null, normal });
       }
     }
     return faces;
+  };
+
+  // The points of an outline from the start of a segment to the start of the next one.
+  const rowOf = (points, segments, segment) => {
+    const first = segments.indexOf(segment);
+    const count = segments.filter((of) => of === segment).length;
+    return Array.from({ length: count + 1 }, (_, p) => points[(first + p) % points.length]);
+  };
+
+  // A side of a blend joins a segment of `below` facets to one of `above`: a face runs from each point where a facet of either
+  // begins to the next such point. The points as fractions [numerator, denominator] of the segment, in turn; each where both
+  // have one once.
+  const cutsOf = (below, above) => {
+    const cuts = [];
+    for (let i = 0, j = 0; i <= below;) {
+      const order = i * above - j * below;
+      if (order <= 0) {
+        cuts.push([i, below]);
+        if (order === 0) j++;
+        i++;
+      } else cuts.push([j++, above]);
+    }
+    return cuts;
+  };
+
+  // The point of a row of facets the fraction `cut` of the way along it: on the facet it falls on, as far along that facet.
+  const atCut = (row, [numerator, denominator]) => {
+    const along = numerator * (row.length - 1);
+    if (along % denominator === 0) return row[along / denominator];
+    const facet = Math.floor(along / denominator);
+    const t = (along % denominator) / denominator;
+    const a = row[facet];
+    const b = row[facet + 1];
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
   };
 
   const newell = (ring) => {

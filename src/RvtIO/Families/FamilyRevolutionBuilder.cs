@@ -442,7 +442,7 @@ internal static class FamilyRevolutionBuilder
         return x * outward[0] + y * outward[1] + z * outward[2];
     }
 
-    private static (double X, double Y, double Z) Newell(List<double[]> ring)
+    internal static (double X, double Y, double Z) Newell(List<double[]> ring)
     {
         double x = 0, y = 0, z = 0;
         for (int i = 0; i < ring.Count; i++)

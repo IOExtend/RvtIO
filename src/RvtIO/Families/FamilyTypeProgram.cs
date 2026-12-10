@@ -282,6 +282,16 @@ internal static class FamilyTypeProgram
                     json.WriteNumber("start", extrusion.Start);
                     json.WriteNumber("end", extrusion.End);
                     Arcs(extrusion.Arcs);
+                    // The profile at the end of a blend, as the loops of an extrusion are written; an extrusion has none.
+                    if (extrusion.Blend is { } blend)
+                    {
+                        json.WriteStartObject("blend");
+                        Loops([blend.Loop]);
+                        Arcs(blend.Arcs == null ? null : [blend.Arcs]);
+                        json.WriteBoolean("startInward", blend.StartInward);
+                        json.WriteBoolean("endInward", blend.EndInward);
+                        json.WriteEndObject();
+                    }
                     Optional("material", extrusion.MaterialParameterId);
                     Optional("visibility", extrusion.VisibilityParameterId);
                     json.WriteEndObject();
