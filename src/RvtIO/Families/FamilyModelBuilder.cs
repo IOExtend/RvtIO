@@ -1863,6 +1863,16 @@ internal static class FamilyModelBuilder
                 // A line is never part of the shape (but in a profile family): showing or hiding it changes nothing of the forms.
                 if (property == BuiltInParameter.IS_VISIBLE_PARAM && !records.LinesAreShape && modelLines.Contains(association.ElementId))
                     continue;
+                // The profile of a sweep is placed as the file stores it for the saved type: a type that gives what places it
+                // something else is refused (see FamilyHeldPlane).
+                if (_sweeps.ContainsKey(association.ElementId) && property is BuiltInParameter.PROFILE_OFFSET_X
+                        or BuiltInParameter.PROFILE_OFFSET_Y or BuiltInParameter.PROFILE_ANGLE or BuiltInParameter.PROFILE_FLIPPED_HOR)
+                {
+                    var held = _heldPlanes.GetValueOrDefault(association.ElementId);
+                    _heldPlanes[association.ElementId] = new(association.ElementId,
+                        [.. (held?.Inputs ?? []).Append(association.FamilyParameterId).Distinct().Order()], $"profile of sweep {association.ElementId}");
+                    continue;
+                }
                 bool blend = onExtrusion && _extrusions[association.ElementId].Blend != null;
                 bool known = onExtrusion && (property is BuiltInParameter.MATERIAL_ID_PARAM or BuiltInParameter.IS_VISIBLE_PARAM
                         || (blend ? property is BuiltInParameter.BLEND_START_PARAM or BuiltInParameter.BLEND_END_PARAM
@@ -2309,7 +2319,7 @@ internal static class FamilyModelBuilder
                     Variable(end.CentreV), Variable(end.Radius), end.Angle, end.Source))],
                 Stays = [.. _stays.Select(stay => new FamilyStay([.. stay.Nodes.Concat(Shaping(stay.Nodes)).Select(Variable).Distinct().Order()],
                     stay.Oldest)), .. _laidStays],
-                HeldPlanes = [.. _heldPlanes.Values.OrderBy(plane => plane.InstanceId)],
+                HeldPlanes = [.. _heldPlanes.Values.OrderBy(plane => plane.ElementId)],
             };
 
             // The arc a path turns through and the arcs at its corners are placed from the corners: what else they reach in the

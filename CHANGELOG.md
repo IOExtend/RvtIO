@@ -45,6 +45,15 @@ API between minor releases.
   must be the one the file draws the line at, measured from either side. A labelled or driven angle, an angle to the plane
   the sketch is drawn on, and any other angle to a slanted line are refused as before. The page computes the same: a
   relation may now count a variable by a slope that is no whole number, which the page and C# both eliminate exactly.
+- The types of a family no longer refuse a sweep whose profile offsets, angle or horizontal mirror a family parameter gives
+  (`PROFILE_OFFSET_X`, `PROFILE_OFFSET_Y`, `PROFILE_ANGLE`, `PROFILE_FLIPPED_HOR`; `unrecognized-reference`,
+  "association"), where the profile is one the types are computed for in the saved type: no offset, and no turn or mirror
+  for a profile sketched in place, or whole quarter turns or a mirror for a profile family. The profile stays placed as the
+  file stores it for the saved type, which is where it is in every type that gives those parameters what the saved type
+  does; a type that gives one of them another value is refused (`unsupported-construct`, "profile of sweep"), whether or
+  not it shows the sweep. Where some type gives one of them no number and the types do not store it alike, every type is
+  refused. Any other property of a sweep that a parameter gives, such as the type of its profile family
+  (`PROFILE_FAM_TYPE`), is refused as before.
 - A reference plane drawn in the sketch of an extrusion, blend or revolution, or of the path of a sweep, no longer refuses
   every type of the family (`unrecognized-reference`) when it stands across the plane of that sketch: the sketch plane moves
   along its normal, which leaves such a plane where it is, and the dimensions to it place it as any other plane. One that

@@ -71,8 +71,8 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     /// <summary>The placed instances of loaded families that are taken as the file stores them, by element.</summary>
     public IReadOnlyDictionary<int, CarriedInstance>? Carried { get; init; }
 
-    /// <summary>The values of the saved type, which a type gives the instances whose planes the model holds as saved
-    /// (<see cref="FamilyModel.HeldPlanes"/>) or is refused; null for a model that holds no such plane.</summary>
+    /// <summary>The values of the saved type, which a type gives the instances whose planes, and the sweeps whose profiles, the
+    /// model holds as saved (<see cref="FamilyModel.HeldPlanes"/>) or is refused; null for a model that holds none.</summary>
     public IReadOnlyDictionary<long, double>? SavedValues { get; init; }
 
     /// <summary>The plane held as saved (<see cref="FamilyHeldPlane"/>) that the values of a type move, as the refusal of the

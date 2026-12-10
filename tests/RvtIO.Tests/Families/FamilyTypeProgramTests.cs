@@ -37,12 +37,13 @@ public class FamilyTypeProgramTests
     // FamilyTypeProgram writes it and family_types.js reads it, and the comparisons below see its loss only in a family that
     // uses it.
     [Theory]
-    // The saved values tell a type that moves a plane of an instance (FamilyHeldPlane); C# writes that refusal for each type.
+    // The saved values tell a type that moves a plane of an instance or the profile of a sweep (FamilyHeldPlane); C# writes that
+    // refusal for each type.
     [InlineData(typeof(FamilyPreparation), "Carried Elements Faces Model Nested Refusal SavedValues")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
     [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Why")]
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
-    // instances held as saved are checked in C#, which writes the refusal of each type that moves one.
+    // instances and the profiles of sweeps held as saved are checked in C#, which writes the refusal of each type that moves one.
     [InlineData(typeof(FamilyModel),
         "ArcEnds Combinations Equations Extrusions HeldPlanes Placements Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]

@@ -163,8 +163,11 @@ internal sealed record FamilyStay(IReadOnlyList<int> Variables, int ElementId);
 /// it, which is where it is in every type that gives the instance what the saved type does: the same number for each of
 /// <c>Inputs</c>, the parameters of the host that the instance and its symbols follow, the type of the instance among them. A
 /// type that gives one of them another number, or none, is refused with <c>Detail</c>, whether or not it shows the instance.
+/// The offsets, the turn and the mirror of the profile of a sweep that parameters give are held so too: as the file stores them,
+/// in every type that gives those parameters, the <c>Inputs</c> of the sweep, what the saved type does. <c>ElementId</c> is the
+/// instance or the sweep.
 /// </summary>
-internal sealed record FamilyHeldPlane(int InstanceId, IReadOnlyList<long> Inputs, string Detail);
+internal sealed record FamilyHeldPlane(int ElementId, IReadOnlyList<long> Inputs, string Detail);
 
 /// <summary>The forms of a family and the relations that place them.</summary>
 internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IReadOnlyList<FamilyEquation> Equations,
@@ -184,8 +187,8 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     /// <summary>The groups of related coordinates that no element of a checked kind holds (see <see cref="FamilyStay"/>).</summary>
     public IReadOnlyList<FamilyStay> Stays { get; init; } = [];
 
-    /// <summary>The planes, faces and lines of instances that stand where the saved type has them (see
-    /// <see cref="FamilyHeldPlane"/>).</summary>
+    /// <summary>The planes, faces and lines of instances, and the profiles of sweeps, that stand where the saved type has them
+    /// (see <see cref="FamilyHeldPlane"/>).</summary>
     public IReadOnlyList<FamilyHeldPlane> HeldPlanes { get; init; } = [];
 
     /// <summary>The forms no type draws that relations name (voids, forms not shown at the Fine detail level): their variables

@@ -2506,7 +2506,8 @@
     const compute = (index) => {
       const type = data.types[index];
       if (type === undefined) throw new RangeError(`The family has no type ${index}.`);
-      // A type that moves a plane of an instance the model holds where the saved type has it, as C# finds.
+      // A type that moves a plane of an instance or the profile of a sweep the model holds where the saved type has it, as C#
+      // finds.
       if (type.refusal) return { refusal: type.refusal };
       const values = mapOf(type.values);
       for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.sweeps, ...model.placements]) {

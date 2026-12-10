@@ -154,7 +154,7 @@ public class FamilyPlacementTests
         Assert.Equal(stored, Solved(model, width: 3)[placement.Origin[0]], 1e-9);
         Assert.Equal(wide, Solved(model, width: 8)[placement.Origin[0]], 1e-9);
         var held = Assert.Single(model.HeldPlanes);
-        Assert.Equal(Instance, held.InstanceId);
+        Assert.Equal(Instance, held.ElementId);
         Assert.Equal([103L, 104L], held.Inputs);
         Assert.Equal($"plane {tag} of instance 60 measured by 62", held.Detail);
     }

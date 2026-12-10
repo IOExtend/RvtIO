@@ -232,6 +232,43 @@ public class FamilyLoadedProfileTests
         AssertRefused(Swept(profile), "unsupported-construct", "association -1006205 of element 41");
     }
 
+    // The offsets, the turn and the mirror of the profile of a sweep, drawn in place or by a profile family, are read as the
+    // file stores them for the saved type. Parameters that give them hold them so in every type that gives those parameters
+    // what the saved type does, where the sweep is what it is without them; any other type is refused.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ParametersThatPlaceTheProfileOfASweepHoldItAsSaved(bool loaded)
+    {
+        var records = loaded ? Swept(Rectangle()) : Pi();
+        var placed = records with
+        {
+            Associations = [.. records.Associations, new(Sweep, (long)BuiltIns.BuiltInParameter.PROFILE_OFFSET_X, 301),
+                new(Sweep, (long)BuiltIns.BuiltInParameter.PROFILE_OFFSET_Y, 302),
+                new(Sweep, (long)BuiltIns.BuiltInParameter.PROFILE_ANGLE, 303),
+                new(Sweep, (long)BuiltIns.BuiltInParameter.PROFILE_FLIPPED_HOR, 304)],
+        };
+
+        var model = Built(placed);
+
+        AssertSameFaces(Faces(records, (Width, 3), (Height, 4), (Depth, 0.3)), Faces(placed, (Width, 3), (Height, 4), (Depth, 0.3)));
+        var held = Assert.Single(model.HeldPlanes);
+        Assert.Equal(Sweep, held.ElementId);
+        Assert.Equal([301L, 302L, 303L, 304L], held.Inputs);
+        Assert.Equal("profile of sweep 50", held.Detail);
+        Dictionary<long, double> Given(double offset) => new() { [301] = offset, [302] = 0, [303] = 0, [304] = 0, [Width] = 3 };
+        var prepared = new FamilyPreparation(model, null, [], null) { SavedValues = Given(0) };
+        Assert.Null(prepared.MovedPlane(Given(0)));
+        Assert.Equal("unsupported-construct profile of sweep 50", prepared.MovedPlane(Given(0.1)) is { } moved
+            ? $"{moved.Code} {moved.Detail}" : "");
+    }
+
+    // What else of a sweep a parameter gives, such as the type of the profile family it draws, is not read.
+    [Fact]
+    public void AnyOtherParameterOfASweepIsRefused() =>
+        AssertRefused(Swept(Rectangle()) with { Associations = [new(Sweep, (long)BuiltIns.BuiltInParameter.PROFILE_FAM_TYPE, 305)] },
+            "unrecognized-reference", "association -1001816 of element 50");
+
     // A plane of an instance in the profile family that misses its origin stays where the family's saved type has it, which
     // the host does not say it gives that instance. A parameter reaches the instance and the side it is aligned to moves, so
     // the alignment is not one that only places it.
