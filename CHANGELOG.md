@@ -210,6 +210,12 @@ API between minor releases.
 - Sheets draw the fixed texts and labels of their title block family symbol with the linework: TextNoteData through its RtfData at the text anchor, TagNoteData labels resolved from the sheet (number, name, drawn/checked by, scale) and the project (number, name, client, issue date) with the print time for the Date/Time Stamp. Measured against the Revit export, the text score jumps on every sheet (A001 1.0% -> 7.5%, A101 8.9% -> 34.9%, A102 18.5% -> 35.7%, A103 8.0% -> 46.4%, A104 2.6% -> 24.9%, A105 0.7% -> 34.3%) with line geometry unchanged.
 - A site viewport whose view decoded a crop box draws the crop at its own scale like a plan viewport (axis-aligned basis only; the rotated site of the sample keeps the whole-model frame); the building origin inside the crop comes from the crop mapping, not from the site origin. Measured against the Revit export: A101 recall 5.5% -> 6.9%.
 
+### Changed
+
+- Keep the record workers of a downgrade busy across partition blocks. The end of a block no longer waits for every pending
+  batch; the block boundaries travel in the batch order, so the next block is converted while the previous one is written.
+  The written file is the same.
+
 ### Fixed
 
 - Draw the building services of a shaded electrical view in front of its architectural context, as the reference does: a Fine section painted a partition over a flexible duct, a diffuser and a light fixture that stand behind it, so half of the duct and the outline of the fixture were missing. Ducts, flexible ducts, duct terminals and accessories, pipes and their fittings, mechanical and electrical equipment, electrical fixtures, lighting fixtures and lighting devices now paint over the walls, floors, ceilings and other context behind which they stand, and that context neither hides their edges nor clips them. Other views are unchanged.
