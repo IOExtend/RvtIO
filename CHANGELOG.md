@@ -32,6 +32,12 @@ API between minor releases.
   instance, or to a straight reference line of the symbol that runs across the dimension, even through the point the
   instance stands at: either stays where the saved type has it. A face that does not face the way the dimension measures, a
   line along it, and a tag that a face and a line of the symbol share are refused as before.
+- The types of a beam or of a line-based family are no longer refused for the dimension that sets the length of the
+  instance (`unrecognized-reference`, "flags 40" or "flags 44"): Revit labels it with the built-in length of the instance
+  (`INSTANCE_LENGTH_PARAM` or `FAMILY_LINE_LENGTH_PARAM`) and adds the bit 0x20 to its flags. Each type stores a value
+  for that length; it is now read as a number, so the types of the family list it, and the dimension takes it as it takes
+  any label. Only one segment with the flags 40 or 44, the ones found in files, is taken so; any other dimension with that
+  bit is refused as before.
 - A reference plane drawn in the sketch of an extrusion, blend or revolution, or of the path of a sweep, no longer refuses
   every type of the family (`unrecognized-reference`) when it stands across the plane of that sketch: the sketch plane moves
   along its normal, which leaves such a plane where it is, and the dimensions to it place it as any other plane. One that

@@ -261,7 +261,9 @@ internal static class FamilyRecordReader
             var storage = (BuiltInParameter)(int)id switch
             {
                 BuiltInParameter.FAMILY_WIDTH_PARAM or BuiltInParameter.FAMILY_HEIGHT_PARAM or BuiltInParameter.FAMILY_THICKNESS_PARAM
-                    or BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM or BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM => StorageType.Double,
+                    or BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM or BuiltInParameter.FAMILY_ROUGH_HEIGHT_PARAM
+                    // The length of the instance of a beam or of a line-based family: each type stores one in m_value.
+                    or BuiltInParameter.INSTANCE_LENGTH_PARAM or BuiltInParameter.FAMILY_LINE_LENGTH_PARAM => StorageType.Double,
                 // The material forms may take from the type.
                 BuiltInParameter.STRUCTURAL_MATERIAL_PARAM => StorageType.ElementId,
                 _ => StandaloneFamilyParameterWriter.VerifiedStorage(id) ?? StorageType.None,

@@ -531,6 +531,8 @@ public sealed class FamilySceneTests
             exact,
             Value(2, StorageType.Double, 3.0, Length),
             Value((int)BuiltInParameter.FAMILY_WIDTH_PARAM, StorageType.Double, 3.0),
+            Value((int)BuiltInParameter.INSTANCE_LENGTH_PARAM, StorageType.Double, 3.0),
+            Value((int)BuiltInParameter.FAMILY_LINE_LENGTH_PARAM, StorageType.Double, 3.0),
             Value((int)BuiltInParameter.ALL_MODEL_COST, StorageType.Double, 3.0),
             Value(3, StorageType.ElementId, Material),
             Value(4, StorageType.ElementId, Material, source: Wide),
@@ -542,7 +544,7 @@ public sealed class FamilySceneTests
 
         var values = MapTypes(new(0, [new RvtFamilyType("A", parameters)])).FamilyTypes!.Types[0].Parameters;
 
-        Assert.Equal(["914.4 mm", "914.4 mm", "914.4 mm", null, "Concrete", "Concrete", "5000000000", null, "Text", null],
+        Assert.Equal(["914.4 mm", "914.4 mm", "914.4 mm", "914.4 mm", "914.4 mm", null, "Concrete", "Concrete", "5000000000", null, "Text", null],
             values.Select(v => v.Text));
         Assert.Equal("p1", values[0].Name);
         Assert.Equal("8", values[^1].Name); // a parameter whose definition was not read is listed by its id

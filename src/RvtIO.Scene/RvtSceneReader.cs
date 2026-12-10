@@ -486,7 +486,9 @@ public static class RvtSceneReader
         return parameter.Value is double length
             && (parameter.SpecType is { } spec && (spec == LengthSpec || spec.StartsWith(LengthSpec + "-", StringComparison.Ordinal))
                 || (BuiltInParameter)parameter.Id is BuiltInParameter.FAMILY_WIDTH_PARAM or BuiltInParameter.FAMILY_HEIGHT_PARAM
-                    or BuiltInParameter.FAMILY_FREEINST_DEFAULT_ELEVATION)
+                    or BuiltInParameter.FAMILY_FREEINST_DEFAULT_ELEVATION
+                    // A linear dimension measures them: the saved type stores the length it has.
+                    or BuiltInParameter.INSTANCE_LENGTH_PARAM or BuiltInParameter.FAMILY_LINE_LENGTH_PARAM)
             ? string.Create(CultureInfo.InvariantCulture, $"{length * 304.8:G6} mm") : null;
     }
 

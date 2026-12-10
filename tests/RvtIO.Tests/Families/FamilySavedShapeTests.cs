@@ -95,6 +95,25 @@ public class FamilySavedShapeTests
         }
     }
 
+    // The fixture is a beam whose types store lengths of the instance that differ. The dimension labelled with it sets the
+    // length each type stores; the body of this beam is not drawn to its planes, and every type computes.
+    [SkippableFact]
+    public void EachTypeOfABeamGivesTheLengthOfTheInstanceTheValueItStores()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/beam-instance-length.rfa"), new RvtReaderOptions { R22Layout = true });
+        var family = document.RawData.Family!;
+        var model = FamilyModelBuilder.Build(family.Records!).Model!;
+        var length = Assert.Single(model.Equations, equation => equation.ParameterId == -1001375);
+
+        var lengths = family.Types!.Types.Select(type => ElementMeshes.ValuesOf(type)[-1001375]).ToList();
+        var measured = family.Types.Types.Select(type => FamilySolver.Solve(model, ElementMeshes.ValuesOf(type)).Positions!)
+            .Select(positions => length.Sign * length.Terms.Sum(term => term.Coefficient * positions[term.Variable])).ToList();
+
+        Assert.Equal(2, lengths.Distinct().Count());
+        Assert.Equal(lengths.Select(value => Math.Round(value, 9)), measured.Select(value => Math.Round(value, 9)));
+        Assert.All(Enumerable.Range(0, lengths.Count), index => Assert.Null(ElementMeshes.ComputeFamilyType(document, index).Refusal));
+    }
+
     // Its types differ in a size that a dimension gives the family, whose curve is not computed.
     [SkippableFact]
     public void TypesThatDifferInASizeStayRefused()

@@ -23,8 +23,13 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
         && (Flags is 136 or 137 && ParameterIds is [not -1] && SegmentFlags is [FamilyRules.LockedSegmentFlag]
             || Flags is 140 && SegmentFlags is [FamilyRules.UnlockedSegmentFlag] && DrivenSegments.Count == 0);
 
+    /// <summary>A length of one segment labelled with the built-in length of the instance, whose flags carry the bit Revit adds
+    /// for it. It is a label as any other: each type stores a value for that parameter.</summary>
+    public bool IsInstanceLength => !IsAlignment && FamilyRules.IsInstanceLengthFlags(Flags)
+        && ParameterIds is [var parameter] && FamilyRules.IsInstanceLength(parameter);
+
     /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
-    public bool HasKnownFlags => IsLengthWithEqualityBit || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+    public bool HasKnownFlags => IsLengthWithEqualityBit || IsInstanceLength || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
 
     /// <summary>A dimension whose segments keep equal lengths.</summary>
     public bool IsEquality => !IsAlignment && !IsLengthWithEqualityBit && (Flags & FamilyRules.EqualityDimensionFlag) != 0;

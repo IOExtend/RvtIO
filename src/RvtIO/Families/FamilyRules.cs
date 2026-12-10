@@ -63,6 +63,13 @@ internal static class FamilyRules
     /// <summary>The bit of Dimension.m_flags of an equality dimension, whose segments keep equal lengths.</summary>
     internal const long EqualityDimensionFlag = 0x80;
 
+    /// <summary>The flags of the length of a beam or of a line-based family, labelled with the built-in length of the instance:
+    /// those of a length (8 or 12) with the bit 0x20. Only these were found in files.</summary>
+    internal static bool IsInstanceLengthFlags(long flags) => flags is 40 or 44;
+
+    /// <summary>Whether a parameter is the built-in length of an instance (INSTANCE_LENGTH_PARAM, FAMILY_LINE_LENGTH_PARAM).</summary>
+    internal static bool IsInstanceLength(long parameter) => parameter is -1001375 or -1001306;
+
     /// <summary>The field of the record of a shared part of an instance that names the instance it is part of.</summary>
     internal const string SuperInstanceField = "FamilyInstance.m_superInstanceId";
 

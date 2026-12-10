@@ -621,6 +621,61 @@ public class FamilyModelBuilderTests
         Assert.Equal((0, 5), (start, end));
     }
 
+    // The length of a beam or of a line-based family is the length of its instance: Revit labels the dimension that sets it with
+    // that built-in parameter and adds the bit 0x20 to its flags. Each type stores a value for it, as for any label.
+    [Theory]
+    [InlineData(40, -1001375)] // INSTANCE_LENGTH_PARAM
+    [InlineData(44, -1001306)] // FAMILY_LINE_LENGTH_PARAM
+    public void ALengthLabelledWithTheLengthOfTheInstanceTakesItFromTheType(long flags, long parameter)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24 ? d with { Flags = flags, SegmentFlags = [0], ParameterIds = [parameter] } : d).ToList(),
+        };
+        var model = Model(records);
+
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 3, [parameter] = 4 });
+
+        Assert.Null(solution.Refusal);
+        var extrusion = Assert.Single(model.Extrusions);
+        Assert.Equal((0, 4), (solution.Positions![extrusion.Start], solution.Positions[extrusion.End]));
+    }
+
+    [Theory]
+    [InlineData(40, Height)] // labelled with a parameter of the family
+    [InlineData(40, -1)] // not labelled
+    [InlineData(36, -1001375)] // the bit with flags that are not known without it
+    [InlineData(168, -1001375)] // the bit with the equality bit
+    [InlineData(56, -1001375)] // the bit with flags no file showed it with
+    [InlineData(60, -1001306)]
+    public void AnyOtherDimensionWithTheBit0x20Refuses(long flags, long parameter)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24 ? d with { Flags = flags, SegmentFlags = [0], ParameterIds = [parameter] } : d).ToList(),
+        };
+
+        AssertRefused(records, "unrecognized-reference", $"flags {flags} of dimension 24");
+    }
+
+    // Only one segment is the length of the instance: another segment of the same dimension is not held with it.
+    [Theory]
+    [InlineData(-1001375, Height)]
+    [InlineData(Height, -1001375)]
+    [InlineData(-1001375, -1001375)]
+    public void ADimensionOfTwoSegmentsWithTheBit0x20IsNotTheLengthOfTheInstance(long first, long second)
+    {
+        var dimension = SyntheticFamily.Linear(24, 2, 40, [(7, 0, -1), (8, 0, -1), (9, 0, -1)], [0, 0], [first, second], [2, 1]);
+
+        Assert.False(dimension.HasKnownFlags);
+    }
+
+    [Fact]
+    public void AnAlignmentWithTheFlagsOfTheLengthOfTheInstanceIsNotIt() =>
+        Assert.False((SyntheticFamily.Alignment(35, 2, (7, 0, -1), (8, 0, -1)) with { Flags = 40, ParameterIds = [-1001375] }).HasKnownFlags);
+
     // One segment has nothing to be equal to: unlocked and unlabelled, the flags 140 make a length as the flags 12 do.
     [Fact]
     public void AnUnlockedUnlabelledLengthWithTheFlags140IsALength()
