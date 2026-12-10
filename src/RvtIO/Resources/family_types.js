@@ -205,7 +205,14 @@
         : Math.abs(Math.sqrt(du * du + dv * dv) - radius) <= TOLERANCE;
       if (!on) broken.push(source);
     }
-    return broken.length > 0 ? refusalOfIds('inconsistent', broken) : { positions };
+    if (broken.length > 0) return refusalOfIds('inconsistent', broken);
+    // A group no element of a checked kind holds may not move: where it goes would depend on which element Revit holds.
+    for (const [variables, element] of model.stays ?? []) {
+      if (variables.some((variable) => !(Math.abs(positions[variable] - model.stored[variable]) <= TOLERANCE))) {
+        return refusalOfIds('unverified-anchor', [element]);
+      }
+    }
+    return { positions };
   };
 
   // ---- The profiles (FamilyContourChecks). A point of a profile is [u, v].

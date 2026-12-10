@@ -20,10 +20,19 @@ API between minor releases.
   and is the only one that places the connector along that axis: the connector follows the plane and moves nothing else.
   Any other dimension to a connector, including one to a connector on a face or on an edge loop, is refused as before. A
   connector or hidden model text placed this way that is older than the centre or origin plane holding the plane it is
-  placed on would hold that plane instead: such a family is refused as `unverified-anchor`.
+  placed on would hold that plane instead: a type that moves that plane is refused as `unverified-anchor`.
 - The types of a family no longer refuse an unlabelled, unlocked dimension of one segment with the flags 140 that the
   family's dimension manager does not compute from others: as a labelled one, it is a length, since one segment has nothing
   to be equal to, and it holds what any unlocked length holds.
+- A group of related positions that no level, pinned plane, centre or origin plane or host holds no longer refuses every
+  type of the family as `unverified-anchor`. Which element Revit then holds is not established, but it holds one where the
+  file stores it, so a type that leaves every position of the group where it is stored is computed alike whichever it holds.
+  A type that moves one of them, or changes the radius or angle of an arc of a sweep path that starts in the group, is
+  refused as `unverified-anchor` as before; one whose values contradict each other is refused as `inconsistent` first. Such
+  a group of a profile family a sweep is drawn with stays where the host's saved type has it. The page computes the same.
+  A family whose types differ in nothing that
+  shapes it takes the shape the file stores also where its relations, which no longer refuse, do not compute the saved
+  type.
 - Such a dimension from a connector or from hidden model text may also end at a whole straight line across the axis it
   measures along, when the line is older than the connector or text, not only at a plane: what is younger than the line
   cannot hold the place of the line. A dimension to the end of a line, along a line, or to a line younger than what it

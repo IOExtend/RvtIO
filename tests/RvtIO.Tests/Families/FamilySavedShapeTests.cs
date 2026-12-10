@@ -63,6 +63,21 @@ public class FamilySavedShapeTests
             shape.Elements!.SelectMany(element => element.Meshes).SelectMany(mesh => mesh.Positions).ToList();
     }
 
+    // The fixture's types differ in nothing that shapes it, and its model, which is built, leaves an extrusion undetermined: it
+    // does not compute even the saved type.
+    [SkippableFact]
+    public void TypesAlikeWhoseModelDoesNotComputeTheSavedTypeAreTheSavedShape()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/alike-types-unsolved.rfa"), new RvtReaderOptions { R22Layout = true });
+        var family = document.RawData.Family!;
+
+        var shapes = Enumerable.Range(0, family.Types!.Types.Count).Select(index => ElementMeshes.ComputeFamilyType(document, index)).ToList();
+
+        Assert.NotNull(FamilyModelBuilder.Build(family.Records!).Model);
+        Assert.True(shapes.Count > 1);
+        Assert.All(shapes, shape => Assert.Null(shape.Refusal));
+    }
+
     // Faces read without the stored points of their circles are not cut finer: the cut can open them.
     [SkippableFact]
     public void TheSavedShapeIsCutFinerOnlyWhereItsCirclesWereReadWhole()

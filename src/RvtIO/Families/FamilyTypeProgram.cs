@@ -284,6 +284,18 @@ internal static class FamilyTypeProgram
                     json.WriteEndArray();
                 }
                 json.WriteEndArray();
+                // [[variables], element]
+                json.WriteStartArray("stays");
+                foreach (var stay in written.Stays)
+                {
+                    json.WriteStartArray();
+                    json.WriteStartArray();
+                    foreach (int variable in stay.Variables) json.WriteNumberValue(variable);
+                    json.WriteEndArray();
+                    json.WriteNumberValue(stay.ElementId);
+                    json.WriteEndArray();
+                }
+                json.WriteEndArray();
                 json.WriteStartArray("extrusions");
                 foreach (var extrusion in written.Extrusions)
                 {

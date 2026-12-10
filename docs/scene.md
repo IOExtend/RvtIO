@@ -135,7 +135,7 @@ is not a relation; a dimension to it that no parameter labels is ignored. The co
 |---|---|
 | `unsupported-construct` | The family has a construct that is not computed, or its saved shape is incomplete. |
 | `unrecognized-reference` | An element or a record refers to the forms or their relations in a way that is not recognized, or the records were not read. |
-| `unverified-anchor` | Nothing recognized holds the family in place. |
+| `unverified-anchor` | Nothing recognized holds a part of the family in place, and the type moves that part. |
 | `underdetermined` | The relations and the values of the type leave a part of the shape free. No nearest shape is chosen. |
 | `inconsistent` | The values of the type contradict each other in the relations. |
 | `saved-state-mismatch` | What is computed for the saved type is not what the file stores: no type of the family is computed. |

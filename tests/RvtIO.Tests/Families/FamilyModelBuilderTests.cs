@@ -412,14 +412,30 @@ public class FamilyModelBuilderTests
     }
 
     // The X group is held by the centre plane, the oldest in it; without that setting no anchor of a checked kind holds it.
-    [Fact]
-    public void AnUnverifiedAnchorRefuses()
+    private static FamilyRecords Unanchored()
     {
         var leaf = SyntheticFamily.Leaf();
-        AssertRefused(leaf with
-        {
-            Planes = leaf.Planes.Select(p => p.ElementId == 1 ? p with { ReferenceName = 12 } : p).ToList(),
-        }, "unverified-anchor", "1");
+        return leaf with { Planes = leaf.Planes.Select(p => p.ElementId == 1 ? p with { ReferenceName = 12 } : p).ToList() };
+    }
+
+    // A type that leaves the stored places of the group as its relations want them: whichever element holds it, it stays.
+    [Fact]
+    public void AGroupWithoutAVerifiedAnchorStaysWhereATypeLeavesIt()
+    {
+        var (corners, start, end) = Shape(Unanchored(), 3, 5);
+        var (anchoredCorners, anchoredStart, anchoredEnd) = Shape(SyntheticFamily.Leaf(), 3, 5);
+
+        Assert.Equal(anchoredCorners, corners);
+        Assert.Equal((anchoredStart, anchoredEnd), (start, end));
+    }
+
+    // A type that moves the group: where it goes depends on which element holds it.
+    [Fact]
+    public void AGroupWithoutAVerifiedAnchorRefusesATypeThatMovesIt()
+    {
+        var refusal = Solve(Unanchored(), 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "1"), (refusal?.Code, refusal?.Detail));
     }
 
     [Fact]
@@ -451,8 +467,9 @@ public class FamilyModelBuilderTests
         var (corners, _, _) = Shape(leaf.Add(unlocked));
         Assert.Equal((-1.5, -0.5), corners[0]);
 
+        Assert.Contains(Model(leaf.Add(unlocked)).Equations, equation => equation.SourceElementId == 35);
         var driven = leaf.Add(unlocked with { DrivenSegments = new HashSet<int> { 0 } });
-        AssertRefused(driven, "unverified-anchor", "5");
+        Assert.DoesNotContain(Model(driven).Equations, equation => equation.SourceElementId == 35);
     }
 
     // A joint is what makes two curves share a corner: equal coordinates alone do not.
@@ -873,7 +890,7 @@ public class FamilyModelBuilderTests
     }
 
     // A centre plane holds its group only against younger elements: a connector older than it would hold the plane it is
-    // locked to, which is not computed.
+    // locked to, which is not computed, in a type that moves the group.
     [Fact]
     public void AConnectorOlderThanTheCentrePlaneOfWhatItPlacesIsRefused()
     {
@@ -886,7 +903,9 @@ public class FamilyModelBuilderTests
             },
         };
 
-        AssertRefused(records.Add(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (older, 1, -1))), "unverified-anchor", $"{older}");
+        var refusal = Solve(records.Add(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (older, 1, -1))), 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", $"{older}"), (refusal?.Code, refusal?.Detail));
     }
 
     [SkippableFact]

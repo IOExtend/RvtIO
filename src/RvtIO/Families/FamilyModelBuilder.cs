@@ -112,6 +112,11 @@ internal static class FamilyModelBuilder
         private readonly HashSet<int> _anyTurn = [];
         private readonly List<(int U, int V, int CentreU, int CentreV, int Radius, double? Angle, int Source)> _arcEnds = [];
 
+        // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it.
+        private readonly List<(List<int> Nodes, int Oldest)> _stays = [];
+        // Those of the profiles of loaded families, laid into the model (see Lay); the sweep holds each.
+        private readonly List<FamilyStay> _laidStays = [];
+
         /// <summary>The normal of the plane of the path of a sweep, the leg its profile is drawn on, and the way each leg runs.
         /// A leg is a line of the path (<c>Legs</c> is the index of its curve) or, where an arc starts or ends the path or follows
         /// another, the rest of the way to the corner the arc rounds (-1). <c>Bends[i]</c> is the index of the arc curve that rounds
@@ -591,6 +596,8 @@ internal static class FamilyModelBuilder
             var loaded = sweep.Loaded!;
             int offset = variables.Count;
             variables.AddRange(model.Variables.Select((own, i) => new FamilyVariable(positions[i], own.Anchored)));
+            // A group of the family that stays, stays where the host's saved type has it.
+            _laidStays.AddRange(model.Stays.Select(stay => new FamilyStay([.. stay.Variables.Select(own => own + offset)], sweep.Id)));
             foreach (var equation in model.Equations)
             {
                 double target = equation.ParameterId is long parameter ? equation.Sign * loaded.Values[parameter] : equation.Constant;
@@ -1990,7 +1997,8 @@ internal static class FamilyModelBuilder
 
         // A group of related coordinates without a level or a pinned plane is held by its oldest element, when that is a
         // centre or origin plane or a host. A host face a saved length placed holds its group as well, but takes that from
-        // no such element: what moves one against the other is not computed.
+        // no such element: what moves one against the other is not computed. Any other group stays where it is stored, held by
+        // its oldest element, in the types that leave it so (see FamilyStay).
         private void Anchor(IEnumerable<int> shown)
         {
             // A loose element counts among the elements of the plane a left-out dimension places it on: older than what holds
@@ -2020,10 +2028,10 @@ internal static class FamilyModelBuilder
                 int oldest = elements.Min();
                 bool holds = _planes.TryGetValue(oldest, out var plane) && (plane.Origin.Length == 0
                     || FamilyRules.IsCentreReferenceName(plane.ReferenceName) || plane.DefinesOrigin);
-                if (holds)
-                    foreach (int node in group.Where(node => _nodes[node].Elements.Contains(oldest)))
-                        _nodes[node].Anchored = true;
-                else if (!group.Any(hostFaces.Contains)) throw new Refused("unverified-anchor", Text(oldest));
+                if (!holds && group.Any(hostFaces.Contains)) continue;
+                foreach (int node in group.Where(node => _nodes[node].Elements.Contains(oldest)))
+                    _nodes[node].Anchored = true;
+                if (!holds) _stays.Add(([.. group], oldest));
             }
             // The host stays where it is.
             foreach (int node in hostFaces) _nodes[node].Anchored = true;
@@ -2194,7 +2202,17 @@ internal static class FamilyModelBuilder
                 UnseenSweeps = [.. sweeps.Where(form => !IsDrawn(form.ElementId))],
                 ArcEnds = [.. _arcEnds.Select(end => new FamilyArcEnd(Variable(end.U), Variable(end.V), Variable(end.CentreU),
                     Variable(end.CentreV), Variable(end.Radius), end.Angle, end.Source))],
+                Stays = [.. _stays.Select(stay => new FamilyStay([.. stay.Nodes.Concat(Shaping(stay.Nodes)).Select(Variable).Distinct().Order()],
+                    stay.Oldest)), .. _laidStays],
             };
+
+            // The arc a path turns through and the arcs at its corners are placed from the corners: what else they reach in the
+            // plane of the path moves with their radii and angle, which a group that stays keeps too.
+            IEnumerable<int> Shaping(List<int> group) => swept
+                .Where(sweep => sweep.Value.Path.Any(corner => corner.Where((node, axis) => axis != _shapes[sweep.Key].Normal)
+                    .Any(node => node >= 0 && group.Contains(Root(node)))))
+                .SelectMany(sweep => sweep.Value.Bends.Where(arc => arc >= 0)
+                    .Concat(sweep.Value.Turn is { } turn ? [turn.Radius, turn.Angle] : []));
         }
 
         /// <summary>The paint over the material a parameter gives, by the faces of the model; null when no face is painted. A

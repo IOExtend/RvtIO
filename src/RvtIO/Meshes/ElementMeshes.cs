@@ -483,7 +483,11 @@ public static class ElementMeshes
     private static FamilyPreparation PrepareFamily(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
         var modelled = Modelled(document, family, types);
-        return modelled.Refusal == null ? modelled : AsSaved(document, family, types) ?? modelled;
+        // Types alike in shape are the shape the file stores where the model refuses it, or the saved type.
+        if (modelled.Refusal == null && !(ShapeAlike(types, family.Records!) && ComputeShape(modelled, family.Records,
+                ValuesOf(types.Types[types.CurrentIndex]), face => MaterialOf(document, face), 0).Refusal != null))
+            return modelled;
+        return AsSaved(document, family, types) ?? modelled;
     }
 
     /// <summary>Whether there are types to switch between that differ in nothing the family reads: each parameter that its

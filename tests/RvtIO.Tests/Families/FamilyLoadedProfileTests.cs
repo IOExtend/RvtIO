@@ -173,6 +173,26 @@ public class FamilyLoadedProfileTests
             "unsupported-construct", "profile of 50 along an arc");
     }
 
+    // A group of the profile that nothing of a checked kind holds stays where the host's saved type has it: a host type that
+    // moves it is refused, naming the sweep.
+    [Fact]
+    public void AGroupOfAProfileThatNothingHoldsStaysWhereTheHostHasIt()
+    {
+        var rectangle = Rectangle();
+        var loose = Swept(rectangle with
+        {
+            Records = rectangle.Records with
+            {
+                Planes = [.. rectangle.Records.Planes.Select(plane => plane.ElementId == 1 ? plane with { ReferenceName = 12 } : plane)],
+            },
+            Values = new Dictionary<long, double> { [Inside] = 0.15, [Thickness] = 0.25 },
+        });
+
+        Assert.Null(Compute(loose, (Width, 2), (Height, 2), (Depth, 0.15)).Refusal);
+        var moved = Compute(loose, (Width, 2), (Height, 2), (Depth, 0.3)).Refusal;
+        Assert.Equal(("unverified-anchor", "50"), (moved?.Code, moved?.Detail));
+    }
+
     // A length of the profile the host does not drive keeps the value the host holds for it, whatever a formula of the profile
     // gives it, as long as the host drives nothing the formula could follow.
     [Fact]

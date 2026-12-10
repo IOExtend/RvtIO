@@ -1459,9 +1459,28 @@ public class FamilySweepTests
         {
             Dimensions = [.. turned.Dimensions.Where(dimension => dimension.Id is not (30 or 33))],
         };
-        var (heldLoose, refusedLoose) = FamilyModelBuilder.Build(loose);
-        Assert.Null(heldLoose);
-        Assert.Equal("unverified-anchor", refusedLoose!.Code);
+        // Nothing of a checked kind holds the arc then: it stays where it is stored, in a type that leaves it so. Another angle
+        // moves its far end, which an element held there would keep.
+        Assert.Null(Compute(loose, TurnedBy(Math.PI / 4)).Refusal);
+        Assert.Equal("unverified-anchor", Compute(loose, TurnedBy(Math.PI / 3)).Refusal?.Code);
+
+        // The radius and the angle place the rest of the arc from where the sketch holds it, so the group keeps them as well; so
+        // does it the radius of an arc at a corner of the path.
+        var model = Built(loose);
+        var turn = Assert.Single(model.Sweeps).Turn!.Value;
+        Assert.Contains(model.Stays, stay => stay.Variables.Contains(turn.Radius) && stay.Variables.Contains(turn.Angle));
+        var elbow = Elbow();
+        var bent = Built(elbow with { Dimensions = [.. elbow.Dimensions.Where(dimension => dimension.Id is not (30 or 33))] });
+        int bend = Assert.Single(Assert.Single(bent.Sweeps).Bends, radius => radius >= 0);
+        Assert.Contains(bent.Stays, stay => stay.Variables.Contains(bend));
+        // Across the plane of the path the arc moves nothing: a plane of the path that nothing of a checked kind holds stays, and
+        // another angle leaves it so.
+        var across = turned with
+        {
+            Planes = [.. turned.Planes.Select(plane => plane.ElementId == 4 ? plane with { ReferenceName = 12 } : plane)],
+        };
+        Assert.NotEmpty(Built(across).Stays);
+        Assert.Null(Compute(across, TurnedBy(Math.PI / 3)).Refusal);
 
         // No dimension gives the radius: the type says nothing of where the sweep is, and the refusal names the sweep.
         var free = Compute(turned with { RadialDimensions = [] }, TurnedBy(Math.PI / 4)).Refusal;

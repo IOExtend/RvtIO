@@ -42,8 +42,9 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Why")]
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations.
     [InlineData(typeof(FamilyModel),
-        "ArcEnds Combinations Equations Extrusions Placements Revolutions Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
+        "ArcEnds Combinations Equations Extrusions Placements Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]
+    [InlineData(typeof(FamilyStay), "ElementId Variables")]
     [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingSteps Steps Turn VisibilityParameterId")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
@@ -405,6 +406,36 @@ public class FamilyTypeProgramTests
         Assert.Equal(["underdetermined"], radius);
         Assert.Equal(["underdetermined"], angle);
         Assert.Equal([""], both);
+    }
+
+    // A group that nothing of a checked kind holds stays where it is stored: a type that moves it, here the far end of the arc by
+    // another angle, is refused.
+    [SkippableFact]
+    public void AGroupWithoutAVerifiedAnchorStaysAsInCSharp()
+    {
+        var turned = SyntheticSweep.Turned(Math.PI / 4);
+        var loose = turned with { Dimensions = [.. turned.Dimensions.Where(dimension => dimension.Id is not (30 or 33))] };
+
+        var codes = AssertSame(Prepared(SyntheticSweep.Built(loose)), Angled(Math.PI / 4), Angled(Math.PI / 3));
+
+        Assert.Equal(["", "unverified-anchor"], codes);
+    }
+
+    // The width of a box whose X group nothing of a checked kind holds is also locked at the saved one: another width contradicts
+    // the lock, which is said before that it moves the group.
+    [SkippableFact]
+    public void AnInconsistentTypeThatMovesAGroupThatStaysIsInconsistentAsInCSharp()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var locked = leaf with
+        {
+            Planes = [.. leaf.Planes.Select(plane => plane.ElementId == 1 ? plane with { ReferenceName = 12 } : plane)],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Linear(25, 0, 12, [(2, 0, -1), (3, 0, -1)], [1], [-1], [3])],
+        };
+
+        var codes = AssertSame(Prepared(Model(locked)), [(Width, 3), (Height, 2)], [(Width, 4), (Height, 2)]);
+
+        Assert.Equal(["", "inconsistent"], codes);
     }
 
     [SkippableFact]

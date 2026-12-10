@@ -146,6 +146,15 @@ internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Membe
 internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSymbolId, IReadOnlyList<int> Origin,
     double[][] Basis, long? VisibilityParameterId);
 
+/// <summary>
+/// A group of related coordinates without a level, a pinned plane or an oldest element of a kind that was seen to hold its group.
+/// Which element Revit holds then was not established, but it holds one where it is stored. The relations of a group measure
+/// only distances within it, so a type whose relations the stored places of the group already meet leaves it where it is,
+/// whichever element holds it. The model holds the oldest, <c>ElementId</c>, and a type that moves any of <c>Variables</c> from
+/// its stored value is refused.
+/// </summary>
+internal sealed record FamilyStay(IReadOnlyList<int> Variables, int ElementId);
+
 /// <summary>The forms of a family and the relations that place them.</summary>
 internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IReadOnlyList<FamilyEquation> Equations,
     IReadOnlyList<FamilyExtrusion> Extrusions)
@@ -160,6 +169,9 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 
     /// <summary>The ends of arcs that lie on their circles where the relations alone do not put them (see <see cref="FamilyArcEnd"/>).</summary>
     public IReadOnlyList<FamilyArcEnd> ArcEnds { get; init; } = [];
+
+    /// <summary>The groups of related coordinates that no element of a checked kind holds (see <see cref="FamilyStay"/>).</summary>
+    public IReadOnlyList<FamilyStay> Stays { get; init; } = [];
 
     /// <summary>The forms no type draws that relations name (voids, forms not shown at the Fine detail level): their variables
     /// take part in the relations, and nothing but the saved state looks at them.</summary>
