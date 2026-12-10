@@ -160,7 +160,7 @@ public class DerivedInstanceParamsTests
     {
         var instance = new Element
         {
-            Id = 10, TypeId = 20, References = [30, 30, 20, 10],
+            Id = 10, TypeId = 20,
             Parameters =
             [
                 P(100002, StorageType.Integer, -1),
@@ -170,6 +170,9 @@ public class DerivedInstanceParamsTests
                 P(100005, StorageType.String, "Stored"),
             ],
         };
+        // as the reads store them: an editable list when they keep the export provenance, the compact array of a scene read
+        instance.SetReferences([30, 30, 20, 10], editable: !useArchive);
+        var references = instance.ReadReferences;
         var info = new RevitFileInfo
         {
             Elements =
@@ -202,6 +205,8 @@ public class DerivedInstanceParamsTests
         Assert.Equal(new object?[] { 3, "Specific", "Duplicate", 701, "Stored", 7.0, "Instance" },
             instance.ReadParameters.Select(parameter => parameter.Value));
         Assert.Equal(StorageType.ElementId, instance.ReadParameters[3].StorageType);
+        // the references are read as they are stored
+        Assert.Same(references, instance.ReadReferences);
 
         void ArchiveElement(Element element)
         {

@@ -360,6 +360,30 @@ public class ProjectElementsOnlyOptionTests
         Assert.Empty(RvtFileReader.ReachOutsideTheElementTable(state, [element], reached, [200]));
     }
 
+    /// <summary>The references of the built elements are followed as they are stored: the compact array of a scene read and the
+    /// list a scene read keeps in scratch stay in the element. An editable list in their place would be held by every element
+    /// for the rest of the read, and would bring a list kept in scratch back into memory.</summary>
+    [Fact]
+    public void Reach_ReadsTheReferencesAsStored()
+    {
+        var state = new ParsingState();
+        var compact = new Element { Id = 10 };
+        compact.SetReferences([102, 103], editable: false);
+        var archived = new Element { Id = 11 };
+        archived.SetReferences(Enumerable.Range(200, 40), editable: false);
+        archived.ArchiveReferences(values => values.AsReadOnly());
+        var compactReferences = compact.ReadReferences;
+        var archivedReferences = archived.ReadReferences;
+        Assert.IsType<int[]>(compactReferences);
+        Assert.IsNotType<int[]>(archivedReferences);
+
+        var added = RvtFileReader.ReachOutsideTheElementTable(state, [compact, archived], []);
+
+        Assert.Equal([102u, 103u, .. Enumerable.Range(200, 40).Select(id => (uint)id)], added.Order());
+        Assert.Same(compactReferences, compact.ReadReferences);
+        Assert.Same(archivedReferences, archived.ReadReferences);
+    }
+
     /// <summary>A real file of Revit 2022 holds the content of its loaded families outside the element table and, as elements
     /// with a family id, in it. With the option fewer elements are built; every element of the table that is no content of a
     /// family document is there with the same category and geometry, and so is the content that something refers to; the

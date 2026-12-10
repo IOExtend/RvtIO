@@ -158,9 +158,10 @@ public partial class RvtFileReader
         {
             source = element.Id > 0 ? (uint)element.Id : 0;
             Reach(element.TypeId);
-            // The later passes look up the ids an element refers to, whatever the reference means.
-            if (element.References != null)
-                foreach (int reference in element.References) Reach(reference);
+            // The later passes look up the ids an element refers to, whatever the reference means. Read as stored: the editable
+            // list would replace the compact array, or the list kept in scratch, of every element for the rest of the read.
+            if (element.ReadReferences is { } references)
+                foreach (int reference in references) Reach(reference);
             // an integer parameter as well: a type id can be stored as a plain integer
             if (archivedParameterReferences == null)
                 foreach (var parameter in element.ReadParameters)

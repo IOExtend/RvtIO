@@ -8958,8 +8958,8 @@ internal static partial class ElementBuilder
         uint type = element.TypeId > 0 ? (uint)element.TypeId : 0;
         bool hasType = type != 0 && valuesBySymbol.ContainsKey(type);
         if (typeFirst && hasType) candidates.Add(type);
-        if (element.References != null)
-            foreach (int id in element.References)
+        if (element.ReadReferences is { } references)
+            foreach (int id in references)
                 if (id > 0 && id != element.Id && (uint)id != type
                     && valuesBySymbol.ContainsKey((uint)id) && seen.Add((uint)id))
                     candidates.Add((uint)id);
