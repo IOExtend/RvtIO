@@ -106,7 +106,7 @@ internal static class BlockParser
             ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Chunk, job.Start, job.Size);
             if (planFixtures is { } graphics)
                 state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, graphics);
-            if (detailGraphics != null) state.DetailGraphicsByElement.TryAdd(job.Eid, detailGraphics);
+            if (detailGraphics != null) state.AddDetailGraphics(job.Eid, detailGraphics);
             ApplyGRepBlock(state, job.Eid, geometry);
         }
     }

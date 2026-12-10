@@ -57,7 +57,7 @@ public static partial class PlanPrinter
             var topLeft = layout.RightAligned ? Shift(anchor, -width, 0) : anchor;
             foreach (var leader in note.Leaders)
                 DrawPlanNoteLeader(page, project(leader.End), project(leader.Elbow), project(leader.Anchor),
-                    note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, pen);
+                    note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, note.ArrowFilled, pen);
             if (note.Opaque)
                 page.DrawPolyline([topLeft, Shift(topLeft, width, 0),
                     Shift(topLeft, width, -height), Shift(topLeft, 0, -height)], 0, true, 1);

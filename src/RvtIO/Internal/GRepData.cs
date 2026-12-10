@@ -1,19 +1,47 @@
 namespace RvtIO.Internal;
 
+/// <param name="StyleIds">The saved line style of each curve, -1 where it has none.</param>
+/// <param name="DetailLevel">The one view detail level (1 coarse, 2 medium, 3 fine) that shows the symbol; null when
+/// it shows at every level.</param>
 internal sealed record DoorPlanSymbol((double Lo, double Hi)? CutRange,
-    IReadOnlyList<RvtIO.Parsing.GRepParserV2.ArcRec> Curves);
+    IReadOnlyList<RvtIO.Parsing.GRepParserV2.ArcRec> Curves, IReadOnlyList<int>? StyleIds = null,
+    int? DetailLevel = null);
 
 internal sealed record StyledModelLine(double[] Start, double[] End, int StyleId);
 internal sealed record DetailSymbolFill(IReadOnlyList<List<double[]>> Rings, int PatternId, int StyleId, uint Color,
     bool Masking = false, IReadOnlyList<StyledModelLine>? Outline = null);
 internal sealed record RepeatingDetailPlacement(int SymbolId, int Count, double[] Transform, double[] Step);
-internal sealed record DetailGraphics(IReadOnlyList<DetailSymbolFill>? Fills, RepeatingDetailPlacement? Repetition);
+/// <summary>One line or arc of a detail family in the family's plane; an arc is a run of short chords.</summary>
+internal sealed record DetailSymbolCurve(IReadOnlyList<double[]> Points, int StyleId);
+/// <param name="SymbolLines">The curves of an annotation symbol, in paper feet of the symbol's plane.</param>
+internal sealed record DetailGraphics(IReadOnlyList<DetailSymbolFill>? Fills, RepeatingDetailPlacement? Repetition,
+    IReadOnlyList<DetailSymbolCurve>? Lines = null, IReadOnlyList<DetailSymbolCurve>? SymbolLines = null);
+/// <summary>A label of an annotation kept with a family type: its text, its top left corner and reading direction in the
+/// symbol's plane in paper feet, and the font size of the stored text in points.</summary>
+internal sealed record PretaggedLabel(string Text, double X, double Y, double DirectionX, double DirectionY, double FontPoints);
+/// <summary>An annotation a family type keeps for plan views. Its anchor is a point of the family in model feet; its
+/// curves and labels are in paper feet around that point. The detail condition, when present, limits the view detail
+/// levels that draw it.</summary>
+internal sealed record PretaggedSymbol(double[] Anchor, IReadOnlyList<DetailSymbolCurve> Curves,
+    IReadOnlyList<PretaggedLabel> Labels, (int Comparison, int Level)? Detail);
+/// <summary>A device that shows the annotations of its type: where its family stands in the model. The top of an
+/// annotation points along the family's z axis, away from the face that holds the device.</summary>
+internal sealed record DeviceSymbolPlacement(double[] Origin, double[] BasisX, double[] BasisY, double[] BasisZ,
+    IReadOnlyList<PretaggedSymbol> Symbols);
+/// <summary>A placed annotation symbol: its curves, the transform from the symbol to the model (it carries the view
+/// scale), and its leaders in model feet. The arrowhead length is in paper feet.</summary>
+internal sealed record AnnotationSymbolDrawing(double[] Transform, IReadOnlyList<DetailSymbolCurve> Curves,
+    IReadOnlyList<RvtIO.Parsing.TfBlockDeserializer.PlanNoteLeader> Leaders, double ArrowSize, double ArrowAngle,
+    bool ArrowFilled);
 internal sealed record PlacedRepeatingDetail(RepeatingDetailPlacement Placement, IReadOnlyList<DetailSymbolFill> Fills);
 internal sealed record CoarseDuctTap(int HostId, int BranchId, IReadOnlyList<StyledModelLine> Strokes);
 internal sealed record CoarsePipeElbow(double[] Corner, double Radius, double[] Start, double[] End,
     IReadOnlyList<StyledModelLine> Strokes);
 internal enum PipeFittingPart { Elbow = 5, Tee = 6, Transition = 7 }
-internal sealed record PlacedPipeFitting(PipeFittingPart Part, double[] Origin, CoarsePipeElbow? Elbow);
+/// <param name="Symbol">For a transition whose family z axis is vertical: the lines it draws in a plan below Fine
+/// detail, at the size of its body.</param>
+internal sealed record PlacedPipeFitting(PipeFittingPart Part, double[] Origin, CoarsePipeElbow? Elbow,
+    IReadOnlyList<StyledModelLine>? Symbol = null);
 internal sealed record PlanFixtureGraphics(List<StyledModelLine> Lines, List<List<double[]>> Masks,
     PlanFixtureProjection? MediumProjection = null, PlanFixtureProjection? CoarseProjection = null)
 {
@@ -162,11 +190,23 @@ internal record GRepData
     /// symbols contain many independent mapped children; retaining only one loses solids.</summary>
     public List<GRepInstance> Instances { get; set; } = new();
 
+    /// <summary>The sole root GInstance left out of <see cref="Instances"/> because the body resolved from it is stored beside
+    /// it; the family lines of the symbol are not repeated in that body.</summary>
+    public GRepInstance? ResolvedBodySource { get; set; }
+
     /// <summary>Authored projection strokes with view filters, in the representation's own frame.</summary>
     public List<ViewFacingLine>? ViewFacingLines { get; set; }
     public List<StyledModelLine>? CoarseStrokes { get; set; }
     public CoarsePipeElbow? PipeElbow { get; set; }
+    /// <summary>The curves a family shows below Fine detail only.</summary>
+    public List<StyledModelLine>? BelowFineStrokes { get; set; }
+    /// <summary>The curves a family shows below Fine detail in a view along its z axis, those it hides from its sides
+    /// included.</summary>
+    public List<StyledModelLine>? BelowFineTopStrokes { get; set; }
+    public bool BodyOnlyInFine { get; set; }
+    public bool BodyOnlyAboveCoarse { get; set; }
     public IReadOnlyList<DoorPlanSymbol>? DoorPlanSymbols { get; set; }
+    public IReadOnlyList<DoorPlanSymbol>? WindowPlanSymbols { get; set; }
 
     /// <summary>For a FamilySymbol complex cutter, the authored dummy-host closure plane
     /// in family-local coordinates. Replacing the symmetric dummy-host slab delimited by
@@ -214,12 +254,19 @@ internal record GRepInstance
 
     /// <summary>Where the GInstance node stands in the depth-first walk of the nodes (see GRepParserV2.ComputeNodeOrders).</summary>
     public long NodeOrder { get; set; }
+
+    /// <summary>The family lines of the graphics the instance embeds, in symbol coordinates. Set only on
+    /// <see cref="GRepData.ResolvedBodySource"/>.</summary>
+    public List<ViewFacingLine>? ViewFacingLines { get; set; }
 }
 
 internal sealed record ModelFacePattern(int PatternId, double[] Origin, double[] U, double[] V, int Color = 0);
 
+/// <param name="Axis">The one viewing direction the line is drawn for.</param>
+/// <param name="HiddenAlong">Set for a line that is drawn for every viewing direction except along these; its
+/// <paramref name="Axis"/> is then zero.</param>
 internal sealed record ViewFacingLine(double[] Start, double[] End, double[] Axis, int StyleId,
-    (int Comparison, int Level)? DetailCondition = null);
+    (int Comparison, int Level)? DetailCondition = null, double[][]? HiddenAlong = null);
 
 internal sealed record SurfaceMaterialRegion(int MaterialId, List<double[]> Outer, List<List<double[]>> Holes);
 

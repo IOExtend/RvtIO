@@ -19,11 +19,11 @@ internal static class DetailAnnotations
 
     internal static void AddClosedHostCutHatches(List<LayerHatch> output, RvtDocument document, Element host,
         List<(double X, double Y)> ring, double[] right, double[] up, double[] viewOrigin,
-        List<LayerBoundary>? boundaries = null, double? penWidth = null)
+        List<LayerBoundary>? boundaries = null, double? penWidth = null, bool halftone = false)
     {
         if (document.GetElement(host.TypeId)?.SerializedHostTypeLayers is [{ RawMaterialId: > 0 } layer])
         {
-            AddMaterialCutHatch(output, document, layer.RawMaterialId, ring, right, up, viewOrigin, penWidth);
+            AddMaterialCutHatch(output, document, layer.RawMaterialId, ring, right, up, viewOrigin, penWidth, halftone);
             return;
         }
         // shortcut: split rectangular cuts until the layer bands can be clipped to a nonrectangular ring.
@@ -31,7 +31,8 @@ internal static class DetailAnnotations
         var cuts = ring.Select((a, i) => (X1: a.X, Y1: a.Y, X2: ring[(i + 1) % ring.Count].X,
             Y2: ring[(i + 1) % ring.Count].Y)).ToArray();
         if (cuts.Any(c => Math.Abs(c.X1 - c.X2) > 1e-5 && Math.Abs(c.Y1 - c.Y2) > 1e-5)) return;
-        AddLayerHatches(output, document, host, cuts, right, up, viewOrigin, boundaries, penWidth: penWidth);
+        AddLayerHatches(output, document, host, cuts, right, up, viewOrigin, boundaries, penWidth: penWidth,
+            halftone: halftone);
     }
 
     internal static void AddMaterialCutHatch(List<LayerHatch> output, RvtDocument document, int materialId,

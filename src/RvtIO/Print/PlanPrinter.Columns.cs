@@ -7,8 +7,12 @@ namespace RvtIO.Print;
 
 public static partial class PlanPrinter
 {
+    /// <param name="Below">The column ends under the plan cut: the ring is its outline seen from above.</param>
+    /// <param name="Over">For a column of a storey under the plan: the faces that stand over its top, each as a ring
+    /// and its openings. Such a top hides what is under it, except where one of these hides the top.</param>
     internal sealed record ColumnProfile(List<(double X, double Y)> Ring,
-        (double X, double Y, double Radius)? Circle, int CategoryId, int MaterialId, int? CutSubcategoryId);
+        (double X, double Y, double Radius)? Circle, int CategoryId, int MaterialId, int? CutSubcategoryId,
+        bool Below = false, List<List<List<(double X, double Y)>>>? Over = null);
 
     private static ColumnProfile? CutColumnProfile(RvtDocument document, Element column, double cut)
     {
@@ -22,17 +26,37 @@ public static partial class PlanPrinter
             ? material : 0;
         bool structural = categoryId == (int)BuiltInCategory.OST_StructuralColumns;
         int? cutSubcategoryId = structural ? ColumnCutSubcategory(document, geometry, cut) : null;
-        if (geometry.Faces.Any(face => face.CurvedSurface))
+        var faces = geometry.Faces;
+        if (faces.Any(face => face.CurvedSurface))
         {
-            if (!structural || CutOwnedColumnCylinder(geometry, cut) is not { } cylinder) return null;
-            return new(cylinder.Ring, cylinder.Circle, categoryId, materialId, cutSubcategoryId);
+            if (!structural) return null;
+            if (CutOwnedColumnCylinder(geometry, cut) is { } cylinder)
+                return new(cylinder.Ring, cylinder.Circle, categoryId, materialId, cutSubcategoryId);
+            // A rolled section is flat sides joined by the vertical cylinders of its fillets: across a fillet the
+            // cut is taken as its chord. A body with no flat side to cut is not such a section.
+            if (faces.Any(face => face.CurvedSurface && ReadVerticalCylinder(face) == null)
+                || !faces.Any(face => !face.CurvedSurface && face.OuterVertices!.Any(p => p[2] < cut)
+                    && face.OuterVertices!.Any(p => p[2] > cut))) return null;
+            faces = faces.Select(face => face.CurvedSurface ? new GeoFace { OuterVertices = face.OuterVertices } : face)
+                .ToList();
         }
 
-        var rings = ElevationPrinter.ClosedSectionRings(geometry.Faces, [0, 0, cut * FeetToMillimetres],
+        var rings = ElevationPrinter.ClosedSectionRings(faces, [0, 0, cut * FeetToMillimetres],
             [0, 0, 1], [1, 0, 0], [0, 1, 0], requireClosed: true).Take(2).ToArray();
         if (rings is not [var ring]) return null;
 
         return new(ring, MatchColumnCylinder(document, geometry, cut, ring), categoryId, materialId, cutSubcategoryId);
+    }
+
+    /// <summary>Whether an outline reaches all four sides of the plan box of its column, within 1 mm.</summary>
+    private static bool SpansBox(ColumnProfile profile, double[] box)
+    {
+        var (x0, y0, x1, y1) = profile.Circle is { } round
+            ? (round.X - round.Radius, round.Y - round.Radius, round.X + round.Radius, round.Y + round.Radius)
+            : (profile.Ring.Min(p => p.X), profile.Ring.Min(p => p.Y),
+                profile.Ring.Max(p => p.X), profile.Ring.Max(p => p.Y));
+        return Math.Abs(x0 - box[0] * FeetToMillimetres) <= 1 && Math.Abs(y0 - box[1] * FeetToMillimetres) <= 1
+            && Math.Abs(x1 - box[3] * FeetToMillimetres) <= 1 && Math.Abs(y1 - box[4] * FeetToMillimetres) <= 1;
     }
 
     private static int? ColumnCutSubcategory(RvtDocument document, GeometryData geometry, double cut)
@@ -114,17 +138,57 @@ public static partial class PlanPrinter
 
     private static void DrawColumns(PdfPage page, RvtDocument? document, PlanContent content, double scale, double width,
         Func<double, double> toX, Func<double, double> toY, (double X0, double Y0, double X1, double Y1)? clip,
-        Func<int, PdfColor?>? contextInk)
+        Func<int, PdfColor?>? contextInk, bool wireframe)
     {
-        var white = new PdfColor(1, 1, 1);
+        // A cut column covers what is under it, except in a wireframe view, which hides nothing.
+        PdfColor? cover = wireframe ? null : new PdfColor(1, 1, 1);
+        // What ends under the cut is seen from above, in the projection pen, and lies under the cut columns.
+        foreach (var below in content.ColumnProfiles?.Values.Where(profile => profile.Below) ?? [])
+        {
+            double pen = document != null && PenWidths.TryGetWidth(document, below.CategoryId, false,
+                (int)Math.Round(scale), out double projection) ? projection : 0.1;
+            PdfColor? hides = below.Over != null ? cover : null;
+            if (hides is { } paper && below.Over is { Count: > 0 } over)
+            {
+                // Something stands over part of the top: that part is neither filled nor outlined.
+                var ring = below.Circle is { } outline
+                    ? ElevationPrinter.DatumCircle(outline.X, outline.Y, outline.Radius, 72) : below.Ring;
+                DrawUncoveredPlanFill(page, ring, over, paper, toX, toY, clip);
+                var edges = ring.Select((from, index) =>
+                {
+                    var to = ring[(index + 1) % ring.Count];
+                    return new ElevationPrinter.CollectedEdge(from.X, from.Y, to.X, to.Y, 0, 0, -1, -1, 0, 0, 0, 0, false, 0);
+                });
+                foreach (var edge in ElevationPrinter.VisibleTerrainEdges(edges, over.Select(rings => rings[0]), [],
+                    openings: over.Where(rings => rings.Count > 1)
+                        .ToDictionary(rings => rings[0], rings => rings.Skip(1).ToList())))
+                    DrawClippedOutline(new PdfPlanCanvas(page), [(edge.X1, edge.Y1), (edge.X2, edge.Y2)], toX, toY, pen,
+                        (PdfColor?)null, clip, closed: false);
+                continue;
+            }
+            if (below.Circle is not { } round)
+            {
+                DrawClippedOutline(new PdfPlanCanvas(page), below.Ring, toX, toY, pen, hides, clip);
+                continue;
+            }
+            if (clip is { } window)
+                page.BeginClip(toX(window.X0), toY(window.Y0), toX(window.X1) - toX(window.X0), toY(window.Y1) - toY(window.Y0));
+            if (hides is { } top)
+                page.DrawFilledCircle(toX(round.X), toY(round.Y), round.Radius / scale, pen, top, new PdfColor(0, 0, 0));
+            else page.DrawArc(toX(round.X), toY(round.Y), round.Radius / scale, 0, 360, pen);
+            if (clip != null) page.EndClip();
+        }
+
         for (int i = 0; i < content.Columns.Count; i++)
         {
             if (content.ColumnProfiles?.GetValueOrDefault(i) is not { } profile)
             {
                 var column = content.Columns[i];
-                page.DrawRectangle(toX(column.X), toY(column.Y), column.Width / scale, column.Height / scale, width, 1);
+                page.DrawRectangle(toX(column.X), toY(column.Y), column.Width / scale, column.Height / scale, width,
+                    wireframe ? null : 1);
                 continue;
             }
+            if (profile.Below) continue;
 
             int cutCategory = contextInk != null && profile.CutSubcategoryId is int subcategory
                 ? subcategory : profile.CategoryId;
@@ -138,11 +202,15 @@ public static partial class PlanPrinter
             {
                 if (clip is { } frame)
                     page.BeginClip(toX(frame.X0), toY(frame.Y0), toX(frame.X1) - toX(frame.X0), toY(frame.Y1) - toY(frame.Y0));
-                page.DrawFilledCircle(toX(circle.X), toY(circle.Y), circle.Radius / scale, cutWidth, white,
-                    ink ?? new PdfColor(0, 0, 0));
+                if (cover is { } white)
+                    page.DrawFilledCircle(toX(circle.X), toY(circle.Y), circle.Radius / scale, cutWidth, white,
+                        ink ?? new PdfColor(0, 0, 0));
+                else
+                    page.DrawArc(toX(circle.X), toY(circle.Y), circle.Radius / scale, 0, 360, cutWidth,
+                        ink ?? new PdfColor(0, 0, 0));
                 if (clip != null) page.EndClip();
             }
-            else DrawClippedOutline(new PdfPlanCanvas(page), profile.Ring, toX, toY, cutWidth, white, clip, ink: ink);
+            else DrawClippedOutline(new PdfPlanCanvas(page), profile.Ring, toX, toY, cutWidth, cover, clip, ink: ink);
 
             if (document != null && ink.HasValue)
             {

@@ -8,6 +8,82 @@ public static partial class ElevationPrinter
 {
     internal sealed record ElectricalPipeGraphics(List<CollectedEdge> Edges, HashSet<int> ReplacedBodies);
 
+    // A Fine view draws the center line of each pipe along its axis, over the body of the pipe. A pipe seen end-on
+    // gets a cross there instead, each arm of it one nominal diameter long. A shaded view prints the line over a body
+    // as a hairline; the crosses keep the pen of their style.
+    private static List<CollectedEdge> CollectPipeCenterLines(RvtDocument document,
+        double[] horizontal, double[] vertical, double[] look, double near, double far,
+        IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories, bool shaded)
+    {
+        const int pipes = (int)BuiltInCategory.OST_PipeCurves;
+        const int centerLines = (int)BuiltInCategory.OST_PipeCurvesCenterLine;
+        var edges = new List<CollectedEdge>();
+        if (hiddenCategories?.Contains(pipes) == true || hiddenCategories?.Contains(centerLines) == true
+            || document.RawData.GraphicsStylePens?.FirstOrDefault(entry =>
+                entry.Value is { CategoryId: centerLines, OwnerId: -1, GStyleType: 1 }).Key is not (> 0 and var style))
+            return edges;
+        foreach (var element in document.Elements)
+        {
+            if (element.CategoryId != pipes || element.IsDiscovered || element.NativeIsSymbol == true
+                || element.RootClassIs("FamilySymbol") || hiddenElements?.Contains(element.Id) == true
+                || element.MechanicalPlanStrokes is not [var axis]
+                || element.LookupParameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM)?.Value
+                    is not (double nominal and > 0))
+                continue;
+            double x1 = Project(axis.Start, horizontal), y1 = Project(axis.Start, vertical);
+            double x2 = Project(axis.End, horizontal), y2 = Project(axis.End, vertical);
+            double start = Project(axis.Start, look), end = Project(axis.End, look);
+            double dx = x2 - x1, dy = y2 - y1, run = Math.Sqrt(dx * dx + dy * dy), sink = end - start;
+            if (run > 1e-4)
+            {
+                // The part of the axis between the section plane and the far clip.
+                double from = 0, to = 1;
+                if (Math.Abs(sink) > 1e-6)
+                {
+                    double atNear = (near - start) / sink, atFar = (far - start) / sink;
+                    from = Math.Max(0, Math.Min(atNear, atFar));
+                    to = Math.Min(1, Math.Max(atNear, atFar));
+                }
+                else if (start < near - 1e-6 || start > far + 1e-6) continue;
+                if (to - from <= 1e-9) continue;
+                double outer = element.LookupParameter(BuiltInParameter.RBS_PIPE_OUTER_DIAMETER)?.Value
+                    is double diameter and > 0 ? diameter : nominal;
+                double radius = outer / 2 * FeetToMillimetres;
+                // In front of the pipe's own surface, which would otherwise hide the line. Along the line of sight that
+                // surface stands farther from the axis the more the pipe runs into the view, yet never more than a
+                // radius in front of the nearer end.
+                double front = radius * Math.Sqrt(run * run + sink * sink) / run + 1;
+                double slopeX = sink * dx / (run * run), slopeY = sink * dy / (run * run);
+                double nearest = Math.Max(Math.Min(start + sink * from, start + sink * to) - front,
+                    Math.Min(start, end) - radius - 1);
+                var depth = new FaceDepth(slopeX, slopeY, start - front - slopeX * x1 - slopeY * y1, nearest,
+                    Math.Max(nearest, Math.Max(start + sink * from, start + sink * to) - front));
+                double ax = x1 + dx * from, ay = y1 + dy * from, bx = x1 + dx * to, by = y1 + dy * to;
+                Add(ax, ay, bx, by, depth.At(ax, ay), depth.At(bx, by), depth, shaded);
+                continue;
+            }
+            double head = Math.Max(near, Math.Min(start, end));
+            if (head > Math.Max(start, end) + 1e-6 || head > far + 1e-6) continue;
+            // The cross stays on top of the fittings at the ends of the pipe.
+            foreach (var (_, _, links) in element.SerializedConnectorGraph ?? [])
+                foreach (var link in links)
+                    if (link.Type == 1 && document.GetElement(link.Id) is
+                        { CategoryId: (int)BuiltInCategory.OST_PipeFitting, BoundingBox: [var ax, var ay, var az, var bx, var by, var bz] })
+                        head = Math.Min(head, (Math.Min(ax * look[0], bx * look[0]) + Math.Min(ay * look[1], by * look[1])
+                            + Math.Min(az * look[2], bz * look[2])) * FeetToMillimetres);
+            double arm = nominal * FeetToMillimetres;
+            Add(x1 - arm, y1, x1 + arm, y1, head - 1, head - 1);
+            Add(x1, y1 - arm, x1, y1 + arm, head - 1, head - 1);
+        }
+        return edges;
+
+        void Add(double ax, double ay, double bx, double by, double startDepth, double endDepth,
+            FaceDepth? along = null, bool hairline = false) =>
+            edges.Add(new CollectedEdge(ax, ay, bx, by, Math.Min(startDepth, endDepth), (startDepth + endDepth) / 2,
+                -1, -1, 0, 0, 0, 0, CategoryId: pipes, NearDepth: Math.Min(startDepth, endDepth))
+            { ViewLineStyleId = style, Hairline = hairline, EdgeDepth = along });
+    }
+
     internal static ElectricalPipeGraphics CollectElectricalPipes(RvtDocument document,
         double[] horizontal, double[] vertical, double[] look, double near, double far, int scale,
         IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories, bool plan = false)
@@ -58,6 +134,8 @@ public static partial class ElevationPrinter
             }
             else if (plan && radius > 0 && element.PipeFitting is { Part: PipeFittingPart.Tee } tee)
                 DrawPlanTee(element, tee.Origin);
+            else if (plan && radius > 0 && element.PipeFitting is { Part: PipeFittingPart.Transition } reducer)
+                DrawPlanTransition(element, reducer);
         }
         return new(edges, replaced);
 
@@ -104,11 +182,20 @@ public static partial class ElevationPrinter
 
             if (fitting.Part == PipeFittingPart.Tee && (plan || HasEndOnBranch(neighbour)))
                 return SetBack(fitting.Origin, radius);
-            // A straight reducer on the run has its own annotation extent beside the tee.
+            // A straight reducer on the run has its own annotation extent beside the tee, and in plan beside an elbow.
+            var span = plan && fitting.Part == PipeFittingPart.Transition ? Span(fitting, inward) : null;
             if (fitting.Part == PipeFittingPart.Transition
-                && OtherPorts(neighbour, pipe.Id).ToArray() is [var tee]
-                && tee.PipeFitting is { Part: PipeFittingPart.Tee } joined && (plan || HasEndOnBranch(tee)))
-                return SetBack(joined.Origin, 2 * radius);
+                && OtherPorts(neighbour, pipe.Id).ToArray() is [var beside]
+                && beside.PipeFitting is { } joined)
+            {
+                if (joined.Part == PipeFittingPart.Tee && (plan || HasEndOnBranch(beside)))
+                    return SetBack(joined.Origin, 2 * radius);
+                if (span != null && joined is { Part: PipeFittingPart.Elbow, Elbow: { } bend })
+                    return SetBack(bend.Corner, 2 * radius);
+            }
+            // Elsewhere the symbol of a reducer reaches past the connector it has off its origin.
+            if (span is { To: > tolerance } && Project(Difference(point, fitting.Origin), inward, 1) > tolerance)
+                return SetBack(fitting.Origin, radius);
             if (plan && fitting.Elbow is { } planElbow && InViewPlane(planElbow.Corner, planElbow.Start)
                 && InViewPlane(planElbow.Corner, planElbow.End)
                 && (Same(point, planElbow.Start) || Same(point, planElbow.End)))
@@ -181,8 +268,14 @@ public static partial class ElevationPrinter
                 is not [double[] a, double[] b, double[] branch]) return;
             if (Project(a, branch, 1) < -1 + tolerance) (b, branch) = (branch, b);
             else if (Project(b, branch, 1) < -1 + tolerance) (a, branch) = (branch, a);
-            if (Math.Abs(Project(a, look, 1)) > tolerance || Project(a, b, 1) > -1 + tolerance
-                || Math.Abs(Project(a, branch, 1)) > tolerance) return;
+            if (Project(a, b, 1) > -1 + tolerance || Math.Abs(Project(a, branch, 1)) > tolerance) return;
+            // A tee on a riser shows the riser end on.
+            if (Math.Abs(Project(a, look, 1)) > 1 - tolerance)
+            {
+                if (hiddenCategories?.Contains(rise) != true) Arc(center, branch, 0, 2 * Math.PI, rise);
+                return;
+            }
+            if (Math.Abs(Project(a, look, 1)) > tolerance) return;
 
             var runStart = Offset(center, a, -radius);
             var runEnd = Offset(center, a, radius);
@@ -216,6 +309,47 @@ public static partial class ElevationPrinter
                 return Project(start, start, 1) < Project(end, end, 1)
                     ? Unit(Difference(end, start)) : Unit(Difference(start, end));
             }
+        }
+
+        // The extent of a reducer's family lines along the run, or null when they do not start at its origin.
+        (double From, double To)? Span(PlacedPipeFitting reducer, double[] run)
+        {
+            if (reducer.Symbol is not { Count: > 0 } symbol) return null;
+            var offsets = symbol.SelectMany(line => new[] { line.Start, line.End })
+                .Select(point => Project(Difference(point, reducer.Origin), run, 1)).ToArray();
+            double from = offsets.Min(), to = offsets.Max();
+            return to - from > tolerance && Math.Min(Math.Abs(from), Math.Abs(to)) <= 1e-6 ? (from, to) : null;
+        }
+
+        // A reducer draws the lines of its family, scaled to the annotation radius along the run. They start at its
+        // origin; beside a tee or an elbow they are moved to where the symbol of that fitting ends.
+        void DrawPlanTransition(Element element, PlacedPipeFitting reducer)
+        {
+            var peers = OtherPorts(element).ToArray();
+            if (peers.Select(Axis).OfType<StyledModelLine>().FirstOrDefault() is not { } pipe
+                || !InViewPlane(pipe.Start, pipe.End)
+                || Unit(Difference(pipe.End, pipe.Start)) is not { } run
+                || Span(reducer, run) is not var (from, to)) return;
+            double factor = radius / (to - from);
+            double shift = 0;
+            // The centers of the tee and elbow symbols next to the reducer.
+            var centers = peers.Select(peer => peer.PipeFitting switch
+            {
+                { Part: PipeFittingPart.Tee } tee => tee.Origin,
+                { Part: PipeFittingPart.Elbow, Elbow: { } bend } => bend.Corner,
+                _ => null,
+            }).OfType<double[]>().ToArray();
+            if (centers is [var center] && Project(Difference(reducer.Origin, center), run, 1) is var gap
+                && Math.Abs(gap) > tolerance)
+            {
+                int away = Math.Sign(gap);
+                shift = away * (radius - Math.Abs(gap) - Math.Min(from * away, to * away) * factor);
+            }
+            foreach (var line in reducer.Symbol!)
+                Add(Placed(line.Start), Placed(line.End), fittings, line.StyleId);
+
+            double[] Placed(double[] point) =>
+                Offset(Offset(reducer.Origin, Difference(point, reducer.Origin), factor), run, shift);
         }
 
         void Arc(double[] center, double[] forward, double start, double end, int category = drop)

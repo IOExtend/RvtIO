@@ -69,6 +69,25 @@ public class DeferredTailGraphicsFieldTests
         else Assert.Null(view.ViewHiddenCategories);
     }
 
+    [Theory]
+    [InlineData(993)] // Drafting view.
+    [InlineData(1004)] // Legend.
+    public void DraftingAndLegendViews_ReadWhatTheyHide(int viewClass)
+    {
+        // The section layout above without the two fields of DBViewSection: these classes add none to DBView.
+        byte[] payload = Concat(
+            new byte[17 * sizeof(int) + 3], // Element fields.
+            new byte[5 * sizeof(int)], Words(1, 71), new byte[3 * sizeof(int)], // DBView through hidden elements.
+            Words(1, 44), Tag(2190), // m_oaDrawFilters.
+            new byte[13 * sizeof(int) + 13 * sizeof(double) + 15 * sizeof(int) + 4],
+            new byte[5], Words(0, 1, -2003400));
+
+        var view = ReadBlock((ushort)viewClass, payload)!;
+
+        Assert.Equal(71, Assert.Single(view.ViewHiddenElements!));
+        Assert.Equal(-2003400, Assert.Single(view.ViewHiddenCategories!));
+    }
+
     [Fact]
     public void SectionView_ReadsTheDesignOptionsItShows()
     {

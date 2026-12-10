@@ -21,7 +21,7 @@ public class ShadedViewportCylinderEdgeTests
     // A diamond column of four facets seen from the side: two facets face the viewer, meeting at x = 0, and the
     // silhouette runs at x = -1 and x = 1. The file keeps the facets without a mesh marker; their source face names
     // the cylinder half they came from.
-    private static (Element View, RvtDocument Document) Scene(bool markFacets)
+    private static (Element View, RvtDocument Document) Scene(bool markFacets, int surfaces, double sweep)
     {
         var view = new Element { Id = 300, CategoryId = (int)BuiltInCategory.OST_Views, NativeRecordClass = 1005 };
         Add(view, BuiltInParameter.VIEW_NAME, StorageType.String, "Pile");
@@ -30,7 +30,7 @@ public class ShadedViewportCylinderEdgeTests
         view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
             [2, -2, 2, -2, 5, 0], [true, true, true, true, true, true]);
         view.HasSavedOrthographicProjection = true;
-        view.OrthographicDisplay = new(7, true, false, 0);
+        view.OrthographicDisplay = new(surfaces, true, false, 0);
 
         double[][] corners = [[1, 0], [0, 1], [-1, 0], [0, -1]];
         double[][] ring(double z) => corners.Select(corner => new[] { corner[0], corner[1], z }).ToArray();
@@ -58,7 +58,7 @@ public class ShadedViewportCylinderEdgeTests
             Geometry = new()
             {
                 Faces = faces,
-                MeshNodes = [new GeometryNode(11, 0, [Half(11, 0), Half(12, Math.PI)], 1)],
+                MeshNodes = [new GeometryNode(11, 0, [Half(11, 0, sweep), Half(12, Math.PI, sweep)], 1)],
             },
         };
         var concrete = new Element { Id = 502 };
@@ -75,20 +75,20 @@ public class ShadedViewportCylinderEdgeTests
         });
         return (view, document);
 
-        static BrFace Half(int marker, double phase) => new()
+        static BrFace Half(int marker, double phase, double sweep) => new()
         {
             Marker = marker, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
             Cylinder = new CylinderSurface
             {
                 Radius = 1, Origin = [0, 0, 0], Axis = [0, 0, 1], Ref = [1, 0, 0], UScale = 1,
-                AngleLo = phase, AngleHi = phase + Math.PI, HeightLo = 1, HeightHi = 3, Outer = true,
+                AngleLo = phase, AngleHi = phase + sweep, HeightLo = 1, HeightHi = 3, Outer = true,
             },
         };
     }
 
-    private static PdfRasterImage Render(bool markFacets)
+    private static PdfRasterImage Render(bool markFacets, int surfaces = 7, double sweep = Math.PI)
     {
-        var (view, document) = Scene(markFacets);
+        var (view, document) = Scene(markFacets, surfaces, sweep);
         var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
         ShadedViewport.Render(page, document, view, 100, 100, 100);
         return Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
@@ -129,5 +129,17 @@ public class ShadedViewportCylinderEdgeTests
 
         var (_, green, blue) = Pixel(image, 1, image.Height / 2);
         Assert.True(green > 100 && blue > 100, $"no outline expected, got green {green} blue {blue}");
+    }
+
+    // Two halves close the cylinder; two quarters leave it open, as the fillets of a rolled section are.
+    [Theory]
+    [InlineData(Math.PI, true)]
+    [InlineData(Math.PI / 2, false)]
+    public void RealisticViewOutlinesOnlyACylinderThatGoesAllTheWayRound(double sweep, bool outlined)
+    {
+        var image = Render(markFacets: true, surfaces: 8, sweep);
+
+        var (_, green, blue) = Pixel(image, 1, image.Height / 2);
+        Assert.Equal(outlined, green <= 5 && blue <= 5);
     }
 }

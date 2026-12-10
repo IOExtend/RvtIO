@@ -144,6 +144,36 @@ public class OwnFamilyCutoutInputTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_Windows, true)] [InlineData(BuiltInCategory.OST_Doors, false)]
+    public void OwnWindowPlanSymbolsComeFromTheGRepOfTheSymbolOfAWindow(BuiltInCategory category, bool expected)
+    {
+        var instance = new Element
+            { Id = 100, ValidatedOriginalFamilySymbolId = 600, SerializedHostId = 300, CategoryId = (int)category };
+        double[] matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 20, 30];
+        var state = new ParsingState();
+        state.ComputedFamilySymbols[100] = (1, new(600, 1, 400, 504)
+            { Transform = matrix, SubInstanceCount = 0, HostId = 300, InsertOrientation = 0 });
+        state.ComputedSymbolTargetClasses[100] = (1, 1794);
+        state.ComputedSymbolTargetClasses[600] = (1, 1829);
+        IReadOnlyList<DoorPlanSymbol> symbols = [new DoorPlanSymbol(null, [new GRepParserV2.ArcRec()])];
+        state.GrepBlocks[600] = new GRepData { WindowPlanSymbols = symbols };
+        List<Element> elements = [instance, new() { Id = 600 }];
+
+        ElementBuilder.ApplyOwnFamilyCutoutInputs(elements, state);
+
+        if (expected)
+        {
+            var own = instance.OwnWindowPlanSymbols!.Value;
+            Assert.Same(symbols, own.Symbols);
+            Assert.Same(matrix, own.Transform);
+        }
+        else Assert.Null(instance.OwnWindowPlanSymbols);
+        // A value from an earlier run must not survive an element that no longer qualifies.
+        ElementBuilder.ApplyOwnFamilyCutoutInputs(elements, new ParsingState());
+        Assert.Null(instance.OwnWindowPlanSymbols);
+    }
+
+    [Theory]
     [InlineData("duplicate")] [InlineData("foreign-owner")] [InlineData("invalid-first")]
     public void RecordingNeverRepairsAnAmbiguousOwnSymbol(string mutation)
     {

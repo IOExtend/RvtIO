@@ -1,4 +1,5 @@
 using RvtIO.BuiltIns;
+using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Pdf;
@@ -44,8 +45,15 @@ public class GraphicalColumnScheduleTests
         AddStyle(0, 21, titleFont, true, true);
         AddStyle(1, 22, 702, true, false);
         AddStyle(2, 23, 703, false, false);
+        Assert.Equal(0, GraphicalColumnScheduleReader.ReadView(walk)?.DetailLevel);
+        walk.RootPointers = new() { ["all:Element.m_pParamValueSetInt"] = 5 };
+        AddInteger("ParamValueInt", "m_paramId", -1005163, 5);
+        AddInteger("ParamValueInt", "m_value", 2, 5);
+        AddInteger("ParamValueInt", "m_paramId", (long)BuiltInParameter.VIEW_DETAIL_LEVEL, 5);
+        AddInteger("ParamValueInt", "m_value", 3, 5);
 
         var schedule = Assert.IsType<GraphicalColumnSchedule>(GraphicalColumnScheduleReader.ReadView(walk));
+        Assert.Equal(3, schedule.DetailLevel);
         Assert.Equal(new(0.005, true, expectedTitleFont, true), schedule.TitleText);
         Assert.Equal(new(0.003, true, 702), schedule.LevelText);
         Assert.Equal(new(0.004, false, 703), schedule.LocationText);
@@ -183,6 +191,167 @@ public class GraphicalColumnScheduleTests
             Id = id, BoundingBox = [0, 0, 0, 0.5, 0.5, 1],
             Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.COLUMN_LOCATION_MARK, "Column Location Mark"))
                 { StorageType = StorageType.String, Value = location }],
+        };
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0)]
+    [InlineData(1, 0, 0)]
+    [InlineData(2, 1, 1)]
+    [InlineData(3, 1, 0)]
+    public void ScheduleFinerThanCoarseDrawsTheLinesTheFamilyFacesAlongItsView(int detailLevel, int always, int mediumOnly)
+    {
+        const int subcategory = 555, hiddenSubcategory = 556;
+        static ViewFacingLine Line(double[] axis, int style, (int, int)? condition = null) =>
+            new([0.25, 0, 0.25], [0.25, 0, 0.75], axis, style, condition);
+        var column = new Element { Id = 20, BoundingBox = [0, 0, 0, 0.5, 0.5, 1] };
+        column.Geometry = new GeometryData
+        {
+            // The second line is for Medium only, the third faces a plan, the subcategory of the last is hidden.
+            ViewFacingLines = [Line([0, 1, 0], 900), Line([0, 1, 0], 901, (3, 2)), Line([0, 0, -1], 902),
+                Line([0, 1, 0], 903)],
+        };
+        var data = new RevitFileInfo
+        {
+            Elements = [Level(10, "Lower", 0), Level(11, "Upper", 1), column],
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [900] = (subcategory, -1, 1, 1, 0x0000ff, -1),
+                [901] = (subcategory, -1, 1, 1, 0x00ff00, -1),
+                [902] = (subcategory, -1, 1, 1, 0xff0000, -1),
+                [903] = (hiddenSubcategory, -1, 1, 1, 0x00ffff, -1),
+            },
+        };
+        var text = new GraphicalColumnSchedule.TextStyle(0.006, false);
+        var schedule = new GraphicalColumnSchedule([10, 11], new HashSet<int>(), [new(-1, -1, 0, 0, [20])], 1, 0.01,
+            0.1, 0.1, 0.05, 0.1, 0.05, 0, 0, false, "", text, text, text)
+        {
+            DetailLevel = detailLevel,
+            HiddenCategories = new HashSet<int> { hiddenSubcategory },
+        };
+        var page = new PdfDocument().AddPage(new(220, 270));
+        var placement = new GraphicalColumnPlacement(30, [0, 0, 0], 1, 1, null, null);
+        Assert.NotNull(SheetComposer.DrawGraphicalColumnSchedule(page, RvtDocument.FromInfo(data), schedule, placement, 10, 170));
+
+        int Strokes(string color) => page.Content.Split(color + " RG\n", StringSplitOptions.None).Length - 1;
+        Assert.Equal(always, Strokes("1 0 0"));
+        Assert.Equal(mediumOnly, Strokes("0 1 0"));
+        Assert.Equal(0, Strokes("0 0 1"));
+        Assert.Equal(0, Strokes("1 1 0"));
+
+        static Element Level(int id, string name, double elevation) => new()
+        {
+            Id = id, Name = name,
+            Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.LEVEL_ELEV, "Elevation"))
+                { StorageType = StorageType.Double, Value = elevation }],
+        };
+    }
+
+    [Theory]
+    [InlineData(1, 1, 1, false, 1, 0)] // coarse, steel, symbol from the project: one line in place of the outline
+    [InlineData(1, 1, 1, true, 0, 0)] // its Stick Symbols subcategory is hidden
+    [InlineData(2, 1, 1, false, 0, 1)] // medium
+    [InlineData(1, 2, 0, false, 0, 1)] // concrete
+    [InlineData(1, 1, 0, false, 0, 1)] // the family draws its own symbol
+    public void CoarseScheduleDrawsASteelColumnWithAProjectSymbolAsOneLine(int detailLevel, int material,
+        int representation, bool hidden, int sticks, int outlines)
+    {
+        const int stickCategory = (int)BuiltInCategory.OST_StructuralColumnStickSymbols;
+        var column = new Element
+        {
+            Id = 20, BoundingBox = [0, 0, 0, 0.5, 0.5, 1], NativeRootClassName = "FamilyInstance",
+            NativeListFields = new Dictionary<string, int> { [TfClassNames.Key("FamilyInstance", "m_masterSymbolId")] = 80 },
+        };
+        var symbol = new Element
+        {
+            Id = 80,
+            NativeListFields = new Dictionary<string, int> { [TfClassNames.Key("FamilySymbol", "m_familyId")] = 81 },
+        };
+        var family = new Element
+        {
+            Id = 81,
+            NativeListFields = new Dictionary<string, int>
+            {
+                [TfClassNames.Key("FamilyBase", "m_eStructMaterialType")] = material,
+                [TfClassNames.Key("FamilyBase", "m_eSymbolicRepType")] = representation,
+            },
+        };
+        var data = new RevitFileInfo
+        {
+            Elements = [Level(10, "Lower", 0), Level(11, "Upper", 1), column, symbol, family],
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [90] = (stickCategory, -1, 1, 1, 0x0000ff, -1) },
+        };
+        var text = new GraphicalColumnSchedule.TextStyle(0.006, false);
+        var schedule = new GraphicalColumnSchedule([10, 11], new HashSet<int>(), [new(-1, -1, 0, 0, [20])], 1, 0.01,
+            0.1, 0.1, 0.05, 0.1, 0.05, 0, 0, false, "", text, text, text)
+        {
+            DetailLevel = detailLevel,
+            HiddenCategories = hidden ? new HashSet<int> { stickCategory } : null,
+        };
+        var page = new PdfDocument().AddPage(new(220, 270));
+        var placement = new GraphicalColumnPlacement(30, [0, 0, 0], 1, 1, null, null);
+        Assert.NotNull(SheetComposer.DrawGraphicalColumnSchedule(page, RvtDocument.FromInfo(data), schedule, placement, 10, 170));
+
+        Assert.Equal(sticks, page.Content.Split("1 0 0 RG\n", StringSplitOptions.None).Length - 1);
+        // The other rectangle is the frame of the band.
+        Assert.Equal(1 + outlines, page.Content.Split(" re S\n", StringSplitOptions.None).Length - 1);
+
+        // The override of the subcategory in the view wins over the Object Styles.
+        var overridden = new PdfDocument().AddPage(new(220, 270));
+        SheetComposer.DrawGraphicalColumnSchedule(overridden, RvtDocument.FromInfo(data),
+            schedule with { StickProjection = new(null, 0x00ff00, null) }, placement, 10, 170);
+        Assert.Equal(sticks, overridden.Content.Split("0 1 0 RG\n", StringSplitOptions.None).Length - 1);
+
+        static Element Level(int id, string name, double elevation) => new()
+        {
+            Id = id, Name = name,
+            Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.LEVEL_ELEV, "Elevation"))
+                { StorageType = StorageType.Double, Value = elevation }],
+        };
+    }
+
+    [Theory]
+    [InlineData(true, true, "0.502 0.251 0.251 rg")]
+    [InlineData(true, false, "0 1 0 rg")]
+    [InlineData(false, true, null)]
+    public void FlatColorScheduleFillsAColumnWithTheSolidSurfacePatternBeforeTheShadingColor(bool flatColors,
+        bool solidPattern, string? expected)
+    {
+        var column = new Element
+        {
+            Id = 20, BoundingBox = [0, 0, 0, 0.5, 0.5, 1],
+            Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.STRUCTURAL_MATERIAL_PARAM, "Material"))
+                { StorageType = StorageType.ElementId, Value = 60 }],
+        };
+        var material = new Element
+        {
+            Id = 60,
+            Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.MATERIAL_PARAM_COLOR, "Color"))
+                { StorageType = StorageType.Integer, Value = 0x00ff00 }],
+        };
+        var data = new RevitFileInfo
+        {
+            Elements = [Level(10, "Lower", 0), Level(11, "Upper", 1), column, material],
+            MaterialPatterns = new Dictionary<int, (int, int, int?)> { [60] = (-1, solidPattern ? 70 : -1, 0x404080) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+                { [70] = ("Solid fill", []) },
+        };
+        var text = new GraphicalColumnSchedule.TextStyle(0.006, false);
+        var schedule = new GraphicalColumnSchedule([10, 11], new HashSet<int>(), [new(-1, -1, 0, 0, [20])], 1, 0.01,
+            0.1, 0.1, 0.05, 0.1, 0.05, 0, 0, flatColors, "", text, text, text);
+        var page = new PdfDocument().AddPage(new(220, 270));
+        var placement = new GraphicalColumnPlacement(30, [0, 0, 0], 1, 1, null, null);
+        Assert.NotNull(SheetComposer.DrawGraphicalColumnSchedule(page, RvtDocument.FromInfo(data), schedule, placement, 10, 170));
+
+        if (expected != null) Assert.Contains(expected + "\n", page.Content);
+        else Assert.DoesNotContain(" rg\n", page.Content);
+
+        static Element Level(int id, string name, double elevation) => new()
+        {
+            Id = id, Name = name,
+            Parameters = [new(new Parameter.DefinitionData((int)BuiltInParameter.LEVEL_ELEV, "Elevation"))
+                { StorageType = StorageType.Double, Value = elevation }],
         };
     }
 

@@ -24,6 +24,7 @@ internal static partial class ElementBuilder
     private static void ExpandInstanceGeometry(Element elem, GRepData grep, ParsingState state,
         GeometryDetail detail = GeometryDetail.Fine)
     {
+        AddResolvedBodyViewLines(elem, grep, state);
         if (grep.Instances.Count == 0) return;
         elem.Geometry ??= new GeometryData();
         int ownFaceCount = elem.Geometry.Faces.Count;
@@ -59,6 +60,39 @@ internal static partial class ElementBuilder
         if (unresolvedNested.Value) elem.Geometry.UnresolvedSymbol = true;
         if (ownFaceCount == 0 && expandedTopLevel.Count > 0)
             elem.Geometry.ExactMappedInstances = expandedTopLevel;
+    }
+
+    /// <summary>A joined or cut back instance keeps its own body, so the lines its family draws come from the graphics it
+    /// embeds for that cut, or else from the symbol the body was resolved from.</summary>
+    internal static void AddResolvedBodyViewLines(Element elem, GRepData grep, ParsingState state)
+    {
+        if (grep.ResolvedBodySource is not { } source || elem.Geometry?.ViewFacingLines is { Count: > 0 }
+            || !IsRigidPlacement(source.Transform)) return;
+        var lines = source.ViewFacingLines
+            ?? state.GrepBlocks.GetValueOrDefault((uint)source.SymbolElemId)?.ViewFacingLines;
+        if (lines is { Count: > 0 })
+            (elem.Geometry ??= new GeometryData()).ViewFacingLines =
+                lines.Select(line => PlaceViewLine(line, source.Transform)).ToList();
+    }
+
+    private static ViewFacingLine PlaceViewLine(ViewFacingLine line, double[] t)
+    {
+        double[] Turn(double[] v) =>
+        [
+            v[0] * t[0] + v[1] * t[1] + v[2] * t[2],
+            v[0] * t[3] + v[1] * t[4] + v[2] * t[5],
+            v[0] * t[6] + v[1] * t[7] + v[2] * t[8],
+        ];
+        double[] Move(double[] p)
+        {
+            var turned = Turn(p);
+            return [t[9] + turned[0], t[10] + turned[1], t[11] + turned[2]];
+        }
+        return line with
+        {
+            Start = Move(line.Start), End = Move(line.End), Axis = Turn(line.Axis),
+            HiddenAlong = line.HiddenAlong?.Select(Turn).ToArray(),
+        };
     }
 
     /// <summary>With <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: an element whose geometry is exactly its symbols placed,
@@ -664,10 +698,7 @@ internal static partial class ElementBuilder
         var outGeo = new GeometryData();
         bool preservesVertical = rigid && Math.Abs(Math.Abs(t[8]) - 1) < 1e-9;
         if (rigid && sym.ViewFacingLines is { Count: > 0 } viewLines)
-            outGeo.ViewFacingLines = viewLines.Select(line => line with
-            {
-                Start = Map(line.Start), End = Map(line.End), Axis = MapAxis(line.Axis),
-            }).ToList();
+            outGeo.ViewFacingLines = viewLines.Select(line => PlaceViewLine(line, t)).ToList();
         var faceMap = sym.BrepSolids is { Count: > 0 } ? new int[sym.Faces.Count] : null;
         for (int sourceFaceIndex = 0; sourceFaceIndex < sym.Faces.Count; sourceFaceIndex++)
         {
@@ -1562,6 +1593,7 @@ internal static partial class ElementBuilder
         elem.NativeRootClassName = state.NativeRootClassNames.GetValueOrDefault(elemId);
         elem.RebarBars = state.RebarBars.GetValueOrDefault(elemId);
         elem.PlanWire = state.PlanWires?.GetValueOrDefault(elemId);
+        elem.ElectricalCircuit = state.ElectricalCircuits?.GetValueOrDefault(elemId);
         elem.Matchline = state.Matchlines?.GetValueOrDefault(elemId);
         elem.AreaReinforcementPlane = state.AreaReinforcementPlanes.GetValueOrDefault(elemId);
         elem.JoistSystem = state.JoistSystems.GetValueOrDefault(elemId);
@@ -2541,12 +2573,19 @@ internal static partial class ElementBuilder
         double length = Math.Abs(endParam1 - endParam0) * directionLength;
         double horizontal = Math.Sqrt(direction[0] * direction[0] + direction[1] * direction[1]) / directionLength;
         double zStart = origin[2] + direction[2] * endParam0, zEnd = origin[2] + direction[2] * endParam1;
-        if (element != null && curveClass is 3148 or 3210 && double.IsFinite(length) && length > 0)
+        if (element != null && curveClass is 3148 or 3210 or 3134 or 598 && double.IsFinite(length) && length > 0)
         {
             double[] start = [origin[0] + direction[0] * endParam0, origin[1] + direction[1] * endParam0, zStart];
             double[] end = [origin[0] + direction[0] * endParam1, origin[1] + direction[1] * endParam1, zEnd];
             if (start.All(double.IsFinite) && end.All(double.IsFinite))
-                element.MechanicalPlanStrokes = [new(start, end, -1)];
+            {
+                if (curveClass is 3134 or 598)
+                {
+                    element.CarrierStrokes = [new(start, end, -1)];
+                    element.CarrierLinesReplaceBody = true;
+                }
+                else element.MechanicalPlanStrokes = [new(start, end, -1)];
+            }
         }
         apply(-1004005, StorageType.Double, length, true); // CURVE_ELEM_LENGTH
         if (!d.TryGetValue("602:m_dOffsetStart", out double offsetStart) || !d.TryGetValue("602:m_dOffsetEnd", out double offsetEnd)
@@ -6562,10 +6601,15 @@ internal static partial class ElementBuilder
         rvtInfo.SectionTraceOrigins = state?.SectionViews
             .Where(pair => pair.Value is { BlockCount: 1, Viewdata.TraceOrigin: not null })
             .ToDictionary(pair => (int)pair.Key, pair => pair.Value.Viewdata!.TraceOrigin!.Value);
+        rvtInfo.SectionCreationViews = state?.SectionViews
+            .Where(pair => pair.Value is { BlockCount: 1, Viewdata.CreationViewId: not null })
+            .ToDictionary(pair => (int)pair.Key, pair => pair.Value.Viewdata!.CreationViewId!.Value);
         rvtInfo.SiteCutGraphics = state is { SiteCutGraphicsCount: 1 } ? state.SiteCutGraphics : null;
         rvtInfo.PropertyBearingFormat = state is { PropertyBearingFormatCount: 1 } ? state.PropertyBearingFormat : null;
         rvtInfo.DatumExtents = state?.DatumExtents
             .Where(p => p.Value.BlockCount == 1).ToDictionary(p => p.Key, p => p.Value.Extents);
+        rvtInfo.SectionViewEnds = state?.SectionViewEnds
+            .Where(p => p.Value.BlockCount == 1).ToDictionary(p => p.Key, p => p.Value.Ends);
         rvtInfo.DatumHeads = state?.DatumHeads.Where(p => p.Value != null).ToDictionary(p => p.Key, p => p.Value!);
         rvtInfo.MaterialPatterns = state?.MaterialPatterns
             .Where(pair => pair.Value is { SurfacePatternId: not -1 } or { CutPatternId: not -1 })
@@ -6585,6 +6629,7 @@ internal static partial class ElementBuilder
             rvtInfo.PlanNotes = ReadPlanNotes(state);
             rvtInfo.PlanStairPaths = ReadPlanStairPaths(state);
             rvtInfo.LegacyStairPlans = StairComponentSource.LegacyPlans(state);
+        rvtInfo.LegacyStairTextStyles = ReadLegacyStairTextStyles(state);
             rvtInfo.LegacyRailingPlans = ReadSavedRailingPlans(state);
             rvtInfo.SiteContours = state.NativeParams.Where(entry => entry.Value.SiteContours != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.SiteContours!);
@@ -6595,12 +6640,17 @@ internal static partial class ElementBuilder
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenElements!);
             rvtInfo.ViewHiddenCategories = state.NativeParams.Where(entry => entry.Value.ViewHiddenCategories != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenCategories!);
+            rvtInfo.ViewDrawOrder = state.NativeParams.Where(entry => entry.Value.ViewDrawOrder is { Count: > 0 })
+                .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<int>)entry.Value.ViewDrawOrder!);
             rvtInfo.ViewFilters = state.NativeParams.Where(entry => entry.Value.ViewFilters is { Count: > 0 })
                 .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<ViewFilterSetting>)entry.Value.ViewFilters!);
             rvtInfo.ParameterFilters = state.NativeParams.Where(entry => entry.Value.ParameterFilter != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ParameterFilter!);
             rvtInfo.PipeFittingAnnotationSize = state.PipeFittingAnnotationSize;
             rvtInfo.DuctFittingAnnotationSize = state.DuctFittingAnnotationSize;
+            rvtInfo.ConduitRiseDropSymbol = state.ConduitRiseDropSymbol;
+            rvtInfo.CableTrayRiseDropSymbol = state.CableTrayRiseDropSymbol;
+            rvtInfo.HomeRunArrows = state.HomeRunArrows;
             rvtInfo.ShadedPlansWithSurfacePatterns = state.NativeParams.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
                     && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
@@ -6720,6 +6770,7 @@ internal static partial class ElementBuilder
             .Where(pair => pair.Value is { Offsets: not null, LevelIds: not null })
             .ToDictionary(pair => (int)pair.Key,
                 pair => (pair.Value.Offsets!, pair.Value.LevelIds!));
+        rvtInfo.ViewsWithoutAnalyticalModels = state?.ViewsWithoutAnalyticalModels;
         if (state?.WireframePlans is { Count: > 0 } wireframePlans)
             rvtInfo.WireframePlans = wireframePlans.ToDictionary(plan => (int)plan.Key, plan => plan.Value);
         rvtInfo.GridCenterCategories = state?.GridCenterCategories
@@ -7424,7 +7475,10 @@ internal static partial class ElementBuilder
                 if (detail.OwnerViewId is not > 0) continue;
                 if (detail.CategoryId == (int)BuiltIns.BuiltInCategory.OST_DetailComponents
                     && detail.Transform is { SymbolId: > 0 } placement)
-                    detail.DetailSymbolFills = state.DetailGraphicsByElement.GetValueOrDefault((uint)placement.SymbolId)?.Fills;
+                {
+                    var graphics = state.DetailGraphicsByElement.GetValueOrDefault((uint)placement.SymbolId);
+                    (detail.DetailSymbolFills, detail.DetailSymbolLines) = (graphics?.Fills, graphics?.Lines);
+                }
                 else if (state.DetailGraphicsByElement.GetValueOrDefault((uint)detail.Id)?.Repetition is { } repetition
                     && StoredClass((uint)detail.Id) == "CurveElem"
                     && IsRigidPlacement(repetition.Transform)
@@ -7435,6 +7489,18 @@ internal static partial class ElementBuilder
                     && attributes.Fields.GetValueOrDefault("m_detail") == repetition.SymbolId
                     && state.DetailGraphicsByElement.GetValueOrDefault((uint)repetition.SymbolId)?.Fills is { Count: > 0 } fills)
                     detail.RepeatingDetail = new(repetition, fills);
+                // A legend component places the record that holds its graphics, once.
+                else if (detail.Geometry?.Instances is [{ Transform: { Length: 12 } held } holder]
+                    && state.LegendHolderGraphics.GetValueOrDefault((uint)holder.SymbolId) is { } legend
+                    && StoredClass((uint)detail.Id) == "LegendComponent"
+                    && IsRigidPlacement(held))
+                {
+                    (detail.DetailSymbolFills, detail.DetailSymbolLines) = (legend.Fills, legend.Lines);
+                    detail.DetailSymbolPlacement = new InstanceTransform
+                    {
+                        BasisX = held[0..3], BasisY = held[3..6], BasisZ = held[6..9], Origin = held[9..12],
+                    };
+                }
             }
             string? StoredClass(uint id) => state.NativeRootClassNames.GetValueOrDefault(id)
                 ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(id));

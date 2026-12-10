@@ -158,6 +158,61 @@ public class ViewPhaseVisibilityTests
         Assert.False(ViewPhaseVisibility.Hides(info, 1, 3));
     }
 
+    // Hiding a stair or a railing takes its parts with it. A railing on a hidden stair is an element of its own.
+    [Fact]
+    public void AViewHidesThePartsOfAStairOrRailingItHides()
+    {
+        Element Part(int id, BuiltInCategory category, int owner) =>
+            new() { Id = id, CategoryId = (int)category, SerializedOwningElementId = owner };
+        var info = Info(Model(1, First, -1), Part(2, BuiltInCategory.OST_StairsRuns, 1),
+            Part(3, BuiltInCategory.OST_StairsStringerCarriage, 1), Part(4, BuiltInCategory.OST_StairsRailing, 1),
+            Part(5, BuiltInCategory.OST_RailingTopRail, 4), Part(6, BuiltInCategory.OST_GenericModel, 1),
+            Model(7, First, -1), Part(8, BuiltInCategory.OST_StairsRailingBaluster, 7),
+            Part(9, BuiltInCategory.OST_StairsRailingBaluster, 8));
+        info.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [ViewId] = [1, 7] };
+
+        Assert.Equal([1, 2, 3, 7, 8, 9], ViewPhaseVisibility.HiddenInView(info, ViewId)!.Order());
+        // The view's own saved set stays as stored.
+        Assert.Equal([1, 7], info.ViewHiddenElements[ViewId].Order());
+    }
+
+    [Fact]
+    public void AStairTheViewLeavesOutTakesItsPartsWithIt()
+    {
+        var stair = new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_Stairs, NativeHeaderDesignOptionId = 52 };
+        var run = new Element { Id = 2, CategoryId = (int)BuiltInCategory.OST_StairsRuns, SerializedOwningElementId = 1 };
+        var info = Info(View(null, null), OptionSet(50, primary: 51), Option(51, set: 50), Option(52, set: 50), stair, run);
+
+        Assert.Equal([1, 2], ViewPhaseVisibility.LeftOut(info, ViewId).Order());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AViewWithoutAnalyticalModelsLeavesTheirElementsOut(bool excluded)
+    {
+        var info = Info(new Element { Id = 1, CategoryId = (int)BuiltInCategory.OST_BoundaryConditions },
+            new Element { Id = 2, CategoryId = (int)BuiltInCategory.OST_PointLoads },
+            new Element { Id = 3, CategoryId = (int)BuiltInCategory.OST_Walls });
+        info.ViewsWithoutAnalyticalModels = excluded ? new HashSet<int> { ViewId } : new HashSet<int>();
+
+        Assert.Equal(excluded ? new[] { 1, 2 } : [], ViewPhaseVisibility.LeftOut(info, ViewId).Order());
+    }
+
+    [SkippableFact]
+    public void Read_StructuralSectionWithoutAnalyticalModelsLeavesItsSupportsOut()
+    {
+        const string file = "rst_basic_sample_project.rvt";
+        var info = new RvtFileReader().Read(TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file));
+        const int wallSection = 1199134;
+
+        Assert.Contains(wallSection, (IEnumerable<int>)info.ViewsWithoutAnalyticalModels!);
+        var supports = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_BoundaryConditions).ToList();
+        Assert.NotEmpty(supports);
+        var leftOut = ViewPhaseVisibility.LeftOut(info, wallSection);
+        Assert.All(supports, support => Assert.Contains(support.Id, (IEnumerable<int>)leftOut));
+    }
+
     [Fact]
     public void PhaseFilterRecordKeepsItsPresentationTable()
     {

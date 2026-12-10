@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using RvtIO.BuiltIns;
 using RvtIO.Model;
 using RvtIO.Pdf;
 
@@ -17,8 +18,12 @@ public static partial class PlanPrinter
         double X(double feet) => (feet * FeetToMillimetres - content.MinX) / scale + originX;
         double Y(double feet) => (feet * FeetToMillimetres - content.MinY) / scale + originY;
 
+        var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(viewId);
+        if (hiddenCategories?.Contains((int)BuiltInCategory.OST_TextNotes) == true) return;
+        var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, viewId);
         foreach (var note in notes)
-            DrawTextNote(page, document, note, X, Y);
+            if (hidden?.Contains(note.ElementId) != true && hiddenCategories?.Contains(note.CategoryId) != true)
+                DrawTextNote(page, document, note, X, Y);
     }
 
     internal static bool DrawTextNote(PdfPage page, RvtDocument document, RevitFileInfo.PlanNote note,
@@ -30,6 +35,11 @@ public static partial class PlanPrinter
             DrawHorizontalDraftingNote(page, document, note, anchor, font, toX, toY);
             return true;
         }
+        if (note.Anchor is { } placed)
+        {
+            DrawAnchoredNote(page, document, note, placed, font, toX, toY);
+            return true;
+        }
         (double X, double Y) Point(double[] feet) => (toX(feet[0]), toY(feet[1]));
         double width = note.WidthFeet * FeetToMillimetres, height = note.HeightFeet * FeetToMillimetres;
         double padding = note.PaddingFeet * FeetToMillimetres;
@@ -38,7 +48,7 @@ public static partial class PlanPrinter
         double pen = PlanAnnotationWidth(document, note.CategoryId, 0.1);
         foreach (var leader in note.Leaders)
             DrawPlanNoteLeader(page, Point(leader.End), Point(leader.Elbow), Point(leader.Anchor),
-                note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, pen);
+                note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, note.ArrowFilled, pen);
         if (note.Opaque && !note.Centered)
             page.DrawRectangle(left, y - height, width, height, 0, 1);
 
@@ -78,6 +88,43 @@ public static partial class PlanPrinter
         return true;
     }
 
+    private static void DrawAnchoredNote(PdfPage page, RvtDocument document, RevitFileInfo.PlanNote note,
+        RevitFileInfo.NoteAnchor anchor, PdfTrueTypeFont font, Func<double, double> toX, Func<double, double> toY)
+    {
+        double size = note.FontPoints * 25.4 / 72;
+        double width = note.WidthFeet * FeetToMillimetres, height = note.HeightFeet * FeetToMillimetres;
+        if (note.Bold) page.Owner.BoldFont ??= PdfFonts.TryFindBold();
+        var textFont = (note.Bold ? page.Owner.BoldFont : null) ?? font;
+        double ascent = size * textFont.Ascent / textFont.UnitsPerEm;
+        var lines = WrapPlanNoteText(page, note.Text, size, width, note.Wrap, note.Bold);
+        double pitch = height / lines.Count;
+        // The saved box may still have room for a wrapped line.
+        double fontPitch = size * (textFont.Ascent - textFont.Descent + Math.Max(0, textFont.LineGap)) / textFont.UnitsPerEm;
+        if (fontPitch > 0) pitch = Math.Min(pitch, fontPitch);
+        double left = toX(note.X) - anchor.Side * width, top = toY(note.Y) + anchor.Level * height;
+
+        double pen = PlanAnnotationWidth(document, note.CategoryId, 0.1);
+        foreach (var leader in note.Leaders)
+            DrawPlanNoteLeader(page, Point(leader.End), Point(leader.Elbow), Point(leader.Anchor),
+                note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, note.ArrowFilled, pen);
+        if (note.HasBorder)
+        {
+            double padding = note.PaddingFeet * FeetToMillimetres;
+            page.DrawRectangle(left - padding, top - height - padding, width + 2 * padding, height + 2 * padding, pen);
+        }
+        for (int i = 0; i < lines.Count; i++)
+        {
+            double lineWidth = page.MeasureText(lines[i], size, note.Bold);
+            double x = left + anchor.Alignment * (width - lineWidth), lineTop = top - i * pitch;
+            if (note.Opaque && lineWidth > 0) page.DrawRectangle(x, lineTop - pitch, lineWidth, pitch, 0, 1);
+            page.DrawStyledText(lines[i], x, lineTop - ascent, size, PdfTextAlignment.Left, 0, note.Bold);
+            if (note.Underlined)
+                page.DrawTextUnderline(lines[i], x, lineTop - ascent, size, PdfTextAlignment.Left, note.Bold);
+        }
+
+        (double X, double Y) Point(double[] feet) => (toX(feet[0]), toY(feet[1]));
+    }
+
     private static void DrawHorizontalDraftingNote(PdfPage page, RvtDocument document,
         RevitFileInfo.PlanNote note, RevitFileInfo.DraftingNoteAnchor anchor, PdfTrueTypeFont font,
         Func<double, double> toX, Func<double, double> toY)
@@ -98,7 +145,7 @@ public static partial class PlanPrinter
             ? savedPen : PlanAnnotationWidth(document, note.CategoryId, 0.1);
         foreach (var leader in note.Leaders)
             DrawPlanNoteLeader(page, Point(leader.End), Point(leader.Elbow), Point(leader.Anchor),
-                note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, pen);
+                note.ArcLeaders, note.ArrowSizeFeet * FeetToMillimetres, note.ArrowAngle, note.ArrowFilled, pen);
 
         double x = toX(note.X), top = toY(note.Y) + height * (anchor.Bottom ? 1 : 0.5);
         var lines = note.Wrap ? WrapDraftingNoteText(note.Text, width, Measure) : note.Text.Split('\n');
@@ -156,13 +203,15 @@ public static partial class PlanPrinter
                 lines.Add(paragraph);
                 continue;
             }
-            string line = "";
+            // The spaces a paragraph starts with take up room on its first line. Callers that split long words keep
+            // them out, so that the indent never cuts the first word.
+            string line = breakLongWords ? "" : paragraph[..(paragraph.Length - paragraph.TrimStart(' ').Length)];
             var words = paragraph.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             for (int i = 0; i < words.Length; i++)
             {
                 // The space after a word counts toward the saved wrapping width.
                 string token = i == words.Length - 1 ? words[i] : words[i] + " ";
-                if (line.Length > 0 && page.MeasureText(line + token, size, useBold) > width)
+                if (!string.IsNullOrWhiteSpace(line) && page.MeasureText(line + token, size, useBold) > width)
                 {
                     lines.Add(line.TrimEnd());
                     line = token;
@@ -190,7 +239,7 @@ public static partial class PlanPrinter
     }
 
     private static void DrawPlanNoteLeader(PdfPage page, (double X, double Y) end, (double X, double Y) elbow,
-        (double X, double Y) anchor, bool arc, double arrowSize, double arrowAngle, double pen)
+        (double X, double Y) anchor, bool arc, double arrowSize, double arrowAngle, bool arrowFilled, double pen)
     {
         double ux = elbow.X - end.X, uy = elbow.Y - end.Y;
         double vx = anchor.X - end.X, vy = anchor.Y - end.Y;
@@ -215,6 +264,15 @@ public static partial class PlanPrinter
         }
 
         if (arrowSize <= 0) return;
+        if (arrowFilled)
+        {
+            // The size of a filled arrowhead runs along the leader, and the width angle sets the base across it.
+            double wing = arrowSize * Math.Tan(arrowAngle / 2);
+            double cos = Math.Cos(direction), sin = Math.Sin(direction);
+            double x = end.X + arrowSize * cos, y = end.Y + arrowSize * sin;
+            page.DrawPolyline([end, (x - wing * sin, y + wing * cos), (x + wing * sin, y - wing * cos)], pen, true, 0);
+            return;
+        }
         double a = direction - arrowAngle / 2, b = direction + arrowAngle / 2;
         page.DrawLine(end.X, end.Y, end.X + arrowSize * Math.Cos(a), end.Y + arrowSize * Math.Sin(a), pen);
         page.DrawLine(end.X, end.Y, end.X + arrowSize * Math.Cos(b), end.Y + arrowSize * Math.Sin(b), pen);

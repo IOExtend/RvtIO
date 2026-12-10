@@ -135,6 +135,47 @@ public class PlanAnnotationReaderTests
     }
 
     [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void Dimension_ReadsWhetherItsTextHidesWhatIsBehindIt(int background, bool opaque)
+    {
+        var state = Dimensions();
+        Int(state, DimensionStyle, "625:m_background", background);
+        var info = new RevitFileInfo();
+
+        ElementBuilder.ReadPlanDimensions(info, state);
+
+        Assert.Equal(opaque, Assert.Single(info.PlanDimensionStyles!).Value.OpaqueText);
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0.5, true)]
+    [InlineData(1, 0, 0.5, false)]
+    [InlineData(0, 1, 0.5, false)]
+    [InlineData(0, 0, 2.0, false)]
+    [InlineData(0, 0, null, false)]
+    public void Dimension_ReadsOpenArrowsWhateverTheInteriorTick(int filled, int closed, double? angle, bool read)
+    {
+        var state = Dimensions();
+        Int(state, DimensionStyle, "174:m_interiorTickMarkStyleId", 51);
+        Int(state, Tick, "2295:m_tickType", 8);
+        Int(state, Tick, "2295:m_arrowFilled", filled);
+        Int(state, Tick, "2295:m_arrowClosed", closed);
+        Parameter(state, Tick, BuiltInParameter.LEADER_ARROW_WIDTH, angle);
+        var info = new RevitFileInfo();
+
+        ElementBuilder.ReadPlanDimensions(info, state);
+
+        if (!read)
+        {
+            Assert.Empty(info.PlanDimensions!);
+            return;
+        }
+        Assert.Single(info.PlanDimensions![(int)View]);
+        Assert.Equal(angle, Assert.Single(info.PlanDimensionStyles!).Value.ArrowAngle);
+    }
+
+    [Theory]
     [InlineData(8, false)]
     [InlineData(12, true)]
     public void Dimension_KeepsLabelPlacementAndWitnessGap(int flags, bool leader)
@@ -468,6 +509,56 @@ public class PlanAnnotationReaderTests
         Assert.Equal(expected, note.SpatialLayout!.RegularArial);
     }
 
+    [Theory]
+    [InlineData("DBViewLegend", 0x2281, 1, 0.5, 0, 0.5)]
+    [InlineData("DBViewLegend", 0x2302, 1, 1, 0, 1)]
+    [InlineData("DBViewAnonDrafting", 0x281, 0, 0.5, 0, 0.5)]
+    [InlineData("DBViewAnonDrafting", 0x881, 0, 0.5, 1, 0.5)]
+    [InlineData("DBViewAnonDrafting", 0x900, 1, 1, 1, 0)]
+    [InlineData("DBViewPlan", 0x2481, 0, 0.5, 0.5, 0.5)]
+    [InlineData("DBViewAnonDrafting", 0x440, 0, 0, 0.5, 0)] // bold, so not the plain drafting layout
+    public void Note_OfAnotherHorizontalFormatIsPlacedFromItsFlags(string viewClass, int flags, int noWrapping,
+        double side, double level, double alignment)
+    {
+        var state = Notes();
+        state.NativeRootClassNames[View] = viewClass;
+        Int(state, Note, "3928:m_flags", flags);
+        Int(state, Note, "3928:m_bNoWrapping", noWrapping);
+        Int(state, NoteStyle, "625:m_bBold", 1);
+
+        var note = Assert.Single(ElementBuilder.ReadPlanNotes(state)[(int)View]);
+
+        Assert.Equal(new RevitFileInfo.NoteAnchor(side, level, alignment), note.Anchor);
+        Assert.True(note.Bold);
+        Assert.Null(note.DraftingLayout);
+        Assert.Null(note.DraftingAnchor);
+    }
+
+    [Theory]
+    [InlineData("DBViewLegend", 0x2281, 1, false)] // italic
+    [InlineData("DBViewLegend", 0x2281, 0, true)] // turned
+    [InlineData("DBViewSchedule", 0x2281, 0, false)]
+    [InlineData("DBViewLegend", 0x2282, 0, false)] // lines aligned against the side
+    [InlineData("DBViewLegend", 0x22C1, 0, false)] // two sides
+    [InlineData("DBViewLegend", 0x2681, 0, false)] // two levels
+    [InlineData("DBViewLegend", 0x3281, 0, false)] // a bit the format does not have
+    public void Note_OfAnotherFormatThatIsNotPlaceableIsLeftOut(string viewClass, int flags, int italic, bool turned)
+    {
+        var state = Notes();
+        state.NativeRootClassNames[View] = viewClass;
+        Int(state, Note, "3928:m_flags", flags);
+        Int(state, NoteStyle, "625:m_bItalic", italic);
+        if (turned)
+        {
+            Real(state, Note, "3928:m_baseVec@0", 0);
+            Real(state, Note, "3928:m_baseVec@1", 1);
+            Real(state, Note, "3928:m_upVec@0", -1);
+            Real(state, Note, "3928:m_upVec@1", 0);
+        }
+
+        Assert.Empty(ElementBuilder.ReadPlanNotes(state));
+    }
+
     [Fact]
     public void Note_SheetReadsCenteredBoldHeading()
     {
@@ -543,6 +634,7 @@ public class PlanAnnotationReaderTests
         Real(state, Marker, "2247:m_pos@0", 1);
         Real(state, Marker, "2247:m_pos@1", 2);
         Int(state, Marker, "2247:m_symbolId", (int)MarkerType);
+        for (int slot = 0; slot < 4; slot++) Int(state, Marker, $"2247:m_arrowIds@{slot}", -1);
         Int(state, Marker, "2247:m_arrowIds@2", (int)MarkerArrow);
         Int(state, MarkerType, "1020:m_elevatnAttrId", (int)MarkerStyle);
         Int(state, MarkerStyle, "2251:m_shape", 1);
@@ -571,8 +663,7 @@ public class PlanAnnotationReaderTests
         ["no_body"] = s => s.NativeParams.Remove(MarkerBody),
         ["body_not_set"] = s => Int(s, MarkerStyle, "2251:m_elevationSymbolId", 0),
         ["no_arrow"] = s => Item(s, Marker).Fields.Remove("2247:m_arrowIds@2"),
-        // A second slot names an arrow too; the first one is complete, so taking it would accept the marker.
-        ["two_arrows"] = s => { Int(s, Marker, "2247:m_arrowIds@0", (int)MarkerArrow); Int(s, MarkerStyle, "2251:m_orderedSubIndices@0", 1); },
+        // A second slot names an arrow that is not there: the marker is not understood as a whole.
         ["second_arrow_unknown"] = s => Int(s, Marker, "2247:m_arrowIds@0", 111),
         ["arrow_missing"] = s => s.NativeParams.Remove(MarkerArrow),
         ["arrow_of_another_marker"] = s => Int(s, MarkerArrow, "2248:m_parentId", 999),
@@ -592,8 +683,31 @@ public class PlanAnnotationReaderTests
     {
         var mark = Assert.Single(ElementBuilder.ReadPlanElevationMarks(Marks()));
 
-        Assert.Equal(new RevitFileInfo.PlanElevationMark((int)Marker, 1, 2, (int)MarkerBody, 0.5, true,
-            (int)MarkerArrow, (int)View, 104, 0.5), mark);
+        Assert.Equal(((int)Marker, 1d, 2d, (int)MarkerBody, 0.5, true),
+            (mark.Id, mark.X, mark.Y, mark.BodyId, mark.ArrowHalfAngle, mark.Filled));
+        Assert.Equal(new RevitFileInfo.PlanElevationArrow(2, (int)MarkerArrow, (int)View, 104, 0.5),
+            Assert.Single(mark.Arrows));
+    }
+
+    [Fact]
+    public void ElevationMark_KeepsEveryPointerInItsSlot()
+    {
+        var state = Marks();
+        Int(state, Marker, "2247:m_arrowIds@0", (int)MarkerArrow);
+        Int(state, MarkerStyle, "2251:m_orderedSubIndices@0", 1);
+
+        var mark = Assert.Single(ElementBuilder.ReadPlanElevationMarks(state));
+
+        Assert.Equal([0, 2], mark.Arrows.Select(arrow => arrow.Slot));
+    }
+
+    [Fact]
+    public void ElevationMark_WithEmptySlotsIsReadWithoutPointers()
+    {
+        var state = Marks();
+        Int(state, Marker, "2247:m_arrowIds@2", -1);
+
+        Assert.Empty(Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).Arrows);
     }
 
     [Fact]
@@ -602,12 +716,13 @@ public class PlanAnnotationReaderTests
         for (int slot = 0; slot < 4; slot++)
         {
             var state = Marks();
-            Item(state, Marker).Fields.Remove("2247:m_arrowIds@2");
+            Int(state, Marker, "2247:m_arrowIds@2", -1);
             Int(state, Marker, $"2247:m_arrowIds@{slot}", (int)MarkerArrow);
             Item(state, MarkerStyle).Fields.Remove("2251:m_orderedSubIndices@2");
             Int(state, MarkerStyle, $"2251:m_orderedSubIndices@{slot}", 1);
 
-            Assert.Equal(104, Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).ArrowSymbolId);
+            var arrow = Assert.Single(Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).Arrows);
+            Assert.Equal((slot, 104), (arrow.Slot, arrow.SymbolId));
         }
     }
 
@@ -628,7 +743,7 @@ public class PlanAnnotationReaderTests
             var state = Marks();
             Real(state, MarkerArrow, "2249:m_coarserScale", scale);
 
-            Assert.Equal(scale, Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).CoarserScale);
+            Assert.Equal(scale, Assert.Single(Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).Arrows).CoarserScale);
         }
     }
 
@@ -762,6 +877,23 @@ public class PlanAnnotationReaderTests
         var path = Assert.Single(ElementBuilder.ReadPlanStairPaths(state)[(int)View]);
 
         Assert.Equal(new RevitFileInfo.PlanStairPath((int)Path, (int)Stair, 0.008, 0.4, "UP", 0.009, 0.1, 0.2, opaque), path);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void SketchedStairType_IsReadWithTheTextOfItsUpLabel(int background, bool opaque)
+    {
+        var state = PathsWithText();
+        // The sketched stair type carries the same text attributes as a text type, next to its own version field.
+        Int(state, PathTextType, "625:m_background", background);
+        Assert.Empty(ElementBuilder.ReadLegacyStairTextStyles(state));
+        Int(state, PathTextType, "3669:m_stairsAttrVersion", 4);
+
+        var style = Assert.Single(ElementBuilder.ReadLegacyStairTextStyles(state));
+
+        Assert.Equal((int)PathTextType, style.Key);
+        Assert.Equal((0.009, opaque), style.Value);
     }
 
     [Fact]

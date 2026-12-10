@@ -190,6 +190,7 @@ public static partial class SheetComposer
         }
         else
             page2 = pdf.AddPage(page);
+        page2.RoundLineCaps = true;
         // The bookmark of the page, as Revit names separate files: "<number> - <name>".
         if (sheet.LookupParameter(BuiltInParameter.SHEET_NUMBER)?.Value is string sheetNumber
             && sheetNumber.Length > 0)
@@ -228,6 +229,9 @@ public static partial class SheetComposer
         // The scale each drawing was finally printed at: a view the layout had to reduce no longer shows its nominal
         // scale, and the title of the view and the sheet tell the scale the geometry is printed at.
         var effectiveScales = new Dictionary<int, int>();
+        // The section lines of uncropped plans and of the like reach past their view: they go over every drawing,
+        // so that the faces of a later viewport do not paint them out.
+        var marksOverDrawings = new List<Action>();
         double areaLeft = 5, areaBottom = 5;
         double areaRight = layout.WidthMillimetres - 5 - Math.Min(180, layout.WidthMillimetres * 0.22) - 3;
         double areaTop = layout.HeightMillimetres - 5;
@@ -266,11 +270,13 @@ public static partial class SheetComposer
         }
 
 
+        var drawnFrames = new List<(double Left, double Bottom, double Right, double Top)>();
         foreach (var element in document.Elements)
         {
             if (element.OwnerViewId != sheet.Id) continue;
             if (element.CategoryId != (int)BuiltInCategory.OST_Viewports) continue;
             if (element.ViewportViewId is not int viewId) continue;
+            var viewportStart = page2.BeginOverlay();
             Element? view = document.GetElement(viewId);
             string name = view?.Name ?? ("view " + viewId);
             int scale = view?.LookupParameter(BuiltInParameter.VIEW_SCALE)?.Value is int value && value > 0
@@ -287,10 +293,16 @@ public static partial class SheetComposer
                 centerY = offset[1] * FeetToMillimetres - originY;
             }
             double frameX = centerX, frameY = centerY, frameWidth = 0, frameHeight = 0;
+            // Where a viewport paints besides its frame: the picture it places, or a strip beside the frame.
+            (double Left, double Bottom, double Right, double Top)? painted = null;
+            double labelStrip = 0;
             var raster = options.ViewportImages?.GetValueOrDefault(element.Id);
             bool rendered = raster != null;
             if (raster != null)
+            {
                 page2.DrawImage(raster.Image, raster.X, raster.Y, raster.Width, raster.Height);
+                painted = (raster.X, raster.Y, raster.X + raster.Width, raster.Y + raster.Height);
+            }
             else if (placed && view?.RootClassName == "DBViewGraphSchedColumn")
             {
                 if (document.RawData.GraphicalColumnPlacements?.GetValueOrDefault(element.Id) is { } placement
@@ -358,6 +370,7 @@ public static partial class SheetComposer
                         x = Math.Min(centerX - width / 2, stripLeft - width);
                     }
                     page2.DrawImage(jpeg, x, centerY - height / 2, width, height);
+                    painted = (x, centerY - height / 2, x + width, centerY + height / 2);
                 }
             }
             else if (placed && plans.TryGetValue(viewId, out var plan))
@@ -390,6 +403,8 @@ public static partial class SheetComposer
                             // Turning off the crop does not change the view origin or the viewport transform.
                             frameX = centerX + (content.MinX - uncropped.OriginX * FeetToMillimetres) / drawScale;
                             frameY = centerY + (content.MinY - uncropped.OriginY * FeetToMillimetres) / drawScale;
+                            // Nothing crops this view: Revit prints it wherever it reaches, over the title block too.
+                            page2.BeginClip(0, 0, layout.WidthMillimetres, layout.HeightMillimetres);
                         }
                         else
                         {
@@ -397,21 +412,23 @@ public static partial class SheetComposer
                             frameX = centerX - frameWidth / 2;
                             frameY = centerY - frameHeight / 2;
                             ClampFrame(ref frameX, ref frameY, frameWidth, frameHeight);
+                            ClipFrame(frameX, frameY, frameWidth, frameHeight);
                         }
                         drawOriginX = frameX;
                         drawOriginY = frameY;
-                        ClipFrame(frameX, frameY, frameWidth, frameHeight);
                     }
                     var planGrids = view?.ViewCrop is { } datumCrop && datumCrop.Active == cropped
                         ? PlanPrinter.CollectPlanGrids(document, view, datumCrop, drawScale) : null;
                     var planDimensions = view?.ViewCrop is { } dimensionFrame && dimensionFrame.Active == cropped
-                        ? PlanPrinter.CollectPlanDimensions(document, viewId, dimensionFrame) : [];
+                        ? PlanPrinter.CollectPlanDimensions(document, viewId, dimensionFrame, drawScale) : [];
                     var sectionMarks = ElevationPrinter.SectionMarks(document, viewId, viewScale);
                     bool coarseMechanical = PlanPrinter.IsCoarseMechanical(view);
                     bool drawFallbackRoomGraphics = !PlanPrinter.IsElectrical(view) && !coarseMechanical;
                     PlanPrinter.DrawContent(page2, content, drawScale, drawOriginX, drawOriginY, coarseMechanical ? 1 : 0.9,
                         sectionMarks.Where(mark => !mark.UsesPlanExtent).ToArray(), document,
-                        (frameX, frameY, frameX + frameWidth, frameY + frameHeight),
+                        // A section mark of a view that nothing crops may stand past the model.
+                        view?.ViewCrop is { Active: false } ? null
+                            : (frameX, frameY, frameX + frameWidth, frameY + frameHeight),
                         clipRect: cropped && planCrop != null ? CropContentRect(planCrop) : null,
                         drawGrids: planGrids == null,
                         drawFallbackDimensions: planDimensions.Count == 0 && PlanPrinter.HasVisiblePlanDimensions(document, viewId),
@@ -420,27 +437,37 @@ public static partial class SheetComposer
                         PlanPrinter.DrawMechanicalPlan(page2, document, view, planCrop, plan.LevelId, drawScale,
                             drawOriginX, drawOriginY, content);
                     if (view?.ViewCrop is { } pipeCrop && pipeCrop.Active == cropped)
+                    {
                         PlanPrinter.DrawElectricalPlanPipes(page2, document, view, pipeCrop, plan.LevelId, drawScale,
                             drawOriginX, drawOriginY, content);
+                        PlanPrinter.DrawElectricalPlanTrays(page2, document, view, pipeCrop, plan.LevelId, drawScale,
+                            drawOriginX, drawOriginY, content);
+                    }
                     PlanPrinter.DrawWires(page2, document, viewId, content, drawScale, drawOriginX, drawOriginY,
                         cropped ? (frameX, frameY, frameX + frameWidth, frameY + frameHeight) : null);
+                    PlanPrinter.DrawDeviceSymbols(page2, document, viewId, plan.LevelId, content, drawScale,
+                        drawOriginX, drawOriginY);
+                    PlanPrinter.DrawWireTags(page2, document, viewId, content, drawScale, drawOriginX, drawOriginY);
                     DetailAnnotations.DrawPlanBreakLines(page2, document, viewId, drawScale,
                         drawOriginX, drawOriginY, content.MinX, content.MinY);
                     PlanPrinter.DrawStairPaths(page2, document, viewId, plan.LevelId, content, drawScale, drawOriginX, drawOriginY);
                     page2.EndClip();
                     if (view != null)
                         PlanPrinter.DrawMatchlines(page2, document, view, content, drawScale, drawOriginX, drawOriginY, cropped);
-                    PlanPrinter.DrawSectionMarks(new PdfPlanCanvas(page2), content, drawScale, drawOriginX, drawOriginY,
-                        sectionMarks.Where(mark => mark.UsesPlanExtent).ToArray(), null, document, viewId);
-                    CircularAnnotations.DrawViewport(page2, document, view, CircularAnnotations.Project(document, viewId),
+                    var reachingMarks = sectionMarks.Where(mark => mark.UsesPlanExtent).ToArray();
+                    (double Scale, double X, double Y) markPlace = (drawScale, drawOriginX, drawOriginY);
+                    int markedViewId = viewId;
+                    marksOverDrawings.Add(() => PlanPrinter.DrawSectionMarks(new PdfPlanCanvas(page2), content,
+                        markPlace.Scale, markPlace.X, markPlace.Y, reachingMarks, null, document, markedViewId));                    CircularAnnotations.DrawViewport(page2, document, view, CircularAnnotations.Project(document, viewId),
                         drawScale, drawOriginX, drawOriginY, content.MinX, content.MinY, cropped ? planCrop : null);
                     if (planGrids != null)
                         PlanPrinter.DrawPlanGrids(page2, document, planGrids, content, drawScale, drawOriginX, drawOriginY);
                     PlanPrinter.DrawPlanDimensions(page2, planDimensions, content, drawScale, drawOriginX, drawOriginY);
                     if (view?.ViewCrop is { } noteFrame && noteFrame.Active == cropped)
                         PlanPrinter.DrawPlanNotes(page2, document, viewId, noteFrame, content, drawScale, drawOriginX, drawOriginY);
-                    if (cropped && planCrop != null && view != null)
-                        PlanElevationMarks.Draw(page2, document, view, planCrop, drawScale, centerX, centerY);
+                    if (view?.ViewCrop is { } markFrame && markFrame.Active == cropped
+                        && double.IsFinite(markFrame.OriginX) && double.IsFinite(markFrame.OriginY))
+                        PlanElevationMarks.Draw(page2, document, view, markFrame, drawScale, centerX, centerY);
                     effectiveScale = (int)Math.Round(drawScale);
                     bool exactElements = document.RawData.ElemTableIsExact;
                     if (options.DrawRoomLegend && pdf.Font != null && content.Rooms.Count > 0
@@ -691,6 +718,7 @@ public static partial class SheetComposer
                     // past the crop-mapped right edge), so the clip leaves a label strip on the right when the
                     // view draws levels; the placed frame itself is unchanged.
                     double clipExtra = elevation.Levels.Count > 0 ? 45 : 0;
+                    labelStrip = clipExtra;
                     page2.BeginClip(frameX, frameY, Math.Max(0, frameWidth + clipExtra), Math.Max(0, frameHeight));
                     ElevationPrinter.DrawContent(page2, elevation, scale, cropOriginX, cropOriginY,
                         direction == "section" ? 0.82 : 1, document, (cropX0, cropY0, cropX1, cropY1),
@@ -830,6 +858,13 @@ public static partial class SheetComposer
                     }
                 }
             }
+            // Revit's views do not erase one another: a view reaching onto one already drawn goes over it as an
+            // overlay, so that the white with which it hides its own projected lines leaves the lines below.
+            if (painted == null && frameWidth > 0 && frameHeight > 0)
+                painted = (frameX, frameY, frameX + frameWidth + labelStrip, frameY + frameHeight);
+            page2.EndOverlay(viewportStart, painted is { } drawn && drawnFrames.Any(other => other.Left < drawn.Right
+                && drawn.Left < other.Right && other.Bottom < drawn.Top && drawn.Bottom < other.Top));
+            if (painted is { } area) drawnFrames.Add(area);
             // The scale of the sheet follows its drawn viewports; a 3D view does not take part in it.
             if (placed && frameWidth > 0 && view?.RootClassName != "DBView3d")
             {
@@ -899,6 +934,7 @@ public static partial class SheetComposer
             }
         }
 
+        foreach (var drawMarks in marksOverDrawings) drawMarks();
         DrawPlanarContent(page2, document, sheet, SheetPlane, -originX, -originY, 1, sheetOwned: true, roundLineCaps: true);
         SheetPrinter.DrawSheetNotes(page2, document, sheet.Id, -originX, -originY);
 
@@ -1285,11 +1321,10 @@ public static partial class SheetComposer
             if (sections.Count == 0)
                 sections.Add((schedule.Columns.Select(column => column.Heading).ToList(), new(), null));
         }
-        // The grid starts below the title area. Outer verticals run header-top to table bottom at the
-        // outline weight when the schedule shows its outline (else the header box stands alone at the grid
-        // weight); inner verticals span each header and body row; title and band rows have none.
+        // The column rules start below the title area; title and band rows have none inside. Grid lines ring every cell,
+        // so without an outline the outer rules close the title area, the header and the body at the grid weight.
         double gridTop = y;
-        if (separateTableBlocks && schedule.ShowGridLines && !schedule.ShowOutline && gridTop < tableTop)
+        if (schedule.ShowGridLines && !schedule.ShowOutline && gridTop < tableTop)
         {
             page.DrawLine(edges[0], tableTop, edges[^1], tableTop, gridMm);
             page.DrawLine(edges[0], tableTop, edges[0], gridTop, gridMm);
@@ -1407,10 +1442,10 @@ public static partial class SheetComposer
             if (separateTableBlocks && schedule.ShowGridLines && bodyTop > y) DrawColumnRules(bodyTop, y);
         }
         if (!separateTableBlocks && schedule.ShowGridLines && y < gridTop)
-        {
-            for (int i = 1; i < edges.Length - 1; i++)
-                page.DrawLine(edges[i], gridTop, edges[i], y, gridMm);
-        }
+            DrawColumnRules(gridTop, y);
+        // With neither a title nor headers nothing above has closed the first row.
+        if (!drewTitleArea && !schedule.ShowHeaders && schedule.ShowGridLines && !schedule.ShowOutline && y < tableTop)
+            page.DrawLine(edges[0], tableTop, edges[^1], tableTop, gridMm);
         // The outline closes the table at its own weight: the top rule, the outer verticals and the bottom
         // rule. Without an outline the header box and body rules stand as drawn above.
         if (schedule.ShowOutline && y < tableTop)
@@ -1482,22 +1517,7 @@ public static partial class SheetComposer
         bool canMeasureArial = OperatingSystem.IsWindows() && page.Owner.Font is { } arialFont
             && string.Equals(arialFont.Name, "Arial", StringComparison.OrdinalIgnoreCase);
         if (texts != null)
-        {
-            foreach (var text in texts)
-            {
-                var parsed = Parsing.RtfText.Parse(text.Rtf, 0, text.Rtf.Length);
-                if (parsed?.Text is not { Length: > 0 } plain) continue;
-                double sizeMm = parsed.Value.FontSizePoints is double points && points > 0
-                    ? points * 25.4 / 72.0 : 2.5;
-                // Revit places a text of regular Arial by its width in the system layout, as it does a label.
-                bool useArialLayout = canMeasureArial && text.By == 0 && text.Bx > 0
-                    && Parsing.RtfText.IsRegularArial(text.Rtf, 0, text.Rtf.Length);
-                DrawTitleBlockText(page, plain.Split('\n'), text.Ox * FeetToMillimetres - originX,
-                    text.Oy * FeetToMillimetres - originY, sizeMm, text.Height * FeetToMillimetres,
-                    text.Flags, text.Bx, text.By, text.Hx, text.Hy,
-                    useArialLayout: useArialLayout, allowOtherArialSizes: true);
-            }
-        }
+            DrawFamilyTexts(page, texts, -originX, -originY);
         if (labels != null && page.Owner.Font is { } font)
         {
             foreach (var label in labels)
@@ -1527,6 +1547,30 @@ public static partial class SheetComposer
         }
     }
 
+    /// <summary>Draws the fixed texts of a family symbol whose origin stands at (x, y) on the page.</summary>
+    private static void DrawFamilyTexts(PdfPage page, IReadOnlyList<TfBlockDeserializer.TitleBlockText> texts,
+        double x, double y)
+    {
+        bool canMeasureArial = OperatingSystem.IsWindows() && page.Owner.Font is { } arialFont
+            && string.Equals(arialFont.Name, "Arial", StringComparison.OrdinalIgnoreCase);
+        foreach (var text in texts)
+        {
+            var parsed = Parsing.RtfText.Parse(text.Rtf, 0, text.Rtf.Length, out _, out bool italic);
+            if (parsed?.Text is not { Length: > 0 } plain) continue;
+            double sizeMm = parsed.Value.FontSizePoints is double points && points > 0
+                ? points * 25.4 / 72.0 : 2.5;
+            // Revit places a text of regular Arial by its width in the system layout, as it does a label.
+            bool useArialLayout = canMeasureArial && text.By == 0 && text.Bx > 0
+                && Parsing.RtfText.IsRegularArial(text.Rtf, 0, text.Rtf.Length);
+            var face = italic && Parsing.RtfText.ArialBody(text.Rtf, 0, text.Rtf.Length) != null
+                ? page.Owner.FindNamedFont("Arial", italic: true) : null;
+            DrawTitleBlockText(page, plain.Split('\n'), x + text.Ox * FeetToMillimetres,
+                y + text.Oy * FeetToMillimetres, sizeMm, text.Height * FeetToMillimetres,
+                text.Flags, text.Bx, text.By, text.Hx, text.Hy,
+                useArialLayout: useArialLayout, allowOtherArialSizes: true, face: face);
+        }
+    }
+
     internal static double SymbolLabelTextSize(PdfTrueTypeFont font, double frameHeight, double capHeightFeet)
     {
         // The font element stores physical cap height. Text sizes are written in half points.
@@ -1538,7 +1582,7 @@ public static partial class SheetComposer
 
     internal static void DrawTitleBlockText(PdfPage page, IReadOnlyList<string> parts, double x, double y,
         double sizeMm, double height, int flags, double bx, double by, double ux, double uy, bool opaque = false,
-        bool useArialLayout = false, bool allowOtherArialSizes = false)
+        bool useArialLayout = false, bool allowOtherArialSizes = false, PdfTrueTypeFont? face = null)
     {
         if (parts.Count == 0 || !(sizeMm > 0 && double.IsFinite(sizeMm))
             || !double.IsFinite(x) || !double.IsFinite(y)
@@ -1556,7 +1600,8 @@ public static partial class SheetComposer
             if (parts[i].Length == 0) continue;
             double offset = first - i * spacing;
             double lineX = x + ux * offset, lineY = y + uy * offset;
-            if (Math.Abs(angle) < 1e-6)
+            if (face != null) page.DrawTextRotated(parts[i], lineX, lineY, sizeMm, angle, alignment, 0, null, face);
+            else if (Math.Abs(angle) < 1e-6)
             {
                 if (useArialLayout && WindowsArialLayout.TryMeasure(parts[i], sizeMm, out double layoutWidth,
                     out double layoutAscent, allowOtherArialSizes))
