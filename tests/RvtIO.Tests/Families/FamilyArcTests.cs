@@ -699,6 +699,29 @@ public class FamilyArcTests
         }));
     }
 
+    // A loop drawn clockwise runs the arc from its end: it turns the other way, between the same corners, so the outline is
+    // the one drawn counter-clockwise, gone round the other way, and not the rest of the circle.
+    [Fact]
+    public void AnArcOfAnyTurnRunFromItsEndTurnsBackBetweenTheSameCorners()
+    {
+        var backward = SyntheticArcs.BulgedLeaf().WithExtrusion(e => e with
+        {
+            ProfileCurves = new Dictionary<int, FamilyProfileCurve>
+                { [0] = new(44, true), [1] = new(43, true), [2] = new(42, true), [3] = new(41, true) },
+            FaceFacets = new Dictionary<int, int> { [4] = 4 },
+        });
+        var (model, positions) = Solve(SyntheticArcs.BulgedLeaf(), (Radius, 2));
+        var (reversed, reversedPositions) = Solve(backward, (Radius, 2));
+        static List<(double U, double V)> Points(FamilyModel model, double[] positions) =>
+            [.. FamilyContourChecks.Outlines(model.Extrusions[0], positions)[0].Points
+                .Select(point => (Math.Round(point.U, 9), Math.Round(point.V, 9))).Order()];
+
+        Assert.Equal(7, Points(reversed, reversedPositions).Count);
+        Assert.Equal(Points(model, positions), Points(reversed, reversedPositions));
+        var (forwardArc, backwardArc) = (model.Extrusions[0].Arcs![0][1]!.Value, reversed.Extrusions[0].Arcs![0][2]!.Value);
+        Assert.Equal((0, 4, -forwardArc.Way), (backwardArc.Quarters, backwardArc.Facets, backwardArc.Way));
+    }
+
     // A circle that does not reach the lines cannot end on them; one that only reaches them at the centre plane ends there.
     [Theory]
     [InlineData(1.6, null)]
