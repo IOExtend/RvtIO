@@ -139,6 +139,11 @@ API between minor releases.
 
 ### Fixed
 
+- Draw a family of a category Revit never cuts whole in a Fine section of an electrical view with shading and edges,
+  as the reference does, such as a rooftop fan the section passes through: its near side was cut away, which showed
+  the inside of the fan. Its outline is now drawn around all of it, and the facets of its round faces join without
+  lines except where the round turns away from the view, also where the file winds one half of a round the other way
+  round.
 - Keep a section, elevation or 3D view of a sheet from erasing the view it reaches onto, such as a column detail over
   an uncropped plan. The white with which it hides its own lines removed parts of the earlier view. Such a view is now
   written as a transparency group that darkens the page, while its cut regions, solid fills and text backgrounds still

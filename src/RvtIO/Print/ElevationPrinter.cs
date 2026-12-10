@@ -625,9 +625,6 @@ public static partial class ElevationPrinter
         bool calloutFurnitureMeshes = opaqueFineSection && detailCallout && !detailPath;
         var furnitureAmbientSurfaces = calloutFurnitureMeshes && ambient != null
             ? new Dictionary<List<(double X, double Y)>, SmoothSurface>() : null;
-        var meshCovers = opaqueSection && (drawTerrainCut || regularFineSection || calloutFurnitureMeshes)
-            ? new List<(List<(double X, double Y)> Points, double FarDepth, int ElementId)>()
-            : null;
         var furnitureCovers = overviewSection && opaqueSection ? new Dictionary<int, double>() : null;
         Dictionary<int, List<OcclusionFacet>>? ruledCovers = null;
         TerrainHatch? groundHatch = null;
@@ -659,6 +656,11 @@ public static partial class ElevationPrinter
             && document.RawData.ShadedVerticalViewKinds?.TryGetValue(planeView.Id, out int viewKind) == true
             && (viewKind == 2 && viewDetail == 1 || viewKind == 0 && viewDetail == 3);
         bool fineShadedElectricalSection = shadedElectricalView && viewDetail == 3;
+        // A building service projected whole in such a section is outlined over the other solids' planar faces.
+        var meshCovers = opaqueSection && (drawTerrainCut || regularFineSection || calloutFurnitureMeshes)
+            || fineShadedElectricalSection
+            ? new List<(List<(double X, double Y)> Points, double FarDepth, int ElementId)>()
+            : null;
         bool shadedWallPatterns = shadedElectricalView && planeView != null
             && document.RawData.ShadedVerticalViewsWithSurfacePatterns?.Contains(planeView.Id) == true;
         var unassignedServiceMaterials = shadedElectricalView && planeView != null
@@ -1123,11 +1125,12 @@ public static partial class ElevationPrinter
                 && PlacedSiteElement(element))
                 foreach (var jog in jogs!)
                     jogEdges.AddRange(CollectJogSolidEdges(geometry, categoryId, H, V, D, jog, viewPlaneDepth, farClipDepth));
-            // These projection-only families and the ducts of a Medium or Fine section stay whole where the section
-            // passes through their geometry.
+            // These projection-only families, the families that never cut in a fine shaded electrical section and the ducts
+            // of a Medium or Fine section stay whole where the section passes through their geometry.
             bool projectWhole = (overviewSection && opaqueSection
                     && categoryId is ((int)BuiltInCategory.OST_SpecialityEquipment or (int)BuiltInCategory.OST_FurnitureSystems)
                     && element.RootClassIs("FamilyInstance")
+                    || fineShadedElectricalSection && element.RootClassIs("FamilyInstance")
                     || ductEnds != null && categoryId == (int)BuiltInCategory.OST_DuctCurves)
                 && PenWidths.NeverCuts(document, categoryId) && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
             bool fineEquipmentMesh = regularFineSection && categoryId == (int)BuiltInCategory.OST_SpecialityEquipment
@@ -1156,16 +1159,21 @@ public static partial class ElevationPrinter
                 && !geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories))
                 ? FurnitureFilletSeams(furnitureNode.Faces, furnitureNode.Placement) : null;
             bool furnitureFillets = filletSeams != null;
-            var meshSilhouette = PlacedSiteElement(element) && (fineEquipmentMesh || fineFurniture
-                || overviewFurnitureMesh
-                || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel)
+            // A building service projected whole is outlined by the union of its projected faces.
+            bool wholeServiceMesh = fineShadedElectricalSection && projectWhole && element.RootClassIs("FamilyInstance");
+            var meshSilhouette = !PlacedSiteElement(element) ? null
+                : wholeServiceMesh ? ProjectWholeSolidOutline(geometry, H, V, D, farClipDepth, element.Id, categoryId)
+                : fineEquipmentMesh || fineFurniture || overviewFurnitureMesh
+                    || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel
                 ? ProjectSectionMeshSilhouette(geometry, H, V, D, viewPlaneDepth, element.Id, categoryId,
                     multipleRevolvedNodes: fineEquipmentMesh,
                     cylindricalFurniture: fineFurniture || overviewFurnitureMesh,
                     furnitureCurvesOnly: fineFurnitureCurves, farDepth: fineFurnitureCurves || furnitureFillets ? farClipDepth : null)
                 : null;
             furnitureFillets &= meshSilhouette != null;
-            if (meshSilhouette != null && (fineFurniture || furnitureFillets)) supplementalSilhouettes.Add(element.Id);
+            wholeServiceMesh &= meshSilhouette != null;
+            if (meshSilhouette != null && (fineFurniture || furnitureFillets || wholeServiceMesh))
+                supplementalSilhouettes.Add(element.Id);
             bool finePlumbing = viewDetail == 3 && categoryId == (int)BuiltInCategory.OST_PlumbingFixtures;
             bool canMaskPad = finePlumbing && overviewSection && opaqueSection && PlacedSiteElement(element)
                 && PenWidths.NeverCuts(document, categoryId)
@@ -1491,8 +1499,8 @@ public static partial class ElevationPrinter
             var smoothSurfaces = SmoothSurfaces(element.Id, geometry);
             var facetFaces = fixtureOutlineFaces?.Select(index => geometry.Faces[index])
                 ?? (fineFurniture && meshSilhouette != null ? geometry.Faces : null);
-            var cylinderFacetEdges = facetFaces != null && smoothSurfaces != null
-                ? CylinderFacetEdges(facetFaces, smoothSurfaces, D) : null;
+            var cylinderFacetEdges = wholeServiceMesh ? CurvedSurfaceJoints(geometry, D)
+                : facetFaces != null && smoothSurfaces != null ? CylinderFacetEdges(facetFaces, smoothSurfaces, D) : null;
             // A rail along a curve is a surface of revolution, meshed into facets too small to ink one by one. With
             // consistent colours every facet of a round that faces the view already takes part.
             var bentRails = IsRailingCategory(categoryId) && !consistentColors ? RevolvedMarkers(geometry) : null;
@@ -1773,7 +1781,8 @@ public static partial class ElevationPrinter
                 // The end of a thin-walled member is its section, drawn however little of the sheet its walls cover.
                 bool framingEnd = categoryId == (int)BuiltInCategory.OST_StructuralFraming && face.PlaneSurface
                     && Project(face.Normal, D, 1) < -1 + 1e-9;
-                bool fineFace = ruledFurniture || roundServiceFront || roundFront
+                // Every facet of a service drawn whole takes part, whichever way the file winds it: it fills the body.
+                bool fineFace = ruledFurniture || roundServiceFront || roundFront || wholeServiceMesh
                     || fineFixtureCylinder || fineWindowFace || framingEnd
                     || visibleEquipment && face.PlaneSurface
                     || fineEquipmentFace
@@ -2383,6 +2392,7 @@ public static partial class ElevationPrinter
                         FineFixtureCylinder = fineFixtureCylinder,
                         Curved = !face.PlaneSurface,
                         RuledFurniture = ruledFurniture,
+                        WholeSolid = wholeServiceMesh,
                         WindowFrame = hasWindowFrame ? isWindowFrame : null,
                     };
                     if (furnitureFillets && surface is { Radius: > 0 })
@@ -4308,6 +4318,8 @@ public static partial class ElevationPrinter
         /// <summary>A facet of a curved face, such as the round of a bent plate.</summary>
         internal bool Curved { get; init; }
         internal bool RuledFurniture { get; init; }
+        /// <summary>A face of a solid drawn whole, whose edges are hidden where they pass behind other faces.</summary>
+        internal bool WholeSolid { get; init; }
         /// <summary>Null when the window has no decoded frame face with a glazing opening.</summary>
         internal bool? WindowFrame { get; init; }
         internal bool WallOpening { get; init; }
@@ -4399,7 +4411,7 @@ public static partial class ElevationPrinter
                         + ((ca[2] + cb[2]) / 2) * viewDir[2];
                     nearDepth = Math.Min(Project(ca, viewDir, 1), Project(cb, viewDir, 1));
                     isCut = IsCutEdge(ca, cb);
-                    if (face.RuledFurniture)
+                    if (face.RuledFurniture || face.WholeSolid)
                     {
                         double from = Project(ca, viewDir, 1), to = Project(cb, viewDir, 1);
                         double dx = b.X - a.X, dy = b.Y - a.Y, lengthSquared = dx * dx + dy * dy;

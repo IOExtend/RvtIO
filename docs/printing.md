@@ -804,6 +804,14 @@ display clip their model faces at the view plane and far bound. Architectural co
 and halftone strokes and retains its occlusion. Model edges use the weights and colors of their Object
 Styles. Fine sections project the saved curved pipe, pipe fitting and flexible duct faces, including
 small patches that form the silhouette and ribs.
+A family of a category Revit never cuts stays whole where a Fine section passes through it, such as a
+rooftop fan. It is outlined by the boundary of the union of its projected faces, and every facet of its
+round faces fills it. Two facets of one cylinder or one surface of revolution (the halves the file
+stores it in share radius, origin, axis and profile) join without a line where both are seen from the
+same side; where the surface turns away from the view the joint is its silhouette. The side a facet is
+seen from follows from its winding, corrected where the file winds one half the other way round. These
+lines are hidden where they pass behind other faces, by their depth along the line. A family that
+reaches past the far clip of the view is not outlined.
 Visible HVAC zones use sections of their saved spaces. Coarse elevations use rectangular space
 sections. Fine sections also follow closed outlines with horizontal and vertical sides, including
 steps between floors or ceilings. A unique matching room-bounding wall can set a vertical side at
