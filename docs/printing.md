@@ -280,6 +280,10 @@ A Hidden Line engineering section at Coarse detail draws each duct, duct fitting
 line saved for the plan, inked with the projection pen of its category (the Object Styles pen at the section scale),
 as the reference does. A run or a pipe seen from the side whose axis is in front of the cutting plane has no line,
 also when the plane passes through its body. Fine and Medium sections keep the outlines of the body.
+A Fine Hidden Line mechanical or electrical section draws a pipe, a pipe fitting or a flexible duct
+whole by the saved patches of its round surfaces, which the file keeps without a mesh of their own:
+the joints between facets that face the view are not drawn, the silhouettes are, and those lines are
+hidden by their depth along them where they pass behind other faces.
 
 ## Clipped shaded views and itemized equipment schedules
 
@@ -299,8 +303,14 @@ length in plan, prints its rise or drop symbol instead: the outline of its top f
 backslash or cross that its system type names. The symbol takes the Rise / Drop subcategory of ducts
 where the cut plane passes through the duct and the Drop subcategory where the whole duct lies under
 or over it, with that subcategory's pen and line pattern, and none where the view hides that
-subcategory. The grey fill Revit gives the symbol, the fill of filled symbols, the lines of other ducts
-that it hides and the symbol of a duct turned in plan are not drawn yet. Shaded plans draw supported continuous
+subcategory. In a plan saved with the Shading style, edges and ambient light alone, the top face is an
+opaque face: it is filled with the grey of a face with no material (197 of 255) when neither the face nor
+the Ducts category assigns one, and the parts of lower duct and pipe traces that pass under it are
+hidden. A top that has a material hides them too but is left unfilled: the colour of a material is not
+drawn there yet. A view that shows hidden lines draws those parts in the line style of Mechanical
+Settings, without the inside and outside gaps, as Revit prints them there; mechanical equipment in such
+a plan takes the same grey. Other plan styles, the fill of filled symbols and the symbol of a duct turned
+in plan are not drawn yet. Shaded plans draw supported continuous
 floor patterns at their saved position and spacing, clip them to the face and its openings, and apply
 the saved halftone brightness.
 
@@ -700,12 +710,13 @@ other edge is drawn once, and what nearer mass hides of it is left out too (see 
 project onto one another, the one nearest the viewer stands for all of them: a face between them can hide a farther
 one, and with it the only stroke. A joint between two flat facets of one curved surface is not an edge of the model
 (the two halves of a cylinder are one surface), so it inks only where the surface turns away from the viewer.
-The curved patches of an element's own cylinders are not projected, except those of piles and columns: the
-face a patch was cut from marks the surface it belongs to, as the mesh marker of a placed facet does, so a pile
-inks as the two silhouettes of its cylinder. Every facet of a round part of a structural foundation, column or framing
-member that faces the view takes part, however narrow and however steeply it turns from the view plane, so that the
-joint where the surface turns away is found at the full width of the part; the two halves of a cylinder are one surface
-even when the file stores their radius and origin differing in the last bit.
+The curved patches of an element's own cylinders are not projected, except those of piles and columns, and those of
+pipes, pipe fittings and flexible ducts in a Fine shaded electrical section or a Fine Hidden Line mechanical or
+electrical section: the face a patch was cut from marks the surface it belongs to, as the mesh marker of a placed
+facet does, so a pile inks as the two silhouettes of its cylinder. Every facet of a round part of a structural
+foundation, column or framing member that faces the view takes part, however narrow and however steeply it turns from
+the view plane, so that the joint where the surface turns away is found at the full width of the part; the two halves
+of a cylinder are one surface even when the file stores their radius and origin differing in the last bit.
 A rail of a railing that runs along a curve is a surface of revolution, kept as facets too small to ink one by one.
 Its facets that are turned one way are joined on the page and only the outline of the whole is drawn. Each line is
 hidden by what is nearer than the facet edge it follows. Where one bent part of a railing passes in front of another
@@ -819,16 +830,21 @@ seen from follows from its winding, corrected where the file winds one half the 
 lines are hidden where they pass behind other faces, by their depth along the line. A family that
 reaches past the far clip of the view is not outlined.
 A section or elevation of the Mechanical, Electrical or Plumbing discipline whose Show Hidden Lines is
-By Discipline or All draws hidden lines where the document's Mechanical Settings turn them on
-(`MEPHiddenLineSettingsElem`, class 2391: `m_drawHiddenLine`, `m_lineStyleId`). The edges and family
-lines of ducts, flexible ducts, duct fittings, accessories and air terminals, pipes, flexible pipes,
-pipe fittings and accessories are drawn with the projection style of that line style where only faces
-of another element of these categories hide them; where any other face, a stair or furniture in front
-of them too, hides them they stay hidden. The rise or drop symbol at the end of a duct that a Medium or
-Fine section sees end on is the duct's: its own faces do not hide it, and where an air terminal or
-another duct or pipe in front hides it, it is a hidden line too. A facet edge without a depth along
-it, which is kept or hidden by what is in front of its middle, never becomes a hidden line, nor do the
-single lines of pipes and ducts at Coarse detail: no element is known for them. Where an
+By Discipline or All, in the Hidden Line style or Shaded with edges, draws hidden lines where the document's
+Mechanical Settings turn them on (`MEPHiddenLineSettingsElem`, class 2391: `m_drawHiddenLine`,
+`m_lineStyleId`). The edges and family lines of ducts, flexible ducts, duct fittings, accessories and
+air terminals, pipes, flexible pipes, pipe fittings and accessories are drawn with the projection style
+of that line style where only faces of another element of these categories hide them; where any other
+face, a stair or furniture in front of them too, hides them they stay hidden. The end face a section
+cuts through a duct, which lies in the section plane, hides what stands behind it without a hidden
+line, as the reference prints it; a pipe the section cuts has no such face yet. The rise or drop symbol
+at the end of a duct that a Medium or Fine section sees end on is the duct's: its own faces do not hide
+it, and where an air terminal or another duct or pipe in front hides it, it is a hidden line too. Where
+that end meets the back face of a duct in front, as an open end against a riser the section passes
+through, the reference hides the symbol without a hidden line; that case is still drawn as one. A facet
+edge without a depth along it, which is kept or hidden by what is in front of its middle, never becomes
+a hidden line, nor do the single lines of pipes and ducts at Coarse detail: no element is known for
+them. Where an
 edge passes from sight behind the outline of such a face, the hidden line keeps the inside gap of the
 settings (`m_insideGap`) away from that outline and the visible rest of the edge the outside gap
 (`m_outsideGap`), both lengths on paper measured square to the side of the outline it crosses, as

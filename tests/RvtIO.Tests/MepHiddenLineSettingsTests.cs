@@ -1,3 +1,5 @@
+using RvtIO.Internal;
+using RvtIO.Model;
 using RvtIO.Parsing;
 using Xunit;
 
@@ -44,6 +46,38 @@ public class MepHiddenLineSettingsTests
 
         if (change == "off") Assert.Equal(new(false, 142, 0.25, 0.5, 0.75), settings);
         else Assert.Null(settings);
+    }
+
+    [Theory]
+    // A hidden-line view and a shaded section or elevation keep their Show Hidden Lines setting.
+    [InlineData("hidden line", 2, 2)]
+    [InlineData("shaded section", 1, 1)]
+    [InlineData("shaded elevation", 1, 1)]
+    // A shaded view that is no section or elevation, a see-through one and an unknown setting keep none.
+    [InlineData("shaded plan", 1, null)]
+    [InlineData("see-through shaded section", 1, null)]
+    [InlineData("shaded section", 3, null)]
+    public void PostProcess_KeepsShowHiddenLinesOfOpaqueAndShadedSectionViews(string view, int setting, int? kept)
+    {
+        var display = new TfBlockDeserializer.NativeParams();
+        display.Fields["4107:m_hlr"] = 1;
+        display.Fields["4108:m_transparency"] = view.StartsWith("see-through", StringComparison.Ordinal) ? 50 : 0;
+        display.Fields["4108:m_showHiddenLinesVal"] = setting;
+        if (view == "hidden line") display.Fields["4108:m_surfaces"] = 2;
+        else
+        {
+            display.Fields["4107:m_lighting"] = 1;
+            display.Fields["4108:m_surfaces"] = 4;
+            display.Fields["4108:m_edges"] = 1;
+            if (view != "shaded plan") display.Fields["1016:m_sectionViewType"] = view == "shaded elevation" ? 2 : 0;
+        }
+        var state = new ParsingState();
+        state.NativeParams[900] = display;
+        var info = new RevitFileInfo();
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(kept, info.ViewHiddenLineModes!.TryGetValue(900, out int mode) ? mode : null);
     }
 
     private static TfBlockDeserializer.NativeParams Record(int id, int draw, int lineStyle)

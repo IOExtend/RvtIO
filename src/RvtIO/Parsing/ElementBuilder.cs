@@ -6679,6 +6679,18 @@ internal static partial class ElementBuilder
                     && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
                         ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
                 .Select(entry => (int)entry.Key).ToHashSet();
+            rvtInfo.AmbientShadedPlans = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4107:m_lighting") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_edges") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 30
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) == 0
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2
+                    && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
+                        ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_showHiddenLinesVal"]);
             var shadedVerticalViews = state.NativeParams.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("1016:m_sectionViewType", -1) is 0 or 2
                     && entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
@@ -6784,7 +6796,8 @@ internal static partial class ElementBuilder
                     entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows", -1) == 0
                     && entry.Value.Fields.GetValueOrDefault("4110:m_castShadows", -1) == 0)
                 .Select(entry => (int)entry.Key).ToHashSet();
-            rvtInfo.ViewHiddenLineModes = opaqueViews
+            // Shaded sections and elevations keep the same Show Hidden Lines setting.
+            rvtInfo.ViewHiddenLineModes = opaqueViews.Concat(shadedVerticalViews)
                 .Where(entry => entry.Value.Fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_showHiddenLinesVal"]);
         }
