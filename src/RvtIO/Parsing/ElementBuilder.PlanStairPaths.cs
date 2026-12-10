@@ -9,7 +9,7 @@ internal static partial class ElementBuilder
     internal static Dictionary<int, List<RevitFileInfo.PlanStairPath>> ReadPlanStairPaths(ParsingState state)
     {
         var byView = new Dictionary<int, List<RevitFileInfo.PlanStairPath>>();
-        foreach (var (id, path) in state.NativeParams)
+        foreach (var (id, path) in state.NativeParams.Having(NativeParameterStore.Features.StairPath))
         {
             var fields = path.Fields;
             // shortcut: automatic direction with an open arrow at the riser and no start extension.

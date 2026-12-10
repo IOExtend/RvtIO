@@ -10,7 +10,7 @@ internal static partial class ElementBuilder
         ParsingState state)
     {
         var result = new Dictionary<int, IReadOnlyDictionary<string, uint>>();
-        foreach (var (viewId, view) in state.NativeParams)
+        foreach (var (viewId, view) in state.NativeParams.Having(NativeParameterStore.Features.RoomColorScheme))
         {
             if (!view.Fields.TryGetValue("693:m_roomColorScheme", out int schemeId)) continue;
             if (schemeId == -1)

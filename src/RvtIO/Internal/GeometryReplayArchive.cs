@@ -66,7 +66,7 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
 
     internal GRepData Read(Record record)
     {
-        byte[] encoded = backing.Read(record.Chunk);
+        var encoded = backing.ReadTemporaryMemory(record.Chunk);
         var geometry = new BrowserGRepWire(encoded, record.Profiles, record.Surfaces).ReadRecord(0, encoded.Length);
         Interlocked.Increment(ref reads);
         return geometry;

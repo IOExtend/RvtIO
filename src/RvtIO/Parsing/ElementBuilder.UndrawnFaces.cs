@@ -9,13 +9,12 @@ internal static partial class ElementBuilder
     internal static HashSet<int> GroupTemplateIds(ParsingState state)
     {
         var templateIds = new HashSet<int>();
-        foreach (var native in state.NativeParams.Values)
-            if (native.Fields.TryGetValue("1333:m_definingGroupInstId", out int defining) && defining > 0)
-            {
-                templateIds.Add(defining);
-                if (state.GroupMembers.TryGetValue((uint)defining, out var templateMembers))
-                    foreach (int member in templateMembers) templateIds.Add(member);
-            }
+        foreach (int defining in state.NativeParams.DefiningGroupInstances())
+        {
+            templateIds.Add(defining);
+            if (state.GroupMembers.TryGetValue((uint)defining, out var templateMembers))
+                foreach (int member in templateMembers) templateIds.Add(member);
+        }
         return templateIds;
     }
 

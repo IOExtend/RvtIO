@@ -7075,29 +7075,29 @@ internal static partial class ElementBuilder
             rvtInfo.PlanStairPaths = ReadPlanStairPaths(state);
             rvtInfo.LegacyStairPlans = StairComponentSource.LegacyPlans(state);
             rvtInfo.LegacyRailingPlans = ReadSavedRailingPlans(state);
-            rvtInfo.SiteContours = state.NativeParams.Where(entry => entry.Value.SiteContours != null)
+            rvtInfo.SiteContours = state.NativeParams.Having(NativeParameterStore.Features.SiteContours).Where(entry => entry.Value.SiteContours != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.SiteContours!);
             rvtInfo.SiteContourLabels = BuildSiteContourLabels(state);
-            rvtInfo.ViewDesignOptionOverrides = state.NativeParams.Where(entry => entry.Value.ViewDesignOptions is { Count: > 0 })
+            rvtInfo.ViewDesignOptionOverrides = state.NativeParams.Having(NativeParameterStore.Features.ViewDesignOptions).Where(entry => entry.Value.ViewDesignOptions is { Count: > 0 })
                 .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<(int, int)>)entry.Value.ViewDesignOptions!);
-            rvtInfo.ViewHiddenElements = state.NativeParams.Where(entry => entry.Value.ViewHiddenElements != null)
+            rvtInfo.ViewHiddenElements = state.NativeParams.Having(NativeParameterStore.Features.ViewHiddenElements).Where(entry => entry.Value.ViewHiddenElements != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenElements!);
-            rvtInfo.ViewHiddenCategories = state.NativeParams.Where(entry => entry.Value.ViewHiddenCategories != null)
+            rvtInfo.ViewHiddenCategories = state.NativeParams.Having(NativeParameterStore.Features.ViewHiddenCategories).Where(entry => entry.Value.ViewHiddenCategories != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenCategories!);
-            rvtInfo.ViewFilters = state.NativeParams.Where(entry => entry.Value.ViewFilters is { Count: > 0 })
+            rvtInfo.ViewFilters = state.NativeParams.Having(NativeParameterStore.Features.ViewFilters).Where(entry => entry.Value.ViewFilters is { Count: > 0 })
                 .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<ViewFilterSetting>)entry.Value.ViewFilters!);
-            rvtInfo.ParameterFilters = state.NativeParams.Where(entry => entry.Value.ParameterFilter != null)
+            rvtInfo.ParameterFilters = state.NativeParams.Having(NativeParameterStore.Features.ParameterFilter).Where(entry => entry.Value.ParameterFilter != null)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ParameterFilter!);
             rvtInfo.PipeFittingAnnotationSize = state.PipeFittingAnnotationSize;
             rvtInfo.DuctFittingAnnotationSize = state.DuctFittingAnnotationSize;
-            rvtInfo.ShadedPlansWithSurfacePatterns = state.NativeParams.Where(entry =>
+            rvtInfo.ShadedPlansWithSurfacePatterns = state.NativeParams.Having(NativeParameterStore.Features.DisplayStyle).Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
                     && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
                     && entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1
                     && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
                         ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
                 .Select(entry => (int)entry.Key).ToHashSet();
-            var shadedVerticalViews = state.NativeParams.Where(entry =>
+            var shadedVerticalViews = state.NativeParams.Having(NativeParameterStore.Features.DisplayStyle | NativeParameterStore.Features.SectionViewType).Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("1016:m_sectionViewType", -1) is 0 or 2
                     && entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
                     && entry.Value.Fields.GetValueOrDefault("4107:m_lighting") == 1
@@ -7113,14 +7113,14 @@ internal static partial class ElementBuilder
                     entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 30
                     && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) == 0)
                 .Select(entry => (int)entry.Key).ToHashSet();
-            var halftoneSettings = state.NativeParams.Where(entry =>
+            var halftoneSettings = state.NativeParams.Having(NativeParameterStore.Features.Halftone).Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("m_id") == (int)entry.Key
                     && entry.Value.Fields.ContainsKey("2140:m_halftoneBrightness"))
                 .Select(entry => entry.Value.Fields).Take(2).ToArray();
             if (halftoneSettings is [var settings] && settings.GetValueOrDefault("2140:m_bApplyHalftone") == 1
                 && settings.GetValueOrDefault("2140:m_halftoneBrightness", -1) is >= 0 and <= 100 and int brightness)
                 rvtInfo.HalftoneUnderlay = (brightness, settings.GetValueOrDefault("2140:m_penNumber", -1));
-            var opaqueViews = state.NativeParams.Where(entry =>
+            var opaqueViews = state.NativeParams.Having(NativeParameterStore.Features.DisplayStyle).Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
                     && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 2
                     && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0)
@@ -7181,7 +7181,7 @@ internal static partial class ElementBuilder
                 .Select(entry => (int)entry.Key).ToHashSet();
             const string sectionViewType = "1016:m_sectionViewType";
             const int elevationSection = 2, detailSection = 3;
-            var sectionViews = state.NativeParams.Where(entry =>
+            var sectionViews = state.NativeParams.Having(NativeParameterStore.Features.SectionViewType).Where(entry =>
                 entry.Value.Fields.GetValueOrDefault(sectionViewType, -1) is 0 or elevationSection or detailSection).ToArray();
             rvtInfo.DetailSectionViews = sectionViews
                 .Where(entry => entry.Value.Fields[sectionViewType] == detailSection)

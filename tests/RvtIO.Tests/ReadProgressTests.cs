@@ -103,6 +103,19 @@ public class ReadProgressTests
     }
 
     [Fact]
+    public void ProjectFile_ReportsTheElementCountWithAMetadataUpdateBeforeThePartitions()
+    {
+        var progress = new Log();
+        Read(WriteProject, new RvtReaderOptions { Progress = progress });
+
+        var counted = Assert.Single(progress.Updates, update => update.Elements != null);
+        Assert.Equal("metadata", counted.Phase);
+        Assert.True(counted.Elements > 0);
+        Assert.True(progress.Updates.IndexOf(counted) < progress.Updates.FindIndex(update => update.Phase == "partitions"));
+        Assert.All(progress.Updates.Where(update => update != counted), update => Assert.Null(update.Elements));
+    }
+
+    [Fact]
     public void WideFile_ReportsTheRewriteToTheRevit2022LayoutAsItsOwnPhase()
     {
         var progress = new Log();

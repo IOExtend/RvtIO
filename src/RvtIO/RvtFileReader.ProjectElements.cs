@@ -12,7 +12,7 @@ public partial class RvtFileReader
     internal static Dictionary<uint, int> FamilyDocumentElementsOf(ParsingState state)
     {
         var family = new Dictionary<uint, int>();
-        foreach (var (id, native) in state.NativeParams)
+        foreach (var (id, native) in state.NativeParams.Having(NativeParameterStore.Features.FamilyMember))
             if (native.Fields.TryGetValue("m_famId", out int familyId) && familyId > 0 && state.ElemTable.ContainsKey(id)
                 && state.NativeParams.TryGetValue((uint)familyId, out var owner)
                 && owner.Fields.TryGetValue("1773:m_inPlace", out int inPlace) && inPlace == 0)

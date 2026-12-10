@@ -124,6 +124,7 @@ public partial class RvtFileReader
             allowWideIds: root.TryOpenStorage("Partitions", out _),
             ElemTableRecover.Limits(_options.RaiseLimits), _options.Diagnostics);
         diag?.WriteLine($"ElemTable: {elemTable.Count} elements");
+        progress?.Report(new("metadata") { Elements = elemTable.Count });
 
         var fileMetadata = BasicFileInfoReader.Read(root);
         diag?.WriteLine($"BasicFileInfo: {fileMetadata.Count} fields");
@@ -147,7 +148,8 @@ public partial class RvtFileReader
 
         Dictionary<string, TfClassRegistry.TfClassDef>? tfSchemas = null;
         LogPhase("Decompressing partitions...");
-        var chunks = DecompressPartitions(root, diag, out var ownPartitionWallParts, out var partitionStreams, out var framedStreams, out bool staleCopiesRemoved, out var routing, collectFamilyStorage: true, progress, backing, partitionPageLengths);
+        var chunks = DecompressPartitions(root, diag, out var ownPartitionWallParts, out var partitionStreams, out var framedStreams, out bool staleCopiesRemoved, out var routing, collectFamilyStorage: true, progress, backing, partitionPageLengths,
+            collectWallParts: _options.ArchiveSceneGeometry == null);
         var fmtChunks = DecompressStorage(root, "Formats", diag);
         if (fmtChunks.Count > 0)
         {
@@ -2165,7 +2167,7 @@ public partial class RvtFileReader
         out bool staleCopiesRemoved,
         out (IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions) routes,
         bool collectFamilyStorage = false, IProgress<RvtReadProgress>? progress = null, PartitionChunks.Backing? backing = null,
-        IReadOnlyDictionary<string, (long Raw, long Payload)>? partitionPageLengths = null)
+        IReadOnlyDictionary<string, (long Raw, long Payload)>? partitionPageLengths = null, bool collectWallParts = true)
     {
         staleCopiesRemoved = false;
         if (!root.TryOpenStorage("Partitions", out var partStor))
@@ -2210,7 +2212,8 @@ public partial class RvtFileReader
             var raw = backing == null ? ReadRawPartition(partStream) : null;
 
             // Saved format 9 with a single partition. Reuse the walk when both readers use the same framing.
-            bool readWallParts = partEntries.Count == 1 && partEntry.Name == "0";
+            // Only the export keeps the provenance that these digests confirm; a scene read leaves them out.
+            bool readWallParts = collectWallParts && partEntries.Count == 1 && partEntry.Name == "0";
             string? wallFailure = null;
             OwnPartitionParts.Collector? wallCollector = null;
             if (readWallParts)

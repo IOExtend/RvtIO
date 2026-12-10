@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Text;
 using RvtIO.Internal;
 
@@ -9,6 +10,8 @@ internal static class BrowserPendingGeometry
     internal const int BlockHeaderSize = 16;
     internal const int FrameHeaderSize = 8;
     internal const int MaxPacketBytes = 1024 * 1024;
+    // A record too big to share a packet travels alone, up to this many bytes, when a worker queue can take it.
+    internal const int MaxSinglePacketBytes = 8 * 1024 * 1024;
     private const int MaxRecordBytes = 8 * 1024 * 1024;
 
     internal static Func<byte[], byte[]>? WorkerDecoder { get; set; }
@@ -19,6 +22,17 @@ internal static class BrowserPendingGeometry
         Action<int, GRepData?> apply, BrowserSourceGeometry.IQueue? queue = null,
         Action<BlockParser.PendingGRep, GRepData>? prepareWorkerGeometry = null)
     {
+        long[] local = new long[6]; // [0..2] too large for a packet, [3..5] declined by a worker: count, bytes, ticks
+        GRepData? DecodeLocally(BlockParser.PendingGRep job, int kind)
+        {
+            long begin = Stopwatch.GetTimestamp();
+            var geometry = decodeLocally(job);
+            local[kind]++;
+            local[kind + 1] += job.Size;
+            local[kind + 2] += Stopwatch.GetTimestamp() - begin;
+            return geometry;
+        }
+
         DecodePackets(jobs.Count,
             index => skip(jobs[index]) ? 0 : (long)jobs[index].Size + BlockHeaderSize,
             (writer, index) =>
@@ -28,8 +42,10 @@ internal static class BrowserPendingGeometry
                 if (job.Stored is { } stored) WriteStoredBlock(writer, stored, length);
                 else writer.Write(job.Chunk.AsSpan(job.Start, length));
             },
-            index => apply(index, skip(jobs[index]) ? null : decodeLocally(jobs[index])),
+            index => apply(index, skip(jobs[index]) ? null : DecodeLocally(jobs[index], 0)),
             ApplyReply, dispatch, queue);
+        if (OperatingSystem.IsBrowser() && jobs.Count > 0)
+            Console.WriteLine($"IOExtend pending geometry: {jobs.Count} blocks, {local[0]} too large for a packet ({local[1]} bytes, {local[2] * 1000 / Stopwatch.Frequency} ms local), {local[3]} declined by workers ({local[4]} bytes, {local[5] * 1000 / Stopwatch.Frequency} ms local)");
 
         void ApplyReply(int first, int end, ReadOnlyMemory<byte> reply)
         {
@@ -44,21 +60,27 @@ internal static class BrowserPendingGeometry
                     continue;
                 }
                 var (offset, length) = records?[index - first] ?? (0, 0);
-                apply(index, ReadGeometry(job, wire, offset, length));
+                apply(index, ReadGeometry(job, reply.Span, wire, offset, length));
             }
         }
 
-        GRepData? ReadGeometry(BlockParser.PendingGRep job, BrowserGRepWire? wire, int offset, int length)
+        GRepData? ReadGeometry(BlockParser.PendingGRep job, ReadOnlySpan<byte> reply, BrowserGRepWire? wire, int offset, int length)
         {
-            if (offset == 0 || length < 0) return decodeLocally(job);
+            if (offset == 0 || length < 0) return DecodeLocally(job, 3);
             if (length == 0) return null;
             GRepData geometry;
-            try { geometry = wire!.ReadRecord(offset, length); }
+            try
+            {
+                if (length < 1 || reply[offset] > 1) throw new InvalidDataException("Invalid geometry quantity flag.");
+                geometry = wire!.ReadRecord(offset + 1, length - 1);
+            }
             catch (Exception error) when (error is InvalidDataException or EndOfStreamException)
             {
                 DiagnosticSink.WriteLine($"Replaying geometry block {job.Eid}: {error.Message}");
                 return decodeLocally(job);
             }
+            // The worker cannot send the deferred decode of the quantity view; it is made here from the same block.
+            if (reply[offset] == 1) geometry.SetCoarseQuantityFactory(DeferredQuantities(job));
             prepareWorkerGeometry?.Invoke(job, geometry);
             return geometry;
         }
@@ -89,14 +111,20 @@ internal static class BrowserPendingGeometry
             while (end < count)
             {
                 long length = inputLength(end);
+                bool alone = false;
                 if (length != 0)
                 {
-                    if (length > MaxPacketBytes - FrameHeaderSize - packet.Length) break;
+                    if (length > MaxPacketBytes - FrameHeaderSize - packet.Length)
+                    {
+                        alone = queue != null && packet.Length == 0 && length <= MaxSinglePacketBytes - FrameHeaderSize;
+                        if (!alone) break;
+                    }
                     writer.Write(end - first);
                     writer.Write((uint)(length - BlockHeaderSize));
                     writeInput(writer, end);
                 }
                 end++;
+                if (alone) break;
             }
             if (end == first)
             {
@@ -153,14 +181,35 @@ internal static class BrowserPendingGeometry
         return position == packet.Length ? ranges : null;
     }
 
+    // A decoded record is one flag byte followed by the geometry: 1 when the block has a quantity view whose decode is
+    // deferred, 0 otherwise. The reader makes that decode again from the block it holds.
     internal static byte[] DecodeWorkerBatch(byte[] packet) =>
-        EncodeWorkerBatch(packet, (start, size, _, codec) =>
-            GRepParserV2.Parse(packet, start, size) is not { } geometry || codec.TryWrite(geometry), boundOutput: true);
+        EncodeWorkerBatch(packet, (start, size, output, codec) =>
+        {
+            if (GRepParserV2.Parse(packet, start, size) is not { } geometry) return true;
+            output.Write(geometry.CoarseQuantityAvailability == null);
+            return codec.TryWrite(geometry, allowDeferredRootQuantities: true);
+        }, boundOutput: true);
+
+    private static Func<GRepData?> DeferredQuantities(BlockParser.PendingGRep job)
+    {
+        uint size = job.Size;
+        int length = checked((int)size + BlockHeaderSize);
+        // Keep the block and not the partition it lies in.
+        if (job.Stored is { } stored)
+            return () =>
+            {
+                var bytes = new byte[length];
+                stored.CopyPrefixTo(bytes);
+                return GRepParserV2.CoarseQuantityFactory(bytes, size, nativeWallBody: false)();
+            };
+        return GRepParserV2.CoarseQuantityFactory(job.Chunk.AsSpan(job.Start, length).ToArray(), size, nativeWallBody: false);
+    }
 
     internal static byte[] EncodeWorkerBatch(byte[] packet, Func<int, uint, BinaryWriter, BrowserGRepWire, bool> writeResult,
         bool boundOutput = false)
     {
-        if (packet.Length > MaxPacketBytes) throw new InvalidDataException("The geometry packet is too large.");
+        if (packet.Length > MaxSinglePacketBytes) throw new InvalidDataException("The geometry packet is too large.");
         var bounded = boundOutput ? new GeometryResultStream() : null;
         using var output = bounded ?? new MemoryStream();
         using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);

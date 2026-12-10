@@ -106,12 +106,27 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
             }
         }
 
+        // The chunk read last. A chunk never changes its bytes (a write returns a new chunk), so a reader that asks
+        // for the same chunk again, as an element-by-element reader does, needs neither the lock nor the lookup.
+        private sealed class Recent(Chunk chunk, byte[] data)
+        {
+            internal readonly Chunk Chunk = chunk;
+            internal readonly byte[] Data = data;
+        }
+
+        private Recent? recent;
+
         internal byte[] Read(Chunk chunk)
         {
             if (chunk.Length == 0) return [];
+            if (Volatile.Read(ref recent) is { } last && ReferenceEquals(last.Chunk, chunk)) return last.Data;
             lock (stream)
             {
-                if (cache.TryGetValue(chunk, out var data)) return data;
+                if (cache.TryGetValue(chunk, out var data))
+                {
+                    Volatile.Write(ref recent, new Recent(chunk, data));
+                    return data;
+                }
                 data = new byte[chunk.Length];
                 ReadAt(chunk.Offset, data);
                 if (IsCacheable(data.Length))
@@ -125,9 +140,35 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
                     cache.Add(chunk, data);
                     cacheOrder.Enqueue(chunk);
                     cacheBytes += data.Length;
+                    Volatile.Write(ref recent, new Recent(chunk, data));
                 }
                 return data;
             }
+        }
+
+        [ThreadStatic] private static byte[]? temporaryBuffer;
+        [ThreadStatic] private static Chunk? temporaryChunk;
+
+        /// <summary>The bytes of a chunk of up to 256 KiB in a buffer of this thread that the next call overwrites. A reader that is
+        /// done with them before it reads another chunk needs no array of its own, and the chunks that are read again keep their
+        /// place in the cache.</summary>
+        internal ReadOnlySpan<byte> ReadTemporarily(Chunk chunk) => ReadTemporaryMemory(chunk).Span;
+
+        private const int TemporaryLimit = 256 * 1024;
+
+        internal ReadOnlyMemory<byte> ReadTemporaryMemory(Chunk chunk)
+        {
+            if (chunk.Length == 0) return default;
+            // A larger chunk keeps its own array and its place in the cache, and no buffer of this thread grows to its size.
+            if (chunk.Length > TemporaryLimit) return Read(chunk);
+            var buffer = temporaryBuffer ??= new byte[TemporaryLimit];
+            var bytes = buffer.AsMemory(0, chunk.Length);
+            // A chunk never changes its bytes, so the chunk read last is still in the buffer when it is asked for again.
+            if (ReferenceEquals(temporaryChunk, chunk)) return bytes;
+            temporaryChunk = null;
+            ReadSlice(chunk, 0, bytes.Span);
+            temporaryChunk = chunk;
+            return bytes;
         }
 
         internal void ReadSlice(Chunk chunk, int start, Span<byte> destination)

@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Report the number of elements of the element table in `RvtReadProgress.Elements`, with a second `metadata` update as
+  soon as the table is read, so that a host can size its memory for the read before the heavy phases begin.
 - Add `--export-dpi` to `rvtio print` and `SheetComposeOptions.ExportDpi` for the export quality of the Revit PDF a sheet
   imitates (600 dpi by default, as before). Revit rounds the media of a metric sheet down to the device grid of that
   quality, so a 840 × 594 mm sheet is one device unit lower in a 300 dpi export than in a 600 dpi export; the fitted
@@ -209,6 +211,20 @@ API between minor releases.
 - Sheets draw the linework of their title block family symbol (the GLine objects of the FamilySymbol block in symbol feet, each in its graphics style annotation pen, skipping GINFO_NOT_PRINTED): where it decoded, the page border and the stand-in strip are not drawn. Fixed texts and labels are not decoded yet. Measured against the Revit export: A001 recall 1.8% -> 31.6%, precision 5.8% -> 100.0%; every other sheet gains the title block lines too (A102 recall 56.6% -> 72.6%, precision 52.3% -> 74.7%; A103 31.2% -> 76.5%; A104 23.7% -> 56.1%; A105 20.6% -> 63.5%; A101 6.9% -> 63.6%). New tests: `TitleBlockLinesTests`.
 - Sheets draw the fixed texts and labels of their title block family symbol with the linework: TextNoteData through its RtfData at the text anchor, TagNoteData labels resolved from the sheet (number, name, drawn/checked by, scale) and the project (number, name, client, issue date) with the print time for the Date/Time Stamp. Measured against the Revit export, the text score jumps on every sheet (A001 1.0% -> 7.5%, A101 8.9% -> 34.9%, A102 18.5% -> 35.7%, A103 8.0% -> 46.4%, A104 2.6% -> 24.9%, A105 0.7% -> 34.3%) with line geometry unchanged.
 - A site viewport whose view decoded a crop box draws the crop at its own scale like a plan viewport (axis-aligned basis only; the rotated site of the sample keeps the whole-model frame); the building origin inside the crop comes from the crop mapping, not from the site origin. Measured against the Revit export: A101 recall 5.5% -> 6.9%.
+
+### Changed
+
+- Note the rare facts of a parameter record kept in scratch (view display style, section type, plan annotations, family
+  document membership and the like) when it is stored. The passes that look for them in every record of the file decode
+  only the records that can have them, and read the same result.
+- Let the browser geometry workers decode the blocks that carry a deferred quantity view (door and window hidden variants)
+  and the blocks above one packet of 1 MiB, up to 8 MiB, which the main thread decoded alone while the workers waited.
+  The reader makes the quantity view again, lazily, from the same block, so the geometry is the same.
+- Leave out the SHA-256 digests of the wall records of a single-partition file when the read is a scene read. Only the export
+  keeps the provenance that they confirm; the scene is the same, and such a file unpacks sooner in the browser.
+- Read the stored parameter records and the stored geometry records of up to 256 KiB into a buffer of the thread instead
+  of a new array each, and keep them out of the chunk cache. The large arrays that these reads made set off a full
+  collection of the heap every few dozen megabytes, so a large model now reads sooner in the browser.
 
 ### Fixed
 

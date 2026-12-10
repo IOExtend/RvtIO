@@ -8,6 +8,31 @@ namespace RvtIO.Tests;
 public class NativeParameterStoreTests
 {
     [Fact]
+    public void TemporaryReadReturnsTheStoredBytesWithoutTakingACachePlace()
+    {
+        using var scratch = new MemoryStream();
+        var backing = new PartitionChunks.Backing(scratch);
+        byte[] first = Enumerable.Range(0, 40_000).Select(value => (byte)value).ToArray();
+        byte[] big = Enumerable.Range(0, 300_000).Select(value => (byte)(value * 7)).ToArray();
+        byte[] second = Enumerable.Range(0, 100).Select(value => (byte)(255 - value)).ToArray();
+        var large = backing.Add(first);
+        var small = backing.Add(second);
+        var empty = backing.Add([]);
+        var beyond = backing.Add(big);
+
+        Assert.True(backing.ReadTemporarily(large).SequenceEqual(first));
+        Assert.True(backing.ReadTemporarily(small).SequenceEqual(second));
+        Assert.True(backing.ReadTemporarily(empty).IsEmpty);
+        Assert.True(backing.ReadTemporarily(beyond).SequenceEqual(big));
+        // A chunk that was read as an array is served from the cache and gives the same bytes.
+        Assert.Equal(second, backing.Read(small));
+        Assert.True(backing.ReadTemporarily(small).SequenceEqual(second));
+        Assert.True(backing.ReadTemporarily(large).SequenceEqual(first));
+        // The chunk read last is not read again; another chunk replaces it.
+        Assert.True(backing.ReadTemporarily(large).SequenceEqual(first));
+        Assert.True(backing.ReadTemporarily(small).SequenceEqual(second));
+    }
+    [Fact]
     public void ScratchRoundTripPreservesOrderedValuesFlagsAndTypedEntities()
     {
         using var scratch = new MemoryStream();
@@ -58,6 +83,65 @@ public class NativeParameterStoreTests
         Assert.False(store.TryGetValue(9, out _));
     }
 
+    private static NativeParameterStore StoreWithFeatures(bool archived, MemoryStream scratch)
+    {
+        var store = new NativeParameterStore(archived ? new PartitionChunks.Backing(scratch) : null);
+        store[10] = new TfBlockDeserializer.NativeParams { Fields = { ["m_id"] = 10, ["m_famId"] = 4, ["4108:m_surfaces"] = 2 } };
+        store[11] = new TfBlockDeserializer.NativeParams { Fields = { ["m_id"] = 11, ["m_famId"] = 0, ["1016:m_sectionViewType"] = 2 } };
+        store[12] = new TfBlockDeserializer.NativeParams
+        {
+            Fields = { ["m_id"] = 12, ["4108:m_surfaces"] = 4, ["1016:m_sectionViewType"] = 0, ["1990:m_attrId"] = 9 },
+            SiteContours = [], ViewHiddenElements = [1], ViewDesignOptions = [(1, 2)],
+        };
+        store[13] = new TfBlockDeserializer.NativeParams { DoubleFields = { ["3934:m_headLocation@0"] = 1.5, ["2247:m_pos@0"] = 2 } };
+        store[14] = new TfBlockDeserializer.NativeParams { ViewDesignOptions = [], ViewFilters = [], PlanNoteText = ("note", 12) };
+        store[15] = new TfBlockDeserializer.NativeParams { Fields = { ["3702:m_stairsLinkElementId"] = 3, ["693:m_roomColorScheme"] = -1,
+            ["2140:m_halftoneBrightness"] = 30 }, DimensionLine = ([0, 0, 0], [1, 0, 0]), DimensionReferences = [], DimensionValues = [] };
+        return store;
+    }
+
+    [Theory]
+    [InlineData((ulong)(NativeParameterStore.Features.FamilyMember), new uint[] { 10 })]
+    [InlineData((ulong)(NativeParameterStore.Features.DisplayStyle), new uint[] { 10, 12 })]
+    [InlineData((ulong)(NativeParameterStore.Features.SectionViewType), new uint[] { 11, 12 })]
+    [InlineData((ulong)(NativeParameterStore.Features.DisplayStyle | NativeParameterStore.Features.SectionViewType), new uint[] { 12 })]
+    [InlineData((ulong)(NativeParameterStore.Features.SiteContours | NativeParameterStore.Features.ViewHiddenElements), new uint[] { 12 })]
+    [InlineData((ulong)(NativeParameterStore.Features.ViewDesignOptions), new uint[] { 12 })]
+    [InlineData((ulong)(NativeParameterStore.Features.ViewFilters), new uint[0])]
+    [InlineData((ulong)(NativeParameterStore.Features.PlanTag), new uint[] { 12, 13 })]
+    [InlineData((ulong)(NativeParameterStore.Features.ElevationMarker), new uint[] { 13 })]
+    [InlineData((ulong)(NativeParameterStore.Features.PlanNote), new uint[] { 14 })]
+    [InlineData((ulong)(NativeParameterStore.Features.StairPath | NativeParameterStore.Features.RoomColorScheme | NativeParameterStore.Features.Halftone), new uint[] { 15 })]
+    [InlineData((ulong)(NativeParameterStore.Features.PlanDimension), new uint[] { 15 })]
+    public void ARecordInScratchIsDecodedOnlyWhenItCanHaveTheFeaturesAPassLooksFor(ulong features, uint[] expected)
+    {
+        var required = (NativeParameterStore.Features)features;
+        using var scratch = new MemoryStream();
+        var store = StoreWithFeatures(archived: true, scratch);
+        Assert.Equal(expected, store.Having(required).Select(entry => entry.Key));
+        Assert.All(store.Having(required), entry => Assert.Equal(store[entry.Key].Fields.Count, entry.Value.Fields.Count));
+    }
+
+    [Fact]
+    public void ARecordInMemoryIsAlwaysGivenToThePassThatTestsIt()
+    {
+        using var scratch = new MemoryStream();
+        var store = StoreWithFeatures(archived: false, scratch);
+        Assert.Equal(new uint[] { 10, 11, 12, 13, 14, 15 }, store.Having(NativeParameterStore.Features.PlanDimension).Select(entry => entry.Key));
+    }
+
+    [Fact]
+    public void TheFeaturesOfARecordFollowItsLastStoredValue()
+    {
+        using var scratch = new MemoryStream();
+        var store = new NativeParameterStore(new PartitionChunks.Backing(scratch));
+        store[1] = new TfBlockDeserializer.NativeParams { Fields = { ["4108:m_surfaces"] = 2 } };
+        store[2] = new TfBlockDeserializer.NativeParams { Fields = { ["4108:m_surfaces"] = 2 } };
+        store[1] = new TfBlockDeserializer.NativeParams { Fields = { ["other"] = 2 } };
+        Assert.Equal(new uint[] { 2 }, store.Having(NativeParameterStore.Features.DisplayStyle).Select(entry => entry.Key));
+        store.Remove(2);
+        Assert.Empty(store.Having(NativeParameterStore.Features.DisplayStyle));
+    }
     [Fact]
     public void ScratchLeavesMissingTypedFieldsUnallocated()
     {
