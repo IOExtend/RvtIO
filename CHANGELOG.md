@@ -404,6 +404,9 @@ API between minor releases.
 - Read the stored parameter records and the stored geometry records of up to 256 KiB into a buffer of the thread instead
   of a new array each, and keep them out of the chunk cache. The large arrays that these reads made set off a full
   collection of the heap every few dozen megabytes, so a large model now reads sooner in the browser.
+- Share up to 65 536 parameter definitions among the parameter records kept in scratch, instead of 4 096. A large model
+  can have several times as many, and each definition past the table wrote its names into every record that holds it
+  and read them back as new strings, so the browser spent much of its post-processing on those strings.
 
 ### Fixed
 

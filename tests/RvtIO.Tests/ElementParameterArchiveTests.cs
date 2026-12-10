@@ -76,6 +76,31 @@ public class ElementParameterArchiveTests
         Assert.Equal(1, scratch.Reads);
     }
 
+    [Fact]
+    public void DefinitionsOfALargeModelStaySharedAcrossLists()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        const int count = 8_192;
+        var many = new Element { Parameters = Enumerable.Range(1, count).Select(Defined).ToList() };
+        var first = new Element { Parameters = [Defined(count)] };
+        var second = new Element { Parameters = [Defined(count)] };
+        archive.Archive(many);
+        archive.Archive(first);
+        archive.Archive(second);
+
+        var fromFirst = first.ReadParameters[0];
+        var fromSecond = second.ReadParameters[0];
+        Assert.Equal<(int, string?, string?)?>((count, $"Name {count}", "BUILT_IN"), fromFirst.DefinitionFields);
+        Assert.Equal(count, fromFirst.Value);
+        Assert.Same(fromFirst.DefinitionName, fromSecond.DefinitionName);
+        Assert.Equal(Enumerable.Range(1, count).Select(id => $"Name {id}"),
+            many.ReadParameters.Select(parameter => parameter.DefinitionName));
+
+        static Parameter Defined(int id) =>
+            new() { Id = id, Value = id, Definition = new Definition { Id = id, Name = $"Name {id}", BuiltInParameter = "BUILT_IN" } };
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

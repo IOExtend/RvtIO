@@ -11,7 +11,10 @@ namespace RvtIO.Internal;
 /// <summary>Keeps element parameters in scratch during model construction and export.</summary>
 internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 {
-    private const int DefinitionLimit = 4096;
+    // A large model can hold several times 4 096 definitions. A definition past the limit writes its names into every
+    // list that holds it and reads them back as new strings, so the limit stays well above that.
+    private const int DefinitionLimit = 65536;
+    private const int DefinitionSlotCount = 16384;
 
     private const int TextLimit = 4096;
     private const int TextLengthLimit = 512;
@@ -77,7 +80,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
     internal long SavedTextBytes { get; private set; }
     private readonly Dictionary<(int Id, string? Name, string? BuiltIn), int> definitionIds = new();
     private readonly List<Parameter.DefinitionData> definitions = new();
-    private readonly int[] definitionSlots = new int[DefinitionLimit];
+    private readonly int[] definitionSlots = new int[DefinitionSlotCount];
     private PartitionChunks.Chunk? cached;
     private Parameter[]? cachedParameters;
 
