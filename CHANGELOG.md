@@ -415,6 +415,9 @@ API between minor releases.
   through them. The faces are the same when they are read.
 - Hold one instance of each format option that the units elements of a model hold, instead of a copy in each. A model
   with many loaded families holds much the same options in the units element of every family.
+- Hold the stored fields that the parameter-list rules read as one array of numbers in each element, instead of a
+  dictionary of its own. A large model kept one of these dictionaries in many of its elements after it was read, and every
+  full collection of the heap in the browser went through them. The fields and their values are the same.
 
 ### Fixed
 

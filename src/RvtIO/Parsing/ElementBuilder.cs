@@ -10,10 +10,6 @@ namespace RvtIO.Parsing;
 
 internal static partial class ElementBuilder
 {
-    private static readonly FrozenDictionary<string, int> ListFactFieldOrder =
-        TfBlockDeserializer.ListFactFieldKeys.Select((key, index) => (key, index))
-            .ToFrozenDictionary(pair => pair.key, pair => pair.index, StringComparer.Ordinal);
-
     internal enum GeometryDetail { Fine, Coarse, Medium, CoarseQuantities }
 
     private static void AttachGRepGeometry(Element element, GRepData source, ParsingState state)
@@ -4314,7 +4310,7 @@ internal static partial class ElementBuilder
             const string extraHostPrefix = "m_extraHostIds@", explicitHostPrefix = "m_explicitHostIds@";
             foreach (var field in np.Fields)
             {
-                if (ListFactFieldOrder.TryGetValue(field.Key, out int ordinal)
+                if (NativeListFieldValues.TryGetOrdinal(field.Key, out int ordinal)
                     && (familyInstanceRecord || !field.Key.StartsWith("37:", StringComparison.Ordinal)))
                     nativeFieldRows.Add(ordinal);
                 else if (field.Key.StartsWith("m_e", StringComparison.Ordinal))
@@ -4323,11 +4319,12 @@ internal static partial class ElementBuilder
                     else if (field.Key.StartsWith(explicitHostPrefix, StringComparison.Ordinal)) (explicitHosts ??= new()).Add(field);
                 }
             }
-            nativeFieldRows.Sort();
-            foreach (int ordinal in nativeFieldRows)
+            if (nativeFieldRows.Count > 0)
             {
-                string key = TfBlockDeserializer.ListFactFieldKeys[ordinal];
-                (e.NativeListFields ??= new())[key] = np.Fields[key];
+                var listFields = nativeFieldRows.Select(ordinal => TfBlockDeserializer.ListFactFieldKeys[ordinal])
+                    .Select(key => KeyValuePair.Create(key, np.Fields[key]));
+                // a repeated pass keeps the fields of the earlier one that it does not give again
+                e.NativeListFields = e.NativeListFields is { } earlier ? earlier.With(listFields) : new(listFields);
             }
             foreach (string key in TfBlockDeserializer.RoomRuleFieldKeys)
             {
