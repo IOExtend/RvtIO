@@ -371,6 +371,12 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, double>? ViewAmbientFractions { get; set; }
         internal IReadOnlySet<int>? UnshadedHiddenLineViews { get; set; }
         internal IReadOnlyDictionary<int, int>? ViewHiddenLineModes { get; set; }
+        /// <summary>The document's MEP hidden-line settings (Mechanical Settings, Hidden Line): whether the parts of ducts
+        /// and pipes that other services hide are drawn, the line style (a subcategory id) they are drawn with, and the
+        /// gaps in feet. Null when the file holds no single such record.</summary>
+        internal MepHiddenLineSettings? MepHiddenLines { get; set; }
+        internal sealed record MepHiddenLineSettings(bool Draw, int LineStyleId, double InsideGap, double OutsideGap,
+            double SingleLineGap);
         internal IReadOnlySet<int>? OpaqueViewsWithSurfacePatterns { get; set; }
         /// <summary>Section-based detail views identified by the saved section view kind.</summary>
         internal IReadOnlySet<int>? DetailSectionViews { get; set; }

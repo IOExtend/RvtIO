@@ -812,6 +812,15 @@ same side; where the surface turns away from the view the joint is its silhouett
 seen from follows from its winding, corrected where the file winds one half the other way round. These
 lines are hidden where they pass behind other faces, by their depth along the line. A family that
 reaches past the far clip of the view is not outlined.
+A section or elevation of the Mechanical, Electrical or Plumbing discipline whose Show Hidden Lines is
+By Discipline or All draws hidden lines where the document's Mechanical Settings turn them on
+(`MEPHiddenLineSettingsElem`, class 2391: `m_drawHiddenLine`, `m_lineStyleId`). The edges and family
+lines of ducts, flexible ducts, duct fittings, accessories and air terminals, pipes, flexible pipes,
+pipe fittings and accessories are drawn with the projection style of that line style where only faces
+of another element of these categories hide them; where any other face, a stair or furniture in front
+of them too, hides them they stay hidden. A facet edge without a depth along it, which is kept or
+hidden by what is in front of its middle, never becomes a hidden line. The inside,
+outside and single-line gaps of the settings are read but not drawn, and plans draw no such lines yet.
 Visible HVAC zones use sections of their saved spaces. Coarse elevations use rectangular space
 sections. Fine sections also follow closed outlines with horizontal and vertical sides, including
 steps between floors or ceilings. A unique matching room-bounding wall can set a vertical side at

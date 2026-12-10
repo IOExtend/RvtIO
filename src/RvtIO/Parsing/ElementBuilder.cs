@@ -3787,6 +3787,27 @@ internal static partial class ElementBuilder
     internal static int? StoredGroupMembership(ushort rootClass, TfBlockDeserializer.NativeParams np)
         => rootClass != 1322 && np.Fields.TryGetValue("422:m_groupId", out int groupId) && groupId > 0 ? groupId : null;
 
+    /// <summary>The MEP hidden-line settings of the document, from its one MEPHiddenLineSettingsElem record (class
+    /// 2391). Null when there is no such record or more than one, or when a field is missing or out of range.</summary>
+    internal static RevitFileInfo.MepHiddenLineSettings? MepHiddenLineSettings(
+        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams)
+    {
+        var records = nativeParams.Where(entry => entry.Value.Fields.GetValueOrDefault("m_id") == (int)entry.Key
+                && entry.Value.Fields.ContainsKey("2391:m_drawHiddenLine"))
+            .Select(entry => entry.Value).Take(2).ToArray();
+        return records is [var record]
+            && record.Fields["2391:m_drawHiddenLine"] is (0 or 1) and int draw
+            && record.Fields.TryGetValue("2391:m_lineStyleId", out int lineStyle)
+            && Gap("2391:m_insideGap") is double insideGap
+            && Gap("2391:m_outsideGap") is double outsideGap
+            && Gap("2391:m_singleLineGap") is double singleLineGap
+            ? new(draw == 1, lineStyle, insideGap, outsideGap, singleLineGap)
+            : null;
+
+        double? Gap(string key) => records[0].CapturedDoubleFields?.TryGetValue(key, out double gap) == true
+            && double.IsFinite(gap) && gap >= 0 ? gap : null;
+    }
+
     /// <summary>
     /// Apply the native parameter stores (schema-deserialized Element m_pParamValueSet* containers)
     /// - the file's authoritative stored params.
@@ -6681,6 +6702,7 @@ internal static partial class ElementBuilder
             if (halftoneSettings is [var settings] && settings.GetValueOrDefault("2140:m_bApplyHalftone") == 1
                 && settings.GetValueOrDefault("2140:m_halftoneBrightness", -1) is >= 0 and <= 100 and int brightness)
                 rvtInfo.HalftoneUnderlay = (brightness, settings.GetValueOrDefault("2140:m_penNumber", -1));
+            rvtInfo.MepHiddenLines = MepHiddenLineSettings(state.NativeParams);
             var opaqueViews = state.NativeParams.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
                     && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 2

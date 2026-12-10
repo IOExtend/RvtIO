@@ -454,6 +454,8 @@ internal static partial class TfBlockDeserializer
         "2251:m_elevationSymbolId", "2251:m_shape", "2251:m_ahAngleDouble", "2251:m_ahFilled",
         "1763:first", "1724:m_masterSymId",
         "4108:m_surfaces", "4108:m_transparency", "4108:m_edges", "4108:m_bShowSurfacePatterns", "4108:m_showHiddenLinesVal",
+        // The MEP hidden-line settings of the document (ElementBuilder, RevitFileInfo.MepHiddenLines).
+        "2391:m_drawHiddenLine", "2391:m_lineStyleId", "2391:m_insideGap", "2391:m_outsideGap", "2391:m_singleLineGap",
         "2140:m_halftoneBrightness", "2140:m_bApplyHalftone", "2140:m_penNumber",
         "4107:m_hlr", "4107:m_lighting",
         "4103:m_type", "4103:m_backgroundColor", "4103:m_skyColor", "4103:m_groundColor",
