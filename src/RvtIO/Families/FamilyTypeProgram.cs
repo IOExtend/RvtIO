@@ -113,6 +113,7 @@ internal static class FamilyTypeProgram
             {
                 json.WriteStartObject();
                 Values("values", read.Where(values.ContainsKey).Select(id => KeyValuePair.Create(id, values[id])));
+                if (prepared.MovedPlane(values) is { } moved) Refusal(moved);
                 json.WriteStartObject("nested");
                 foreach (var placement in model.Placements)
                 {

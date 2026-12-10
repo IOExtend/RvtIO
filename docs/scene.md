@@ -125,7 +125,9 @@ its plane (each surface is cut into 18 facets; a revolution of an arc or a part 
 and of combinations of such forms (without voids, drawn as the faces of their members, whole, and the trimmed faces the file
 stores for the joined shape compared by their box only; with voids, drawn as the solid members joined less the void members,
 and their flat faces and openings compared with the stored ones), and of instances of a family loaded into it (each solved from the document of the loaded
-family with the values its associations take from the type, and placed by the origin and basis of the instance),
+family with the values its associations take from the type, and placed by the origin and basis of the instance; a reference
+plane of an instance that a dimension measures and that misses its origin stays as far from it as in the saved type, so a type
+that gives the instance other values is not computed),
 placed by reference planes, dimensions, radius and diameter dimensions, alignments and joined sketch lines the reader
 recognizes, with no cuts but those of a combination, and no formula on a parameter that moves the shape, and only when what
 is computed for the saved type is what the file stores for it. A control icon (the arrow that flips a form) of the family

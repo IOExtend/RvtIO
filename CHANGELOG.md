@@ -21,6 +21,13 @@ API between minor releases.
   Any other dimension to a connector, including one to a connector on a face or on an edge loop, is refused as before. A
   connector or hidden model text placed this way that is older than the centre or origin plane holding the plane it is
   placed on would hold that plane instead: a type that moves that plane is refused as `unverified-anchor`.
+- The types of a family no longer refuse a dimension or alignment to a reference plane of an instance of a loaded family
+  that misses the point the instance stands at. The plane stays as far from that point as the saved type has it, which is
+  where it is while the instance is given what the saved type gives it. A type that gives the instance another value
+  through its associations or those of its symbols, its type among them, is refused as before
+  (`unsupported-construct`), whether or not it shows the instance. Where some type gives one of those a value that is
+  neither a number nor the same text in every type, and the types do not store it alike, which types give the instance
+  the same is not known: every type is refused as before. The page computes the same.
 - The types of a family no longer refuse an unlabelled, unlocked dimension of one segment with the flags 140 that the
   family's dimension manager does not compute from others: as a labelled one, it is a length, since one segment has nothing
   to be equal to, and it holds what any unlocked length holds.

@@ -116,6 +116,7 @@ internal static class FamilyModelBuilder
         private readonly List<(List<int> Nodes, int Oldest)> _stays = [];
         // Those of the profiles of loaded families, laid into the model (see Lay); the sweep holds each.
         private readonly List<FamilyStay> _laidStays = [];
+        private readonly Dictionary<int, FamilyHeldPlane> _heldPlanes = [];
 
         /// <summary>The normal of the plane of the path of a sweep, the leg its profile is drawn on, and the way each leg runs.
         /// A leg is a line of the path (<c>Legs</c> is the index of its curve) or, where an arc starts or ends the path or follows
@@ -560,6 +561,8 @@ internal static class FamilyModelBuilder
                     new Dictionary<int, int[]>(), new Dictionary<int, int[]>(), new Dictionary<int, int>())],
             });
             if (model == null) throw Failed(refusal!);
+            // The host does not tell the instances of the family what its types give them.
+            if (model.HeldPlanes is [var held, ..]) throw Unsupported(held.Detail);
             // A formula of the family is not computed. What the host drives is what the host gives, whatever formula the family has
             // for it (its other parameters follow); a length the host does not drive may follow what it drives, and of several it
             // drives a formula may tie one to another.
@@ -1135,17 +1138,31 @@ internal static class FamilyModelBuilder
         }
 
         /// <summary>The coordinate along <paramref name="axis"/> of a plane of the symbol of an instance, which is the coordinate
-        /// of the point the instance stands at when the plane goes through it: where a plane that does not goes depends on the
-        /// parameters of the family it is of.</summary>
+        /// of the point the instance stands at when the plane goes through it. Where a plane that does not goes depends on the
+        /// parameters of the family it is of: it stands as far from that point as the saved type has it, in the types that give
+        /// the instance what the saved type does (see <see cref="FamilyHeldPlane"/>).</summary>
         private int OnInstance(FamilyInstanceRecord instance, FamilyReference reference, int axis, int source)
         {
             CheckInstance(instance);
             if (reference.SubTag != -1 || !_symbols[instance.SymbolId].Planes.TryGetValue(reference.GeometryTag, out var plane))
                 throw Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {instance.Id}");
             double[] normal = [.. Enumerable.Range(0, 3).Select(row => Enumerable.Range(0, 3).Sum(column => plane.Normal[column] * instance.Basis[column][row]))];
-            if (AxisOf(normal) != axis || !(Math.Abs(Enumerable.Range(0, 3).Sum(i => plane.Normal[i] * plane.Origin[i])) <= Tolerance))
-                throw Unsupported($"plane {reference.GeometryTag} of instance {instance.Id} measured by {source}");
-            return OriginNode(instance, axis);
+            string what = $"plane {reference.GeometryTag} of instance {instance.Id} measured by {source}";
+            if (AxisOf(normal) != axis) throw Unsupported(what);
+            int origin = OriginNode(instance, axis);
+            // The stand is a turn or a reflection, so the plane is as far from the point along its turned normal as in the symbol.
+            double distance = Enumerable.Range(0, 3).Sum(i => plane.Normal[i] * plane.Origin[i]);
+            if (Math.Abs(distance) <= Tolerance) return origin;
+            double offset = normal[axis] * distance;
+            int node = Keyed(("instance plane", instance.Id, reference.GeometryTag, axis), instance.Origin[axis] + offset, instance.Id);
+            _equations.Add(new([(node, 1), (origin, -1)], null, 1, offset, instance.Id, false));
+            if (!_heldPlanes.ContainsKey(instance.Id))
+                _heldPlanes.Add(instance.Id, new(instance.Id, [.. records.Associations
+                    .Where(association => association.ElementId == instance.Id
+                        && association.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM)
+                    .Concat(new[] { instance.SymbolId, instance.MasterSymbolId }.Distinct().SelectMany(id => _symbols[id].Associations))
+                    .Select(association => association.FamilyParameterId).Distinct().Order()], what));
+            return Root(node);
         }
 
         /// <summary>The coordinate along <paramref name="axis"/> of the point an instance stands at. An instance on a work plane
@@ -2204,6 +2221,7 @@ internal static class FamilyModelBuilder
                     Variable(end.CentreV), Variable(end.Radius), end.Angle, end.Source))],
                 Stays = [.. _stays.Select(stay => new FamilyStay([.. stay.Nodes.Concat(Shaping(stay.Nodes)).Select(Variable).Distinct().Order()],
                     stay.Oldest)), .. _laidStays],
+                HeldPlanes = [.. _heldPlanes.Values.OrderBy(plane => plane.InstanceId)],
             };
 
             // The arc a path turns through and the arcs at its corners are placed from the corners: what else they reach in the

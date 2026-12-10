@@ -276,6 +276,7 @@ public static class ElementMeshes
     {
         var model = prepared.Model!;
         RvtFamilyTypeMeshes Refused(string code, long id) => new(null, new(code, id.ToString(CultureInfo.InvariantCulture)));
+        if (prepared.MovedPlane(values) is { } movedPlane) return new(null, movedPlane);
         foreach (long visibility in model.Extrusions.Select(extrusion => extrusion.VisibilityParameterId)
             .Concat(model.Revolutions.Select(revolution => revolution.VisibilityParameterId))
             .Concat(model.Sweeps.Select(sweep => sweep.VisibilityParameterId))
@@ -529,6 +530,15 @@ public static class ElementMeshes
         return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null) { Carried = carried };
     }
 
+    /// <summary>The first plane held as saved (<see cref="FamilyHeldPlane"/>) one of whose inputs the numbers of the types do not
+    /// tell apart, as the refusal of the family; or null.</summary>
+    internal static RvtFamilyRefusal? UntoldHeldPlane(FamilyModel model, RvtFamilyTypes types)
+    {
+        var numbers = types.Types.Select(ValuesOf).ToList();
+        return model.HeldPlanes.FirstOrDefault(plane => plane.Inputs.Any(input => !FamilyNested.TellsApart(types, numbers, input)))
+            is { } held ? new("unsupported-construct", held.Detail) : null;
+    }
+
     /// <summary>The model of a family, once its saved state is reproduced, or why it has none.</summary>
     private static FamilyPreparation Modelled(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
@@ -539,6 +549,7 @@ public static class ElementMeshes
         if (family.Records is not { } records) return No("unrecognized-reference", "the records of the family");
         var (model, refusal) = FamilyModelBuilder.Build(records);
         if (model == null) return No(refusal!.Code, refusal.Detail);
+        if (UntoldHeldPlane(model, types) is { } untold) return No(untold.Code, untold.Detail);
 
         // The forms of the model are those the saved type lists, and its values show and hide them as the file does. The members
         // of a combination are not listed: the combination is.
@@ -562,7 +573,10 @@ public static class ElementMeshes
         var (cut, matched, mismatch) = FamilySavedState.Reproduce(model, saved, MaterialIn(saved), storedFaces);
         if (cut == null) return No(mismatch!.Code, mismatch.Detail);
         model = cut;
-        var preparation = new FamilyPreparation(model, matched!, listed.Select(item => item.Element.Id).ToArray(), null);
+        var preparation = new FamilyPreparation(model, matched!, listed.Select(item => item.Element.Id).ToArray(), null)
+        {
+            SavedValues = saved,
+        };
         return model.Placements.Count == 0 ? preparation : PrepareInstances(document, family, types, preparation, storedFaces);
     }
 

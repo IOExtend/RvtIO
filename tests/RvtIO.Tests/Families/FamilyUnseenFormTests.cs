@@ -208,6 +208,31 @@ public class FamilyUnseenFormTests
         Assert.Equal([Unseen], shape!.Model.UnseenExtrusions.Select(extrusion => extrusion.ElementId));
     }
 
+    // A loaded family that measures to a plane of an instance of its own that misses its origin holds it where its own saved
+    // type has it, which the host does not say it gives that instance: it is not computed, even though no type shows the
+    // instance. A parameter reaches the instance, so the dimension is not one that only places it.
+    [Fact]
+    public void ALoadedFamilyThatHoldsAPlaneOfAnInstanceOfItsOwnIsRefused()
+    {
+        var records = With();
+        records = records with
+        {
+            Instances = [new FamilyInstanceRecord(60, 61, 61, [1, 0.25, 2], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], -1)],
+            Symbols = [new FamilySymbolRecord(61, 999, [], new Dictionary<int, FamilyLocalPlane> { [2] = new([0.5, 0, 0], [1, 0, 0]) })],
+            Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(62, 0, (3, 0, -1), (60, 2, -1))],
+            Associations = [.. records.Associations, new(60, 555, 103)],
+        };
+        var info = Saved(records, Type(3, 2));
+        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long>()), info.Family!,
+            new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>(), []));
+
+        var (shape, refusal) = FamilyNested.Prepare(nested, info);
+
+        Assert.Null(shape);
+        Assert.Equal(("unsupported-construct", "nested family 5: revolutions, sweeps, combinations or instances of its own"),
+            (refusal?.Code, refusal?.Detail));
+    }
+
     private static double[] Stored(FamilyModel model) => [.. model.Variables.Select(variable => variable.Stored)];
 
     private static RvtFamilyType Type(double width, double height) => new($"{width} by {height}",

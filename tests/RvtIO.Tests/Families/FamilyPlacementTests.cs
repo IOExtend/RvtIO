@@ -1,4 +1,5 @@
 using RvtIO.Families;
+using RvtIO.Model;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -14,8 +15,19 @@ public class FamilyPlacementTests
     private static FamilySymbolRecord Planes() => new(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>
     {
         [1] = new([0, 0, 0], [1, 0, 0]), [2] = new([0.5, 0, 0], [1, 0, 0]), [3] = new([0, 0, 0], [0, 1, 0]),
-        [4] = new([0, 0, 0], [0, 0, 1]),
+        [4] = new([0, 0, 0], [0, 0, 1]), [5] = new([0, 0.5, 0], [0, 1, 0]),
     });
+
+    // The stands an instance may have, each row the image of an axis of its symbol.
+    private static double[][] Stand(string name) => name switch
+    {
+        "identity" => Identity,
+        "half turn" => [[-1, 0, 0], [0, -1, 0], [0, 0, 1]],
+        "quarter turn" => [[0, 1, 0], [-1, 0, 0], [0, 0, 1]],
+        "quarter turn back" => [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+        "quarter turn mirrored" => [[0, 1, 0], [-1, 0, 0], [0, 0, -1]],
+        _ => throw new ArgumentException(name),
+    };
 
     // The box of SyntheticFamily with an instance of a symbol at (1.5, 0.25, 2), where its right side and top stand.
     private static FamilyRecords WithInstance(FamilyRecords records, FamilyDimensionRecord? alignment = null,
@@ -108,12 +120,79 @@ public class FamilyPlacementTests
             "unrecognized-reference", "62");
     }
 
-    // A plane at a distance from the origin stands where the family it is of puts it, and that depends on its parameters.
-    [Fact]
-    public void APlaneAtADistanceFromTheOriginIsRefused()
+    // A plane at a distance from the origin stands where the family it is of puts it, which is where the saved type has it as
+    // long as the instance is given what the saved type gives it: the parameters of the host its own follow (here 103 through
+    // the instance and 104 through the symbol), not what shows it (105). The plane of tag 2 is half a foot from the origin, so
+    // the origin stands that much inside the right side it is aligned to; turned half round, that much outside. The plane of tag
+    // 5 is half a foot from the origin along the second axis of the symbol, which a quarter turn lays along the first of the
+    // family, the way it turns; a mirror across the level does not change that.
+    [Theory]
+    [InlineData("identity", 2, 1.0, 3.5)]
+    [InlineData("half turn", 2, 2.0, 4.5)]
+    [InlineData("quarter turn", 5, 2.0, 4.5)]
+    [InlineData("quarter turn back", 5, 1.0, 3.5)]
+    [InlineData("quarter turn mirrored", 5, 2.0, 4.5)]
+    public void APlaneAtADistanceFromTheOriginStandsAsFarFromItAsSaved(string stand, int tag, double stored, double wide)
     {
-        AssertRefused(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 2, -1))),
-            "unsupported-construct", "62");
+        var model = Built(Held(stand, tag, stored));
+
+        var placement = Assert.Single(model.Placements);
+        Assert.Equal(stored, Solved(model, width: 3)[placement.Origin[0]], 1e-9);
+        Assert.Equal(wide, Solved(model, width: 8)[placement.Origin[0]], 1e-9);
+        var held = Assert.Single(model.HeldPlanes);
+        Assert.Equal(Instance, held.InstanceId);
+        Assert.Equal([103L, 104L], held.Inputs);
+        Assert.Equal($"plane {tag} of instance 60 measured by 62", held.Detail);
+    }
+
+    // The box with the instance standing so that its plane of tag <paramref name="tag"/> is on the right side, and parameters
+    // of the host its own follow: 103 through the instance and 104 through the symbol, and 105 that shows it.
+    private static FamilyRecords Held(string stand = "identity", int tag = 2, double stored = 1)
+    {
+        var records = WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, tag, -1)),
+            new FamilyInstanceRecord(Instance, Symbol, Symbol, [stored, 0.25, 2], Stand(stand), -1, Shown: true));
+        return records with
+        {
+            Associations = [.. records.Associations, new(Instance, 555, 103),
+                new(Instance, (long)RvtIO.BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 105)],
+            Symbols = [Planes() with { Associations = [new(Symbol, 556, 104)] }],
+        };
+    }
+
+    private static RvtFamilyType Type(string name, params (long Id, StorageType Storage, object? Value)[] values) =>
+        new(name, [.. values.Select(value => new Parameter { Id = (int)value.Id, StorageType = value.Storage, Value = value.Value })]);
+
+    // The types are told apart by their numbers. An input of a held plane that a type gives no number, such as one whose
+    // definition is not read, could give the instance another value unseen: the family is refused, unless every type stores
+    // the same for it or gives it the same text.
+    [Theory]
+    [InlineData(StorageType.Double, false, true)]
+    [InlineData(StorageType.None, false, false)]
+    [InlineData(StorageType.None, true, true)]
+    [InlineData(StorageType.String, false, true)]
+    public void AnInputOfAHeldPlaneThatNoNumberTellsApartRefusesTheFamily(StorageType storage, bool alike, bool computed)
+    {
+        var model = Built(Held());
+        object? Given(int type) => storage switch { StorageType.Double => (double)type, StorageType.String => "the same", _ => null };
+        var types = new RvtFamilyTypes(0, [.. Enumerable.Range(1, 2)
+            .Select(i => Type($"type {i}", (103, storage, Given(i)), (104, StorageType.Double, 1.0)))])
+        {
+            StoredAlike = alike ? new HashSet<long> { 103 } : new HashSet<long>(),
+        };
+
+        var refusal = RvtIO.Meshes.ElementMeshes.UntoldHeldPlane(model, types);
+
+        Assert.Equal(computed ? "" : "unsupported-construct plane 2 of instance 60 measured by 62",
+            refusal == null ? "" : $"{refusal.Code} {refusal.Detail}");
+    }
+
+    // A plane through the origin is the origin in any type: it holds nothing.
+    [Fact]
+    public void APlaneThroughTheOriginHoldsNothing()
+    {
+        var model = Built(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 1, -1))));
+
+        Assert.Empty(model.HeldPlanes);
     }
 
     [Fact]

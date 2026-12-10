@@ -45,7 +45,8 @@ internal static class FamilyNested
         if (hidden.Count > 0) return No("unsupported-construct", "forms that a parameter hides");
         var (model, refusal) = FamilyModelBuilder.Build(records);
         if (model == null) return No(refusal!.Code, refusal.Detail);
-        if (model.Revolutions.Count > 0 || model.Sweeps.Count > 0 || model.Combinations.Count > 0 || model.Placements.Count > 0)
+        if (model.Revolutions.Count > 0 || model.Sweeps.Count > 0 || model.Combinations.Count > 0 || model.Placements.Count > 0
+            || model.HeldPlanes.Count > 0)
             return No("unsupported-construct", "revolutions, sweeps, combinations or instances of its own");
         if (model.Extrusions.Any(extrusion => extrusion.VisibilityParameterId != null || extrusion.MaterialParameterId != null))
             return No("unsupported-construct", "forms with a visibility or a material parameter");
@@ -161,15 +162,21 @@ internal static class FamilyNested
         foreach (var association in AssociationsOf(placement, host))
         {
             long parameter = association.FamilyParameterId;
-            // The types are compared by their numbers. A text that is the same in all of them, or any value they store alike,
-            // gives each the same; any other parameter without a number in some type could differ between them unseen.
-            var texts = types.Types.Select(type => type.Parameters.FirstOrDefault(item => item.Id == parameter)
-                is { StorageType: StorageType.String } text ? text.Value as string ?? "" : null).Distinct().ToList();
-            if (texts is not [not null] && !types.StoredAlike.Contains(parameter)
-                && !numbers.All(values => values.ContainsKey(parameter))) return null;
+            if (!TellsApart(types, numbers, parameter)) return null;
             inputs[parameter] = saved.TryGetValue(parameter, out double value) ? value : null;
         }
         return new CarriedInstance(held, inputs, why);
+    }
+
+    /// <summary>Whether the numbers of the types (<paramref name="numbers"/>, as <see cref="ElementMeshes.ValuesOf"/> gives them)
+    /// tell which of them give <paramref name="parameter"/> the same value. A text that is the same in all of them, or any value
+    /// they store alike, gives each the same; any other parameter without a number in some type could differ between them
+    /// unseen.</summary>
+    internal static bool TellsApart(RvtFamilyTypes types, IReadOnlyList<IReadOnlyDictionary<long, double>> numbers, long parameter)
+    {
+        var texts = types.Types.Select(type => type.Parameters.FirstOrDefault(item => item.Id == parameter)
+            is { StorageType: StorageType.String } text ? text.Value as string ?? "" : null).Distinct().ToList();
+        return texts is [not null] || types.StoredAlike.Contains(parameter) || numbers.All(values => values.ContainsKey(parameter));
     }
 
     /// <summary>The forms hidden in the type of the loaded family that is named as the symbol <paramref name="symbolId"/> of the

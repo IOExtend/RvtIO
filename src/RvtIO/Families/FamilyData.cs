@@ -70,6 +70,19 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
 
     /// <summary>The placed instances of loaded families that are taken as the file stores them, by element.</summary>
     public IReadOnlyDictionary<int, CarriedInstance>? Carried { get; init; }
+
+    /// <summary>The values of the saved type, which a type gives the instances whose planes the model holds as saved
+    /// (<see cref="FamilyModel.HeldPlanes"/>) or is refused; null for a model that holds no such plane.</summary>
+    public IReadOnlyDictionary<long, double>? SavedValues { get; init; }
+
+    /// <summary>The plane held as saved (<see cref="FamilyHeldPlane"/>) that the values of a type move, as the refusal of the
+    /// type; null when they move none.</summary>
+    public RvtFamilyRefusal? MovedPlane(IReadOnlyDictionary<long, double> values)
+    {
+        static double? Of(IReadOnlyDictionary<long, double> numbers, long id) => numbers.TryGetValue(id, out double value) ? value : null;
+        return Model?.HeldPlanes.FirstOrDefault(plane => plane.Inputs.Any(input => Of(values, input) != Of(SavedValues!, input)))
+            is { } moved ? new("unsupported-construct", moved.Detail) : null;
+    }
 }
 
 /// <summary>What the file records about one element, for the shape of the family at its saved type in a 3D view at the Fine

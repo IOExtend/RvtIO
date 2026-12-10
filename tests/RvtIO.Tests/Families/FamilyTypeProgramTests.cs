@@ -37,12 +37,14 @@ public class FamilyTypeProgramTests
     // FamilyTypeProgram writes it and family_types.js reads it, and the comparisons below see its loss only in a family that
     // uses it.
     [Theory]
-    [InlineData(typeof(FamilyPreparation), "Carried Elements Faces Model Nested Refusal")]
+    // The saved values tell a type that moves a plane of an instance (FamilyHeldPlane); C# writes that refusal for each type.
+    [InlineData(typeof(FamilyPreparation), "Carried Elements Faces Model Nested Refusal SavedValues")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
     [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Why")]
-    // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations.
+    // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
+    // instances held as saved are checked in C#, which writes the refusal of each type that moves one.
     [InlineData(typeof(FamilyModel),
-        "ArcEnds Combinations Equations Extrusions Placements Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
+        "ArcEnds Combinations Equations Extrusions HeldPlanes Placements Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]
     [InlineData(typeof(FamilyStay), "ElementId Variables")]
     [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingSteps Steps Turn VisibilityParameterId")]
@@ -429,6 +431,32 @@ public class FamilyTypeProgramTests
             [(Width, 3), (Height, 2), (Apron, 0)], [(Width, 3), (Height, 2), (Apron, -0.5)]);
 
         Assert.Equal(["", "", "degenerate-geometry"], codes);
+    }
+
+    // A plane of an instance that misses the point the instance stands at stays as far from it as in the saved type, which holds
+    // while a type gives the instance what the saved type does. One that gives it another number, or none, is refused, here
+    // although no type shows the instance: what is aligned to its plane goes where the plane goes.
+    [SkippableFact]
+    public void APlaneOfAnInstanceHeldAsSavedRefusesATypeThatChangesTheInstanceAsInCSharp()
+    {
+        const long Given = 103;
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(62, 0, (3, 0, -1), (60, 2, -1))],
+            Instances = [new FamilyInstanceRecord(60, 61, 61, [1, 0.25, 2], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], -1)],
+            Symbols = [new FamilySymbolRecord(61, 999, [], new Dictionary<int, FamilyLocalPlane> { [2] = new([0.5, 0, 0], [1, 0, 0]) })],
+            Associations = [.. leaf.Associations, new(60, 555, Given)],
+        };
+        var prepared = Prepared(Model(records)) with
+        {
+            SavedValues = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Given] = 1 },
+        };
+
+        var codes = AssertSame(prepared, [(Width, 3), (Height, 2), (Given, 1)], [(Width, 5), (Height, 4), (Given, 1)],
+            [(Width, 3), (Height, 2), (Given, 2)], [(Width, 3), (Height, 2)]);
+
+        Assert.Equal(["", "", "unsupported-construct", "unsupported-construct"], codes);
     }
 
     // The width of a box whose X group nothing of a checked kind holds is also locked at the saved one: another width contradicts

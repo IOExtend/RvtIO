@@ -232,6 +232,27 @@ public class FamilyLoadedProfileTests
         AssertRefused(Swept(profile), "unsupported-construct", "association -1006205 of element 41");
     }
 
+    // A plane of an instance in the profile family that misses its origin stays where the family's saved type has it, which
+    // the host does not say it gives that instance. A parameter reaches the instance and the side it is aligned to moves, so
+    // the alignment is not one that only places it.
+    [Fact]
+    public void AProfileThatHoldsAPlaneOfAnInstanceOfItsOwnIsRefused()
+    {
+        var profile = Rectangle();
+        profile = profile with
+        {
+            Records = profile.Records with
+            {
+                Instances = [new FamilyInstanceRecord(60, 61, 61, [-0.35, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], -1)],
+                Symbols = [new FamilySymbolRecord(61, 999, [], new Dictionary<int, FamilyLocalPlane> { [2] = new([0.5, 0, 0], [1, 0, 0]) })],
+                Dimensions = [.. profile.Records.Dimensions, SyntheticFamily.Alignment(62, 0, (42, 0, -1), (60, 2, -1))],
+                Associations = [.. profile.Records.Associations, new(60, 555, 203)],
+            },
+        };
+
+        AssertRefused(Swept(profile), "unsupported-construct", "plane 2 of instance 60 measured by 62");
+    }
+
     [Theory]
     [InlineData(Inside)]     // the host drives what a formula of the profile gives
     [InlineData(Thickness)] // a formula that may follow what the host drives
