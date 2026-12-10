@@ -3,7 +3,8 @@ namespace RvtIO.Families;
 /// <summary>A coordinate of the family along one axis, in feet; an anchored one keeps its stored value.</summary>
 internal readonly record struct FamilyVariable(double Stored, bool Anchored);
 
-internal readonly record struct FamilyTerm(int Variable, int Coefficient);
+/// <summary>A variable and how many of it a relation counts: a whole number, or the slope at which an angle holds a slanted line.</summary>
+internal readonly record struct FamilyTerm(int Variable, double Coefficient);
 
 /// <summary>
 /// Σ Coefficient·variable = <c>Sign</c>·the value of <c>ParameterId</c> when it is set, otherwise <c>Constant</c>.

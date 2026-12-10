@@ -284,6 +284,130 @@ public class FamilyModelBuilderTests
             Constraints = [new(40, "VarSketchPPConstrObj"), new(40, "VarSketchHorVerConstrObj", 41)],
         };
 
+    private const long Depth = 102, AngleParameter = 103;
+
+    /// <summary>The <see cref="Trapezoid"/> with a labelled depth, whose slanted side an angle to <paramref name="plane"/> holds
+    /// in place of the length from the right plane to its upper end (or as well as it, with <paramref name="length"/>). The
+    /// side runs half a foot to the left for each foot to the back: the file draws it at atan 2 from the front plane and the
+    /// front side, and at atan 0.5 from the right plane and the left side. A <paramref name="second"/> angle to another of
+    /// them holds it as well; <paramref name="reversed"/> draws the side from its upper end.</summary>
+    internal static FamilyRecords SlopedTrapezoid(long depth, long segmentFlags, int plane = 5, double? value = null,
+        bool length = false, long parameter = -1, int? second = null, bool reversed = false, long? secondFlags = null)
+    {
+        var records = (length ? Trapezoid() : Trapezoid().Without(36)).Without(23)
+            .Add(SyntheticFamily.Linear(23, 1, 8, [(5, 0, -1), (6, 0, -1)], [0], [depth], [1]));
+        if (reversed) records = Reversed(records, 42);
+        FamilyAngularDimension Angle(int id, int other, double? angle, long flags) =>
+            new(id, [new(42, 0, -1), new(other, 0, -1)], parameter, angle ?? DrawnAngle(other), 12, flags, false);
+        return records with
+        {
+            AngularDimensions = second is int other
+                ? [Angle(37, plane, value, segmentFlags), Angle(38, other, null, secondFlags ?? segmentFlags)]
+                : [Angle(37, plane, value, segmentFlags)],
+            Referrers =
+            [
+                .. records.Referrers, new(37, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 42),
+                .. second is null ? [] : new FamilyReferrer[] { new(38, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 42) },
+            ],
+        };
+    }
+
+    private static double DrawnAngle(int other) => other is 3 or 44 ? Math.Atan(0.5) : Math.Atan(2);
+
+    // The same family with a line drawn the other way: the joints and the profile name its other ends.
+    private static FamilyRecords Reversed(FamilyRecords records, int id) =>
+        records.WithLine(id, line => line with { Start = line.End, End = line.Start }) with
+        {
+            Joints = [.. records.Joints.Select(joint => joint with
+            {
+                End = joint.LineId == id ? 1 - joint.End : joint.End,
+                OtherEnd = joint.OtherLineId == id ? 1 - joint.OtherEnd : joint.OtherEnd,
+            })],
+            Extrusions = [.. records.Extrusions.Select(extrusion => extrusion with
+            {
+                ProfileCurves = extrusion.ProfileCurves.ToDictionary(pair => pair.Key,
+                    pair => pair.Value.LineId == id ? pair.Value with { Reversed = !pair.Value.Reversed } : pair.Value),
+            })],
+        };
+
+    private static List<(double X, double Y)> Corners(FamilyRecords records, double width, double depth)
+    {
+        var model = Model(records);
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = width, [Height] = 2, [Depth] = depth });
+        Assert.Null(solution.Refusal);
+        return [.. Assert.Single(model.Extrusions).Loops[0]
+            .Select(v => (Math.Round(solution.Positions![v.X], 9), Math.Round(solution.Positions[v.Y], 9)))];
+    }
+
+    // An unlabelled angle keeps the slope the file draws the side at, measured from either plane or from a side along an axis,
+    // from either side of it, and whichever way the side is drawn; unlocked, it holds the upper end that nothing else holds.
+    // Twice as deep, the side goes twice as far to the left.
+    [Theory]
+    [InlineData(5, false, FamilyRules.LockedSegmentFlag, false)]
+    [InlineData(5, true, FamilyRules.LockedSegmentFlag, false)]
+    [InlineData(3, false, FamilyRules.LockedSegmentFlag, false)]
+    [InlineData(3, true, FamilyRules.LockedSegmentFlag, false)]
+    [InlineData(5, false, FamilyRules.UnlockedSegmentFlag, false)]
+    [InlineData(41, false, FamilyRules.LockedSegmentFlag, false)]
+    [InlineData(44, true, FamilyRules.LockedSegmentFlag, false)]
+    [InlineData(5, false, FamilyRules.LockedSegmentFlag, true)]
+    [InlineData(3, false, FamilyRules.UnlockedSegmentFlag, true)]
+    public void AnAngleOfASlantedSideKeepsItsSlope(int plane, bool otherSide, long segmentFlags, bool reversed)
+    {
+        double angle = DrawnAngle(plane);
+        var records = SlopedTrapezoid(Depth, segmentFlags, plane, otherSide ? Math.PI - angle : angle, reversed: reversed);
+
+        Assert.Equal([(-2, -1), (2, -1), (1, 1), (-2, 1)], Corners(records, 4, 2));
+        Assert.Equal([(-1.5, -0.5), (1.5, -0.5), (1, 0.5), (-1.5, 0.5)], Corners(records, 3, 1));
+    }
+
+    // Two angles of the side hold the one slope it is drawn at: neither the rounding of either slope nor holding it twice
+    // flattens the side.
+    [Theory]
+    [InlineData(3, FamilyRules.LockedSegmentFlag)]
+    [InlineData(3, FamilyRules.UnlockedSegmentFlag)]
+    [InlineData(44, FamilyRules.LockedSegmentFlag)]
+    [InlineData(41, FamilyRules.UnlockedSegmentFlag)]
+    public void TwoAnglesOfASlantedSideKeepItsSlope(int second, long segmentFlags)
+    {
+        var records = SlopedTrapezoid(Depth, segmentFlags, second: second);
+
+        Assert.Equal([(-2, -1), (2, -1), (1, 1), (-2, 1)], Corners(records, 4, 2));
+        Assert.Equal([(-1.5, -0.5), (1.5, -0.5), (1, 0.5), (-1.5, 0.5)], Corners(records, 3, 1));
+    }
+
+    // An unlocked angle holds only what the length from the right plane leaves free, so the side leans less; a locked one
+    // holds the slope too, which no box deeper than the saved one can keep with that length.
+    [Fact]
+    public void AnUnlockedAngleOfASlantedSideYieldsToALength() =>
+        Assert.Equal([(-2, -1), (2, -1), (1.5, 1), (-2, 1)],
+            Corners(SlopedTrapezoid(Depth, FamilyRules.UnlockedSegmentFlag, length: true), 4, 2));
+
+    // So does an unlocked angle beside a locked one, whichever comes first.
+    [Theory]
+    [InlineData(FamilyRules.LockedSegmentFlag, null)]
+    [InlineData(FamilyRules.UnlockedSegmentFlag, FamilyRules.LockedSegmentFlag)]
+    public void ALockedAngleOfASlantedSideAndALengthToItsEndContradict(long segmentFlags, long? secondFlags)
+    {
+        var model = Model(SlopedTrapezoid(Depth, segmentFlags, length: true, second: secondFlags == null ? null : 3,
+            secondFlags: secondFlags));
+
+        Assert.Null(FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Depth] = 1 }).Refusal);
+        Assert.Equal("inconsistent",
+            FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Depth] = 2 }).Refusal?.Code);
+    }
+
+    // A label would turn the side by the value of a type, which no relation of the model follows; an angle the file does not
+    // draw the side at measures something else; the level the sketch is drawn on is no plane the side leans from.
+    [Theory]
+    [InlineData(5, null, AngleParameter)]
+    [InlineData(5, 1.0, -1L)]
+    [InlineData(3, 1.0, -1L)]
+    [InlineData(7, null, -1L)]
+    public void AnyOtherAngleOfASlantedSideIsRefused(int plane, double? value, long parameter) =>
+        AssertRefused(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, value, parameter: parameter),
+            "unrecognized-reference", "AngularDim 37");
+
     [Fact]
     public void ASlantedDimensionIsUnsupported()
     {

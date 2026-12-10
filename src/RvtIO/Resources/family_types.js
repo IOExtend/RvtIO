@@ -20,7 +20,7 @@
   const SWEEP_KEY = keyOf(SIDE, -1, -1); // every face of a sweep is of one style
   const isShown = (parameter, values) => parameter === null || (values.has(parameter) && values.get(parameter) !== 0);
 
-  // ---- The relations (FamilySolver): the coefficients are eliminated as fractions of whole numbers.
+  // ---- The relations (FamilySolver): the coefficients are eliminated as fractions of whole numbers; a double is one exactly.
 
   const gcd = (a, b) => {
     if (a < 0n) a = -a;
@@ -38,6 +38,13 @@
   const multiply = (a, b) => fraction(a.n * b.n, a.d * b.d);
   const divide = (a, b) => fraction(a.n * b.d, a.d * b.n);
   const numberOf = (a) => Number(a.n) / Number(a.d);
+  // Doubling a double is exact, and a finite one is whole after at most 1074 doublings.
+  const fractionOf = (value) => {
+    if (!Number.isFinite(value)) throw new RangeError(`A coefficient must be finite: ${value}`);
+    let d = 1n;
+    for (; !Number.isInteger(value); value *= 2) d *= 2n;
+    return fraction(BigInt(value), d);
+  };
 
   const addTo = (row, variable, value) => {
     const present = row.coefficients.get(variable);
@@ -110,7 +117,7 @@
       const row = { coefficients: new Map(), right: targets[e] };
       for (const [variable, coefficient] of model.equations[e].terms) {
         if (model.anchored[variable]) row.right -= coefficient * model.stored[variable];
-        else addTo(row, variable, fraction(BigInt(coefficient), 1n));
+        else addTo(row, variable, fractionOf(coefficient));
       }
       return reduce(row);
     };

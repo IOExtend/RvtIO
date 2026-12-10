@@ -48,6 +48,23 @@ public class FamilySolverTests
         Assert.Equal(centre, solution.Positions[0]);
     }
 
+    // A whole number past 2^53 becomes the double the page gives it (Number of a BigInt: the nearest, a tie to the even one),
+    // whichever runtime: .NET 10 converts a BigInteger towards zero.
+    [Theory]
+    [InlineData("18014398509481987", 18014398509481988.0)] // 2^54 + 3
+    [InlineData("-18014398509481987", -18014398509481988.0)]
+    [InlineData("18014398509481986", 18014398509481984.0)] // 2^54 + 2, halfway: to 2^54
+    [InlineData("18014398509481990", 18014398509481992.0)] // 2^54 + 6, halfway: to 2^54 + 8
+    [InlineData("1152921504606847105", 1152921504606847232.0)] // 2^60 + 129
+    [InlineData("9007199254740993", 9007199254740992.0)] // 2^53 + 1, halfway: to 2^53
+    [InlineData("9007199254740991", 9007199254740991.0)] // 2^53 - 1
+    public void AWholeNumberBecomesTheNearestDouble(string number, double expected) =>
+        Assert.Equal(expected, FamilySolver.Nearest(System.Numerics.BigInteger.Parse(number)));
+
+    [Fact]
+    public void AWholeNumberPastTheLargestDoubleIsInfinite() =>
+        Assert.Equal(double.NegativeInfinity, FamilySolver.Nearest(-(System.Numerics.BigInteger.One << 1024)));
+
     [Fact]
     public void WithoutTheEqualityItIsUnderdetermined()
     {

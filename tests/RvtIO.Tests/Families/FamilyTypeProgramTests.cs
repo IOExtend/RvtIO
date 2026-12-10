@@ -134,6 +134,20 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "", "degenerate-geometry"], codes);
     }
 
+    // The angle that holds the slanted side gives its relation a slope that is no whole number (from the front plane, tan of
+    // atan 2 is a double with a denominator of 2^51): the page eliminates it as exactly as C# does, and turns the fractions
+    // into doubles as C# does. Nine feet deep, the upper end goes past the left side.
+    [SkippableTheory]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void ASlantedSideAtItsAngleIsComputedAsInCSharp(int plane)
+    {
+        var codes = AssertSame(Prepared(Model(FamilyModelBuilderTests.SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane))),
+            [(Width, 3), (Height, 2), (Depth, 1)], [(Width, 4), (Height, 2), (Depth, 2)], [(Width, 4), (Height, 2), (Depth, 9)]);
+
+        Assert.Equal(["", "", "degenerate-geometry"], codes);
+    }
+
     [SkippableFact]
     public void SlantedSidesOfASweepAreComputedAsInCSharp()
     {

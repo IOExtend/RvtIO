@@ -101,8 +101,8 @@ internal static class FamilyModelBuilder
         /// to each of its ends (U, V components of 1, 0 or -1).</summary>
         private sealed record ArcShape(int Way, int Quarters, (int U, int V) StartDirection, (int U, int V) EndDirection);
 
-        private sealed record Equation(List<(int Node, int Coefficient)> Terms, long? Parameter, int Sign, double Constant,
-            int Source, bool IsWeak, bool IsOffset = false, bool IsAssumed = false);
+        private sealed record Equation(List<(int Node, double Coefficient)> Terms, long? Parameter, int Sign, double Constant,
+            int Source, bool IsWeak, bool IsOffset = false, bool IsAssumed = false, bool IsSlope = false);
 
         // The ends of arcs that the sketch holds at no angle, of a circle drawn as several arcs.
         private readonly HashSet<(int Line, int End)> _unheldEnds = [];
@@ -187,6 +187,8 @@ internal static class FamilyModelBuilder
         private readonly HashSet<FamilyAngularDimension> _freeAngles = [];
         // The angles of the arcs that are the whole path of a sweep, which the model reads as the variable that places their far end.
         private readonly HashSet<FamilyAngularDimension> _turnAngles = [];
+        // The angles that keep a slanted line of a profile at its slope (RelateSlopes).
+        private readonly HashSet<FamilyAngularDimension> _slopeAngles = [];
         private readonly HashSet<int> _turnArcs = [];
         // The loose elements the left-out dimensions place on a plane, and the plane each is placed on.
         private readonly List<(int Element, int Plane)> _placedLoose = [];
@@ -237,6 +239,7 @@ internal static class FamilyModelBuilder
                 .Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
             Join();
             RelateArcs(axes, turns);
+            RelateSlopes();
             var referencedLines = records.Dimensions.SelectMany(d => d.References).Select(r => r.ElementId)
                 .Where(id => _lines.ContainsKey(id) && !_apartLines.Contains(id)).ToHashSet();
             var modelLines = _extrusions.Values
@@ -1420,7 +1423,7 @@ internal static class FamilyModelBuilder
                     foreach (var (end, direction) in new[] { (0, shape.StartDirection), (1, shape.EndDirection) })
                         foreach (var (component, along) in new[] { ((axis + 1) % 3, direction.U), ((axis + 2) % 3, direction.V) })
                         {
-                            List<(int Node, int Coefficient)> terms = [(Slot(line, end, component), 1), (Centre(line, component), -1)];
+                            List<(int Node, double Coefficient)> terms = [(Slot(line, end, component), 1), (Centre(line, component), -1)];
                             if (along != 0) terms.Add((Radius(line), -along));
                             // Across the direction to an unheld end this only says that the end is at its angle (see CheckUnheldEnds).
                             _equations.Add(new(terms, null, 1, 0, line.Id, false, IsAssumed: along == 0 && _unheldEnds.Contains((line.Id, end))));
@@ -1438,7 +1441,7 @@ internal static class FamilyModelBuilder
         {
             foreach (var (component, along) in new[] { ((normal + 1) % 3, turn.Radial.U), ((normal + 2) % 3, turn.Radial.V) })
             {
-                List<(int Node, int Coefficient)> terms = [(Slot(line, turn.Held, component), 1), (Centre(line, component), -1)];
+                List<(int Node, double Coefficient)> terms = [(Slot(line, turn.Held, component), 1), (Centre(line, component), -1)];
                 if (along != 0) terms.Add((Radius(line), -along));
                 _equations.Add(new(terms, null, 1, 0, line.Id, false));
             }
@@ -1472,6 +1475,45 @@ internal static class FamilyModelBuilder
                     _equations.Add(new([.. length], null, 1, radial.Value, radial.Id, false));
                 else if (!radial.Driven) _equations.Add(new([.. length], null, 1, radial.Value, radial.Id, true));
             }
+        }
+
+        /// <summary>An unlabelled angle between a slanted line of the profile of an extrusion or a revolution and a plane across
+        /// an axis of the line's sketch, or a line along one: the line keeps the angle, so its run across that axis is its run
+        /// along the other axis of the sketch times the slope it is drawn at. The angle must be the one the file draws, measured
+        /// from either side. A label would turn the line by the value of a type, which no relation of the model follows; an
+        /// unlocked angle holds only what the others leave free. All such angles of a line hold the one slope it is drawn at, so
+        /// the line keeps one relation for them, strong when one of them is locked: two slopes of it, which the rounding of their
+        /// tangents leaves a last bit apart, would be eliminated exactly as two, and lay the line flat.</summary>
+        private void RelateSlopes()
+        {
+            var slanted = _extrusions.Values.SelectMany(Curves).Concat(_revolutions.Values.SelectMany(Curves))
+                .Where(line => _slanted.Contains(line.Id)).Select(line => line.Id).ToHashSet();
+            var slopes = new Dictionary<int, Equation>();
+            foreach (var angle in Angles.Where(angle => angle.ParameterId == -1 && !angle.Driven && IsReadAngle(angle)))
+            {
+                if (angle.References is not [var first, var second]) continue;
+                var (reference, other) = slanted.Contains(first.ElementId) ? (first, second) : (second, first);
+                if (reference is not { GeometryTag: 0, SubTag: -1 } || other is not { GeometryTag: 0, SubTag: -1 }
+                    || !slanted.Contains(reference.ElementId))
+                    continue;
+                var line = _lines[reference.ElementId];
+                if (SketchNormal(line.SketchId) is not { } sketchNormal || AxisOf(sketchNormal) is not int normal) continue;
+                int? across = _planes.TryGetValue(other.ElementId, out var plane) ? AxisOf(plane.Normal)
+                    : _lines.TryGetValue(other.ElementId, out var straight) && Direction(straight) is int along && along != normal
+                        ? 3 - normal - along : null;
+                if (across is not int v || v == normal) continue;
+                int u = 3 - normal - v;
+                double runU = line.End[u] - line.Start[u], runV = line.End[v] - line.Start[v];
+                double measured = Math.Acos(Math.Min(1, Math.Abs(Math.Cos(angle.Value))));
+                if (!(Math.Abs(Math.Atan(Math.Abs(runV / runU)) - measured) <= Tolerance)) continue;
+                double slope = Math.Sign(runU) * Math.Sign(runV) * Math.Tan(measured);
+                bool weak = angle.SegmentFlags == FamilyRules.UnlockedSegmentFlag;
+                if (!slopes.TryGetValue(line.Id, out var held) || held.IsWeak && !weak)
+                    slopes[line.Id] = new([(Slot(line, 1, v), 1), (Slot(line, 0, v), -1), (Slot(line, 1, u), -slope), (Slot(line, 0, u), slope)],
+                        null, 1, 0, angle.Id, weak, IsSlope: true);
+                _slopeAngles.Add(angle);
+            }
+            _equations.AddRange(slopes.Values);
         }
 
         // Joins of curves that are not straight lines along an axis add nothing: what such a curve would hold stays free,
@@ -1898,7 +1940,7 @@ internal static class FamilyModelBuilder
                             && SketchNormal(referrer.TargetId) is { } across
                             && Math.Abs(Enumerable.Range(0, 3).Sum(i => member.Normal[i] * across[i])) <= Tolerance,
                         "AngularDim" => EverySegment(referrer.RecordId, angle => _freeAngles.Contains(angle) || AngleApart(angle)
-                            || _turnAngles.Contains(angle) || HoldUnturned(angle, model, unturned)),
+                            || _turnAngles.Contains(angle) || _slopeAngles.Contains(angle) || HoldUnturned(angle, model, unturned)),
                         "ExtentElem" or "DBViewPlan" or "DBViewSection" or "DBView3d" or "SunAndShadowSettings" or "Opening"
                             or "ComplexOpening" or "ConnectorElem" or "PostedWarningElem" or "ImportInstance" or "FilledRegion" => true,
                         var name => TfClassNames.IsSubclassOf(name, "HostObj"),
@@ -2067,9 +2109,12 @@ internal static class FamilyModelBuilder
                 if (_keys.TryGetValue(("datum", plane), out int datum)) _nodes[Root(datum)].Elements.Add(element);
             var parent = new Dictionary<int, int>();
             int Find(int node) => FindGroup(parent, node);
-            foreach (var equation in _equations)
+            // A slope ties the run of a line along one axis to its run along another, which leaves each axis free to move as a
+            // whole: it ties the two ends along each axis, not the axes.
+            foreach (var part in _equations.SelectMany(equation => equation.IsSlope
+                         ? new[] { equation.Terms.Take(2), equation.Terms.Skip(2) } : [equation.Terms]))
             {
-                var places = equation.Terms.Select(term => Root(term.Node)).Where(node => !_nodes[node].Length).ToList();
+                var places = part.Select(term => Root(term.Node)).Where(node => !_nodes[node].Length).ToList();
                 if (places.Count == 0) continue;
                 int first = Find(places[0]);
                 foreach (int node in places) parent[Find(node)] = Find(first);

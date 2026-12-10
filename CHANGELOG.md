@@ -38,6 +38,13 @@ API between minor releases.
   for that length; it is now read as a number, so the types of the family list it, and the dimension takes it as it takes
   any label. Only one segment with the flags 40 or 44, the ones found in files, is taken so; any other dimension with that
   bit is refused as before.
+- The types of a family no longer refuse an unlabelled angular dimension between a slanted straight line of the profile of
+  an extrusion or a revolution and a reference plane across an axis of the line's sketch, or a line of the sketch along
+  such an axis (`unrecognized-reference`, "AngularDim"): the line keeps the slope the file draws it at, so its run across
+  that axis follows its run along the other. An unlocked angle holds only what the other dimensions leave free. The angle
+  must be the one the file draws the line at, measured from either side. A labelled or driven angle, an angle to the plane
+  the sketch is drawn on, and any other angle to a slanted line are refused as before. The page computes the same: a
+  relation may now count a variable by a slope that is no whole number, which the page and C# both eliminate exactly.
 - A reference plane drawn in the sketch of an extrusion, blend or revolution, or of the path of a sweep, no longer refuses
   every type of the family (`unrecognized-reference`) when it stands across the plane of that sketch: the sketch plane moves
   along its normal, which leaves such a plane where it is, and the dimensions to it place it as any other plane. One that
