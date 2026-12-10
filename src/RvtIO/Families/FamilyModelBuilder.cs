@@ -182,7 +182,7 @@ internal static class FamilyModelBuilder
         // The angles of the arcs that are the whole path of a sweep, which the model reads as the variable that places their far end.
         private readonly HashSet<FamilyAngularDimension> _turnAngles = [];
         private readonly HashSet<int> _turnArcs = [];
-        // The loose elements the left-out dimensions place, and the plane each is placed on.
+        // The loose elements the left-out dimensions place on a plane, and the plane each is placed on.
         private readonly List<(int Element, int Plane)> _placedLoose = [];
         // The segments of each angular dimension, each an angle between two things.
         private readonly ILookup<int, FamilyAngularDimension> _angles =
@@ -1005,21 +1005,33 @@ internal static class FamilyModelBuilder
         }
 
         /// <summary>Whether the dimension only places an element nothing else hangs from, a model text no type shows or a connector
-        /// on a reference plane: unlabelled, it measures from the element to a plane along an axis the element is free to move
-        /// along (<see cref="MovesAlong"/>), and no other dimension places the element along that axis. The element moves nothing
-        /// else, so the dimension holds nothing of the shape. Any other dimension to it is refused where it is measured.</summary>
+        /// on a reference plane: unlabelled, it measures from the element to a plane, or to a whole line across the axis, along an
+        /// axis the element is free to move along (<see cref="MovesAlong"/>), and no other dimension places the element along that
+        /// axis. The element moves nothing else, so the dimension holds nothing of the shape. Any other dimension to it is refused
+        /// where it is measured.</summary>
         private bool OnlyPlacesLooseElement(FamilyDimensionRecord dimension)
         {
             if (dimension.References is not [var first, var second] || IsLoose(first.ElementId) == IsLoose(second.ElementId)
                 || !dimension.HasKnownFlags || dimension.IsEquality || dimension.ParameterIds.Any(parameter => parameter != -1)
                 || AxisOf(dimension.Axis) is not int axis) return false;
-            var (loose, plane) = IsLoose(first.ElementId) ? (first, second.ElementId) : (second, first.ElementId);
-            if (!MovesAlong(loose, axis) || !_planes.ContainsKey(plane) || records.Dimensions.Count(other =>
-                    other.References.Any(reference => reference.ElementId == loose.ElementId) && AxisOf(other.Axis) == axis) != 1)
+            var (loose, other) = IsLoose(first.ElementId) ? (first, second) : (second, first);
+            if (!MovesAlong(loose, axis) || !IsPlace(other, loose.ElementId, axis) || records.Dimensions.Count(measuring =>
+                    measuring.References.Any(reference => reference.ElementId == loose.ElementId) && AxisOf(measuring.Axis) == axis) != 1)
                 return false;
-            _placedLoose.Add((loose.ElementId, plane));
+            if (_planes.ContainsKey(other.ElementId)) _placedLoose.Add((loose.ElementId, other.ElementId));
             return true;
         }
+
+        /// <summary>Whether <paramref name="place"/> names a place the loose <paramref name="element"/> stands at along the axis: a
+        /// plane the file stores, square to the axis, as <see cref="Resolve"/> takes it; or a whole straight line across the axis,
+        /// younger than the element. A line is younger than the plane it is drawn on, and so is what is younger than the line, so
+        /// that cannot hold the place of the line, along the normal of its sketch either, where the model does not follow the
+        /// line. An element older than the line might. shortcut: a line moved to a newer work plane is older than that plane,
+        /// which the records do not show; read the plane of the sketch of a model line if that case turns up.</summary>
+        private bool IsPlace(FamilyReference place, int element, int axis) =>
+            _planes.TryGetValue(place.ElementId, out var plane) ? AxisOf(plane.Normal) == axis
+            : _lines.TryGetValue(place.ElementId, out var line) && place is { GeometryTag: 0, SubTag: -1 }
+                && Direction(line) is int along && along != axis && element > line.Id;
 
         private bool IsLoose(int element) =>
             records.HiddenTexts?.ContainsKey(element) == true || records.Connectors?.ContainsKey(element) == true;

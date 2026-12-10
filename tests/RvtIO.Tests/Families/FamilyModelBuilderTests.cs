@@ -792,7 +792,15 @@ public class FamilyModelBuilderTests
     // A connector that is not listed may be bound to a loop of edges or stand on a face.
     [InlineData("not listed")]
     // What a line end is locked to places that end.
-    [InlineData("to a line")]
+    [InlineData("to the end of a line")]
+    // Another reference of a line names no place of it.
+    [InlineData("to another reference of a line")]
+    // A line is no place along its own way.
+    [InlineData("along a line")]
+    // A plane is a place only along its normal.
+    [InlineData("to a plane across the axis")]
+    // A face of a host is no plane the file stores.
+    [InlineData("to a face of a host")]
     public void ADimensionThatDoesMoreThanPlaceAConnectorIsUnrecognized(string placing) =>
         AssertRefused(placing switch
         {
@@ -806,9 +814,47 @@ public class FamilyModelBuilderTests
             "by a plane it does not face" => WithConnector(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 2, -1))),
             "by another reference" => WithConnector(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 0, -1))),
             "by a part of its plane" => WithConnector(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 1, 0))),
-            "to a line" => WithConnector(SyntheticFamily.Alignment(37, 0, (41, 0, 0), (Connector, 1, -1))),
+            "to the end of a line" => WithConnector(SyntheticFamily.Alignment(37, 0, (Connector, 1, -1), (42, 0, 0))),
+            "to another reference of a line" => WithConnector(SyntheticFamily.Alignment(37, 0, (Connector, 1, -1), (42, 1, -1))),
+            "along a line" => WithConnector(SyntheticFamily.Alignment(37, 0, (Connector, 1, -1), (41, 0, -1))),
+            "to a plane across the axis" => WithConnector(SyntheticFamily.Alignment(37, 0, (Connector, 1, -1), (5, 0, -1))),
+            "to a face of a host" => OnHost(WithConnector(SyntheticFamily.Alignment(37, 0, (Connector, 1, -1), (60, 1, -1)))),
             _ => SyntheticFamily.Leaf().Add(SyntheticFamily.Alignment(37, 0, (2, 0, -1), (Connector, 1, -1))),
         }, "unrecognized-reference", $"element {Connector}");
+
+    // A whole line across the axis is a place as a plane is: the right side of the box, here.
+    [Fact]
+    public void ADimensionThatOnlyPlacesAConnectorAtALineChangesNothing()
+    {
+        var (corners, start, end) = Shape(WithConnector(SyntheticFamily.Alignment(37, 0, (42, 0, -1), (Connector, 1, -1))), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    private static FamilyRecords OnHost(FamilyRecords records) => records with
+    {
+        Planes = [.. records.Planes, new FamilyPlaneRecord(60, "SWall", 0, [], [], Faces: [new FamilyHostFace(1, [1.5, 0, 0], [1, 0, 0])])],
+    };
+
+    // A line is younger than the plane it is drawn on, and so is what is younger than the line: that cannot hold the place of
+    // the line. An element older than the line might, along the normal of its sketch too, where the model does not follow it.
+    [Fact]
+    public void AConnectorOlderThanTheLineItIsPlacedAtIsUnrecognized()
+    {
+        const int older = 40;
+        var records = SyntheticFamily.Leaf() with
+        {
+            Connectors = new Dictionary<int, FamilyConnectorRecord>
+            {
+                [older] = new(8, new Dictionary<int, double[]> { [1] = [1, 0, 0], [2] = [0, 1, 0] }, false),
+            },
+        };
+
+        AssertRefused(records.Add(SyntheticFamily.Alignment(37, 0, (older, 1, -1), (42, 0, -1))), "unrecognized-reference",
+            $"element {older}");
+    }
 
     // A centre plane holds its group only against younger elements: a connector older than it would hold the plane it is
     // locked to, which is not computed.

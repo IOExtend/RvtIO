@@ -21,6 +21,10 @@ API between minor releases.
   Any other dimension to a connector, including one to a connector on a face or on an edge loop, is refused as before. A
   connector or hidden model text placed this way that is older than the centre or origin plane holding the plane it is
   placed on would hold that plane instead: such a family is refused as `unverified-anchor`.
+- Such a dimension from a connector or from hidden model text may also end at a whole straight line across the axis it
+  measures along, when the line is older than the connector or text, not only at a plane: what is younger than the line
+  cannot hold the place of the line. A dimension to the end of a line, along a line, or to a line younger than what it
+  places is refused as before, and so is one to a plane that does not face along the dimension or to a face of a host.
 - The types of a family compute an arc of an extrusion or revolution profile that turns no whole quarters, such as a
   chamfer or a segment of a circle cut by lines. An end the sketch holds at its angle stays at that angle from the
   centre. Any other end is where the circle meets the line or plane that holds it, on the side of the centre where the
