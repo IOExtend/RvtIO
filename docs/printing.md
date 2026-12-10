@@ -841,7 +841,8 @@ it, and where an air terminal or another duct or pipe in front hides it, it is a
 that end meets the back face of a duct in front, as an open end against a riser the section passes
 through, the reference hides the symbol without a hidden line; that case is still drawn as one. A facet
 edge without a depth along it, which is kept or hidden by what is in front of its middle, never becomes
-a hidden line. Where an
+a hidden line, nor do the single lines of pipes and ducts at Coarse detail: no element is known for
+them. Where an
 edge passes from sight behind the outline of such a face, the hidden line keeps the inside gap of the
 settings (`m_insideGap`) away from that outline and the visible rest of the edge the outside gap
 (`m_outsideGap`), both lengths on paper measured square to the side of the outline it crosses, as
