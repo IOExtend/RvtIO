@@ -246,10 +246,12 @@ public class FamilyArcTests
         Assert.Equal("degenerate-geometry", refusal?.Code);
     }
 
+    // An arc off the axes through its centre is one of any turn; this one is joined by the other half (42) to an end of that half
+    // which is not where it starts.
     [Fact]
-    public void AnArcOffTheAxesThroughItsCentreIsUnsupported() =>
+    public void AnArcOffTheAxesThroughItsCentreJoinedWhereItDoesNotStartIsInconsistent() =>
         AssertRefused(SyntheticArcs.Disc().WithLine(41, _ => SyntheticArcs.Arc(41, 40, [0, 0, 0], 1, 0.1, Math.PI)),
-            "unsupported-construct", "41");
+            "inconsistent", "42");
 
     // A frame of 1e10 puts the direction of an end at 1e10 along an axis: it is refused whatever the runtime does with a
     // double that no int holds (the .NET 8 cast gives int.MinValue, whose absolute value throws).
@@ -343,6 +345,49 @@ public class FamilyArcTests
         var loose = disc with { Dimensions = [.. disc.Dimensions.Where(d => d.Id != 33)] };
 
         AssertRefused(loose with { ArcEndAngles = Without(disc, (44, 1)) }, "unsupported-construct", "44");
+    }
+
+    // That an assumed angle puts nothing is a question of what the relations determine, not of values: an arc of any turn of
+    // another form, whose circle the cut lines miss at the values the check tries, does not answer it.
+    [Fact]
+    public void AFreeEndIsNotWhatPutsTheCircleBesideAnArcOfAnyTurn()
+    {
+        var disc = SyntheticArcs.QuarterDisc();
+        var beside = Beside(SyntheticArcs.BulgedLeaf(), disc);
+        Assert.NotNull(Model(beside));
+
+        AssertRefused(Beside(SyntheticArcs.BulgedLeaf(), disc with
+        {
+            Dimensions = [.. disc.Dimensions.Where(d => d.Id != 33)], ArcEndAngles = Without(disc, (44, 1)),
+        }), "unsupported-construct", "144");
+    }
+
+    // The forms of both, those of the second renumbered by 100 (its sketch, curves, extrusion and dimensions; not the planes
+    // and the level dimension both have).
+    private static FamilyRecords Beside(FamilyRecords first, FamilyRecords second)
+    {
+        static int Moved(int id) => id is >= 25 and <= 50 ? id + 100 : id;
+        static FamilyReference At(FamilyReference reference) => reference with { ElementId = Moved(reference.ElementId) };
+        var extrusion = second.Extrusions[0];
+        return first with
+        {
+            Lines = [.. first.Lines, .. second.Lines.Select(line => line with { Id = Moved(line.Id), SketchId = Moved(line.SketchId) })],
+            Joints = [.. first.Joints, .. second.Joints.Select(j => new FamilySketchJoint(Moved(j.LineId), j.End, Moved(j.OtherLineId), j.OtherEnd))],
+            Constraints = [.. first.Constraints, .. second.Constraints.Select(c => c with { SketchId = Moved(c.SketchId) })],
+            Dimensions = [.. first.Dimensions, .. second.Dimensions.Where(d => d.Id != 24)
+                .Select(d => d with { Id = Moved(d.Id), References = [.. d.References.Select(At)] })],
+            Extrusions = [.. first.Extrusions, extrusion with
+            {
+                Id = Moved(extrusion.Id), SketchId = Moved(extrusion.SketchId),
+                ProfileCurves = extrusion.ProfileCurves.ToDictionary(p => p.Key, p => p.Value with { LineId = Moved(p.Value.LineId) }),
+            }],
+            Referrers = [.. first.Referrers, .. second.Referrers.Where(r => r.RecordId is not (24 or 51))
+                .Select(r => r with { RecordId = Moved(r.RecordId), TargetId = Moved(r.TargetId) })],
+            RadialDimensions = [.. first.RadialDimensions ?? [], .. (second.RadialDimensions ?? [])
+                .Select(r => r with { Id = Moved(r.Id), Arc = At(r.Arc) })],
+            ArcEndAngles = [.. first.ArcEndAngles ?? [], .. (second.ArcEndAngles ?? [])
+                .Select(a => new FamilyArcEndAngle(Moved(a.SketchId), Moved(a.ArcLineId), a.End))],
+        };
     }
 
     // A damaged file: the other curve of a two-arc loop is a line that was not read. It is a refusal, not an exception, whichever
@@ -594,6 +639,96 @@ public class FamilyArcTests
         Assert.Equal(Math.Sin(-Math.PI * 5 / 12), facet.Normal[1], 1e-9);
     }
 
+    // An arc that turns no whole quarters from an axis through its centre runs from the corner it starts at to the one it ends
+    // at, the way it turns, and is cut into equal facets of that turn: here one of the radius 2 about (1, -1), of 3 facets.
+    [Theory]
+    [InlineData(10, 70, 1, new double[] { 30, 50 })]
+    [InlineData(70, 10, -1, new double[] { 50, 30 })]
+    [InlineData(10, 70, -1, new double[] { -90, -190 })] // the long way round
+    [InlineData(170, -170, 1, new double[] { 176.66666666666666, 183.33333333333334 })] // across the half turn
+    public void AnArcOfAnyTurnIsCutBetweenItsCorners(double start, double end, int way, double[] between)
+    {
+        double[] positions = [1, -1, 2];
+        (double U, double V) At(double degrees) =>
+            (1 + 2 * Math.Cos(degrees * Math.PI / 180), -1 + 2 * Math.Sin(degrees * Math.PI / 180));
+
+        var points = FamilyContourChecks.Between(new FamilyArcSegment(0, 1, 2, way, 0, 0, 3), positions, 0, At(start), At(end)).ToList();
+
+        Assert.Equal(between.Length, points.Count);
+        foreach (var (point, expected) in points.Zip(between.Select(At)))
+        {
+            Assert.Equal(expected.U, point.U, 1e-12);
+            Assert.Equal(expected.V, point.V, 1e-12);
+        }
+    }
+
+    [Fact]
+    public void ASegmentOfACircleFollowsTheRadiusBetweenTheLinesThatCutIt()
+    {
+        var model = SyntheticArcs.Segment();
+        var values = new Dictionary<long, double> { [Radius] = 1.3, [Height] = 0.6 };
+        var positions = FamilySolver.Solve(model, values).Positions!;
+
+        var (points, segments) = FamilyContourChecks.Outlines(model.Extrusions[0], positions)[0];
+
+        Assert.Null(FamilyContourChecks.Check(model, positions, values));
+        double half = Math.Asin(0.6 / 1.3);
+        // Its start and the three points between its facets.
+        var arc = points.Where((_, p) => segments[p] == 0).ToList();
+        Assert.Equal(4, arc.Count);
+        for (int p = 0; p < arc.Count; p++)
+        {
+            Assert.Equal(1.3 * Math.Cos(-half + half / 2 * p), arc[p].U, 1e-12);
+            Assert.Equal(1.3 * Math.Sin(-half + half / 2 * p), arc[p].V, 1e-12);
+        }
+    }
+
+    // The right side of the leaf bulges out as an arc about the origin of no whole quarters, whose ends the sketch holds at no
+    // angle: they are where the front and the back meet its circle, and its side keeps the facets the file stores for it.
+    [Fact]
+    public void AnArcOfAnyTurnEndsWhereTheLinesThatMeetItCutItsCircle()
+    {
+        var (model, positions) = Solve(SyntheticArcs.BulgedLeaf(), (Radius, 2));
+
+        Assert.Equal((0, 4), (model.Extrusions[0].Arcs![0][1]!.Value.Quarters, model.Extrusions[0].Arcs![0][1]!.Value.Facets));
+        Assert.Equal((Math.Round(Math.Sqrt(3.75), 9), -0.5), Corner(model, positions, 0, 1));
+        Assert.Equal((Math.Round(Math.Sqrt(3.75), 9), 0.5), Corner(model, positions, 0, 2));
+        Assert.Null(FamilySavedState.Check(model, BulgedValues(1.6), (_, _) => 40, new Dictionary<int, IReadOnlyList<GeoFace>>
+        {
+            [50] = FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)], _ => 40),
+        }));
+    }
+
+    // A circle that does not reach the lines cannot end on them; one that only reaches them at the centre plane ends there.
+    [Theory]
+    [InlineData(1.6, null)]
+    [InlineData(0.5, null)]
+    [InlineData(0.4, "inconsistent")]
+    public void AnArcOfAnyTurnRefusesALineItsCircleDoesNotReach(double radius, string? code)
+    {
+        var model = Model(SyntheticArcs.BulgedLeaf());
+        var values = BulgedValues(radius);
+        var solution = FamilySolver.Solve(model, values);
+
+        Assert.Equal(code, solution.Refusal?.Code ?? FamilyContourChecks.Check(model, solution.Positions!, values)?.Code);
+    }
+
+    private static Dictionary<long, double> BulgedValues(double radius) => new() { [Width] = 3, [Height] = 2, [Radius] = radius };
+
+    // Shown, it is cut as finely as a circle of so many facets would be, never more coarsely than the file cuts it.
+    [Theory]
+    [InlineData(36, 6)]
+    [InlineData(12, 3)]
+    public void AnArcOfAnyTurnIsCutAsFinelyAsACircleWhenShown(int facetsPerTurn, int facets)
+    {
+        double[] positions = [0, 0, 1];
+        (double U, double V) At(double degrees) => (Math.Cos(degrees * Math.PI / 180), Math.Sin(degrees * Math.PI / 180));
+
+        var points = FamilyContourChecks.Between(new FamilyArcSegment(0, 1, 2, 1, 0, 0, 3), positions, facetsPerTurn, At(10), At(70));
+
+        Assert.Equal(facets - 1, points.Count());
+    }
+
     [Fact]
     public void TheStoredFacetedStateMatches()
     {
@@ -632,6 +767,28 @@ public class FamilyArcTests
 /// <summary>Families with arcs in the profile of their extrusion.</summary>
 internal static class SyntheticArcs
 {
+    private const long Radius = 103, Height = 101;
+
+    /// <summary>A plate from -1 along X to an arc about the origin of the radius of the parameter 103, of no whole quarters, whose
+    /// ends are cut by the lines at Y = ±h that the height 101 holds (0.8 along X at the saved radius 1 and h 0.6); the arc ends
+    /// where the lines meet its circle. A model, as the builder would make it: 3 and 6 are the ends of the arc.</summary>
+    public static FamilyModel Segment()
+    {
+        FamilyVariable[] variables =
+        [
+            new(0, true), new(0, true), new(1, false), new(0.8, false), new(-0.6, false), new(0.6, false), new(0.8, false),
+            new(-1, true), new(0, true), new(0.1, true),
+        ];
+        FamilyEquation[] equations =
+            [new([new(2, 1)], Radius, 1, 0, 70), new([new(5, 1)], Height, 1, 0, 71), new([new(4, 1)], Height, -1, 0, 72)];
+        var extrusion = new FamilyExtrusion(50, [[new(3, 4, -1), new(6, 5, -1), new(7, 5, -1), new(7, 4, -1)]], 2, 8, 9,
+            new Dictionary<FamilyFaceKey, int>(), null, null, [[new FamilyArcSegment(0, 1, 2, 1, 0, 0, 4), null, null, null]]);
+        return new FamilyModel(variables, equations, [extrusion])
+        {
+            ArcEnds = [new(3, 4, 0, 1, 2, null, 60), new(6, 5, 0, 1, 2, null, 60)],
+        };
+    }
+
     public static FamilySketchLine Arc(int id, int sketch, double[] centre, double radius, double start, double end,
         bool flipped = false)
     {
@@ -734,6 +891,34 @@ internal static class SyntheticArcs
                 ProfileCurves = new Dictionary<int, FamilyProfileCurve> { [0] = new(-1, false), [1] = new(-2, false) },
             }],
             Referrers = disc.Referrers.Where(r => r.ClassName != "CurveElem").ToList(),
+        };
+    }
+
+    /// <summary>The box of <see cref="SyntheticFamily.Leaf"/> whose right side 42 is an arc about the origin of the radius 1.6 that
+    /// the parameter 103 labels, its centre on the centre planes, cut by the front and the back: no whole quarters, and no end
+    /// held at its angle. The file stores its side as 4 facets.</summary>
+    public static FamilyRecords BulgedLeaf()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        const double radius = 1.6;
+        double half = Math.Asin(0.5 / radius), reach = Math.Sqrt(radius * radius - 0.25);
+        FamilySketchLine[] lines =
+        [
+            Line(41, [-1.5, -0.5, 0], [reach, -0.5, 0]), Arc(42, 40, [0, 0, 0], radius, -half, half),
+            Line(43, [reach, 0.5, 0], [-1.5, 0.5, 0]), Line(44, [-1.5, 0.5, 0], [-1.5, -0.5, 0]),
+        ];
+        var radial = new FamilyRadialDimension(61, new(42, 0, -1), 103, radius, 12, 0, false, 0);
+        return leaf with
+        {
+            Lines = lines,
+            Dimensions =
+            [
+                .. leaf.Dimensions.Where(dimension => dimension.Id != 31),
+                SyntheticFamily.Alignment(35, 0, (1, 0, -1), (42, 1, -1)), SyntheticFamily.Alignment(36, 1, (4, 0, -1), (42, 1, -1)),
+            ],
+            Extrusions = [leaf.Extrusions[0] with { FaceFacets = new Dictionary<int, int> { [3] = 4 } }],
+            Referrers = [.. leaf.Referrers, new FamilyReferrer(radial.Id, "RadialDim", "ArcRef.GeomRef.m_elemId", 42)],
+            RadialDimensions = [radial],
         };
     }
 

@@ -629,6 +629,49 @@ public class FamilyRevolutionTests
         Assert.Null(FamilyRevolutionBuilder.Match(revolution, Stored(model), other));
     }
 
+    // A bevel of no whole quarters whose ends the sketch holds at no angle ends where the side and the top meet its circle,
+    // wherever the radius, the height and its own radius put them; a circle that misses the side cannot.
+    [Theory]
+    [InlineData(2, 2, 2.5, null, 1.5, 1.5)]
+    [InlineData(2, 2, 2.6, null, 1.661324772583615, 1.661324772583615)] // √2.76
+    [InlineData(2, 2.2, 2.5, null, 1.5, 1.1874342087037917)] // √1.41
+    [InlineData(2, 2, 1.9, "inconsistent", 0, 0)]
+    [InlineData(2, 2, 2, "degenerate-geometry", 0, 0)] // it would end on the corner of the bottom
+    [InlineData(2, 1.4, 2.5, "degenerate-geometry", 0, 0)] // it would turn almost round from the side to the top
+    public void ABevelOfAnyTurnEndsWhereTheSideAndTheTopMeetItsCircle(double radius, double height, double bevel, string? code,
+        double side, double top)
+    {
+        var model = Model(SyntheticRevolution.Bevelled());
+        var values = new Dictionary<long, double> { [Radius] = radius, [Height] = height, [TopRadius] = bevel };
+        var solution = FamilySolver.Solve(model, values);
+
+        Assert.Equal(0, Assert.Single(model.Revolutions).Arcs![0][2]!.Value.Quarters);
+        Assert.Equal(code, solution.Refusal?.Code ?? FamilyContourChecks.Check(model, solution.Positions!, values)?.Code);
+        if (code != null) return;
+        // The arc runs from the corner 2, on the side, to the corner 3, on the top.
+        var corners = Assert.Single(model.Revolutions).Loops[0];
+        Assert.Equal(side, solution.Positions![corners[2].Z], 1e-12);
+        Assert.Equal(top, solution.Positions[corners[3].X], 1e-12);
+    }
+
+    // The arc of a profile that turns no whole quarters turns into the surface between its ends; what another radius turns is on
+    // no surface of the revolution.
+    [Fact]
+    public void TheStoredFacesOfAnArcOfAnyTurnAreOnItsSurface()
+    {
+        var model = SyntheticRevolution.Domed();
+        var revolution = Assert.Single(model.Revolutions);
+        var wider = FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 1.5 }).Positions!;
+
+        var matched = FamilyRevolutionBuilder.Match(revolution, Stored(model), Faces(model, Stored(model)));
+
+        Assert.Equal([0, 1, 2], matched!.Keys.Select(key => key.Segment).Order());
+        Assert.Null(FamilyRevolutionBuilder.Match(revolution, Stored(model), Faces(model, wider)));
+        // Wider, it reaches up to 0.9 and out to 1.875 at the bottom.
+        Assert.Equal(0.5 + Math.Sqrt(2.25 - 0.36), wider[3], 1e-12);
+        Assert.Equal(0.9, wider[6], 1e-12);
+    }
+
     // An end the sketch holds at no angle leaves the arc anywhere the solver of Revit puts it once something moves: it is
     // where the file has it, and a type that would move it is refused.
     [Fact]
@@ -679,6 +722,43 @@ internal static class SyntheticRevolution
     public static FamilyRecords Cylinder() => Records(1, 1);
 
     public static FamilyRecords Frustum() => Records(1, 0.5);
+
+    /// <summary>The cylinder of <see cref="Rounded"/> whose top edge is bevelled by the arc 43 about the origin of the radius 2.5
+    /// that the parameter of the top radius labels, its centre held to the centre plane and the level: from (2, 1.5) on the side
+    /// to (1.5, 2) on the top, no whole quarters, and no end held at its angle.</summary>
+    public static FamilyRecords Bevelled()
+    {
+        var rounded = Rounded(heldEnds: 0);
+        double start = Math.Atan2(1.5, 2), end = Math.Atan2(2, 1.5);
+        var arc = new FamilyArc([0, 0, 0], [1, 0, 0], [0, 0, 1], 2.5, start, end);
+        return rounded with
+        {
+            Lines = [.. rounded.Lines.Select(line => line.Id == 43 ? line with { Arc = arc } : line)],
+            Constraints = [.. rounded.Constraints.Where(constraint => constraint.ClassName != "VarSketchArcEndAngleConstrObj")],
+            Dimensions =
+            [
+                .. rounded.Dimensions,
+                SyntheticFamily.Alignment(37, 0, (1, 0, -1), (43, 1, -1)), SyntheticFamily.Alignment(38, 2, (4, 0, -1), (43, 1, -1)),
+            ],
+            RadialDimensions = [new(36, new(43, 0, -1), TopRadius, 2.5, 8, 0, false, 2)],
+        };
+    }
+
+    /// <summary>A model, as the builder would make it, of a turn about Z of a profile in the plane Y = 0: from (0.5, 0) along the
+    /// bottom to where the circle about (0.5, -0.6) of the radius of the parameter 100 meets it, up that circle (no whole quarters)
+    /// to where it meets the vertical X = 0.5, and down that back. The variables 3 and 6 are the ends of the arc.</summary>
+    public static FamilyModel Domed()
+    {
+        FamilyVariable[] variables =
+            [new(0, true), new(0.5, true), new(0, true), new(1.3, false), new(-0.6, true), new(1, false), new(0.4, false)];
+        var revolution = new FamilyRevolution(50, [[new(1, 0, 2), new(3, 0, 2), new(1, 0, 6)]], 2, 1, 0, 0,
+            new Dictionary<FamilyFaceKey, int>(), null, null, [[null, new FamilyArcSegment(4, 1, 5, -1, 0, 0, 6), null]]);
+        return new FamilyModel(variables, [new([new(5, 1)], Radius, 1, 0, 70)], [])
+        {
+            Revolutions = [revolution],
+            ArcEnds = [new(2, 3, 4, 1, 5, null, 60), new(6, 1, 4, 1, 5, null, 60)],
+        };
+    }
 
     /// <summary>A cylinder of radius 2 and height 2 whose top edge is a quarter circle of radius 0.5, labelled by the radial
     /// dimension 36 with the parameter of the top radius; the sketch holds the first <paramref name="heldEnds"/> ends of the arc

@@ -30,16 +30,31 @@ internal static class FamilyContourChecks
     }
 
     /// <summary>The points between the ends of an arc, in the order it is run, where it is cut into its facets. With
-    /// <paramref name="facetsPerTurn"/> above 0 it is cut into as many as a circle of that many has for it, never fewer.</summary>
-    internal static IEnumerable<(double U, double V)> Between(FamilyArcSegment arc, IReadOnlyList<double> positions, int facetsPerTurn)
+    /// <paramref name="facetsPerTurn"/> above 0 it is cut into as many as a circle of that many has for it, never fewer. An arc of
+    /// no whole quarters (<c>Quarters</c> 0) runs from the corner <paramref name="start"/> to the corner <paramref name="end"/>.</summary>
+    internal static IEnumerable<(double U, double V)> Between(FamilyArcSegment arc, IReadOnlyList<double> positions, int facetsPerTurn,
+        (double U, double V) start, (double U, double V) end)
     {
+        double centreU = positions[arc.CenterU], centreV = positions[arc.CenterV], radius = positions[arc.Radius];
+        if (arc.Quarters == 0)
+        {
+            double first = Math.Atan2(start.V - centreV, start.U - centreU);
+            double turn = arc.Way * (Math.Atan2(end.V - centreV, end.U - centreU) - first);
+            turn -= 2 * Math.PI * Math.Floor(turn / (2 * Math.PI));
+            int cut = facetsPerTurn > 0 ? Math.Max(arc.Facets, (int)Math.Ceiling(turn / (2 * Math.PI) * facetsPerTurn)) : arc.Facets;
+            for (int facet = 1; facet < cut; facet++)
+            {
+                double angle = first + arc.Way * turn * facet / cut;
+                yield return (centreU + radius * Math.Cos(angle), centreV + radius * Math.Sin(angle));
+            }
+            yield break;
+        }
         int facets = facetsPerTurn > 0 ? Math.Max(arc.Facets, (int)Math.Ceiling(arc.Quarters * facetsPerTurn / 4.0)) : arc.Facets;
         for (int facet = 1; facet < facets; facet++)
         {
             // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
             double angle = Math.PI / 2 * (arc.StartQuarter + (double)arc.Way * arc.Quarters * facet / facets);
-            yield return (positions[arc.CenterU] + positions[arc.Radius] * Math.Cos(angle),
-                positions[arc.CenterV] + positions[arc.Radius] * Math.Sin(angle));
+            yield return (centreU + radius * Math.Cos(angle), centreV + radius * Math.Sin(angle));
         }
     }
 
@@ -61,12 +76,13 @@ internal static class FamilyContourChecks
         {
             var points = new List<(double U, double V)>();
             var segments = new List<int>();
+            (double U, double V) Corner(int i) => (positions[Component(loop[i], u)], positions[Component(loop[i], v)]);
             for (int i = 0; i < loop.Count; i++)
             {
-                points.Add((positions[Component(loop[i], u)], positions[Component(loop[i], v)]));
+                points.Add(Corner(i));
                 segments.Add(i);
                 if (arcs?[l][i] is not { } arc) continue;
-                foreach (var point in Between(arc, positions, facetsPerTurn))
+                foreach (var point in Between(arc, positions, facetsPerTurn, Corner(i), Corner((i + 1) % loop.Count)))
                 {
                     points.Add(point);
                     segments.Add(i);
