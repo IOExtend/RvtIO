@@ -1291,4 +1291,28 @@ public class PlanAnnotationReaderTests
 
         Assert.Null(info.SpotCoordinates);
     }
+
+    // The spot coordinate of the structural sample's framing plan, read from the file's own bytes: the one point it refers
+    // to, the values it keeps for that point (an elevation, then east, then north) and the symbol of its type with its
+    // lines and filled quarters.
+    [SkippableFact]
+    public void SpotCoordinate_IsReadFromTheStructuralSample()
+    {
+        const string file = "rst_basic_sample_project.rvt";
+        var info = new RvtFileReader().Read(TestFiles.TryFindRelative(System.IO.Path.Combine("2022", file))
+            ?? TestFiles.Find(file));
+
+        var spot = Assert.Single(Assert.Single(info.SpotCoordinates!, entry => entry.Key == 245443).Value);
+        Assert.Equal(1049923, spot.ElementId);
+        Assert.Equal([42.854106, 9.181985, 0], spot.Point.Select(value => Math.Round(value, 6)));
+        Assert.Equal([46.310463, 12.056671, 0], spot.Bend.Select(value => Math.Round(value, 6)));
+        Assert.Equal(6.501571, spot.ShoulderLength, 6);
+        // Revit prints them on the sheet as N 2799 and E 13062 in millimetres.
+        Assert.Equal((2799d, 13062d), (Math.Round(spot.North * 304.8), Math.Round(spot.East * 304.8)));
+        var style = spot.Style;
+        Assert.Equal(("N", "E", true), (style.NorthIndicator, style.EastIndicator, style.OpaqueText));
+        Assert.Equal(1 / 48d, style.TextOffsetFeet, 9);
+        Assert.Equal(3, style.SymbolCurves.Count);
+        Assert.Equal(2, style.SymbolFills.Count);
+    }
 }

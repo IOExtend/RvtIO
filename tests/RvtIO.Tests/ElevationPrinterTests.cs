@@ -11643,6 +11643,42 @@ public class ElevationPrinterTests
     }
 
     [Fact]
+    public void Collect_DrawsAsAHiddenLineOnlyWhatNothingButAnotherServiceHides()
+    {
+        const int lineStyle = 500, hiddenStyle = 71;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        // A duct in front of an air terminal that reaches out beside it, and a body between them over the middle of the
+        // terminal that reaches past the duct too.
+        var duct = QuadWall(600, [[9, -3, 1], [9, 3, 1], [9, 3, 2], [9, -3, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        var body = QuadWall(601, [[8.5, 2.5, 1], [8.5, 3.5, 1], [8.5, 3.5, 2], [8.5, 2.5, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_GenericModel);
+        var terminal = QuadWall(602, [[8, 2, 1.25], [8, 4, 1.25], [8, 4, 1.75], [8, 2, 1.75]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctTerminal);
+        var document = Document(view, duct, body, terminal);
+        document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = 1 };
+        document.RawData.MepHiddenLines = new(true, lineStyle, 0, 0, 0);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [hiddenStyle] = (lineStyle, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        string[] terminalEdges = [.. content.Edges.Where(edge => edge.CategoryId == terminal.CategoryId)
+            .Select(edge => $"{EndsInFeet(edge)} {edge.ViewLineStyleId}").Order()];
+        // Behind the duct alone a hidden line, behind the body nothing, beside both a visible line.
+        Assert.Equal(
+        [
+            "2,1.25-2,1.75 71", "2,1.25-2.5,1.25 71", "2,1.75-2.5,1.75 71",
+            "3.5,1.25-4,1.25 0", "3.5,1.75-4,1.75 0", "4,1.25-4,1.75 0",
+        ], terminalEdges);
+    }
+
+    [Fact]
     public void Collect_ClipsTheHiddenLinesOfAServiceBehindAStair()
     {
         const int lineStyle = 500, hiddenStyle = 71;

@@ -944,17 +944,19 @@ public class SheetComposerTests
     }
 
     [SkippableTheory]
-    [InlineData("nothing")]
-    [InlineData("element")]
-    [InlineData("category")]
-    public void Render_SpotCoordinateDrawsItsSymbolLeaderAndBothValues(string hidden)
+    [InlineData("nothing", false)]
+    // A type with an opaque text background hides what is under each line of its text.
+    [InlineData("nothing", true)]
+    [InlineData("element", false)]
+    [InlineData("category", false)]
+    public void Render_SpotCoordinateDrawsItsSymbolLeaderAndBothValues(string hidden, bool opaque)
     {
         if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
         var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
         const int viewId = 5, spotId = 100, lineStyle = 72, solid = 80;
         const int category = (int)BuiltInCategory.OST_SpotCoordinates;
         // A symbol with one 0.04 ft arm along its x axis and a filled corner below it; the text 2.4 mm tall.
-        var style = new RevitFileInfo.SpotCoordinateStyle(0.008, 0.005, 0.02, "N", "E", false, false, 60, 0.005, 0.35,
+        var style = new RevitFileInfo.SpotCoordinateStyle(0.008, 0.005, 0.02, "N", "E", opaque, false, 60, 0.005, 0.35,
             [new([[0, 0, 0], [0.04, 0, 0]], lineStyle)],
             [new([[[0, 0, 0], [0, -0.006, 0], [0.006, 0, 0]]], solid, lineStyle, 0)]);
         var length = new TfBlockDeserializer.UnitFormatOption("autodesk.spec.aec:length-2.0.1", "",
@@ -1013,6 +1015,35 @@ public class SheetComposerTests
         Assert.Equal(north[0], east[0], 3);
         Assert.Equal(6.096 + 0.005 * 304.8 + below, east[1], 3);
         Assert.Equal(east[1] + pitch, north[1], 3);
+
+        // Each white mask spans its own line, from the descent below its baseline to the ascent above it, before the text.
+        double ascent = size * font.Ascent / font.UnitsPerEm;
+        var masks = new List<(double Left, double Bottom, double Right, double Top)>();
+        string fill = "";
+        foreach (string line in page.Content.Split('\n'))
+        {
+            if (line.EndsWith(" rg", StringComparison.Ordinal)) fill = line;
+            if (fill != "1 1 1 rg" || !line.EndsWith(" h f", StringComparison.Ordinal)) continue;
+            Assert.DoesNotContain(" Tj", page.Content[..page.Content.IndexOf(line, StringComparison.Ordinal)]);
+            var numbers = line.Split(' ').Where(part => part is not ("m" or "l" or "h" or "f"))
+                .Select(part => double.Parse(part, CultureInfo.InvariantCulture) * 25.4 / 72).ToArray();
+            var xs = numbers.Where((_, i) => i % 2 == 0).ToArray();
+            var ys = numbers.Where((_, i) => i % 2 == 1).ToArray();
+            masks.Add((xs.Min(), ys.Min(), xs.Max(), ys.Max()));
+        }
+        if (!opaque)
+        {
+            Assert.Empty(masks);
+            return;
+        }
+        Assert.Equal(2, masks.Count);
+        foreach (var (position, text) in new[] { (north, "N 1250"), (east, "E 31500") })
+        {
+            var mask = Assert.Single(masks, mask => Math.Abs(mask.Bottom - (position[1] - below)) < 1e-3);
+            Assert.Equal(position[0], mask.Left, 3);
+            Assert.Equal(position[0] + page.MeasureText(text, size), mask.Right, 3);
+            Assert.Equal(position[1] + ascent, mask.Top, 3);
+        }
     }
 
     [SkippableFact]
