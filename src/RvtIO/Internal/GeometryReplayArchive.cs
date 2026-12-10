@@ -59,6 +59,19 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
         return new BrowserGRepWire(encoded, record.Profiles, record.Surfaces).ReadRecord(0, encoded.Length);
     }
 
+    /// <summary>The record with its bytes copied out of the scratch, for a reader that outlives the scratch: see
+    /// <see cref="ReadHeld"/>.</summary>
+    internal Record Hold(Record record)
+    {
+        var bytes = new byte[record.Chunk.Length];
+        backing.ReadSlice(record.Chunk, 0, bytes);
+        return record with { Chunk = new PartitionChunks.Chunk(bytes.Length, bytes, 0) };
+    }
+
+    /// <summary>The geometry of a record that <see cref="Hold"/> gave, read from its own bytes.</summary>
+    internal static GRepData ReadHeld(Record record) =>
+        new BrowserGRepWire(record.Chunk.Memory, record.Profiles, record.Surfaces).ReadRecord(0, record.Chunk.Length);
+
     private sealed class RecordLimitExceeded : Exception;
 
     private sealed class ArchiveBuffer : Stream

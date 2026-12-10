@@ -409,6 +409,10 @@ API between minor releases.
   and read them back as new strings, so the browser spent much of its post-processing on those strings.
 - Copy the parameters of an element kept in scratch into its list in one step when the list is first asked for, instead
   of adding them one by one to a growing list.
+- Keep the geometry blocks, from which the placed faces of instances are built on demand, as their encoded bytes when the
+  read has them in its scratch, instead of decoded. A large Revit 2022 file read for a scene in the browser held a great
+  many decoded objects for these faces, which the scene does not read, and every full collection of the heap went
+  through them. The faces are the same when they are read.
 
 ### Fixed
 

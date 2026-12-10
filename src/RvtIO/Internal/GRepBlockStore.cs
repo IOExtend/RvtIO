@@ -58,8 +58,23 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         private double[]? transform = decoded.InstanceTransform;
         private WeakReference<GRepData>? cached;
         // A native wall candidate is decoded with a different validation path.
-        private readonly GeometryReplayArchive.Record? archived = nativeWallBody || archive == null ? null
+        private GeometryReplayArchive.Record? archived = nativeWallBody || archive == null ? null
             : encoded.IsEmpty ? archive.TryWrite(decoded, allowDeferredRootQuantities: true) : archive.TryWriteEncoded(encoded.Span);
+        private bool held;
+
+        /// <summary>The scratch of the read holds the block, which is decoded again from there.</summary>
+        internal bool Archived => archived != null;
+
+        /// <summary>Copies the bytes of an archived block out of the scratch: the block is read from them from here on, also
+        /// once the scratch is gone. Not called while the block is read on another thread.</summary>
+        internal void Hold()
+        {
+            if (held || archived is not { } record) return;
+            archived = archive!.Hold(record);
+            held = true;
+            // Nothing reads the archive for this block any more; the block does not keep its buffers.
+            archive = null;
+        }
 
         internal bool HasAlternative(DetailAlternatives alternatives)
         {
@@ -96,7 +111,11 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             }
             restored = true;
             GRepData geometry;
-            try { geometry = archived is { } record ? archive!.Read(record) : ReadSource(); }
+            try
+            {
+                geometry = archived is not { } record ? ReadSource()
+                    : held ? GeometryReplayArchive.ReadHeld(record) : archive!.Read(record);
+            }
             catch (Exception error) when (deferredSceneRank != null && archived != null
                 && error is InvalidDataException or EndOfStreamException)
             {
@@ -186,6 +205,43 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
     }
 
     internal GRepData? GetValueOrDefault(uint id) => TryGetValue(id, out var value) ? value : null;
+
+    /// <summary>A block as the faces left to demand keep it (ParsingState.PlacedFaceSource), from the read to the store of their
+    /// blocks alone (<see cref="Hold"/>). A block in the scratch of the read is not decoded for that: it stays there until the
+    /// store is made, which copies its bytes, and is decoded from them when the faces are read.</summary>
+    internal readonly struct Kept
+    {
+        private readonly Entry entry;
+
+        private Kept(Entry entry) => this.entry = entry;
+
+        internal IReadOnlyList<GRepInstance> Instances => entry.Instances;
+
+        /// <summary>The block of <paramref name="id"/> as <paramref name="store"/> holds it now; false when it holds none.</summary>
+        internal static bool TryGet(GRepBlockStore store, uint id, out Kept kept)
+        {
+            if (!store.entries.TryGetValue(id, out var entry))
+            {
+                kept = default;
+                return false;
+            }
+            // A block the scratch does not hold is read from the partitions of the file, which the read releases: read it now.
+            kept = new(entry.Stored is { Archived: false } ? new Entry(entry.Read(), null) : entry);
+            return true;
+        }
+
+        /// <summary>A store of these blocks alone, that reads nothing the read releases.</summary>
+        internal static GRepBlockStore Hold(IEnumerable<KeyValuePair<uint, Kept>> blocks)
+        {
+            var store = new GRepBlockStore();
+            foreach (var (id, block) in blocks)
+            {
+                block.entry.Stored?.Hold();
+                store.entries[id] = block.entry;
+            }
+            return store;
+        }
+    }
 
     internal bool TryGetFinePlacement(uint id, out GRepData? local, out IReadOnlyList<GRepInstance> instances)
     {

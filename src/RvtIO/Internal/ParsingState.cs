@@ -97,10 +97,11 @@ internal class ParsingState : JsonReadFacts
 
     /// <summary>The geometry blocks of the elements whose placed faces are left to demand, and of the symbols they place, with the
     /// state the placement reads them from: first the state of the read, after the elements are built a state that holds these
-    /// blocks alone, so that the rest of the read can be released.</summary>
+    /// blocks alone, so that the rest of the read can be released. A block in the scratch of the read is held as its bytes, not
+    /// decoded: the faces of next to none of these elements are read on the way to a scene.</summary>
     internal sealed class PlacedFaceSource
     {
-        internal readonly System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> Blocks = new();
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<uint, GRepBlockStore.Kept> Blocks = new();
         internal volatile ParsingState State = null!;
         /// <summary>The elements that gave up placed faces clipped to their box, and the times placed faces were built again.</summary>
         internal readonly System.Runtime.CompilerServices.StrongBox<int> LeftClipped = new(), Rebuilt = new();
@@ -108,14 +109,14 @@ internal class ParsingState : JsonReadFacts
         /// <summary>From here on the faces are built from a state that holds their blocks alone: <paramref name="read"/> is not held.</summary>
         internal void Detach(ParsingState read)
         {
-            var blocks = new GRepBlockStore();
-            foreach (var (owner, block) in Blocks) blocks[owner] = block;
             State = new ParsingState
             {
                 SeparateFacesWithDistinctOpenings = read.SeparateFacesWithDistinctOpenings,
-                GrepBlocks = blocks,
+                GrepBlocks = GRepBlockStore.Kept.Hold(Blocks),
                 FamilyInstanceTransforms = read.FamilyInstanceTransforms,
             };
+            // the store above holds them
+            Blocks.Clear();
         }
     }
     public HashSet<uint> OwnCurrentWallRoots { get; } = new();
