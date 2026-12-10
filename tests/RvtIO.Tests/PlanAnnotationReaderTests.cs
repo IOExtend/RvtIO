@@ -1302,6 +1302,27 @@ public class PlanAnnotationReaderTests
         var info = new RvtFileReader().Read(TestFiles.TryFindRelative(System.IO.Path.Combine("2022", file))
             ?? TestFiles.Find(file));
 
+        AssertTheStructuralSampleSpot(info, fills: 2);
+    }
+
+    /// <summary>The structural sample saved by a later release gives the spot coordinate of the Revit 2022 file (N 2799, E 13062 on
+    /// sheet S101). It is read in the Revit 2022 layout (<see cref="RvtReaderOptions.R22Layout"/>), the only reading of such a file
+    /// that decodes the graphics of the spot type's symbol. The two filled faces of that symbol are not compared for Revit 2026:
+    /// it saves them with GFilling.m_flags 0 where the earlier releases save 4, and a filled face of an annotation symbol is read
+    /// with 4 only.</summary>
+    [SkippableTheory]
+    [InlineData("2024", 2)]
+    [InlineData("2026", null)]
+    public void SpotCoordinate_IsReadFromTheStructuralSampleOfALaterRelease(string release, int? fills)
+    {
+        var info = new RvtFileReader(new RvtReaderOptions { R22Layout = true })
+            .Read(TestFiles.FindRelative(System.IO.Path.Combine(release, "rstbasicsampleproject.rvt")));
+
+        AssertTheStructuralSampleSpot(info, fills);
+    }
+
+    private static void AssertTheStructuralSampleSpot(RevitFileInfo info, int? fills)
+    {
         var spot = Assert.Single(Assert.Single(info.SpotCoordinates!, entry => entry.Key == 245443).Value);
         Assert.Equal(1049923, spot.ElementId);
         Assert.Equal([42.854106, 9.181985, 0], spot.Point.Select(value => Math.Round(value, 6)));
@@ -1313,6 +1334,6 @@ public class PlanAnnotationReaderTests
         Assert.Equal(("N", "E", true), (style.NorthIndicator, style.EastIndicator, style.OpaqueText));
         Assert.Equal(1 / 48d, style.TextOffsetFeet, 9);
         Assert.Equal(3, style.SymbolCurves.Count);
-        Assert.Equal(2, style.SymbolFills.Count);
+        if (fills is int count) Assert.Equal(count, style.SymbolFills.Count);
     }
 }

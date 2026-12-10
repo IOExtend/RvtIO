@@ -206,6 +206,21 @@ API between minor releases.
   is in front of the cutting plane, also when the plane passes through it. Such a run kept its line before.
 - In a Fine structural plan that shows hidden lines, count a framing member that runs on under a wall past the edge of
   the floor as covered, and centre the dash pattern on each edge of its outline.
+- Keep the unit format settings of a file with its own class schema (Revit 2021 and 2023 to 2027) read in the Revit
+  2022 layout (`RvtReaderOptions.R22Layout`, which the IFC export and `--r22-layout` use), as its own-schema read keeps
+  them. The walk of the rewritten streams counted the units element a second time, which voided it: the compact JSON
+  left out every value that needs formatting, structural columns had no Column Location Mark
+  (`COLUMN_LOCATION_MARK`), and a sheet printed no spot coordinates. The rewritten copy now counts as the same element
+  when it reads the same as the block of the file; a copy that reads differently, or a further block, still voids it.
+  Measured on eight public sample projects saved by Revit 2021 and 2023 to 2027: their compact and full JSON read
+  without the Revit 2022 layout are unchanged; with `--r22-layout` the compact JSON of each gains the values it left
+  out, every one equal to the value of the read without it; the IFC and the full JSON with `--r22-layout` of six gain
+  the Column Location Mark of their structural columns (the scene gains it too), which in the three projects that also
+  have a Revit 2022 save is the mark of that save for every column.
+- Read the spot coordinates of a file with 64-bit element ids (Revit 2023 to 2027): their point, their values and
+  whether their type formats lengths with the project units. A sheet of such a file read in the Revit 2022 layout now
+  prints them, as for a Revit 2022 file. The filled faces of a symbol that Revit 2026 saves without the fill flag of
+  the earlier releases are still left out.
 
 ## [0.8.0] - 2026-12-09
 
