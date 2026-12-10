@@ -625,9 +625,6 @@ public static partial class ElevationPrinter
         bool calloutFurnitureMeshes = opaqueFineSection && detailCallout && !detailPath;
         var furnitureAmbientSurfaces = calloutFurnitureMeshes && ambient != null
             ? new Dictionary<List<(double X, double Y)>, SmoothSurface>() : null;
-        var meshCovers = opaqueSection && (drawTerrainCut || regularFineSection || calloutFurnitureMeshes)
-            ? new List<(List<(double X, double Y)> Points, double FarDepth, int ElementId)>()
-            : null;
         var furnitureCovers = overviewSection && opaqueSection ? new Dictionary<int, double>() : null;
         Dictionary<int, List<OcclusionFacet>>? ruledCovers = null;
         TerrainHatch? groundHatch = null;
@@ -659,6 +656,11 @@ public static partial class ElevationPrinter
             && document.RawData.ShadedVerticalViewKinds?.TryGetValue(planeView.Id, out int viewKind) == true
             && (viewKind == 2 && viewDetail == 1 || viewKind == 0 && viewDetail == 3);
         bool fineShadedElectricalSection = shadedElectricalView && viewDetail == 3;
+        // A building service projected whole in such a section is outlined over the other solids' planar faces.
+        var meshCovers = opaqueSection && (drawTerrainCut || regularFineSection || calloutFurnitureMeshes)
+            || fineShadedElectricalSection
+            ? new List<(List<(double X, double Y)> Points, double FarDepth, int ElementId)>()
+            : null;
         bool shadedWallPatterns = shadedElectricalView && planeView != null
             && document.RawData.ShadedVerticalViewsWithSurfacePatterns?.Contains(planeView.Id) == true;
         var unassignedServiceMaterials = shadedElectricalView && planeView != null
@@ -676,6 +678,13 @@ public static partial class ElevationPrinter
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
         // The cut patterns of the building fade with its lines, whether or not the section paints opaque cuts.
         bool halftoneCutPatterns = engineeringHiddenLine || unshadedCutSection && engineeringSection;
+        // A mechanical, electrical or plumbing view that shows hidden lines draws the parts of ducts and pipes that other
+        // ducts and pipes hide with the line style of Mechanical Settings.
+        int mepHiddenLineStyle = !hideModel && planeView != null
+            && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8 or 16
+            && document.RawData.ViewHiddenLineModes?.GetValueOrDefault(planeView.Id) is 1 or 2
+            ? MepHiddenLineStyle(document) : 0;
+        var serviceHiddenLines = mepHiddenLineStyle > 0 ? new List<CollectedEdge>() : null;
         var electricalPipes = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double pipeFar
             ? CollectElectricalPipes(document, H, V, D, viewPlaneDepth, pipeFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
@@ -1123,11 +1132,12 @@ public static partial class ElevationPrinter
                 && PlacedSiteElement(element))
                 foreach (var jog in jogs!)
                     jogEdges.AddRange(CollectJogSolidEdges(geometry, categoryId, H, V, D, jog, viewPlaneDepth, farClipDepth));
-            // These projection-only families and the ducts of a Medium or Fine section stay whole where the section
-            // passes through their geometry.
+            // These projection-only families, the families that never cut in a fine shaded electrical section and the ducts
+            // of a Medium or Fine section stay whole where the section passes through their geometry.
             bool projectWhole = (overviewSection && opaqueSection
                     && categoryId is ((int)BuiltInCategory.OST_SpecialityEquipment or (int)BuiltInCategory.OST_FurnitureSystems)
                     && element.RootClassIs("FamilyInstance")
+                    || fineShadedElectricalSection && element.RootClassIs("FamilyInstance")
                     || ductEnds != null && categoryId == (int)BuiltInCategory.OST_DuctCurves)
                 && PenWidths.NeverCuts(document, categoryId) && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
             bool fineEquipmentMesh = regularFineSection && categoryId == (int)BuiltInCategory.OST_SpecialityEquipment
@@ -1156,16 +1166,21 @@ public static partial class ElevationPrinter
                 && !geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories))
                 ? FurnitureFilletSeams(furnitureNode.Faces, furnitureNode.Placement) : null;
             bool furnitureFillets = filletSeams != null;
-            var meshSilhouette = PlacedSiteElement(element) && (fineEquipmentMesh || fineFurniture
-                || overviewFurnitureMesh
-                || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel)
+            // A building service projected whole is outlined by the union of its projected faces.
+            bool wholeServiceMesh = fineShadedElectricalSection && projectWhole && element.RootClassIs("FamilyInstance");
+            var meshSilhouette = !PlacedSiteElement(element) ? null
+                : wholeServiceMesh ? ProjectWholeSolidOutline(geometry, H, V, D, farClipDepth, element.Id, categoryId)
+                : fineEquipmentMesh || fineFurniture || overviewFurnitureMesh
+                    || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel
                 ? ProjectSectionMeshSilhouette(geometry, H, V, D, viewPlaneDepth, element.Id, categoryId,
                     multipleRevolvedNodes: fineEquipmentMesh,
                     cylindricalFurniture: fineFurniture || overviewFurnitureMesh,
                     furnitureCurvesOnly: fineFurnitureCurves, farDepth: fineFurnitureCurves || furnitureFillets ? farClipDepth : null)
                 : null;
             furnitureFillets &= meshSilhouette != null;
-            if (meshSilhouette != null && (fineFurniture || furnitureFillets)) supplementalSilhouettes.Add(element.Id);
+            wholeServiceMesh &= meshSilhouette != null;
+            if (meshSilhouette != null && (fineFurniture || furnitureFillets || wholeServiceMesh))
+                supplementalSilhouettes.Add(element.Id);
             bool finePlumbing = viewDetail == 3 && categoryId == (int)BuiltInCategory.OST_PlumbingFixtures;
             bool canMaskPad = finePlumbing && overviewSection && opaqueSection && PlacedSiteElement(element)
                 && PenWidths.NeverCuts(document, categoryId)
@@ -1491,8 +1506,8 @@ public static partial class ElevationPrinter
             var smoothSurfaces = SmoothSurfaces(element.Id, geometry);
             var facetFaces = fixtureOutlineFaces?.Select(index => geometry.Faces[index])
                 ?? (fineFurniture && meshSilhouette != null ? geometry.Faces : null);
-            var cylinderFacetEdges = facetFaces != null && smoothSurfaces != null
-                ? CylinderFacetEdges(facetFaces, smoothSurfaces, D) : null;
+            var cylinderFacetEdges = wholeServiceMesh ? CurvedSurfaceJoints(geometry, D)
+                : facetFaces != null && smoothSurfaces != null ? CylinderFacetEdges(facetFaces, smoothSurfaces, D) : null;
             // A rail along a curve is a surface of revolution, meshed into facets too small to ink one by one. With
             // consistent colours every facet of a round that faces the view already takes part.
             var bentRails = IsRailingCategory(categoryId) && !consistentColors ? RevolvedMarkers(geometry) : null;
@@ -1773,7 +1788,8 @@ public static partial class ElevationPrinter
                 // The end of a thin-walled member is its section, drawn however little of the sheet its walls cover.
                 bool framingEnd = categoryId == (int)BuiltInCategory.OST_StructuralFraming && face.PlaneSurface
                     && Project(face.Normal, D, 1) < -1 + 1e-9;
-                bool fineFace = ruledFurniture || roundServiceFront || roundFront
+                // Every facet of a service drawn whole takes part, whichever way the file winds it: it fills the body.
+                bool fineFace = ruledFurniture || roundServiceFront || roundFront || wholeServiceMesh
                     || fineFixtureCylinder || fineWindowFace || framingEnd
                     || visibleEquipment && face.PlaneSurface
                     || fineEquipmentFace
@@ -2383,6 +2399,7 @@ public static partial class ElevationPrinter
                         FineFixtureCylinder = fineFixtureCylinder,
                         Curved = !face.PlaneSurface,
                         RuledFurniture = ruledFurniture,
+                        WholeSolid = wholeServiceMesh,
                         WindowFrame = hasWindowFrame ? isWindowFrame : null,
                     };
                     if (furnitureFillets && surface is { Radius: > 0 })
@@ -2900,7 +2917,7 @@ public static partial class ElevationPrinter
             opaqueFineSection: opaqueFineSection,
             patternedOverviewElevation: patternedOverviewElevation, elevationFloorCuts: elevationFloorCuts,
             curtainHost: keepCurtainCategories ? id => document.GetElement(id)?.SerializedCurtainHostId : null,
-            ruledCovers: ruledCovers, ductEndCaps: ductEnds?.Caps);
+            ruledCovers: ruledCovers, ductEndCaps: ductEnds?.Caps, serviceHiddenLines: serviceHiddenLines);
         if (keepStairDepths)
         {
             var stairEdges = occluded.Where(edge => IsStairBodyCategory(edge.CategoryId) && !edge.IsCut)
@@ -2911,7 +2928,7 @@ public static partial class ElevationPrinter
         }
         if (viewLines.Count > 0)
             viewLines = OccludeEdges(faces, faceOccluders, viewLines, keepWindowJambs: false,
-                furnitureCovers: furnitureCovers);
+                furnitureCovers: furnitureCovers, serviceHiddenLines: serviceHiddenLines);
         if (drawTerrainCut)
         {
             var visibleComponentEdges = occluded.Where(edge => HasCoincidentComponents(edge.CategoryId, !cut))
@@ -3585,18 +3602,23 @@ public static partial class ElevationPrinter
             edges.AddRange(VisibleTerrainEdges(group, plantMasks.Where(mask => mask.Far < group.Key).Select(mask => mask.Points), []));
         if (electricalPipes?.Edges is { Count: > 0 } pipeEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeEdges, keepWindowJambs: false,
-                ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
+                ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView,
+                serviceHiddenLines: serviceHiddenLines));
         // An engineering view shows its ducts through the building; other sections hide what lies behind it.
         if ((electricalDucts ?? ductEnds)?.Edges is { Count: > 0 } ductEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, ductEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: electricalDucts != null || engineeringSection,
-                mechanicalThroughContext: shadedElectricalView));
+                mechanicalThroughContext: shadedElectricalView, serviceHiddenLines: serviceHiddenLines));
         if (pipeCenterLines is { Count: > 0 })
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeCenterLines, keepWindowJambs: false,
                 mechanicalThroughContext: shadedElectricalView));
         if (carrierLines?.Edges is { Count: > 0 } conduitEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, conduitEdges, keepWindowJambs: false,
                 ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
+        // Hidden lines of services pass behind the stair masks that occlusion left to the stair clip.
+        if (serviceHiddenLines is { Count: > 0 })
+            edges.AddRange(serviceHiddenLines.SelectMany(ClipAtStairs)
+                .Select(edge => edge with { ViewLineStyleId = mepHiddenLineStyle }));
         // Keep layer edges out of the selection of coincident model edges.
         if (modelLayerEdges != null) edges.AddRange(modelLayerEdges);
         if (clippedCalloutWalls.Count > 0)
@@ -4308,6 +4330,8 @@ public static partial class ElevationPrinter
         /// <summary>A facet of a curved face, such as the round of a bent plate.</summary>
         internal bool Curved { get; init; }
         internal bool RuledFurniture { get; init; }
+        /// <summary>A face of a solid drawn whole, whose edges are hidden where they pass behind other faces.</summary>
+        internal bool WholeSolid { get; init; }
         /// <summary>Null when the window has no decoded frame face with a glazing opening.</summary>
         internal bool? WindowFrame { get; init; }
         internal bool WallOpening { get; init; }
@@ -4399,7 +4423,7 @@ public static partial class ElevationPrinter
                         + ((ca[2] + cb[2]) / 2) * viewDir[2];
                     nearDepth = Math.Min(Project(ca, viewDir, 1), Project(cb, viewDir, 1));
                     isCut = IsCutEdge(ca, cb);
-                    if (face.RuledFurniture)
+                    if (face.RuledFurniture || face.WholeSolid)
                     {
                         double from = Project(ca, viewDir, 1), to = Project(cb, viewDir, 1);
                         double dx = b.X - a.X, dy = b.Y - a.Y, lengthSquared = dx * dx + dy * dy;
@@ -4680,9 +4704,11 @@ public static partial class ElevationPrinter
         IReadOnlyDictionary<CollectedEdge, HashSet<int>>? analyticEdgeFaces = null, Func<int, int?>? curtainHost = null,
         double? roofInsertCutDepth = null,
         IReadOnlyDictionary<int, List<OcclusionFacet>>? ruledCovers = null,
-        IReadOnlyDictionary<int, GeometryData>? ductEndCaps = null)
+        IReadOnlyDictionary<int, GeometryData>? ductEndCaps = null,
+        List<CollectedEdge>? serviceHiddenLines = null)
     {
         const int Cells = 128;
+        int firstServiceHiddenLine = serviceHiddenLines?.Count ?? 0;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
         foreach (var face in faces)
             foreach (var (x, y) in face.Points)
@@ -4718,13 +4744,16 @@ public static partial class ElevationPrinter
         var parameters = new List<double>();
         var behind = new List<(double From, double To)>();
         var deep = new List<(double From, double To)>();
-        var stretches = new List<(double From, double To, bool Rail)>();
+        var stretches = new List<(double From, double To, bool Rail, bool Service)>();
         for (int number = 1; number <= edges.Count; number++)
         {
             var edge = edges[number - 1];
             var analyticFaces = analyticEdgeFaces?.GetValueOrDefault(edge);
             double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1, length = Math.Sqrt(dx * dx + dy * dy);
             var source = edge.FaceA >= 0 ? faceOccluders[edge.FaceA] : default;
+            // A duct or pipe that another one hides is drawn as a hidden line there. Its own faces only hide it.
+            int serviceOwner = serviceHiddenLines != null && !edge.IsCut && IsMepHiddenLineCategory(edge.CategoryId)
+                ? edge.SilhouetteOwnerId ?? source.ElementId : 0;
             // A wall end can continue below the slab that separates it from the glazed facade.
             bool wallEndBelowFloor = elevationFloorCuts is { Count: > 0 } && !edge.IsCut
                 && edge.CategoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(dx) < 1e-6 && Math.Abs(dy) > 1e-6
@@ -4785,6 +4814,8 @@ public static partial class ElevationPrinter
                         break;
                     }
                 }
+                // shortcut: without a depth along it, such an edge never becomes a hidden line of a service. Where another
+                // service hides its middle it is left out; its pieces need that depth to tell what is hidden.
                 if (hidden) continue;
                 if (hiddenByRail) behindRailings!.Add(edge);
                 else kept.Add(edge);
@@ -4811,11 +4842,26 @@ public static partial class ElevationPrinter
             covered.RemoveAll(stretch => (stretch.To - stretch.From) * length <= 0.1
                 && (stretch.From > 1e-9 || stretch.To < 1 - 1e-9));
             AddPieces(kept, edge, covered);
+            if (stretches.Any(stretch => stretch.Service))
+            {
+                // What only other services cover is drawn as a hidden line.
+                var byService = JoinStretches(stretches.Where(stretch => stretch.Service)
+                    .Select(stretch => (stretch.From, stretch.To)));
+                var byOther = JoinStretches(stretches.Where(stretch => !stretch.Service)
+                    .Select(stretch => (stretch.From, stretch.To)));
+                foreach (var (from, to) in covered)
+                    foreach (var (start, end) in byService)
+                        if (Math.Min(to, end) > Math.Max(from, start))
+                            AddPieces(serviceHiddenLines!, edge, byOther, Math.Max(from, start), Math.Min(to, end));
+            }
             if (behindRailings == null) continue;
             // What only a railing covers waits for the railing pass.
             var solid = JoinStretches(stretches.Where(stretch => !stretch.Rail)
                 .Select(stretch => (stretch.From, stretch.To)));
             foreach (var (from, to) in covered) AddPieces(behindRailings, edge, solid, from, to);
+
+            bool ShowsServiceBehind(int f) => serviceOwner > 0 && faceOccluders[f].ElementId != serviceOwner
+                && IsMepHiddenLineCategory(faceOccluders[f].CategoryId);
 
             void AddHiddenStretches(int f)
             {
@@ -4834,6 +4880,7 @@ public static partial class ElevationPrinter
             {
                 var cover = faceOccluders[f];
                 bool rail = MasksAsRailing(f);
+                bool service = ShowsServiceBehind(f);
                 bool clipAtCurtainPane = cover.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels
                     && (sweepProfile || coverDepth != null && (wallEndBelowFloor || obliqueWallEdge
                         || patternedOverviewElevation && !edge.IsCut && (stairProjection
@@ -4856,7 +4903,7 @@ public static partial class ElevationPrinter
                     // shortcut: it still counts at its nearest corner, so one pane over the middle of a long edge takes
                     // all of it. Reading it on its plane added wrong lines to the samples; change this together with
                     // a measured rule for what the reference shows through glass.
-                    if (HidesAtMiddle(f)) stretches.Add((0, 1, rail));
+                    if (HidesAtMiddle(f)) stretches.Add((0, 1, rail, service));
                     return;
                 }
                 // A face that nowhere stands in front of any of the edge has no stretch to take.
@@ -4883,7 +4930,7 @@ public static partial class ElevationPrinter
                     // An oblique wall face covers coplanar floor edges running into the section.
                     if (coplanarWallOverFloor)
                     {
-                        if (DistToPolygon(x, y, polygon) > 0.01) stretches.Add((from, to, false));
+                        if (DistToPolygon(x, y, polygon) > 0.01) stretches.Add((from, to, false, service));
                         continue;
                     }
                     // How far the face stands in front of the edge, past what an insert is allowed to be set back by.
@@ -4903,7 +4950,7 @@ public static partial class ElevationPrinter
                 if (deep.Count == 0) return;
                 foreach (var (from, to) in JoinStretches(behind))
                     if (deep.Any(part => part.From >= from - 1e-9 && part.To <= to + 1e-9))
-                        stretches.Add((from, to, rail));
+                        stretches.Add((from, to, rail, service));
             }
 
             bool HidesAtMiddle(int f)
@@ -5065,6 +5112,13 @@ public static partial class ElevationPrinter
             return (mask.Value, Polygon: polygon, Left: polygon.Min(p => p.X), Right: polygon.Max(p => p.X),
                 Bottom: polygon.Min(p => p.Y), Top: polygon.Max(p => p.Y));
         }).ToArray();
+        // The hidden lines of services that this call added pass behind the same furniture.
+        if (serviceHiddenLines != null && serviceHiddenLines.Count > firstServiceHiddenLine)
+        {
+            var clipped = serviceHiddenLines.Skip(firstServiceHiddenLine).SelectMany(ClipAtFurniture).ToList();
+            serviceHiddenLines.RemoveRange(firstServiceHiddenLine, serviceHiddenLines.Count - firstServiceHiddenLine);
+            serviceHiddenLines.AddRange(clipped);
+        }
         return kept.SelectMany(ClipAtFurniture).ToList();
 
         bool IsMeshFacet(int f) => f >= 0 && faceOccluders[f].MeshFacet;
@@ -7676,6 +7730,25 @@ public static partial class ElevationPrinter
         or (int)BuiltInCategory.OST_Conduit or (int)BuiltInCategory.OST_ConduitFitting
         or (int)BuiltInCategory.OST_CableTray or (int)BuiltInCategory.OST_CableTrayFitting
         or (int)BuiltInCategory.OST_Sprinklers;
+
+    /// <summary>The projection style of the line style that Mechanical Settings draw hidden ducts and pipes with, or 0
+    /// when the document turns those lines off or the style is not the only projection style of its subcategory.</summary>
+    internal static int MepHiddenLineStyle(RvtDocument document)
+    {
+        if (document.RawData.MepHiddenLines is not { Draw: true, LineStyleId: > 0 and int lineStyle }
+            || document.RawData.GraphicsStylePens is not { } pens) return 0;
+        var styles = pens.Where(entry => entry.Value is { OwnerId: -1, GStyleType: 1 }
+            && entry.Value.CategoryId == lineStyle).Take(2).ToArray();
+        return styles is [var style] ? style.Key : 0;
+    }
+
+    // The duct and pipe runs that Mechanical Settings draw as hidden lines where another of them hides them.
+    private static bool IsMepHiddenLineCategory(int categoryId) => categoryId is
+        (int)BuiltInCategory.OST_DuctCurves or (int)BuiltInCategory.OST_FlexDuctCurves
+        or (int)BuiltInCategory.OST_DuctFitting or (int)BuiltInCategory.OST_DuctAccessory
+        or (int)BuiltInCategory.OST_DuctTerminal or (int)BuiltInCategory.OST_PipeCurves
+        or (int)BuiltInCategory.OST_FlexPipeCurves or (int)BuiltInCategory.OST_PipeFitting
+        or (int)BuiltInCategory.OST_PipeAccessory;
 
     private static bool IsShadedElectricalService(int categoryId) => categoryId is
         (int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_DuctCurves

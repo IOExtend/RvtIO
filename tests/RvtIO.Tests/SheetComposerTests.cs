@@ -943,6 +943,78 @@ public class SheetComposerTests
         Assert.Equal(printed, page.Content.Contains(" Tj", StringComparison.Ordinal));
     }
 
+    [SkippableTheory]
+    [InlineData("nothing")]
+    [InlineData("element")]
+    [InlineData("category")]
+    public void Render_SpotCoordinateDrawsItsSymbolLeaderAndBothValues(string hidden)
+    {
+        if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+        const int viewId = 5, spotId = 100, lineStyle = 72, solid = 80;
+        const int category = (int)BuiltInCategory.OST_SpotCoordinates;
+        // A symbol with one 0.04 ft arm along its x axis and a filled corner below it; the text 2.4 mm tall.
+        var style = new RevitFileInfo.SpotCoordinateStyle(0.008, 0.005, 0.02, "N", "E", false, false, 60, 0.005, 0.35,
+            [new([[0, 0, 0], [0.04, 0, 0]], lineStyle)],
+            [new([[[0, 0, 0], [0, -0.006, 0], [0.006, 0, 0]]], solid, lineStyle, 0)]);
+        var length = new TfBlockDeserializer.UnitFormatOption("autodesk.spec.aec:length-2.0.1", "",
+            "autodesk.unit.unit:millimeters-1.0.1", 1, 0, 0, 0, 0, 0, 0, 0);
+        var info = new RevitFileInfo
+        {
+            // The reader gives a spot coordinate the category of spot elevations.
+            Elements = [new Element { Id = spotId, CategoryId = (int)BuiltInCategory.OST_SpotElevations }],
+            // At 1:100 the point stands at 3.048 mm, the bend at 6.096 mm and the shoulder ends at x 15.24 mm.
+            SpotCoordinates = new Dictionary<int, List<RevitFileInfo.SpotCoordinate>>
+            {
+                [viewId] = [new(spotId, [1, 1, 0], [2, 2, 0], 3, 1250 / 304.8, 31500 / 304.8, style)],
+            },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [lineStyle] = (61, -1, 1, 1, 0, -3000010) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+                { [solid] = ("Solid fill", []) },
+            SerializedFormatSettings = new Compact.CompactFormatSettings(new([length], 1, 0, 1, 1),
+                UnitSchemaEvaluator.EvaluateDisplay(new(0, 0, []), out _)!, new Dictionary<string, Compact.CompactSymbolLabel>()),
+        };
+        if (hidden == "element") info.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = [spotId] };
+        if (hidden == "category") info.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [viewId] = [category] };
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], 0, 0, 1, 1, true);
+        var content = new PlanPrinter.PlanContent([], [], [], [], [], [], [], [], [], [], [], 0, 0, 304.8, 304.8);
+
+        PlanPrinter.DrawSpotCoordinates(page, RvtDocument.FromInfo(info), viewId, crop, content, 100, 0, 0);
+
+        if (hidden != "nothing")
+        {
+            Assert.DoesNotContain(" Tj", page.Content);
+            Assert.DoesNotContain(" l S", page.Content);
+            return;
+        }
+        // The symbol is turned so that its arm runs back from the end of the shoulder.
+        Assert.Contains("43.2 17.28 m 8.64 17.28 l S", page.Content);
+        Assert.Contains("43.2 17.28 m 43.2 12.096 l 38.016 17.28 l h f*", page.Content);
+        Assert.Contains("8.64 8.64 m 17.28 17.28 l S", page.Content);
+        Assert.Contains("17.28 17.28 m 43.2 17.28 l S", page.Content);
+        string Encoded(string value) => string.Concat(value.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+        double[] Position(string text)
+        {
+            string line = Assert.Single(page.Content.Split('\n'), line => line.Contains($"<{Encoded(text)}> Tj", StringComparison.Ordinal));
+            string[] parts = line.Split(' ');
+            int move = Array.IndexOf(parts, "Td");
+            return [double.Parse(parts[move - 2], CultureInfo.InvariantCulture) * 25.4 / 72,
+                double.Parse(parts[move - 1], CultureInfo.InvariantCulture) * 25.4 / 72];
+        }
+        double size = SheetComposer.SymbolLabelTextSize(font, 0, 0.008);
+        double widest = Math.Max(page.MeasureText("N 1250", size), page.MeasureText("E 31500", size));
+        double pitch = size * (font.Ascent - font.Descent + Math.Max(0, font.LineGap)) / font.UnitsPerEm;
+        double below = -size * font.Descent / font.UnitsPerEm;
+        var north = Position("N 1250");
+        var east = Position("E 31500");
+        // One block left aligned, its middle 0.02 ft back from the end of the shoulder and its bottom 0.005 ft above it.
+        Assert.Equal(15.24 - 0.02 * 304.8 - widest / 2, north[0], 3);
+        Assert.Equal(north[0], east[0], 3);
+        Assert.Equal(6.096 + 0.005 * 304.8 + below, east[1], 3);
+        Assert.Equal(east[1] + pitch, north[1], 3);
+    }
+
     [SkippableFact]
     public void Render_CenteredNoteMaskCoversOnlyTheLaidOutText()
     {

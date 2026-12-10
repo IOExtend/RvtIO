@@ -242,6 +242,24 @@ namespace RvtIO.Model
             internal double ArrowAngle { get; init; }
         }
 
+        /// <summary>Plan view id -> the spot coordinates it shows.</summary>
+        internal IReadOnlyDictionary<int, List<SpotCoordinate>>? SpotCoordinates { get; set; }
+
+        /// <summary>A spot coordinate: the point it marks and the bend of its leader in model feet, the length of the
+        /// horizontal shoulder from the bend to its symbol in model feet, and the north and east coordinates Revit
+        /// saved for the point, in feet. Its text shows the north coordinate above the east one.</summary>
+        internal sealed record SpotCoordinate(int ElementId, double[] Point, double[] Bend, double ShoulderLength,
+            double North, double East, SpotCoordinateStyle Style);
+
+        /// <summary>The type of a spot coordinate. Lengths are paper feet: the cap height of the text, its gap above the
+        /// shoulder and the distance of its middle back from the symbol, and the length of the filled arrowhead, whose
+        /// width angle is in radians. The symbol's curves and filled faces are in paper feet of its own plane.
+        /// RegularArial tells that the text is in regular Arial, which Revit lays out with the system's metrics.</summary>
+        internal sealed record SpotCoordinateStyle(double TextHeightFeet, double TextGapFeet, double TextOffsetFeet,
+            string NorthIndicator, string EastIndicator, bool OpaqueText, bool RegularArial, int LineCategory,
+            double ArrowSizeFeet, double ArrowAngle,
+            IReadOnlyList<Internal.DetailSymbolCurve> SymbolCurves, IReadOnlyList<Internal.DetailSymbolFill> SymbolFills);
+
         internal IReadOnlyDictionary<int, List<CircularAnnotation>>? CircularAnnotations { get; set; }
         internal sealed record CircularAnnotation(double[] Transform, CircularAnnotationStyle Style);
         internal sealed record CircularAnnotationStyle(
@@ -353,6 +371,12 @@ namespace RvtIO.Model
         internal IReadOnlyDictionary<int, double>? ViewAmbientFractions { get; set; }
         internal IReadOnlySet<int>? UnshadedHiddenLineViews { get; set; }
         internal IReadOnlyDictionary<int, int>? ViewHiddenLineModes { get; set; }
+        /// <summary>The document's MEP hidden-line settings (Mechanical Settings, Hidden Line): whether the parts of ducts
+        /// and pipes that other services hide are drawn, the line style (a subcategory id) they are drawn with, and the
+        /// gaps in feet. Null when the file holds no single such record.</summary>
+        internal MepHiddenLineSettings? MepHiddenLines { get; set; }
+        internal sealed record MepHiddenLineSettings(bool Draw, int LineStyleId, double InsideGap, double OutsideGap,
+            double SingleLineGap);
         internal IReadOnlySet<int>? OpaqueViewsWithSurfacePatterns { get; set; }
         /// <summary>Section-based detail views identified by the saved section view kind.</summary>
         internal IReadOnlySet<int>? DetailSectionViews { get; set; }

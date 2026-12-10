@@ -463,6 +463,9 @@ public static partial class SheetComposer
                     if (planGrids != null)
                         PlanPrinter.DrawPlanGrids(page2, document, planGrids, content, drawScale, drawOriginX, drawOriginY);
                     PlanPrinter.DrawPlanDimensions(page2, planDimensions, content, drawScale, drawOriginX, drawOriginY);
+                    if (view?.ViewCrop is { } spotFrame && spotFrame.Active == cropped)
+                        PlanPrinter.DrawSpotCoordinates(page2, document, viewId, spotFrame, content, drawScale,
+                            drawOriginX, drawOriginY);
                     if (view?.ViewCrop is { } noteFrame && noteFrame.Active == cropped)
                         PlanPrinter.DrawPlanNotes(page2, document, viewId, noteFrame, content, drawScale, drawOriginX, drawOriginY);
                     if (view?.ViewCrop is { } markFrame && markFrame.Active == cropped

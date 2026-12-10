@@ -1070,6 +1070,7 @@ public partial class RvtFileReader
         ReadCircularAnnotations(rvtInfo, state, readFrames);
         ReadDraftingAnnotationSymbols(rvtInfo, state);
         ReadDeviceSymbols(rvtInfo, state);
+        ReadSpotCoordinates(rvtInfo, state);
         state.ReaderParameterDefinitions = null;
         state.SymbolPlacementGeometry = null;
         if (state.GridAxes is { } axes)

@@ -804,6 +804,23 @@ display clip their model faces at the view plane and far bound. Architectural co
 and halftone strokes and retains its occlusion. Model edges use the weights and colors of their Object
 Styles. Fine sections project the saved curved pipe, pipe fitting and flexible duct faces, including
 small patches that form the silhouette and ribs.
+A family of a category Revit never cuts stays whole where a Fine section passes through it, such as a
+rooftop fan. It is outlined by the boundary of the union of its projected faces, and every facet of its
+round faces fills it. Two facets of one cylinder or one surface of revolution (the halves the file
+stores it in share radius, origin, axis and profile) join without a line where both are seen from the
+same side; where the surface turns away from the view the joint is its silhouette. The side a facet is
+seen from follows from its winding, corrected where the file winds one half the other way round. These
+lines are hidden where they pass behind other faces, by their depth along the line. A family that
+reaches past the far clip of the view is not outlined.
+A section or elevation of the Mechanical, Electrical or Plumbing discipline whose Show Hidden Lines is
+By Discipline or All draws hidden lines where the document's Mechanical Settings turn them on
+(`MEPHiddenLineSettingsElem`, class 2391: `m_drawHiddenLine`, `m_lineStyleId`). The edges and family
+lines of ducts, flexible ducts, duct fittings, accessories and air terminals, pipes, flexible pipes,
+pipe fittings and accessories are drawn with the projection style of that line style where only faces
+of another element of these categories hide them; where any other face, a stair or furniture in front
+of them too, hides them they stay hidden. A facet edge without a depth along it, which is kept or
+hidden by what is in front of its middle, never becomes a hidden line. The inside,
+outside and single-line gaps of the settings are read but not drawn, and plans draw no such lines yet.
 Visible HVAC zones use sections of their saved spaces. Coarse elevations use rectangular space
 sections. Fine sections also follow closed outlines with horizontal and vertical sides, including
 steps between floors or ceilings. A unique matching room-bounding wall can set a vertical side at
@@ -2005,6 +2022,17 @@ A supported style ends in a diagonal tick or in open arrows. A dimension with ar
 its segments is shorter than four arrow lengths on paper, where the reference moves the arrows outside.
 A sheet plan without visible dimension elements omits the generated grid chain. The grid approximation remains available
 when only unsupported dimensions are visible, and in standalone level plans.
+
+Axis-aligned plans print spot coordinates whose leader bends once into a horizontal shoulder to the right of the bend.
+The north and east values are the ones Revit saved with the element, in the project length format, each after the
+indicator of its type, north above east. The symbol of the type stands at the end of the shoulder, turned so that its
+long arm runs back under the text, with its lines and solid filled faces. The leader ends in the type's filled
+arrowhead at the marked point. The two lines of text form one left-aligned block: its middle stands back from the end
+of the shoulder by the type's horizontal offset and its bottom rises above the shoulder by the type's text gap.
+Regular Arial uses the system font layout Revit uses. In the reference export the text sits about 0.09 mm higher than
+this gap gives. Revit prints the circle of the symbol with ten chords, where the print uses the finer chords stored
+for the symbol. A spot coordinate with a shoulder to the left, an elevation in its text, another order of the values,
+indicators after the values, text below the shoulder or turned with the leader is not printed.
 
 Measured on the Revit sample project (rac_basic_sample_project.rvt, six sheets A001 and A101 to A105): all six pages are
 841 x 594 mm (A1, the size of the "A1 metric" title block), and sheet A102 draws "Level 1" at (180, 453) mm and

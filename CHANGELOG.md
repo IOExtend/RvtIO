@@ -8,6 +8,16 @@ API between minor releases.
 
 ### Added
 
+- Print the parts of ducts, pipes, their fittings, accessories and air terminals that another of them hides as hidden
+  lines in a section or elevation of a mechanical, electrical or plumbing discipline that shows hidden lines, with the
+  line style of Mechanical Settings (Hidden Line), as Revit does. They were left out. The reader takes these settings
+  from the file (`MEPHiddenLineSettingsElem`). Where anything else hides such a part, it stays hidden. The gaps the
+  settings leave at either end of a hidden line, the hidden facet edges of round bodies and hidden lines in plans are
+  not drawn yet.
+- Print spot coordinates on plans: the symbol of their type at the end of the shoulder, the leader with its filled
+  arrowhead, and the north and east values Revit saved, each after its indicator. They were left out. A spot
+  coordinate whose shoulder runs to the left, or whose text shows an elevation, lies below the shoulder or turns with
+  the leader, is still left out.
 - The types of a family compute an arc of an extrusion or revolution profile that turns no whole quarters, such as a
   chamfer or a segment of a circle cut by lines. An end the sketch holds at its angle stays at that angle from the
   centre. Any other end is where the circle meets the line or plane that holds it, on the side of the centre where the
@@ -141,6 +151,11 @@ API between minor releases.
 
 ### Fixed
 
+- Draw a family of a category Revit never cuts whole in a Fine section of an electrical view with shading and edges,
+  as the reference does, such as a rooftop fan the section passes through: its near side was cut away, which showed
+  the inside of the fan. Its outline is now drawn around all of it, and the facets of its round faces join without
+  lines except where the round turns away from the view, also where the file winds one half of a round the other way
+  round.
 - Keep a section, elevation or 3D view of a sheet from erasing the view it reaches onto, such as a column detail over
   an uncropped plan. The white with which it hides its own lines removed parts of the earlier view. Such a view is now
   written as a transparency group that darkens the page, while its cut regions, solid fills and text backgrounds still

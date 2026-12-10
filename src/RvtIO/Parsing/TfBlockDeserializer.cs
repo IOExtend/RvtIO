@@ -110,6 +110,11 @@ internal static partial class TfBlockDeserializer
         internal List<RoomColorEntry>? RoomColors { get; set; }
         internal List<double[]>? DimensionReferences { get; set; }
         internal List<double>? DimensionValues { get; set; }
+        /// <summary>The one point a spot dimension refers to, in model feet.</summary>
+        internal double[]? SpotPoint { get; set; }
+        /// <summary>The three values a spot dimension keeps for its point, in feet: an elevation, then the east and
+        /// the north coordinate a spot coordinate shows.</summary>
+        internal List<double>? SpotValues { get; set; }
         internal Dictionary<int, RevitFileInfo.PlanDimensionLabel>? DimensionLabels { get; set; }
         internal Dictionary<int, double>? DimensionWitnessGaps { get; set; }
         internal (double[] Origin, double[] Direction)? DimensionLine { get; set; }
@@ -426,6 +431,13 @@ internal static partial class TfBlockDeserializer
         "2295:m_tickType", "625:m_fontId", "625:m_categoryId", "1923:m_size", "1923:m_name", "84:m_bUseDefault",
         "3702:m_stairsPathOffset", "3703:m_startFromRiser", "3703:m_endAtRiser", "3703:m_startSymbolTypeId",
         "160:m_flags", "160:m_useEqualityFormula", "160:m_showLabelGP", "159:m_multiReferenceAnnotationId",
+        // A spot coordinate (RvtFileReader.ReadSpotCoordinates): its leader and shoulder, and the text of its type.
+        "3657:m_bendOrPosPtOffset@0", "3657:m_bendOrPosPtOffset@1", "3657:m_bendOrPosPtOffset@2",
+        "3657:m_bendOffsetOriented@0", "3657:m_bendOffsetOriented@1", "3657:m_horizLeaderLength",
+        "3657:m_leader", "3657:m_leaderLine", "3657:m_bendLeader",
+        "173:m_seIndNS", "173:m_seIndEW", "173:m_seHorizOffset", "173:m_seTopValue", "173:m_seBotValue",
+        "173:m_seIndType", "173:m_seTextLoc", "173:m_seTextOrientation", "173:m_seIncludeElevation",
+        "173:m_seVerticalFlip", "173:m_seRotateWithComponent",
         "3928:m_orig@0", "3928:m_orig@1", "3928:m_orig@2", "3928:m_baseVec@0", "3928:m_baseVec@1", "3928:m_baseVec@2",
         "3928:m_upVec@0", "3928:m_upVec@1", "3928:m_upVec@2", "3928:m_flags", "3928:m_attrId", "3928:m_height",
         "3928:m_lineWidth", "3928:m_bNoWrapping", "3931:m_leaderOffsetSheet", "3931:m_textBoxVisibility",
@@ -442,6 +454,8 @@ internal static partial class TfBlockDeserializer
         "2251:m_elevationSymbolId", "2251:m_shape", "2251:m_ahAngleDouble", "2251:m_ahFilled",
         "1763:first", "1724:m_masterSymId",
         "4108:m_surfaces", "4108:m_transparency", "4108:m_edges", "4108:m_bShowSurfacePatterns", "4108:m_showHiddenLinesVal",
+        // The MEP hidden-line settings of the document (ElementBuilder, RevitFileInfo.MepHiddenLines).
+        "2391:m_drawHiddenLine", "2391:m_lineStyleId", "2391:m_insideGap", "2391:m_outsideGap", "2391:m_singleLineGap",
         "2140:m_halftoneBrightness", "2140:m_bApplyHalftone", "2140:m_penNumber",
         "4107:m_hlr", "4107:m_lighting",
         "4103:m_type", "4103:m_backgroundColor", "4103:m_skyColor", "4103:m_groundColor",
@@ -828,7 +842,7 @@ internal static partial class TfBlockDeserializer
         }
         try
         {
-            if (modelView || draftingView || classId is 1829 or 3070 or 837 or 2335 or 174 or 3971 or 3927)
+            if (modelView || draftingView || classId is 1829 or 3070 or 837 or 2335 or 174 or 173 or 3971 or 3927)
             {
                 foreach (var f in fields)
                 {
@@ -851,7 +865,8 @@ internal static partial class TfBlockDeserializer
                     if (classId == 2335 && f is { Declaring: 158, Name: "m_pDimLine", Type: 14, Mods: 2 }
                         && queue.Count == next + 1 && queue[next].Cls == 1736)
                         dimensionLine = next;
-                    if (classId == 174 && f is { Declaring: 174, Type: 14, Mods: 2 }
+                    // a dimension type, or the type of a spot dimension
+                    if (classId is 174 or 173 && f is { Declaring: 174, Type: 14, Mods: 2 }
                         && queue.Count == next + 1 && queue[next].Cls == 84)
                     {
                         if (f.Name == "m_oLinFormatOptions") linearFormat = next;
@@ -8766,9 +8781,26 @@ internal static partial class TfBlockDeserializer
                 for (int i = 0; i < count; i++) capture.DimensionReferences.Add(ReadStoredPoint(c));
                 return true;
             }
+            case (160, "m_refPnts") when c.RootClassId == 3657 && capture != null
+                && f is { Type: 13, Mods: 80, Cnt: null }:
+            {
+                // A spot dimension refers to one point.
+                int count = ReadI32(c);
+                if (count is < -1 or > 100_000) throw Fail;
+                if (count >= 0) capture.Fields["m_refPnts#"] = count;
+                if (count != 1)
+                {
+                    if (!c.Take(Math.Max(0, count) * 24)) throw Fail;
+                    return true;
+                }
+                capture.SpotPoint = ReadStoredPoint(c);
+                return true;
+            }
             case (0xA0, "m_ArrSegInfo"):                      // D1: [count] x inline DimSegInfo
                 if (c.RootClassId == 2335 && capture?.DimensionReferences != null)
                     capture.DimensionValues = new List<double>();
+                else if (c.RootClassId == 3657 && capture?.SpotPoint != null)
+                    capture.SpotValues = [];
                 ReadInlineContainer(c, 0xA1, queue, depth, capture);
                 return true;
             case (0xA0, "m_ArrEqualityFormulaInfo_DimEqSegInfoArr"): // D3: inline DimEqSegInfoArr
@@ -8818,7 +8850,20 @@ internal static partial class TfBlockDeserializer
                 int first = c.Pos, queued = queue.Count, labelIndex = -1;
                 if (capture?.DimensionValues == null) ReadInlineStruct(c, 0xA3, queue, depth);
                 else labelIndex = ReadPrimaryDimensionValue(c, queue, depth);
-                for (int i = 1; i < 3; i++) ReadInlineStruct(c, 0xA3, queue, depth);
+                Span<int> starts = [first, 0, 0];
+                for (int i = 1; i < 3; i++)
+                {
+                    starts[i] = c.Pos;
+                    ReadInlineStruct(c, 0xA3, queue, depth);
+                }
+                // The first segment of a spot dimension keeps its three values, each first in its DimSegValue.
+                if (capture?.SpotValues is { Count: 0 } spotValues)
+                {
+                    if (hdr == uint.MaxValue || queue.Count != queued) capture.SpotValues = null;
+                    else
+                        foreach (int start in starts)
+                            spotValues.Add(BitConverter.ToDouble(c.D, start));
+                }
                 if (capture?.DimensionValues is { } values)
                 {
                     if (hdr == uint.MaxValue || queue.Count != queued + (labelIndex < 0 ? 0 : 1)
