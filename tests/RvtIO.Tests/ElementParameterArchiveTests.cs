@@ -101,6 +101,27 @@ public class ElementParameterArchiveTests
             new() { Id = id, Value = id, Definition = new Definition { Id = id, Name = $"Name {id}", BuiltInParameter = "BUILT_IN" } };
     }
 
+    [Fact]
+    public void ParametersOfAnArchivedListAreCopiedInOneStep()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element { Parameters = Enumerable.Range(1, 5).Select(id => new Parameter { Id = id, Value = id }).ToList() };
+        archive.Archive(element);
+        var archived = element.ReadParameters;
+
+        var parameters = element.Parameters;
+
+        // A list grown one parameter at a time would have room for eight.
+        Assert.Equal(5, parameters.Capacity);
+        Assert.Equal(Enumerable.Range(1, 5), parameters.Select(parameter => parameter.Id));
+        Assert.Same(archived[0], parameters[0]);
+        parameters.Add(new Parameter { Id = 6 });
+        Assert.Equal(5, archived.Count);
+        Assert.Same(parameters, element.Parameters);
+        Assert.Equal(1, scratch.Reads);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
