@@ -228,6 +228,8 @@ API between minor releases.
 - Share up to 65 536 parameter definitions among the parameter records kept in scratch, instead of 4 096. A large model
   can have several times as many, and each definition past the table wrote its names into every record that holds it
   and read them back as new strings, so the browser spent much of its post-processing on those strings.
+- Copy the parameters of an element kept in scratch into its list in one step when the list is first asked for, instead
+  of adding them one by one to a growing list.
 
 ### Fixed
 

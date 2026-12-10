@@ -520,6 +520,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public void RemovePresentPositiveParameterIds(HashSet<int> ids) => store.RemovePresentPositiveParameterIds(block!, Count, ids);
         public Parameter this[int index] => store.Read(block!, this)[index];
         public IEnumerator<Parameter> GetEnumerator() => ((IEnumerable<Parameter>)store.Read(block!, this)).GetEnumerator();
+        public List<Parameter> CopyToList() => new(store.Read(block!, this));
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
         public bool TryReplacePhase(bool created, int value)

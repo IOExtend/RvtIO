@@ -2005,7 +2005,9 @@ namespace RvtIO.Model
             get
             {
                 if (_parameters == null && _storedParameters != null)
-                    _parameters = _storedParameters.ToList();
+                    // The archived list is no ICollection, so ToList would grow the list one parameter at a time.
+                    _parameters = _storedParameters is IArchivedParameters archived
+                        ? archived.CopyToList() : _storedParameters.ToList();
                 return _parameters!;
             }
             set
@@ -2158,6 +2160,8 @@ namespace RvtIO.Model
             void ApplyEditedByDefault(string user);
             void AppendWorkset(int value);
             bool TryReplacePhase(bool created, int value);
+            /// <summary>A new list of the parameters, copied from the decoded page in one step.</summary>
+            List<Parameter> CopyToList();
         }
 
         [Flags]
