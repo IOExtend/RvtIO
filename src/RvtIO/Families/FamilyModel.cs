@@ -76,7 +76,7 @@ internal sealed record FamilyBlend(IReadOnlyList<FamilyVertex> Loop, IReadOnlyLi
     bool EndInward);
 
 /// <summary>
-/// A whole turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
+/// A turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
 /// lies in the plane of the sketch, whose normal runs along <c>Normal</c>. <c>AxisPosition</c> is the coordinate of the axis
 /// along the third axis and <c>PlanePosition</c> that of the plane along <c>Normal</c>, which is the coordinate along it of
 /// every corner. <c>Materials</c> is keyed by the curve of a loop (<see cref="FamilyFaceKind.Side"/>, loop, curve).
@@ -84,7 +84,19 @@ internal sealed record FamilyBlend(IReadOnlyList<FamilyVertex> Loop, IReadOnlyLi
 /// </summary>
 internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, int Axis, int Normal,
     int AxisPosition, int PlanePosition, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId,
-    long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null);
+    long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
+{
+    /// <summary>The angle, in radians, the turn starts at, from where the sketch draws the profile, positive towards the
+    /// positive end of the axis <c>Normal</c>: 0 for a whole turn.</summary>
+    public double StartAngle { get; init; }
+
+    /// <summary>The angle the turn ends at, as <see cref="StartAngle"/>: 2π for a whole turn. The turn runs between the two,
+    /// whichever is the larger.</summary>
+    public double EndAngle { get; init; } = 2 * Math.PI;
+
+    /// <summary>Whether the profile turns a whole turn, closing on itself.</summary>
+    public bool IsWholeTurn => Math.Abs(Math.Abs(EndAngle - StartAngle) - 2 * Math.PI) <= 1e-9;
+}
 
 /// <summary>The way a segment of the path of a sweep runs: along the axis <c>Axis</c>, with it (1) or against it (-1).</summary>
 internal readonly record struct FamilyStep(int Axis, int Way);

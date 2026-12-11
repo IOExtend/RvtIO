@@ -178,7 +178,7 @@ public class FamilyRevolutionTests
     {
         foreach (var (records, detail) in new[]
         {
-            (SyntheticRevolution.Cylinder() with { Revolutions = [SyntheticRevolution.Turn() with { EndAngle = Math.PI }] },
+            (SyntheticRevolution.Cylinder() with { Revolutions = [SyntheticRevolution.Turn() with { EndAngle = 3 * Math.PI }] },
                 "sweep of 50"),
             (SyntheticRevolution.Cylinder() with { Revolutions = [SyntheticRevolution.Turn() with { PlaneNormal = [1, 1, 0] }] },
                 "sketch plane of 50"),

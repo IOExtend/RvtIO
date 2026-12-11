@@ -333,6 +333,11 @@ internal static class FamilyTypeProgram
                     json.WriteNumber("normal", revolution.Normal);
                     json.WriteNumber("axisPosition", revolution.AxisPosition);
                     json.WriteNumber("planePosition", revolution.PlanePosition);
+                    if (!revolution.IsWholeTurn)
+                    {
+                        json.WriteNumber("startAngle", revolution.StartAngle);
+                        json.WriteNumber("endAngle", revolution.EndAngle);
+                    }
                     Arcs(revolution.Arcs);
                     Optional("material", revolution.MaterialParameterId);
                     Optional("visibility", revolution.VisibilityParameterId);

@@ -1,0 +1,235 @@
+using RvtIO.Families;
+using RvtIO.Meshes;
+using RvtIO.Model;
+using Xunit;
+
+namespace RvtIO.Tests.Families;
+
+/// <summary>A revolution that turns its profile through less than a whole turn: the surfaces its curves turn into run between
+/// its start and end angles, and the profile closes the solid at each end.</summary>
+public class FamilyPartTurnTests
+{
+    private static FamilyModel Model(FamilyRecords records)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        Assert.Null(refusal);
+        return model!;
+    }
+
+    private static double[] Stored(FamilyModel model) => [.. model.Variables.Select(variable => variable.Stored)];
+
+    /// <summary>The cylinder of radius 1 and height 2 of <see cref="SyntheticRevolution.Cylinder"/>, drawn in the plane Y = 0
+    /// whose normal is +Y, on the side +X of its axis Z, turned from <paramref name="start"/> to <paramref name="end"/> as Revit
+    /// stores the angles of a revolution.</summary>
+    private static FamilyRecords Turned(double start, double end, double[]? normal = null) =>
+        SyntheticRevolution.Cylinder() with
+        {
+            Revolutions = [SyntheticRevolution.Turn() with { StartAngle = start, EndAngle = end, PlaneNormal = normal ?? [0, 1, 0] }],
+        };
+
+    private static List<GeoFace> Faces(FamilyModel model, double[] positions) =>
+        FamilyRevolutionBuilder.Faces(Assert.Single(model.Revolutions), positions, _ => 0);
+
+    private static IEnumerable<double[]> Corners(IEnumerable<GeoFace> faces) =>
+        faces.SelectMany(face => face.OuterVertices!.Concat(face.InnerVertices?.SelectMany(hole => hole) ?? []));
+
+    // Revit turns a profile by a positive angle away from the side the normal of its sketch plane points to, whichever way its
+    // axis line runs: so do the stored faces of the revolutions of less than a turn read, with start and end angles of either sign
+    // and either order, and profiles on either side of the axis.
+    [Theory]
+    [InlineData(0, 90, false, false, -1)]
+    [InlineData(-90, 0, false, false, 1)]
+    [InlineData(90, 0, false, false, -1)]
+    [InlineData(0, 90, true, false, 1)]
+    [InlineData(0, 90, false, true, -1)]
+    public void APartTurnTurnsItsProfileAwayFromTheSideTheNormalOfItsSketchPlanePointsTo(double start, double end,
+        bool normalFlipped, bool axisReversed, int towards)
+    {
+        var records = Turned(start * Math.PI / 180, end * Math.PI / 180, normalFlipped ? [0, -1, 0] : null);
+        if (axisReversed)
+            records = records.WithLine(SyntheticRevolution.AxisLine, line => line with { Start = [0, 0, 2], End = [0, 0, 0] });
+        var model = Model(records);
+
+        var corners = Corners(Faces(model, Stored(model))).ToList();
+
+        // A quarter turn from the profile on +X: every corner on one side of the plane of the sketch, and the side reaches the
+        // radius there.
+        Assert.All(corners, corner => Assert.True(corner[1] * towards >= -1e-9, string.Join(",", corner)));
+        Assert.Contains(corners, corner => Math.Abs(corner[0]) < 1e-9 && Math.Abs(corner[1] - towards) < 1e-9);
+        Assert.All(corners, corner => Assert.True(corner[0] >= -1e-9, string.Join(",", corner)));
+    }
+
+    // The number of equal steps a turn is cut into when shown: those of a whole turn cut into Facets, as many as it takes.
+    private static int Steps(double turn) => (int)Math.Ceiling(turn / (2 * Math.PI) * FamilyRevolutionBuilder.Facets - 1e-9);
+
+    [Theory]
+    [InlineData(0, 90)]
+    [InlineData(-30, 200)]
+    [InlineData(45, -270)]
+    public void APartTurnIsTheSolidItsProfileSweepsBetweenItsAngles(double start, double end)
+    {
+        var model = Model(Turned(start * Math.PI / 180, end * Math.PI / 180));
+        double turn = Math.Abs(end - start) * Math.PI / 180;
+        int steps = Steps(turn);
+
+        var faces = Faces(model, Stored(model));
+
+        // A prism of height 2 on the polygon of the steps inscribed in the circle of radius 1, with the axis as a corner.
+        Assert.Equal(2 * steps * Math.Sin(turn / steps) / 2, SyntheticSweep.Volume(faces), 1e-9);
+    }
+
+    [Fact]
+    public void APartTurnHasASectorAtEachEndOfTheAxisAStripPerStepAndTheProfileAtEachEndOfTheTurn()
+    {
+        var model = Model(Turned(0, Math.PI / 2));
+        var keys = new List<FamilyFaceKey>();
+
+        FamilyRevolutionBuilder.Faces(Assert.Single(model.Revolutions), Stored(model), key =>
+        {
+            keys.Add(key);
+            return 0;
+        });
+
+        // Lines 0 and 2 of the loop are the bottom and the top, 1 is the side, 3 lies on the axis.
+        Assert.Equal(1, keys.Count(key => key == new FamilyFaceKey(FamilyFaceKind.Side, 0, 0)));
+        Assert.Equal(Steps(Math.PI / 2), keys.Count(key => key == new FamilyFaceKey(FamilyFaceKind.Side, 0, 1)));
+        Assert.Equal(1, keys.Count(key => key == new FamilyFaceKey(FamilyFaceKind.Side, 0, 2)));
+        Assert.Equal(1, keys.Count(key => key == new FamilyFaceKey(FamilyFaceKind.StartCap, 0)));
+        Assert.Equal(1, keys.Count(key => key == new FamilyFaceKey(FamilyFaceKind.EndCap, 0)));
+        Assert.Equal(Steps(Math.PI / 2) + 4, keys.Count);
+    }
+
+    [Fact]
+    public void EveryFaceOfAPartTurnFacesOutOfTheSolid()
+    {
+        var model = Model(Turned(0, Math.PI / 2));
+        // A point inside: half way out along the middle of the turn, at half the height.
+        double[] middle = [0.5 * Math.Cos(Math.PI / 4), -0.5 * Math.Sin(Math.PI / 4), 1];
+
+        foreach (var face in Faces(model, Stored(model)))
+        {
+            var corner = face.OuterVertices![0];
+            Assert.True(face.Normal.Zip(corner.Zip(middle, (c, m) => c - m), (n, d) => n * d).Sum() > 0,
+                $"{string.Join(",", face.Normal)} at {string.Join(",", corner)}");
+        }
+    }
+
+    // A ring from 1 to 2 from the axis Z and from 0 to 1 high, with a hollow from 1.25 to 1.75 and 0.25 to 0.75, drawn in the
+    // plane Y = 0 on the side -X of the axis, turned from 0 to the angle toward +Y.
+    private static (FamilyRevolution Revolution, double[] Positions) Ring(double turn)
+    {
+        double[] positions = [0, 0, -1, -2, 0, 1, -1.25, -1.75, 0.25, 0.75];
+        IReadOnlyList<FamilyVertex> Rectangle(int inner, int outer, int bottom, int top) =>
+            [new(inner, 1, bottom), new(outer, 1, bottom), new(outer, 1, top), new(inner, 1, top)];
+        return (new FamilyRevolution(7, [Rectangle(2, 3, 4, 5), Rectangle(6, 7, 8, 9)], 2, 1, 0, 1,
+            new Dictionary<FamilyFaceKey, int>(), null, null) { StartAngle = 0, EndAngle = turn }, positions);
+    }
+
+    [Fact]
+    public void APartTurnOfAProfileWithAHoleHasTheHoleInEachEndAndTurnsWhereItsAnglesSayOnEitherSideOfTheAxis()
+    {
+        double turn = 1.5 * Math.PI;
+        var (revolution, positions) = Ring(turn);
+        int steps = Steps(turn);
+
+        var faces = FamilyRevolutionBuilder.Faces(revolution, positions, _ => 0);
+
+        double sector = steps * Math.Sin(turn / steps) / 2;
+        Assert.Equal(sector * ((4 - 1) * 1 - (1.75 * 1.75 - 1.25 * 1.25) * 0.5), SyntheticSweep.Volume(faces), 1e-9);
+        // The profile on -X turns toward +Y first, on to +X and ends on -Y: nothing is in the quarter between -Y and -X.
+        Assert.DoesNotContain(Corners(faces), corner => corner[0] < -1e-9 && corner[1] < -1e-9);
+        Assert.Contains(Corners(faces), corner => Math.Abs(corner[0]) < 1e-9 && Math.Abs(corner[1] + 2) < 1e-9);
+        Assert.Equal(2, faces.Count(face => face.InnerVertices is [_]));
+    }
+
+    [Fact]
+    public void TheStoredFacesOfAPartTurnMatchItsSurfacesAndBothEnds()
+    {
+        var model = Model(Turned(0, Math.PI / 2));
+        var revolution = Assert.Single(model.Revolutions);
+        var positions = Stored(model);
+
+        var matched = FamilyRevolutionBuilder.Match(revolution, positions, Faces(model, positions));
+
+        Assert.NotNull(matched);
+        Assert.Equal(5, matched!.Count);
+        Assert.Contains(new FamilyFaceKey(FamilyFaceKind.StartCap, 0), matched.Keys);
+        Assert.Contains(new FamilyFaceKey(FamilyFaceKind.EndCap, 0), matched.Keys);
+    }
+
+    // The faces as Revit would store them for a turn the other way, or without an end, or of a whole turn, are not the part turn.
+    [Theory]
+    [InlineData("turned the other way")]
+    [InlineData("without the profile at the end")]
+    [InlineData("turned further")]
+    public void StoredFacesOfAnotherTurnDoNotMatchAPartTurn(string change)
+    {
+        var model = Model(Turned(0, Math.PI / 2));
+        var revolution = Assert.Single(model.Revolutions);
+        var positions = Stored(model);
+        var faces = change switch
+        {
+            "turned the other way" => Faces(Model(Turned(-Math.PI / 2, 0)), positions),
+            "turned further" => Faces(Model(Turned(0, Math.PI)), positions),
+            _ => Faces(model, positions),
+        };
+        if (change == "without the profile at the end")
+            faces.RemoveAt(faces.Count - 1);
+
+        Assert.Null(FamilyRevolutionBuilder.Match(revolution, positions, faces));
+    }
+
+    [Fact]
+    public void AWholeTurnDoesNotMatchTheFacesOfAPartTurn()
+    {
+        var model = Model(SyntheticRevolution.Cylinder());
+        var positions = Stored(model);
+
+        Assert.Null(FamilyRevolutionBuilder.Match(Assert.Single(model.Revolutions), positions,
+            Faces(Model(Turned(0, 1.5 * Math.PI)), positions)));
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(0, 3 * Math.PI)]
+    [InlineData(-Math.PI, 1.5 * Math.PI)]
+    public void ARevolutionThatTurnsThroughNothingOrMoreThanATurnIsRefused(double start, double end)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Turned(start, end));
+
+        Assert.Null(model);
+        Assert.Equal("unsupported-construct", refusal!.Code);
+        Assert.Contains("sweep of 50", refusal.Detail);
+    }
+
+    [Fact]
+    public void AWholeTurnFromAnotherStartIsTheWholeTurnFromTheProfile()
+    {
+        var whole = Model(SyntheticRevolution.Cylinder());
+        var shifted = Model(Turned(-Math.PI, Math.PI));
+        var positions = Stored(whole);
+
+        var expected = Faces(whole, positions);
+        var actual = Faces(shifted, positions);
+
+        Assert.Equal(expected.Count, actual.Count);
+        foreach (var (a, b) in expected.Zip(actual)) Assert.Equal(a.OuterVertices!.SelectMany(c => c), b.OuterVertices!.SelectMany(c => c));
+    }
+
+    // The fixture is a block cut by voids that turn their profiles through part of a turn, on either side of their axes: the
+    // stored faces of the cut block match the part turns, and every type is computed, with the file's facets and smooth.
+    [SkippableFact]
+    public void EveryTypeOfABlockCutByPartTurnsIsComputed()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/part-turn-voids.rfa"), new RvtReaderOptions { R22Layout = true });
+        var family = document.RawData.Family!;
+
+        Assert.Contains(family.Records!.Revolutions!,
+            revolution => Math.Abs(Math.Abs(revolution.EndAngle - revolution.StartAngle) - 2 * Math.PI) > 1e-6);
+        Assert.All(Enumerable.Range(0, family.Types!.Types.Count), index =>
+        {
+            Assert.Null(ElementMeshes.ComputeFamilyType(document, index).Refusal);
+            Assert.Null(ElementMeshes.ComputeFamilyType(document, index, true).Refusal);
+        });
+    }
+}

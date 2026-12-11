@@ -59,7 +59,8 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
     [InlineData(typeof(FamilyBlend), "Arcs EndInward Loop StartInward")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
-    [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId Loops MaterialParameterId Materials Normal PlanePosition VisibilityParameterId")]
+    // A whole turn is one whose angles the page is not given.
+    [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId EndAngle IsWholeTurn Loops MaterialParameterId Materials Normal PlanePosition StartAngle VisibilityParameterId")]
     [InlineData(typeof(FamilyCombination), "ElementId Members Voids")]
     // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
     [InlineData(typeof(FamilyPlacement), "Array Basis ElementId MasterSymbolId Origin SymbolId VisibilityParameterId")]
@@ -260,6 +261,27 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "", "degenerate-geometry"], cylinder);
         Assert.Equal(["", "", "", "degenerate-geometry"], cone);
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], tube);
+    }
+
+    // A turn of less than a whole one: the page turns the profile between the same angles, either way, and closes each end with it.
+    [SkippableFact]
+    public void PartTurnsAreComputedAsInCSharp()
+    {
+        foreach (var (start, end) in new[] { (0.0, Math.PI / 2), (Math.PI / 6, -1.2 * Math.PI) })
+        {
+            var cylinder = SyntheticRevolution.Cylinder() with
+            {
+                Revolutions = [SyntheticRevolution.Turn() with { StartAngle = start, EndAngle = end }],
+            };
+            var turned = AssertSame(Prepared(Model(cylinder)),
+                [(Width, 1), (Height, 2)], [(Width, 2.5), (Height, 0.5)], [(Width, 0), (Height, 2)]);
+            Assert.Equal(["", "", "degenerate-geometry"], turned);
+        }
+        var tube = Tube();
+        var ring = AssertSame(Prepared(tube with { Revolutions = [tube.Revolutions[0] with { StartAngle = 0.3, EndAngle = 1.6 * Math.PI }] }),
+            [(Width, 2), (Height, 2)], [(Width, 3), (Height, 4)]);
+
+        Assert.Equal(["", ""], ring);
     }
 
     [SkippableFact]

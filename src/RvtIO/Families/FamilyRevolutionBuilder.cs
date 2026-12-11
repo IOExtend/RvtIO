@@ -7,7 +7,9 @@ namespace RvtIO.Families;
 /// turn about the axis is a surface of revolution: a cylinder when it runs along the axis, a plane (a ring or a disc) when
 /// it runs across it, a cone otherwise; a line on the axis makes none; an arc of a loop turns into a torus or a sphere. The
 /// surfaces are cut into <see cref="Facets"/> equal turns, so that the faces of neighbouring surfaces share their corners;
-/// an arc is cut along the profile too. A loop inside an odd number of loops is a hole.
+/// an arc is cut along the profile too. A loop inside an odd number of loops is a hole. A part turn runs between its angles,
+/// in as many equal steps as it takes of those of a whole turn, a line across the axis turns into a sector, and the profile
+/// closes the solid at each end of the turn.
 /// </summary>
 internal static class FamilyRevolutionBuilder
 {
@@ -76,6 +78,21 @@ internal static class FamilyRevolutionBuilder
     private static int SideOfAxis(List<(double D, double V)[]> loops) =>
         loops.SelectMany(loop => loop).Select(corner => Math.Abs(corner.D) > Tolerance ? Math.Sign(corner.D) : 0)
             .FirstOrDefault(sign => sign != 0);
+
+    /// <summary>The angles the profile turns from and to here, from where it is drawn, positive from the axis across towards
+    /// the positive end of the normal: a point at the distance d from the axis is at d times the cosine across and d times the
+    /// sine along the normal. A profile on the negative side of the axis turns the other way round for the same angle.</summary>
+    private static (double From, double To) Turn(FamilyRevolution revolution, IReadOnlyList<double> positions)
+    {
+        if (revolution.IsWholeTurn) return (0, 2 * Math.PI);
+        int side = SideOfAxis([.. Outlines(revolution, positions).Select(outline => outline.Points)]);
+        return (side * revolution.StartAngle, side * revolution.EndAngle);
+    }
+
+    /// <summary>The equal steps a part turn is cut into: as many as it takes of at most those of a whole turn cut into
+    /// <paramref name="facets"/>.</summary>
+    private static int Steps(double turn, int facets) =>
+        Math.Max(1, (int)Math.Ceiling(Math.Abs(turn) / (2 * Math.PI) * facets - 1e-9));
 
     // The loops as seen from the side they stand on, to tell what lies inside what.
     private static List<(double U, double V)[]> OneSide(List<(double D, double V)[]> loops, int side) =>
@@ -186,19 +203,24 @@ internal static class FamilyRevolutionBuilder
     }
 
     /// <summary>A face for each edge of each outline that is not on the axis (the cylinder or cone is one face per
-    /// facet, a ring or a disc one face), in the order of the loops and their curves. Normals point out of the solid;
+    /// facet, a ring, a disc or the sector of a part turn one face), in the order of the loops and their curves, then for a part
+    /// turn the profile at its start and at its end, a face for each loop that is no hole. Normals point out of the solid;
     /// <paramref name="material"/> gives the material of each face. With <paramref name="facetsPerTurn"/> above 0 a turn is cut into
-    /// that many facets, never into fewer than <see cref="Facets"/>, and the arcs of the profile into at most
-    /// <see cref="ProfileFacets"/> a turn: the shape to show, where the facets of the file are the shape to compare.</summary>
+    /// that many facets, never into fewer than <see cref="Facets"/> (a part turn into steps of at most those), and the arcs of
+    /// the profile into at most <see cref="ProfileFacets"/> a turn: the shape to show, where the facets of the file are the shape
+    /// to compare.</summary>
     public static List<GeoFace> Faces(FamilyRevolution revolution, IReadOnlyList<double> positions, Func<FamilyFaceKey, int> material,
         int facetsPerTurn = 0)
     {
         int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
         double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
         int facets = Math.Max(Facets, facetsPerTurn);
-        double[] Point(double d, double v, int facet)
+        // A part turn is cut into as many equal steps as it takes of those of a whole turn.
+        var (from, to) = Turn(revolution, positions);
+        int steps = revolution.IsWholeTurn ? facets : Steps(to - from, facets);
+        double At(double step) => from + (to - from) * step / steps;
+        double[] Point(double d, double v, double angle)
         {
-            double angle = 2 * Math.PI * facet / facets;
             var point = new double[3];
             point[axis] = v;
             point[across] = centre + d * Math.Cos(angle);
@@ -210,23 +232,25 @@ internal static class FamilyRevolutionBuilder
         foreach (var (key, d1, v1, d2, v2, outD, outV) in Sides(revolution, positions, Math.Min(facetsPerTurn, ProfileFacets)))
         {
             if (Math.Abs(v2 - v1) <= Tolerance)
-                faces.Add(Flat(Math.Abs(d1), Math.Abs(d2), v1, Math.Sign(d1 + d2) * 1.0, outV, key));
+                faces.Add(revolution.IsWholeTurn ? Flat(Math.Abs(d1), Math.Abs(d2), v1, Math.Sign(d1 + d2) * 1.0, outV, key)
+                    : Sector(d1, d2, v1, outV, key));
             else
-                for (int facet = 0; facet < facets; facet++)
+                for (int step = 0; step < steps; step++)
                 {
-                    List<double[]> ring = [Point(d1, v1, facet), Point(d1, v1, facet + 1), Point(d2, v2, facet + 1), Point(d2, v2, facet)];
+                    List<double[]> ring = [Point(d1, v1, At(step)), Point(d1, v1, At(step + 1)), Point(d2, v2, At(step + 1)), Point(d2, v2, At(step))];
                     // The end on the axis is one point.
                     if (Math.Abs(d1) <= Tolerance) ring.RemoveAt(1);
                     else if (Math.Abs(d2) <= Tolerance) ring.RemoveAt(3);
-                    faces.Add(Face(ring, outD, outV, facet, key));
+                    faces.Add(Face(ring, outD, outV, step, key));
                 }
         }
+        if (!revolution.IsWholeTurn) faces.AddRange(Ends());
         return faces;
 
         // A facet of a surface, wound to face along the outward direction of the profile turned to the middle of the facet.
-        GeoFace Face(List<double[]> ring, double outD, double outV, int facet, FamilyFaceKey key)
+        GeoFace Face(List<double[]> ring, double outD, double outV, int step, FamilyFaceKey key)
         {
-            double middle = 2 * Math.PI * (facet + 0.5) / facets;
+            double middle = At(step + 0.5);
             var outward = new double[3];
             outward[axis] = outV;
             outward[across] = outD * Math.Cos(middle);
@@ -241,7 +265,7 @@ internal static class FamilyRevolutionBuilder
             side = side < 0 ? -1 : 1;
             var up = new double[3];
             up[axis] = Math.Sign(outV);
-            List<double[]> Circle(double radius) => [.. Enumerable.Range(0, facets).Select(facet => Point(side * radius, v, facet))];
+            List<double[]> Circle(double radius) => [.. Enumerable.Range(0, facets).Select(facet => Point(side * radius, v, At(facet)))];
             var face = Wound(Circle(outer), up, key);
             if (inner > Tolerance)
             {
@@ -251,6 +275,52 @@ internal static class FamilyRevolutionBuilder
                 face.InnerVertices = [hole];
             }
             return face;
+        }
+
+        // What a line across the axis turns into in a part turn: the sector between the arc of its end further from the axis and
+        // that of the nearer one, or the axis.
+        GeoFace Sector(double d1, double d2, double v, double outV, FamilyFaceKey key)
+        {
+            var (outer, inner) = Math.Abs(d1) >= Math.Abs(d2) ? (d1, d2) : (d2, d1);
+            List<double[]> ring = [.. Enumerable.Range(0, steps + 1).Select(step => Point(outer, v, At(step)))];
+            if (Math.Abs(inner) > Tolerance) ring.AddRange(Enumerable.Range(0, steps + 1).Reverse().Select(step => Point(inner, v, At(step))));
+            else ring.Add(Point(0, v, 0));
+            var up = new double[3];
+            up[axis] = Math.Sign(outV);
+            return Wound(ring, up, key);
+        }
+
+        // The profile at each end of a part turn: a face for each loop that is no hole, with the holes in it, facing away from
+        // the turn.
+        List<GeoFace> Ends()
+        {
+            var profiles = Outlines(revolution, positions, Math.Min(facetsPerTurn, ProfileFacets)).Select(outline => outline.Points).ToList();
+            int side = SideOfAxis(profiles);
+            var inside = FamilyContourChecks.Nesting(OneSide(profiles, side));
+            int Depth(int loop) => Enumerable.Range(0, profiles.Count).Count(other => inside[other, loop]);
+            List<double[]> Placed(int loop, double angle) => [.. profiles[loop].Select(corner => Point(corner.D, corner.V, angle))];
+            var ends = new List<GeoFace>();
+            foreach (var (kind, angle, away) in new[] { (FamilyFaceKind.StartCap, from, -1), (FamilyFaceKind.EndCap, to, 1) })
+            {
+                // A point of the profile moves along side (-sin, cos) of the angle as the angle grows.
+                double sense = away * Math.Sign(to - from) * side;
+                var outward = new double[3];
+                outward[across] = -sense * Math.Sin(angle);
+                outward[normal] = sense * Math.Cos(angle);
+                for (int loop = 0; loop < profiles.Count; loop++)
+                {
+                    if (Depth(loop) % 2 != 0) continue;
+                    var face = Wound(Placed(loop, angle), outward, new(kind, loop));
+                    var holes = Enumerable.Range(0, profiles.Count).Where(hole => inside[loop, hole] && Depth(hole) == Depth(loop) + 1)
+                        .Select(hole => Placed(hole, angle)).ToList();
+                    // A hole runs the other way round from the outline.
+                    foreach (var hole in holes)
+                        if (Winding(face.OuterVertices!, outward) * Winding(hole, outward) > 0) hole.Reverse();
+                    if (holes.Count > 0) face.InnerVertices = holes;
+                    ends.Add(face);
+                }
+            }
+            return ends;
         }
 
         GeoFace Wound(List<double[]> ring, double[] outward, FamilyFaceKey key)
@@ -298,9 +368,25 @@ internal static class FamilyRevolutionBuilder
 
         var reached = surfaces.ToDictionary(surface => surface.Key, _ => new List<(double R, double V)>());
         var matched = new Dictionary<FamilyFaceKey, GeoFace>();
+        // Of a part turn, the angles each surface reaches at the ends of the turn, and the loops that are no hole.
+        var turn = revolution.IsWholeTurn ? null : new PartTurn(revolution, positions);
+        var ends = surfaces.ToDictionary(surface => surface.Key, _ => (Start: false, End: false));
         for (int f = 0; f < stored.Count; f++)
         {
             var (face, polar) = (stored[f], polars[f]);
+            if (turn != null)
+            {
+                // Every corner off the axis is between the ends of the turn; a face whose corners are all at one end, on the
+                // curves of a loop of the profile, is that loop there.
+                if (polar.Any(point => point.R > Tolerance && !turn.Holds(point.Angle, point.R))) return null;
+                if (turn.EndOf(polar, face.OuterVertices?.Count ?? 0, surfaces) is { } end)
+                {
+                    int ownStyle = Math.Max(face.RenderStyleId ?? 0, 0);
+                    if (material is int wanted && ownStyle != Math.Max(wanted, 0)) return null;
+                    if (!matched.TryAdd(end, face) && !shapeOnly && Math.Max(matched[end].RenderStyleId ?? 0, 0) != ownStyle) return null;
+                    continue;
+                }
+            }
             // A face on a cylinder, a cone or a turned arc reaches along the axis; one at a single position along it is flat, on a
             // disc or a ring, though its corners lie on the circle where a cylinder ends. A face of two surfaces is no face of either.
             double reach = polar.Max(point => point.V) - polar.Min(point => point.V);
@@ -314,6 +400,9 @@ internal static class FamilyRevolutionBuilder
             if (material is int expected && own != Math.Max(expected, 0)) return null;
             if (!matched.TryAdd(key, face) && !shapeOnly && Math.Max(matched[key].RenderStyleId ?? 0, 0) != own) return null;
             reached[key].AddRange(polar.Select(point => (point.R, point.V)));
+            if (turn != null)
+                ends[key] = (ends[key].Start || polar.Any(point => turn.At(point.Angle, point.R, turn.From)),
+                    ends[key].End || polar.Any(point => turn.At(point.Angle, point.R, turn.To)));
         }
         foreach (var surface in surfaces)
         {
@@ -321,8 +410,72 @@ internal static class FamilyRevolutionBuilder
             bool Reaches((double R, double V) tip) => tip.R <= Tolerance
                 || reached[surface.Key].Any(point => Math.Abs(point.R - tip.R) <= Tolerance && Math.Abs(point.V - tip.V) <= Tolerance);
             if (!matched.ContainsKey(surface.Key) || !Reaches(surface.Start) || !Reaches(surface.End)) return null;
+            if (turn != null && !(ends[surface.Key].Start && ends[surface.Key].End)) return null;
         }
+        // Each loop that is no hole has the profile at both ends of a part turn.
+        if (turn != null && turn.Outer.Any(loop => !matched.ContainsKey(new(FamilyFaceKind.StartCap, loop))
+                || !matched.ContainsKey(new(FamilyFaceKind.EndCap, loop))))
+            return null;
         return matched;
+    }
+
+    /// <summary>The ends of a part turn as the corners of stored faces tell them: <c>From</c> and <c>To</c> are the angles of
+    /// <see cref="Turn"/> as those of a corner about the axis from the axis across (the angle of a point of a profile on the
+    /// negative side is half a turn on), and <c>Outer</c> the loops that are no hole.</summary>
+    private sealed class PartTurn
+    {
+        private readonly double _low, _high;
+        private readonly int[] _depths;
+
+        public PartTurn(FamilyRevolution revolution, IReadOnlyList<double> positions)
+        {
+            var profiles = Outlines(revolution, positions).Select(outline => outline.Points).ToList();
+            int side = SideOfAxis(profiles);
+            var (from, to) = Turn(revolution, positions);
+            double half = side < 0 ? Math.PI : 0;
+            (From, To) = (from + half, to + half);
+            (_low, _high) = (Math.Min(From, To), Math.Max(From, To));
+            var inside = FamilyContourChecks.Nesting(OneSide(profiles, side));
+            int Depth(int loop) => Enumerable.Range(0, profiles.Count).Count(other => inside[other, loop]);
+            Outer = [.. Enumerable.Range(0, profiles.Count).Where(loop => Depth(loop) % 2 == 0)];
+            _depths = [.. Enumerable.Range(0, profiles.Count).Select(Depth)];
+        }
+
+        public double From { get; }
+
+        public double To { get; }
+
+        public int[] Outer { get; }
+
+        /// <summary>Whether a corner at the angle and the distance from the axis is in the turn, to the tolerance.</summary>
+        public bool Holds(double angle, double r)
+        {
+            double slack = Tolerance / r, turn = angle - _low;
+            turn -= 2 * Math.PI * Math.Floor((turn + slack) / (2 * Math.PI));
+            return turn <= _high - _low + slack;
+        }
+
+        /// <summary>Whether a corner at the angle and the distance from the axis is at the end at <paramref name="end"/>.</summary>
+        public bool At(double angle, double r, double end) =>
+            r > Tolerance && Math.Abs(Math.IEEERemainder(angle - end, 2 * Math.PI)) <= Tolerance / r;
+
+        /// <summary>The key of the profile at an end that a face is, or null: every corner off the axis is at one end, at least
+        /// one is, and every corner of its outline (the first <paramref name="outline"/>) is on a curve of one loop that is no
+        /// hole, or on the axis.</summary>
+        public FamilyFaceKey? EndOf(List<(double R, double V, double Angle)> polar, int outline, List<Surface> surfaces)
+        {
+            var off = polar.Where(point => point.R > Tolerance).ToList();
+            if (off.Count == 0) return null;
+            FamilyFaceKind kind;
+            if (off.All(point => At(point.Angle, point.R, From))) kind = FamilyFaceKind.StartCap;
+            else if (off.All(point => At(point.Angle, point.R, To))) kind = FamilyFaceKind.EndCap;
+            else return null;
+            if (!polar.All(point => point.R <= Tolerance || surfaces.Any(surface => surface.Holds((point.R, point.V))))) return null;
+            var loops = polar.Take(outline).Where(point => point.R > Tolerance).Select(point => surfaces
+                .Where(surface => surface.Holds((point.R, point.V))).Select(surface => surface.Key.Loop).ToHashSet()).ToList();
+            var common = loops.Count == 0 ? [] : loops.Aggregate((all, one) => [.. all.Intersect(one)]);
+            return common.Count == 1 && _depths[common.Single()] % 2 == 0 ? new(kind, common.Single()) : null;
+        }
     }
 
     /// <summary>A curve of the profile that turns into a surface: its ends and what lies on it, each as (distance from the

@@ -952,13 +952,13 @@ internal static class FamilyModelBuilder
                 && !equation.Terms.All(term => own.Contains(Root(term.Node))));
         }
 
-        /// <summary>The axis and the normal of the sketch plane of a revolution of a whole turn whose profile is straight lines
-        /// of some length and quarter-turn arcs, about a line along an axis of the plane of the sketch.</summary>
+        /// <summary>The axis and the normal of the sketch plane of a revolution of at most a whole turn whose profile is straight
+        /// lines of some length and quarter-turn arcs, about a line along an axis of the plane of the sketch.</summary>
         private (int Axis, int Normal) CheckRevolution(FamilyRevolutionRecord revolution)
         {
             if (AxisOf(revolution.PlaneNormal) is not int normal) throw Unsupported($"sketch plane of {revolution.Id}");
-            if (!(Math.Abs(revolution.EndAngle - revolution.StartAngle - 2 * Math.PI) <= Tolerance))
-                throw Unsupported($"sweep of {revolution.Id}");
+            double turn = Math.Abs(revolution.EndAngle - revolution.StartAngle);
+            if (!(turn > Tolerance && turn <= 2 * Math.PI + Tolerance)) throw Unsupported($"sweep of {revolution.Id}");
             if (!_lines.TryGetValue(revolution.AxisLineId, out var axisLine) || axisLine.SketchId != revolution.SketchId)
                 throw Unrecognized($"axis of {revolution.Id}");
             if (Direction(axisLine) is not int axis || axis == normal
@@ -2464,9 +2464,17 @@ internal static class FamilyModelBuilder
                 }
                 IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs = !Curves(revolution).Any(line => line.Arc != null || line.Ellipse != null)
                     ? null : [.. revolution.Loops.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(Arc)])];
+                // Revit turns a profile by a positive angle away from the side the normal of its sketch plane points to, whichever
+                // way the axis line runs: so do the stored faces of every part turn of the corpus.
+                bool whole = Math.Abs(Math.Abs(revolution.EndAngle - revolution.StartAngle) - 2 * Math.PI) <= Tolerance;
+                double towards = -Math.Sign(revolution.PlaneNormal[normal]);
                 return new FamilyRevolution(revolution.Id, loops, axis, normal, Variable(axisPosition), Variable(plane),
                     new Dictionary<FamilyFaceKey, int>(), BoundOf(revolution.Id, BuiltInParameter.MATERIAL_ID_PARAM),
-                    BoundOf(revolution.Id, BuiltInParameter.IS_VISIBLE_PARAM), arcs);
+                    BoundOf(revolution.Id, BuiltInParameter.IS_VISIBLE_PARAM), arcs)
+                {
+                    StartAngle = whole ? 0 : towards * revolution.StartAngle,
+                    EndAngle = whole ? 2 * Math.PI : towards * revolution.EndAngle,
+                };
             }).ToList();
             var sweeps = (records.Sweeps ?? []).Select(sweep =>
             {

@@ -847,14 +847,27 @@
     return sides;
   };
 
+  // The angles a turn runs from and to, from where the profile is drawn, positive from the axis across towards the positive end
+  // of the normal: a profile on the negative side of the axis turns the other way round for the same angle (Turn).
+  const turnOfRevolution = (revolution, positions) => {
+    if (revolution.startAngle === undefined) return [0, 2 * Math.PI];
+    const side = sideOfAxis(profileOutlines(revolution, positions, 0).map((outline) => outline.points));
+    return [side * revolution.startAngle, side * revolution.endAngle];
+  };
+  // The equal steps a part turn is cut into: as many as it takes of at most those of a whole turn cut into facets.
+  const turnSteps = (turn, facets) => Math.max(1, Math.ceil(Math.abs(turn) / (2 * Math.PI) * facets - 1e-9));
+
   const revolutionFaces = (revolution, positions, facetsPerTurn) => {
     const { axis, normal } = revolution;
     const across = 3 - axis - normal;
     const centre = positions[revolution.axisPosition];
     const plane = positions[revolution.planePosition];
     const facets = Math.max(FACETS, facetsPerTurn);
-    const pointAt = (d, v, facet) => {
-      const angle = 2 * Math.PI * facet / facets;
+    const whole = revolution.startAngle === undefined;
+    const [from, to] = turnOfRevolution(revolution, positions);
+    const steps = whole ? facets : turnSteps(to - from, facets);
+    const at = (step) => from + (to - from) * step / steps;
+    const pointAt = (d, v, angle) => {
       const point = [0, 0, 0];
       point[axis] = v;
       point[across] = centre + d * Math.cos(angle);
@@ -875,7 +888,7 @@
       const way = side < 0 ? -1 : 1;
       const up = [0, 0, 0];
       up[axis] = Math.sign(outV);
-      const circle = (radius) => Array.from({ length: facets }, (_, facet) => pointAt(way * radius, v, facet));
+      const circle = (radius) => Array.from({ length: facets }, (_, facet) => pointAt(way * radius, v, at(facet)));
       const face = wound(circle(outer), up, key);
       if (inner > TOLERANCE) {
         const hole = circle(inner);
@@ -885,20 +898,62 @@
       }
       return face;
     };
+    // What a line across the axis turns into in a part turn: the sector between the arc of its end further from the axis and
+    // that of the nearer one, or the axis.
+    const sector = (d1, d2, v, outV, key) => {
+      const [outer, inner] = Math.abs(d1) >= Math.abs(d2) ? [d1, d2] : [d2, d1];
+      const ring = Array.from({ length: steps + 1 }, (_, step) => pointAt(outer, v, at(step)));
+      if (Math.abs(inner) > TOLERANCE) {
+        for (let step = steps; step >= 0; step--) ring.push(pointAt(inner, v, at(step)));
+      } else {
+        ring.push(pointAt(0, v, 0));
+      }
+      const up = [0, 0, 0];
+      up[axis] = Math.sign(outV);
+      return wound(ring, up, key);
+    };
+    // The profile at each end of a part turn: a face for each loop that is no hole, with the holes in it, facing away from the
+    // turn.
+    const ends = () => {
+      const loops = profileOutlines(revolution, positions, Math.min(facetsPerTurn, PROFILE_FACETS)).map((outline) => outline.points);
+      const side = sideOfAxis(loops);
+      const inside = nesting(oneSide(loops, side));
+      const depth = loops.map((_, loop) => inside.filter((row) => row[loop]).length);
+      const placed = (loop, angle) => loops[loop].map(([d, v]) => pointAt(d, v, angle));
+      const result = [];
+      for (const [kind, angle, away] of [[START_CAP, from, -1], [END_CAP, to, 1]]) {
+        // A point of the profile moves along side (-sin, cos) of the angle as the angle grows.
+        const sense = away * Math.sign(to - from) * side;
+        const outward = [0, 0, 0];
+        outward[across] = -sense * Math.sin(angle);
+        outward[normal] = sense * Math.cos(angle);
+        for (let loop = 0; loop < loops.length; loop++) {
+          if (depth[loop] % 2 !== 0) continue;
+          const face = wound(placed(loop, angle), outward, keyOf(kind, loop, -1));
+          const holes = loops.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1)
+            .map((hole) => placed(hole, angle));
+          // A hole runs the other way round from the outline.
+          for (const hole of holes) if (winding(face.outer, outward) * winding(hole, outward) > 0) hole.reverse();
+          if (holes.length > 0) face.inner = holes;
+          result.push(face);
+        }
+      }
+      return result;
+    };
 
     const faces = [];
     for (const { key, d1, v1, d2, v2, outD, outV } of sidesOf(revolution, positions, Math.min(facetsPerTurn, PROFILE_FACETS))) {
       if (Math.abs(v2 - v1) <= TOLERANCE) {
-        faces.push(flat(Math.abs(d1), Math.abs(d2), v1, Math.sign(d1 + d2), outV, key));
+        faces.push(whole ? flat(Math.abs(d1), Math.abs(d2), v1, Math.sign(d1 + d2), outV, key) : sector(d1, d2, v1, outV, key));
         continue;
       }
-      for (let facet = 0; facet < facets; facet++) {
-        const ring = [pointAt(d1, v1, facet), pointAt(d1, v1, facet + 1), pointAt(d2, v2, facet + 1), pointAt(d2, v2, facet)];
+      for (let step = 0; step < steps; step++) {
+        const ring = [pointAt(d1, v1, at(step)), pointAt(d1, v1, at(step + 1)), pointAt(d2, v2, at(step + 1)), pointAt(d2, v2, at(step))];
         // The end on the axis is one point.
         if (Math.abs(d1) <= TOLERANCE) ring.splice(1, 1);
         else if (Math.abs(d2) <= TOLERANCE) ring.splice(3, 1);
         // A facet is wound to face along the outward direction of the profile turned to the middle of the facet.
-        const middle = 2 * Math.PI * (facet + 0.5) / facets;
+        const middle = at(step + 0.5);
         const outward = [0, 0, 0];
         outward[axis] = outV;
         outward[across] = outD * Math.cos(middle);
@@ -906,6 +961,7 @@
         faces.push(wound(ring, outward, key));
       }
     }
+    if (!whole) faces.push(...ends());
     return faces;
   };
 
