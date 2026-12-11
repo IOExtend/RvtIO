@@ -89,9 +89,10 @@ internal static class FamilyRevolutionBuilder
     /// lies inside what.</summary>
     internal static bool Holds(FamilyRevolution revolution, IReadOnlyList<double> positions, IReadOnlyList<double> stored)
     {
-        // A radius that is not above zero is no arc.
+        // A radius that is not above zero is no arc, nor a semi-axis an ellipse.
         foreach (var arc in (revolution.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
-            if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))) return false;
+            foreach (int radius in arc.RadiusV is int across ? [arc.Radius, across] : new[] { arc.Radius })
+                if (!(positions[radius] > Tolerance && double.IsFinite(positions[radius]))) return false;
         var loops = Outlines(revolution, positions).Select(outline => outline.Points).ToList();
         var saved = Outlines(revolution, stored).Select(outline => outline.Points).ToList();
         // Every comparison is false for a position that is not a number.
@@ -360,7 +361,12 @@ internal static class FamilyRevolutionBuilder
         var (u, v) = AcrossFirst(revolution) ? (across, point.V) : (point.V, across);
         double centreU = positions[arc.CenterU], centreV = positions[arc.CenterV];
         double du = u - centreU, dv = v - centreV, radius = positions[arc.Radius];
-        if (!(Math.Abs(Math.Sqrt(du * du + dv * dv) - radius) <= Tolerance)) return false;
+        double radiusV = arc.RadiusV is int semiAxis ? positions[semiAxis] : radius;
+        // The angle of the point of the curve the point is scaled to: for a circle, the one it is in line with from the centre. A
+        // point of the curve is that point.
+        double angle = arc.RadiusV == null ? Math.Atan2(dv, du) : Math.Atan2(dv / radiusV, du / radius);
+        if (!(Math.Sqrt(Math.Pow(du - radius * Math.Cos(angle), 2) + Math.Pow(dv - radiusV * Math.Sin(angle), 2)) <= Tolerance))
+            return false;
         // The angle from the start of the arc, the way it turns, and the whole turn of the arc.
         double Turn(double from, double to)
         {
@@ -369,8 +375,8 @@ internal static class FamilyRevolutionBuilder
         }
         double start = arc.Quarters > 0 ? Math.PI / 2 * arc.StartQuarter : Math.Atan2(first.V - centreV, first.U - centreU);
         double whole = arc.Quarters > 0 ? Math.PI / 2 * arc.Quarters : Turn(start, Math.Atan2(last.V - centreV, last.U - centreU));
-        double turn = Turn(start, Math.Atan2(dv, du));
-        double slack = Tolerance / radius;
+        double turn = Turn(start, angle);
+        double slack = Tolerance / Math.Min(radius, radiusV);
         return turn <= whole + slack || turn >= 2 * Math.PI - slack;
     }
 

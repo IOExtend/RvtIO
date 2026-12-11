@@ -51,6 +51,16 @@ internal sealed record FamilyArrayRecord(int Id, long? CountParameterId, IReadOn
 internal sealed record FamilyArc(double[] Center, double[] XAxis, double[] YAxis, double Radius, double StartAngle,
     double EndAngle);
 
+/// <summary>The ellipse or the part of one a curve is (GEllipse): its centre, the unit axes of its plane, its semi-axes along
+/// them, and the angles of its ends (a point of it is the centre plus <c>XRadius</c> times the cosine of the angle along
+/// <c>XAxis</c> and <c>YRadius</c> times the sine along <c>YAxis</c>).</summary>
+internal sealed record FamilyEllipse(double[] Center, double[] XAxis, double[] YAxis, double XRadius, double YRadius,
+    double StartAngle, double EndAngle);
+
+/// <summary>A constraint of a sketch (VarSketchAngleConstrObj) that holds the parameter <c>Parameter</c> of the curve of the
+/// ellipse <c>LineId</c> at <c>Angle</c>: 2 its turn in the sketch, 5 and 6 the angles of its start and of its end.</summary>
+internal sealed record FamilyEllipseAngle(int SketchId, int LineId, int Parameter, double Angle);
+
 /// <summary>A radius or diameter dimension of an arc: the arc it measures, its label (-1 for none), the value it holds,
 /// its flags and the kind of its dimension style (<c>DimensionStyle.m_dimensionStyleType</c>; -1 when not read).</summary>
 internal sealed record FamilyRadialDimension(int Id, FamilyReference Arc, long ParameterId, double Value, long Flags,
@@ -70,9 +80,10 @@ internal sealed record FamilyArcEndAngle(int SketchId, int ArcLineId, int End);
 /// ends are in <c>Start</c> and <c>End</c> as for a line. A circle that is one closed arc of the sketch is two half arcs in
 /// the profile of an extrusion; each half is a line of its own, with an id no element has, and <c>CircleId</c> names the
 /// closed arc whose centre and radius it shares. <c>IsRevolutionAxis</c> marks the line a revolution turns about
-/// (<c>RevolutionCurveData.m_axis</c>), which is no part of its profile.</summary>
+/// (<c>RevolutionCurveData.m_axis</c>), which is no part of its profile. <c>Ellipse</c> is set for an ellipse, whose ends are
+/// in <c>Start</c> and <c>End</c> too; it is no arc.</summary>
 internal sealed record FamilySketchLine(int Id, int SketchId, bool IsStraight, double[] Start, double[] End,
-    FamilyArc? Arc = null, int? CircleId = null, bool IsRevolutionAxis = false);
+    FamilyArc? Arc = null, int? CircleId = null, bool IsRevolutionAxis = false, FamilyEllipse? Ellipse = null);
 
 /// <summary>End <c>End</c> of a curve joins end <c>OtherEnd</c> of another; <c>OtherEnd</c> -1: it lies on that curve.</summary>
 internal sealed record FamilySketchJoint(int LineId, int End, int OtherLineId, int OtherEnd);
@@ -249,4 +260,7 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>The linear arrays of the family.</summary>
     public IReadOnlyList<FamilyArrayRecord> Arrays { get; init; } = [];
+
+    /// <summary>The parameters of ellipses that their sketches hold at an angle, in sketches without points.</summary>
+    public IReadOnlyList<FamilyEllipseAngle> EllipseAngles { get; init; } = [];
 }

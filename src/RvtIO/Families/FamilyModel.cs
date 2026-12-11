@@ -32,7 +32,13 @@ internal readonly record struct FamilyFaceKey(FamilyFaceKind Kind, int Loop = -1
 /// clockwise. A face of its side, like the outline of an end, is made of <c>Facets</c> equal turns.
 /// </summary>
 internal readonly record struct FamilyArcSegment(int CenterU, int CenterV, int Radius, int Way, int StartQuarter, int Quarters,
-    int Facets);
+    int Facets)
+{
+    /// <summary>For a part of an ellipse, the variable of its semi-axis along V, <c>Radius</c> being that along U: a point of it
+    /// at the angle a from U towards V is the centre plus the one times the cosine of a along U and this times the sine along V.
+    /// Null for an arc of a circle. Only a part of whole quarters is one.</summary>
+    public int? RadiusV { get; init; }
+}
 
 /// <summary>
 /// An end (<c>U</c>, <c>V</c>) of an arc that is no quarter turn on the axes through its centre, in the two axes that follow the

@@ -31,11 +31,13 @@ internal static class FamilyContourChecks
 
     /// <summary>The points between the ends of an arc, in the order it is run, where it is cut into its facets. With
     /// <paramref name="facetsPerTurn"/> above 0 it is cut into as many as a circle of that many has for it, never fewer. An arc of
-    /// no whole quarters (<c>Quarters</c> 0) runs from the corner <paramref name="start"/> to the corner <paramref name="end"/>.</summary>
+    /// no whole quarters (<c>Quarters</c> 0) runs from the corner <paramref name="start"/> to the corner <paramref name="end"/>;
+    /// a part of an ellipse is of whole quarters, cut at equal steps of its angle.</summary>
     internal static IEnumerable<(double U, double V)> Between(FamilyArcSegment arc, IReadOnlyList<double> positions, int facetsPerTurn,
         (double U, double V) start, (double U, double V) end)
     {
         double centreU = positions[arc.CenterU], centreV = positions[arc.CenterV], radius = positions[arc.Radius];
+        double radiusV = arc.RadiusV is int across ? positions[across] : radius;
         if (arc.Quarters == 0)
         {
             double first = Math.Atan2(start.V - centreV, start.U - centreU);
@@ -54,7 +56,7 @@ internal static class FamilyContourChecks
         {
             // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
             double angle = Math.PI / 2 * (arc.StartQuarter + (double)arc.Way * arc.Quarters * facet / facets);
-            yield return (centreU + radius * Math.Cos(angle), centreV + radius * Math.Sin(angle));
+            yield return (centreU + radius * Math.Cos(angle), centreV + radiusV * Math.Sin(angle));
         }
     }
 

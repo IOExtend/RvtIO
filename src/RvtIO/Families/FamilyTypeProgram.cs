@@ -234,6 +234,8 @@ internal static class FamilyTypeProgram
                             json.WriteStartArray();
                             foreach (int item in new[] { arc.CenterU, arc.CenterV, arc.Radius, arc.Way, arc.StartQuarter, arc.Quarters, arc.Facets })
                                 json.WriteNumberValue(item);
+                            // The semi-axis along V of a part of an ellipse.
+                            if (arc.RadiusV is int across) json.WriteNumberValue(across);
                             json.WriteEndArray();
                         }
                     }

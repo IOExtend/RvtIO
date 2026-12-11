@@ -83,7 +83,7 @@
       }
     }
     for (const loop of revolution.arcs ?? []) {
-      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2]);
+      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2], ...arc.slice(7));
     }
     used.push(revolution.planePosition, revolution.axisPosition);
     return used;
@@ -230,11 +230,13 @@
 
   // The points between the ends of an arc, in the order it is run, where it is cut into its facets. An arc of no whole quarters
   // (quarters 0) runs from the corner `start` to the corner `end`.
+  // A part of an ellipse has an eighth item, its semi-axis along v, the radius being that along u; it is of whole quarters.
   const between = (arc, positions, facetsPerTurn, start, end) => {
     const [centreU, centreV, radius, way, startQuarter, quarters, stored] = arc;
     const cu = positions[centreU];
     const cv = positions[centreV];
     const r = positions[radius];
+    const rv = arc.length > 7 ? positions[arc[7]] : r;
     const points = [];
     if (quarters === 0) {
       const first = Math.atan2(start[1] - cv, start[0] - cu);
@@ -251,7 +253,7 @@
     for (let facet = 1; facet < facets; facet++) {
       // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
       const angle = Math.PI / 2 * (startQuarter + way * quarters * facet / facets);
-      points.push([cu + r * Math.cos(angle), cv + r * Math.sin(angle)]);
+      points.push([cu + r * Math.cos(angle), cv + rv * Math.sin(angle)]);
     }
     return points;
   };
@@ -347,7 +349,8 @@
 
   // A radius that is not above zero is no arc.
   const radiiHold = (arcs, positions) => (arcs ?? []).every((loop) =>
-    loop.every((arc) => arc === null || (positions[arc[2]] > TOLERANCE && Number.isFinite(positions[arc[2]]))));
+    loop.every((arc) => arc === null || [arc[2], ...arc.slice(7)].every((radius) =>
+      positions[radius] > TOLERANCE && Number.isFinite(positions[radius]))));
 
   // Whether the outlines of a profile keep what those of its stored positions have.
   const outlinesHold = (loops, saved) => loops.every((loop) => loop.length >= 3)

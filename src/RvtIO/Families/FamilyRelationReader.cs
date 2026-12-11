@@ -129,6 +129,14 @@ internal static class FamilyRelationReader
     /// schema that lacks one refuses the arrays.</summary>
     private static readonly HashSet<string> ArrayFields = ["Pattern.m_num", "Pattern.m_newElementPosition"];
 
+    /// <summary>The fields read of an ellipse and of what its sketch holds of it, which <see cref="MissingField"/> does not ask
+    /// for: an ellipse of a schema that lacks one is read as a curve of no kind, which is refused where it takes part.</summary>
+    private static readonly HashSet<string> EllipseFields =
+    [
+        "GEllipse.m_center", "GEllipse.m_xVec", "GEllipse.m_yVec", "GEllipse.m_xLen", "GEllipse.m_yLen",
+        "VarSketchAngleConstrObj.m_angle", "VarSketchAngleConstrObj.m_paramIdx",
+    ];
+
     /// <summary>The counted arrays read whole of a sweep only, which <see cref="MissingField"/> does not ask for either.</summary>
     private static readonly HashSet<string> SweepArrays = ["Path3d.m_curveLoops"];
 
@@ -232,7 +240,8 @@ internal static class FamilyRelationReader
                 string name = c.Name + "." + f.Name;
                 return references.Contains(name) || WholeArrays.Contains(name) || SweepArrays.Contains(name)
                     ? WideBlockWalker.AllItemsKeyPrefix + name
-                    : Fields.Contains(name) || SweepFields.Contains(name) || ArrayFields.Contains(name) ? name : null;
+                    : Fields.Contains(name) || SweepFields.Contains(name) || ArrayFields.Contains(name) || EllipseFields.Contains(name)
+                        ? name : null;
             }, []);
             var entities = EntitySchemaReader.Read(root, schema);
             walker.UseEntitySchemas(entities);
@@ -297,6 +306,7 @@ internal static class FamilyRelationReader
             var radials = new List<FamilyRadialDimension>();
             var turns = new List<FamilyAngularDimension>();
             var angles = new List<FamilyArcEndAngle>();
+            var ellipseAngles = new List<FamilyEllipseAngle>();
             var referrers = new HashSet<FamilyReferrer>();
             var associations = new List<FamilyAssociation>();
             var instances = new List<FamilyInstanceRecord>();
@@ -324,6 +334,7 @@ internal static class FamilyRelationReader
                             .Select(item => new FamilySketchConstraint(record.Key, item.Name,
                                 item.Name == "VarSketchHorVerConstrObj" ? HeldCurve(record, item.Slot) : null)));
                         angles.AddRange(ArcEndAngles(record));
+                        ellipseAngles.AddRange(EllipseAngles(record));
                     }
                 }
                 catch (Unread unread) { _unsupported.Add(unread.Message); }
@@ -386,6 +397,7 @@ internal static class FamilyRelationReader
                 HiddenTexts = HiddenTexts(facts, dimensions),
                 Connectors = Connectors(dimensions),
                 Arrays = arrays,
+                EllipseAngles = ellipseAngles,
             };
         }
 
@@ -751,6 +763,9 @@ internal static class FamilyRelationReader
                 case "GArc":
                     var arc = Arc(record, slot);
                     return new(record.Key, sketch, false, At(arc, arc.StartAngle), At(arc, arc.EndAngle), arc);
+                case "GEllipse" when Ellipse(record, slot) is { } ellipse:
+                    return new(record.Key, sketch, false, At(ellipse, ellipse.StartAngle), At(ellipse, ellipse.EndAngle),
+                        Ellipse: ellipse);
                 default:
                     return new(record.Key, sketch, false, new double[3], new double[3]);
             }
@@ -784,6 +799,39 @@ internal static class FamilyRelationReader
                     (int)sketch.Integer("VarSketchArcEndAngleConstrObj.m_end", slot));
             }
         }
+
+        /// <summary>The constraints of a sketch without points that hold a parameter of an ellipse at an angle. One that names no
+        /// ellipse is not read, nor are those of a sketch with points: a form the sketch shapes is then refused (see
+        /// CheckConstraints of the builder).</summary>
+        private IEnumerable<FamilyEllipseAngle> EllipseAngles(Record sketch)
+        {
+            var constraints = sketch.Slots.Where(i => sketch.SlotClass(i) == "VarSketchAngleConstrObj").ToList();
+            if (constraints.Count == 0 || sketch.Find("VarSketch.m_pointRecs#", -1)?.Integer != 0) yield break;
+            var places = sketch.Places("VarSketch.m_elemRecs", -1);
+            long absorbed = sketch.Integer("Sketch.m_absorbedCurves#", -1);
+            foreach (int slot in constraints)
+                if (sketch.Find("VarSketchConstrObj.m_constrElems#", slot)?.Integer == 1
+                    && ConstrainedCurve(sketch.Integer("VarSketchConstrObj.m_constrElems@0", slot), absorbed, places) is int curve
+                    && sketch.SlotClass(curve) == "VarSketchEllipseObj"
+                    && sketch.Find("VarSketchAngleConstrObj.m_paramIdx", slot)?.Integer is long parameter
+                    && sketch.Find("VarSketchAngleConstrObj.m_angle", slot)?.Real is double angle)
+                    yield return new(sketch.Key, Referenced(sketch.Integer("VarSketchObj.m_objId", curve)), (int)parameter, angle);
+        }
+
+        // An ellipse of a schema without one of its fields is null.
+        private static FamilyEllipse? Ellipse(Record record, int slot)
+        {
+            string[] vectors = ["GEllipse.m_center", "GEllipse.m_xVec", "GEllipse.m_yVec"];
+            string[] reals = ["GEllipse.m_xLen", "GEllipse.m_yLen", "GCurve.m_endParams@0", "GCurve.m_endParams@1"];
+            if (vectors.SelectMany(name => Enumerable.Range(0, 3).Select(i => $"{name}@{i}")).Concat(reals)
+                .Any(name => record.Find(name, slot)?.Real == null))
+                return null;
+            return new(record.Vector(vectors[0], slot), record.Vector(vectors[1], slot), record.Vector(vectors[2], slot),
+                record.Real(reals[0], slot), record.Real(reals[1], slot), record.Real(reals[2], slot), record.Real(reals[3], slot));
+        }
+
+        private static double[] At(FamilyEllipse ellipse, double angle) => [.. Enumerable.Range(0, 3).Select(i => ellipse.Center[i]
+            + ellipse.XRadius * Math.Cos(angle) * ellipse.XAxis[i] + ellipse.YRadius * Math.Sin(angle) * ellipse.YAxis[i])];
 
         private static FamilyArc Arc(Record record, int slot) => new(record.Vector("GArc.m_center", slot),
             record.Vector("GArc.m_xVec", slot), record.Vector("GArc.m_yVec", slot), record.Real("GArc.m_radius", slot),
@@ -1197,7 +1245,8 @@ internal static class FamilyRelationReader
             if (lines.Where(line => line.IsRevolutionAxis).ToArray() is not [{ IsStraight: true } axis])
                 throw new Unread($"axis of {key}");
             var profile = lines.Where(line => !line.IsRevolutionAxis).OrderBy(line => line.Id).ToList();
-            if (profile.Any(line => !line.IsStraight && line.Arc == null)) throw new Unread($"curve of revolution {key}");
+            if (profile.Any(line => !line.IsStraight && line.Arc == null && line.Ellipse == null))
+                throw new Unread($"curve of revolution {key}");
 
             var chains = Chains(profile, joints, $"profile of {key}");
             if (chains.Count == 0 || chains.Any(chain => !chain.Closed)) throw new Unread($"profile of {key}");

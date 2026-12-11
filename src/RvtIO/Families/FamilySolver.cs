@@ -181,6 +181,7 @@ internal static class FamilySolver
             yield return arc.CenterU;
             yield return arc.CenterV;
             yield return arc.Radius;
+            if (arc.RadiusV is int across) yield return across;
         }
         yield return revolution.PlanePosition;
         yield return revolution.AxisPosition;

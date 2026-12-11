@@ -58,7 +58,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyVertex), "X Y Z")]
     [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
     [InlineData(typeof(FamilyBlend), "Arcs EndInward Loop StartInward")]
-    [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius StartQuarter Way")]
+    [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId Loops MaterialParameterId Materials Normal PlanePosition VisibilityParameterId")]
     [InlineData(typeof(FamilyCombination), "ElementId Members Voids")]
     // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
@@ -272,6 +272,20 @@ public class FamilyTypeProgramTests
             [(Width, 2), (Height, 2), (Diameter, 0.5)], [(Width, 3), (Height, 2), (Diameter, 0.5)]);
 
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], rounded);
+        Assert.Equal(["", "inconsistent"], kept);
+    }
+
+    // A quarter of an ellipse has a semi-axis of its own along each axis of the plane: the page cuts it as C# does.
+    [SkippableFact]
+    public void RevolutionsOfEllipsesAreComputedAsInCSharp()
+    {
+        var ellipsed = AssertSame(Prepared(Model(SyntheticRevolution.Ellipsed())),
+            [(Width, 2), (Height, 2), (Diameter, 0.5), (Radius, 0.3)], [(Width, 3), (Height, 4), (Diameter, 1), (Radius, 0.6)],
+            [(Width, 2), (Height, 2), (Diameter, 0.5), (Radius, 0)], [(Width, 2), (Height, 2), (Diameter, 2), (Radius, 0.3)]);
+        var kept = AssertSame(Prepared(Model(SyntheticRevolution.Ellipsed([2, 5]))),
+            [(Width, 2), (Height, 2), (Diameter, 0.5), (Radius, 0.3)], [(Width, 2), (Height, 2), (Diameter, 0.5), (Radius, 0.4)]);
+
+        Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], ellipsed);
         Assert.Equal(["", "inconsistent"], kept);
     }
 

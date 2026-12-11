@@ -8,6 +8,15 @@ API between minor releases.
 
 ### Added
 
+- The types of a family with a revolution whose profile has a part of an ellipse (`GEllipse`) are computed. The part must
+  turn one to three whole quarters of the ellipse's angle, with its own axes along those of the sketch plane, so its ends
+  lie on the axes through its centre. Its ends follow the centre and both semi-axes, which dimensions to the ends of the
+  axes (references 6 to 9), to the halves of the axes across them (4, 5) and to the line through the centre (1) place. An
+  ellipse whose turn and end angles the sketch does not all hold stays as the file draws it, and a type that would move it
+  is refused (`inconsistent`). So do the ellipses of a family whose shape the relations would otherwise leave undetermined,
+  where holding the ellipses determines it: a semi-axis that nothing measures and that the ends tie to nothing else, as the
+  other semi-axis of a half ellipse whose ends lie on one axis. Any other ellipse, an ellipse in another kind of form, and a dimension to a focus or along
+  a half of an axis are refused as before. The page computes the same.
 - The types of a family with a linear array of instances of a loaded family are computed. The array (`Pattern`) is read
   when each of its members is a group of one instance the family shows and its dimensions keep the members equally spaced:
   the members are placed as those dimensions relate them, and a type whose count parameter gives the array fewer members

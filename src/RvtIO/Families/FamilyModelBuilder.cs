@@ -110,6 +110,8 @@ internal static class FamilyModelBuilder
         // The arcs of profiles of extrusions and revolutions that turn no whole quarters from the axes through their centres, and
         // their ends, which lie on their circles (see FamilyArcEnd): the coordinates of the end, of the centre and the radius.
         private readonly HashSet<int> _anyTurn = [];
+        // The ellipses of the profiles of revolutions, each of whole quarters on axes of its plane (see EllipseShape).
+        private readonly HashSet<int> _ellipses = [];
         private readonly List<(int U, int V, int CentreU, int CentreV, int Radius, double? Angle, int Source)> _arcEnds = [];
 
         // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it.
@@ -225,13 +227,14 @@ internal static class FamilyModelBuilder
             CheckCombinations();
             CheckImports();
             _slanted = _extrusions.Values.SelectMany(Curves).Concat(_revolutions.Values.SelectMany(Curves))
-                .Concat(_sweeps.Values.SelectMany(Curves)).Where(line => line.Arc == null && Direction(line) == null)
+                .Concat(_sweeps.Values.SelectMany(Curves)).Where(line => line.Arc == null && line.Ellipse == null && Direction(line) == null)
                 .Select(line => line.Id).ToHashSet();
             // An arc of the path of a sweep holds its ends where they join, as an arc of a profile does.
             var arcs = _extrusions.Values.SelectMany(Curves).Concat(_revolutions.Values.SelectMany(Curves))
                 .Concat(_sweeps.Values.SelectMany(Curves)).Concat(_sweeps.Values.SelectMany(PathCurves))
                 .Where(line => line.Arc != null).DistinctBy(line => line.Id).ToList();
-            _profileArcs = arcs.Select(line => line.Id).ToHashSet();
+            // So does an ellipse.
+            _profileArcs = arcs.Select(line => line.Id).Concat(_ellipses).ToHashSet();
             // What the sketch holds of a closed circle (its radius, its centre) holds the halves the profile has of it.
             _circles = arcs.Select(line => line.CircleId).OfType<int>().ToHashSet();
 
@@ -308,7 +311,7 @@ internal static class FamilyModelBuilder
             }
             var model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
             CheckUnheldEnds(model);
-            return model;
+            return KeepLooseEllipses(model);
         }
 
         /// <summary>The angle assumed at an unheld end of an arc may only agree with the sketch, never put anything: what the
@@ -963,12 +966,12 @@ internal static class FamilyModelBuilder
                 throw Unsupported($"axis of {revolution.Id}");
             foreach (var loop in revolution.Loops)
             {
-                bool arcs = loop.Any(curve => _lines.TryGetValue(curve.LineId, out var line) && line.Arc != null);
+                bool arcs = loop.Any(curve => _lines.TryGetValue(curve.LineId, out var line) && (line.Arc != null || line.Ellipse != null));
                 if (loop.Count < (arcs ? 2 : 3)) throw Unsupported($"profile of {revolution.Id}");
                 foreach (var curve in loop)
                 {
                     if (!_lines.TryGetValue(curve.LineId, out var line) || line.SketchId != revolution.SketchId
-                        || !line.IsStraight && line.Arc == null)
+                        || !line.IsStraight && line.Arc == null && line.Ellipse == null)
                         throw Unrecognized($"profile curve {curve.LineId} of {revolution.Id}");
                     if (!(Enumerable.Range(0, 3).Sum(c => Math.Abs(line.End[c] - line.Start[c])) > Tolerance)
                         || !(Math.Abs(line.Start[normal] - revolution.PlaneOrigin[normal]) <= Tolerance
@@ -980,10 +983,35 @@ internal static class FamilyModelBuilder
                         if (!TurnsAnyWay(line, normal)) throw Unsupported($"curve {line.Id}");
                         _anyTurn.Add(line.Id);
                     }
+                    if (line.Ellipse is { } ellipse)
+                    {
+                        if (EllipseShape(line, normal) == null) throw Unsupported($"curve {line.Id}");
+                        // The angles the sketch holds the ends at are those the curve stores; what else it holds is not known.
+                        foreach (var held in EllipseAngles(line))
+                            if (held.Parameter switch
+                            {
+                                2 => false,
+                                5 => !SameAngle(held.Angle, ellipse.StartAngle),
+                                6 => !SameAngle(held.Angle, ellipse.EndAngle),
+                                _ => true,
+                            })
+                                throw Unrecognized($"angle {held.Parameter} of curve {line.Id}");
+                        _ellipses.Add(line.Id);
+                    }
                 }
             }
             return (axis, normal);
         }
+
+        private static bool SameAngle(double one, double other) => Math.Abs(Math.IEEERemainder(one - other, 2 * Math.PI)) <= Tolerance;
+
+        private IEnumerable<FamilyEllipseAngle> EllipseAngles(FamilySketchLine line) =>
+            records.EllipseAngles.Where(held => held.SketchId == line.SketchId && held.LineId == line.Id);
+
+        /// <summary>Whether the sketch holds the turn of an ellipse and the angles of both its ends: else its solver may turn the
+        /// ellipse or slide an end along it once something moves.</summary>
+        private bool HoldsEllipse(FamilySketchLine line) =>
+            new[] { 2, 5, 6 }.All(parameter => EllipseAngles(line).Any(held => held.Parameter == parameter));
 
         /// <summary>The coordinate of the plane of a sketch along its normal, and of the axis along the third axis, and the
         /// corners of the loops (the plane for the coordinate along the normal).</summary>
@@ -1136,9 +1164,10 @@ internal static class FamilyModelBuilder
                 // An end of an arc, or of a line along no axis, outside the profile is a place of its own that no form stands
                 // on: it takes part as it is.
                 if (reference.SubTag is 0 or 1)
-                    return line.IsStraight || line.Arc != null ? Slot(line, reference.SubTag, axis)
+                    return line.IsStraight || line.Arc != null || _ellipses.Contains(id) ? Slot(line, reference.SubTag, axis)
                         : throw Unsupported($"curve {id} measured by {source}");
             }
+            if (_ellipses.Contains(id)) return OnEllipse(_lines[id], reference, axis, source);
             // The centre of an arc, likewise; of a profile arc, along an axis of its plane. What is measured to the whole arc
             // is no place.
             if (_lines.TryGetValue(id, out var arc) && arc.Arc != null && reference is { GeometryTag: 1, SubTag: -1 })
@@ -1402,15 +1431,111 @@ internal static class FamilyModelBuilder
         /// <summary>The direction from the centre of an arc square to <paramref name="axis"/> to its point at <paramref name="angle"/>,
         /// as its components along the two axes that follow: one is 1 or -1 and the other 0, the point lying on an axis through the
         /// centre. Null for any other.</summary>
-        private static (int U, int V)? Towards(FamilySketchLine line, int axis, double angle)
+        private static (int U, int V)? Towards(FamilySketchLine line, int axis, double angle) =>
+            Towards(line.Arc!.XAxis, line.Arc.YAxis, axis, angle);
+
+        private static (int U, int V)? Towards(double[] xAxis, double[] yAxis, int axis, double angle)
         {
-            var arc = line.Arc!;
             int u = (axis + 1) % 3, v = (axis + 2) % 3;
-            double along(int component) => Math.Cos(angle) * arc.XAxis[component] + Math.Sin(angle) * arc.YAxis[component];
+            double along(int component) => Math.Cos(angle) * xAxis[component] + Math.Sin(angle) * yAxis[component];
             // Compared as doubles: a frame of any size is refused, and no int is made of one that does not fit.
             double du = Math.Round(along(u)), dv = Math.Round(along(v));
             return Math.Abs(du) + Math.Abs(dv) == 1 && Math.Abs(along(u) - du) <= Tolerance
                 && Math.Abs(along(v) - dv) <= Tolerance ? ((int)du, (int)dv) : null;
+        }
+
+        /// <summary>The ellipse of a curve whose plane is square to <paramref name="axis"/>, when its own axes run along the two
+        /// axes that follow and it makes one to three quarter turns of its angle from an end on one of them: its ends then lie on
+        /// the axes through its centre, and are linear in the centre and the semi-axes as those of an arc are in its radius. Null
+        /// for any other.</summary>
+        private static ArcShape? EllipseShape(FamilySketchLine line, int axis)
+        {
+            var ellipse = line.Ellipse!;
+            var normal = Normal(new FamilyArc(ellipse.Center, ellipse.XAxis, ellipse.YAxis, 0, 0, 0));
+            double sweep = ellipse.EndAngle - ellipse.StartAngle;
+            double quarters = Math.Abs(sweep) / (Math.PI / 2);
+            int whole = (int)Math.Round(quarters);
+            if (AxisOf(normal) != axis || !(Math.Abs(quarters - whole) <= Tolerance) || whole is < 1 or > 3
+                || !(ellipse.XRadius > Tolerance && ellipse.YRadius > Tolerance))
+                return null;
+            // Its own axes are along those of the plane, so the angles of whole quarters are on them.
+            return Towards(ellipse.XAxis, ellipse.YAxis, axis, ellipse.StartAngle) is { } start
+                && Towards(ellipse.XAxis, ellipse.YAxis, axis, ellipse.EndAngle) is { } end
+                && Towards(ellipse.XAxis, ellipse.YAxis, axis, 0) is { } && Towards(ellipse.XAxis, ellipse.YAxis, axis, Math.PI / 2) is { }
+                ? new(Math.Sign(normal[axis]) * Math.Sign(sweep), whole, start, end) : null;
+        }
+
+        /// <summary>The node of the semi-axis of an ellipse along the axis <paramref name="component"/> of its plane, which one of
+        /// its own axes runs along (see <see cref="EllipseShape"/>).</summary>
+        private int SemiAxis(FamilySketchLine line, int component)
+        {
+            var ellipse = line.Ellipse!;
+            bool first = Math.Abs(ellipse.XAxis[component]) > 0.5;
+            int node = Keyed(("semiaxis", line.Id, first), first ? ellipse.XRadius : ellipse.YRadius, line.Id);
+            _nodes[node].Length = true;
+            return node;
+        }
+
+        // Each end of an ellipse is the centre plus the semi-axis along the direction the end has from it. An ellipse the sketch does
+        // not wholly hold stays as the file draws it, and a type that would move it is refused, as an arc whose end is not held.
+        private void RelateEllipse(FamilySketchLine line, int axis)
+        {
+            var shape = EllipseShape(line, axis)!;
+            foreach (var (end, direction) in new[] { (0, shape.StartDirection), (1, shape.EndDirection) })
+                foreach (var (component, along) in new[] { ((axis + 1) % 3, direction.U), ((axis + 2) % 3, direction.V) })
+                {
+                    List<(int Node, double Coefficient)> terms = [(Slot(line, end, component), 1), (Centre(line, component), -1)];
+                    if (along != 0) terms.Add((SemiAxis(line, component), -along));
+                    _equations.Add(new(terms, null, 1, 0, line.Id, false));
+                }
+            if (!HoldsEllipse(line))
+                _keptArcs.AddRange([Centre(line, (axis + 1) % 3), Centre(line, (axis + 2) % 3), SemiAxis(line, (axis + 1) % 3),
+                    SemiAxis(line, (axis + 2) % 3)]);
+        }
+
+        /// <summary>What the relations leave free of an ellipse — a semi-axis that its ends tie to nothing else (the ends of half
+        /// of one lie on its other axis), or to places that nothing else ties together — the solver of Revit keeps in a way that is
+        /// not known. When the shapes are not determined and holding every ellipse of the profiles where the file draws it
+        /// determines them, the ellipses stay so, as ones whose sketch does not wholly hold them: a type that would move one is
+        /// refused. That does not depend on the values.</summary>
+        private static FamilyModel KeepLooseEllipses(FamilyModel model)
+        {
+            var ellipses = model.Revolutions.SelectMany(revolution => revolution.Arcs ?? []).SelectMany(loop => loop)
+                .OfType<FamilyArcSegment>().Where(arc => arc.RadiusV != null)
+                .SelectMany(arc => new[] { arc.CenterU, arc.CenterV, arc.Radius, arc.RadiusV!.Value }).ToHashSet();
+            if (ellipses.Count == 0) return model;
+            var any = model.Equations.Select(equation => equation.ParameterId).OfType<long>().Distinct().ToDictionary(id => id, _ => 0.0);
+            if (FamilySolver.Solve(model, any, structureOnly: true).Refusal?.Code != "underdetermined") return model;
+            var kept = model with
+            {
+                Variables = [.. model.Variables.Select((variable, index) => ellipses.Contains(index) ? variable with { Anchored = true } : variable)],
+            };
+            return FamilySolver.Solve(kept, any, structureOnly: true).Refusal?.Code == "underdetermined" ? model : kept;
+        }
+
+        /// <summary>The coordinate along <paramref name="axis"/> of what a reference names of an ellipse of a profile, as the file
+        /// stores its reference geometry: 1 the line through its centre square to its plane, 4 and 5 the halves of its first and its
+        /// second axis, each from its end to the centre, 6 and 7 the ends of those (the centre plus a semi-axis along its axis), 8
+        /// and 9 those on the other side. Along an axis across the half or the end it names, that is where the centre is. A focus
+        /// (2, 3) is no place the model keeps, nor is a half of an axis along it, nor anything along the normal of the plane.</summary>
+        private int OnEllipse(FamilySketchLine line, FamilyReference reference, int axis, int source)
+        {
+            var ellipse = line.Ellipse!;
+            if (reference.GeometryTag is 2 or 3 || AxisOf(Normal(new FamilyArc(ellipse.Center, ellipse.XAxis, ellipse.YAxis, 0, 0, 0))) == axis)
+                throw Unsupported($"curve {line.Id} measured by {source}");
+            if (reference.SubTag != -1 || reference.GeometryTag is not (1 or 4 or 5 or 6 or 7 or 8 or 9))
+                throw Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {line.Id}");
+            if (reference.GeometryTag == 1) return Centre(line, axis);
+            bool first = reference.GeometryTag is 4 or 6 or 8;
+            var own = first ? ellipse.XAxis : ellipse.YAxis;
+            if (!(Math.Abs(own[axis]) > 0.5)) return Centre(line, axis);
+            if (reference.GeometryTag is 4 or 5) throw Unsupported($"curve {line.Id} measured by {source}");
+            int sign = (reference.GeometryTag is 6 or 7 ? 1 : -1) * Math.Sign(own[axis]);
+            var key = ("ellipse end", line.Id, reference.GeometryTag, axis);
+            bool known = _keys.ContainsKey(key);
+            int point = Keyed(key, ellipse.Center[axis] + sign * (first ? ellipse.XRadius : ellipse.YRadius), line.Id);
+            if (!known) _equations.Add(new([(point, 1), (Centre(line, axis), -1), (SemiAxis(line, axis), -sign)], null, 1, 0, line.Id, false));
+            return point;
         }
 
         // The quarter turns an arc makes, a part of one counted as one.
@@ -1445,7 +1570,7 @@ internal static class FamilyModelBuilder
 
         // The halves of a closed circle share its centre and radius, and are the element it is.
         private int Centre(FamilySketchLine line, int axis) =>
-            Keyed(("centre", line.CircleId ?? line.Id, axis), line.Arc!.Center[axis], line.CircleId ?? line.Id);
+            Keyed(("centre", line.CircleId ?? line.Id, axis), (line.Arc?.Center ?? line.Ellipse!.Center)[axis], line.CircleId ?? line.Id);
 
         private int Radius(FamilySketchLine line)
         {
@@ -1465,6 +1590,8 @@ internal static class FamilyModelBuilder
             foreach (var sweep in _sweeps.Values)
                 if (_shapes[sweep.Id].Turn is { } turn) RelateTurn(_lines[turn.Arc], _shapes[sweep.Id].Normal, turn);
             foreach (var (axis, curves, turned) in profiles)
+            {
+                foreach (var line in curves.Where(line => _ellipses.Contains(line.Id)).DistinctBy(line => line.Id)) RelateEllipse(line, axis);
                 foreach (var line in curves.Where(line => line.Arc != null && !_turnArcs.Contains(line.Id)).DistinctBy(line => line.Id))
                 {
                     // An end of an arc of any turn is on its circle: at its angle where the sketch holds it there, else where the
@@ -1492,6 +1619,7 @@ internal static class FamilyModelBuilder
                     if (turned && !HeldEnds(line).All(held => held))
                         _keptArcs.AddRange([Centre(line, (axis + 1) % 3), Centre(line, (axis + 2) % 3), Radius(line)]);
                 }
+            }
         }
 
         // The held end of an arc that is the whole path is the centre plus the radius along the direction it has from it, as for any
@@ -1852,6 +1980,9 @@ internal static class FamilyModelBuilder
                 // that corner may be of slanted lines, which the model does not keep, and a horizontal/vertical one must name
                 // a line along an axis.
                 bool known = name is "VarSketchPPConstrObj" or "VarSketchArcEndAngleConstrObj"
+                    // Each holds a parameter of an ellipse of a profile, which CheckRevolution has looked at.
+                    || name == "VarSketchAngleConstrObj" && group.Count() == records.EllipseAngles.Count(held => held.SketchId == sketch
+                        && _ellipses.Contains(held.LineId))
                     || name == "VarSketchLSegPerpToLSegConstrObj" && !slanted.Contains(sketch)
                     || name == "VarSketchHorVerConstrObj" && (!slanted.Contains(sketch)
                         || group.All(c => c.CurveId is int id && _lines.TryGetValue(id, out var held) && Direction(held) != null))
@@ -2254,9 +2385,9 @@ internal static class FamilyModelBuilder
                 var shape = Shape(line, axis);
                 var (start, way) = reversed ? (shape.EndDirection, -shape.Way) : (shape.StartDirection, shape.Way);
                 return new(Variable(Centre(line, (axis + 1) % 3)), Variable(Centre(line, (axis + 2) % 3)),
-                    Variable(Radius(line)), way, start switch { (1, 0) => 0, (0, 1) => 1, (-1, 0) => 2, _ => 3 },
-                    shape.Quarters, facets);
+                    Variable(Radius(line)), way, Quarter(start), shape.Quarters, facets);
             }
+            static int Quarter((int U, int V) start) => start switch { (1, 0) => 0, (0, 1) => 1, (-1, 0) => 2, _ => 3 };
             var extrusions = records.Extrusions.Select(extrusion =>
             {
                 var (low, high, swapped) = caps[extrusion.Id];
@@ -2316,11 +2447,22 @@ internal static class FamilyModelBuilder
                 FamilyArcSegment? Arc(FamilyProfileCurve curve)
                 {
                     var line = _lines[curve.LineId];
-                    // Along the profile a quarter turn has the facets of one of a whole turn, so a circle is cut alike both ways.
-                    return line.Arc == null ? null : Segment(line, normal, curve.Reversed,
-                        Quarters(line, normal) * (int)Math.Ceiling(FamilyRevolutionBuilder.Facets / 4.0));
+                    // Along the profile a quarter turn has the facets of one of a whole turn, so a circle is cut alike both ways; a
+                    // quarter of an ellipse as one of a circle.
+                    int quarter = (int)Math.Ceiling(FamilyRevolutionBuilder.Facets / 4.0);
+                    if (_ellipses.Contains(line.Id))
+                    {
+                        var shape = EllipseShape(line, normal)!;
+                        var (start, way) = curve.Reversed ? (shape.EndDirection, -shape.Way) : (shape.StartDirection, shape.Way);
+                        return new FamilyArcSegment(Variable(Centre(line, (normal + 1) % 3)), Variable(Centre(line, (normal + 2) % 3)),
+                            Variable(SemiAxis(line, (normal + 1) % 3)), way, Quarter(start), shape.Quarters, shape.Quarters * quarter)
+                        {
+                            RadiusV = Variable(SemiAxis(line, (normal + 2) % 3)),
+                        };
+                    }
+                    return line.Arc == null ? null : Segment(line, normal, curve.Reversed, Quarters(line, normal) * quarter);
                 }
-                IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs = !Curves(revolution).Any(line => line.Arc != null)
+                IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs = !Curves(revolution).Any(line => line.Arc != null || line.Ellipse != null)
                     ? null : [.. revolution.Loops.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(Arc)])];
                 return new FamilyRevolution(revolution.Id, loops, axis, normal, Variable(axisPosition), Variable(plane),
                     new Dictionary<FamilyFaceKey, int>(), BoundOf(revolution.Id, BuiltInParameter.MATERIAL_ID_PARAM),
