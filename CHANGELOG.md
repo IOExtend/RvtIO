@@ -181,6 +181,9 @@ API between minor releases.
 
 ### Fixed
 
+- Include `THIRD-PARTY-NOTICES.md` in both CLI release archives. In 0.8.0, both shipped Bouncy Castle without
+  the notice. The release packer now rejects any binary archive missing it. The notice includes the Bouncy Castle
+  2.6.2 license and lists NwcIO 0.18.0.
 - Print text at Revit's size where Liberation Sans or Arimo stands in for Arial (Linux): their own cap height made every
   title block and annotation text about 4% larger and wider than Revit's. They now use the cap height of Arial when a
   stored cap height becomes a font size.
