@@ -10,7 +10,8 @@ API between minor releases.
 
 - Print the title block labels that show several parameters, such as a project name over its address, with each
   parameter in its saved order, prefix, suffix, spaces and line break. Only the first parameter printed before. A
-  parameter without a value is left out with its prefix and suffix, and a line break after it is dropped, as Revit does.
+  parameter without a value is left out with its prefix and suffix. The line break saved with a parameter starts a new
+  line only when both that parameter and the one before it print; this rule was not compared with Revit.
   Title block labels also print the text a sheet or the project information stores for parameters that printed nothing
   before: Designed By, Approved By, Sheet Issue Date, Project Address, Project Status, Author, Building Name,
   Organization Name and Description, and project or shared text parameters. Numbers, lengths, yes/no values and the

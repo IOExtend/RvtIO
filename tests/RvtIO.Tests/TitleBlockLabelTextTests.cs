@@ -27,6 +27,9 @@ public class TitleBlockLabelTextTests
         Add(sheet, BuiltInParameter.SHEET_CHECKED_BY, StorageType.String, "");
         // A yes/no or number parameter needs Revit's formatting and is not printed.
         Add(sheet, BuiltInParameter.SHEET_SCHEDULED, StorageType.Integer, 1);
+        // Stored current revision fields still print nothing: they depend on the revision clouds on the sheet.
+        Add(sheet, BuiltInParameter.SHEET_CURRENT_REVISION, StorageType.String, "B");
+        Add(sheet, BuiltInParameter.SHEET_CURRENT_REVISION_DATE, StorageType.String, "2026-12-01");
         sheet.Parameters.Add(new Parameter { Id = SharedParameterId, StorageType = StorageType.String, Value = "Stage P" });
 
         var info = new Element { Id = 2, CategoryId = (int)BuiltInCategory.OST_ProjectInformation };

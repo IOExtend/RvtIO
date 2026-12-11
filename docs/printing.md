@@ -108,10 +108,10 @@ the detail and sheet numbers.
 A title block label prints the sheet number and name, drawn, checked, designed and approved by, the sheet issue
 date, the print date, the view scale and the project information fields, and any project or shared text parameter
 that the sheet or the project information stores. A label with several parameters prints them in their saved order,
-each with its prefix, suffix and the spaces saved before it, and starts a new line where a line break is saved. A
-parameter without a value is left out with its prefix and suffix, and the line break after it is dropped, as Revit
-does. Numbers, lengths and yes/no values, which need Revit's formatting, and the current revision fields of the sheet,
-which depend on the revision clouds on it, are left out.
+each with its prefix, suffix and the spaces saved before it. A parameter without a value is left out with its prefix
+and suffix. The line break saved with a parameter starts a new line only when both that parameter and the one before
+it print; this rule was not compared with Revit. Numbers, lengths and yes/no values, which need Revit's formatting,
+and the current revision fields of the sheet, which depend on the revision clouds on it, are left out.
 
 Horizontal title block labels with a saved regular Arial style use Windows Arial layout metrics
 at their saved size for alignment, wrapping and baselines. Centered labels use a half-pixel inset

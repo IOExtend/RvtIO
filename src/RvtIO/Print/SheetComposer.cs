@@ -1655,8 +1655,9 @@ public static partial class SheetComposer
     /// <summary>The printed text of a title block label. A label with one parameter prints its value between its
     /// prefix and suffix. A label with several parameters prints them in their saved order, each with its own
     /// prefix and suffix and the spaces saved before it; a parameter without a value is left out with its prefix and
-    /// suffix, as Revit leaves out a blank parameter. A saved line break starts a new line only after a parameter
-    /// that printed, since Revit drops the break that follows a blank parameter. Empty when nothing prints.</summary>
+    /// suffix, as Revit leaves out a blank parameter. The line break saved with a parameter starts a new line only
+    /// when both that parameter and the one before it print (not compared with Revit). Empty when nothing
+    /// prints.</summary>
     internal static string TitleBlockLabelText(RvtDocument document, Element sheet, string scaleText,
         TfBlockDeserializer.TitleBlockLabel label)
     {
