@@ -51,7 +51,8 @@ internal static class FamilyRevolutionBuilder
                 points.Add(loop[i]);
                 segments.Add(i);
                 if (revolution.Arcs?[l][i] is not { } arc) continue;
-                foreach (var (u, v) in FamilyContourChecks.Between(arc, positions, facetsPerTurn))
+                foreach (var (u, v) in FamilyContourChecks.Between(arc, positions, facetsPerTurn, InPlane(revolution, l, i, positions),
+                    InPlane(revolution, l, (i + 1) % loop.Length, positions)))
                 {
                     points.Add(acrossFirst ? (u - axis, v) : (v - axis, u));
                     segments.Add(i);
@@ -63,6 +64,13 @@ internal static class FamilyRevolutionBuilder
 
     private static bool AcrossFirst(FamilyRevolution revolution) =>
         3 - revolution.Axis - revolution.Normal == (revolution.Normal + 1) % 3;
+
+    // Corner i of loop l in the two axes that follow the normal, which the arcs are in.
+    private static (double U, double V) InPlane(FamilyRevolution revolution, int l, int i, IReadOnlyList<double> positions)
+    {
+        var corner = revolution.Loops[l][i];
+        return (positions[Component(corner, (revolution.Normal + 1) % 3)], positions[Component(corner, (revolution.Normal + 2) % 3)]);
+    }
 
     // The sign of the side of the axis the profile stands on (the first corner off the axis); 0 when all lie on it.
     private static int SideOfAxis(List<(double D, double V)[]> loops) =>
@@ -334,27 +342,36 @@ internal static class FamilyRevolutionBuilder
                 // A line on the axis turns into nothing.
                 if (arc == null && Math.Abs(d1) <= Tolerance && Math.Abs(d2) <= Tolerance) continue;
                 (double R, double V) start = (Math.Abs(d1), v1), end = (Math.Abs(d2), v2);
+                var (first, last) = (InPlane(revolution, l, i, positions), InPlane(revolution, l, (i + 1) % profiles[l].Length, positions));
                 surfaces.Add(new(new(FamilyFaceKind.Side, l, i), start, end,
-                    arc is { } turned ? point => OnArc(point, turned, revolution, positions, side) : point => Near(point, start, end),
+                    arc is { } turned ? point => OnArc(point, turned, revolution, positions, side, first, last) : point => Near(point, start, end),
                     arc == null && Math.Abs(v2 - v1) <= Tolerance));
             }
         return surfaces;
     }
 
     // Whether the point (distance from the axis, position along it) is on the arc of a profile that stands on <paramref
-    // name="side"/> of the axis, to the tolerance.
+    // name="side"/> of the axis, to the tolerance. An arc of no whole quarters runs from the corner <paramref name="first"/> to
+    // <paramref name="last"/>, in the axes that follow the normal.
     private static bool OnArc((double R, double V) point, FamilyArcSegment arc, FamilyRevolution revolution,
-        IReadOnlyList<double> positions, int side)
+        IReadOnlyList<double> positions, int side, (double U, double V) first, (double U, double V) last)
     {
         double across = positions[revolution.AxisPosition] + side * point.R;
         var (u, v) = AcrossFirst(revolution) ? (across, point.V) : (point.V, across);
-        double du = u - positions[arc.CenterU], dv = v - positions[arc.CenterV], radius = positions[arc.Radius];
+        double centreU = positions[arc.CenterU], centreV = positions[arc.CenterV];
+        double du = u - centreU, dv = v - centreV, radius = positions[arc.Radius];
         if (!(Math.Abs(Math.Sqrt(du * du + dv * dv) - radius) <= Tolerance)) return false;
-        // The angle from the start of the arc, the way it turns.
-        double turn = arc.Way * (Math.Atan2(dv, du) - Math.PI / 2 * arc.StartQuarter);
-        turn -= 2 * Math.PI * Math.Floor(turn / (2 * Math.PI));
+        // The angle from the start of the arc, the way it turns, and the whole turn of the arc.
+        double Turn(double from, double to)
+        {
+            double turn = arc.Way * (to - from);
+            return turn - 2 * Math.PI * Math.Floor(turn / (2 * Math.PI));
+        }
+        double start = arc.Quarters > 0 ? Math.PI / 2 * arc.StartQuarter : Math.Atan2(first.V - centreV, first.U - centreU);
+        double whole = arc.Quarters > 0 ? Math.PI / 2 * arc.Quarters : Turn(start, Math.Atan2(last.V - centreV, last.U - centreU));
+        double turn = Turn(start, Math.Atan2(dv, du));
         double slack = Tolerance / radius;
-        return turn <= Math.PI / 2 * arc.Quarters + slack || turn >= 2 * Math.PI - slack;
+        return turn <= whole + slack || turn >= 2 * Math.PI - slack;
     }
 
     /// <summary>The circles about the axis that corners lie on and that the curve of the profile <paramref name="on"/> holds
@@ -442,7 +459,7 @@ internal static class FamilyRevolutionBuilder
         return x * outward[0] + y * outward[1] + z * outward[2];
     }
 
-    private static (double X, double Y, double Z) Newell(List<double[]> ring)
+    internal static (double X, double Y, double Z) Newell(List<double[]> ring)
     {
         double x = 0, y = 0, z = 0;
         for (int i = 0; i < ring.Count; i++)

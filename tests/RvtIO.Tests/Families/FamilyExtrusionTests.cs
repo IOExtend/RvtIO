@@ -9,6 +9,17 @@ public class FamilyExtrusionTests
 {
     private const long Width = 100;
 
+    // The fixture joins a void blend to solid forms. The file stores a void inside out, its end faces too.
+    [SkippableFact]
+    public void TheSavedTypeOfAFamilyWithAVoidBlendIsComputed()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/void-blend.rfa"), new RvtReaderOptions { R22Layout = true });
+
+        var computed = ElementMeshes.ComputeFamilyType(document, document.FamilyTypes!.CurrentIndex);
+
+        Assert.True(computed.Elements != null, $"{computed.Refusal?.Code} {computed.Refusal?.Detail}");
+    }
+
     /// <summary>
     /// An extrusion along <paramref name="axis"/> from 1 to 1 + <paramref name="depth"/> of loops given in the two other
     /// axes, in the order that makes them right-handed with the axis. Every coordinate is a variable of its own.
@@ -36,6 +47,50 @@ public class FamilyExtrusionTests
 
     private static (double U, double V)[] Rectangle(double u0, double v0, double u1, double v1) =>
         [(u0, v0), (u1, v0), (u1, v1), (u0, v1)];
+
+    /// <summary>A blend along Z from 1 to 2 of the loop <paramref name="start"/> to the loop <paramref name="end"/>, whose
+    /// corners the sides join in order. Every coordinate is a variable of its own.</summary>
+    private static (FamilyModel Model, double[] Positions) Blend((double U, double V)[] start, (double U, double V)[] end,
+        bool startInward = false, bool endInward = false)
+    {
+        var (model, positions) = Prism(2, 1, start);
+        var stored = positions.ToList();
+        var loop = end.Select(point =>
+        {
+            stored.Add(point.U);
+            stored.Add(point.V);
+            return new FamilyVertex(stored.Count - 2, stored.Count - 1, -1);
+        }).ToList();
+        var blend = model.Extrusions[0] with { Blend = new(loop, null, startInward, endInward) };
+        return (model with { Variables = [.. stored.Select(value => new FamilyVariable(value, false))], Extrusions = [blend] },
+            [.. stored]);
+    }
+
+    /// <summary>A blend along Z from 1 to 2 of a circle about the origin, two halves of <paramref name="startFacets"/> facets
+    /// each, to a smaller one of halves of <paramref name="endFacets"/>.</summary>
+    private static (FamilyModel Model, double[] Positions) Circles(double startRadius, int startFacets, double endRadius,
+        int endFacets)
+    {
+        var stored = new List<double>();
+        int Add(double value)
+        {
+            stored.Add(value);
+            return stored.Count - 1;
+        }
+        (List<FamilyVertex> Loop, List<FamilyArcSegment?> Arcs) Circle(double radius, int facets)
+        {
+            int centre = Add(0), radiusAt = Add(radius), level = Add(0);
+            return ([new(Add(radius), level, -1), new(Add(-radius), level, -1)],
+                [new FamilyArcSegment(centre, centre, radiusAt, 1, 0, 2, facets), new FamilyArcSegment(centre, centre, radiusAt, 1, 2, 2, facets)]);
+        }
+        var (start, startArcs) = Circle(startRadius, startFacets);
+        var (end, endArcs) = Circle(endRadius, endFacets);
+        var extrusion = new FamilyExtrusion(20, [start], 2, Add(1), Add(2), new Dictionary<FamilyFaceKey, int>(), null, null, [startArcs])
+        {
+            Blend = new(end, endArcs, false, false),
+        };
+        return (new([.. stored.Select(value => new FamilyVariable(value, false))], [], [extrusion]), [.. stored]);
+    }
 
     private static (double Volume, int Failed) Measure(List<GeoFace> faces)
     {
@@ -78,6 +133,53 @@ public class FamilyExtrusionTests
         centre[(axis + 2) % 3] = 1.5;
         Assert.All(faces, face => Assert.True(Enumerable.Range(0, 3)
             .Sum(i => face.Normal[i] * (face.OuterVertices![0][i] - centre[i])) > 0));
+    }
+
+    // A frustum: each side joins an edge of the square below to the edge of the smaller square above it.
+    [Fact]
+    public void ABlendJoinsTheCornersOfItsTwoProfiles()
+    {
+        var faces = Build(Blend(Rectangle(0, 0, 2, 2), Rectangle(0.5, 0.5, 1.5, 1.5)));
+
+        Assert.Equal(6, faces.Count);
+        var (volume, failed) = Measure(faces);
+        Assert.Equal(0, failed);
+        Assert.Equal((4 + 1 + 2) / 3.0, volume, 1e-9);
+        double[] centre = [1, 1, 1.4];
+        Assert.All(faces, face => Assert.True(Enumerable.Range(0, 3)
+            .Sum(i => face.Normal[i] * (face.OuterVertices![0][i] - centre[i])) > 0));
+        Assert.All(faces, face => Assert.Equal(1, Math.Sqrt(face.Normal.Sum(c => c * c)), 1e-12));
+        Assert.Contains(faces, face => face.OuterVertices!.Any(corner => corner is [0.5, 0.5, 2]));
+    }
+
+    // Revit cuts each circle of a blend into facets of its own: a side face runs from each point where a facet of either begins
+    // to the next such point, each end of it on the facet of its own circle there (a third of the way round a half of two
+    // facets is two thirds along the first of them).
+    [Fact]
+    public void TheSidesOfABlendOfTwoCirclesMeetTheFacetsOfBoth()
+    {
+        var faces = Build(Circles(2, 3, 1, 2));
+
+        Assert.Equal(2 + 2 * 4, faces.Count);
+        var (volume, failed) = Measure(faces);
+        Assert.Equal(0, failed);
+        Assert.True(volume > 0);
+        Assert.Contains(faces, face => face.OuterVertices!.Any(corner =>
+            Math.Abs(corner[0] - 1 / 3.0) < 1e-12 && Math.Abs(corner[1] - 2 / 3.0) < 1e-12 && corner[2] == 2));
+        Assert.All(faces, face => Assert.True(Enumerable.Range(0, 3).Sum(i =>
+            face.Normal[i] * (face.OuterVertices!.Average(corner => corner[i]) - (i == 2 ? 1.5 : 0))) > 0));
+    }
+
+    // The file stores the end faces of some blends looking into the solid, which a blend is built with.
+    [Fact]
+    public void AnEndOfABlendStoredInwardLooksIntoTheSolid()
+    {
+        var faces = Build(Blend(Rectangle(0, 0, 2, 2), Rectangle(0.5, 0.5, 1.5, 1.5), startInward: true));
+
+        var start = Assert.Single(faces, face => face.OuterVertices!.All(corner => corner[2] == 1));
+        var end = Assert.Single(faces, face => face.OuterVertices!.All(corner => corner[2] == 2));
+        Assert.Equal([0, 0, 1], start.Normal);
+        Assert.Equal([0, 0, 1], end.Normal);
     }
 
     [Fact]

@@ -60,11 +60,10 @@ public static partial class PlanPrinter
             }
             else
             {
-                // A mullion below the cut projects its saved horizontal top face.
-                var tops = geometry.Faces.Where(face => face.PlaneSurface && !face.ExcludedFromTopPlan
-                    && face.Normal is [_, _, > 0] && face.OuterVertices!.All(p => Math.Abs(p[2] - bounds[5]) < 1e-7))
-                    .Take(2).ToArray();
-                if (tops is [var top])
+                // A mullion below the cut projects its saved horizontal top faces. A profile with a groove for the
+                // glass has one on each side of it.
+                foreach (var top in geometry.Faces.Where(face => face.PlaneSurface && !face.ExcludedFromTopPlan
+                    && face.Normal is [_, _, > 0] && face.OuterVertices!.All(p => Math.Abs(p[2] - bounds[5]) < 1e-7)))
                     result.Add((part.CategoryId.Value, false, top.OuterVertices!.Select(InPlan).ToList()));
             }
         }
@@ -119,7 +118,8 @@ public static partial class PlanPrinter
             || panel.CategoryId is int category && hiddenCategories?.Contains(category) == true
             || panel.BoundingBox is { Length: 6 } bounds && (bounds[2] >= cutHeight || bounds[5] <= cutHeight)
             || panel is { CategoryId: (int)BuiltInCategory.OST_Doors, OwnDoorPlanSymbols: { } door }
-                && SelectDoorPlanSymbol(door.Symbols, door.Transform, cutHeight, panel.BoundingBox) != null;
+                && SelectDoorPlanSymbol(door.Symbols, door.Transform, cutHeight, panel.BoundingBox,
+                    detailLevel: ViewDetail(document, viewId)) != null;
     }
 
     // The reader flags a solid closed only when its face corners agree bit for bit; a pane whose faces meet to within
@@ -226,7 +226,7 @@ public static partial class PlanPrinter
         List<ElevationPrinter.CollectedEdge> WallEdges, List<ElevationPrinter.CollectedEdge> FloorJoints);
 
     private static OtherLevelWallProjection? ProjectOtherLevelWalls(RvtDocument document,
-        int levelId, double bottom, double cut, Func<Element, bool> isHidden)
+        int levelId, double bottom, double cut, Func<Element, bool> isHidden, bool beamsCover)
     {
         const int category = (int)BuiltInCategory.OST_Walls;
         var walls = document.Elements.Where(wall => wall is { CategoryId: category, IsDiscovered: false,
@@ -237,20 +237,26 @@ public static partial class PlanPrinter
 
         const double heightTolerance = 1e-8;
         var floors = CollectFramingFloorCovers(document, isHidden, bottom, cut);
+        var beams = beamsCover ? CollectFramingFloorCovers(document,
+            element => isHidden(element) || !IsPlacedBody(element), bottom, cut, BuiltInCategory.OST_StructuralFraming,
+            sloped: true) : [];
         var projectedTops = new List<OtherLevelWallTop>();
         var wallEdges = new List<ElevationPrinter.CollectedEdge>();
         var joints = new List<ElevationPrinter.CollectedEdge>();
         foreach (var (id, top) in tops)
         {
             double height = document.GetElement(id)!.BoundingBox![5];
-            var covers = floors.Where(floor => floor.Height > height + heightTolerance).Select(floor => floor.Rings).ToList();
+            var covers = floors.Concat(beams).Where(cover => cover.Height > height + heightTolerance)
+                .Select(cover => cover.Rings).ToList();
             var openings = covers.Where(rings => rings.Count > 1).ToDictionary(rings => rings[0], rings => rings.Skip(1).ToList());
             var outline = ElevationPrinter.OutlineJoinedRings([top], category);
             // Higher floors cover both fill and outline. A coplanar floor keeps the outline and takes over the shared fill.
             var exposed = ElevationPrinter.VisibleTerrainEdges(outline, covers.Select(rings => rings[0]), [], openings: openings);
             wallEdges.AddRange(exposed);
             var coplanar = floors.Where(floor => Math.Abs(floor.Height - height) <= heightTolerance).ToList();
-            projectedTops.Add(new(top, covers.Concat(coplanar.Select(floor => floor.Rings)).ToList()));
+            projectedTops.Add(new(top, covers.Concat(coplanar.Select(floor => floor.Rings))
+                .Concat(beams.Where(beam => Math.Abs(beam.Height - height) <= heightTolerance).Select(beam => beam.Rings))
+                .ToList()));
             foreach (var floor in coplanar)
             {
                 var borders = floor.Rings.SelectMany(ring =>

@@ -31,9 +31,9 @@ public partial class GRepPlanSymbolReaderTests
             return index;
         }
 
-        public int Filter(uint flags = 0)
+        public int Filter(uint flags = 0, int parent = -1)
         {
-            int filter = Node(2015, -1, "m_subNodes");
+            int filter = Node(2015, parent, "m_subNodes");
             Cur.ObjectGInfo[Cur.Queue[filter].V] = (0, 0, 0, flags);
             return filter;
         }
@@ -330,6 +330,140 @@ public partial class GRepPlanSymbolReaderTests
         Assert.Null(GRepParserV2.ReadViewFacingLines(frame.Cur));
     }
 
+    [Fact]
+    public void ViewFacingLines_ReadSeveralPairsOfOneTagAndStyle()
+    {
+        // Two pairs along y, one above the other, and one pair along z, all untagged and of one style.
+        var frame = new Frame();
+        foreach (var (comparison, axis, origin) in new[]
+        {
+            (6, new[] { 0d, 1, 0 }, new[] { 0d, 0.5, 1 }), (6, new[] { 0d, 1, 0 }, new[] { 0d, 0.5, -1 }),
+            (7, new[] { 0d, 1, 0 }, new[] { 0d, 0, 1 }), (7, new[] { 0d, 1, 0 }, new[] { 0d, 0, -1 }),
+            (6, new[] { 0d, 0, 1 }, new[] { 0d, 0, 2 }), (7, new[] { 0d, 0, 1 }, new[] { 0d, 0, -2 }),
+        })
+        {
+            int filter = frame.Filter();
+            frame.Direction(filter, comparison, axis);
+            frame.ViewLine(filter, -1, 4, Line(origin, [1, 0, 0]));
+        }
+
+        var lines = GRepParserV2.ReadViewFacingLines(frame.Cur)!;
+
+        Assert.Equal(new[] { 1d, 1, -1, -1, 2, -2 }, lines.Select(line => line.Start[2]));
+        Assert.Equal(new[] { -1d, 1, -1, 1, 0, 0 }, lines.Select(line => line.Axis[1]));
+        Assert.Equal(new[] { 0d, 0, 0, 0, -1, 1 }, lines.Select(line => line.Axis[2]));
+    }
+
+    /// <summary>The graphics a root instance embeds for its own cut of the symbol.</summary>
+    private static int EmbeddedGraphics(Frame frame) =>
+        frame.Node(2007, frame.Node(1976, -1, "m_subNodes"), "m_oEmbeddedSymbolGRep");
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ViewFacingLines_KeepTheEndsOfEachSideOnlyForTheGraphicsOfAnInstance(bool embedded)
+    {
+        var frame = new Frame();
+        int owner = embedded ? EmbeddedGraphics(frame) : -1;
+        foreach (var (comparison, offset, start) in new[] { (6, 0.5, 0.25), (7, 0d, 0d) })
+        {
+            int filter = frame.Filter(parent: owner);
+            frame.Direction(filter, comparison, [0, 1, 0]);
+            frame.ViewLine(filter, -1, 4, Line([start, offset, 0], [1, 0, 0]));
+        }
+
+        var lines = GRepParserV2.ReadViewFacingLines(frame.Cur, owner);
+
+        if (!embedded)
+        {
+            Assert.Null(lines);
+            return;
+        }
+        Assert.Equal(new[] { 0.25, 0 }, lines!.Select(line => line.Start[0]));
+        Assert.Equal(new[] { -1d, 1 }, lines!.Select(line => line.Axis[1]));
+        // The lines of the instance's graphics are not lines of its own root.
+        Assert.Null(GRepParserV2.ReadViewFacingLines(frame.Cur));
+    }
+
+    [Theory]
+    [InlineData(3d, 0d, 0d)] // starts past the end of the other line
+    [InlineData(0d, 0.25, 0d)] // at another height
+    [InlineData(0d, 0d, 0.25)] // not parallel
+    public void ViewFacingLines_OfAnInstanceDropLinesThatDoNotRunTogether(double start, double height, double slope)
+    {
+        var frame = new Frame();
+        int owner = EmbeddedGraphics(frame);
+        foreach (var (comparison, line) in new[]
+        {
+            (6, Line([0, 0.5, 0], [1, 0, 0])), (7, Line([start, 0, height], [1, slope, 0])),
+        })
+        {
+            int filter = frame.Filter(parent: owner);
+            frame.Direction(filter, comparison, [0, 1, 0]);
+            frame.ViewLine(filter, -1, 4, line);
+        }
+
+        // Empty, not null: the instance has lines, so the symbol's do not stand in for them.
+        Assert.Empty(GRepParserV2.ReadViewFacingLines(frame.Cur, owner)!);
+    }
+
+    // ---- lines drawn from every direction but a few ----
+
+    /// <summary>The web line of a joist as its family keeps it: in a group for Medium detail that turns down a view along x
+    /// or along z, under a plain group of the root. A flaw breaks one rule of the reader.</summary>
+    private static List<ViewFacingLine>? ReadSideLine(string flaw = "", bool embedded = false)
+    {
+        var frame = new Frame();
+        int owner = embedded ? EmbeddedGraphics(frame) : -1;
+        int outer = frame.Filter(flaw == "hidden-parent" ? Hidden : 0, owner);
+        if (flaw == "conditional-parent") frame.Detail(outer, 3, 3, 2);
+        int group = frame.Node(flaw == "other-parent" ? (ushort)1976 : (ushort)2009, outer, "m_subNodes");
+        int filter = frame.Filter(flaw == "hidden" ? Hidden : 0, group);
+        if (flaw != "no-direction")
+        {
+            frame.Direction(filter, flaw == "other-comparison" ? 7 : 8, [1, 0, 0],
+                negate: flaw == "not-negated" ? (byte)0 : (byte)1);
+            frame.Direction(filter, 8, flaw == "zero-direction" ? [0, 0, 0] : [0, 0, 2], negate: 1);
+        }
+        if (flaw != "no-detail") frame.Detail(filter, flaw == "detail-parameter" ? 2 : 3, 3, 2);
+        if (flaw == "two-details") frame.Detail(filter, 3, 3, 3);
+        frame.ViewLine(filter, -1, 4, Line([1, 0, 0], [0, 0, 1]));
+        // The lines of the instance's graphics are not lines of its own root.
+        if (embedded) Assert.Null(GRepParserV2.ReadViewFacingLines(frame.Cur));
+        return GRepParserV2.ReadViewFacingLines(frame.Cur, owner);
+    }
+
+    [Fact]
+    public void SideViewLines_OfAnInstanceComeFromItsOwnGraphics() =>
+        Assert.Equal(new[] { 1d, 0, 2 }, Assert.Single(ReadSideLine(embedded: true)!).End);
+
+    [Fact]
+    public void SideViewLines_AreReadWithTheDirectionsThatHideThem()
+    {
+        var line = Assert.Single(ReadSideLine()!);
+
+        Assert.Equal(new[] { 1d, 0, 0 }, line.Start);
+        Assert.Equal(new[] { 1d, 0, 2 }, line.End);
+        Assert.Equal(new[] { 0d, 0, 0 }, line.Axis);
+        Assert.Equal((3, 2), line.DetailCondition);
+        Assert.Equal(new[] { new[] { 1d, 0, 0 }, [0, 0, 1] }, line.HiddenAlong);
+        Assert.Equal(4, line.StyleId);
+    }
+
+    [Theory]
+    [InlineData("hidden")]
+    [InlineData("hidden-parent")]
+    [InlineData("conditional-parent")]
+    [InlineData("other-parent")]
+    [InlineData("no-direction")]
+    [InlineData("other-comparison")]
+    [InlineData("not-negated")]
+    [InlineData("zero-direction")]
+    [InlineData("no-detail")]
+    [InlineData("detail-parameter")]
+    [InlineData("two-details")]
+    public void SideViewLines_NeedTheConditionsOfSuchAGroup(string flaw) => Assert.Null(ReadSideLine(flaw));
+
     // ---- ReadDoorPlanSymbols ----
 
     /// <summary>One filter that is shown from above, holding a straight leaf line and a quarter-circle swing. A flaw breaks one
@@ -429,6 +563,112 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     [Fact]
+    public void DoorPlanSymbols_KeepTheLineStyleOfEachCurve()
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Direction(filter, 6, [0, 0, 1]);
+        frame.PlanCurve(filter, Line([0, 0, 0], [1, 0, 0], 0, 3), style: 47);
+        frame.PlanCurve(filter, Arc(), style: 2029);
+
+        Assert.Equal([47, 2029], Assert.Single(GRepParserV2.ReadDoorPlanSymbols(frame.Cur)!).StyleIds!);
+    }
+
+    /// <summary>A group shown from above, optionally at some view detail levels only.</summary>
+    private static void AddGroup(Frame frame, (int Comparison, int Level)? detail, int parameter = 3,
+        params (GRepParserV2.ArcRec Curve, int Style)[] curves)
+    {
+        int filter = frame.Filter();
+        frame.Direction(filter, 6, [0, 0, 1]);
+        if (detail is var (comparison, level)) frame.Detail(filter, parameter, comparison, level);
+        foreach (var (curve, style) in curves) frame.PlanCurve(filter, curve, style: style);
+    }
+
+    [Fact]
+    public void DoorPlanSymbols_JoinTheLeafWithTheSwingOfEachDetailLevel()
+    {
+        var frame = new Frame();
+        AddGroup(frame, null, curves: (Line([0, 0, 0], [1, 0, 0], 0, 3), 47));
+        AddGroup(frame, (3, 1), curves: (Line([3, 0, 0], [0, 1, 0], 0, 1), 11)); // coarse only
+        AddGroup(frame, (0, 1), curves: (Arc(), 2029)); // every level but coarse
+
+        var symbols = GRepParserV2.ReadDoorPlanSymbols(frame.Cur)!;
+
+        // The two straight lines of the coarse level make no swing.
+        Assert.Equal(new int?[] { 2, 3 }, symbols.Select(symbol => symbol.DetailLevel));
+        Assert.All(symbols, symbol => Assert.Equal([47, 2029], symbol.StyleIds!));
+    }
+
+    [Fact]
+    public void DoorPlanSymbols_KeepOneSwingForEachDetailLevel()
+    {
+        var frame = new Frame();
+        for (int level = 1; level <= 3; level++)
+            AddGroup(frame, (3, level), curves: [(Line([0, 0, 0], [1, 0, 0], 0, 3), level), (Arc(), level)]);
+
+        var symbols = GRepParserV2.ReadDoorPlanSymbols(frame.Cur)!;
+
+        Assert.Equal(new int?[] { 1, 2, 3 }, symbols.Select(symbol => symbol.DetailLevel));
+        Assert.Equal([1, 2, 3], symbols.Select(symbol => symbol.StyleIds!.Distinct().Single()));
+    }
+
+    [Fact]
+    public void DoorPlanSymbols_KeepACompleteSwingOfEveryLevelOnItsOwn()
+    {
+        var frame = new Frame();
+        AddGroup(frame, null, curves: [(Line([0, 0, 0], [1, 0, 0], 0, 3), 47), (Arc(), 2029)]);
+        AddGroup(frame, (3, 3), curves: (Line([3, 0, 0], [0, 1, 0], 0, 1), 11));
+
+        var symbol = Assert.Single(GRepParserV2.ReadDoorPlanSymbols(frame.Cur)!);
+
+        Assert.Null(symbol.DetailLevel);
+        Assert.Equal(2, symbol.Curves.Count);
+    }
+
+    [Theory]
+    [InlineData(4, 0, 1)] // not the detail level
+    [InlineData(3, 6, 1)] // unknown comparison
+    [InlineData(3, 0, 4)] // unknown level
+    public void DoorPlanSymbols_LeaveOutAGroupWithAnUnreadCondition(int parameter, int comparison, int level)
+    {
+        var frame = new Frame();
+        AddGroup(frame, null, curves: (Line([0, 0, 0], [1, 0, 0], 0, 3), 47));
+        AddGroup(frame, (comparison, level), parameter, (Arc(), 2029));
+
+        Assert.Null(GRepParserV2.ReadDoorPlanSymbols(frame.Cur));
+    }
+
+    [Fact]
+    public void PlanSymbols_ReadNoLineDrawingsFromDetailLevelGroups()
+    {
+        var frame = new Frame();
+        AddGroup(frame, (3, 2), curves: (Line([0, 0, 0], [1, 0, 0], 0, 3), 37));
+
+        Assert.Null(GRepParserV2.ReadDoorPlanSymbols(frame.Cur, lineDrawings: true));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlanSymbols_ReadOpenLineDrawingsOnlyOnRequest(bool swing)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Direction(filter, 6, [0, 0, 1]);
+        frame.PlanCurve(filter, Line([0, 0, 0], [1, 0, 0], 0, 3), style: 37);
+        frame.PlanCurve(filter, swing ? Arc() : Line([3, 0, 0], [0, 1, 0], 0, 1), style: 39);
+
+        var lines = GRepParserV2.ReadDoorPlanSymbols(frame.Cur, lineDrawings: true);
+        if (swing)
+            Assert.Null(lines);
+        else
+        {
+            Assert.Equal([37, 39], Assert.Single(lines!).StyleIds!);
+            Assert.Null(GRepParserV2.ReadDoorPlanSymbols(frame.Cur));
+        }
+    }
+
+    [Fact]
     public void DoorPlanSymbols_TakeTheCutRangeOfARangeCondition()
     {
         var symbol = Assert.Single(ReadSymbol("range")!);
@@ -473,7 +713,7 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     [Fact]
-    public void DoorPlanSymbols_DropAFilterWithTwoConditions()
+    public void DoorPlanSymbols_DropAFilterWithTwoDirectionConditions()
     {
         var symbol = ReadSymbol(more: frame => frame.Direction(0, 6, [0, 0, 1]));
 

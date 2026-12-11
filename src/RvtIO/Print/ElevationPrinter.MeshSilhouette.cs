@@ -30,17 +30,69 @@ public static partial class ElevationPrinter
         static double Settle(double value) => Math.Round(value, 9);
     }
 
+    /// <summary>The nodes and markers of the facets of an element's surfaces of revolution.</summary>
+    private static HashSet<(int Node, uint Marker)>? RevolvedMarkers(GeometryData geometry) =>
+        geometry.MeshNodes?.SelectMany(node => node.Faces.Where(face => face.SurfaceKind == SurfaceKind.Revolved)
+            .Select(face => (node.Node, (uint)face.Marker))).ToHashSet() is { Count: > 0 } markers ? markers : null;
+
+    /// <summary>The outline on the page of facets, each given with the depths of its corners and with which of its sides
+    /// ink; side i leaves corner i. Every stroke takes the depth of the facet edge it follows.</summary>
+    private static IEnumerable<CollectedEdge> FacetOutline(
+        List<(List<(double X, double Y)> Ring, double[] Depths, bool[] Sides)> facets, int category)
+    {
+        // A facet seen edge-on has no area on the grid the outline is joined on, and would cancel the side it lies along.
+        var turned = facets.Where(facet => PlanPrinter.SignedArea(
+                facet.Ring.Select(point => (Math.Round(point.X * 10), Math.Round(point.Y * 10))).ToList()) != 0)
+            .Select(facet => PlanPrinter.SignedArea(facet.Ring) < 0
+                // Read backwards, side i is the side that left corner count - 2 - i.
+                ? (Ring: Enumerable.Reverse(facet.Ring).ToList(), Depths: Enumerable.Reverse(facet.Depths).ToArray(),
+                    Sides: facet.Sides.Select((_, i) => facet.Sides[(2 * facet.Sides.Length - 2 - i) % facet.Sides.Length])
+                        .ToArray())
+                : facet).ToList();
+        if (turned.Count == 0) yield break;
+        foreach (var edge in OutlineJoinedRings(turned.Select(facet => facet.Ring).ToList(), category,
+            coverOppositeEdges: true, retainSource: true))
+        {
+            var (index, first) = edge.SourceRingEdge!.Value;
+            var (ring, depths, sides) = turned[index];
+            if (!sides[first]) continue;
+            int second = (first + 1) % ring.Count;
+            var (a, b) = (ring[first], ring[second]);
+            double from = depths[first], to = depths[second], dx = b.X - a.X, dy = b.Y - a.Y;
+            double slope = (to - from) / (dx * dx + dy * dy);
+            var along = new FaceDepth(slope * dx, slope * dy, from - slope * (dx * a.X + dy * a.Y),
+                Math.Min(from, to), Math.Max(from, to));
+            double start = along.At(edge.X1, edge.Y1), end = along.At(edge.X2, edge.Y2), middle = (start + end) / 2;
+            yield return edge with
+            {
+                Depth = middle, MidDepth = middle, NearDepth = Math.Min(start, end), EdgeDepth = along,
+                SourceRingEdge = null,
+            };
+        }
+    }
+
     /// <summary>The marker of the smooth surface a facet belongs to: the mesh marker of a placed facet, the source face of a
     /// cylinder patch that the file keeps without a mesh marker.</summary>
     private static uint SmoothMarker(GeoFace face) =>
         face.MeshMarker == 0 && face is { CurvedSurface: true, PlaneSurface: false, AnalyticCylinderRadius: > 0 }
             ? face.SourceFace : face.MeshMarker;
 
-    internal static Dictionary<GeoFace, bool[]>? CylinderOutlineEdges(int elementId, GeometryData geometry, double[] direction)
+    /// <summary>The edges of the cylinder facets to stroke: every edge but the joints between facets that face the same way.
+    /// <paramref name="closedOnly"/> keeps the cylinders that go all the way round.</summary>
+    internal static Dictionary<GeoFace, bool[]>? CylinderOutlineEdges(int elementId, GeometryData geometry, double[] direction,
+        bool closedOnly = false)
     {
         if (SmoothSurfaces(elementId, geometry) is not { Count: > 0 } surfaces) return null;
+        // The sides of a fillet or of another part of a cylinder are the edges of the faces next to it.
+        var closed = !closedOnly ? null : geometry.MeshNodes!.SelectMany(node => node.Faces
+                .Where(face => face.Cylinder != null && surfaces.ContainsKey((node.Node, (uint)face.Marker)))
+                .Select(face => (Surface: surfaces[(node.Node, (uint)face.Marker)],
+                    Angle: face.Cylinder!.AngleHi - face.Cylinder.AngleLo)))
+            .GroupBy(face => face.Surface, face => face.Angle)
+            .Where(angles => angles.Sum() >= 2 * Math.PI - 1e-6).Select(angles => angles.Key).ToHashSet();
         var facets = geometry.Faces.Where(face => !face.PlaneSurface && face.OuterVertices is { Count: >= 3 }
-            && surfaces.TryGetValue((face.GeometryNode, SmoothMarker(face)), out var surface) && surface.Radius > 0).ToArray();
+            && surfaces.TryGetValue((face.GeometryNode, SmoothMarker(face)), out var surface) && surface.Radius > 0
+            && closed?.Contains(surface) != false).ToArray();
         if (facets.Length == 0) return null;
         var flags = CylinderFacetEdges(facets, surfaces, direction);
         foreach (var face in facets)
@@ -101,6 +153,105 @@ public static partial class ElevationPrinter
                 edgeFlags.Add(face, flags = Enumerable.Repeat(true, face.OuterVertices!.Count).ToArray());
             flags[incoming] = false;
         }
+
+        // Round placement noise in each coordinate at the tolerance used to match smooth facet vertices.
+        static (long X, long Y, long Z) Vertex(double[] point) =>
+            ((long)Math.Round(point[0] * FeetToMillimetres * 100), (long)Math.Round(point[1] * FeetToMillimetres * 100),
+             (long)Math.Round(point[2] * FeetToMillimetres * 100));
+    }
+
+    /// <summary>A curved surface of a node, the same for the halves a cylinder or a surface of revolution is stored in.
+    /// <c>Marker</c> keeps apart any other curved face, and a surface of revolution whose profile is no line or arc.</summary>
+    private sealed record CurvedSurfaceShape(int Node, int Marker, SurfaceKind Kind, double[] Values)
+    {
+        // The halves of one surface come out of the file with parameters that differ in the last bits.
+        public bool SameAs(CurvedSurfaceShape other) => Node == other.Node && Marker == other.Marker
+            && Kind == other.Kind && Values.Length == other.Values.Length
+            && Values.Zip(other.Values).All(pair =>
+                Math.Abs(pair.First - pair.Second) <= 1e-9 * Math.Max(1, Math.Abs(pair.First)));
+    }
+
+    /// <summary>The facet sides of a solid drawn whole that ink: all but the joints of two facets of one curved surface
+    /// seen from the same side, whichever way the file winds each of them. A joint where the surface turns away from the
+    /// view stays its silhouette. A joint is found in the placed mesh before the projection discards narrow or edge-on
+    /// facets.</summary>
+    private static Dictionary<GeoFace, bool[]>? CurvedSurfaceJoints(GeometryData geometry, double[] direction)
+    {
+        if (geometry.MeshNodes is not { Count: > 0 } nodes) return null;
+        var shapes = new Dictionary<(int Node, uint Marker), CurvedSurfaceShape>();
+        foreach (var node in nodes)
+            foreach (var face in node.Faces)
+                if (face.SurfaceKind != SurfaceKind.Plane)
+                    shapes[(node.Node, (uint)face.Marker)] = Shape(node.Node, face);
+        var incidence = new Dictionary<((long X, long Y, long Z) A, (long X, long Y, long Z) B),
+            List<(GeoFace Face, int Incoming, bool Forward)>>();
+        foreach (var face in geometry.Faces)
+        {
+            if (face.PlaneSurface || face.OuterVertices is not { Count: >= 3 } vertices
+                || !shapes.ContainsKey((face.GeometryNode, SmoothMarker(face)))) continue;
+            var first = Vertex(vertices[^1]);
+            for (int i = 0; i < vertices.Count; i++)
+            {
+                var second = Vertex(vertices[i]);
+                int order = first.CompareTo(second);
+                if (order != 0)
+                {
+                    bool forward = order < 0;
+                    var key = forward ? (first, second) : (second, first);
+                    if (!incidence.TryGetValue(key, out var used)) incidence[key] = used = [];
+                    used.Add((face, i, forward));
+                }
+                first = second;
+            }
+        }
+        var flags = new Dictionary<GeoFace, bool[]>();
+        foreach (var uses in incidence.Values)
+        {
+            if (uses is not [var first, var second] || ReferenceEquals(first.Face, second.Face)
+                || !shapes[(first.Face.GeometryNode, SmoothMarker(first.Face))]
+                    .SameAs(shapes[(second.Face.GeometryNode, SmoothMarker(second.Face))])) continue;
+            // Two facets wound alike run along their joint in opposite directions. Where both run the same way, the file
+            // wound one of them the other way round, which turns its facing over.
+            double a = Facing(first.Face), b = Facing(second.Face) * (first.Forward == second.Forward ? -1 : 1);
+            // The joint inks where one facet is seen from the front and the other from behind or edge-on.
+            if (!(a > 0.001 && b > 0.001 || a < -0.001 && b < -0.001)) continue;
+            Omit(first.Face, first.Incoming);
+            Omit(second.Face, second.Incoming);
+        }
+        return flags.Count > 0 ? flags : null;
+
+        // The facing of the side the vertices wind towards.
+        double Facing(GeoFace face)
+        {
+            var points = face.OuterVertices!;
+            double x = 0, y = 0, z = 0;
+            for (int i = 0, j = points.Count - 1; i < points.Count; j = i++)
+            {
+                x += (points[j][1] - points[i][1]) * (points[j][2] + points[i][2]);
+                y += (points[j][2] - points[i][2]) * (points[j][0] + points[i][0]);
+                z += (points[j][0] - points[i][0]) * (points[j][1] + points[i][1]);
+            }
+            double length = Math.Sqrt((x * x + y * y + z * z) * Project(direction, direction, 1));
+            return length > 0 ? Project([x, y, z], direction, 1) / length : 0;
+        }
+
+        void Omit(GeoFace face, int incoming)
+        {
+            if (!flags.TryGetValue(face, out var sides))
+                flags.Add(face, sides = Enumerable.Repeat(true, face.OuterVertices!.Count).ToArray());
+            sides[incoming] = false;
+        }
+
+        static CurvedSurfaceShape Shape(int node, BrFace face) => face switch
+        {
+            { Cylinder: { } cylinder } => new(node, 0, SurfaceKind.Cylinder,
+                [cylinder.Radius, cylinder.ConeHalfAngle, .. cylinder.Origin, .. cylinder.Axis]),
+            { Revolved: { ProfileStart.Length: 3, ProfileDir.Length: 3 } line } => new(node, 0, SurfaceKind.Revolved,
+                [0, .. line.Origin, .. line.Axis, .. line.ProfileStart, .. line.ProfileDir]),
+            { Revolved: { ArcCenter.Length: 3, ArcRadius: > 0 } arc } => new(node, 0, SurfaceKind.Revolved,
+                [arc.ArcRadius, .. arc.Origin, .. arc.Axis, .. arc.ArcCenter, 0, 0, 0]),
+            _ => new(node, face.Marker, face.SurfaceKind, []),
+        };
 
         // Round placement noise in each coordinate at the tolerance used to match smooth facet vertices.
         static (long X, long Y, long Z) Vertex(double[] point) =>
@@ -207,6 +358,17 @@ public static partial class ElevationPrinter
         return ProjectSolidOutline(geometry, horizontal, vertical, direction, planeDepth, farDepth, elementId, category,
             allowEdgeOnOpenings: cylindricalFurniture, allowUnassignedEdgeOnFaces: multipleRevolvedNodes, outlineFaces);
     }
+
+    /// <summary>The outline of a closed solid drawn whole, past the section plane it spans: the boundary of the union of
+    /// its projected faces. None when the solid reaches past <paramref name="farDepth"/>.</summary>
+    private static List<CollectedEdge>? ProjectWholeSolidOutline(GeometryData geometry,
+        double[] horizontal, double[] vertical, double[] direction, double? farDepth, int elementId, int category) =>
+        geometry is { BrepSolids.Count: > 0, UnresolvedSymbol: false, PlacedSymbolBox: false,
+                PlacedSymbolClipped: false, UntriangulatedFaces: 0 }
+            && geometry.BrepSolids.All(solid => solid.IsClosed)
+            ? ProjectSolidOutline(geometry, horizontal, vertical, direction, double.NegativeInfinity, farDepth, elementId, category,
+                allowEdgeOnOpenings: true, allowUnassignedEdgeOnFaces: false)
+            : null;
 
     private static List<CollectedEdge>? ProjectAdditionalSilhouette(RvtDocument document, Element element,
         GeometryData geometry, double[] horizontal, double[] vertical, double[] direction, double planeDepth,

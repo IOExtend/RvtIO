@@ -120,7 +120,7 @@ internal static class BlockParser
         {
             ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Size, job.Stored, job.Chunk, job.Start);
             if (planFixtures != null) state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, planFixtures);
-            if (detailGraphics != null) state.DetailGraphicsByElement.TryAdd(job.Eid, detailGraphics);
+            if (detailGraphics != null) state.AddDetailGraphics(job.Eid, detailGraphics);
         }
         if (geometry == null) return;
         var stored = job.Stored;

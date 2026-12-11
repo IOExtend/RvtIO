@@ -45,6 +45,38 @@ public class FamilyModelBuilderTests
         Assert.Equal(3, end, 1e-12);
     }
 
+    // The width moves the bottom of the blend; its top stays on the planes that hold it, and its end face looks as stored.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ABlendHasItsTopProfileAtItsEnd(bool topInward)
+    {
+        var model = Model(SyntheticFamily.Blend(topInward));
+        var solution = FamilySolver.Solve(model, Values(4, 3));
+        Assert.Null(solution.Refusal);
+        var positions = solution.Positions!;
+        var blend = Assert.Single(model.Extrusions);
+        List<(double, double)> Corners(IReadOnlyList<FamilyVertex> loop) =>
+            [.. loop.Select(v => (Math.Round(positions[v.X], 9), Math.Round(positions[v.Y], 9)))];
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], Corners(Assert.Single(blend.Loops)));
+        Assert.Equal([(-1, -0.5), (1, -0.5), (1, 0.5), (-1, 0.5)], Corners(blend.Blend!.Loop));
+        Assert.Equal((0, 3), (positions[blend.Start], positions[blend.End]));
+        Assert.Equal((false, topInward), (blend.Blend.StartInward, blend.Blend.EndInward));
+    }
+
+    // A side of a blend leans: a dimension to it measures nothing the model keeps.
+    [Fact]
+    public void ADimensionToASideOfABlendIsRefused()
+    {
+        var blend = SyntheticFamily.Blend().Add(SyntheticFamily.Alignment(74, 0, (3, 0, -1), (SyntheticFamily.Extrusion, 3, -1)));
+
+        var (model, refusal) = FamilyModelBuilder.Build(blend);
+
+        Assert.Null(model);
+        Assert.Equal(("unrecognized-reference", "reference of 74 to tag 3 of element 50"), (refusal!.Code, refusal.Detail));
+    }
+
     [Fact]
     public void TheStoredValuesGiveTheStoredShape()
     {
@@ -749,6 +781,51 @@ internal static class SyntheticFamily
                 new(41, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 42),
                 new(40, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 41),
             ], [], new HashSet<long>(), []);
+    }
+
+    public const int TopSketch = 60;
+
+    /// <summary>The leaf as a blend whose top (lines 61-64, in a sketch of its own on the level) is 2 wide: planes 9 and 10 hold
+    /// it, equally apart from the centre. Its first side joins the front of the bottom to the front of the top.</summary>
+    public static FamilyRecords Blend(bool topInward = false)
+    {
+        var leaf = Leaf();
+        FamilySketchLine[] top =
+        [
+            new(61, TopSketch, true, [-1, -0.5, 0], [1, -0.5, 0]), new(62, TopSketch, true, [1, -0.5, 0], [1, 0.5, 0]),
+            new(63, TopSketch, true, [1, 0.5, 0], [-1, 0.5, 0]), new(64, TopSketch, true, [-1, 0.5, 0], [-1, -0.5, 0]),
+        ];
+        var curves = new Dictionary<int, FamilyProfileCurve>(leaf.Extrusions[0].ProfileCurves)
+        {
+            [~0] = new(61, false), [~1] = new(62, false), [~2] = new(63, false), [~3] = new(64, false),
+        };
+        return leaf with
+        {
+            Planes = [.. leaf.Planes, new(9, "RefPlane", 12, [-1, 0, 0], [1, 0, 0]), new(10, "RefPlane", 12, [1, 0, 0], [1, 0, 0])],
+            Dimensions =
+            [
+                .. leaf.Dimensions,
+                Linear(25, 0, 136, [(9, 0, -1), (1, 0, -1), (10, 0, -1)], [2, 2], [-1, -1], [1, 1]),
+                Linear(26, 0, 12, [(9, 0, -1), (10, 0, -1)], [1], [-1], [2]),
+                Alignment(70, 1, (5, 0, -1), (61, 0, -1)), Alignment(71, 0, (10, 0, -1), (62, 0, -1)),
+                Alignment(72, 1, (6, 0, -1), (63, 0, -1)), Alignment(73, 0, (9, 0, -1), (64, 0, -1)),
+            ],
+            Lines = [.. leaf.Lines, .. top],
+            Joints = [.. leaf.Joints, new(61, 1, 62, 0), new(62, 1, 63, 0), new(63, 1, 64, 0), new(64, 1, 61, 0)],
+            Constraints = [.. leaf.Constraints, new(TopSketch, "VarSketchPPConstrObj"), new(TopSketch, "VarSketchHorVerConstrObj")],
+            Extrusions = [leaf.Extrusions[0] with
+            {
+                Loops = [[0, 1, 2, 3], [~0, ~1, ~2, ~3]], ProfileCurves = curves,
+                Blend = new(TopSketch, false, topInward),
+            }],
+            Referrers =
+            [
+                .. leaf.Referrers.Where(referrer => referrer.ClassName != "ExtrusionElem"),
+                new(Extrusion, "BlendElem", "BlendElem.m_sketchIds", 40), new(Extrusion, "BlendElem", "BlendElem.m_sketchIds", TopSketch),
+                new(61, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 62),
+                new(TopSketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 61),
+            ],
+        };
     }
 
     public static FamilyDimensionRecord Linear(int id, int axis, long flags, (int, int, int)[] references,

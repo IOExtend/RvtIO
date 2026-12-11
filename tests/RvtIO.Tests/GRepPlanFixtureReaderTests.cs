@@ -293,6 +293,211 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     [Theory]
+    [InlineData("shown", 1, 1)]
+    // A face above the plane of the view, and a line that rises from it, are seen from the front.
+    [InlineData("raised", 1, 1)]
+    [InlineData("hidden face without fill", 0, 1)]
+    [InlineData("hidden group", 0, 0)]
+    [InlineData("conditional filter", 0, 0)]
+    // A face without a fill belongs to a body, which would have to be projected.
+    [InlineData("face without fill", 0, 0)]
+    [InlineData("tilted face", 0, 0)]
+    public void BuildLegendHolderGraphics_TakesTheShownFlatGraphics(string variant, int fills, int lines)
+    {
+        var frame = new Frame();
+        int Seen(ushort cls, int parent, uint flags = 0)
+        {
+            int node = frame.Node(cls, parent, "m_subNodes");
+            frame.Cur.ObjectGInfo[frame.Cur.Queue[node].V] = (0, 0, 0, flags);
+            return node;
+        }
+        int filter = Seen(2015, Seen(2009, Seen(2009, -1), variant == "hidden group" ? 0x20u : 0));
+        if (variant == "conditional filter") frame.Node(1996, filter, "m_oConditions");
+        AddFace(frame, filter, variant == "tilted face" ? new Spec { SurfaceXz = 0.5 } : new Spec(), 0, null);
+        var (face, handle) = Assert.Single(frame.Cur.PlanMaskCandidates!);
+        bool hiddenFace = variant == "hidden face without fill";
+        frame.Cur.ObjectGInfo[(int)handle] = (0, 0, 17, hiddenFace ? 0x20u : DisplaySurface);
+        if (variant is not "face without fill" && !hiddenFace)
+            frame.Cur.DetailFillCandidates = [(face, 5, GRepParserV2.DetailColorFromStyle, false)];
+        if (variant == "raised") frame.Cur.DirectSurfaceByFace[handle].O[2] = 0.5;
+        int curve = frame.Node(1736, filter, "m_subNodes");
+        var shape = new GRepParserV2.ArcRec { T0 = 0, T1 = 2 };
+        shape.X = variant == "raised" ? [0.6, 0, 0.8] : [1, 0, 0];
+        frame.Cur.PretaggedCurves = [(curve, 101, shape)];
+
+        var graphics = GRepParserV2.BuildLegendHolderGraphics(frame.Cur);
+
+        Assert.Equal(fills, graphics?.Fills?.Count ?? 0);
+        Assert.Equal(lines, graphics?.Lines?.Count ?? 0);
+        if (fills > 0)
+        {
+            var fill = Assert.Single(graphics!.Fills!);
+            Assert.Equal((5, 17), (fill.PatternId, fill.StyleId));
+            Assert.Equal(4, Assert.Single(fill.Rings).Count);
+        }
+    }
+
+    [Theory]
+    [InlineData("line", 1)]
+    [InlineData("nested groups", 1)]
+    // A quarter of a turn, in chords of a ninety-sixth.
+    [InlineData("arc", 24)]
+    [InlineData("conditional filter", 0)]
+    [InlineData("conditional filter above", 0)]
+    [InlineData("hidden line", 0)]
+    [InlineData("hidden group", 0)]
+    [InlineData("no style", 0)]
+    [InlineData("root filter", 0)]
+    [InlineData("other block", 0)]
+    [InlineData("out of the family plane", 0)]
+    public void ReadDetailSymbolLines_TakesTheUnconditionalCurvesOfTheSymbol(string variant, int chords)
+    {
+        var frame = new Frame();
+        int Seen(ushort cls, int parent)
+        {
+            int node = frame.Node(cls, parent, "m_subNodes");
+            frame.Cur.ObjectGInfo[frame.Cur.Queue[node].V] = (0, 0, 0, variant == "hidden group" && parent < 0 ? 0x20u : 0);
+            return node;
+        }
+        int root = Seen(variant == "root filter" ? (ushort)2015 : (ushort)2009, -1);
+        int filter = Seen(2015, root);
+        if (variant is "nested groups" or "conditional filter above")
+        {
+            if (variant == "conditional filter above") frame.Node(1996, filter, "m_oConditions");
+            filter = Seen(2015, Seen(2009, Seen(2009, filter)));
+        }
+        if (variant == "conditional filter") frame.Node(1996, filter, "m_oConditions");
+        int curve = frame.Node(variant == "arc" ? (ushort)1974 : (ushort)1736, filter, "m_subNodes");
+        var info = new byte[16];
+        BitConverter.GetBytes(variant == "no style" ? -1 : 101).CopyTo(info, 8);
+        BitConverter.GetBytes(variant == "hidden line" ? 0x20u : 0u).CopyTo(info, 12);
+        (frame.Cur.D, frame.Cur.Pos, frame.Cur.RootClass) = (info, 0, variant == "other block" ? (ushort)1829 : (ushort)2007);
+        var shape = new GRepParserV2.ArcRec { T0 = 0, T1 = 2 };
+        shape.X = [1, 0, 0];
+        if (variant == "out of the family plane") shape.C = [0, 0, 1];
+        if (variant == "arc") (shape.R, shape.T1, shape.Y) = (1, Math.PI / 2, [0, 1, 0]);
+
+        GRepParserV2.CaptureDetailLine(frame.Cur, curve, shape);
+        var lines = GRepParserV2.ReadDetailSymbolLines(frame.Cur);
+
+        if (chords == 0)
+        {
+            Assert.Null(lines);
+            return;
+        }
+        var drawn = Assert.Single(lines!);
+        Assert.Equal(101, drawn.StyleId);
+        Assert.Equal(chords + 1, drawn.Points.Count);
+        Assert.Equal(variant == "arc" ? [1, 0, 0] : new double[] { 0, 0, 0 }, drawn.Points[0]);
+        Assert.Equal(variant == "arc" ? 1 : 0, drawn.Points[^1][1], 12);
+        Assert.Equal(variant == "arc" ? 0 : 2, drawn.Points[^1][0], 12);
+    }
+
+    [Theory]
+    [InlineData("own line", true)]
+    [InlineData("nested symbol", true)]
+    [InlineData("hidden nested symbol", false)]
+    [InlineData("conditional filter", false)]
+    [InlineData("detail group", false)]
+    public void ReadAnnotationSymbolLines_TakesTheShownCurvesUnderTheRootFilters(string variant, bool accepted)
+    {
+        var frame = new Frame();
+        int Seen(ushort cls, int parent, uint flags = 0)
+        {
+            int node = frame.Node(cls, parent, "m_subNodes");
+            frame.Cur.ObjectGInfo[frame.Cur.Queue[node].V] = (0, 0, 0, flags);
+            return node;
+        }
+        int filter = variant == "detail group" ? Seen(2015, Seen(2009, -1)) : Seen(2015, -1);
+        if (variant.EndsWith("nested symbol", StringComparison.Ordinal))
+            filter = Seen(2015, Seen(2009, filter, variant == "hidden nested symbol" ? 0x20u : 0));
+        if (variant == "conditional filter") frame.Node(1996, filter, "m_oConditions");
+        int curve = frame.Node(1736, filter, "m_subNodes");
+        var info = new byte[16];
+        BitConverter.GetBytes(101).CopyTo(info, 8);
+        (frame.Cur.D, frame.Cur.Pos, frame.Cur.RootClass) = (info, 0, (ushort)2007);
+        var shape = new GRepParserV2.ArcRec { T0 = 0, T1 = 2 };
+        shape.X = [1, 0, 0];
+
+        GRepParserV2.CaptureDetailLine(frame.Cur, curve, shape);
+        var lines = GRepParserV2.ReadAnnotationSymbolLines(frame.Cur);
+
+        if (!accepted)
+        {
+            Assert.Null(lines);
+            return;
+        }
+        var drawn = Assert.Single(lines!);
+        Assert.Equal(101, drawn.StyleId);
+        Assert.Equal(new double[] { 2, 0, 0 }, drawn.Points[^1]);
+        Assert.Null(GRepParserV2.ReadDetailSymbolLines(frame.Cur));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public void AddDetailGraphics_KeepsAnnotationSymbolCurvesBesideADetailBlock(bool symbolFirst, bool filled)
+    {
+        var symbol = new DetailGraphics(null, null, SymbolLines: [new([[0, 0, 0], [1, 0, 0]], 3)]);
+        var detail = filled ? new DetailGraphics([], null)
+            : new DetailGraphics(null, null, [new([[0, 0, 0], [0, 1, 0]], 4)]);
+        var state = new ParsingState();
+
+        state.AddDetailGraphics(7, symbolFirst ? symbol : detail);
+        state.AddDetailGraphics(7, symbolFirst ? detail : symbol);
+
+        var graphics = state.DetailGraphicsByElement[7];
+        Assert.Equal(filled, graphics.Fills != null);
+        Assert.Equal(filled ? 0 : 1, graphics.Lines?.Count ?? 0);
+        Assert.Equal(3, Assert.Single(graphics.SymbolLines!).StyleId);
+    }
+
+    [Theory]
+    [InlineData("fills alone", "curves and fills", 2, 2)]
+    [InlineData("curves and fills", "fills alone", 1, 1)]
+    [InlineData("curves and fills", "curves and fills", 1, 1)]
+    [InlineData("fills alone", "fills alone", null, 1)]
+    [InlineData("curves alone", "fills alone", 1, null)]
+    public void AddDetailGraphics_KeepsTheFilledFacesOfASymbolWithItsCurves(string first, string second,
+        int? curveStyle, int? fillStyle)
+    {
+        DetailGraphics Symbol(string kind, int style) => new(null, null,
+            SymbolLines: kind == "fills alone" ? null : [new([[0, 0, 0], [1, 0, 0]], style)],
+            SymbolFills: kind == "curves alone" ? null : [new([[[0, 0], [1, 0], [0, 1]]], 0, style, 0)]);
+        var state = new ParsingState();
+
+        state.AddDetailGraphics(7, Symbol(first, 1));
+        state.AddDetailGraphics(7, Symbol(second, 2));
+
+        var graphics = state.DetailGraphicsByElement[7];
+        Assert.Equal(curveStyle, graphics.SymbolLines?.Single().StyleId);
+        Assert.Equal(fillStyle, graphics.SymbolFills?.Single().StyleId);
+    }
+
+    [Theory]
+    [InlineData(false, true, "fills")]
+    [InlineData(true, false, "fills")]
+    [InlineData(true, true, "fills")]
+    [InlineData(false, false, "first lines")]
+    public void AddDetailGraphics_LetsABlockOfLinesAloneGiveWayToOneWithFills(bool firstFilled, bool secondFilled,
+        string kept)
+    {
+        DetailGraphics Block(bool filled, int style) =>
+            new(filled ? [] : null, null, [new([[0, 0, 0], [1, 0, 0]], style)]);
+        var state = new ParsingState();
+
+        state.AddDetailGraphics(7, Block(firstFilled, 1));
+        state.AddDetailGraphics(7, Block(secondFilled, 2));
+
+        var graphics = state.DetailGraphicsByElement[7];
+        Assert.Equal(kept == "fills", graphics.Fills != null);
+        // Of two blocks with fills, and of two of lines alone, the first stays.
+        Assert.Equal(!firstFilled && secondFilled ? 2 : 1, Assert.Single(graphics.Lines!).StyleId);
+    }
+
+    [Theory]
     [InlineData(4, 1, 0.5, true)]
     [InlineData(1, 1, 0, true)]
     [InlineData(0, 1, 0.5, false)]
@@ -612,6 +817,76 @@ public partial class GRepPlanSymbolReaderTests
     }
 
     [Theory]
+    [InlineData(3, 0, true)]
+    [InlineData(3, 3, false)]
+    [InlineData(1, 3, false)]
+    public void BelowFineStrokesTakeTheCurvesShownBelowFineOnly(int level, int comparison, bool expected)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Detail(filter, 3, comparison, level);
+        frame.PlanCurve(filter, Line([0, 2, 3], [1, 0, 0]), style: 4);
+
+        var strokes = GRepParserV2.ReadCoarseStrokes(frame.Cur, belowFine: true);
+        if (expected) AssertLine(Assert.Single(strokes!), [0, 2, 3], [2, 2, 3], 4);
+        else Assert.Null(strokes);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    public void ABodyIsFineOnlyWhenEveryFaceIsInAFineGroup(bool fineFace, bool plainFace, bool expected)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Detail(filter, 3, 3, 3);
+        if (fineFace) frame.Node(1589, frame.Node(2092, filter, "m_subNodes"), "m_pFaces");
+        if (plainFace) frame.Node(1589, frame.Node(2092, -1, "m_subNodes"), "m_pFaces");
+
+        Assert.Equal(expected, GRepParserV2.HasBodyOnlyAt(frame.Cur, 3));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFaceInANestedGroupWithoutAConditionTakesTheOuterGroup(bool insideFine)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Detail(filter, 3, 3, 3);
+        int nested = frame.Node(2015, insideFine ? filter : -1, "m_subNodes");
+        frame.Node(1589, frame.Node(2092, nested, "m_subNodes"), "m_pFaces");
+        // The parser records the children of a nested group only for its conditions.
+        frame.Cur.QueueChildren.Remove(nested);
+
+        Assert.Equal(insideFine, GRepParserV2.HasBodyOnlyAt(frame.Cur, 3));
+    }
+
+    // Each case is the comparison and the level of the conditions on two groups of faces.
+    [Theory]
+    [InlineData(3, 3, 3, 2, true, false)]
+    [InlineData(3, 3, 3, 3, true, true)]
+    [InlineData(3, 3, 3, 1, false, false)]
+    // "Not Coarse" is a body shown at Medium and Fine, and "not Fine" shows at Coarse.
+    [InlineData(0, 1, 0, 1, true, false)]
+    [InlineData(0, 3, 0, 3, false, false)]
+    public void ABodyShowsOnlyAtTheLevelsItsConditionsAllow(int firstComparison, int firstLevel, int secondComparison,
+        int secondLevel, bool aboveCoarse, bool fineOnly)
+    {
+        var frame = new Frame();
+        int first = frame.Filter(), second = frame.Filter();
+        frame.Detail(first, 3, firstComparison, firstLevel);
+        frame.Detail(second, 3, secondComparison, secondLevel);
+        frame.Node(1589, frame.Node(2092, first, "m_subNodes"), "m_pFaces");
+        frame.Node(1589, frame.Node(2092, second, "m_subNodes"), "m_pFaces");
+
+        Assert.Equal(aboveCoarse, GRepParserV2.HasBodyOnlyAt(frame.Cur, 2, 3));
+        Assert.Equal(fineOnly, GRepParserV2.HasBodyOnlyAt(frame.Cur, 3));
+    }
+
+    [Theory]
     [InlineData(1, true)]
     [InlineData(0, false)]
     public void PipeElbowBindsTheNonFineArcAndItsDirectionFilteredTicks(byte negate, bool expected)
@@ -640,6 +915,83 @@ public partial class GRepPlanSymbolReaderTests
         Assert.Equal(elbow.Start, elbow.Strokes[2].Start);
         Assert.Equal(elbow.End, elbow.Strokes[^1].End);
         Assert.All(elbow.Strokes, stroke => Assert.Equal(4, stroke.StyleId));
+    }
+
+    [Theory]
+    [InlineData(0.25, true)]
+    [InlineData(0.2, false)]
+    public void PipeElbowJoinsAMarkItsFamilyDrawsAsTwoHalves(double secondHalf, bool expected)
+    {
+        var frame = new Frame();
+        int bend = frame.Filter(), marks = frame.Filter();
+        frame.Detail(bend, 3, 0, 3);
+        frame.Detail(marks, 3, 0, 3);
+        frame.Direction(marks, 8, [1, 0, 0], negate: 1);
+        frame.Direction(marks, 8, [0, 1, 0], negate: 1);
+        var arc = Arc(1);
+        arc.C[0] = arc.C[1] = -1;
+        frame.PlanCurve(bend, arc, style: 4);
+        frame.PlanCurve(marks, Line([0, -1, 0], [1, 0, 0], 0, 0.25), style: 4);
+        frame.PlanCurve(marks, Line([0, -1, 0], [-1, 0, 0], 0, secondHalf), style: 4);
+        frame.PlanCurve(marks, Line([-1, -0.25, 0], [0, 1, 0], 0, 0.5), style: 4);
+
+        var elbow = GRepParserV2.ReadCoarsePipeElbow(frame.Cur);
+
+        if (!expected)
+        {
+            Assert.Null(elbow);
+            return;
+        }
+        // Two marks, then the bend.
+        AssertLine(elbow!.Strokes[0], [0.25, -1, 0], [-0.25, -1, 0], 4);
+        AssertLine(elbow.Strokes[1], [-1, -0.25, 0], [-1, 0.25, 0], 4);
+        Assert.Equal(elbow.Start, elbow.Strokes[2].Start);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PipeElbowPassesOverThreeLinesThatAreNotItsMarks(bool otherFirst)
+    {
+        var frame = new Frame();
+        int bend = frame.Filter(), first = frame.Filter(), second = frame.Filter();
+        int marks = otherFirst ? second : first, other = otherFirst ? first : second;
+        foreach (int group in new[] { bend, marks, other }) frame.Detail(group, 3, 0, 3);
+        foreach (int group in new[] { marks, other })
+        {
+            frame.Direction(group, 8, [1, 0, 0], negate: 1);
+            frame.Direction(group, 8, [0, 1, 0], negate: 1);
+        }
+        var arc = Arc(1);
+        arc.C[0] = arc.C[1] = -1;
+        frame.PlanCurve(bend, arc, style: 4);
+        frame.PlanCurve(marks, Line([-0.25, -1, 0], [1, 0, 0], 0, 0.5), style: 4);
+        frame.PlanCurve(marks, Line([-1, -0.25, 0], [0, 1, 0], 0, 0.5), style: 4);
+        for (int i = 0; i < 3; i++) frame.PlanCurve(other, Line([0, i, 0], [1, 0, 0], 0, 0.5), style: 4);
+
+        var elbow = GRepParserV2.ReadCoarsePipeElbow(frame.Cur);
+
+        AssertLine(elbow!.Strokes[0], [-0.25, -1, 0], [0.25, -1, 0], 4);
+    }
+
+    [Theory]
+    [InlineData(1, 0, true, false)]
+    [InlineData(0, 1, true, false)]
+    [InlineData(0, 0, false, false)]
+    public void BelowFineStrokesFromAboveTakeTheGroupsHiddenFromTheSides(double x, double y, bool fromAbove,
+        bool fromSide)
+    {
+        var frame = new Frame();
+        int filter = frame.Filter();
+        frame.Detail(filter, 3, 0, 3);
+        frame.Direction(filter, 8, [x, y, x == 0 && y == 0 ? 1 : 0], negate: 1);
+        frame.PlanCurve(filter, Line([0, 2, 3], [1, 0, 0]), style: 4);
+
+        var above = GRepParserV2.ReadCoarseStrokes(frame.Cur, belowFine: true, fromAbove: true);
+
+        if (fromAbove) AssertLine(Assert.Single(above!), [0, 2, 3], [2, 2, 3], 4);
+        else Assert.Null(above);
+        Assert.Equal(fromSide, GRepParserV2.ReadCoarseStrokes(frame.Cur, belowFine: true) != null);
     }
 
     /// <summary>One filter without conditions that holds two lines, in styles 4 and 5, from the given y; the flaw breaks a rule of the

@@ -16,6 +16,7 @@ internal static partial class ElementBuilder
         {
             element.OwnSingleFamilyCutout = null;
             element.OwnDoorPlanSymbols = null;
+            element.OwnWindowPlanSymbols = null;
             element.OwnWallCutoutInstanceIds = null;
             element.OwnWallCutoutSteps = null;
             element.OwnWallAxisLine = null;
@@ -59,6 +60,9 @@ internal static partial class ElementBuilder
             if (state.CollectPrintGraphics && element.CategoryId == (int)RvtIO.BuiltIns.BuiltInCategory.OST_Doors
                 && state.GrepBlocks.GetValueOrDefault((uint)symbolId)?.DoorPlanSymbols is { Count: > 0 } planSymbols)
                 element.OwnDoorPlanSymbols = (planSymbols, source.Transform);
+            if (element.CategoryId == (int)RvtIO.BuiltIns.BuiltInCategory.OST_Windows
+                && state.GrepBlocks.GetValueOrDefault((uint)symbolId)?.WindowPlanSymbols is { Count: > 0 } lineDrawings)
+                element.OwnWindowPlanSymbols = (lineDrawings, source.Transform);
 
             if (!state.OwnFamilyCutSymbols.TryGetValue((uint)symbolId, out var computed)
                 || computed is not { BlockCount: 1, Symbol: { Active: true }, Loops.Count: 1 }

@@ -139,6 +139,12 @@ internal static partial class GRepParserV2
         public Dictionary<int, Dictionary<string, List<byte>>> QueueBytes = new();
         public Dictionary<int, (int Tag, int Control, int Category, uint Flags)> ObjectGInfo = new();
         public List<(int Index, int Tag, int StyleId, ArcRec Line)>? ViewLineCandidates;
+        public List<(int Index, int StyleId, ArcRec Curve)>? DetailLineCandidates;
+        public List<(int Index, int StyleId, ArcRec Curve)>? SymbolLineCandidates;
+        public bool CollectPretagged;
+        public List<(int Index, int StyleId, ArcRec Curve)>? PretaggedCurves;
+        public List<(int Index, PretaggedLabel Label)>? PretaggedLabels;
+        public List<double[]>? PretaggingTranslations;
         public List<(int Filter, uint Handle, uint Flags, bool Filled, int StyleId)>? PlanCurveCandidates;
         public List<(int FaceIndex, uint Handle)>? PlanMaskCandidates;
         public List<(int FaceIndex, int PatternId, uint Color, bool Masking)>? DetailFillCandidates;
@@ -1019,7 +1025,9 @@ internal static partial class GRepParserV2
         List<SheetImagePlacement>? sheetImages = null, Action<PlanFixtureGraphics>? collectPlanFixtures = null,
         Action<IReadOnlyList<ImportedCadGraphic>>? collectImportedCad = null,
         Action<DetailGraphics>? collectDetailGraphics = null,
-        Action<IReadOnlyList<StyledModelLine>>? collectAnalyticalGraphics = null)
+        Action<IReadOnlyList<StyledModelLine>>? collectAnalyticalGraphics = null,
+        Action<IReadOnlyList<PretaggedSymbol>>? collectPretaggedSymbols = null,
+        Action<DetailGraphics>? collectLegendHolder = null)
     {
         int payloadStart = blockStart + 14;
         int payloadEnd = (int)Math.Min((long)blockStart + 16 + dataSize, d.Length);
@@ -1044,6 +1052,8 @@ internal static partial class GRepParserV2
             CurrentObjectClass = classId,
             SheetImages = sheetImages,
             ImportedCad = collectImportedCad == null ? null : new(),
+            // A legend component's record takes its curves the same way: every one whose own flags show it.
+            CollectPretagged = collectPretaggedSymbols != null || collectLegendHolder != null,
         };
         if (targeted)
         {
@@ -1073,6 +1083,8 @@ internal static partial class GRepParserV2
                         CaptureFacePattern(c, qi, itemStart);
                     if (collectDetailGraphics != null && resyncs == 0 && c.Queue[qi].Cls == 1975)
                         CaptureDetailArray(c, qi, itemStart);
+                    if (c.CollectPretagged && c.Queue[qi].Cls == RichTextClass)
+                        CapturePretaggedLabel(c, qi, itemStart);
                 }
                 catch (DecodeStop)
                 {
@@ -1111,6 +1123,16 @@ internal static partial class GRepParserV2
                 && c.Queue.Skip(1).All(item => item.Cls == 1736)
                 && c.QueueLinks.Skip(1).All(link => link == (0, "m_subNodes")))
                 collectAnalyticalGraphics(analyticalLines);
+            return null;
+        }
+        if (collectPretaggedSymbols != null)
+        {
+            if (BuildPretaggedSymbols(c) is { } symbols) collectPretaggedSymbols(symbols);
+            return null;
+        }
+        if (collectLegendHolder != null)
+        {
+            if (BuildLegendHolderGraphics(c) is { } holder) collectLegendHolder(holder);
             return null;
         }
         if (collectImportedCad != null)
@@ -1238,7 +1260,11 @@ internal static partial class GRepParserV2
         {
             var fills = ReadDetailSymbolFills(c);
             var repetition = ReadRepeatingDetail(c);
-            if (fills != null || repetition != null) collectDetailGraphics(new(fills, repetition));
+            var lines = ReadDetailSymbolLines(c);
+            var symbolLines = ReadAnnotationSymbolLines(c);
+            var symbolFills = ReadAnnotationSymbolFills(c);
+            if (fills != null || repetition != null || lines != null || symbolLines != null || symbolFills != null)
+                collectDetailGraphics(new(fills, repetition, lines, symbolLines, symbolFills));
         }
         var built = BuildRepresentation(c, requireCompleteWalk, measureSourceNodes, measureLighting, measureFills, bodyMeasure);
         if (built != null && c.Pos == c.End)
@@ -1247,8 +1273,13 @@ internal static partial class GRepParserV2
             if (resyncs == 0)
             {
                 built.DoorPlanSymbols = ReadDoorPlanSymbols(c);
+                built.WindowPlanSymbols = ReadDoorPlanSymbols(c, lineDrawings: true);
                 built.CoarseStrokes = ReadCoarseStrokes(c);
                 built.PipeElbow = ReadCoarsePipeElbow(c);
+                built.BelowFineStrokes = ReadCoarseStrokes(c, belowFine: true);
+                built.BelowFineTopStrokes = ReadCoarseStrokes(c, belowFine: true, fromAbove: true);
+                built.BodyOnlyInFine = built.BelowFineStrokes != null && HasBodyOnlyAt(c, 3);
+                built.BodyOnlyAboveCoarse = built.CoarseStrokes != null && HasBodyOnlyAt(c, 2, 3);
             }
         }
         if (built != null && !includeNonVisible && t_detailLevel == 0
@@ -1852,6 +1883,7 @@ internal static partial class GRepParserV2
                         ar.C[k] = BitConverter.ToDouble(c.D, c.Pos + 88 + 8 * k);
                     }
                     CapturePlanCutCurve(c, qi, (uint)v, c.D[c.Pos + 112] != 0);
+                    CaptureDetailLine(c, qi, ar);
                     c.Take(113);
                     if (IsFinite(ar.R) && IsFinite(ar.C[0]) && Math.Abs(ar.R) > 1e-9 && Math.Abs(ar.R) < 1e5)
                         c.Curves[(uint)v] = ar;
@@ -1909,7 +1941,7 @@ internal static partial class GRepParserV2
                     }
                     if (c.RootClass == 2007 && !c.IncludeNonVisible
                         && c.QueueLinks[qi] is (>= 0 and int parentIndex, "m_subNodes")
-                        && c.Queue[parentIndex].Cls == 2015 && c.QueueLinks[parentIndex].ParentQueueIndex < 0)
+                        && c.Queue[parentIndex].Cls == 2015)
                     {
                         int style = BitConverter.ToInt32(c.D, c.Pos + 8);
                         uint flags = BitConverter.ToUInt32(c.D, c.Pos + 12);
@@ -1917,6 +1949,7 @@ internal static partial class GRepParserV2
                             (c.ViewLineCandidates ??= []).Add((qi, BitConverter.ToInt32(c.D, c.Pos), style, ln));
                     }
                     CapturePlanCutCurve(c, qi, (uint)v, false);
+                    CaptureDetailLine(c, qi, ln);
                     c.Take(80);
                     if (IsFinite(ln.C[0]) && IsFinite(ln.X[0]))
                         c.Curves[(uint)v] = ln;
@@ -2312,17 +2345,33 @@ internal static partial class GRepParserV2
         (c.PlanCurveCandidates ??= []).Add((filter, handle, BitConverter.ToUInt32(c.D, c.Pos + 12), filled, style));
     }
 
-    internal static List<DoorPlanSymbol>? ReadDoorPlanSymbols(Cur c)
+    /// <summary>The curve groups a family symbol shows in a plan seen from above: a door's swing or closed leaf, or,
+    /// with <paramref name="lineDrawings"/>, the groups of straight lines a window family draws in place of its model
+    /// geometry. A door whose swing is split between groups of the view detail levels gets one symbol per level.</summary>
+    internal static List<DoorPlanSymbol>? ReadDoorPlanSymbols(Cur c, bool lineDrawings = false)
     {
         if (c.PlanCurveCandidates == null) return null;
-        var symbols = new List<DoorPlanSymbol>();
+        var parts = new List<((double Lo, double Hi)? CutRange, ushort Condition, (int Comparison, int Level)? Detail,
+            List<ArcRec> Curves, int[] Styles)>();
         foreach (var group in c.PlanCurveCandidates.GroupBy(candidate => candidate.Filter))
         {
             var conditions = c.QueueChildren.GetValueOrDefault(group.Key)?.Where(index =>
                 c.QueueLinks[index].Field == "m_oConditions").ToArray();
-            if (conditions is not [int condition] || c.Queue[condition].Cls is not (1995 or 1996)
-                || !IsHorizontalPlanCondition(c, condition, out var values))
+            if (conditions is not { Length: 1 or 2 }) continue;
+            var directions = conditions.Where(index => c.Queue[index].Cls is 1995 or 1996).ToArray();
+            if (directions is not [int condition] || !IsHorizontalPlanCondition(c, condition, out var values))
                 continue;
+            (int Comparison, int Level)? detail = null;
+            if (conditions.Length == 2)
+            {
+                int other = conditions[0] == condition ? conditions[1] : conditions[0];
+                if (c.Queue[other].Cls != 1999 || c.QueueInts.GetValueOrDefault(other) is not { } saved
+                    || saved.GetValueOrDefault("m_param") != 3
+                    || !saved.TryGetValue("m_comp", out int comparison) || comparison is < -1 or > 5
+                    || !saved.TryGetValue("m_value", out int level) || level is < 1 or > 3)
+                    continue;
+                detail = (comparison, level);
+            }
             (double Lo, double Hi)? cutRange = null;
             if (c.Queue[condition].Cls == 1995)
             {
@@ -2333,7 +2382,7 @@ internal static partial class GRepParserV2
                 cutRange = (lo, hi);
             }
             // shortcut: require a complete set of direct line and circular-arc children.
-            if (c.QueueChildren[group.Key].Count != group.Count() + 1
+            if (c.QueueChildren[group.Key].Count != group.Count() + conditions.Length
                 || !c.ObjectGInfo.TryGetValue(c.Queue[group.Key].V, out var filterInfo)
                 || (filterInfo.Flags & 0x20u) != 0)
                 continue;
@@ -2346,13 +2395,27 @@ internal static partial class GRepParserV2
                 curves.Add(curve);
             }
             if (curves.Count != group.Count()) continue;
-            bool swing = curves.Any(curve => curve.R > 0) && curves.Any(curve => curve.R == 0);
-            if (swing || IsRectangularDoorOutline(curves))
-                symbols.Add(new(cutRange, curves));
+            parts.Add((cutRange, c.Queue[condition].Cls, detail, curves, group.Select(item => item.StyleId).ToArray()));
         }
+
+        bool IsSymbol(List<ArcRec> curves) => lineDrawings ? curves.All(curve => curve.R == 0)
+            : curves.Any(curve => curve.R > 0) && curves.Any(curve => curve.R == 0) || IsRectangularDoorOutline(curves);
+        var symbols = parts.Where(part => part.Detail == null && IsSymbol(part.Curves))
+            .Select(part => new DoorPlanSymbol(part.CutRange, part.Curves, part.Styles)).ToList();
+        // A door family can draw its leaf in one group and the swing of each detail level in others.
+        if (symbols.Count == 0 && !lineDrawings && parts.Any(part => part.Detail != null))
+            for (int level = 1; level <= 3; level++)
+                foreach (var shown in parts.Where(part => part.Detail is not { } detail
+                        || CompareSerializedInteger(level, detail.Comparison, detail.Level))
+                    .GroupBy(part => (part.Condition, part.CutRange)))
+                {
+                    var curves = shown.SelectMany(part => part.Curves).ToList();
+                    if (IsSymbol(curves))
+                        symbols.Add(new(shown.Key.CutRange, curves,
+                            shown.SelectMany(part => part.Styles).ToArray(), level));
+                }
         return symbols.Count == 0 ? null : symbols;
     }
-
     private static bool IsRectangularDoorOutline(IReadOnlyList<ArcRec> curves)
     {
         if (curves.Count != 4 || curves.Any(curve => curve.R != 0)) return false;
@@ -2564,7 +2627,9 @@ internal static partial class GRepParserV2
             && Math.Abs(curve.X[0] * curve.Y[0] + curve.X[1] * curve.Y[1]) <= 1e-9;
     }
 
-    internal static List<ViewFacingLine>? ReadViewFacingLines(Cur c)
+    /// <summary>The lines the filters of <paramref name="owner"/> draw for one viewing direction each, and the lines of
+    /// <see cref="ReadSideViewLines"/>.</summary>
+    internal static List<ViewFacingLine>? ReadViewFacingLines(Cur c, int owner = -1)
     {
         if (c.ViewLineCandidates == null) return null;
         // shortcut: require matching opposite elevation filters until asymmetric direction modes are decoded.
@@ -2572,6 +2637,7 @@ internal static partial class GRepParserV2
         foreach (var (index, tag, style, curve) in c.ViewLineCandidates)
         {
             int filter = c.QueueLinks[index].ParentQueueIndex;
+            if (c.QueueLinks[filter].ParentQueueIndex != owner) continue;
             var conditions = c.QueueChildren.GetValueOrDefault(filter)?.Where(i =>
                 i < c.QueueLinks.Count && c.QueueLinks[i].Field == "m_oConditions").ToArray();
             if (conditions is not ({ Length: 1 } or { Length: 2 })) continue;
@@ -2586,30 +2652,50 @@ internal static partial class GRepParserV2
             if (conditions.Length == 2)
             {
                 int detail = conditions.FirstOrDefault(i => c.Queue[i].Cls == 1999, -1);
-                if (detail < 0 || c.QueueInts.GetValueOrDefault(detail) is not { } level
-                    || level.GetValueOrDefault("m_param") != 3
-                    || !level.TryGetValue("m_comp", out int comparison) || comparison is < -1 or > 5
-                    || !level.TryGetValue("m_value", out int detailLevel) || detailLevel is < 1 or > 3) continue;
-                detailCondition = (comparison, detailLevel);
+                if (detail < 0 || (detailCondition = ReadLineDetailCondition(c, detail)) == null) continue;
             }
-            var start = Enumerable.Range(0, 3).Select(i => curve.C[i] + curve.T0 * curve.X[i]).ToArray();
-            var end = Enumerable.Range(0, 3).Select(i => curve.C[i] + curve.T1 * curve.X[i]).ToArray();
-            if (!start.All(IsFinite) || !end.All(IsFinite) || start.SequenceEqual(end)) continue;
+            if (LineEnds(curve) is not var (start, end)) continue;
             alternatives.Add((tag, side, new(start, end, unitAxis, style, detailCondition)));
         }
         var result = new List<ViewFacingLine>();
+        // Family lines are often untagged, so one tag and style can hold several pairs, along one view axis or more.
         foreach (var group in alternatives.GroupBy(item => (item.Tag, item.Line.StyleId)))
         {
-            if (group.OrderBy(item => item.Side).ToArray() is not [{ Side: 6, Line: var a }, { Side: 7, Line: var b }]) continue;
-            if (a.DetailCondition != b.DetailCondition || !a.Axis.SequenceEqual(b.Axis)
-                || !SameProjection(a.Start, b.Start, a.Axis, out double startSpacing)
-                || !SameProjection(a.End, b.End, a.Axis, out double endSpacing)
-                || Math.Abs(startSpacing - endSpacing) > 1e-9) continue;
-            var reverse = a.Axis.Select(value => -value).ToArray();
-            result.Add(a with { Axis = startSpacing >= 0 ? reverse : a.Axis });
-            result.Add(b with { Axis = startSpacing >= 0 ? a.Axis : reverse });
+            var others = group.Where(item => item.Side == 7).Select(item => item.Line).ToList();
+            foreach (var a in group.Where(item => item.Side == 6).Select(item => item.Line))
+                for (int i = 0; i < others.Count; i++)
+                {
+                    var b = others[i];
+                    double spacing;
+                    if (a.DetailCondition != b.DetailCondition || !a.Axis.SequenceEqual(b.Axis)
+                        || !(owner < 0 ? SameSpan(a, b, out spacing) : SameRun(a, b, out spacing))) continue;
+                    var reverse = a.Axis.Select(value => -value).ToArray();
+                    result.Add(a with { Axis = spacing >= 0 ? reverse : a.Axis });
+                    result.Add(b with { Axis = spacing >= 0 ? a.Axis : reverse });
+                    others.RemoveAt(i);
+                    break;
+                }
         }
-        return result.Count == 0 ? null : result;
+        result.AddRange(ReadSideViewLines(c, owner));
+        // An instance with lines that do not pair gets an empty list: the symbol's uncut lines must not stand in for them.
+        return result.Count > 0 || owner >= 0 && alternatives.Count > 0 ? result : null;
+
+        static bool SameSpan(ViewFacingLine a, ViewFacingLine b, out double spacing) =>
+            SameProjection(a.Start, b.Start, a.Axis, out spacing)
+            && SameProjection(a.End, b.End, a.Axis, out double endSpacing) && Math.Abs(spacing - endSpacing) <= 1e-9;
+
+        // A cut back instance ends each side where its own face ends, so only the run of the two lines has to match.
+        static bool SameRun(ViewFacingLine a, ViewFacingLine b, out double spacing)
+        {
+            spacing = 0;
+            if (Normalize([a.End[0] - a.Start[0], a.End[1] - a.Start[1], a.End[2] - a.Start[2]]) is not { } u) return false;
+            double Along(double[] p) => (p[0] - a.Start[0]) * u[0] + (p[1] - a.Start[1]) * u[1] + (p[2] - a.Start[2]) * u[2];
+            double[] Foot(double at) => [a.Start[0] + at * u[0], a.Start[1] + at * u[1], a.Start[2] + at * u[2]];
+            double from = Along(b.Start), to = Along(b.End);
+            return Math.Min(Along(a.End), Math.Max(from, to)) > Math.Max(0, Math.Min(from, to))
+                && SameProjection(Foot(from), b.Start, a.Axis, out spacing)
+                && SameProjection(Foot(to), b.End, a.Axis, out double endSpacing) && Math.Abs(spacing - endSpacing) <= 1e-9;
+        }
 
         static bool SameProjection(double[] a, double[] b, double[] axis, out double spacing)
         {
@@ -2618,6 +2704,64 @@ internal static partial class GRepParserV2
             return Math.Abs(x - spacing * axis[0]) <= 1e-9 && Math.Abs(y - spacing * axis[1]) <= 1e-9
                 && Math.Abs(z - spacing * axis[2]) <= 1e-9;
         }
+    }
+
+    /// <summary>The lines a family draws at a view detail level from every direction but a few, such as the webs of a
+    /// joist: their group has one detail condition and, for each of those directions, a condition that turns down a view
+    /// along it. The groups between it and <paramref name="owner"/> have no condition.</summary>
+    private static List<ViewFacingLine> ReadSideViewLines(Cur c, int owner)
+    {
+        var groups = new Dictionary<int, ((int Comparison, int Level) Detail, double[][] HiddenAlong)?>();
+        var lines = new List<ViewFacingLine>();
+        foreach (var (index, _, style, curve) in c.ViewLineCandidates!)
+        {
+            int filter = c.QueueLinks[index].ParentQueueIndex;
+            if (!groups.TryGetValue(filter, out var rule)) groups.Add(filter, rule = ReadRule(filter));
+            if (rule is var (detail, hiddenAlong) && LineEnds(curve) is var (start, end))
+                lines.Add(new(start, end, new double[3], style, detail, hiddenAlong));
+        }
+        return lines;
+
+        ((int, int), double[][])? ReadRule(int filter)
+        {
+            (int, int)? detail = null;
+            var hiddenAlong = new List<double[]>();
+            foreach (int condition in Conditions(filter))
+                if (c.Queue[condition].Cls == 1999 && detail == null
+                    && ReadLineDetailCondition(c, condition) is { } read)
+                    detail = read;
+                else if (c.Queue[condition].Cls == 1996
+                    && c.QueueInts.GetValueOrDefault(condition)?.GetValueOrDefault("m_comp") == 8
+                    && c.QueueBytes.GetValueOrDefault(condition)?.GetValueOrDefault("m_negateDirCondition") is [1]
+                    && c.QueueDoubles.GetValueOrDefault(condition)?.GetValueOrDefault("m_dir") is { Count: 3 } direction
+                    && Normalize(direction.ToArray()) is { } unit)
+                    hiddenAlong.Add(unit);
+                else
+                    return null;
+            if (detail is not { } level || hiddenAlong.Count == 0 || IsHidden(filter)) return null;
+            for (int parent = c.QueueLinks[filter].ParentQueueIndex; parent != owner; parent = c.QueueLinks[parent].ParentQueueIndex)
+                if (parent < 0 || c.Queue[parent].Cls is not (2009 or 2015) || Conditions(parent).Any() || IsHidden(parent))
+                    return null;
+            return (level, hiddenAlong.ToArray());
+        }
+
+        IEnumerable<int> Conditions(int node) => c.QueueChildren.GetValueOrDefault(node)?
+            .Where(i => i < c.QueueLinks.Count && c.QueueLinks[i].Field == "m_oConditions") ?? [];
+
+        bool IsHidden(int node) => c.ObjectGInfo.TryGetValue(c.Queue[node].V, out var info) && (info.Flags & 0x20u) != 0;
+    }
+
+    private static (int Comparison, int Level)? ReadLineDetailCondition(Cur c, int condition) =>
+        c.QueueInts.GetValueOrDefault(condition) is { } values && values.GetValueOrDefault("m_param") == 3
+            && values.TryGetValue("m_comp", out int comparison) && comparison is >= -1 and <= 5
+            && values.TryGetValue("m_value", out int level) && level is >= 1 and <= 3
+            ? (comparison, level) : null;
+
+    private static (double[] Start, double[] End)? LineEnds(ArcRec line)
+    {
+        var start = Enumerable.Range(0, 3).Select(i => line.C[i] + line.T0 * line.X[i]).ToArray();
+        var end = Enumerable.Range(0, 3).Select(i => line.C[i] + line.T1 * line.X[i]).ToArray();
+        return start.All(IsFinite) && end.All(IsFinite) && !start.SequenceEqual(end) ? (start, end) : null;
     }
 
     /// <summary>
@@ -2878,6 +3022,16 @@ internal static partial class GRepParserV2
             c.Take((int)count * 8);
             return true;
         }
+        if (c.CollectPretagged && f is { Declaring: 1829, Name: "m_pretaggingTranslations", Type: 13, Mods: 80 })
+        {
+            uint count = (uint)c.U32();
+            if (count == uint.MaxValue) return true;
+            if (count > (c.End - c.Pos) / 24) throw Stop;
+            var moves = new List<double[]>((int)count);
+            for (uint index = 0; index < count; index++) moves.Add([c.F64(), c.F64(), c.F64()]);
+            c.PretaggingTranslations = moves;
+            return true;
+        }
         if (c.RootClass == 1829 && f is { Declaring: 1763, Name: "second", Type: 14, Mods: 0, Ref: 1763 })
         {
             if (TfBlockDeserializer.Schemas[1763].Name != "std::pair< int, FamSubInstDescriptor >"
@@ -3109,7 +3263,8 @@ internal static partial class GRepParserV2
             {
                 if (!c.TryU32(out int value)) return false;
                 bool captureModelCondition = c.CurrentObjectClass is 1999 or 2002
-                    || c.RootClass == 2007 && (c.CurrentObjectClass is 1995 or 1996) && f.Name == "m_comp";
+                    || c.RootClass == 2007 && (c.CurrentObjectClass is 1995 or 1996) && f.Name == "m_comp"
+                    || c.CollectPretagged && c.CurrentObjectClass == 1996 && f.Name == "m_comp";
                 if (c.CurrentQueueIndex >= 0
                     && ((c.Debug && c.CurrentObjectClass is >= 1992 and <= 2015)
                         || captureModelCondition))
@@ -5034,6 +5189,16 @@ internal static partial class GRepParserV2
         {
             target.SymbolElemId = primary.SymbolElemId;
             target.InstanceTransform = primary.Transform;
+        }
+        if (hasCompleteResolvedBody && rootMappedInstanceCount == 1)
+        {
+            var source = physicalInstances.First(x => c.QueueLinks[x.OwnerQueueIndex].ParentQueueIndex < 0);
+            int embedded = c.QueueLinks.IndexOf((source.OwnerQueueIndex, "m_oEmbeddedSymbolGRep"));
+            target.ResolvedBodySource = new()
+            {
+                SymbolElemId = source.SymbolElemId, Transform = (double[])source.Transform.Clone(),
+                ViewFacingLines = embedded < 0 ? null : ReadViewFacingLines(c, embedded),
+            };
         }
     }
 

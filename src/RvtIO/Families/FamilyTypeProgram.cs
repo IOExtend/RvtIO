@@ -272,6 +272,18 @@ internal static class FamilyTypeProgram
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
+                // [u, v, centre u, centre v, radius, angle or null, source]
+                json.WriteStartArray("arcEnds");
+                foreach (var end in written.ArcEnds)
+                {
+                    json.WriteStartArray();
+                    foreach (int item in new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }) json.WriteNumberValue(item);
+                    if (end.Angle is double angle) Number(null, angle);
+                    else json.WriteNullValue();
+                    json.WriteNumberValue(end.SourceElementId);
+                    json.WriteEndArray();
+                }
+                json.WriteEndArray();
                 json.WriteStartArray("extrusions");
                 foreach (var extrusion in written.Extrusions)
                 {
@@ -282,6 +294,16 @@ internal static class FamilyTypeProgram
                     json.WriteNumber("start", extrusion.Start);
                     json.WriteNumber("end", extrusion.End);
                     Arcs(extrusion.Arcs);
+                    // The profile at the end of a blend, as the loops of an extrusion are written; an extrusion has none.
+                    if (extrusion.Blend is { } blend)
+                    {
+                        json.WriteStartObject("blend");
+                        Loops([blend.Loop]);
+                        Arcs(blend.Arcs == null ? null : [blend.Arcs]);
+                        json.WriteBoolean("startInward", blend.StartInward);
+                        json.WriteBoolean("endInward", blend.EndInward);
+                        json.WriteEndObject();
+                    }
                     Optional("material", extrusion.MaterialParameterId);
                     Optional("visibility", extrusion.VisibilityParameterId);
                     json.WriteEndObject();

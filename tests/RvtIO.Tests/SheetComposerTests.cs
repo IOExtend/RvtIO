@@ -113,6 +113,224 @@ public class SheetComposerTests
     }
 
     [Theory]
+    [InlineData(105, 1)]
+    [InlineData(500, 0)]
+    public void Render_ViewReachingOntoAnotherGoesOverItAsAnOverlay(double secondX, int overlays)
+    {
+        var sheet = Sheet(100, "S203", "Massing");
+        var wall = Wall(600, 500, 0, 0, 5000, 0);
+        wall.Geometry = new() { Faces = [new() { Normal = [0, -1, 0], OuterVertices = [[0, 0, 0], [16, 0, 0], [16, 0, 9], [0, 0, 9]] }] };
+        var elements = new List<Element> { sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), Level(500, "Level 1"), wall };
+        foreach (var (id, x) in new[] { (30, 100.0), (35, secondX) })
+        {
+            var view = View(id, "3D " + id, 0);
+            view.NativeRootClassName = "DBView3d";
+            elements.AddRange([view, Viewport(id + 1, sheet.Id, id, x, 120)]);
+        }
+        var document = RvtDocument.FromInfo(new RevitFileInfo { Elements = elements });
+
+        var page = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages);
+
+        Assert.Equal(overlays, page.Overlays.Count);
+        // Only the later view is lifted: the first one has drawn its white faces before the lifted stretch.
+        foreach (var overlay in page.Overlays)
+        {
+            Assert.Contains("1 1 1 rg", page.Content[..overlay.Start]);
+            Assert.Contains("1 1 1 rg", page.Content.Substring(overlay.Start, overlay.Length));
+        }
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(null, false)]
+    public void Render_DraftingViewportDrawsItsDetailItemsInTheStoredOrder(bool? lineFirst, bool maskOverLine)
+    {
+        var sheet = Sheet(100, "S203", "Details");
+        var view = View(30, "Drafting", 0);
+        view.NativeRootClassName = "DBViewAnonDrafting";
+        view.ViewCrop = new(2, 3, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 4, 3, true);
+        var line = new Element
+        {
+            Id = 40, SerializedOwnerDbViewId = view.Id, NativeRootClassName = "CurveElem",
+            CategoryId = (int)BuiltInCategory.OST_Lines, Location = new() { StartPoint = [2, 3, 0], EndPoint = [4, 4, 0] },
+        };
+        var mask = new Element
+        {
+            Id = 41, SerializedOwnerDbViewId = view.Id, CategoryId = (int)BuiltInCategory.OST_DetailComponents,
+            Transform = new() { Origin = [2, 3, 0], BasisX = [1, 0, 0], BasisY = [0, 1, 0], BasisZ = [0, 0, 1] },
+            DetailSymbolFills = [new([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], -1, 0, 0, Masking: true)],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), view,
+                Viewport(31, sheet.Id, view.Id, 100, 120), line, mask],
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>(),
+            ViewDrawOrder = lineFirst is bool first
+                ? new Dictionary<int, IReadOnlyList<int>> { [view.Id] = first ? [line.Id, mask.Id] : [mask.Id, line.Id] }
+                : null,
+        });
+
+        string content = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages).Content;
+
+        int stroke = content.IndexOf("283.4646 340.1575 m 300.7446 348.7975 l S", StringComparison.Ordinal);
+        int fill = content.IndexOf("283.4646 340.1575 m 292.1046 340.1575 l 283.4646 348.7975 l", StringComparison.Ordinal);
+        Assert.True(stroke >= 0 && fill >= 0);
+        Assert.Equal(maskOverLine, fill > stroke);
+    }
+
+    [Fact]
+    public void Render_DraftingViewportWithOnlyADetailComponentKeepsItsTitle()
+    {
+        var sheet = Sheet(100, "S203", "Details");
+        var view = View(30, "Masked", 0);
+        view.Name = "Masked";
+        view.NativeRootClassName = "DBViewLegend";
+        view.ViewCrop = new(2, 3, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 4, 3, false);
+        var mask = new Element
+        {
+            Id = 41, SerializedOwnerDbViewId = view.Id, CategoryId = (int)BuiltInCategory.OST_DetailComponents,
+            Transform = new() { Origin = [2, 3, 0], BasisX = [1, 0, 0], BasisY = [0, 1, 0], BasisZ = [0, 0, 1] },
+            DetailSymbolFills = [new([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]], -1, 0, 0, Masking: true)],
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), view,
+                Viewport(31, sheet.Id, view.Id, 100, 120), mask],
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>(),
+        });
+
+        var pdf = SheetComposer.Render(document, sheet.Id);
+
+        if (pdf.Font is { } font)
+        {
+            string name = string.Concat("Masked".Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+            Assert.Contains($"<{name}> Tj ET", Assert.Single(pdf.Pages).Content);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void Render_DraftingViewportDrawsAnAnnotationSymbolWithItsLeader(bool filled, bool hidden)
+    {
+        var sheet = Sheet(100, "S300", "Details");
+        var view = View(30, "Drafting", 0);
+        view.NativeRootClassName = "DBViewAnonDrafting";
+        view.ViewCrop = new(2, 3, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], 0, 0, 4, 3, true);
+        // The symbol is drawn in paper feet; its transform carries the view scale of 1:100.
+        var symbol = new Element
+        {
+            Id = 40, SerializedOwnerDbViewId = view.Id, CategoryId = (int)BuiltInCategory.OST_GenericAnnotation,
+            AnnotationSymbol = new([100, 0, 0, 0, 100, 0, 0, 0, 100, 2, 3, 0],
+                [new([[0, 0, 0], [0.01, 0, 0]], 70)],
+                [new([3, 4, 0], [4, 4, 0], [4, 3, 0])], 0.005, 2 * Math.Atan(0.5), filled),
+        };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [sheet, TitleBlock(51, sheet.Id, 50), TitleBlockType(50), view,
+                Viewport(31, sheet.Id, view.Id, 100, 120), symbol],
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [70] = ((int)BuiltInCategory.OST_GenericAnnotation, -1, 1, 1, 0, -3000010),
+            },
+            ViewHiddenCategories = hidden
+                ? new Dictionary<int, HashSet<int>> { [view.Id] = [(int)BuiltInCategory.OST_GenericAnnotation] }
+                : null,
+        });
+
+        string content = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages).Content;
+
+        const string curve = "283.4646 340.1575 m 292.1046 340.1575 l";
+        const string leader = "292.1046 348.7975 m 300.7446 348.7975 l";
+        const string solid = "292.1046 348.7975 m 296.4246 350.9575 l 296.4246 346.6375 l";
+        const string open = "292.1046 348.7975 m 296.4246 350.9575 l S";
+        Assert.Equal(!hidden, content.Contains(curve, StringComparison.Ordinal));
+        Assert.Equal(!hidden, content.Contains(leader, StringComparison.Ordinal));
+        Assert.Equal(!hidden && filled, content.Contains(solid, StringComparison.Ordinal));
+        Assert.Equal(!hidden && !filled, content.Contains(open, StringComparison.Ordinal));
+    }
+
+    [SkippableFact]
+    public void Read_DraftingAnnotationSymbolRetainsItsShownCurvesAndLeaders()
+    {
+        const string file = "rst_advanced_sample_project.rvt";
+        string path = TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file);
+        var document = RvtDocument.Open(path);
+
+        var symbol = document.GetElement(165042)!.AnnotationSymbol!;
+
+        // A fillet weld on both sides: the two parts of the reference line and the two triangles. The tail, the
+        // field flag and the all-around circle that the type hides are left out.
+        Assert.Equal(8, symbol.Curves.Count);
+        Assert.Equal(2, symbol.Leaders.Count);
+        Assert.Equal(1.5, symbol.ArrowSize * 304.8, 6);
+        Assert.Equal(30, symbol.ArrowAngle * 180 / Math.PI, 6);
+        Assert.True(symbol.ArrowFilled);
+        Assert.Equal(4, symbol.Transform[0], 9);
+    }
+
+    [SkippableFact]
+    public void Read_TextNoteLeadersRetainTheArrowheadOfTheirType()
+    {
+        const string file = "rst_advanced_sample_project.rvt";
+        string path = TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file);
+        var document = RvtDocument.Open(path);
+
+        var filled = document.RawData.PlanNotes!.Values.SelectMany(view => view)
+            .Where(note => note.Leaders.Count > 0 && note.ArrowSizeFeet > 0)
+            .ToDictionary(note => note.ElementId, note => note.ArrowFilled);
+
+        // One text type ends its leaders with an open arrow, the others with a filled one.
+        Assert.False(filled[171632]);
+        Assert.Equal(2, filled.Values.Count(value => value));
+    }
+
+    [SkippableFact]
+    public void Read_LegendViewRetainsItsDetailDrawOrder()
+    {
+        const string file = "rme_advanced_sample_project.rvt";
+        string path = TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file);
+        var document = RvtDocument.Open(path);
+
+        var order = Assert.Contains(617787, document.RawData.ViewDrawOrder!);
+
+        // The view's lines come first and its six break lines, which mask the ends of those lines, come last.
+        Assert.Equal(58, order.Count);
+        Assert.Equal(618043, order[0]);
+        Assert.Equal([618108, 618109, 618110, 618111, 618112, 618113], order.TakeLast(6));
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    // A read that reports its progress decodes the geometry before the walk instead of beside it.
+    [InlineData(true)]
+    public void Read_LegendComponentsKeepTheirPlanSymbols(bool reportsProgress)
+    {
+        const string file = "rme_advanced_sample_project.rvt";
+        string path = TestFiles.TryFindRelative(Path.Combine("2022", file)) ?? TestFiles.Find(file);
+        var document = RvtDocument.Open(path,
+            new RvtReaderOptions { Progress = reportsProgress ? new Progress<RvtReadProgress>() : null });
+
+        var components = document.Elements.Where(element => element.OwnerViewId == 609068
+            && element.RootClassName == "LegendComponent").OrderBy(element => element.Id).ToList();
+
+        Assert.Equal([609109, 609149, 609184, 609220], components.Select(element => element.Id));
+        // Three symbols are flat: four filled arrow heads each, with the lines of the diffuser and the arrow stems.
+        foreach (var component in components.Where(element => element.Id != 609184))
+        {
+            Assert.Equal(4, component.DetailSymbolFills!.Count);
+            Assert.NotEmpty(component.DetailSymbolLines!);
+            Assert.NotNull(component.DetailSymbolPlacement);
+        }
+        Assert.Equal(6 + 4, components[0].DetailSymbolLines!.Count);
+        // The sidewall diffuser is shown as a body, which is not projected.
+        Assert.Null(components[2].DetailSymbolFills);
+        Assert.Null(components[2].DetailSymbolLines);
+    }
+
+    [Theory]
     [InlineData(false, false, 100, true)]
     [InlineData(true, false, 100, false)]
     [InlineData(false, true, 100, false)]
@@ -221,11 +439,15 @@ public class SheetComposerTests
     [InlineData("alternate-below", false, true, false)]
     [InlineData("moved", false, true, false)]
     [InlineData("moved-without-leader", false, true, false)]
+    [InlineData("opaque", false, true, false)]
+    [InlineData("arrows", true, true, false)]
+    // Arrows too long for their segment leave the dimension unprinted, and the grid chain stands in.
+    [InlineData("short-arrows", true, false, true)]
     public void Render_UsesThePlacedPlansDimensions(string mode, bool cropped, bool nativeDimension, bool fallback)
     {
         const int dimensionCategory = (int)BuiltInCategory.OST_Dimensions;
         const int dimensionId = 600, styleId = 601;
-        bool moved = mode is "moved" or "moved-without-leader";
+        bool moved = mode is "moved" or "moved-without-leader" or "opaque";
         var sheet = Sheet(100, "E101", "Lighting");
         var level = Level(20, "Level 1");
         var view = View(30, "Level 1", level.Id);
@@ -244,7 +466,7 @@ public class SheetComposerTests
             ViewHiddenElements = mode == "hidden-element" ? new Dictionary<int, HashSet<int>> { [view.Id] = [dimensionId] } : null,
             ViewHiddenCategories = mode == "hidden-category"
                 ? new Dictionary<int, HashSet<int>> { [view.Id] = [dimensionCategory] } : null,
-            PlanDimensions = nativeDimension || mode is "hidden-element" or "hidden-category"
+            PlanDimensions = nativeDimension || mode is "hidden-element" or "hidden-category" or "short-arrows"
                 ? new Dictionary<int, List<RevitFileInfo.PlanDimension>>
                 {
                     [view.Id] =
@@ -259,9 +481,11 @@ public class SheetComposerTests
                 } : null,
             PlanDimensionStyles = new Dictionary<int, RevitFileInfo.PlanDimensionStyle>
             {
-                [styleId] = new(0.01, 60, 61, 0, 0.01, 0.01, 0.01, 0.01)
+                [styleId] = new(0.01, 60, 61, 0, 0.01, 0.01, 0.01, mode == "short-arrows" ? 0.03 : 0.01)
                 {
+                    ArrowAngle = mode is "arrows" or "short-arrows" ? 0.5 : 0,
                     CurvedLeaderForMovedText = true,
+                    OpaqueText = mode == "opaque",
                     AlternateFormatBelow = mode == "alternate-below"
                         ? new("", "", "autodesk.unit.unit:feetFractionalInches-1.0.0", 1d / 12, 0, 0, 0, 0, 0, 0, 0)
                         : null,
@@ -295,6 +519,13 @@ public class SheetComposerTests
             Assert.Contains("292.1046 374.7175 m 292.1046 357.4375 l S", content);
             Assert.Contains("292.1046 374.7175 m 292.1046 383.3575 l S", content);
             Assert.Equal(mode == "moved", content.Contains("326.6646 374.7175 m ", StringComparison.Ordinal));
+            // An opaque type paints a white box under the value and under the text below it.
+            Assert.Equal(mode == "opaque" ? 2 : 0,
+                System.Text.RegularExpressions.Regex.Matches(content, @"1 1 1 rg\n(\S+ \S+ [ml] ){4}h f\n").Count);
+            // The label is set in a whole number of half points.
+            var size = System.Text.RegularExpressions.Regex.Match(content, $@"(\S+) Tf [^\n]*<{below}> Tj");
+            Assert.True(size.Success);
+            Assert.Equal(0, double.Parse(size.Groups[1].Value, CultureInfo.InvariantCulture) % 0.5);
         }
 
         static Element Grid(int id, double x) => new()
@@ -619,9 +850,219 @@ public class SheetComposerTests
         double left = regularArial
             ? 100 - layoutWidth / 2 - WindowsArialLayout.HalfPixelMillimetres
             : 100 - glyphWidth / 2;
-        var match = Assert.Single(System.Text.RegularExpressions.Regex.Matches(page.Content, @"BT /F\d+ [\d.]+ Tf (\S+) (\S+) Td <"));
+        // An italic text takes a face of its own, which is placed with a text matrix.
+        var match = Assert.Single(System.Text.RegularExpressions.Regex.Matches(page.Content,
+            @"BT /F\d+ [\d.]+ Tf (?:\S+ \S+ \S+ \S+ )?(\S+) (\S+) T[dm] <"));
         Assert.InRange(Math.Abs(left / millimetresPerPoint - double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)),
             0, 0.001);
+    }
+
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Render_TextNoteLeaderEndsWithTheArrowheadOfItsStyle(bool filled)
+    {
+        if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+        static double Feet(double millimetres) => millimetres / FeetToMillimetres;
+        var note = new RevitFileInfo.PlanNote("Note", 10, Feet(30), Feet(20), 0.05, 0.01, false, false, false, 0, 71,
+            false, [new([Feet(10), Feet(10), 0], [Feet(20), Feet(10), 0], [Feet(30), Feet(20), 0])],
+            Feet(3), 2 * Math.Atan(0.5), 100)
+            { ArrowFilled = filled };
+
+        Assert.True(PlanPrinter.DrawTextNote(page, RvtDocument.FromInfo(new RevitFileInfo()), note,
+            feet => feet * FeetToMillimetres, feet => feet * FeetToMillimetres));
+
+        // The tip is at 10 mm, 10 mm. A filled head is 3 mm along the leader and 1.5 mm to each side of it.
+        const string triangle = "28.3465 28.3465 m 36.8504 32.5984 l 36.8504 24.0945 l h B";
+        if (filled) Assert.Contains(triangle, page.Content);
+        else
+        {
+            Assert.DoesNotContain(triangle, page.Content);
+            Assert.Contains("28.3465 28.3465 m 35.9526 24.5434 l S", page.Content);
+            Assert.Contains("28.3465 28.3465 m 35.9526 32.1495 l S", page.Content);
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(0, 0, 0)]
+    [InlineData(0.5, 0.5, 0.5)]
+    [InlineData(1, 1, 1)]
+    [InlineData(1, 1, 0)]
+    public void Render_AnchoredNoteSitsOnItsPoint(double side, double level, double alignment)
+    {
+        if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+        static double Feet(double millimetres) => millimetres / FeetToMillimetres;
+        // A box 60 mm wide and 10 mm tall on the point 100 mm, 100 mm.
+        var note = new RevitFileInfo.PlanNote("Note", 10, Feet(100), Feet(100), Feet(60), Feet(10), false, false, false,
+            0, 71, false, [], 0, 0, 100) { Anchor = new(side, level, alignment) };
+
+        Assert.True(PlanPrinter.DrawTextNote(page, RvtDocument.FromInfo(new RevitFileInfo()), note,
+            feet => feet * FeetToMillimetres, feet => feet * FeetToMillimetres));
+
+        const double size = 10 * 25.4 / 72;
+        double x = 100 - side * 60 + alignment * (60 - page.MeasureText("Note", size));
+        double baseline = 100 + level * 10 - size * font.Ascent / font.UnitsPerEm;
+        string[] text = Assert.Single(page.Content.Split('\n'), line => line.Contains(" Td ", StringComparison.Ordinal))
+            .Split(' ');
+        int move = Array.IndexOf(text, "Td");
+        Assert.Equal(x * 72 / 25.4, double.Parse(text[move - 2], CultureInfo.InvariantCulture), 2);
+        Assert.Equal(baseline * 72 / 25.4, double.Parse(text[move - 1], CultureInfo.InvariantCulture), 2);
+    }
+
+    [SkippableTheory]
+    [InlineData("nothing", true)]
+    [InlineData("element", false)]
+    [InlineData("text notes", false)]
+    [InlineData("note style category", false)]
+    public void Render_PlanNotesLeaveOutWhatTheViewHides(string hidden, bool printed)
+    {
+        if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+        const int viewId = 5, noteId = 100, styleCategory = 71;
+        var info = new RevitFileInfo
+        {
+            PlanNotes = new Dictionary<int, List<RevitFileInfo.PlanNote>>
+            {
+                [viewId] = [new("Note", 10, 0.5, 0.5, 0.2, 0.05, false, false, false, 0, styleCategory, false, [], 0, 0,
+                    noteId) { Anchor = new(0, 0, 0) }],
+            },
+        };
+        if (hidden == "element") info.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = [noteId] };
+        else if (hidden != "nothing")
+            info.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+            {
+                [viewId] = [hidden == "text notes" ? (int)BuiltInCategory.OST_TextNotes : styleCategory],
+            };
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], 0, 0, 1, 1, true);
+        var content = new PlanPrinter.PlanContent([], [], [], [], [], [], [], [], [], [], [], 0, 0, 304.8, 304.8);
+
+        PlanPrinter.DrawPlanNotes(page, RvtDocument.FromInfo(info), viewId, crop, content, 10, 0, 0);
+
+        Assert.Equal(printed, page.Content.Contains(" Tj", StringComparison.Ordinal));
+    }
+
+    [SkippableTheory]
+    [InlineData("nothing", false)]
+    // A type with an opaque text background hides what is under each line of its text.
+    [InlineData("nothing", true)]
+    [InlineData("element", false)]
+    [InlineData("category", false)]
+    public void Render_SpotCoordinateDrawsItsSymbolLeaderAndBothValues(string hidden, bool opaque)
+    {
+        if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+        const int viewId = 5, spotId = 100, lineStyle = 72, solid = 80;
+        const int category = (int)BuiltInCategory.OST_SpotCoordinates;
+        // A symbol with one 0.04 ft arm along its x axis and a filled corner below it; the text 2.4 mm tall.
+        var style = new RevitFileInfo.SpotCoordinateStyle(0.008, 0.005, 0.02, "N", "E", opaque, false, 60, 0.005, 0.35,
+            [new([[0, 0, 0], [0.04, 0, 0]], lineStyle)],
+            [new([[[0, 0, 0], [0, -0.006, 0], [0.006, 0, 0]]], solid, lineStyle, 0)]);
+        var length = new TfBlockDeserializer.UnitFormatOption("autodesk.spec.aec:length-2.0.1", "",
+            "autodesk.unit.unit:millimeters-1.0.1", 1, 0, 0, 0, 0, 0, 0, 0);
+        var info = new RevitFileInfo
+        {
+            // The reader gives a spot coordinate the category of spot elevations.
+            Elements = [new Element { Id = spotId, CategoryId = (int)BuiltInCategory.OST_SpotElevations }],
+            // At 1:100 the point stands at 3.048 mm, the bend at 6.096 mm and the shoulder ends at x 15.24 mm.
+            SpotCoordinates = new Dictionary<int, List<RevitFileInfo.SpotCoordinate>>
+            {
+                [viewId] = [new(spotId, [1, 1, 0], [2, 2, 0], 3, 1250 / 304.8, 31500 / 304.8, style)],
+            },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [lineStyle] = (61, -1, 1, 1, 0, -3000010) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+                { [solid] = ("Solid fill", []) },
+            SerializedFormatSettings = new Compact.CompactFormatSettings(new([length], 1, 0, 1, 1),
+                UnitSchemaEvaluator.EvaluateDisplay(new(0, 0, []), out _)!, new Dictionary<string, Compact.CompactSymbolLabel>()),
+        };
+        if (hidden == "element") info.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = [spotId] };
+        if (hidden == "category") info.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [viewId] = [category] };
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], 0, 0, 1, 1, true);
+        var content = new PlanPrinter.PlanContent([], [], [], [], [], [], [], [], [], [], [], 0, 0, 304.8, 304.8);
+
+        PlanPrinter.DrawSpotCoordinates(page, RvtDocument.FromInfo(info), viewId, crop, content, 100, 0, 0);
+
+        if (hidden != "nothing")
+        {
+            Assert.DoesNotContain(" Tj", page.Content);
+            Assert.DoesNotContain(" l S", page.Content);
+            return;
+        }
+        // The symbol is turned so that its arm runs back from the end of the shoulder.
+        Assert.Contains("43.2 17.28 m 8.64 17.28 l S", page.Content);
+        Assert.Contains("43.2 17.28 m 43.2 12.096 l 38.016 17.28 l h f*", page.Content);
+        Assert.Contains("8.64 8.64 m 17.28 17.28 l S", page.Content);
+        Assert.Contains("17.28 17.28 m 43.2 17.28 l S", page.Content);
+        string Encoded(string value) => string.Concat(value.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+        double[] Position(string text)
+        {
+            string line = Assert.Single(page.Content.Split('\n'), line => line.Contains($"<{Encoded(text)}> Tj", StringComparison.Ordinal));
+            string[] parts = line.Split(' ');
+            int move = Array.IndexOf(parts, "Td");
+            return [double.Parse(parts[move - 2], CultureInfo.InvariantCulture) * 25.4 / 72,
+                double.Parse(parts[move - 1], CultureInfo.InvariantCulture) * 25.4 / 72];
+        }
+        double size = SheetComposer.SymbolLabelTextSize(font, 0, 0.008);
+        double widest = Math.Max(page.MeasureText("N 1250", size), page.MeasureText("E 31500", size));
+        double pitch = size * (font.Ascent - font.Descent + Math.Max(0, font.LineGap)) / font.UnitsPerEm;
+        double below = -size * font.Descent / font.UnitsPerEm;
+        var north = Position("N 1250");
+        var east = Position("E 31500");
+        // One block left aligned, its middle 0.02 ft back from the end of the shoulder and its bottom 0.005 ft above it.
+        Assert.Equal(15.24 - 0.02 * 304.8 - widest / 2, north[0], 3);
+        Assert.Equal(north[0], east[0], 3);
+        Assert.Equal(6.096 + 0.005 * 304.8 + below, east[1], 3);
+        Assert.Equal(east[1] + pitch, north[1], 3);
+
+        // Each white mask spans its own line, from the descent below its baseline to the ascent above it, before the text.
+        double ascent = size * font.Ascent / font.UnitsPerEm;
+        var masks = new List<(double Left, double Bottom, double Right, double Top)>();
+        string fill = "";
+        foreach (string line in page.Content.Split('\n'))
+        {
+            if (line.EndsWith(" rg", StringComparison.Ordinal)) fill = line;
+            if (fill != "1 1 1 rg" || !line.EndsWith(" h f", StringComparison.Ordinal)) continue;
+            Assert.DoesNotContain(" Tj", page.Content[..page.Content.IndexOf(line, StringComparison.Ordinal)]);
+            var numbers = line.Split(' ').Where(part => part is not ("m" or "l" or "h" or "f"))
+                .Select(part => double.Parse(part, CultureInfo.InvariantCulture) * 25.4 / 72).ToArray();
+            var xs = numbers.Where((_, i) => i % 2 == 0).ToArray();
+            var ys = numbers.Where((_, i) => i % 2 == 1).ToArray();
+            masks.Add((xs.Min(), ys.Min(), xs.Max(), ys.Max()));
+        }
+        if (!opaque)
+        {
+            Assert.Empty(masks);
+            return;
+        }
+        Assert.Equal(2, masks.Count);
+        foreach (var (position, text) in new[] { (north, "N 1250"), (east, "E 31500") })
+        {
+            var mask = Assert.Single(masks, mask => Math.Abs(mask.Bottom - (position[1] - below)) < 1e-3);
+            Assert.Equal(position[0], mask.Left, 3);
+            Assert.Equal(position[0] + page.MeasureText(text, size), mask.Right, 3);
+            Assert.Equal(position[1] + ascent, mask.Top, 3);
+        }
+    }
+
+    /// <summary>Sheet S101 of the structural sample saved by a later release, read in the Revit 2022 layout, prints the spot
+    /// coordinate of its Level 2 plan with the values the Revit 2022 file prints: the values are formatted by the file's own
+    /// units element, as for that file.</summary>
+    [SkippableTheory]
+    [InlineData("2024")]
+    [InlineData("2026")]
+    public void Render_SpotCoordinateOfALaterReleasePrintsItsFormattedValues(string release)
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative(Path.Combine(release, "rstbasicsampleproject.rvt")),
+            new RvtReaderOptions { R22Layout = true });
+        var sheet = Assert.Single(SheetComposer.Sheets(document), sheet => sheet.Number == "S101");
+        var page = Assert.Single(SheetComposer.RenderSheets(document, [sheet.SheetId]).Pages);
+        if (page.Owner.Font is not { } font) throw new SkipException("A PDF font is required.");
+        string Shown(string value) => $"<{string.Concat(value.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)))}> Tj";
+
+        Assert.Contains(Shown("N 2799"), page.Content);
+        Assert.Contains(Shown("E 13062"), page.Content);
     }
 
     [SkippableFact]
@@ -744,8 +1185,9 @@ public class SheetComposerTests
 
         var page = Assert.Single(SheetComposer.Render(document, sheet.Id).Pages);
         Assert.Single(page.Images);
-        // Camera maps the surviving triangle to [103.048, 123.048] mm with width 3.048 and height 6.096.
-        Assert.Contains("q 8.64 0 0 17.28 292.1046 348.7975 cm /Im0 Do Q", page.Content);
+        // Camera maps the surviving triangle to [103.048, 123.048] mm with width 3.048 and height 6.096; the image has
+        // one pixel more on each side for the outer half of the edge strokes.
+        Assert.Contains("q 9.6 0 0 18.2674 291.6246 348.3038 cm /Im0 Do Q", page.Content);
 
         static Element Surface(int id, BuiltInCategory category, double y) => new()
         {
@@ -885,7 +1327,8 @@ public class SheetComposerTests
         using var stream = new MemoryStream();
         pdf.Save(stream);
 
-        Assert.Contains($"{scale} 0 0 {scale} {translation} cm", PdfTestContent.Read(stream.ToArray()));
+        // The page strokes with round caps from its first operator, as Revit's PDF export does.
+        Assert.Contains($"{scale} 0 0 {scale} {translation} cm\n1 J\n", PdfTestContent.Read(stream.ToArray()));
     }
 
     [Fact]
@@ -1123,6 +1566,48 @@ public class SheetComposerTests
             Assert.Contains("200 500 m 200 448.25 l S", content);
     }
 
+    // Grid lines ring every cell of a schedule, so one without an outline still closes its title and its rows.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Render_RingsAScheduleWithItsGridLines(bool grid, bool headed)
+    {
+        const int sheet = 100, instance = 401, schedule = 402;
+        const double pointsPerFoot = 12 * 72;
+        var document = Document(Sheet(sheet, "A101", "Notes"), TitleBlockType(300), TitleBlock(301, sheet, 300),
+            new Element
+            {
+                Id = instance, CategoryId = (int)BuiltInCategory.OST_ScheduleGraphics, SerializedOwnerDbViewId = sheet,
+            });
+        document.RawData.ScheduleInstances = new Dictionary<int, (int, double, double)>
+            { [instance] = (schedule, 100 / pointsPerFoot, 500 / pointsPerFoot) };
+        document.RawData.ScheduleTables = new Dictionary<int, TfBlockDeserializer.ScheduleTableDef>
+        {
+            [schedule] = new([("Level", 100 / pointsPerFoot), ("Topic", 100 / pointsPerFoot)],
+                (int)BuiltInCategory.OST_GenericModel, headed, headed, grid, false, 0, 0, 20 / pointsPerFoot, [],
+                [new(["Level", "Topic"], 0, 1)], 0)
+            { TitleText = "How" },
+        };
+
+        string content = Assert.Single(SheetComposer.Render(document, sheet).Pages).Content;
+
+        if (!headed)
+        {
+            // One row alone, 17.244 points high.
+            Assert.Contains("100 500 m 300 500 l S", content);
+            Assert.Contains("100 500 m 100 482.756 l S", content);
+            return;
+        }
+        // The title row from 500 down to 480 points, then the header and one row.
+        string[] rules =
+        [
+            "100 500 m 300 500 l S", "100 500 m 100 480 l S", "300 500 m 300 480 l S",
+            "100 480 m 100 445.512 l S", "200 480 m 200 445.512 l S", "300 480 m 300 445.512 l S",
+        ];
+        Assert.All(rules, rule => Assert.Equal(grid, content.Contains(rule, StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void Render_PlacesAnUncroppedPlanAtItsStoredOriginAndScale()
     {
@@ -1148,6 +1633,58 @@ public class SheetComposerTests
         Assert.Contains("850.3937 853.2283 m 963.7795 853.2283 l", content);
         if (pdf.Font != null)
             Assert.Contains("850.3937 878.7402 m 856.063 878.7402 l", content);
+    }
+
+    [Fact]
+    public void Render_PrintsAnUncroppedPlanPastTheTitleBlockStrip()
+    {
+        var view = View(400, "Level 1", 500);
+        view.ViewCrop = new(3000 / FeetToMillimetres, 2000 / FeetToMillimetres, 0,
+            [1, 0, 0], [0, 1, 0], [0, 0, -1], -10000, -10000, 10000, 10000, false);
+        var document = Document(Sheet(100, "A101", "Plans"), TitleBlockType(300), TitleBlock(301, 100, 300),
+            view, Level(500, "Level 1"), Wall(600, 500, 43000, 2000, 53000, 2000),
+            Viewport(700, 100, 400, 300, 300));
+
+        string content = Assert.Single(SheetComposer.Render(document, 100).Pages).Content;
+
+        // The wall stands 700 to 800 mm from the left of the 841 mm sheet, where the title block strip is, and only
+        // the page itself limits the view.
+        Assert.Contains("0 0 2383.937 1683.7795 re W n", content);
+        Assert.Contains("1984.252 853.2283 m 2267.7165 853.2283 l", content);
+    }
+
+    [Fact]
+    public void Render_PaintsAReachingSectionLineOverTheViewsPlacedAfterItsPlan()
+    {
+        var plan = View(400, "Level 1", 500);
+        var next = View(401, "Level 2", 501);
+        foreach (var view in new[] { plan, next })
+            view.ViewCrop = new(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -10000, -10000, 10000, 10000, false);
+        var section = new Element
+        {
+            Id = 402, CategoryId = (int)BuiltInCategory.OST_Views, NativeRootClassName = "DBViewSection",
+            Name = "Section", ViewOrigin = [0, 0, 0], ViewDirection = [-1, 0, 0], ViewVerticalDirection = [0, 0, 1],
+            SectionViewerId = 900,
+            ViewCrop = new(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+                -5000 / FeetToMillimetres, 0, 5000 / FeetToMillimetres, 10, true),
+        };
+        var document = Document(Sheet(100, "A101", "Plans"), TitleBlockType(300), TitleBlock(301, 100, 300),
+            plan, next, section, Level(500, "Level 1"), Level(501, "Level 2"),
+            Wall(600, 500, 0, 0, 10000, 0), Wall(601, 501, 0, 0, 10000, 0),
+            Viewport(700, 100, 400, 200, 300), Viewport(701, 100, 401, 400, 300));
+        document.RawData.SectionViews = new Dictionary<int, (int, double, IReadOnlyList<double[]>?)>
+        {
+            [900] = (-1, 0.01,
+                [[0, -2000 / FeetToMillimetres, 0], [0, 2000 / FeetToMillimetres, 0]]),
+        };
+
+        string content = Assert.Single(SheetComposer.Render(document, 100).Pages).Content;
+
+        // The section line of the first plan stands at x 200 mm; the wall of the second view starts at x 400 mm.
+        int line = content.IndexOf("566.9291 708.6614 m 566.9291 992.126 l", StringComparison.Ordinal);
+        int wall = content.IndexOf("1133.8583 853.2283 m 1417.3228 853.2283 l", StringComparison.Ordinal);
+        Assert.True(wall >= 0, "The wall of the second view was not drawn");
+        Assert.True(line > wall, $"The section line at {line} is not drawn over the second view at {wall}");
     }
 
     [Fact]
@@ -1510,7 +2047,7 @@ public class SheetComposerTests
                     mark => mark.Name == "Building Section");
             }
 
-            var dimensions = PlanPrinter.CollectPlanDimensions(document, level.ViewId, crop);
+            var dimensions = PlanPrinter.CollectPlanDimensions(document, level.ViewId, crop, level.Scale);
             Assert.Equal(2, dimensions.Count);
             var topChain = Assert.Single(dimensions, dimension => dimension.Labels.Length == 6);
             Assert.All(topChain.Labels, label => Assert.Equal("3000", label));
@@ -1630,6 +2167,50 @@ public class SheetComposerTests
         string hidden = Assert.Single(SheetComposer.Render(document, 100, options).Pages).Content;
         options.DrawViewLabels = false;
         Assert.Equal(Assert.Single(SheetComposer.Render(document, 100, options).Pages).Content, hidden);
+    }
+
+    [SkippableFact]
+    public void Render_SavedTitlePrintsTheFixedTextOfItsFamilyInItalic()
+    {
+        var font = PdfFonts.TryFind(out _) ?? throw new SkipException("An embedded PDF font is required.");
+        var slanted = PdfFonts.TryFindNamed("Arial", false, true) ?? throw new SkipException("Arial Italic is required.");
+        var viewport = Viewport(200, 100, 300, 50, 60);
+        viewport.ViewportLabelOrigin = [0.25, 0.25, 0];
+        var label = new TfBlockDeserializer.TitleBlockLabel(0, 0, 0, 0, 1, 1, 0, 0.03, 0.3, 0, 0,
+            (int)BuiltInParameter.VIEWPORT_VIEW_NAME, "", "");
+        // A centred note that hangs from its anchor, to the right of the title origin and under the rule.
+        var note = new TfBlockDeserializer.TitleBlockText(0.05, -0.003, 0, 0, 1, 1, 0, 0.0126, 0.056, 0, 0x2281,
+            System.Text.Encoding.ASCII.GetBytes(@"{\rtf1\ansi{\fonttbl{\f0 Arial;}}\qc\i\fs19 NO SCALE\par}"));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [Sheet(100, "A101", "Plan"), viewport, View(300, "Detail", 0)],
+            ViewportTitles = new Dictionary<int, RevitFileInfo.ViewportTitle> { [200] = new(400, true, false, null) },
+            ViewportTitleStyles = new Dictionary<int, RevitFileInfo.ViewportTitleStyle>
+            {
+                [400] = new([(label, 24, false)], [], [])
+            },
+            TitleBlockTexts = new Dictionary<int, IReadOnlyList<TfBlockDeserializer.TitleBlockText>> { [400] = [note] },
+        });
+
+        var options = new SheetComposeOptions
+        {
+            DrawPageFrame = false,
+            ViewportImages = new Dictionary<int, SheetViewportImage>
+                { [200] = new(new PdfRasterImage(1, 1, [20, 40, 60]), 20, 30, 40, 50) },
+        };
+
+        string content = Assert.Single(SheetComposer.Render(document, 100, options).Pages).Content;
+
+        string glyphs = string.Concat("NO SCALE".Select(c => slanted.GlyphOf(c).ToString("X4")));
+        var drawn = System.Text.RegularExpressions.Regex.Match(content,
+            @"BT /F(\d+) 9\.5 Tf \S+ \S+ \S+ \S+ (\S+) (\S+) Tm <" + glyphs + "> Tj");
+        Assert.True(drawn.Success, content);
+        // F2 is the regular face of the document; the note takes a face of its own.
+        Assert.NotEqual("2", drawn.Groups[1].Value);
+        double width = "NO SCALE".Sum(c => slanted.AdvanceOf(slanted.GlyphOf(c))) * 9.5 / slanted.UnitsPerEm;
+        double ascent = 9.5 * font.Ascent / font.UnitsPerEm;
+        Assert.Equal(216 + 0.05 * 864 - width / 2, double.Parse(drawn.Groups[2].Value, CultureInfo.InvariantCulture), 2);
+        Assert.Equal(216 - 0.003 * 864 - ascent, double.Parse(drawn.Groups[3].Value, CultureInfo.InvariantCulture), 2);
     }
 
     [SkippableFact]
@@ -2477,6 +3058,68 @@ public class SheetComposerTests
         Assert.Equal(((byte)192, (byte)192), Color(image.Width / 2));
         Assert.True(showEdges == (projectedEdge.Red > projectedEdge.Blue), $"Projection edge {projectedEdge}");
         Assert.True(showEdges == (cutEdge.Blue > cutEdge.Red), $"Cut edge {cutEdge}");
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void ShadedViewport_StrokesTheEdgesTheSectionBoxMakesInASavedView(bool categoryHasCutStyle, bool notched)
+    {
+        var view = View(300, "Section box", 0);
+        view.ViewCrop = new(0, 0, 10, [1, 0, 0], [0, 1, 0], [0, 0, -1], -100, -100, 100, 100, false);
+        // The box keeps x from -1 to 3, so it cuts the left part of the face.
+        view.OrthographicModelBounds = new([0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            [3, -1, 3, -3, 5, 0], [true, true, true, true, true, true]);
+        view.OrthographicDisplay = new(4, true, false, 0);
+        view.HasSavedOrthographicProjection = true;
+        // Either an opening inside the face or a notch in its side, both reaching across the cut.
+        List<double[]> outline = [[-2, -2, 1], [2, -2, 1], [2, 2, 1], [-2, 2, 1]];
+        if (notched) outline.AddRange([[-2, 0.5, 1], [0, 0.5, 1], [0, -0.5, 1], [-2, -0.5, 1]]);
+        List<double[]> opening = [[-1.5, -0.5, 1], [-1.5, 0.5, 1], [0, 0.5, 1], [0, -0.5, 1]];
+        var element = new Element
+        {
+            Id = 400,
+            CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = new()
+            {
+                Faces = [new GeoFace
+                {
+                    Normal = [0, 0, 1], OuterVertices = outline, InnerVertices = notched ? null : [opening],
+                    PlaneSurface = true,
+                }],
+            },
+        };
+        var styles = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [51] = (element.CategoryId!.Value, -1, 1, 1, 0x0000ff, -1),
+        };
+        if (categoryHasCutStyle) styles[52] = (element.CategoryId.Value, -1, 2, 1, 0xff0000, -1);
+        var page = new PdfDocument().AddPage(new PdfPageSize(200, 200));
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view, element],
+            GraphicsStylePens = styles,
+            PenWidthTable = (new Dictionary<int, double[]> { [100] = [1d / 864] }, []),
+        });
+        var frame = ShadedViewport.Render(page, document, view, 100, 100, 100)!.Value;
+        var image = Assert.IsType<PdfRasterImage>(Assert.Single(page.Images));
+
+        (byte Red, byte Blue) At(double x, double y)
+        {
+            int column = (int)((100 + x * FeetToMillimetres / 100 - frame.X) / frame.Width * image.Width);
+            int row = (int)((frame.Y + frame.Height - (100 + y * FeetToMillimetres / 100)) / frame.Height * image.Height);
+            int index = 3 * (row * image.Width + column);
+            return (image.Rgb[index], image.Rgb[index + 2]);
+        }
+        // The half of the line that lies on the face and the half beyond it, in the cut pen where there is one.
+        foreach (double x in new[] { -0.97, -1.03 })
+        {
+            var edge = At(x, 1.5);
+            Assert.True(categoryHasCutStyle ? edge.Blue > edge.Red : edge.Red > edge.Blue, $"Cut edge at {x}: {edge}");
+        }
+        // The box also crosses the opening or the notch, where there is no face to cut.
+        Assert.Equal(((byte)255, (byte)255), At(-1, 0));
     }
 
     [Theory]

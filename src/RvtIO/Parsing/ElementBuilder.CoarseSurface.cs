@@ -6,7 +6,8 @@ namespace RvtIO.Parsing;
 
 internal static partial class ElementBuilder
 {
-    private const int DoorsCategoryId = -2000023, WindowsCategoryId = -2000014, StructuralFramingCategoryId = -2001320;
+    private const int DoorsCategoryId = -2000023, WindowsCategoryId = -2000014, StructuralFramingCategoryId = -2001320,
+        CableTrayFittingsCategoryId = (int)BuiltIns.BuiltInCategory.OST_CableTrayFitting;
 
     /// <summary>Computed door/window area uses Coarse solids including non-visible objects.
     /// This separate view is placed like the visible body and never replaces the element's geometry.</summary>
@@ -15,7 +16,7 @@ internal static partial class ElementBuilder
         var candidates = new List<Element>();
         foreach (var element in info.Elements)
             if (element.CategoryId is DoorsCategoryId or WindowsCategoryId or StructuralColumnsCategoryId
-                or StructuralFramingCategoryId)
+                or StructuralFramingCategoryId or CableTrayFittingsCategoryId)
                 candidates.Add(element);
 
         // The temporary decoded bodies are large. Bound the number built at the same time.
@@ -30,7 +31,8 @@ internal static partial class ElementBuilder
 
         void Apply(Element element)
         {
-            if (element.CategoryId is StructuralColumnsCategoryId or StructuralFramingCategoryId)
+            if (element.CategoryId is StructuralColumnsCategoryId or StructuralFramingCategoryId
+                or CableTrayFittingsCategoryId)
             {
                 if (element.CategoryId == StructuralColumnsCategoryId) ApplyMediumLevelVolume(element, state);
                 else ApplyMediumLevelGeometry(element, state);
@@ -71,8 +73,8 @@ internal static partial class ElementBuilder
         element.MediumGeometry = medium ?? new GeometryData();
     }
 
-    /// <summary>Keeps the geometry a structural framing member has at the Medium detail level, for a view drawn at that level, when
-    /// the member has alternatives for it. A member with no faces at that level keeps an empty geometry.</summary>
+    /// <summary>Keeps the geometry a structural framing member or cable tray fitting has at the Medium detail level, for a view
+    /// drawn at that level, when it has alternatives for it. One with no faces at that level keeps an empty geometry.</summary>
     private static void ApplyMediumLevelGeometry(Element element, ParsingState state)
     {
         var medium = GeometryAtDetailLevel(element, state, 2);

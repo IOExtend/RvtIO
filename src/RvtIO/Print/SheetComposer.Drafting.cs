@@ -40,10 +40,32 @@ public static partial class SheetComposer
             || !double.IsFinite(frame.X + frame.Y + frame.Width + frame.Height))) return null;
         bool clipping = false;
 
-        foreach (var element in document.Elements)
+        // The view stores its detail items from back to front, so that a masking region hides the lines before it.
+        // An item the list does not name goes under the others when it is filled and over them when it is a line.
+        var drawOrder = new Dictionary<int, int>();
+        foreach (var id in document.RawData.ViewDrawOrder?.GetValueOrDefault(view.Id) ?? [])
+            drawOrder.TryAdd(id, drawOrder.Count);
+        var owned = document.Elements.Where(element => element.OwnerViewId == view.Id)
+            .OrderBy(element => drawOrder.TryGetValue(element.Id, out int place) ? place
+                : IsDetailItem(element) ? -1 : int.MaxValue);
+
+        foreach (var element in owned)
         {
-            if (element.OwnerViewId != view.Id || hiddenElements?.Contains(element.Id) == true
+            if (hiddenElements?.Contains(element.Id) == true
                 || element.CategoryId is int category && hiddenCategories?.Contains(category) == true) continue;
+            if (!sheetOwned && IsDetailItem(element))
+            {
+                FilledRegions.Draw(page, document, view, scale, paperX, paperY, 0, 0,
+                    crop.Active ? CropContentRect(crop) : null, plane: crop, only: [element],
+                    drawn: (x, y) => Include(x, y, 0));
+                continue;
+            }
+            if (!sheetOwned && element.AnnotationSymbol is { } annotation)
+            {
+                if (!ViewPhaseVisibility.Hides(document.RawData, view.Id, element.Id))
+                    DrawAnnotationSymbol(element, annotation);
+                continue;
+            }
             if (element.RootClassName == "ImportInstance")
             {
                 DrawDraftingImport(page, document, element, scale, Project, BeginCurve, Include, hiddenCategories);
@@ -208,6 +230,57 @@ public static partial class SheetComposer
         if (!double.IsFinite(left)) return null;
         return crop.Active ? frame : (left, bottom, right - left, top - bottom);
 
+        // A generic annotation prints the curves of its type with the annotation pens, then its leaders.
+        void DrawAnnotationSymbol(Element element, Internal.AnnotationSymbolDrawing symbol)
+        {
+            foreach (var curve in symbol.Curves)
+            {
+                if (styles?.GetValueOrDefault(curve.StyleId) is not { } style
+                    || style.CategoryId == (int)BuiltInCategory.OST_InvisibleLines
+                    || hiddenCategories?.Contains(style.CategoryId) == true) continue;
+                double[] dashes = [];
+                if (style.LinePatternId is not (-3000010 or -1)
+                    && !LinePatterns.TryGetPatternDashes(document, style.LinePatternId, out dashes)) continue;
+                var points = curve.Points
+                    .Select(point => Project(Parsing.ElementBuilder.TransformGeometryPoint(point, symbol.Transform)))
+                    .ToArray();
+                if (points.Any(point => !double.IsFinite(point.X + point.Y))) continue;
+                double length = 0;
+                for (int i = 1; i < points.Length; i++)
+                    length += double.Hypot(points[i].X - points[i - 1].X, points[i].Y - points[i - 1].Y);
+                var (pen, color) = SymbolStroke(curve.StyleId);
+                BeginCurve();
+                page.DrawRoundDashedPolyline(points, pen,
+                    dashes.Length == 0 ? dashes : LinePatterns.FitEndpointDashes(length * 72 / 25.4, dashes), color);
+                foreach (var point in points) Include(point.X, point.Y, pen / 2);
+            }
+
+            double leaderPen = PlanPrinter.PlanAnnotationWidth(document, element.CategoryId ?? 0, 0.1);
+            var black = new PdfColor(0, 0, 0);
+            foreach (var leader in symbol.Leaders)
+            {
+                (double X, double Y) end = Project(leader.End), elbow = Project(leader.Elbow), anchor = Project(leader.Anchor);
+                BeginCurve();
+                page.DrawLine(end.X, end.Y, elbow.X, elbow.Y, leaderPen, black);
+                page.DrawLine(elbow.X, elbow.Y, anchor.X, anchor.Y, leaderPen, black);
+                Include(end.X, end.Y, leaderPen / 2);
+                Include(elbow.X, elbow.Y, leaderPen / 2);
+                Include(anchor.X, anchor.Y, leaderPen / 2);
+                double dx = elbow.X - end.X, dy = elbow.Y - end.Y, run = double.Hypot(dx, dy);
+                if (!(symbol.ArrowSize > 0) || !(run > 0)) continue;
+                double arrow = symbol.ArrowSize * FeetToMillimetres, wing = arrow * Math.Tan(symbol.ArrowAngle / 2);
+                double x = end.X + arrow * dx / run, y = end.Y + arrow * dy / run;
+                var one = (X: x - wing * dy / run, Y: y + wing * dx / run);
+                var two = (X: x + wing * dy / run, Y: y - wing * dx / run);
+                if (symbol.ArrowFilled) page.DrawPolyline([end, one, two], leaderPen, true, black);
+                else
+                {
+                    page.DrawLine(end.X, end.Y, one.X, one.Y, leaderPen, black);
+                    page.DrawLine(end.X, end.Y, two.X, two.Y, leaderPen, black);
+                }
+            }
+        }
+
         (double Pen, PdfColor Color) SymbolStroke(int styleId)
         {
             var style = styles?.GetValueOrDefault(styleId);
@@ -235,5 +308,8 @@ public static partial class SheetComposer
         }
 
         static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+        static bool IsDetailItem(Element element) => element.FilledRegionSketch != null
+            || element.RepeatingDetail != null || element.DetailSymbolFills != null || element.DetailSymbolLines != null;
     }
 }

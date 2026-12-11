@@ -256,6 +256,10 @@ namespace RvtIO.Model
             internal Parsing.TfBlockDeserializer.BreakLineProfile? DetailBreak;
             internal Parsing.TfBlockDeserializer.RegionSketch? FilledRegionSketch;
             internal IReadOnlyList<Internal.DetailSymbolFill>? DetailSymbolFills;
+            internal IReadOnlyList<Internal.DetailSymbolCurve>? DetailSymbolLines;
+            internal InstanceTransform? DetailSymbolPlacement;
+            internal Internal.AnnotationSymbolDrawing? AnnotationSymbol;
+            internal Internal.DeviceSymbolPlacement? DeviceSymbol;
             internal Internal.PlacedRepeatingDetail? RepeatingDetail;
             internal (int ForegroundId, int BackgroundId, int BackgroundColor, int CategoryId, bool Masking)? FilledRegionStyle;
             internal (double X, double Y, double Radius)? DetailCircle;
@@ -267,6 +271,7 @@ namespace RvtIO.Model
             internal IReadOnlyList<(double X, double Y)>? SitePropertyCurve;
             internal (double X, double Y)? SitePropertyArcCenter;
             internal Parsing.PlanWire? PlanWire;
+            internal Parsing.ElectricalCircuit? ElectricalCircuit;
             internal IReadOnlyList<Parsing.MatchlineSegment>? Matchline;
 
             internal DetailData ShallowCopy() => (DetailData)MemberwiseClone();
@@ -281,8 +286,11 @@ namespace RvtIO.Model
         private sealed class PlanGraphicsData
         {
             internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnDoorPlanSymbols;
+            internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnWindowPlanSymbols;
             internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics;
             internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? MechanicalPlanStrokes;
+            internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? CarrierStrokes;
+            internal bool CarrierLinesReplaceBody;
             internal double[][]? FlexDuctAxisNodes;
             internal RvtIO.Internal.CoarseDuctTap? MechanicalPlanTap;
             internal RvtIO.Internal.CoarsePipeElbow? MechanicalPlanPipeElbow;
@@ -655,7 +663,7 @@ namespace RvtIO.Model
             }
         }
 
-        /// <summary>The geometry of a structural framing member or column at the Medium detail level, for a view drawn at that level;
+        /// <summary>The geometry of a structural framing member, column or cable tray fitting at the Medium detail level, for a view drawn at that level;
         /// null when the element has no alternatives for it, so the Medium geometry is <see cref="Geometry"/> (the Fine one).</summary>
         [JsonIgnore]
         internal GeometryData? MediumGeometry
@@ -1193,6 +1201,40 @@ namespace RvtIO.Model
                 if (value != null || _detail != null) DetailDataForWrite().DetailSymbolFills = value;
             }
         }
+        internal IReadOnlyList<Internal.DetailSymbolCurve>? DetailSymbolLines
+        {
+            get => _detail?.DetailSymbolLines;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().DetailSymbolLines = value;
+            }
+        }
+        /// <summary>Where the detail graphics stand, for an element whose graphics are not placed by
+        /// <see cref="Transform"/>.</summary>
+        internal InstanceTransform? DetailSymbolPlacement
+        {
+            get => _detail?.DetailSymbolPlacement;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().DetailSymbolPlacement = value;
+            }
+        }
+        internal Internal.AnnotationSymbolDrawing? AnnotationSymbol
+        {
+            get => _detail?.AnnotationSymbol;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().AnnotationSymbol = value;
+            }
+        }
+        internal Internal.DeviceSymbolPlacement? DeviceSymbol
+        {
+            get => _detail?.DeviceSymbol;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().DeviceSymbol = value;
+            }
+        }
         internal Internal.PlacedRepeatingDetail? RepeatingDetail
         {
             get => _detail?.RepeatingDetail;
@@ -1309,6 +1351,14 @@ namespace RvtIO.Model
                 if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().OwnDoorPlanSymbols = value;
             }
         }
+        internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnWindowPlanSymbols
+        {
+            get => _planGraphics?.OwnWindowPlanSymbols;
+            set
+            {
+                if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().OwnWindowPlanSymbols = value;
+            }
+        }
         internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics
         {
             get => _planGraphics?.PlacedPlanFixtureGraphics;
@@ -1323,6 +1373,26 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().MechanicalPlanStrokes = value;
+            }
+        }
+        /// <summary>The one-line drawing of a conduit or cable tray (its location line) or of one of their fittings (the
+        /// lines its family shows), in model feet.</summary>
+        internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? CarrierStrokes
+        {
+            get => _planGraphics?.CarrierStrokes;
+            set
+            {
+                if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().CarrierStrokes = value;
+            }
+        }
+        /// <summary>True for a conduit or tray and for a fitting whose family shows none of its body where it shows the
+        /// lines; a junction box keeps its body and only adds the lines.</summary>
+        internal bool CarrierLinesReplaceBody
+        {
+            get => _planGraphics?.CarrierLinesReplaceBody == true;
+            set
+            {
+                if (value || _planGraphics != null) PlanGraphicsDataForWrite().CarrierLinesReplaceBody = value;
             }
         }
         /// <summary>Saved Hermite nodes: parameter, position in feet, and tangent.</summary>
@@ -1578,6 +1648,14 @@ namespace RvtIO.Model
             set
             {
                 if (value != null || _detail != null) DetailDataForWrite().PlanWire = value;
+            }
+        }
+        internal Parsing.ElectricalCircuit? ElectricalCircuit
+        {
+            get => _detail?.ElectricalCircuit;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().ElectricalCircuit = value;
             }
         }
         internal IReadOnlyList<Parsing.MatchlineSegment>? Matchline

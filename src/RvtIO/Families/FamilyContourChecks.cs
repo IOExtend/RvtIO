@@ -30,16 +30,31 @@ internal static class FamilyContourChecks
     }
 
     /// <summary>The points between the ends of an arc, in the order it is run, where it is cut into its facets. With
-    /// <paramref name="facetsPerTurn"/> above 0 it is cut into as many as a circle of that many has for it, never fewer.</summary>
-    internal static IEnumerable<(double U, double V)> Between(FamilyArcSegment arc, IReadOnlyList<double> positions, int facetsPerTurn)
+    /// <paramref name="facetsPerTurn"/> above 0 it is cut into as many as a circle of that many has for it, never fewer. An arc of
+    /// no whole quarters (<c>Quarters</c> 0) runs from the corner <paramref name="start"/> to the corner <paramref name="end"/>.</summary>
+    internal static IEnumerable<(double U, double V)> Between(FamilyArcSegment arc, IReadOnlyList<double> positions, int facetsPerTurn,
+        (double U, double V) start, (double U, double V) end)
     {
+        double centreU = positions[arc.CenterU], centreV = positions[arc.CenterV], radius = positions[arc.Radius];
+        if (arc.Quarters == 0)
+        {
+            double first = Math.Atan2(start.V - centreV, start.U - centreU);
+            double turn = arc.Way * (Math.Atan2(end.V - centreV, end.U - centreU) - first);
+            turn -= 2 * Math.PI * Math.Floor(turn / (2 * Math.PI));
+            int cut = facetsPerTurn > 0 ? Math.Max(arc.Facets, (int)Math.Ceiling(turn / (2 * Math.PI) * facetsPerTurn)) : arc.Facets;
+            for (int facet = 1; facet < cut; facet++)
+            {
+                double angle = first + arc.Way * turn * facet / cut;
+                yield return (centreU + radius * Math.Cos(angle), centreV + radius * Math.Sin(angle));
+            }
+            yield break;
+        }
         int facets = facetsPerTurn > 0 ? Math.Max(arc.Facets, (int)Math.Ceiling(arc.Quarters * facetsPerTurn / 4.0)) : arc.Facets;
         for (int facet = 1; facet < facets; facet++)
         {
             // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
             double angle = Math.PI / 2 * (arc.StartQuarter + (double)arc.Way * arc.Quarters * facet / facets);
-            yield return (positions[arc.CenterU] + positions[arc.Radius] * Math.Cos(angle),
-                positions[arc.CenterV] + positions[arc.Radius] * Math.Sin(angle));
+            yield return (centreU + radius * Math.Cos(angle), centreV + radius * Math.Sin(angle));
         }
     }
 
@@ -61,12 +76,13 @@ internal static class FamilyContourChecks
         {
             var points = new List<(double U, double V)>();
             var segments = new List<int>();
+            (double U, double V) Corner(int i) => (positions[Component(loop[i], u)], positions[Component(loop[i], v)]);
             for (int i = 0; i < loop.Count; i++)
             {
-                points.Add((positions[Component(loop[i], u)], positions[Component(loop[i], v)]));
+                points.Add(Corner(i));
                 segments.Add(i);
                 if (arcs?[l][i] is not { } arc) continue;
-                foreach (var point in Between(arc, positions, facetsPerTurn))
+                foreach (var point in Between(arc, positions, facetsPerTurn, Corner(i), Corner((i + 1) % loop.Count)))
                 {
                     points.Add(point);
                     segments.Add(i);
@@ -78,6 +94,13 @@ internal static class FamilyContourChecks
 
     internal static List<(double U, double V)[]> Profiles(FamilyExtrusion extrusion, IReadOnlyList<double> positions) =>
         [.. Outlines(extrusion, positions).Select(outline => outline.Points)];
+
+    /// <summary>The outline of the profile at the end of a blend, as <see cref="Outlines(FamilyExtrusion, IReadOnlyList{double}, int)"/>
+    /// has that at the start: segment i of the one is joined to segment i of the other.</summary>
+    internal static ((double U, double V)[] Points, int[] Segments) EndOutline(FamilyExtrusion extrusion, IReadOnlyList<double> positions,
+        int facetsPerTurn = 0) =>
+        Outlines([extrusion.Blend!.Loop], extrusion.Blend.Arcs == null ? null : [extrusion.Blend.Arcs], extrusion.Axis, positions,
+            facetsPerTurn)[0];
 
     /// <summary>[i, j] is true when loop j lies inside loop i; the loops do not meet each other.</summary>
     internal static bool[,] Nesting(IReadOnlyList<(double U, double V)[]> loops)
@@ -94,9 +117,11 @@ internal static class FamilyContourChecks
         double height = positions[extrusion.End] - positions[extrusion.Start];
         if (!(height > Tolerance && double.IsFinite(height))) return false;
         // A radius that is not above zero is no arc.
-        foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
+        foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).Concat(extrusion.Blend?.Arcs ?? []).OfType<FamilyArcSegment>())
             if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))) return false;
-        return OutlinesHold(Profiles(extrusion, positions), Profiles(extrusion, stored));
+        // The profile at the end of a blend holds as the one at the start does, and so keeps the way it turns.
+        return OutlinesHold(Profiles(extrusion, positions), Profiles(extrusion, stored))
+            && (extrusion.Blend == null || OutlinesHold([EndOutline(extrusion, positions).Points], [EndOutline(extrusion, stored).Points]));
     }
 
     /// <summary>Whether the outlines of a profile keep what <paramref name="saved"/>, those of its stored positions, have: every

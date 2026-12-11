@@ -10,11 +10,19 @@ public static partial class PlanPrinter
     private sealed record FurnitureFace(List<(double X, double Y)> Outer, List<List<(double X, double Y)>> Holes,
         double MinX, double MaxX, double MinY, double MaxY, GeoFace Source);
 
-    internal static (double Bottom, double Cut, double Top)? GetPlanRange(RvtDocument document, int levelId, int? viewId)
+    internal static (double Bottom, double Cut, double Top)? GetPlanRange(RvtDocument document, int levelId, int? viewId) =>
+        GetPlanRange(document, levelId, viewId, out _);
+
+    /// <param name="depth">The view depth: how far under the bottom the plan still looks.</param>
+    private static (double Bottom, double Cut, double Top)? GetPlanRange(RvtDocument document, int levelId, int? viewId,
+        out double depth)
     {
+        depth = double.NaN;
         if (viewId is not int id || document.RawData.PlanViewRanges?.TryGetValue(id, out var range) != true
             || range.Offsets is not { Length: >= 3 } || range.LevelIds is not { Length: >= 3 }) return null;
         double bottom = Plane(2, double.NegativeInfinity), cut = Plane(0, double.NaN), top = Plane(1, double.PositiveInfinity);
+        depth = range.Offsets.Length > 3 && range.LevelIds.Length > 3
+            && Plane(3, double.NegativeInfinity) is var lowest && lowest <= bottom ? lowest : bottom;
         return bottom <= cut && cut <= top && double.IsFinite(cut) ? (bottom, cut, top) : null;
 
         double Plane(int index, double unlimited)
@@ -39,8 +47,40 @@ public static partial class PlanPrinter
     }
 
     /// <param name="Hidden">A member under an opaque floor: its outline is drawn with the hidden-line pattern.</param>
+    /// <param name="Under">The lines inside the outline that a wireframe plan shows through the top of the member.</param>
     internal sealed record FramingProfile(List<(double X, double Y)> Ring, int PenNumber, PdfColor Color,
-        PdfColor? Fill, double Height, bool Hidden = false);
+        PdfColor? Fill, double Height, bool Hidden = false,
+        List<((double X, double Y) From, (double X, double Y) To)>? Under = null);
+
+    /// <summary>The upright faces of a member that stand inside its outline, each seen from above as a line, such as
+    /// the web of a beam under its top flange.</summary>
+    private static List<((double X, double Y) From, (double X, double Y) To)> UprightFaceLines(GeometryData geometry,
+        List<(double X, double Y)> ring)
+    {
+        var lines = new List<((double X, double Y) From, (double X, double Y) To)>();
+        foreach (var face in geometry.Faces)
+        {
+            if (face is not { ExcludedFromTopPlan: false, PlaneSurface: true, Normal: [var nx, var ny, var nz],
+                    OuterVertices: { Count: >= 3 } outer }
+                || Math.Abs(nz) > 1e-6 || outer.Any(point => point.Length < 3))
+                continue;
+
+            double Along((double X, double Y) point) => point.Y * nx - point.X * ny;
+            var points = outer.Select(InPlan).ToList();
+            var from = points.MinBy(Along);
+            var to = points.MaxBy(Along);
+            if (Along(to) - Along(from) > 1e-3 && !ring.Select((start, index) => (start, End: ring[(index + 1) % ring.Count]))
+                    .Any(edge => OnLine(from, edge.start, edge.End) && OnLine(to, edge.start, edge.End)))
+                lines.Add((from, to));
+        }
+        return lines;
+
+        static bool OnLine((double X, double Y) point, (double X, double Y) a, (double X, double Y) b)
+        {
+            double dx = b.X - a.X, dy = b.Y - a.Y, length = Math.Sqrt(dx * dx + dy * dy);
+            return length > 1e-3 && Math.Abs(dx * (point.Y - a.Y) - dy * (point.X - a.X)) / length < 1e-3;
+        }
+    }
 
     /// <param name="outlineOnly">Takes the covering top face whatever its graphics style, for a member whose outline
     /// is drawn with the hidden-line style instead.</param>
@@ -84,33 +124,46 @@ public static partial class PlanPrinter
 
     internal sealed record FramingFloorCover(int FloorId, double Height, List<List<(double X, double Y)>> Rings);
 
-    /// <summary>Whether a floor face spans a whole outline: every point lies inside its outer ring and outside its holes.</summary>
-    private static bool CoversRing(FramingFloorCover cover, List<(double X, double Y)> ring) =>
-        ring.All(point => PointInPolygon(point.X, point.Y, cover.Rings[0])
-            && !cover.Rings.Skip(1).Any(hole => PointInPolygon(point.X, point.Y, hole)));
+    /// <summary>Whether every edge of a member outline lies under the faces that stand above its top. The faces
+    /// count together: a joist may end past its deck, under the wall that the deck is cut around.</summary>
+    private static bool EdgesCovered(FramingProfile member, IEnumerable<FramingFloorCover> covers)
+    {
+        var above = covers.Where(cover => cover.Height > member.Height + 1e-8).ToList();
+        if (above.Count == 0) return false;
+        var edges = member.Ring.Select((from, index) =>
+        {
+            var to = member.Ring[(index + 1) % member.Ring.Count];
+            return new ElevationPrinter.CollectedEdge(from.X, from.Y, to.X, to.Y, 0, 0, -1, -1, 0, 0, 0, 0, false, 0);
+        });
+        return !ElevationPrinter.VisibleTerrainEdges(edges, above.Select(cover => cover.Rings[0]), [],
+            openings: above.ToDictionary(cover => cover.Rings[0], cover => cover.Rings.Skip(1).ToList())).Any();
+    }
 
+    /// <summary>The upward faces that the floors, or the elements of another category, show between the bottom and
+    /// the cut of a plan. A sloped face, when asked for, stands as high as its lowest point.</summary>
     private static List<FramingFloorCover> CollectFramingFloorCovers(RvtDocument document, Func<Element, bool> isHidden,
-        double bottom, double cut)
+        double bottom, double cut, BuiltInCategory category = BuiltInCategory.OST_Floors, bool sloped = false)
     {
         var covers = new List<FramingFloorCover>();
         foreach (var floor in document.Elements)
         {
-            if (floor.CategoryId != (int)BuiltInCategory.OST_Floors || isHidden(floor)
+            if (floor.CategoryId != (int)category || isHidden(floor)
                 || floor.Geometry is not { } geometry) continue;
             foreach (var face in geometry.Faces)
             {
-                if (face is not { PlaneSurface: true, ExcludedFromTopPlan: false, Normal: [_, _, > 0.999999],
+                if (face is not { PlaneSurface: true, ExcludedFromTopPlan: false, Normal: [_, _, var up],
                         OuterVertices: { Count: >= 3 } outer }
+                    || !(up > (sloped ? 1e-6 : 0.999999))
                     || !UsableWallRing(outer)
                     || (face.InnerLoops?.Count ?? 0) > (face.InnerVertices?.Count ?? 0)
                     || document.GetElement(face.RenderStyleId ?? face.NestedRenderStyleId ?? -1)
                         ?.SerializedMaterialTransparency is > 0)
                     continue;
 
-                double height = outer[0][2];
-                if (height < bottom || height > cut || outer.Any(point => Math.Abs(point[2] - height) > 1e-8)
+                double height = sloped ? outer.Min(point => point[2]) : outer[0][2];
+                if (height < bottom || height > cut || !sloped && outer.Any(point => Math.Abs(point[2] - height) > 1e-8)
                     || face.InnerVertices?.Any(hole => !UsableWallRing(hole)
-                        || hole.Any(point => Math.Abs(point[2] - height) > 1e-8)) == true)
+                        || !sloped && hole.Any(point => Math.Abs(point[2] - height) > 1e-8)) == true)
                     continue;
 
                 var rings = new List<List<(double X, double Y)>> { outer.Select(InPlan).ToList() };

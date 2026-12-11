@@ -4,10 +4,13 @@ namespace RvtIO.Parsing;
 
 internal static partial class TfBlockDeserializer
 {
+    /// <param name="Down">The down label and its offset; its arrow and run measures are not read.</param>
     internal sealed record LegacyStairRoot(int BaseLevelId, int TopLevelId, int SymbolId, double RiserHeight,
-        LegacyStairAnnotation? Up = null, int SketchId = -1);
+        LegacyStairAnnotation? Up = null, int SketchId = -1, LegacyStairLabelText? Down = null);
+    /// <summary>A label of a sketched stair: its text and how far it was dragged from its place, in model feet.</summary>
+    internal sealed record LegacyStairLabelText(string Text, double OffsetX, double OffsetY);
     internal sealed record LegacyStairAnnotation(bool Arrow, string? Text, double RunPitch, double RunLength, int RunRisers,
-        int RunId = -1);
+        int RunId = -1, double TextOffsetX = 0, double TextOffsetY = 0);
     internal sealed record LegacyStairSymbol(int StairId, StairPlanLine[] Risers, StairPlanLine[] Boundaries,
         double? FirstRiserElevation);
 
@@ -19,7 +22,8 @@ internal static partial class TfBlockDeserializer
         var queue = new List<(ushort, uint)>();
         int bottom = -1, top = -1, symbol = -1, sketch = -1;
         double riserHeight = 0;
-        bool defaultLabelPosition = false;
+        // How far each label was dragged from its place at an end of the stair, in model feet.
+        (double X, double Y)? upOffset = null, downOffset = null;
         try
         {
             var fields = SerializationFields(cls) ?? throw Fail;
@@ -39,38 +43,46 @@ internal static partial class TfBlockDeserializer
                 }
                 if (field is { Declaring: cls, Name: "m_riserHeight", Type: 7, Mods: 0 } && cursor.Pos - offset == 8)
                     riserHeight = BitConverter.ToDouble(data, offset);
-                if (field is { Declaring: cls, Name: "m_upOffset", Type: 7, Mods: 16, Cnt: 3 } && cursor.Pos - offset == 24)
-                    defaultLabelPosition = BitConverter.ToDouble(data, offset) == 0
-                        && BitConverter.ToDouble(data, offset + 8) == 0 && BitConverter.ToDouble(data, offset + 16) == 0;
+                if (field is { Declaring: cls, Name: "m_upOffset" or "m_downOffset", Type: 7, Mods: 16, Cnt: 3 }
+                    && cursor.Pos - offset == 24)
+                {
+                    double x = BitConverter.ToDouble(data, offset), y = BitConverter.ToDouble(data, offset + 8);
+                    if (!double.IsFinite(x) || !double.IsFinite(y)) continue;
+                    if (field.Name == "m_upOffset") upOffset = (x, y);
+                    else downOffset = (x, y);
+                }
                 if (field is { Declaring: cls, Name: "m_stairsIncomplete", Type: 1, Mods: 0 } && cursor.Pos - offset == 1)
-                    return data[offset] == 0 && bottom > 0 && top > 0 && bottom != top && symbol > 0
-                        ? new(bottom, top, symbol, riserHeight,
-                            ReadLegacyStairAnnotation(cursor, queue, fields.Skip(i + 1), defaultLabelPosition), sketch) : null;
+                {
+                    if (data[offset] != 0 || bottom <= 0 || top <= 0 || bottom == top || symbol <= 0) return null;
+                    var (up, down) = ReadLegacyStairAnnotations(cursor, queue, fields.Skip(i + 1), upOffset, downOffset);
+                    return new(bottom, top, symbol, riserHeight, up, sketch, down);
+                }
             }
         }
         catch (DecodeFail) { return null; }
         return null;
     }
 
-    private static LegacyStairAnnotation? ReadLegacyStairAnnotation(
-        Cursor cursor, List<(ushort Cls, uint Id)> queue, IEnumerable<TfField> fields, bool defaultLabelPosition)
+    private static (LegacyStairAnnotation? Up, LegacyStairLabelText? Down) ReadLegacyStairAnnotations(
+        Cursor cursor, List<(ushort Cls, uint Id)> queue, IEnumerable<TfField> fields,
+        (double X, double Y)? upOffset, (double X, double Y)? downOffset)
     {
         double pitch = 0, length = 0;
         int risers = 0, runId = -1;
-        int? arrow = null, label = null;
-        string? text = null;
+        int? arrow = null, label = null, downLabel = null;
+        string? text = null, downText = null;
         try
         {
             foreach (var field in fields)
             {
-                if (queue.Count > 100_000) return null;
+                if (queue.Count > 100_000) return default;
                 if (field is not { Declaring: 3111, Name: "m_runBdryMap", Type: 14, Mods: 80, Ref: null })
                 {
                     ReadField(cursor, field, queue, 0, null);
                     continue;
                 }
                 uint count = ReadU32(cursor);
-                if (count > 100_000) return null;
+                if (count > 100_000) return default;
                 for (uint i = 0; i < count; i++)
                 {
                     double runPitch = ReadF64(cursor), runLength = ReadF64(cursor);
@@ -89,7 +101,7 @@ internal static partial class TfBlockDeserializer
             {
                 if (!ParamSetTags.TryGetValue(cls, out var store)) break;
                 uint count = ReadU32(cursor);
-                if (count > 100_000) return null;
+                if (count > 100_000) return default;
                 if (store.Kind is not ('A' or 'I'))
                 {
                     SkipParameterStoreRows(cursor, store.Kind, count);
@@ -101,31 +113,50 @@ internal static partial class TfBlockDeserializer
                     if (store.Kind == 'A')
                     {
                         string value = ReadString(cursor);
-                        if (id != (int)BuiltInParameter.STAIRS_INST_UP_LABEL_TEXT) continue;
-                        if (text != null) return null;
-                        text = value;
+                        if (id == (int)BuiltInParameter.STAIRS_INST_UP_LABEL_TEXT)
+                        {
+                            if (text != null) return default;
+                            text = value;
+                        }
+                        else if (id == (int)BuiltInParameter.STAIRS_INST_DOWN_LABEL_TEXT)
+                        {
+                            if (downText != null) return default;
+                            downText = value;
+                        }
                     }
                     else
                     {
                         int value = ReadI32(cursor);
                         if (id == (int)BuiltInParameter.STAIRS_INST_UP_ARROW_ON)
                         {
-                            if (arrow != null) return null;
+                            if (arrow != null) return default;
                             arrow = value;
                         }
                         else if (id == (int)BuiltInParameter.STAIRS_INST_UP_LABEL_ON)
                         {
-                            if (label != null) return null;
+                            if (label != null) return default;
                             label = value;
+                        }
+                        else if (id == (int)BuiltInParameter.STAIRS_INST_DOWN_LABEL_ON)
+                        {
+                            if (downLabel != null) return default;
+                            downLabel = value;
                         }
                     }
                 }
             }
-            text = label == 1 && defaultLabelPosition && !string.IsNullOrWhiteSpace(text) && !text.Any(char.IsControl)
-                ? text : null;
-            return arrow == 1 || text != null ? new(arrow == 1, text, pitch, length, risers, runId) : null;
+            text = Shown(label, upOffset, text);
+            var moved = text == null ? default : upOffset!.Value;
+            var up = arrow == 1 || text != null
+                ? new LegacyStairAnnotation(arrow == 1, text, pitch, length, risers, runId, moved.X, moved.Y) : null;
+            var down = Shown(downLabel, downOffset, downText) is { } shown
+                ? new LegacyStairLabelText(shown, downOffset!.Value.X, downOffset.Value.Y) : null;
+            return (up, down);
         }
-        catch (DecodeFail) { return null; }
+        catch (DecodeFail) { return default; }
+
+        static string? Shown(int? on, (double X, double Y)? offset, string? value) =>
+            on == 1 && offset != null && !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl) ? value : null;
 
         int SkipIds()
         {

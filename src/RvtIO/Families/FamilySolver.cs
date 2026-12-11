@@ -7,13 +7,17 @@ namespace RvtIO.Families;
 /// Solves the relations of a family for the values of one type. The coefficients are whole numbers, so which variables
 /// the relations determine is found exactly: the coefficients are eliminated as fractions, and the right sides go through
 /// the same operations in double. A weak relation holds only what the others leave free; weak ones that disagree are a
-/// contradiction. A variable the relations leave free keeps its stored value.
+/// contradiction. A variable the relations leave free keeps its stored value. The end of an arc that lies on its circle where
+/// the relations leave it a coordinate (<see cref="FamilyArcEnd"/>) takes it from the circle once its centre and radius are
+/// known, and the relations go on from there.
 /// </summary>
 internal static class FamilySolver
 {
     private const double Tolerance = 1e-6; // feet
 
-    public static FamilySolution Solve(FamilyModel model, IReadOnlyDictionary<long, double> values)
+    /// <param name="structureOnly">Whether only what the relations determine is asked: an end of an arc is then placed whatever
+    /// the values give it, not refused for a line that misses its circle or a side it has none of.</param>
+    public static FamilySolution Solve(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly = false)
     {
         var targets = new double[model.Equations.Count];
         for (int e = 0; e < model.Equations.Count; e++)
@@ -25,6 +29,12 @@ internal static class FamilySolver
         }
 
         var pivots = new Dictionary<int, Row>(); // reduced: each row holds its own pivot, with 1, and free variables
+        Row Reduce(Row row)
+        {
+            foreach (int variable in row.Coefficients.Keys.Where(pivots.ContainsKey).ToList())
+                row.Subtract(pivots[variable], row.Coefficients[variable]);
+            return row;
+        }
         Row Reduced(int e)
         {
             var row = new Row { Right = targets[e] };
@@ -33,9 +43,7 @@ internal static class FamilySolver
                 if (model.Variables[variable].Anchored) row.Right -= coefficient * model.Variables[variable].Stored;
                 else row.Add(variable, new Fraction(coefficient));
             }
-            foreach (int variable in row.Coefficients.Keys.Where(pivots.ContainsKey).ToList())
-                row.Subtract(pivots[variable], row.Coefficients[variable]);
-            return row;
+            return Reduce(row);
         }
         void Hold(Row row)
         {
@@ -48,14 +56,61 @@ internal static class FamilySolver
             pivots.Add(pivot, row);
         }
 
+        bool Determined(int variable) =>
+            model.Variables[variable].Anchored || pivots.TryGetValue(variable, out var row) && row.Coefficients.Count == 1;
+        double Value(int variable) => model.Variables[variable].Anchored ? model.Variables[variable].Stored : pivots[variable].Right;
+        void Place(int variable, double value)
+        {
+            var row = new Row { Right = value };
+            row.Add(variable, new Fraction(1));
+            Hold(Reduce(row));
+        }
+        // Places the ends of arcs whose circle is known and that the relations leave free on one coordinate, or on both when the
+        // sketch holds them at their angle, as long as that places more: what an end places follows it.
+        FamilySolution? PlaceArcEnds()
+        {
+            for (bool placed = true; placed;)
+            {
+                placed = false;
+                foreach (var end in model.ArcEnds)
+                {
+                    if (!Determined(end.CenterU) || !Determined(end.CenterV) || !Determined(end.Radius)) continue;
+                    var (knowsU, knowsV) = (Determined(end.U), Determined(end.V));
+                    if (knowsU && knowsV || end.Angle == null && !knowsU && !knowsV) continue;
+                    double radius = Value(end.Radius);
+                    if (end.Angle is double angle)
+                    {
+                        if (!knowsU) Place(end.U, Value(end.CenterU) + radius * Math.Cos(angle));
+                        if (!knowsV) Place(end.V, Value(end.CenterV) + radius * Math.Sin(angle));
+                        placed = true;
+                        continue;
+                    }
+                    var (known, across, knownCentre, acrossCentre) = knowsU
+                        ? (end.U, end.V, end.CenterU, end.CenterV) : (end.V, end.U, end.CenterV, end.CenterU);
+                    double offset = Value(known) - Value(knownCentre);
+                    // False for a value that is not a number too: the line misses the circle.
+                    if (!(Math.Abs(offset) <= radius + Tolerance) && !structureOnly)
+                        return Refused("inconsistent", [end.SourceElementId]);
+                    double root = Math.Sqrt(Math.Max(0, radius * radius - offset * offset));
+                    double saved = model.Variables[across].Stored - model.Variables[acrossCentre].Stored;
+                    // Saved where the line touches the circle, the end has no side of the centre to go to once it cuts it.
+                    if (!(Math.Abs(saved) > Tolerance) && root > Tolerance && !structureOnly)
+                        return Refused("underdetermined", [end.SourceElementId]);
+                    // A side that is not a number is no side (as Math.sign gives it on the page): the end is then no number either.
+                    Place(across, Value(acrossCentre) + (double.IsNaN(saved) ? double.NaN : Math.Sign(saved)) * root);
+                    placed = true;
+                }
+            }
+            return null;
+        }
+
         var all = Enumerable.Range(0, model.Equations.Count).ToList();
         foreach (int e in all.Where(e => !model.Equations[e].IsWeak)) Hold(Reduced(e));
+        if (PlaceArcEnds() is { } strongMiss) return strongMiss;
         // A weak equation about nothing the strong ones leave free yields to them. The others must all hold together.
         var yielding = all.Where(e => model.Equations[e].IsWeak && Reduced(e).Coefficients.Count == 0).ToHashSet();
         foreach (int e in all.Where(e => model.Equations[e].IsWeak && !yielding.Contains(e))) Hold(Reduced(e));
-
-        bool Determined(int variable) =>
-            model.Variables[variable].Anchored || pivots.TryGetValue(variable, out var row) && row.Coefficients.Count == 1;
+        if (PlaceArcEnds() is { } weakMiss) return weakMiss;
         var undetermined = model.Extrusions.Where(extrusion => !UsedBy(extrusion).All(Determined))
             .Select(extrusion => (long)extrusion.ElementId)
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
@@ -71,20 +126,33 @@ internal static class FamilySolver
 
         var broken = all.Where(e => !yielding.Contains(e) && !(Math.Abs(
                 model.Equations[e].Terms.Sum(term => term.Coefficient * positions[term.Variable]) - targets[e]) <= Tolerance))
-            .Select(e => (long)model.Equations[e].SourceElementId).ToList();
+            .Select(e => (long)model.Equations[e].SourceElementId)
+            // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
+            .Concat(model.ArcEnds.Where(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }.All(Determined)
+                    && !OnCircle(end, positions))
+                .Select(end => (long)end.SourceElementId)).ToList();
         return broken.Count > 0 ? Refused("inconsistent", broken) : new(positions, null);
+    }
+
+    private static bool OnCircle(FamilyArcEnd end, double[] positions)
+    {
+        double du = positions[end.U] - positions[end.CenterU], dv = positions[end.V] - positions[end.CenterV];
+        double radius = positions[end.Radius];
+        return end.Angle is double angle
+            ? Math.Abs(du - radius * Math.Cos(angle)) <= Tolerance && Math.Abs(dv - radius * Math.Sin(angle)) <= Tolerance
+            : Math.Abs(Math.Sqrt(du * du + dv * dv) - radius) <= Tolerance;
     }
 
     private static IEnumerable<int> UsedBy(FamilyExtrusion extrusion)
     {
-        foreach (var loop in extrusion.Loops)
+        foreach (var loop in extrusion.Blend is { } blend ? extrusion.Loops.Append(blend.Loop) : extrusion.Loops)
             foreach (var vertex in loop)
             {
                 if (extrusion.Axis != 0) yield return vertex.X;
                 if (extrusion.Axis != 1) yield return vertex.Y;
                 if (extrusion.Axis != 2) yield return vertex.Z;
             }
-        foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
+        foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).Concat(extrusion.Blend?.Arcs ?? []).OfType<FamilyArcSegment>())
         {
             yield return arc.CenterU;
             yield return arc.CenterV;

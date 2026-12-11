@@ -14,20 +14,26 @@ internal static class FilledRegions
     internal static void Draw(PdfPage page, RvtDocument document, Element view, double scale,
         double originX, double originY, double minX, double minY,
         (double X0, double Y0, double X1, double Y1)? crop = null,
-        IReadOnlyList<DetailAnnotations.BreakLine>? breaks = null)
+        IReadOnlyList<DetailAnnotations.BreakLine>? breaks = null, ViewCropFrame? plane = null,
+        IReadOnlyList<Element>? only = null, Action<double, double>? drawn = null)
     {
-        if (view.ViewOrigin is not { Length: 3 } origin || view.ViewHorizontalDirection is not { Length: 3 } right
-            || view.ViewVerticalDirection is not { Length: 3 } up || document.RawData.FillPatterns is not { } patterns)
+        // A drafting view stores no directions of its own, so its crop frame gives the plane.
+        double[]? planeOrigin = plane == null ? view.ViewOrigin : [plane.OriginX, plane.OriginY, plane.OriginZ];
+        if (planeOrigin is not { Length: 3 } origin
+            || (plane?.Right ?? view.ViewHorizontalDirection) is not { Length: 3 } right
+            || (plane?.Up ?? view.ViewVerticalDirection) is not { Length: 3 } up
+            || document.RawData.FillPatterns is not { } patterns)
             return;
 
         var hiddenCategories = document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
         double anchorX = ToX(origin), anchorY = ToY(origin);
         int clips = 0;
-        foreach (var element in document.Elements)
+        IEnumerable<Element> source = (IEnumerable<Element>?)only ?? document.Elements;
+        foreach (var element in source)
             if (element.RepeatingDetail is { } detail && Visible(element))
                 DrawRepeatingDetail(detail);
 
-        foreach (var element in document.Elements)
+        foreach (var element in source)
         {
             if (element.FilledRegionSketch is not { } region || !Visible(element)
                 || document.GetElement(element.TypeId)?.FilledRegionStyle is not { } style
@@ -42,6 +48,7 @@ internal static class FilledRegions
             if (rings == null) continue;
 
             EnsureClips();
+            Report(rings);
 
             if (style.Masking) page.FillPolygons(rings, new(1, 1, 1), evenOdd: true);
             if (background != null) DrawHatch(rings, background, Color(style.BackgroundColor));
@@ -56,11 +63,12 @@ internal static class FilledRegions
             }
         }
 
-        foreach (var element in document.Elements)
+        foreach (var element in source)
         {
-            if (element.DetailSymbolFills is not { } fills || !Visible(element)
+            if (element.DetailSymbolFills == null && element.DetailSymbolLines == null || !Visible(element)
                 || breaks?.Any(detail => detail.ElementId == element.Id) == true
-                || element.Transform is not { Origin.Length: 3, BasisX.Length: 3, BasisY.Length: 3, BasisZ.Length: 3 } placement
+                || (element.DetailSymbolPlacement ?? element.Transform)
+                    is not { Origin.Length: 3, BasisX.Length: 3, BasisY.Length: 3, BasisZ.Length: 3 } placement
                 || Math.Abs(Project(placement.BasisZ, right)) > 1e-6 || Math.Abs(Project(placement.BasisZ, up)) > 1e-6)
                 continue;
 
@@ -69,7 +77,10 @@ internal static class FilledRegions
             double yx = Project(placement.BasisY, right) / scale, yy = Project(placement.BasisY, up) / scale;
             double determinant = xx * yy - xy * yx;
             if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(determinant) || determinant == 0) continue;
-            DrawDetailFills(fills, point => (x + xx * point[0] + yx * point[1], y + xy * point[0] + yy * point[1]));
+            (double X, double Y) Placed(double[] point) =>
+                (x + xx * point[0] + yx * point[1], y + xy * point[0] + yy * point[1]);
+            DrawDetailFills(element.DetailSymbolFills ?? [], Placed);
+            foreach (var curve in element.DetailSymbolLines ?? []) DrawFamilyCurve(curve, Placed);
         }
 
         for (int i = 0; i < clips; i++) page.EndClip();
@@ -152,6 +163,7 @@ internal static class FilledRegions
                 {
                     var translated = rings.Select(ring => (IReadOnlyList<(double X, double Y)>)ring.Select(p =>
                         (p.X + copy * dx, p.Y + copy * dy)).ToArray()).ToList();
+                    Report(translated);
                     if (fill.Masking) page.FillPolygons(translated, new(1, 1, 1), evenOdd: true);
                     if (grids != null) DrawHatch(translated, grids, color);
                 }
@@ -162,10 +174,11 @@ internal static class FilledRegions
                 foreach (var stroke in fill.Outline ?? [])
                     DrawStroke(stroke);
             }
-
             void DrawStroke(StyledModelLine stroke)
             {
                 if (document.RawData.GraphicsStylePens?.TryGetValue(stroke.StyleId, out var style) != true
+                    || style.CategoryId == (int)BuiltInCategory.OST_InvisibleLines
+                    || hiddenCategories?.Contains(style.CategoryId) == true
                     || style.LinePatternId != -3000010 || style.Color is < 0 or > 0xffffff
                     || document.RawData.PenWidthTable is not { } pens
                     || !PenWidths.TryPenWidth(pens, style.PenNumber, (int)Math.Round(scale), out double width))
@@ -178,11 +191,46 @@ internal static class FilledRegions
             }
         }
 
+        // A line or arc of a detail family, in its own line style, with round ends and joints. A dash pattern runs along
+        // the whole curve.
+        void DrawFamilyCurve(DetailSymbolCurve curve, Func<double[], (double X, double Y)> project)
+        {
+            if (document.RawData.GraphicsStylePens?.TryGetValue(curve.StyleId, out var style) != true
+                || style.CategoryId == (int)BuiltInCategory.OST_InvisibleLines
+                || hiddenCategories?.Contains(style.CategoryId) == true || style.Color is < 0 or > 0xffffff
+                || document.RawData.PenWidthTable is not { } pens
+                || !PenWidths.TryPenWidth(pens, style.PenNumber, (int)Math.Round(scale), out double width))
+                return;
+            double[] dashes = [];
+            if (style.LinePatternId != -3000010
+                && !LinePatterns.TryGetPatternDashes(document, style.LinePatternId, out dashes))
+                return;
+
+            var points = curve.Points.Select(project).ToArray();
+            double length = 0;
+            for (int i = 1; i < points.Length; i++)
+                length += Math.Sqrt(Math.Pow(points[i].X - points[i - 1].X, 2) + Math.Pow(points[i].Y - points[i - 1].Y, 2));
+            EnsureClips();
+            Report([points]);
+            page.DrawRoundDashedPolyline(points, width,
+                dashes.Length == 0 ? dashes : LinePatterns.FitEndpointDashes(length * 72 / 25.4, dashes), Color(style.Color));
+        }
+
+        void Report(IEnumerable<IReadOnlyList<(double X, double Y)>> outlines)
+        {
+            if (drawn == null) return;
+            foreach (var outline in outlines)
+                foreach (var (x, y) in outline)
+                    drawn(x, y);
+        }
+
         void DrawHatch(List<IReadOnlyList<(double X, double Y)>> rings,
             IReadOnlyList<TfBlockDeserializer.PatternGrid> grids, PdfColor color)
         {
             if (grids.Count == 0)
             {
+                // A solid fill of any colour is opaque, also over the views below.
+                page.CoverBelow(rings, evenOdd: true);
                 page.FillPolygons(rings, color, evenOdd: true);
                 return;
             }

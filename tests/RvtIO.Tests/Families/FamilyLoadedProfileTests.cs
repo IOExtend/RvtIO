@@ -276,6 +276,29 @@ public class FamilyLoadedProfileTests
             "unsupported-construct", "profile planes of 50");
     }
 
+    // The host takes the places and relations of a loaded profile, not the ends of its arcs on their circles, and sweeps arcs of
+    // quarters only: an arc of any turn in it is refused as before.
+    [Fact]
+    public void AnArcOfAnyTurnInALoadedProfileIsRefused()
+    {
+        var rounded = RoundedRectangle();
+        // The same corner, from (0.2, 0.15) to (0.1, 0.25), on a circle of radius 0.2 about a centre off both sides.
+        double reach = Math.Sqrt(0.2 * 0.2 - 0.005) / Math.Sqrt(2);
+        double[] centre = [0.15 - reach, 0.2 - reach, 0];
+        var arc = new FamilyArc(centre, [1, 0, 0], [0, 1, 0], 0.2, Math.Atan2(0.15 - centre[1], 0.2 - centre[0]),
+            Math.Atan2(0.25 - centre[1], 0.1 - centre[0]));
+        var chamfered = rounded with
+        {
+            Records = rounded.Records with
+            {
+                Lines = [.. rounded.Records.Lines.Select(line => line.Id == 45 ? line with { Arc = arc } : line)],
+                RadialDimensions = [rounded.Records.RadialDimensions![0] with { Value = 0.2 }],
+            },
+        };
+
+        AssertRefused(Swept(chamfered), "unsupported-construct", "curve 45");
+    }
+
     private static void AssertSameFaces(IReadOnlyList<GeoFace> expected, IReadOnlyList<GeoFace> actual)
     {
         Assert.Equal(expected.Count, actual.Count);

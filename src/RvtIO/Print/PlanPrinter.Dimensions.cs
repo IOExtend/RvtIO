@@ -23,10 +23,12 @@ public static partial class PlanPrinter
                 element.OwnerViewId == viewId && !ViewPhaseVisibility.Hides(data, viewId, element.Id));
     }
 
-    internal static List<PrintedDimension> CollectPlanDimensions(RvtDocument document, int viewId, ViewCropFrame crop)
-        => crop.Right is [1, 0, 0] && crop.Up is [0, 1, 0] ? CollectDimensions(document, viewId) : [];
+    internal static List<PrintedDimension> CollectPlanDimensions(RvtDocument document, int viewId, ViewCropFrame crop,
+        double scale)
+        => crop.Right is [1, 0, 0] && crop.Up is [0, 1, 0] ? CollectDimensions(document, viewId, scale) : [];
 
-    private static List<PrintedDimension> CollectDimensions(RvtDocument document, int viewId, ViewCropFrame? projection = null)
+    private static List<PrintedDimension> CollectDimensions(RvtDocument document, int viewId, double scale,
+        ViewCropFrame? projection = null)
     {
         var data = document.RawData;
         if (PlanDimensionCategoryHidden(data, viewId)
@@ -63,6 +65,12 @@ public static partial class PlanPrinter
                 Direction = d, Origin = Project(saved.Origin, projection),
                 References = saved.References.Select(point => Project(point, projection)).ToArray(),
             };
+            // Where the arrows of a segment would meet, Revit moves them out. That layout is not drawn, so such a
+            // dimension is not one the sheet prints.
+            if (style.ArrowAngle > 0 && dimension.References.Zip(dimension.References.Skip(1)).Any(segment =>
+                    Math.Abs((segment.Second[0] - segment.First[0]) * d[0] + (segment.Second[1] - segment.First[1]) * d[1])
+                        < 4 * style.TickSizeFeet * scale))
+                continue;
             result.Add(new(dimension, style, labels.Select(label => label!).ToArray(), alternateLabels,
                 PlanAnnotationWidth(document, style.LineCategory, 0.1), PlanAnnotationWidth(document, style.TickCategory, 0.5)));
         }
@@ -89,7 +97,7 @@ public static partial class PlanPrinter
     internal static void DrawSectionDimensions(PdfPage page, RvtDocument document, Element view, ViewCropFrame crop,
         double scale, double originX, double originY, double minX, double minY)
     {
-        var dimensions = CollectDimensions(document, view.Id, crop);
+        var dimensions = CollectDimensions(document, view.Id, scale, crop);
         if (dimensions.Count == 0) return;
         bool clip = SheetComposer.BeginViewportAnnotationClip(page, view, crop,
             x => originX + (x - minX) / scale, y => originY + (y - minY) / scale);
@@ -112,18 +120,41 @@ public static partial class PlanPrinter
                 * modelToPaper).ToArray();
             double first = along[0], last = along[^1];
             double extension = style.LineExtensionFeet * FeetToMillimetres;
+            double arrow = style.ArrowAngle > 0 ? style.TickSizeFeet * FeetToMillimetres : 0;
             Line(Math.Min(first, last) - extension, 0, Math.Max(first, last) + extension, 0, lineWidth);
             double tick = style.TickSizeFeet * FeetToMillimetres / 2;
+            if (arrow > 0)
+            {
+                // Open arrows inside each segment, their tips on its two witness lines.
+                double half = arrow * Math.Tan(style.ArrowAngle / 2);
+                for (int i = 0; i + 1 < along.Length; i++)
+                {
+                    double step = arrow * Math.Sign(along[i + 1] - along[i]);
+                    foreach (var (tip, back) in new[] { (along[i], along[i] + step), (along[i + 1], along[i + 1] - step) })
+                    {
+                        Line(tip, 0, back, half, tickWidth);
+                        Line(tip, 0, back, -half, tickWidth);
+                    }
+                }
+            }
             for (int i = 0; i < along.Length; i++)
             {
                 var reference = dimension.References[i];
                 double distance = (-(reference[0] - ox) * dy + (reference[1] - oy) * dx) * modelToPaper;
-                double side = Math.Sign(distance);
                 double gap = (dimension.WitnessGaps?.GetValueOrDefault(i, style.WitnessGapFeet)
                     ?? style.WitnessGapFeet) * FeetToMillimetres;
-                double nearReference = distance - side * gap;
-                if (nearReference * side > 0) Line(along[i], 0, along[i], nearReference, lineWidth);
-                if (side != 0) Line(along[i], 0, along[i], -side * style.WitnessExtensionFeet * FeetToMillimetres, lineWidth);
+                if (Math.Abs(distance) > 1e-6)
+                {
+                    // The witness line starts the gap short of the element and runs its extension past the dimension
+                    // line. An element nearer than the gap puts that start across the line, and the extension with it.
+                    double side = Math.Sign(distance);
+                    double nearReference = distance - side * gap;
+                    bool startsOnTheLine = Math.Abs(nearReference) <= 1e-6;
+                    if (!startsOnTheLine) Line(along[i], 0, along[i], nearReference, lineWidth);
+                    Line(along[i], 0, along[i], -(startsOnTheLine ? side : Math.Sign(nearReference))
+                        * style.WitnessExtensionFeet * FeetToMillimetres, lineWidth);
+                }
+                if (arrow > 0) continue;
                 Line(along[i] - tick, -tick, along[i], 0, tickWidth);
                 Line(along[i], 0, along[i] + tick, tick, tickWidth);
             }
@@ -131,7 +162,7 @@ public static partial class PlanPrinter
             if (page.Owner.Font is not { } font) continue;
             double inkHeight = style.TextHeightFeet * FeetToMillimetres;
             double textHeight = inkHeight / (font.CapHeight > 0 ? (double)font.CapHeight / font.UnitsPerEm : 0.7);
-            if ((dimension.EqualityText != null || alternateLabels != null) && font.CapHeight > 0
+            if (font.CapHeight > 0
                 && SheetComposer.SymbolLabelTextSize(font, inkHeight, style.TextHeightFeet) is > 0 and double roundedSize)
                 textHeight = roundedSize;
             double textGap = style.TextGapFeet * FeetToMillimetres - textHeight * font.Descent / font.UnitsPerEm;
@@ -168,6 +199,13 @@ public static partial class PlanPrinter
 
             void Text(string text, double u, double v)
             {
+                if (style.OpaqueText)
+                {
+                    double half = page.MeasureText(text, textHeight) / 2;
+                    double bottom = v - textSide * 0.225 * textHeight, top = v + textSide * 0.9 * textHeight;
+                    page.FillPolygons([[Position(u - half, bottom), Position(u + half, bottom),
+                        Position(u + half, top), Position(u - half, top)]], new PdfColor(1, 1, 1));
+                }
                 var point = Position(u, v);
                 page.DrawTextRotated(text, point.X, point.Y, textHeight, rotation, PdfTextAlignment.Center);
             }

@@ -93,7 +93,19 @@ internal sealed record FamilyExtrusionRecord(int Id, int SketchId, double Start,
 {
     /// <summary>The material painted over a face, by the tag of the face (<c>GeomMaterialMarker</c>); null when none is.</summary>
     public IReadOnlyDictionary<int, int>? PaintedFaces { get; init; }
+
+    /// <summary>Set for a blend: <c>Loops</c> are then its bottom profile, at <c>Start</c>, and its top one, at <c>End</c>,
+    /// drawn in the sketch <c>SketchId</c> and in another one of the same plane; each one closed loop, the top run from the
+    /// curve the side of the first bottom curve goes to, the way the sides go. A side face is in <c>FaceHistory</c> as
+    /// <c>[3, bottom curve]</c>.</summary>
+    public FamilyBlendRecord? Blend { get; init; }
 }
+
+/// <summary>What a blend has besides an extrusion (<see cref="FamilyExtrusionRecord.Blend"/>): the sketch of its top profile,
+/// whether the file stores its bottom and its top face looking into the solid, and how many facets the file cuts each arc of
+/// either profile into, by its key in <c>ProfileCurves</c> (null, or an arc left out: not stored).</summary>
+internal sealed record FamilyBlendRecord(int TopSketchId, bool BottomInward, bool TopInward,
+    IReadOnlyDictionary<int, int>? ArcFacets = null);
 
 /// <summary>A revolution: its start and end angles (from the sketch plane, about the axis), what the sketch plane follows
 /// (null when nothing), the closed loops of lines and arcs that are its profile (each curve a sketch line, with the way it is

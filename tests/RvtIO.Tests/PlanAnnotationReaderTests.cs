@@ -135,6 +135,47 @@ public class PlanAnnotationReaderTests
     }
 
     [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void Dimension_ReadsWhetherItsTextHidesWhatIsBehindIt(int background, bool opaque)
+    {
+        var state = Dimensions();
+        Int(state, DimensionStyle, "625:m_background", background);
+        var info = new RevitFileInfo();
+
+        ElementBuilder.ReadPlanDimensions(info, state);
+
+        Assert.Equal(opaque, Assert.Single(info.PlanDimensionStyles!).Value.OpaqueText);
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0.5, true)]
+    [InlineData(1, 0, 0.5, false)]
+    [InlineData(0, 1, 0.5, false)]
+    [InlineData(0, 0, 2.0, false)]
+    [InlineData(0, 0, null, false)]
+    public void Dimension_ReadsOpenArrowsWhateverTheInteriorTick(int filled, int closed, double? angle, bool read)
+    {
+        var state = Dimensions();
+        Int(state, DimensionStyle, "174:m_interiorTickMarkStyleId", 51);
+        Int(state, Tick, "2295:m_tickType", 8);
+        Int(state, Tick, "2295:m_arrowFilled", filled);
+        Int(state, Tick, "2295:m_arrowClosed", closed);
+        Parameter(state, Tick, BuiltInParameter.LEADER_ARROW_WIDTH, angle);
+        var info = new RevitFileInfo();
+
+        ElementBuilder.ReadPlanDimensions(info, state);
+
+        if (!read)
+        {
+            Assert.Empty(info.PlanDimensions!);
+            return;
+        }
+        Assert.Single(info.PlanDimensions![(int)View]);
+        Assert.Equal(angle, Assert.Single(info.PlanDimensionStyles!).Value.ArrowAngle);
+    }
+
+    [Theory]
     [InlineData(8, false)]
     [InlineData(12, true)]
     public void Dimension_KeepsLabelPlacementAndWitnessGap(int flags, bool leader)
@@ -468,6 +509,56 @@ public class PlanAnnotationReaderTests
         Assert.Equal(expected, note.SpatialLayout!.RegularArial);
     }
 
+    [Theory]
+    [InlineData("DBViewLegend", 0x2281, 1, 0.5, 0, 0.5)]
+    [InlineData("DBViewLegend", 0x2302, 1, 1, 0, 1)]
+    [InlineData("DBViewAnonDrafting", 0x281, 0, 0.5, 0, 0.5)]
+    [InlineData("DBViewAnonDrafting", 0x881, 0, 0.5, 1, 0.5)]
+    [InlineData("DBViewAnonDrafting", 0x900, 1, 1, 1, 0)]
+    [InlineData("DBViewPlan", 0x2481, 0, 0.5, 0.5, 0.5)]
+    [InlineData("DBViewAnonDrafting", 0x440, 0, 0, 0.5, 0)] // bold, so not the plain drafting layout
+    public void Note_OfAnotherHorizontalFormatIsPlacedFromItsFlags(string viewClass, int flags, int noWrapping,
+        double side, double level, double alignment)
+    {
+        var state = Notes();
+        state.NativeRootClassNames[View] = viewClass;
+        Int(state, Note, "3928:m_flags", flags);
+        Int(state, Note, "3928:m_bNoWrapping", noWrapping);
+        Int(state, NoteStyle, "625:m_bBold", 1);
+
+        var note = Assert.Single(ElementBuilder.ReadPlanNotes(state)[(int)View]);
+
+        Assert.Equal(new RevitFileInfo.NoteAnchor(side, level, alignment), note.Anchor);
+        Assert.True(note.Bold);
+        Assert.Null(note.DraftingLayout);
+        Assert.Null(note.DraftingAnchor);
+    }
+
+    [Theory]
+    [InlineData("DBViewLegend", 0x2281, 1, false)] // italic
+    [InlineData("DBViewLegend", 0x2281, 0, true)] // turned
+    [InlineData("DBViewSchedule", 0x2281, 0, false)]
+    [InlineData("DBViewLegend", 0x2282, 0, false)] // lines aligned against the side
+    [InlineData("DBViewLegend", 0x22C1, 0, false)] // two sides
+    [InlineData("DBViewLegend", 0x2681, 0, false)] // two levels
+    [InlineData("DBViewLegend", 0x3281, 0, false)] // a bit the format does not have
+    public void Note_OfAnotherFormatThatIsNotPlaceableIsLeftOut(string viewClass, int flags, int italic, bool turned)
+    {
+        var state = Notes();
+        state.NativeRootClassNames[View] = viewClass;
+        Int(state, Note, "3928:m_flags", flags);
+        Int(state, NoteStyle, "625:m_bItalic", italic);
+        if (turned)
+        {
+            Real(state, Note, "3928:m_baseVec@0", 0);
+            Real(state, Note, "3928:m_baseVec@1", 1);
+            Real(state, Note, "3928:m_upVec@0", -1);
+            Real(state, Note, "3928:m_upVec@1", 0);
+        }
+
+        Assert.Empty(ElementBuilder.ReadPlanNotes(state));
+    }
+
     [Fact]
     public void Note_SheetReadsCenteredBoldHeading()
     {
@@ -543,6 +634,7 @@ public class PlanAnnotationReaderTests
         Real(state, Marker, "2247:m_pos@0", 1);
         Real(state, Marker, "2247:m_pos@1", 2);
         Int(state, Marker, "2247:m_symbolId", (int)MarkerType);
+        for (int slot = 0; slot < 4; slot++) Int(state, Marker, $"2247:m_arrowIds@{slot}", -1);
         Int(state, Marker, "2247:m_arrowIds@2", (int)MarkerArrow);
         Int(state, MarkerType, "1020:m_elevatnAttrId", (int)MarkerStyle);
         Int(state, MarkerStyle, "2251:m_shape", 1);
@@ -571,8 +663,7 @@ public class PlanAnnotationReaderTests
         ["no_body"] = s => s.NativeParams.Remove(MarkerBody),
         ["body_not_set"] = s => Int(s, MarkerStyle, "2251:m_elevationSymbolId", 0),
         ["no_arrow"] = s => Item(s, Marker).Fields.Remove("2247:m_arrowIds@2"),
-        // A second slot names an arrow too; the first one is complete, so taking it would accept the marker.
-        ["two_arrows"] = s => { Int(s, Marker, "2247:m_arrowIds@0", (int)MarkerArrow); Int(s, MarkerStyle, "2251:m_orderedSubIndices@0", 1); },
+        // A second slot names an arrow that is not there: the marker is not understood as a whole.
         ["second_arrow_unknown"] = s => Int(s, Marker, "2247:m_arrowIds@0", 111),
         ["arrow_missing"] = s => s.NativeParams.Remove(MarkerArrow),
         ["arrow_of_another_marker"] = s => Int(s, MarkerArrow, "2248:m_parentId", 999),
@@ -592,8 +683,31 @@ public class PlanAnnotationReaderTests
     {
         var mark = Assert.Single(ElementBuilder.ReadPlanElevationMarks(Marks()));
 
-        Assert.Equal(new RevitFileInfo.PlanElevationMark((int)Marker, 1, 2, (int)MarkerBody, 0.5, true,
-            (int)MarkerArrow, (int)View, 104, 0.5), mark);
+        Assert.Equal(((int)Marker, 1d, 2d, (int)MarkerBody, 0.5, true),
+            (mark.Id, mark.X, mark.Y, mark.BodyId, mark.ArrowHalfAngle, mark.Filled));
+        Assert.Equal(new RevitFileInfo.PlanElevationArrow(2, (int)MarkerArrow, (int)View, 104, 0.5),
+            Assert.Single(mark.Arrows));
+    }
+
+    [Fact]
+    public void ElevationMark_KeepsEveryPointerInItsSlot()
+    {
+        var state = Marks();
+        Int(state, Marker, "2247:m_arrowIds@0", (int)MarkerArrow);
+        Int(state, MarkerStyle, "2251:m_orderedSubIndices@0", 1);
+
+        var mark = Assert.Single(ElementBuilder.ReadPlanElevationMarks(state));
+
+        Assert.Equal([0, 2], mark.Arrows.Select(arrow => arrow.Slot));
+    }
+
+    [Fact]
+    public void ElevationMark_WithEmptySlotsIsReadWithoutPointers()
+    {
+        var state = Marks();
+        Int(state, Marker, "2247:m_arrowIds@2", -1);
+
+        Assert.Empty(Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).Arrows);
     }
 
     [Fact]
@@ -602,12 +716,13 @@ public class PlanAnnotationReaderTests
         for (int slot = 0; slot < 4; slot++)
         {
             var state = Marks();
-            Item(state, Marker).Fields.Remove("2247:m_arrowIds@2");
+            Int(state, Marker, "2247:m_arrowIds@2", -1);
             Int(state, Marker, $"2247:m_arrowIds@{slot}", (int)MarkerArrow);
             Item(state, MarkerStyle).Fields.Remove("2251:m_orderedSubIndices@2");
             Int(state, MarkerStyle, $"2251:m_orderedSubIndices@{slot}", 1);
 
-            Assert.Equal(104, Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).ArrowSymbolId);
+            var arrow = Assert.Single(Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).Arrows);
+            Assert.Equal((slot, 104), (arrow.Slot, arrow.SymbolId));
         }
     }
 
@@ -628,7 +743,7 @@ public class PlanAnnotationReaderTests
             var state = Marks();
             Real(state, MarkerArrow, "2249:m_coarserScale", scale);
 
-            Assert.Equal(scale, Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).CoarserScale);
+            Assert.Equal(scale, Assert.Single(Assert.Single(ElementBuilder.ReadPlanElevationMarks(state)).Arrows).CoarserScale);
         }
     }
 
@@ -762,6 +877,23 @@ public class PlanAnnotationReaderTests
         var path = Assert.Single(ElementBuilder.ReadPlanStairPaths(state)[(int)View]);
 
         Assert.Equal(new RevitFileInfo.PlanStairPath((int)Path, (int)Stair, 0.008, 0.4, "UP", 0.009, 0.1, 0.2, opaque), path);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void SketchedStairType_IsReadWithTheTextOfItsUpLabel(int background, bool opaque)
+    {
+        var state = PathsWithText();
+        // The sketched stair type carries the same text attributes as a text type, next to its own version field.
+        Int(state, PathTextType, "625:m_background", background);
+        Assert.Empty(ElementBuilder.ReadLegacyStairTextStyles(state));
+        Int(state, PathTextType, "3669:m_stairsAttrVersion", 4);
+
+        var style = Assert.Single(ElementBuilder.ReadLegacyStairTextStyles(state));
+
+        Assert.Equal((int)PathTextType, style.Key);
+        Assert.Equal((0.009, opaque), style.Value);
     }
 
     [Fact]
@@ -1002,5 +1134,206 @@ public class PlanAnnotationReaderTests
         LabelDefects[defect](state);
 
         Assert.Empty(ElementBuilder.BuildSiteContourLabels(state));
+    }
+
+    // Spot coordinates
+
+    private const uint Spot = 1500, SpotStyle = 1510, SpotFont = 1520, SpotArrow = 1530, SpotSymbol = 1540;
+
+    private static ParsingState Spots()
+    {
+        var state = new ParsingState();
+        var spot = Item(state, Spot);
+        spot.SpotPoint = [10, 20, 0];
+        spot.SpotValues = [0, 42, 9];
+        foreach (var (key, value) in new (string, int)[]
+        {
+            ("m_id", (int)Spot), ("m_ownerDBViewId", (int)View), ("m_styleSymbolId", (int)SpotStyle), ("160:m_flags", 12),
+            ("160:m_useEqualityFormula", 0), ("160:m_showLabelGP", 0), ("m_displayElevation", 0),
+            ("3657:m_leader", 1), ("3657:m_leaderLine", 1), ("3657:m_bendLeader", 1),
+        }) Int(state, Spot, key, value);
+        foreach (var (key, value) in new (string, double)[]
+        {
+            ("3657:m_bendOrPosPtOffset@0", 3), ("3657:m_bendOrPosPtOffset@1", 2), ("3657:m_bendOrPosPtOffset@2", 0),
+            ("3657:m_bendOffsetOriented@0", 0), ("3657:m_bendOffsetOriented@1", 0), ("3657:m_horizLeaderLength", 6),
+        }) Real(state, Spot, key, value);
+        foreach (var (key, value) in new (string, int)[]
+        {
+            ("174:m_dimensionStyleType", 5), ("174:m_textAlignment", 1), ("174:linearFormatUsesDefault", 1),
+            ("174:m_alternateUnits", 0),
+            ("173:m_seTopValue", 1), ("173:m_seBotValue", 2), ("173:m_seIndType", 0), ("173:m_seTextLoc", 0),
+            ("173:m_seTextOrientation", 0), ("173:m_seIncludeElevation", 0), ("173:m_seVerticalFlip", 0),
+            ("173:m_seRotateWithComponent", 0), ("625:m_bBold", 0), ("625:m_bItalic", 0), ("625:m_bUnderline", 0),
+            ("625:m_background", 0), ("625:m_fontId", (int)SpotFont), ("625:m_categoryId", 60),
+            ("174:m_arrowHeadStyleId", (int)SpotArrow),
+        }) Int(state, SpotStyle, key, value);
+        Text(state, SpotStyle, "173:m_seIndNS", "N");
+        Text(state, SpotStyle, "173:m_seIndEW", "E");
+        Real(state, SpotStyle, "173:m_seHorizOffset", 0.02);
+        Parameter(state, SpotStyle, BuiltInParameter.TEXT_DIST_TO_LINE, 0.005);
+        Parameter(state, SpotStyle, BuiltInParameter.TEXT_WIDTH_SCALE, 1);
+        Item(state, SpotStyle).ElementIds.Add(((int)BuiltInParameter.SPOT_ELEV_SYMBOL, (int)SpotSymbol));
+        Real(state, SpotFont, "1923:m_size", 0.008);
+        Text(state, SpotFont, "1923:m_name", "Arial");
+        Int(state, SpotArrow, "2295:m_tickType", 8);
+        Int(state, SpotArrow, "2295:m_arrowFilled", 1);
+        Parameter(state, SpotArrow, BuiltInParameter.ARROW_SIZE, 0.005);
+        Parameter(state, SpotArrow, BuiltInParameter.LEADER_ARROW_WIDTH, 0.35);
+        state.DetailGraphicsByElement[SpotSymbol] = new(null, null,
+            SymbolLines: [new([[0, 0, 0], [0.05, 0, 0]], 70)],
+            SymbolFills: [new([[[0, 0, 0], [0, -0.006, 0], [0.006, 0, 0]]], 80, 71, 0)]);
+        return state;
+    }
+
+    private static readonly Dictionary<string, Action<ParsingState>> SpotDefects = new()
+    {
+        ["no_point"] = s => Item(s, Spot).SpotPoint = null,
+        ["no_values"] = s => Item(s, Spot).SpotValues = null,
+        ["two_values"] = s => Item(s, Spot).SpotValues = [42, 9],
+        ["value_not_a_number"] = s => Item(s, Spot).SpotValues = [0, double.NaN, 9],
+        ["point_far"] = s => Item(s, Spot).SpotPoint = [2_000_000, 0, 0],
+        ["other_id"] = s => Int(s, Spot, "m_id", 11),
+        ["no_view"] = s => Int(s, Spot, "m_ownerDBViewId", 0),
+        ["no_style"] = s => Int(s, Spot, "m_styleSymbolId", 0),
+        ["flags"] = s => Int(s, Spot, "160:m_flags", 8),
+        ["equality_formula"] = s => Int(s, Spot, "160:m_useEqualityFormula", 1),
+        ["label"] = s => Int(s, Spot, "160:m_showLabelGP", 1),
+        ["multi_reference"] = s => Int(s, Spot, "159:m_multiReferenceAnnotationId", 5),
+        ["cells"] = s => Item(s, Spot).CellClasses = [1],
+        ["elevation_shown"] = s => Int(s, Spot, "m_displayElevation", 1),
+        ["no_leader"] = s => Int(s, Spot, "3657:m_leader", 0),
+        ["no_leader_line"] = s => Int(s, Spot, "3657:m_leaderLine", 0),
+        ["straight_leader"] = s => Int(s, Spot, "3657:m_bendLeader", 0),
+        ["oriented_bend"] = s => Real(s, Spot, "3657:m_bendOffsetOriented@0", 0.1),
+        ["no_shoulder"] = s => Real(s, Spot, "3657:m_horizLeaderLength", 0),
+        ["shoulder_to_the_left"] = s => Real(s, Spot, "3657:m_bendOrPosPtOffset@0", -3),
+        ["bend_out_of_plane"] = s => Real(s, Spot, "3657:m_bendOrPosPtOffset@2", 1),
+        ["style_missing"] = s => s.NativeParams.Remove(SpotStyle),
+        ["style_type"] = s => Int(s, SpotStyle, "174:m_dimensionStyleType", 4),
+        ["style_alignment"] = s => Int(s, SpotStyle, "174:m_textAlignment", 2),
+        ["style_own_format"] = s => Int(s, SpotStyle, "174:linearFormatUsesDefault", 0),
+        ["style_alternate_units"] = s => Int(s, SpotStyle, "174:m_alternateUnits", 1),
+        ["style_prefix"] = s => Text(s, SpotStyle, "174:m_prefix", "~"),
+        ["style_suffix"] = s => Text(s, SpotStyle, "174:m_suffix", "m"),
+        ["east_on_top"] = s => Int(s, SpotStyle, "173:m_seTopValue", 2),
+        ["north_below"] = s => Int(s, SpotStyle, "173:m_seBotValue", 1),
+        ["indicator_after"] = s => Int(s, SpotStyle, "173:m_seIndType", 1),
+        ["text_below"] = s => Int(s, SpotStyle, "173:m_seTextLoc", 1),
+        ["text_along_leader"] = s => Int(s, SpotStyle, "173:m_seTextOrientation", 1),
+        ["elevation_included"] = s => Int(s, SpotStyle, "173:m_seIncludeElevation", 1),
+        ["flipped"] = s => Int(s, SpotStyle, "173:m_seVerticalFlip", 1),
+        ["rotating"] = s => Int(s, SpotStyle, "173:m_seRotateWithComponent", 1),
+        ["bold"] = s => Int(s, SpotStyle, "625:m_bBold", 1),
+        ["no_north_indicator"] = s => Text(s, SpotStyle, "173:m_seIndNS", " "),
+        ["two_line_indicator"] = s => Text(s, SpotStyle, "173:m_seIndEW", "E\nX"),
+        ["no_offset"] = s => Item(s, SpotStyle).DoubleFields.Remove("173:m_seHorizOffset"),
+        ["background_unknown"] = s => Int(s, SpotStyle, "625:m_background", 2),
+        ["text_gap_missing"] = s => Parameter(s, SpotStyle, BuiltInParameter.TEXT_DIST_TO_LINE, null),
+        ["text_widened"] = s => Parameter(s, SpotStyle, BuiltInParameter.TEXT_WIDTH_SCALE, 1.2),
+        ["no_symbol"] = s => Item(s, SpotStyle).ElementIds = new(),
+        ["symbol_without_lines"] = s => s.DetailGraphicsByElement[SpotSymbol] = new(null, null),
+        ["font_missing"] = s => s.NativeParams.Remove(SpotFont),
+        ["text_height_foot"] = s => Real(s, SpotFont, "1923:m_size", 1),
+        ["arrow_missing"] = s => s.NativeParams.Remove(SpotArrow),
+        ["arrow_open"] = s => Int(s, SpotArrow, "2295:m_arrowFilled", 0),
+        ["tick"] = s => Int(s, SpotArrow, "2295:m_tickType", 0),
+        ["arrow_size_missing"] = s => Parameter(s, SpotArrow, BuiltInParameter.ARROW_SIZE, null),
+        ["arrow_straight"] = s => Parameter(s, SpotArrow, BuiltInParameter.LEADER_ARROW_WIDTH, Math.PI),
+    };
+
+    public static IEnumerable<object[]> SpotDefectNames => Names(SpotDefects.Keys);
+
+    [Fact]
+    public void SpotCoordinate_IsReadWithItsValuesSymbolAndType()
+    {
+        var info = new RevitFileInfo();
+
+        RvtFileReader.ReadSpotCoordinates(info, Spots());
+
+        var spot = Assert.Single(Assert.Single(info.SpotCoordinates!, entry => entry.Key == (int)View).Value);
+        Assert.Equal((int)Spot, spot.ElementId);
+        Assert.Equal(new double[] { 10, 20, 0 }, spot.Point);
+        Assert.Equal(new double[] { 13, 22, 0 }, spot.Bend);
+        Assert.Equal((6d, 9d, 42d), (spot.ShoulderLength, spot.North, spot.East));
+        var style = spot.Style;
+        Assert.Equal((0.008, 0.005, 0.02, "N", "E", true, true, 60, 0.005, 0.35),
+            (style.TextHeightFeet, style.TextGapFeet, style.TextOffsetFeet, style.NorthIndicator, style.EastIndicator,
+                style.OpaqueText, style.RegularArial, style.LineCategory, style.ArrowSizeFeet, style.ArrowAngle));
+        Assert.Equal(70, Assert.Single(style.SymbolCurves).StyleId);
+        Assert.Equal(80, Assert.Single(style.SymbolFills).PatternId);
+    }
+
+    [Theory]
+    [InlineData(1, false, "Arial")]
+    [InlineData(0, true, "Times New Roman")]
+    public void SpotCoordinate_ReadsItsTextBackgroundAndFace(int background, bool opaque, string face)
+    {
+        var state = Spots();
+        Int(state, SpotStyle, "625:m_background", background);
+        Text(state, SpotFont, "1923:m_name", face);
+        var info = new RevitFileInfo();
+
+        RvtFileReader.ReadSpotCoordinates(info, state);
+
+        var style = Assert.Single(Assert.Single(info.SpotCoordinates!).Value).Style;
+        Assert.Equal((opaque, face == "Arial"), (style.OpaqueText, style.RegularArial));
+    }
+
+    [Theory]
+    [MemberData(nameof(SpotDefectNames))]
+    public void SpotCoordinate_OutsideTheSupportedLayoutIsLeftOut(string defect)
+    {
+        var state = Spots();
+        SpotDefects[defect](state);
+        var info = new RevitFileInfo();
+
+        RvtFileReader.ReadSpotCoordinates(info, state);
+
+        Assert.Null(info.SpotCoordinates);
+    }
+
+    // The spot coordinate of the structural sample's framing plan, read from the file's own bytes: the one point it refers
+    // to, the values it keeps for that point (an elevation, then east, then north) and the symbol of its type with its
+    // lines and filled quarters.
+    [SkippableFact]
+    public void SpotCoordinate_IsReadFromTheStructuralSample()
+    {
+        const string file = "rst_basic_sample_project.rvt";
+        var info = new RvtFileReader().Read(TestFiles.TryFindRelative(System.IO.Path.Combine("2022", file))
+            ?? TestFiles.Find(file));
+
+        AssertTheStructuralSampleSpot(info, fills: 2);
+    }
+
+    /// <summary>The structural sample saved by a later release gives the spot coordinate of the Revit 2022 file (N 2799, E 13062 on
+    /// sheet S101). It is read in the Revit 2022 layout (<see cref="RvtReaderOptions.R22Layout"/>), the only reading of such a file
+    /// that decodes the graphics of the spot type's symbol. The two filled faces of that symbol are not compared for Revit 2026:
+    /// it saves them with GFilling.m_flags 0 where the earlier releases save 4, and a filled face of an annotation symbol is read
+    /// with 4 only.</summary>
+    [SkippableTheory]
+    [InlineData("2024", 2)]
+    [InlineData("2026", null)]
+    public void SpotCoordinate_IsReadFromTheStructuralSampleOfALaterRelease(string release, int? fills)
+    {
+        var info = new RvtFileReader(new RvtReaderOptions { R22Layout = true })
+            .Read(TestFiles.FindRelative(System.IO.Path.Combine(release, "rstbasicsampleproject.rvt")));
+
+        AssertTheStructuralSampleSpot(info, fills);
+    }
+
+    private static void AssertTheStructuralSampleSpot(RevitFileInfo info, int? fills)
+    {
+        var spot = Assert.Single(Assert.Single(info.SpotCoordinates!, entry => entry.Key == 245443).Value);
+        Assert.Equal(1049923, spot.ElementId);
+        Assert.Equal([42.854106, 9.181985, 0], spot.Point.Select(value => Math.Round(value, 6)));
+        Assert.Equal([46.310463, 12.056671, 0], spot.Bend.Select(value => Math.Round(value, 6)));
+        Assert.Equal(6.501571, spot.ShoulderLength, 6);
+        // Revit prints them on the sheet as N 2799 and E 13062 in millimetres.
+        Assert.Equal((2799d, 13062d), (Math.Round(spot.North * 304.8), Math.Round(spot.East * 304.8)));
+        var style = spot.Style;
+        Assert.Equal(("N", "E", true), (style.NorthIndicator, style.EastIndicator, style.OpaqueText));
+        Assert.Equal(1 / 48d, style.TextOffsetFeet, 9);
+        Assert.Equal(3, style.SymbolCurves.Count);
+        if (fills is int count) Assert.Equal(count, style.SymbolFills.Count);
     }
 }

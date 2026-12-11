@@ -10,8 +10,9 @@ public static partial class PlanPrinter
         IReadOnlyList<(double X, double Y)> line, (double X0, double Y0, double X1, double Y1)? frame, double pen)
     {
         // Filled head and tail with parallel terminal legs in an axis-aligned plan.
+        var section = document.GetElement(sectionId);
         if (document.GetElement(planId)?.ViewCrop is not { Right: [1, 0, 0], Up: [0, 1, 0] }
-            || document.GetElement(sectionId) is not { ViewDirection: [var dx, var dy, 0] }
+            || (section?.ViewDirection ?? section?.ViewCrop?.Look) is not [var dx, var dy, 0]
             || ViewPhaseVisibility.Hides(document.RawData, planId, sectionId))
             return false;
 

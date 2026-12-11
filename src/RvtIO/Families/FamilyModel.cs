@@ -34,6 +34,15 @@ internal readonly record struct FamilyArcSegment(int CenterU, int CenterV, int R
     int Facets);
 
 /// <summary>
+/// An end (<c>U</c>, <c>V</c>) of an arc that is no quarter turn on the axes through its centre, in the two axes that follow the
+/// axis of its plane: it lies on the circle about (<c>CenterU</c>, <c>CenterV</c>) of the radius <c>Radius</c>. With an
+/// <c>Angle</c> (in radians, from U towards V) the sketch holds it at that angle, and it is the centre plus the radius that way.
+/// Without one it is where the circle meets what the other relations hold of it: one coordinate gives the other, on the side of
+/// the centre the end is saved on. <c>SourceElementId</c> is the arc.
+/// </summary>
+internal readonly record struct FamilyArcEnd(int U, int V, int CenterU, int CenterV, int Radius, double? Angle, int SourceElementId);
+
+/// <summary>
 /// An extrusion of closed loops along <c>Axis</c> (0, 1 or 2 for X, Y or Z), from the variable <c>Start</c> to the
 /// variable <c>End</c>. <c>Arcs[loop][i]</c> is set when the segment of that loop that starts at its corner i is an arc;
 /// without arcs it is null.
@@ -45,7 +54,19 @@ internal sealed record FamilyExtrusion(int ElementId, IReadOnlyList<IReadOnlyLis
     /// <summary>The faces painted over the material that <c>MaterialParameterId</c> gives; null when no parameter gives one or
     /// no face is painted.</summary>
     public IReadOnlyDictionary<FamilyFaceKey, int>? Paint { get; init; }
+
+    /// <summary>The profile at <c>End</c> of a blend, whose one loop is then the profile at <c>Start</c>; null for an
+    /// extrusion, which has the same profile at both ends.</summary>
+    public FamilyBlend? Blend { get; init; }
 }
+
+/// <summary>
+/// The end profile of a blend (<see cref="FamilyExtrusion.Blend"/>): one closed loop, with its arcs as <c>Arcs</c> of an
+/// extrusion has them, whose segment i side faces join to segment i of the loop at the start: a line to a line, an arc to an arc
+/// of as many quarters, each with facets of its own. Each end face looks into the solid or out of it as the file stores it.
+/// </summary>
+internal sealed record FamilyBlend(IReadOnlyList<FamilyVertex> Loop, IReadOnlyList<FamilyArcSegment?>? Arcs, bool StartInward,
+    bool EndInward);
 
 /// <summary>
 /// A whole turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
@@ -136,6 +157,9 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     public IReadOnlyList<FamilyCombination> Combinations { get; init; } = [];
 
     public IReadOnlyList<FamilyPlacement> Placements { get; init; } = [];
+
+    /// <summary>The ends of arcs that lie on their circles where the relations alone do not put them (see <see cref="FamilyArcEnd"/>).</summary>
+    public IReadOnlyList<FamilyArcEnd> ArcEnds { get; init; } = [];
 
     /// <summary>The forms no type draws that relations name (voids, forms not shown at the Fine detail level): their variables
     /// take part in the relations, and nothing but the saved state looks at them.</summary>

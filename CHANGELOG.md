@@ -8,6 +8,163 @@ API between minor releases.
 
 ### Added
 
+- Print the title block labels that show several parameters, such as a project name over its address, with each
+  parameter in its saved order, prefix, suffix, spaces and line break. Only the first parameter printed before. A
+  parameter without a value is left out with its prefix and suffix. The line break saved with a parameter starts a new
+  line only when both that parameter and the one before it print; this rule was not compared with Revit.
+  Title block labels also print the text a sheet or the project information stores for parameters that printed nothing
+  before: Designed By, Approved By, Sheet Issue Date, Project Address, Project Status, Author, Building Name,
+  Organization Name and Description, and project or shared text parameters. Numbers, lengths, yes/no values and the
+  current revision fields of a sheet are still left out: they need Revit's formatting or the revisions of the clouds
+  on the sheet.
+- Print the parts of ducts, pipes, their fittings, accessories and air terminals that another of them hides as hidden
+  lines in a section or elevation of a mechanical, electrical or plumbing discipline that shows hidden lines, in the
+  Hidden Line style or Shaded with edges, with the line style of Mechanical Settings (Hidden Line), as Revit does. They
+  were left out. The reader takes these settings
+  from the file (`MEPHiddenLineSettingsElem`). Where anything else hides such a part, it stays hidden. Where such a
+  part passes from sight behind the outline of another duct or pipe, the hidden line stops the inside gap of the
+  settings short of that outline and the visible line the outside gap, as Revit does. The end face a section cuts
+  through a duct hides what is behind it without a hidden line, as Revit does. In a Medium or Fine section the rise
+  or drop symbol of a duct seen end on behind an air terminal or another duct or pipe is a hidden line too; it was
+  left out. The hidden facet edges of round bodies, the single-line gap and hidden lines in plans, other than under
+  the rise or drop symbol of a shaded Coarse plan, are not drawn yet.
+- Print the pipes, pipe fittings and flexible ducts of a Fine Hidden Line mechanical or electrical section by their
+  silhouettes, as Revit does, with the parts that a duct or pipe in front hides as hidden lines. Only their centre
+  lines were drawn: the file saves their round surfaces as patches without a mesh, and these were left out.
+- Print the rise or drop symbol of an upright duct on a Coarse mechanical plan: the outline of its top face with the
+  slash, backslash or cross of its system type, in the pen and line pattern of the Rise / Drop subcategory of ducts
+  where the cut plane passes through it and of the Drop subcategory where it lies wholly under or over the cut plane.
+  It was left out. In a plan saved with the Shading style and ambient light alone, the top face is filled with the grey
+  of a face with no material, and the parts of lower duct and pipe traces under it are hidden, drawn in the hidden-line
+  style of Mechanical Settings without gaps where the view shows hidden lines, as Revit does. Mechanical equipment in
+  such a plan takes the same grey instead of a darker one. A top that has a material still hides those parts but is
+  not filled yet, and the top in other plan styles is not filled or opaque yet.
+- Print spot coordinates on plans: the symbol of their type at the end of the shoulder, the leader with its filled
+  arrowhead, and the north and east values Revit saved, each after its indicator. They were left out. A spot
+  coordinate whose shoulder runs to the left, or whose text shows an elevation, lies below the shoulder or turns with
+  the leader, is still left out.
+- The types of a family compute an arc of an extrusion or revolution profile that turns no whole quarters, such as a
+  chamfer or a segment of a circle cut by lines. An end the sketch holds at its angle stays at that angle from the
+  centre. Any other end is where the circle meets the line or plane that holds it, on the side of the centre where the
+  file has it. A type whose line misses the circle is refused as inconsistent. A type whose saved end touches the circle
+  where the line meets it, so the end has no side to go to, is refused as underdetermined. The page computes the same.
+  Arcs of blends and sweeps still need whole quarter turns.
+- The types of a family compute a blend (`BlendElem`) whose two profiles are on parallel sketch planes and have as many
+  curves each, a line joined to a line and an arc to an arc of as many quarter turns, as the file pairs them: the
+  profile at its start, the one at its end, and its offsets (`BLEND_START_PARAM`, `BLEND_END_PARAM`) follow the
+  relations of the family like those of an extrusion, and its end faces look into the solid or out of it as the file
+  stores them (a void blend is stored inside out, its end faces too). Each arc is cut into the facets the file has for
+  it, which may differ between the two ends; a side face then runs from each point where a facet of either end begins to
+  the next one, a point that is no corner of its own end lying on the facet there. The page computes the same. A blend
+  whose profiles have different numbers of curves, or vertex connections of their own, is refused as before.
+- Close the ducts and other solids of categories Revit never cuts where the section box of a saved 3D view cuts through
+  them. Their ends printed open before.
+- Print legend components that show a flat symbol, with their lines and filled arrowheads, such as the diffusers of a
+  mechanical legend. Legend components were left out. One that shows a three-dimensional body is still left out.
+- Print horizontal text notes whose anchor or alignment was not supported before, such as a centered title under a
+  detail or the heading of a legend. They were left out. Spaces at the start of a note line now count toward its
+  wrapping width.
+- Print the annotation symbols of electrical devices on floor plans, such as switches, sensors and receptacles, with
+  their letters. The devices were missing their symbols before.
+- Start wires from the point of a device symbol that is saved with them. They ran to the centre of the device before.
+- Draw the arrows that point from wires toward their panel, one for each circuit a wire carries, with the project's
+  home run arrowhead. Wires printed without arrows before.
+- Print the saved tags of home runs with the numbers of their circuits.
+- Print the web lines of open web joists in Medium detail elevations and sections. Only the chords printed before.
+- Print the rails of railings that run along a curve in sections and elevations. Their lines were missing before.
+- Print the single-line symbols of pipe reducers and of tees on risers in Medium electrical plans. Both were missing
+  before.
+- Read pipe elbows whose family draws an end mark in two halves, so that Medium electrical and Coarse mechanical plans
+  print their symbol.
+- Print the "DOWN" label of a sketched stair on the plan of the level it arrives at. Only the "UP" label printed
+  before.
+- Print the lines of horizontal curtain mullions below the cut whose profile has a groove for the glass. Plans left
+  them out because such a mullion has two top faces.
+- Print the saved symbols of doors whose family splits them by view detail level. A curtain wall with such a door
+  printed as one long wall outline without the door.
+- Fade saved door symbols and window plan lines in Hidden Line mechanical and electrical plans, like the rest of the
+  architecture. They printed black before.
+- Print elevation markers that open several views, and those that open none. Both were missing before.
+- Mark the end of a rectangular duct seen end on in a section with the symbol of its system type, a cross or a slash,
+  and fill it like other faces. Medium and Fine sections left cut duct and cable tray ends white, did not mark the ducts
+  beyond the section and cut away the near side of a duct running along it.
+- Place the labels of a turned elevation marker on the sides it was turned to, and take the sheet and detail number
+  of an elevation from its viewport on a sheet. A placed view could show a dash before.
+- Draw the edges where the section box of a saved 3D view cuts a flat face. Ducts and other elements cut by the box
+  ended without a line before.
+- Fill the arrowheads of text note leaders whose type names a filled arrow. They printed as two open strokes before.
+- Print generic annotation symbols of drafting viewports, such as weld symbols, with the lines their type shows, their
+  leaders and filled arrowheads.
+- Print the filled regions and detail components of drafting and legend viewports, in the draw order the view stores, so
+  that masking regions hide the lines under them.
+- End every printed line with a round cap, as Revit's PDF export does: line ends and corners close, and the short strokes
+  of a hatch read as dots of the right size.
+- Draw the center lines of pipes in Fine sections and elevations in their saved line style, and a cross on a pipe seen
+  end-on, as long each way as its nominal diameter. A shaded view prints the line over a pipe as a hairline.
+- Print the cut pattern of a footing's material in a Coarse detail section too.
+- Leave out the runs, landings, stringers and rails of a stair or railing that the view hides.
+- Leave supports, loads and other analytical model elements out of a view that does not show analytical model
+  categories.
+- Leave the pipe and duct symbols out of a view that does not display the model.
+- Draw conduits and their bends as single lines in Coarse electrical sections and elevations, with the drop symbol on a
+  conduit that runs away from the view out of a bend; a junction box keeps its body.
+- Draw cable trays and their fittings as single lines in the same views, and mark a conduit or tray seen end-on where
+  it turns at a fitting with the saved drop or rise symbol (a circle or a cross).
+- Outline round piles, hollow columns and rods in Realistic 3D views with edges.
+- Print the edges of faces in saved 3D views at their full pen width: half on the face and half over what lies behind
+  it. They printed at about half the width before.
+- Outline the sloped frame of a ceiling diffuser, and other flat faces of building services seen at a steep angle, in
+  elevations and sections.
+- Print what a Fine structural plan with hidden lines shows of the storey under it: the surface patterns of its floors,
+  the tops of its walls, the foundations and round piles down to the view depth (dashed where something stands over
+  them) and the columns that nothing covers.
+- Print the cable trays and tray fittings of a Medium electrical plan as the outlines of the bodies they have at that
+  detail level.
+- Print the floor surface patterns of a wireframe plan that shows surface patterns, also under higher floors.
+- Print the ends of framing members in elevations and sections: the sections of thin-walled members such as purlins, the
+  web lines of joists and the heavier pen of their chords.
+- Print a level with a moved head and a model extent in a section at 1:50 or finer from the edge of the cropped view,
+  like the other levels.
+- Put the grid heads of a section at 1:50 or finer with an annotation crop at the same distance from the cropped view as
+  the level heads, not at the annotation crop.
+- End the line of a section that runs past an edge of a section view one inch of paper outside that edge, and keep the
+  ends of a section line that were moved in the view.
+- Print the lines that structural columns and cut back or joined framing members draw for their hidden webs and flanges
+  in elevations and sections, each ending where its own side of the member ends, and leave out those of a line
+  subcategory the view hides.
+- Print the hidden web lines of framing members on Fine plans, and in a wireframe plan that shows surface patterns
+  also the web seen through the top of the member.
+- Print the hidden web lines of the columns of a Medium or Fine graphical column schedule, and fill a column of a flat
+  color schedule with the solid surface pattern of its material rather than with the shading color under it.
+- Print a steel column of a Coarse graphical column schedule as its stick symbol when its family takes the symbol from
+  the project.
+- Print the area reinforcement of a wall divided into parts in a wireframe plan: the horizontal bars in the view range
+  and the sections of the upright bars that the cut plane crosses, also where the view hides the Parts category.
+- Cross the end of a cable tray that a Medium or Fine section cuts, in the line style and color of its rise symbol.
+- Print the lines drawn in section, detail and elevation views with their own line styles, so wide, medium and dashed
+  lines keep their weight and pattern, and leave invisible lines out.
+- Print the ground line along the face of a slab edge in detail views, where a building pad digs the soil.
+- Cover the soil with the cut shapes of slab edges and beams in sections, and fill them with the cut pattern of their
+  material in Fine sections at 1:100 and coarser.
+- Print railings, stairs, doors, windows, ceilings, roofs and generic models in halftone in unshaded engineering
+  sections, like the walls and floors, with the cut patterns of their layers, and hide what stands behind a cut floor
+  there, openings in the floor or not.
+- Keep the surface pattern of a wall that runs at an angle to an elevation: its far side no longer paints over the
+  side towards the view.
+- Keep the edges of a round duct, pipe or fixture that its own facets used to hide in a section or elevation, such as
+  the ribs of a flexible duct and the end of a wall light.
+- Fade the generic models of a shaded electrical section or elevation with the rest of the building, instead of drawing
+  them in black over a gray fill.
+- Put the diagonals on a rectangular duct that a Medium or Fine section cuts.
+- Draw both sides of an upright round post of a generic model family in sections and details, also when the family
+  models the post along one of its other axes and stands it up with the placement.
+- Give the text of a dimension type with an opaque background a white box, so that lines behind it do not show through,
+  and set every dimension label in whole half points.
+- Set the "UP" label of a sketched stair in the text of its stair type: its height, its place above the foot of the
+  stair and whether it hides what is behind it.
+- Print the "UP" label of a stair that was dragged from its default place in a plan, at the saved position; it was
+  left out before.
+- Hide the floor pattern under the cut flight of a stair with stringers that turns higher up, as for a straight stair.
 - Read a file with less in managed memory: `RvtReaderOptions.CreatePartitionScratch` and
   `RvtSceneOptions.CreatePartitionScratch` give the read a stream for the inflated partitions and other intermediate data,
   and `RvtSceneReader.ReadStream(stream, options, triangleScratch)` keeps the triangle buffers of a scene in a stream as
@@ -17,6 +174,127 @@ API between minor releases.
   first partial scene. `RvtSceneOptions.MeshProgress` and `RvtReadProgress.GeometryBlocks` report finer progress.
 - Let a host that runs the library in a browser inflate partitions and decode parameters in its own workers, with the
   `Browser*` members of `RvtFileReader` and `DecodeBrowserParameterBatch`.
+- Report the number of elements of the element table in `RvtReadProgress.Elements`, with a second `metadata` update as
+  soon as the table is read, so that a host can size its memory for the read before the heavy phases begin.
+
+### Changed
+
+- A file with several partition streams has each stream read and inflated once. The census that finds the current copy
+  of an element several streams hold was a walk of its own over every stream before the streams were cut; it is now
+  taken from the cut streams, and the copies that are not current are removed after it. The chunks, records and routes
+  are the same. On a synthetic file of three partitions (74 MB stored, 135 MB inflated) the partition step took about
+  half the time, allocated about a third less and had a lower peak working set.
+- A material that a parameter gives a combination of forms no longer refuses the types of a family when only the voids
+  of the combination do not take it: a void shows no material, and the faces it cuts are of the solid they cut. A
+  visibility is still taken only when every member takes it too.
+- The types of a family read the structural material (`STRUCTURAL_MATERIAL_PARAM`) of each type as an element id; it was
+  read without a value, and the types whose forms take it were refused as `underdetermined`.
+- The compact JSON of a file of a release other than Revit 2022 measures the saved geometry by the class schema of the
+  file in its second read, instead of reading the file converted to the Revit 2022 layout. `rvtio` with several outputs
+  takes these measures from the same second read, instead of from the model of its IFC read. Some curve elements that
+  the converted read did not measure, such as ellipses of a sketch, now have a Length.
+- A family file whose family element cannot be determined now draws its authored bodies, which have no project phase.
+- Note the rare facts of a parameter record kept in scratch (view display style, section type, plan annotations, family
+  document membership and the like) when it is stored. The passes that look for them in every record of the file decode
+  only the records that can have them, and read the same result.
+- Let the browser geometry workers decode the blocks that carry a deferred quantity view (door and window hidden variants)
+  and the blocks above one packet of 1 MiB, up to 8 MiB, which the main thread decoded alone while the workers waited.
+  The reader makes the quantity view again, lazily, from the same block, so the geometry is the same.
+- Leave out the SHA-256 digests of the wall records of a single-partition file when the read is a scene read. Only the export
+  keeps the provenance that they confirm; the scene is the same, and such a file unpacks sooner in the browser.
+- Read the stored parameter records and the stored geometry records of up to 256 KiB into a buffer of the thread instead
+  of a new array each, and keep them out of the chunk cache. The large arrays that these reads made set off a full
+  collection of the heap every few dozen megabytes, so a large model now reads sooner in the browser.
+- Share up to 65 536 parameter definitions among the parameter records kept in scratch, instead of 4 096. A large model
+  can have several times as many, and each definition past the table wrote its names into every record that holds it
+  and read them back as new strings, so the browser spent much of its post-processing on those strings.
+- Copy the parameters of an element kept in scratch into its list in one step when the list is first asked for, instead
+  of adding them one by one to a growing list.
+- Keep the geometry blocks, from which the placed faces of instances are built on demand, as their encoded bytes when the
+  read has them in its scratch, instead of decoded. A large Revit 2022 file read for a scene in the browser held a great
+  many decoded objects for these faces, which the scene does not read, and every full collection of the heap went
+  through them. The faces are the same when they are read.
+- Hold one instance of each format option that the units elements of a model hold, instead of a copy in each. A model
+  with many loaded families holds much the same options in the units element of every family.
+- Hold the stored fields that the parameter-list rules read as one array of numbers in each element, instead of a
+  dictionary of its own. A large model kept one of these dictionaries in many of its elements after it was read, and every
+  full collection of the heap in the browser went through them. The fields and their values are the same.
+- Keep the references of the elements of a scene read as they are stored while the read follows them. Two passes read
+  them through the editable list, which replaced the compact array of every element with a list for the rest of the read
+  and brought the long lists kept in scratch back into memory. The references are the same.
+- Keep the fields that only views, annotations, plan graphics, reinforcement, materials, wall and floor types, families
+  and a few other kinds of elements carry in objects of their own, which an element holds only when it carries one of
+  them. Every element had room for all of them, about half of its size. The fields and their values are the same.
+
+### Fixed
+
+- Print text at Revit's size where Liberation Sans or Arimo stands in for Arial (Linux): their own cap height made every
+  title block and annotation text about 4% larger and wider than Revit's. They now use the cap height of Arial when a
+  stored cap height becomes a font size.
+- Draw a family of a category Revit never cuts whole in a Fine section of an electrical view with shading and edges,
+  as the reference does, such as a rooftop fan the section passes through: its near side was cut away, which showed
+  the inside of the fan. Its outline is now drawn around all of it, and the facets of its round faces join without
+  lines except where the round turns away from the view, also where the file winds one half of a round the other way
+  round.
+- Keep a section, elevation or 3D view of a sheet from erasing the view it reaches onto, such as a column detail over
+  an uncropped plan. The white with which it hides its own lines removed parts of the earlier view. Such a view is now
+  written as a transparency group that darkens the page, while its cut regions, solid fills and text backgrounds still
+  cover what lies below.
+- Print an uncropped plan on a sheet wherever it reaches, over the title block too, as the reference does: it was clipped at the edge of the title block strip, which cut off the right part of a wide plan.
+- Draw the elevation marks of plans on sheets where the reference draws them: marks of any mark family (not only the metric circle family) and marks of uncropped plans were missing. A plan that hides the elevation category, or a view of one discipline looking at the elevation of another, draws no mark; a coordination view draws all of them. The pointer now ends where its family ends and carries the view name, and the mark of a view that is on no sheet shows dashes instead of an empty detail number.
+- Draw the section lines of plans on sheets as the reference does. Sections whose name does not contain "section", sections that save no view axes of their own and marks past the model of an uncropped plan were missing; a straight line now runs over the width of its section view, except in the plan the section was drawn in, which keeps its own line. A plan that hides the section category, or a view of one discipline looking at the section of another, draws no mark; a coordination view draws all of them, and sections that share one cut draw one mark. A plan shows a section only when the crop of the section reaches into the view range of the plan. A line that reaches past its plan is now drawn over the viewports placed after that plan, which painted out its head.
+- Print the columns of a plan as the reference does in two more cases that printed as a heavy bounding rectangle: a column that ends under the cut shows its outline in the projection pen of its category, under the cut columns (a wide round column under a steel one painted over it as a square), and a rolled steel section with fillets is cut to its profile.
+- Draw a railing that stands off any stair and under the cut of a plan as seen from above, as the reference does: its flat parts printed as grey strips with black edges, and the sides too short for them were missing.
+- Swing the door symbol of a plan through a quarter circle in every wall direction: where the door had no symbol of its own to print, half of the wall directions drew the other three quarters, a near circle around the hinge.
+- Draw the electrical equipment of plans as seen from above, and in electrical plans the light fixtures whose families have no plan symbol, as the reference does: panels, transformers and exit signs were missing.
+- Ink the outline of a narrow rounded corner in a Consistent Colors section, as the reference does: facets too small to be drawn left a thin steel member without its top and bottom lines.
+- Print round piles and the rounded parts of structural framing at their full width in elevations and sections, as the
+  reference does. The facets beside the silhouette were left out, so a round pile printed narrower than it is.
+- Print the surface pattern of a round column that a join or a cut changed, as the reference does: such a column stayed blank. In an overview section the cut pattern of a layered wall now uses the same thin pen as that of a single-layer wall.
+- Keep a sheet with slanted hatching drawable at high zoom: each slanted hatch tile was as long as the page, for which viewers built on MuPDF tried to allocate gigabytes and failed.
+- Print the fixed texts of a view title family, such as a note that a detail has no scale, and print an italic Arial text of a title block or view title in Arial Italic, as the reference does: the view title texts were missing and italic texts printed upright.
+- Print the drafting surface pattern of a floor over its whole top in an architectural plan, as the reference does: it printed only inside rooms, so a slab outside every room, such as an entry slab, stayed blank, and a pattern of solid lines did not print at all. A higher floor hides the pattern of the floor under it.
+- Print the mark of a section wide enough to cross a cropped plan where its saved cut line stands outside it, cut to the annotation crop of the plan, as the reference does: such a mark was missing. Of two sections in one plane, the one that reaches the plan gets the mark.
+- Print in a section view the mark of another section whose width, though not its saved cut line, crosses the view, or that stands within a tenth of a degree of square to it, as the reference does: such marks were missing. A callout of another section no longer marks the view, and a view that turns sections off shows none.
+- Print the cut of a pipe, conduit or round hollow section that a section view cuts square to its axis as a circle, as the reference does: it printed as the polygon of the model facets, eight sides for a tube.
+- Stop at the annotation crop of a section a level end that follows the model, though the view saved a record for that level, as the reference does: such a level line ran on across the sheet.
+- Print the lines and arcs of a detail component family in their line styles, as the reference does: only the filled and masking regions of a family printed, so the cross of a lumber section or the dashed voids of a precast plank were missing. Lines the family shows only at one detail level or view direction stay out.
+- Leave a cut column open in a wireframe plan, as the reference does: its white fill hid the reinforcement and the other lines under it.
+- Print the outer grid lines of a schedule that shows grid lines but no outline, as the reference does: its title, header and rows had no left and right rules, and the title had no top rule, nor had the first row of a schedule that shows neither title nor headers.
+- Print on a sheet the columns of other levels that the cut plane of a plan passes through, as the reference does: only columns based on the plan's own level were drawn, so a framing plan missed the columns standing from the foundation to the roof. A column whose cut outline cannot be read stays out.
+- Print on a sheet the straight lines drawn in a plan view itself, each in its line style, as the reference does: only detail circles were printed, so dashed outlines drawn over a plan were missing. Invisible lines and lines of a style the view hides stay out.
+- Print the wall tags a plan saves, with the straight leader back to the wall, as the reference does: only door and window tags were printed.
+- Print the windows whose family keeps its model geometry out of plan with the plan lines the family draws instead, as the reference does: such a window printed as an empty opening. The wall top under it is drawn across the opening and hides the floor edges and hatching below.
+- Print each line of a saved door plan symbol in its own line style, as the reference does: a swing arc printed as heavy as the cut leaf, and a dashed one printed solid.
+- Draw the linear dimensions whose style ends in open arrows, as the reference does: they were left out. Each segment gets its two arrows inside its witness lines; a dimension with a segment too short for them, which the reference lays out with the arrows outside, is still left out. A witness line now keeps its extension on the far side of the dimension line from where the witness line starts, also when the element stands closer to the dimension line than the witness gap.
+- Leave out the line of a duct run or a pipe seen from the side in a Coarse Hidden Line engineering section when its axis
+  is in front of the cutting plane, also when the plane passes through it. Such a run kept its line before.
+- In a Fine structural plan that shows hidden lines, count a framing member that runs on under a wall past the edge of
+  the floor as covered, and centre the dash pattern on each edge of its outline.
+- Keep the unit format settings of a file with its own class schema (Revit 2021 and 2023 to 2027) read in the Revit
+  2022 layout (`RvtReaderOptions.R22Layout`, which the IFC export and `--r22-layout` use), as its own-schema read keeps
+  them. The walk of the rewritten streams counted the units element a second time, which voided it: the compact JSON
+  left out every value that needs formatting, structural columns had no Column Location Mark
+  (`COLUMN_LOCATION_MARK`), and a sheet printed no spot coordinates. The rewritten copy now counts as the same element
+  when it reads the same as the block of the file; a copy that reads differently, or a further block, still voids it.
+  Measured on eight public sample projects saved by Revit 2021 and 2023 to 2027: their compact and full JSON read
+  without the Revit 2022 layout are unchanged; with `--r22-layout` the compact JSON of each gains the values it left
+  out, every one equal to the value of the read without it; the IFC and the full JSON with `--r22-layout` of six gain
+  the Column Location Mark of their structural columns (the scene gains it too), which in the three projects that also
+  have a Revit 2022 save is the mark of that save for every column.
+- Read the spot coordinates of a file with 64-bit element ids (Revit 2023 to 2027): their point, their values and
+  whether their type formats lengths with the project units. A sheet of such a file read in the Revit 2022 layout now
+  prints them, as for a Revit 2022 file. The filled faces of a symbol that Revit 2026 saves without the fill flag of
+  the earlier releases are still left out.
+- A partition of a later release too large to scan for element records as one array (about 2 GiB) no longer leaves the
+  read without categories and native parameters while the diagnostic blames the `ElementHeader` schema: a partition whose
+  framing holds is scanned item by item, and one that cannot be scanned is reported as the reader limit
+  `partition-record-scan`, with only its own elements left without these facts.
+
+## [0.8.0] - 2026-12-09
+
+### Added
+
 - Write the height and offsets of a verified straight basic wall with `RvtWriter.SetParameters`: Unconnected Height
   (`WALL_USER_HEIGHT_PARAM`), Base Offset (`WALL_BASE_OFFSET`) and, when the top is constrained to a level, Top Offset
   (`WALL_TOP_OFFSET`). The wall body, its cached solid and bounds, and the verified rectangular openings it hosts are
@@ -371,8 +649,6 @@ API between minor releases.
   refuses the types of a family when only dimensions tie it to the rest, at most one along each axis, and each starts at a
   level or a pinned plane: what the group holds is no part of the shape, and it cannot carry such a plane along. A group
   tied to anything else, or held by another group, is refused as before.
-- Report the number of elements of the element table in `RvtReadProgress.Elements`, with a second `metadata` update as
-  soon as the table is read, so that a host can size its memory for the read before the heavy phases begin.
 
 ### Changed
 
@@ -380,11 +656,6 @@ API between minor releases.
   `RvtSceneOptions.FineCircularEdges` or without. More families are computed now, so their scenes can differ from those of
   version 0.7.0: round forms are cut finer and carry the normals of their surfaces, and the members of a combination without
   voids are drawn whole, not trimmed where they overlap, so the area and volume of the meshes can differ.
-- The compact JSON of a file of a release other than Revit 2022 measures the saved geometry by the class schema of the
-  file in its second read, instead of reading the file converted to the Revit 2022 layout. `rvtio` with several outputs
-  takes these measures from the same second read, instead of from the model of its IFC read. Some curve elements that
-  the converted read did not measure, such as ellipses of a sketch, now have a Length.
-- A family file whose family element cannot be determined now draws its authored bodies, which have no project phase.
 - `RvtWriteResult.RewrittenRecordCount` also counts the partition records of project elements that a write adds or
   removes (three records, header, element and geometry, per element), not only the replaced records.
 - The `RvtIO` package now depends on `BouncyCastle.Cryptography`, which computes the SHA-256 of written streams with
@@ -393,37 +664,6 @@ API between minor releases.
   output, instead of holding all of them in memory.
 - In browser builds the downgrade writer reads a partition stream in windows of up to 16 pages instead of one page per
   read. Page checks and the output are unchanged.
-- Note the rare facts of a parameter record kept in scratch (view display style, section type, plan annotations, family
-  document membership and the like) when it is stored. The passes that look for them in every record of the file decode
-  only the records that can have them, and read the same result.
-- Let the browser geometry workers decode the blocks that carry a deferred quantity view (door and window hidden variants)
-  and the blocks above one packet of 1 MiB, up to 8 MiB, which the main thread decoded alone while the workers waited.
-  The reader makes the quantity view again, lazily, from the same block, so the geometry is the same.
-- Leave out the SHA-256 digests of the wall records of a single-partition file when the read is a scene read. Only the export
-  keeps the provenance that they confirm; the scene is the same, and such a file unpacks sooner in the browser.
-- Read the stored parameter records and the stored geometry records of up to 256 KiB into a buffer of the thread instead
-  of a new array each, and keep them out of the chunk cache. The large arrays that these reads made set off a full
-  collection of the heap every few dozen megabytes, so a large model now reads sooner in the browser.
-- Share up to 65 536 parameter definitions among the parameter records kept in scratch, instead of 4 096. A large model
-  can have several times as many, and each definition past the table wrote its names into every record that holds it
-  and read them back as new strings, so the browser spent much of its post-processing on those strings.
-- Copy the parameters of an element kept in scratch into its list in one step when the list is first asked for, instead
-  of adding them one by one to a growing list.
-- Keep the geometry blocks, from which the placed faces of instances are built on demand, as their encoded bytes when the
-  read has them in its scratch, instead of decoded. A large Revit 2022 file read for a scene in the browser held a great
-  many decoded objects for these faces, which the scene does not read, and every full collection of the heap went
-  through them. The faces are the same when they are read.
-- Hold one instance of each format option that the units elements of a model hold, instead of a copy in each. A model
-  with many loaded families holds much the same options in the units element of every family.
-- Hold the stored fields that the parameter-list rules read as one array of numbers in each element, instead of a
-  dictionary of its own. A large model kept one of these dictionaries in many of its elements after it was read, and every
-  full collection of the heap in the browser went through them. The fields and their values are the same.
-- Keep the references of the elements of a scene read as they are stored while the read follows them. Two passes read
-  them through the editable list, which replaced the compact array of every element with a list for the rest of the read
-  and brought the long lists kept in scratch back into memory. The references are the same.
-- Keep the fields that only views, annotations, plan graphics, reinforcement, materials, wall and floor types, families
-  and a few other kinds of elements carry in objects of their own, which an element holds only when it carries one of
-  them. Every element had room for all of them, about half of its size. The fields and their values are the same.
 
 ### Fixed
 
@@ -442,10 +682,6 @@ API between minor releases.
   can still be refused for another reason. The elements the file lists and its exports are unchanged.
   `MeshSet.FamilyGaps` no longer reports `missing-geometry` for an instance of a loaded family that draws nothing, as for
   a 2022 file.
-- A partition of a later release too large to scan for element records as one array (about 2 GiB) no longer leaves the
-  read without categories and native parameters while the diagnostic blames the `ElementHeader` schema: a partition whose
-  framing holds is scanned item by item, and one that cannot be scanned is reported as the reader limit
-  `partition-record-scan`, with only its own elements left without these facts.
 - Print a sheet with a solar study when .NET runs in globalization-invariant mode
   (`DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, usual in containers): the date labels asked for the `en-US` culture, which
   does not exist there, and printing ended with an unhandled `CultureNotFoundException`. The labels read as before.

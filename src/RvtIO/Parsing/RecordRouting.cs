@@ -90,7 +90,11 @@ internal static class RecordRouting
         return true;
     }
 
-    /// <summary>Reuse complete, framed partitions. Only elements that have several holders need byte digests.</summary>
+    /// <summary>The census of partition streams the reader has already cut by their framing (<see cref="PartitionFraming.Framed"/>,
+    /// with <see cref="PartitionFraming.Framed.KeyedRecordCount"/> counted), so no stream is read or inflated a second time. It holds
+    /// what <see cref="Collect"/> gives for the same streams, except that digests are taken only of the elements several partitions
+    /// hold, the only ones <see cref="Current"/> compares. False, with the census untouched, when a stream has no framing, no
+    /// partition number, a number another stream has too, or another id width.</summary>
     internal static bool TryCollectFramed(Census census, IReadOnlyList<PartitionFraming.Framed?> frames, IReadOnlyList<long> streamLengths)
     {
         if (frames.Count != streamLengths.Count) return false;

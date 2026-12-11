@@ -105,7 +105,7 @@ internal sealed partial class WideNativeParams
             ["ParamValueDouble", "ParamValueInt", "ParamValueAString", "ParamValueElementId", "NamedParam", "ForgeTypeId", "FormatOptions", "AUnits",
                 "CompoundStructureLayer", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
                 "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical", "SegmentConnectorPosition",
-                .. (captureIfcHostMetadata ? new[] { "GridSegment" } : Array.Empty<string>())], ids: ids);
+                "DimSegInfo", "DimSegValue", .. (captureIfcHostMetadata ? new[] { "GridSegment" } : Array.Empty<string>())], ids: ids);
     }
 
     /// <summary>The class number of the Revit 2022 table for a class of the file, 0 when that class has none.</summary>
@@ -137,6 +137,9 @@ internal sealed partial class WideNativeParams
     /// <summary>The key of a field in the record of an element, null when the record does not hold it.</summary>
     private string? RecordKey(SchemaClass declaring, SchemaField field)
     {
+        // the point of a spot dimension and the length format of a dimension type (AddSpotDimension, AddLinearFormatDefault)
+        if ((declaring.Name, field.Name) == ("Dimension", "m_refPnts")) return DimensionPointsKey;
+        if ((declaring.Name, field.Name) == ("DimensionStyle", "m_oLinFormatOptions")) return LinearFormatKey;
         if (field.Type is 9 or 13) return null;
         if (declaring.Name == "HostObjAttr" && field.Name == "m_pCompoundStructure") return HostLayerPointer;
         if (declaring.Name == "CompoundStructure" && field.Name == "m_layers") return HostLayerArray;
@@ -387,6 +390,8 @@ internal sealed partial class WideNativeParams
         AddConnectorRecords(np, walk);
         AddDriveLine(np, walk, rootClassId);
         AddFlexCurveNodes(np, walk, rootClassId);
+        AddSpotDimension(np, walk, rootClassId);
+        AddLinearFormatDefault(np, walk, rootClassId);
         if (rootClassId >= 0 && _walker.Class(rootClassId)?.Name == "TilePatternType") ReadTilePatternName(np, walk);
         if (rootClassId >= 0 && _walker.Class(rootClassId)?.Name == "VarSketch" && ReadSketchLineArea(walk) is double area)
             np.DoubleFields[SketchLineArea] = area;

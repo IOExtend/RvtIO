@@ -258,6 +258,7 @@ public class ElevationPrinterTests
             return PdfTestContent.Read(ViewPrinter.Render(document, [900]));
         }
 
+        Assert.Contains("1 J\n", Print(null));
         Assert.NotEqual(Print(null), Print(20));
         Assert.Equal(Print(null), Print(30));
         // Nothing exists in the view's phase yet: the view still prints its page.
@@ -579,6 +580,46 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_Lines, (int)BuiltInCategory.OST_CurvesWideLines, false, true, true, 70)]
+    [InlineData(BuiltInCategory.OST_Lines, (int)BuiltInCategory.OST_CurvesWideLines, false, false, true, 70)]
+    [InlineData(BuiltInCategory.OST_Lines, (int)BuiltInCategory.OST_CurvesWideLines, true, true, false, 70)]
+    [InlineData(BuiltInCategory.OST_Lines, (int)BuiltInCategory.OST_InvisibleLines, false, true, false, 70)]
+    [InlineData(BuiltInCategory.OST_Lines, 0, false, true, true, 0)]
+    [InlineData(BuiltInCategory.OST_SketchLines, (int)BuiltInCategory.OST_CurvesWideLines, false, true, true, 0)]
+    public void Collect_PrintsADetailLineWithItsOwnStyle(BuiltInCategory category, int styleCategory, bool hidden,
+        bool isDetail, bool drawn, int styleId)
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -5, 5, 5, true);
+        // The line follows the top edge of the wall just behind the view plane.
+        var detail = new Element
+        {
+            Id = 902,
+            CategoryId = (int)category,
+            SerializedOwnerDbViewId = view.Id,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [0, 0, 2], EndPoint = [0, 3, 2] },
+        };
+        Add(detail, BuiltInParameter.BUILDING_CURVE_GSTYLE, StorageType.ElementId, 70);
+        var wall = QuadWall(901, [[-0.01, 0, 0], [-0.01, 3, 0], [-0.01, 3, 2], [-0.01, 0, 2]], [1, 0, 0]);
+        var document = Document(view, wall, detail);
+        if (styleCategory != 0)
+            document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+            {
+                [70] = (styleCategory, -1, 1, 5, 0, -3000010),
+            };
+        if (hidden)
+            document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [styleCategory] };
+
+        var content = Assert.IsType<ElevationPrinter.ElevationContent>(ElevationPrinter.Collect(
+            document, "section", planeView: view, isDetail: isDetail,
+            cropWindow: SheetComposer.CropContentRect(view.ViewCrop)));
+
+        var edges = content.Edges.Where(edge => edge.CategoryId == (int)category).ToList();
+        Assert.Equal(drawn ? 1 : 0, edges.Count);
+        Assert.All(edges, edge => Assert.Equal(styleId, edge.ViewLineStyleId));
+    }
+
+    [Theory]
     [InlineData(0, true)]
     [InlineData(2, false)]
     public void Collect_KeepsDetailLinesWhenTheViewHidesTheModel(int mode, bool drawWall)
@@ -672,6 +713,50 @@ public class ElevationPrinterTests
         Assert.StartsWith(expected.Content, page.Content);
         var glyphs = string.Concat("SAME".Select(character => font.GlyphOf(character).ToString("X4")));
         Assert.Equal(2, page.Content.Split($"<{glyphs}> Tj").Length - 1);
+    }
+
+    [Theory]
+    [InlineData(20)]
+    // Arrows that would meet are moved out by Revit; such a dimension is left out.
+    [InlineData(6)]
+    public void DrawSectionDimensions_DrawsOpenArrowsAndWitnessLinesAcrossTheLine(double length)
+    {
+        var view = SectionView(900, [4, 0, 0]);
+        view.ViewAnnotationCropActive = false;
+        // The first element stands 2 ft off the dimension line, the second only half a foot, within the 1 mm gap.
+        var dimension = new RevitFileInfo.PlanDimension(901, 902, [0, 10, 0], [1, 0, 0],
+            [[0, 12, 0], [length, 10.5, 0]], [length]) { EqualityText = "EQ" };
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements = [view],
+            PlanDimensions = new Dictionary<int, List<RevitFileInfo.PlanDimension>> { [view.Id] = [dimension] },
+            PlanDimensionStyles = new Dictionary<int, RevitFileInfo.PlanDimensionStyle>
+            {
+                [902] = new(0.01, 60, 61, 0, 3 / FeetToMillimetres, 1 / FeetToMillimetres, 0.001, 2 / FeetToMillimetres)
+                    { ArrowAngle = 2 * Math.Atan(0.25), },
+            },
+        });
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], 0, 0, 100, 100, true);
+        var page = new PdfDocument().AddPage(PdfPageSize.A3);
+
+        PlanPrinter.DrawSectionDimensions(page, document, view, crop, FeetToMillimetres, 0, 0, 0, 0);
+
+        if (length < 8)
+        {
+            Assert.Empty(page.Content);
+            return;
+        }
+        var expected = new PdfDocument().AddPage(PdfPageSize.A3);
+        expected.DrawLine(0, 10, 20, 10, 0.1);
+        expected.DrawLine(0, 10, 2, 10.5, 0.5);
+        expected.DrawLine(0, 10, 2, 9.5, 0.5);
+        expected.DrawLine(20, 10, 18, 10.5, 0.5);
+        expected.DrawLine(20, 10, 18, 9.5, 0.5);
+        expected.DrawLine(0, 10, 0, 11, 0.1);
+        expected.DrawLine(0, 10, 0, 7, 0.1);
+        expected.DrawLine(20, 10, 20, 9.5, 0.1);
+        expected.DrawLine(20, 10, 20, 13, 0.1);
+        Assert.Equal(expected.Content, page.Content);
     }
 
     [Theory]
@@ -880,6 +965,43 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Collect_InksTheSilhouetteOfANarrowRoundBesideAFlatFace(bool consistentColors)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        // A flat face, a facet of a round that is a sliver in the view (under 2 mm wide) and the next facet, edge-on.
+        double turn = 15 * Math.PI / 180, far = 7 - 0.006 * Math.Tan(turn);
+        var member = QuadWall(901, [[7, 0, 0], [7, 2, 0], [7, 2, 3], [7, 0, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_StructuralFraming);
+        member.Geometry!.Faces[0].PlaneSurface = true;
+        foreach (var facet in new[]
+        {
+            QuadWall(0, [[7, 2, 0], [far, 2.006, 0], [far, 2.006, 3], [7, 2, 3]], [Math.Cos(turn), Math.Sin(turn), 0]),
+            QuadWall(0, [[far, 2.006, 0], [6.9, 2.006, 0], [6.9, 2.006, 3], [far, 2.006, 3]], [0, 1, 0]),
+        })
+        {
+            var face = facet.Geometry!.Faces[0];
+            face.GeometryNode = 11;
+            face.MeshMarker = 1;
+            member.Geometry.Faces.Add(face);
+        }
+        member.Geometry.MeshNodes = [new GeometryNode(11, 0,
+            [new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Cylinder, Loops = [] }], 1)];
+        var document = Document(view, member);
+        document.RawData.SectionMaterialPatternViews = new Dictionary<int, bool> { [view.Id] = false };
+        if (consistentColors) document.RawData.ConsistentColorSectionViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        bool InkedAt(double y) => content.Edges.Any(edge => !edge.IsCut
+            && Math.Abs(edge.X1 - y * FeetToMillimetres) < 1e-6 && Math.Abs(edge.X2 - y * FeetToMillimetres) < 1e-6);
+        // Consistent colours move the line from the join of the flat face to the silhouette of the round.
+        Assert.Equal(consistentColors, InkedAt(2.006));
+        Assert.Equal(!consistentColors, InkedAt(2));
+    }
+
+    [Theory]
     // A section inks the projected edges of every category with that category's pen, in any visual style.
     [InlineData(0.82, "0.26 w")]
     // An elevation inks them the same way, as the reference does for a structural elevation.
@@ -955,8 +1077,14 @@ public class ElevationPrinterTests
     [InlineData(BuiltInCategory.OST_StructuralFoundation, false, 2, false)]
     [InlineData(BuiltInCategory.OST_Floors, true, 1, true)]
     [InlineData(BuiltInCategory.OST_Floors, true, 3, true)]
+    // A Coarse view keeps the material of a footing, but not of a foundation slab built of layers.
+    [InlineData(BuiltInCategory.OST_StructuralFoundation, true, 1, false)]
+    [InlineData(BuiltInCategory.OST_StructuralFoundation, true, 1, false, true)]
+    // The wall of an engineering section fades its pattern too.
+    [InlineData(BuiltInCategory.OST_Walls, true, 3, true, true)]
+    [InlineData(BuiltInCategory.OST_Walls, true, 3, false, true)]
     public void Collect_CroppedDetailPrintsTheMaterialOfAClosedConcreteCut(
-        BuiltInCategory category, bool closed, int detailLevel, bool engineering)
+        BuiltInCategory category, bool closed, int detailLevel, bool engineering, bool layered = false)
     {
         const int material = 102, pattern = 103;
         var view = SectionView(900, [10, 0, 0]);
@@ -965,7 +1093,7 @@ public class ElevationPrinterTests
         var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 3, 3, true);
         view.ViewCrop = crop;
         var type = new Element { Id = 105 };
-        if (category == BuiltInCategory.OST_Floors)
+        if (category == BuiltInCategory.OST_Floors || layered)
             type.SerializedHostTypeLayers = [new(BitConverter.DoubleToInt64Bits(1), 1, -1, material, -1, 0, 1)];
         var host = new Element
         {
@@ -989,7 +1117,7 @@ public class ElevationPrinterTests
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: true,
             cropWindow: SheetComposer.CropContentRect(crop), viewportScale: 10)!;
-        if (!closed || detailLevel == 1)
+        if (!closed || detailLevel == 1 && (category != BuiltInCategory.OST_StructuralFoundation || layered))
         {
             Assert.Empty(content.LayerHatches ?? []);
             return;
@@ -1244,9 +1372,24 @@ public class ElevationPrinterTests
     [InlineData(100, true, false, false, false, true, true, false, 0, true)]
     [InlineData(100, false, false, false, false, false, false, false, 0, true)]
     [InlineData(100, true, false, false, false, false, false, false, 0, true, true)]
+    // A joined column keeps its own solid in model space; only a column is read that way.
+    [InlineData(100, true, false, false, false, false, false, false, 0, false, false, true)]
+    [InlineData(100, true, false, false, false, false, false, true, 0, false, false, true, 1e-13)]
+    [InlineData(100, true, false, true, false, false, false, false, 0, false, false, true)]
+    // Two halves whose centrelines really differ are not one shaft.
+    [InlineData(100, true, false, false, false, false, false, false, 0, false, false, false, 1e-3)]
+    // A family may model its post along its own Y axis and stand it up with the placement.
+    [InlineData(100, true, false, false, false, false, false, false, 0, false, false, false, 0, true)]
+    [InlineData(100, true, false, true, false, false, false, true, 0, false, false, false, 0, true)]
+    // A section that paints its surfaces gives a generic model the same outline.
+    [InlineData(100, true, false, true, false, false, false, false, 0, false, false, false, 0, false, true)]
+    [InlineData(100, true, false, true, false, false, false, false, 0, false, false, false, 0, true, true)]
+    // So does a detail that paints its cuts.
+    [InlineData(100, true, false, true, false, false, false, false, 0, false, false, false, 0, true, true, true)]
     public void Collect_ProjectsAVerifiedRoundShaftWithItsSurfacePattern(int scale, bool matchingPlacement,
         bool backingWall, bool genericModel, bool missingTangent, bool foregroundWall = false, bool opening = false,
-        bool placed = false, double farClip = 0, bool elevation = false, bool sunlit = false)
+        bool placed = false, double farClip = 0, bool elevation = false, bool sunlit = false, bool ownSolid = false,
+        double axisNoise = 0, bool lying = false, bool section = false, bool detail = false)
     {
         var view = SectionView(900, [0, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
@@ -1264,7 +1407,10 @@ public class ElevationPrinterTests
         // A placed shaft has its cylinder off the symbol origin and turns about Z, so its centre needs the whole placement.
         double c = placed ? 0.8 : 1, s = placed ? 0.6 : 0;
         double[] axisOrigin = placed ? [0.5, 1, 0] : [0, 0, 0];
-        double[] transform = [c, -s, 0, s, c, 0, 0, 0, 1, -4, placed ? 0.5 : 0, 0];
+        double[] transform = lying
+            ? [c, 0, s, s, 0, -c, 0, 1, 0, -4, placed ? 0.5 : 0, 0]
+            : [c, -s, 0, s, c, 0, 0, 0, 1, -4, placed ? 0.5 : 0, 0];
+        double[] Model(double[] point) => lying ? [point[0], point[2], -point[1]] : point;
         double[] Place(double[] point) =>
             [transform[9] + c * point[0] - s * point[1], transform[10] + s * point[0] + c * point[1], point[2]];
         double centreAcross = Place(axisOrigin)[1];
@@ -1276,7 +1422,7 @@ public class ElevationPrinterTests
             Id = 903, CategoryId = (int)(genericModel ? BuiltInCategory.OST_GenericModel : BuiltInCategory.OST_StructuralColumns),
             Geometry = new GeometryData
             {
-                Instances = [new() { SymbolId = symbol.Id, Transform = transform }],
+                Instances = ownSolid ? [] : [new() { SymbolId = symbol.Id, Transform = transform }],
                 BrepSolids = [solid],
             },
         };
@@ -1313,8 +1459,10 @@ public class ElevationPrinterTests
         document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
             { [904] = ("Surface", [grid]) };
 
-        var content = ElevationPrinter.Collect(document, genericModel || elevation ? "east" : "section", planeView: view)!;
-        if (matchingPlacement && !missingTangent && !sunlit)
+        (double, double, double, double)? window = detail ? (-3000, -2000, 3000, 2000) : null;
+        var content = ElevationPrinter.Collect(document, (genericModel || elevation) && !section ? "east" : "section",
+            planeView: view, isDetail: detail, cropWindow: window)!;
+        if (matchingPlacement && !missingTangent && !sunlit && !(ownSolid && genericModel) && axisNoise < 1e-9)
         {
             var face = Assert.Single(content.Faces, face => content.Hatch!.DashedFaces.ContainsKey(face.Points));
             Assert.Equal((centreAcross - halfWidth) * FeetToMillimetres, face.Points.Min(point => point.X), 5);
@@ -1367,23 +1515,33 @@ public class ElevationPrinterTests
         }
         else
         {
-            Assert.Null(content.Hatch);
-            Assert.All(content.Faces, face => Assert.All(face.Points,
+            // Curved sides that no shaft replaces may leave the view with nothing to draw.
+            Assert.Null(content?.Hatch);
+            Assert.All(content?.Faces ?? [], face => Assert.All(face.Points,
                 point => Assert.InRange(point.X, -half * FeetToMillimetres, half * FeetToMillimetres)));
         }
 
         void AddFace(List<double[]> ring, double[] normal, bool side, uint handle = 0)
         {
+            // The second half of the cylinder may carry a centreline and a radius that differ from the first.
+            double[] centreline = handle == 278 ? [axisOrigin[0] + axisNoise, axisOrigin[1], axisOrigin[2]] : axisOrigin;
+            double radius = handle == 278 ? 1 + axisNoise : 1;
             symbol.Geometry!.Faces.Add(new GeoFace
             {
-                OuterVertices = ring, Normal = normal, PlaneSurface = !side, CurvedSurface = side, SourceFace = handle,
-                AnalyticCylinderOrigin = side ? axisOrigin : null, AnalyticCylinderAxis = side ? [0, 0, 1] : null,
-                AnalyticCylinderRadius = side ? 1 : 0, RenderStyleId = material.Id,
+                OuterVertices = ring.Select(Model).ToList(), Normal = Model(normal), PlaneSurface = !side,
+                CurvedSurface = side, SourceFace = handle,
+                AnalyticCylinderOrigin = side ? Model(centreline) : null,
+                AnalyticCylinderAxis = side ? Model([0, 0, 1]) : null,
+                AnalyticCylinderRadius = side ? radius : 0, RenderStyleId = material.Id,
             });
             column.Geometry!.Faces.Add(new GeoFace
             {
                 OuterVertices = ring.Select(Place).ToList(),
                 Normal = normal, PlaneSurface = !side, RenderStyleId = material.Id,
+                CurvedSurface = ownSolid && side, SourceFace = ownSolid ? handle : 0,
+                AnalyticCylinderOrigin = ownSolid && side ? Place(centreline) : null,
+                AnalyticCylinderAxis = ownSolid && side ? [0, 0, 1] : null,
+                AnalyticCylinderRadius = ownSolid && side ? radius : 0,
             });
         }
     }
@@ -2549,6 +2707,103 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_StairsRailing, true)]
+    [InlineData(BuiltInCategory.OST_GenericModel, false)]
+    public void Collect_OutlinesARailBentAlongACurve(BuiltInCategory railCategory, bool outlined)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        const double bottom = 1, top = bottom + 10 / FeetToMillimetres, step = 0.3;
+        var faces = new List<GeoFace>();
+        for (int i = 0; i < 20; i++)
+        {
+            double from = i * step, to = (i + 1) * step;
+            Facet([8, from, bottom], [8, to, bottom], [8, to, top], [8, from, top]);
+            // The mesh of a surface of revolution also holds facets with no area, along the sides of the others.
+            Facet([8, from, bottom], [8, from, bottom], [8, to, bottom + 1e-12], [8, to, bottom + 1e-12]);
+        }
+        var rail = new Element
+        {
+            Id = 901, CategoryId = (int)railCategory,
+            Geometry = new()
+            {
+                Faces = faces,
+                MeshNodes = [new GeometryNode(5, 0,
+                    [new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Revolved, Loops = [] }], 1)],
+            },
+        };
+
+        var content = ElevationPrinter.Collect(Document(rail), "section", planeView: view, isDetail: true,
+            viewportScale: 20);
+
+        var edges = content?.Edges.Where(edge => edge.CategoryId == (int)railCategory).ToArray() ?? [];
+        if (!outlined)
+        {
+            Assert.Empty(edges);
+            return;
+        }
+        foreach (double height in new[] { bottom, top })
+        {
+            var along = edges.Where(edge => Math.Abs(edge.Y1 - height * FeetToMillimetres) < 0.01
+                && Math.Abs(edge.Y2 - edge.Y1) < 0.01).ToArray();
+            Assert.Equal(20 * step * FeetToMillimetres, along.Sum(edge => Math.Abs(edge.X2 - edge.X1)), 3);
+        }
+        // No line crosses the rail at the joints of its facets.
+        Assert.All(edges.Where(edge => Math.Abs(edge.X2 - edge.X1) < 0.01), edge => Assert.True(
+            Math.Abs(edge.X1) < 0.01 || Math.Abs(edge.X1 - 20 * step * FeetToMillimetres) < 0.01));
+
+        void Facet(params double[][] corners) => faces.Add(new()
+        {
+            Normal = [1, 0, 0], GeometryNode = 5, MeshMarker = 1, OuterVertices = [.. corners],
+        });
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Collect_CutsTheOutlineOfABentRail(bool detailWindow, bool farClipLine)
+    {
+        const double bottom = 1, top = bottom + 10 / FeetToMillimetres, step = 0.3, cut = 3.2;
+        // The rail recedes a foot for every three along the page, so the far bound crosses it at the same place the side
+        // of the detail window does.
+        var view = detailWindow ? SectionView(900, [10, 0, 0]) : FarClippedView(2 + cut / 3, farClipLine);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        var faces = new List<GeoFace>();
+        for (int i = 0; i < 20; i++)
+        {
+            double from = i * step, to = (i + 1) * step;
+            Facet((from, bottom), (to, bottom), (to, top));
+            Facet((from, bottom), (to, top), (from, top));
+        }
+        var rail = new Element
+        {
+            Id = 901, CategoryId = (int)BuiltInCategory.OST_StairsRailing,
+            Geometry = new()
+            {
+                Faces = faces,
+                MeshNodes = [new GeometryNode(5, 0,
+                    [new BrFace { Marker = 1, SurfaceKind = SurfaceKind.Revolved, Loops = [] }], 1)],
+            },
+        };
+
+        var content = ElevationPrinter.Collect(Document(rail), "section", planeView: view, isDetail: true,
+            viewportScale: 20, window: detailWindow ? (2 * cut * FeetToMillimetres, 2000) : null)!;
+
+        foreach (double height in new[] { bottom, top })
+            Assert.Equal(cut * FeetToMillimetres, content.Edges.Where(edge => Math.Abs(edge.Y1 - height * FeetToMillimetres) < 0.01
+                && Math.Abs(edge.Y2 - edge.Y1) < 0.01).Sum(edge => Math.Abs(edge.X2 - edge.X1)), 3);
+        Assert.Equal(detailWindow || farClipLine, content.Edges.Any(edge =>
+            Math.Abs(edge.X1 - cut * FeetToMillimetres) < 0.01 && Math.Abs(edge.X2 - edge.X1) < 0.01));
+
+        void Facet(params (double Along, double Height)[] corners) => faces.Add(new()
+        {
+            Normal = [0.9486832980505138, 0.31622776601683794, 0], GeometryNode = 5, MeshMarker = 1,
+            OuterVertices = [.. corners.Select(corner => new[] { 8 - corner.Along / 3, corner.Along, corner.Height })],
+        });
+    }
+
+    [Theory]
     [InlineData(8, true)]
     [InlineData(8.5, false)]
     public void Collect_ProjectsBothEdgesOfTheNestedRoundBaluster(double depth, bool continuousTube)
@@ -2928,7 +3183,8 @@ public class ElevationPrinterTests
         const int equipment = (int)BuiltInCategory.OST_SpecialityEquipment;
         var hood = Collect("Building Section").Edges.Where(edge => edge.CategoryId == equipment
             && Math.Min(edge.X1, edge.X2) >= 2414.59 && Math.Max(edge.X1, edge.X2) <= 2816.60
-            && Math.Min(edge.Y1, edge.Y2) >= 1939.99 && Math.Max(edge.Y1, edge.Y2) <= 2251.89).ToArray();
+            && Math.Min(edge.Y1, edge.Y2) >= 1944.99 && Math.Max(edge.Y1, edge.Y2) <= 2251.89).ToArray();
+        // The lines of the controls under the lip are not counted.
         Assert.Equal(3, hood.Length);
         Assert.All(hood, edge => Assert.False(edge.IsCut));
         Assert.Equal(1950, hood.Max(edge => Math.Max(edge.Y1, edge.Y2)), 4);
@@ -3059,7 +3315,8 @@ public class ElevationPrinterTests
             && ElevationPrinter.ClipToWindow(shape.Points, x - 1, x + 1, y - 1, y + 1).Count >= 3);
         Assert.NotNull(section.AmbientTones);
         var shade = Assert.Contains(side.Points, section.AmbientTones);
-        Assert.All(shade.Image.Rgb, tone => Assert.InRange(tone, (byte)170, (byte)220));
+        // Shaded, not white. The building pad casts no ambient shadow here, only the terrain does.
+        Assert.All(shade.Image.Rgb, tone => Assert.InRange(tone, (byte)170, (byte)230));
     }
 
     [SkippableFact]
@@ -4580,6 +4837,80 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(BuiltInCategory.OST_EdgeSlab)]
+    [InlineData(BuiltInCategory.OST_StructuralFraming)]
+    public void Collect_FineSectionCoversTheSoilAndHatchesACutSlabEdgeOrBeam(BuiltInCategory category)
+    {
+        const int terrain = (int)BuiltInCategory.OST_Topography, material = 102, pattern = 103;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -4, 5, 5, true);
+        var body = new Element
+        {
+            Id = 901, CategoryId = (int)category,
+            Geometry = ZoneBox(-1, 0, 1, 2), BoundingBox = [8, 1, -1, 12, 2, 0],
+        };
+        foreach (var face in body.Geometry!.Faces) face.NestedRenderStyleId = material;
+        var soil = QuadWall(902, [[9, -4, -0.5], [11, -4, -0.5], [11, 4, -0.5], [9, 4, -0.5]], [0, 0, 1], terrain);
+        // With a cut floor in the view, only the cut shapes cover the soil.
+        var floor = new Element
+        {
+            Id = 903, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = ZoneBox(-1, 0, 3, 3.5), BoundingBox = [8, 3, -1, 12, 3.5, 0],
+        };
+        var document = Document(view, body, soil, floor);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        document.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+            { [pattern] = ("Test", [new(0, 0, 0, 0, 0.01, [0.01, 0.02], Target: 0)]) };
+        document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [material] = (pattern, -1, null) };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+        var spans = content.Edges.Where(edge => edge.CategoryId == terrain && edge.IsCut)
+            .Select(edge => (From: Math.Round(Math.Min(edge.X1, edge.X2) / FeetToMillimetres, 6),
+                To: Math.Round(Math.Max(edge.X1, edge.X2) / FeetToMillimetres, 6)))
+            .OrderBy(span => span.From);
+
+        Assert.Equal([(-4d, 1d), (2d, 3d), (3.5, 4d)], spans);
+        Assert.Same(document.RawData.FillPatterns[pattern].Grids, Assert.Single(content.LayerHatches!).Grids);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_PrintsAPadSideOverTheFaceOfASlabInADetailView(bool detail)
+    {
+        const int terrain = (int)BuiltInCategory.OST_Topography;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 10);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -4, 5, 5, true);
+        var pad = QuadWall(901, [[9, -4, -1], [11, -4, -1], [11, -3, -1], [9, -3, -1]], [0, 0, 1],
+            (int)BuiltInCategory.OST_BuildingPad);
+        // The saved soil side lies a fraction of a micrometre inside the slab, as the two faces never match exactly.
+        double face = 2 - 0.0004 / FeetToMillimetres;
+        var side = QuadWall(902, [[9, face, -1], [11, face, -1], [11, face, 2], [9, face, 2]], [0, 1, 0], terrain);
+        side.SerializedSiteBoundary = (903, pad.Id);
+        var slab = new Element
+        {
+            Id = 904, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = ZoneBox(0, 1, 1.6, 2), BoundingBox = [8, 1.6, 0, 12, 2, 1],
+        };
+        var document = Document(view, pad, side, slab);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: detail,
+            cropWindow: (-5 * FeetToMillimetres, -4 * FeetToMillimetres,
+                5 * FeetToMillimetres, 5 * FeetToMillimetres))!;
+        var spans = content.Edges.Where(edge => edge.CategoryId == terrain && edge.IsCut)
+            .Select(edge => (From: Math.Round(Math.Min(edge.Y1, edge.Y2) / FeetToMillimetres, 6),
+                To: Math.Round(Math.Max(edge.Y1, edge.Y2) / FeetToMillimetres, 6)))
+            .OrderBy(span => span.From);
+
+        Assert.Equal(detail ? [(-1d, 2d)] : [(-1d, 0d), (1d, 2d)], spans);
+    }
+
+    [Theory]
     [InlineData(1, false, 1)]
     [InlineData(2, true, 1)]
     [InlineData(1, false, 0.82)]
@@ -4930,6 +5261,7 @@ public class ElevationPrinterTests
         Assert.Equal(0.25 * FeetToMillimetres, hatch.Polygon.Max(p => p.X), 6);
         Assert.Equal(0, hatch.Polygon.Min(p => p.Y), 6);
         Assert.Equal(3 * FeetToMillimetres, hatch.Polygon.Max(p => p.Y), 6);
+        Assert.Equal(0.1, hatch.PenWidth);
     }
 
     [Theory]
@@ -5166,10 +5498,13 @@ public class ElevationPrinterTests
             new(BitConverter.DoubleToInt64Bits(feet), 1, -1, 10, -1, 0, 1);
     }
 
-    [Fact]
-    public void Collect_HatchesTheLayersOfAnObliqueRoofCutInADetailWithTheDetailPen()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void Collect_HatchesTheLayersOfAnObliqueRoofCutInADetailWithTheDetailPen(int discipline)
     {
         var view = SectionView(920, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
         double drop = Math.Sqrt(1.25);
         var roof = QuadWall(921, [[9, -2, 2], [11, -2, 2], [11, 2, 4], [9, 2, 4]],
@@ -5188,6 +5523,7 @@ public class ElevationPrinterTests
         };
         var doc = Document(view, roof, type);
         doc.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        doc.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
         var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [], 0);
         doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [10] = (103, -1, null) };
         doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
@@ -5202,6 +5538,7 @@ public class ElevationPrinterTests
         {
             Assert.Same(grid, Assert.Single(band.Grids));
             Assert.Equal(0.18, band.PenWidth);
+            Assert.Equal(discipline == 4 ? ElevationPrinter.EngineeringHalftone(0) : (PdfColor?)null, band.Color);
         });
 
         static RvtIO.Internal.RawCompoundStructureLayer Layer(double feet) =>
@@ -5307,12 +5644,13 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(1, 1, false, true)]
-    [InlineData(1, 1, true, true)]
-    [InlineData(null, 1, false, false)]
-    [InlineData(1, 3, false, false)]
+    [InlineData(1, 1, false, true, 1)]
+    [InlineData(1, 1, true, true, 1)]
+    [InlineData(null, 1, false, false, 1)]
+    [InlineData(1, 3, false, false, 1)]
+    [InlineData(1, 1, false, true, 4)]
     public void Collect_ShapeEditedRoofUsesTheStoredVariableLayerBetweenTheSurfaceAndTheFlatDeck(
-        int? variableLayerIndex, double deck, bool opening, bool drawsLayers)
+        int? variableLayerIndex, double deck, bool opening, bool drawsLayers, int discipline)
     {
         const int category = (int)BuiltInCategory.OST_Roofs;
         var view = SectionView(930, [10, 0, 0]);
@@ -5366,6 +5704,8 @@ public class ElevationPrinterTests
         };
         var doc = Document(view, roof, type);
         doc.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        doc.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
         var grid = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [], 0);
         doc.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [20] = (103, -1, null) };
         doc.RawData.FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
@@ -5375,6 +5715,8 @@ public class ElevationPrinterTests
             ElevationPrinter.Collect(doc, "section", planeView: view, viewportScale: 100));
 
         var bands = content.LayerHatches ?? [];
+        Assert.All(bands, band => Assert.Equal(
+            discipline == 4 ? ElevationPrinter.EngineeringHalftone(0) : (PdfColor?)null, band.Color));
         var lines = content.Edges.Where(edge => edge.CategoryId == category && !edge.IsCut && edge.FaceA < 0).ToArray();
         if (!drawsLayers)
         {
@@ -7358,6 +7700,18 @@ public class ElevationPrinterTests
     }
 
     [Fact]
+    public void PaintOrder_PaintsATurnedFaceUnderTheFacingFaceThatSetItsDepth()
+    {
+        List<(double X, double Y)> Ring() => [(0, 0), (1, 0), (1, 1)];
+        var front = (Ring(), 2.0, true);
+        var back = (Ring(), 1.0, false);
+
+        var painted = ElevationPrinter.PaintOrder([front, back], [(1, false), (1, false)], new HashSet<int> { 1 });
+
+        Assert.Equal([back.Item1, front.Item1], painted.Select(face => face.Points), ReferenceEqualityComparer.Instance);
+    }
+
+    [Fact]
     public void PaintOrder_KeepsTheFacesTurnedAwayOfEachSolidBehindItsFacingFacesOnly()
     {
         List<(double X, double Y)> Ring() => [(0, 0), (1, 0), (1, 1)];
@@ -7897,14 +8251,15 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(3, true, false, null, true)]
-    [InlineData(3, true, true, null, true)]
-    [InlineData(3, true, true, 10.5, true)]
-    [InlineData(3, true, true, 9.9, false)]
-    [InlineData(2, true, false, null, false)]
-    [InlineData(3, false, false, null, false)]
+    [InlineData(3, true, false, null, true, 1)]
+    [InlineData(3, true, true, null, true, 1)]
+    [InlineData(3, true, true, 10.5, true, 1)]
+    [InlineData(3, true, true, 9.9, false, 1)]
+    [InlineData(2, true, false, null, false, 1)]
+    [InlineData(3, false, false, null, false, 1)]
+    [InlineData(3, true, false, null, true, 4)]
     public void Collect_PatternedOverviewSectionDrawsTheClosedFloorLayers(
-        int viewDetail, bool patterns, bool opening, double? curvedPatchX, bool expected)
+        int viewDetail, bool patterns, bool opening, double? curvedPatchX, bool expected, int discipline)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 100);
@@ -7946,6 +8301,8 @@ public class ElevationPrinterTests
         var document = Document(view, floor, type);
         document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
         if (patterns) document.RawData.OpaqueViewsWithSurfacePatterns = new HashSet<int> { view.Id };
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
         var top = new TfBlockDeserializer.PatternGrid(0, 0, 0, 0, 0.01, [0.004, 0.01], 0);
         var bottom = top with { Angle = Math.PI / 3, Segments = [] };
         document.RawData.MaterialPatterns = new Dictionary<int, (int, int, int?)> { [903] = (906, -1, 0), [905] = (907, -1, 0) };
@@ -7983,6 +8340,8 @@ public class ElevationPrinterTests
             Assert.Same(bottom, Assert.Single(fills[1].Grids));
             Assert.Equal(boundary, fills[1].Polygon.Max(p => p.Y), 6);
             Assert.All(fills, fill => Assert.Equal(0.1, fill.PenWidth));
+            Assert.All(fills, fill => Assert.Equal(
+                discipline == 4 ? ElevationPrinter.EngineeringHalftone(0) : (PdfColor?)null, fill.Color));
             var pdf = new PdfDocument();
             ElevationPrinter.DrawContent(pdf.AddPage(PdfPageSize.A1.Landscape), content, 100, 10, 10, 0.82,
                 clipRect: (-900, -300, 900, 600));
@@ -9926,6 +10285,41 @@ public class ElevationPrinterTests
         Assert.Equal(0.02 * FeetToMillimetres, gridLine.Radius, 6);
     }
 
+    // A level end that follows the model stops at the annotation crop of a section; an end set in the view does not.
+    [Theory]
+    [InlineData(0, -3)]
+    [InlineData(0x20, -3)]
+    [InlineData(0x30, -4)]
+    public void Collect_StopsAModelLevelEndAtTheAnnotationCropOfASection(int levelOverrides, double leftFeet)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -2, -2, 7, 4, true);
+        view.ViewAnnotationCropActive = true;
+        // A foot of model on each side at the default scale of 1:100.
+        view.ViewAnnotationCrop = (0.01, 0.01, 0.01, 0.01);
+        var wall = QuadWall(600, [[9, -1, 0], [9, 4, 0], [9, 4, 3], [9, -1, 3]], [1, 0, 0]);
+        var level = new Element
+        {
+            Id = 601, Name = "Level 1", CategoryId = (int)BuiltInCategory.OST_Levels,
+            NativeRootClassName = "Level", TypeId = 100,
+            LevelPlane = new GridPlaneData([-40, -4, 4, 4], [0, 1, 0], [1, 0, 0], [0, 1, 0]),
+        };
+        Add(level, BuiltInParameter.LEVEL_ELEV, StorageType.Double, 0.0);
+        var levelHead = new Element { Id = 110, FamilyName = "M_Level Head - Circle",
+            BoundingBox = [0, -0.01, 0, 0.02, 0.01, 0] };
+        var document = Document(view, wall, level, levelHead);
+        document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead> { [100] = new(110, -1) };
+        document.RawData.DatumExtents = new Dictionary<int, TfBlockDeserializer.ViewDatumExtents>
+        {
+            [view.Id] = new(view.Id, [-1, 0, 0],
+                new() { [level.Id] = new(-5, 5, (byte)levelOverrides, new([10, 4, 0], [10, 5, -1], [10, 6, -1]), FreeEnd3d: -30) }),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(leftFeet * FeetToMillimetres, Assert.Single(content.NativeLevels!).Value.Left, 6);
+    }
+
     [Theory]
     [InlineData(14, 15, null, false)]
     [InlineData(0, 15, null, true)]
@@ -10022,6 +10416,53 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    // The free end follows the model, with the head on the model extent or moved in the view.
+    [InlineData(0, 50, true)]
+    [InlineData(0x20, 50, true)]
+    // An overview section and an end saved in the view keep their own length.
+    [InlineData(0, 100, false)]
+    [InlineData(0x30, 50, false)]
+    public void Collect_EndsASavedModelLevelEndAtTheCropOfAFineSection(byte overrides, int scale, bool cropped)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -1, -2, 5, 2, true);
+        view.ViewAnnotationCropActive = false;
+        var wall = QuadWall(600, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);
+        var level = new Element
+        {
+            Id = 601, Name = "Level", CategoryId = (int)BuiltInCategory.OST_Levels,
+            NativeRootClassName = "Level", TypeId = 100,
+            LevelPlane = new GridPlaneData([-40, -40, 40, 40], [0, 1, 0], [1, 0, 0], [0, 1, 0]),
+        };
+        Add(level, BuiltInParameter.LEVEL_ELEV, StorageType.Double, 0d);
+        var levelHead = new Element { Id = 110, FamilyName = "Project Level Head",
+            BoundingBox = [0, -0.01, 0, 0.02, 0.01, 0] };
+        var document = Document(view, wall, level, levelHead);
+        document.RawData.CircularDatumHeadRadiiFeet = new Dictionary<int, double> { [110] = 0.01 };
+        document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead>
+        {
+            [100] = new(110, -1, LevelLineCategory: 200),
+        };
+        document.RawData.DatumExtents = new Dictionary<int, TfBlockDeserializer.ViewDatumExtents>
+        {
+            [view.Id] = new(view.Id, [-1, 0, 0],
+                new()
+                {
+                    [level.Id] = new(-20, 5, overrides, new([10, 4, 0], [10, 5, 1], [10, 6, 1]), FreeEnd3d: -40),
+                }),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: scale)!;
+
+        double margin = scale * ElevationPrinter.ModelCropDatumMarginFeetOnPaper;
+        double expected = cropped ? -1 - margin : 1 + (overrides == 0x30 ? -20 : -40);
+        var line = Assert.Contains(0d, content.NativeLevels!);
+        Assert.Equal(expected * FeetToMillimetres, line.Left, 6);
+        Assert.Equal(6 * FeetToMillimetres, line.HeadX, 6);
+    }
+
+    [Theory]
     [InlineData(10, true)]
     [InlineData(9, false)]
     public void DrawNativeDatums_UsesSavedGridLeaderInAnOverviewSection(double leaderPlane, bool drawsLeader)
@@ -10111,19 +10552,57 @@ public class ElevationPrinterTests
         Assert.Equal(expectedTop * FeetToMillimetres, line.Top, 6);
     }
 
+    // The annotation offsets here are 0.01 ft on paper, far inside the model crop margin of 43/512 ft.
+    [Theory]
+    [InlineData(50, -5.19921875, 9.19921875)]
+    [InlineData(25, -3.099609375, 7.099609375)]
+    [InlineData(100, -2, 6)]
+    public void Collect_KeepsTheModelCropMarginForADefaultGridOfAFineSectionWithAnAnnotationCrop(int scale,
+        double bottom, double top)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, scale);
+        view.ViewCrop = new(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -5, -1, 5, 5, true);
+        view.ViewAnnotationCropActive = true;
+        view.ViewAnnotationCrop = (0.01, 0.01, 0.01, 0.01);
+        var wall = QuadWall(600, [[9, -4, 0], [9, 4, 0], [9, 4, 4], [9, -4, 4]], [1, 0, 0]);
+        var grid = new Element
+        {
+            Id = 602, Name = "A", CategoryId = (int)BuiltInCategory.OST_Grids, TypeId = 101,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [5, 2, 0], EndPoint = [15, 2, 0] },
+            GridPlane = new GridPlaneData([-5, -20, 10, 20], [5, 2, 0], [1, 0, 0], [0, 0, 1]),
+        };
+        var gridHead = new Element { Id = 111, FamilyName = "M_Grid Head - Circle", BoundingBox = [-0.02, -0.02, 0, 0.02, 0.02, 0] };
+        var document = Document(view, wall, grid, gridHead);
+        document.RawData.DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead> { [101] = new(111, 2) };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, viewportScale: scale)!;
+
+        var line = Assert.Single(content.NativeGrids!).Value;
+        Assert.Equal(bottom * FeetToMillimetres, line.Bottom, 4);
+        Assert.Equal(top * FeetToMillimetres, line.Top, 4);
+    }
+
     [Theory]
     [InlineData(4, true, true)]
     [InlineData(8, true, true)]
     [InlineData(8, false, false)]
     [InlineData(32, true, false)]
-    public void DrawContent_FadesEngineeringContextOnlyInHiddenLineSections(int discipline, bool hiddenLine, bool faded)
+    [InlineData(4, true, true, BuiltInCategory.OST_StairsRailing)]
+    [InlineData(4, true, true, BuiltInCategory.OST_RailingTopRail)]
+    [InlineData(4, true, true, BuiltInCategory.OST_StairsRuns)]
+    [InlineData(4, true, true, BuiltInCategory.OST_StairsRailingBaluster)]
+    [InlineData(4, true, true, BuiltInCategory.OST_GenericModel)]
+    [InlineData(4, false, false, BuiltInCategory.OST_GenericModel)]
+    public void DrawContent_FadesEngineeringContextOnlyInHiddenLineSections(int discipline, bool hiddenLine, bool faded,
+        BuiltInCategory context = BuiltInCategory.OST_Walls)
     {
         var view = SectionView(900, [10, 0, 0]);
         Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
         Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
-        const int wallCategory = (int)BuiltInCategory.OST_Walls;
+        int wallCategory = (int)context;
         const int fixtureCategory = (int)BuiltInCategory.OST_LightingFixtures;
-        var wall = QuadWall(600, [[9, -4, 0], [9, -1, 0], [9, -1, 4], [9, -4, 4]], [1, 0, 0]);
+        var wall = QuadWall(600, [[9, -4, 0], [9, -1, 0], [9, -1, 4], [9, -4, 4]], [1, 0, 0], wallCategory);
         var fixture = QuadWall(601, [[9, 1, 0], [9, 4, 0], [9, 4, 4], [9, 1, 4]],
             [1, 0, 0], fixtureCategory);
         var document = Document(view, wall, fixture);
@@ -10142,7 +10621,8 @@ public class ElevationPrinterTests
         ElevationPrinter.DrawContent(page, content, 50, 10, 10, 0.82, document, unshadedHiddenLine: hiddenLine);
 
         Assert.Equal(faded, page.Content.Contains("1.25 w\n0 G\n1 0.6667 0.6667 RG", StringComparison.Ordinal));
-        Assert.Matches(@"(?m)^1\.25 w\n0 G\n[0-9.]+ [0-9.]+ m ", page.Content);
+        // The fixture stays black: a stroke with no colour of its own after the black state.
+        Assert.Matches(@"(?m)^[0-9.]+ w\n0 G\n[0-9.]+ [0-9.]+ m ", page.Content);
     }
 
     [Theory]
@@ -10187,6 +10667,76 @@ public class ElevationPrinterTests
         Assert.Equal(electricalDisplay, page.Content.Contains("2 w\n0 G\n1 0 0 RG", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(BuiltInCategory.OST_Walls)]
+    [InlineData(BuiltInCategory.OST_GenericModel)]
+    public void DrawContent_FadesTheBuildingAroundTheServicesOfAShadedElectricalView(BuiltInCategory background)
+    {
+        var view = CoarseDuctSection();
+        var element = QuadWall(600, [[9, -5, 0], [9, -2, 0], [9, -2, 4], [9, -5, 4]], [1, 0, 0], (int)background);
+        var document = Document(view, element);
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = ((int)background, -1, 1, 1, 0, -3000010),
+        };
+        document.RawData.PenWidthTable = (new Dictionary<int, double[]> { [50] = [0.5 / 864d] }, []);
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+        var face = Assert.Single(content.Faces);
+        Assert.Equal(1d, content.FaceFills?[face.Points]);
+
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawContent(page, content, 50, 10, 10, document: document);
+
+        Assert.Contains("0.6667 0.6667 0.6667 RG", page.Content, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Collect_LetsAGenericModelHideADuctAxisOnlyOutsideAShadedView(bool shaded)
+    {
+        var view = CoarseDuctSection();
+        var model = QuadWall(600, [[9, -6, 0], [9, 6, 0], [9, 6, 5], [9, -6, 5]], [1, 0, 0],
+            (int)BuiltInCategory.OST_GenericModel);
+        var document = Document(view, model, CoarseDuct(8));
+        if (shaded) document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 2 };
+        else document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(shaded, HasDuctAxis(content));
+    }
+
+    [Theory]
+    [InlineData(BuiltInCategory.OST_LightingFixtures, true)]
+    [InlineData(BuiltInCategory.OST_Conduit, true)]
+    // The joints of other tessellated surfaces still go behind the nearest corner of a facet.
+    [InlineData(BuiltInCategory.OST_StructuralColumns, false)]
+    public void Collect_LetsAServiceFacetCoverItsOwnEdgeOnlyWhereItIsInFront(BuiltInCategory category, bool kept)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        var fixture = QuadWall(600, [[8, 0, 0], [8, 2, 0], [8, 2, 2], [8, 0, 2]], [1, 0, 0], (int)category);
+        var flat = Assert.Single(fixture.Geometry!.Faces);
+        flat.PlaneSurface = false;
+        flat.GeometryNode = 11;
+        flat.MeshMarker = 1;
+        // This facet starts in front of the flat one and has passed behind it halfway up.
+        fixture.Geometry.Faces.Add(new GeoFace
+        {
+            OuterVertices = [[8.5, -1, 0], [8.5, 3, 0], [6, 3, 2], [6, -1, 2]],
+            Normal = [2 / Math.Sqrt(10.25), 0, 2.5 / Math.Sqrt(10.25)], GeometryNode = 11, MeshMarker = 2,
+        });
+        var document = Document(view, fixture);
+
+        var content = ElevationPrinter.Collect(document, "east", planeView: view)!;
+
+        Assert.Equal(kept, content.Edges!.Any(edge => Math.Abs(edge.X1 - 2 * FeetToMillimetres) < 1e-6
+            && Math.Abs(edge.X2 - 2 * FeetToMillimetres) < 1e-6
+            && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - 2 * FeetToMillimetres) < 1e-6));
+    }
+
     [Fact]
     public void Collect_PrintsTheSavedCoarseDuctAxisThroughTheArchitecturalContext()
     {
@@ -10211,6 +10761,149 @@ public class ElevationPrinterTests
         Assert.Equal(axis.Y1, axis.Y2);
     }
 
+    private const int PipeCenterStyle = 70;
+
+    private static Element SizedPipe(int id, double[] start, double[] end, double nominal)
+    {
+        var pipe = new Element { Id = id, CategoryId = (int)BuiltInCategory.OST_PipeCurves };
+        pipe.MechanicalPlanStrokes = [new(start, end, -1)];
+        Add(pipe, BuiltInParameter.RBS_PIPE_DIAMETER_PARAM, StorageType.Double, nominal);
+        return pipe;
+    }
+
+    private static void SaveCenterLineStyle(RvtDocument document) =>
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [PipeCenterStyle] = ((int)BuiltInCategory.OST_PipeCurvesCenterLine, -1, 1, 4, 0, -3000010),
+        };
+
+    private static double Length(ElevationPrinter.CollectedEdge edge) =>
+        Math.Sqrt(Math.Pow(edge.X2 - edge.X1, 2) + Math.Pow(edge.Y2 - edge.Y1, 2));
+
+    [Theory]
+    [InlineData(3, false, false, 3)]
+    // Coarse and Medium views print a pipe as one line, with no center line; the line style can be hidden.
+    [InlineData(2, false, false, 0)]
+    [InlineData(3, true, false, 0)]
+    [InlineData(3, false, true, 0)]
+    public void Collect_DrawsTheCenterLinesOfPipesInAFineView(int detail, bool styleHidden, bool modelHidden, int count)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        if (modelHidden) Add(view, BuiltInParameter.VIEW_MODEL_DISPLAY_MODE, StorageType.Integer, 2);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -8, -1, 8, 6, true) { FarClip = 5 };
+        var wall = QuadWall(600, [[6, -5, 0], [6, 5, 0], [6, 5, 5], [6, -5, 5]], [1, 0, 0]);
+        var document = Document(view, wall, SizedPipe(601, [8, -2, 2], [8, 2, 2], 0.5),
+            SizedPipe(602, [9, 3, 1], [7, 3, 1], 0.25));
+        SaveCenterLineStyle(document);
+        if (styleHidden)
+            document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>>
+                { [view.Id] = [(int)BuiltInCategory.OST_PipeCurvesCenterLine] };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view);
+
+        var lines = content?.Edges?.Where(edge => edge.ViewLineStyleId == PipeCenterStyle).ToList() ?? [];
+        Assert.Equal(count, lines.Count);
+        if (count == 0) return;
+        // The line along the axis, and a cross with arms of one nominal diameter on the pipe seen end-on.
+        Assert.Single(lines, edge => Math.Abs(Length(edge) - 4 * FeetToMillimetres) < 1e-6);
+        var cross = lines.Where(edge => Math.Abs(Length(edge) - 0.5 * FeetToMillimetres) < 1e-6).ToList();
+        Assert.Equal(2, cross.Count);
+        Assert.All(cross, edge => Assert.Equal(3 * FeetToMillimetres, (edge.X1 + edge.X2) / 2, 6));
+        Assert.All(lines, edge => Assert.False(edge.Hairline));
+    }
+
+    [Theory]
+    [InlineData(true, 2)]
+    [InlineData(false, 0)]
+    public void Collect_KeepsThePipeCrossOverTheFittingAtItsEnd(bool connected, int arms)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        var pipe = SizedPipe(601, [8, 0, 2], [7, 0, 2], 0.25);
+        var fitting = QuadWall(602, [[9, -1, 1], [9, 1, 1], [9, 1, 3], [9, -1, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_PipeFitting);
+        fitting.Geometry!.Faces[0].PlaneSurface = true;
+        fitting.BoundingBox = [8, -1, 1, 9, 1, 3];
+        if (connected) pipe.SerializedConnectorGraph = [(0, 0, [(602, 0, 1)])];
+        var document = Document(view, pipe, fitting);
+        SaveCenterLineStyle(document);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(arms, content.Edges.Count(edge => edge.ViewLineStyleId == PipeCenterStyle));
+    }
+
+    [Theory]
+    // Square to the view, and running two feet into it over four feet across.
+    [InlineData(8, 8)]
+    [InlineData(9, 7)]
+    public void Collect_KeepsThePipeCenterLineInFrontOfItsOwnBody(double startX, double endX)
+    {
+        var view = CoarseDuctSection(detail: 3);
+        // The front of a pipe of one foot outer diameter, where the line of sight through its axis meets it. It starts
+        // short of the end, where that line meets the end of the pipe instead.
+        double front = 0.5 * Math.Sqrt(16 + (startX - endX) * (startX - endX)) / 4;
+        double nearX = startX + (endX - startX) / 16 + front;
+        var pipe = QuadWall(601, [[nearX, -1.75, 1.5], [endX + front, 2, 1.5], [endX + front, 2, 2.5],
+            [nearX, -1.75, 2.5]], [4, startX - endX, 0], (int)BuiltInCategory.OST_PipeCurves);
+        pipe.MechanicalPlanStrokes = [new([startX, -2, 2], [endX, 2, 2], -1)];
+        Add(pipe, BuiltInParameter.RBS_PIPE_DIAMETER_PARAM, StorageType.Double, 0.75);
+        Add(pipe, BuiltInParameter.RBS_PIPE_OUTER_DIAMETER, StorageType.Double, 1d);
+        var document = Document(view, pipe);
+        SaveCenterLineStyle(document);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var line = Assert.Single(content.Edges, edge => edge.ViewLineStyleId == PipeCenterStyle);
+        Assert.Equal(4 * FeetToMillimetres, Length(line), 6);
+    }
+
+    [Fact]
+    public void Collect_ClipsThePipeCenterLineToTheViewDepth()
+    {
+        var view = CoarseDuctSection(detail: 3);
+        var wall = QuadWall(600, [[6, -8, 0], [6, 8, 0], [6, 8, 0.5], [6, -8, 0.5]], [1, 0, 0]);
+        // The section plane stands at x 10 and the far clip at x 5. Each pipe crosses one of them halfway.
+        var document = Document(view, wall, SizedPipe(601, [12, 0, 2], [8, 4, 2], 0.5),
+            SizedPipe(602, [7, -6, 3], [3, -2, 3], 0.5));
+        SaveCenterLineStyle(document);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var lines = content.Edges.Where(edge => edge.ViewLineStyleId == PipeCenterStyle)
+            .Select(edge => (From: Math.Min(edge.X1, edge.X2), To: Math.Max(edge.X1, edge.X2)))
+            .OrderBy(line => line.From).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.Equal(-6 * FeetToMillimetres, lines[0].From, 6);
+        Assert.Equal(-4 * FeetToMillimetres, lines[0].To, 6);
+        Assert.Equal(2 * FeetToMillimetres, lines[1].From, 6);
+        Assert.Equal(4 * FeetToMillimetres, lines[1].To, 6);
+    }
+
+    [Fact]
+    public void DrawContent_PrintsTheCenterLineOverAShadedPipeAsAHairline()
+    {
+        var view = CoarseDuctSection(detail: 3);
+        var wall = QuadWall(600, [[6, -5, 0], [6, 5, 0], [6, 5, 5], [6, -5, 5]], [1, 0, 0]);
+        var document = Document(view, wall, SizedPipe(601, [8, -2, 2], [8, 2, 2], 0.5),
+            SizedPipe(602, [9, 3, 1], [7, 3, 1], 0.25));
+        SaveCenterLineStyle(document);
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 0 };
+        document.RawData.PenWidthTable =
+            (new Dictionary<int, double[]> { [50] = [0.3 / 864d, 1d / 864, 1.5 / 864, 2.2 / 864] }, []);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var lines = content.Edges.Where(edge => edge.ViewLineStyleId == PipeCenterStyle).ToList();
+        Assert.Equal(2 * FeetToMillimetres, Assert.Single(lines, edge => edge.Hairline).Y1, 6);
+        Assert.Equal(2, lines.Count(edge => !edge.Hairline));
+        var page = new PdfDocument().AddPage(PdfPageSize.A1.Landscape);
+        ElevationPrinter.DrawContent(page, content, 50, 10, 10, document: document);
+        Assert.Contains("0.3 w", page.Content, StringComparison.Ordinal);
+        Assert.Contains("2.2 w", page.Content, StringComparison.Ordinal);
+    }
+
     private static Element CoarseDuctSection(int discipline = 8, int detail = 1)
     {
         var view = SectionView(900, [10, 0, 0]);
@@ -10222,12 +10915,11 @@ public class ElevationPrinterTests
         return view;
     }
 
-    private static Element CoarseDuct(double x, double[]? body)
+    private static Element CoarseDuct(double x)
     {
         var duct = QuadWall(601, [[x, -3, 1], [x, 3, 1], [x, 3, 3], [x, -3, 3]], [1, 0, 0],
             (int)BuiltInCategory.OST_DuctCurves);
         duct.MechanicalPlanStrokes = [new([x, -2, 2], [x, 2, 2], -1)];
-        duct.BoundingBox = body;
         return duct;
     }
 
@@ -10247,7 +10939,7 @@ public class ElevationPrinterTests
     {
         var view = CoarseDuctSection(discipline, detail);
         var wall = QuadWall(600, [[9, -6, 0], [9, 6, 0], [9, 6, 5], [9, -6, 5]], [1, 0, 0]);
-        var document = Document(view, wall, CoarseDuct(8, null));
+        var document = Document(view, wall, CoarseDuct(8));
         if (hiddenLine) document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
@@ -10256,19 +10948,24 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    public void Collect_KeepsTheAxisOfADuctRunThatTheCuttingPlanePassesThrough(bool savedBody, bool kept)
+    [InlineData(10.5, false)]
+    [InlineData(9.8, true)]
+    public void Collect_LeavesOutADuctRunWhoseAxisIsInFrontOfTheCuttingPlane(double axis, bool drawn)
     {
-        // The run lies half in front of the plane: its axis is nearer than the plane, within the depth of its body.
+        // The plane at 10 passes through the run: a face of its body lies behind the plane, whichever side its axis is.
         var view = CoarseDuctSection();
-        var duct = CoarseDuct(10.5, savedBody ? [9.5, -3, 1, 11.5, 3, 3] : null);
+        var duct = CoarseDuct(9.5);
+        duct.MechanicalPlanStrokes = [new([axis, -2, 2], [axis, 2, 2], -1)];
+        duct.BoundingBox = [9.5, -3, 1, 11.5, 3, 3];
         var document = Document(view, duct);
         document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
 
         var content = ElevationPrinter.Collect(document, "section", planeView: view);
 
-        Assert.Equal(kept, HasDuctAxis(content));
+        Assert.Equal(drawn, HasDuctAxis(content));
+        // Neither the line nor an outline of the body stands in for a run that is left out.
+        Assert.Equal(drawn ? 1 : 0, (content?.Edges ?? [])
+            .Count(edge => edge.CategoryId == (int)BuiltInCategory.OST_DuctCurves));
     }
 
     [Theory]
@@ -10280,7 +10977,7 @@ public class ElevationPrinterTests
     public void DrawContent_InksTheCoarseDuctAxisWithTheProjectionPenOfItsCategory(bool hiddenLine, double faceFill)
     {
         var view = CoarseDuctSection();
-        var document = Document(view, CoarseDuct(8, null));
+        var document = Document(view, CoarseDuct(8));
         if (hiddenLine) document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
         document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
         {
@@ -10498,6 +11195,221 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData(2, true, 0, false, 5)]
+    [InlineData(3, true, 0, false, 5)]
+    [InlineData(3, true, 1, false, 6)]
+    // A duct beyond the section plane takes the drop symbol, and the rise symbols can be hidden.
+    [InlineData(3, false, 1, false, 6)]
+    [InlineData(3, true, 1, true, 0)]
+    // A view that does not display the model has no duct to mark.
+    [InlineData(3, true, 1, false, 0, true)]
+    public void Collect_MarksTheEndOfADuctThatAMediumOrFineSectionSeesEndOn(
+        int detail, bool crossesPlane, int flowDirection, bool hidden, int strokes, bool modelHidden = false)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int ducts = (int)BuiltInCategory.OST_DuctCurves;
+        const int rise = (int)BuiltInCategory.OST_DuctCurvesRiseDrop;
+        const int drop = (int)BuiltInCategory.OST_DuctCurvesDrop;
+        double x = crossesPlane ? 11 : 9;
+        var duct = QuadWall(601, [[x, -1, 1], [x, 1, 1], [x, 1, 3], [x, -1, 3]], [1, 0, 0], ducts);
+        duct.Geometry!.Faces[0].PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([x, 0, 2], [8, 0, 2], -1)];
+        duct.SerializedConnectorGraph = [(0, flowDirection, []), (1, flowDirection == 0 ? 0 : 2, [])];
+        // A wall beyond the duct keeps the view from being empty.
+        var document = Document(view, duct, QuadWall(602, [[7, -3, 0], [7, 3, 0], [7, 3, 5], [7, -3, 5]], [1, 0, 0]));
+        if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [rise] };
+        if (modelHidden) Add(view, BuiltInParameter.VIEW_MODEL_DISPLAY_MODE, StorageType.Integer, 2);
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var marks = content.Edges.Where(edge => edge.CategoryId is rise or drop).ToList();
+        Assert.Equal(strokes, marks.Count);
+        Assert.All(marks, edge => Assert.Equal(crossesPlane ? rise : drop, edge.CategoryId));
+        Assert.Equal(Math.Max(strokes - 4, 0), marks.Count(edge =>
+            Math.Abs(Math.Abs(edge.X2 - edge.X1) - 2 * FeetToMillimetres) < 1e-6
+            && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - 2 * FeetToMillimetres) < 1e-6));
+        // The end fills at the section plane where the duct is cut, else where it starts.
+        if (strokes > 0)
+            Assert.Contains(content.Faces, face => Math.Abs(face.Depth + Math.Min(x, 10) * FeetToMillimetres) < 1e-6);
+    }
+
+    [Theory]
+    [InlineData(2, true, true)]  // cross
+    [InlineData(4, true, false)] // slash
+    [InlineData(6, false, true)] // backslash
+    [InlineData(0, false, false)] // no symbol
+    // The shape of a wye is not drawn: the connector directions decide, here unresolved.
+    [InlineData(8, true, false)]
+    public void Collect_TakesTheMarksOfADuctEndFromTheSystemTypeItStores(int symbol, bool slash, bool backslash)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int rise = (int)BuiltInCategory.OST_DuctCurvesRiseDrop;
+        var duct = QuadWall(601, [[11, -1, 1], [11, 1, 1], [11, 1, 3], [11, -1, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        duct.Geometry!.Faces[0].PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([11, 0, 2], [8, 0, 2], -1)];
+        duct.SerializedConnectorGraph = [(0, 0, []), (1, 0, [])];
+        duct.SerializedCurveSystemTypeId = 700;
+        var systemType = new Element { Id = 700 };
+        Add(systemType, BuiltInParameter.RBS_SYSTEM_RISEDROP_PARAM, StorageType.Integer, symbol);
+        var document = Document(view, duct, systemType,
+            QuadWall(602, [[7, -3, 0], [7, 3, 0], [7, 3, 5], [7, -3, 5]], [1, 0, 0]));
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = (rise, -1, 1, 4, 0, -3000010),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var marks = content.Edges.Where(edge => edge.CategoryId == rise).ToList();
+        Assert.All(marks, edge => Assert.Equal(70, edge.ViewLineStyleId));
+        // A slash climbs to the right, a backslash falls.
+        var climbs = marks.Where(edge => Math.Abs(edge.X2 - edge.X1) > 1 && Math.Abs(edge.Y2 - edge.Y1) > 1)
+            .Select(edge => (edge.X2 - edge.X1) * (edge.Y2 - edge.Y1) > 0).ToList();
+        Assert.Equal(slash, climbs.Contains(true));
+        Assert.Equal(backslash, climbs.Contains(false));
+        Assert.Equal(4 + climbs.Count, marks.Count);
+    }
+
+    [Theory]
+    [InlineData(3, true)]
+    // A Coarse section of another discipline still cuts the near side away.
+    [InlineData(1, false)]
+    public void Collect_KeepsTheWholeDuctThatAMediumOrFineSectionPassesThrough(int detail, bool whole)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int ducts = (int)BuiltInCategory.OST_DuctCurves;
+        // The near side, the top and the far side of a duct that runs along the section plane.
+        var duct = QuadWall(601, [[11, -1, 1], [11, 1, 1], [11, 1, 3], [11, -1, 3]], [1, 0, 0], ducts);
+        duct.Geometry!.Faces.Add(QuadWall(601, [[9, -1, 1], [9, -1, 3], [9, 1, 3], [9, 1, 1]], [-1, 0, 0], ducts)
+            .Geometry!.Faces[0]);
+        duct.Geometry.Faces.Add(QuadWall(601, [[9, -1, 3], [11, -1, 3], [11, 1, 3], [9, 1, 3]], [0, 0, 1], ducts)
+            .Geometry!.Faces[0]);
+        foreach (var face in duct.Geometry.Faces) face.PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([10, -1, 2], [10, 1, 2], -1)];
+        var document = Document(view, duct, QuadWall(602, [[7, -3, 0], [7, 3, 0], [7, 3, 5], [7, -3, 5]], [1, 0, 0]));
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = (ducts, -1, 1, 5, 0, -3000010),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(whole, content.Faces.Any(face => Math.Abs(face.Depth + 11 * FeetToMillimetres) < 1e-6));
+    }
+
+    [Fact]
+    public void Collect_FillsACutDuctEndThatMovingToThePlaneRoundsPastIt()
+    {
+        // Moving the end from x = 12 to a plane just short of x = 1 lands it one step in front of the plane.
+        double origin = Math.BitDecrement(1.0);
+        var view = SectionView(900, [origin, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(origin, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -8, -1, 8, 6, true);
+        var duct = QuadWall(601, [[12, -1, 1], [12, 1, 1], [12, 1, 3], [12, -1, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        duct.Geometry!.Faces[0].PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([12, 0, 2], [-2, 0, 2], -1)];
+        var document = Document(view, duct, QuadWall(602, [[-3, -3, 0], [-3, 3, 0], [-3, 3, 5], [-3, -3, 5]], [1, 0, 0]));
+
+        // The view has no far clipping, which marks the ends all the same.
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Contains(content.Faces, face => face.Points.Count == 4
+            && Math.Abs(face.Depth + origin * FeetToMillimetres) < 1e-6);
+        Assert.Equal(5, content.Edges.Count(edge => edge.CategoryId == (int)BuiltInCategory.OST_DuctCurvesRiseDrop));
+    }
+
+    [Fact]
+    public void Collect_KeepsTheLinesThatCoincideWithTheOutlineOfADuctEnd()
+    {
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        view.ViewCrop = new ViewCropFrame(0, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -8, -1, 8, 6, true);
+        var duct = QuadWall(601, [[2, -1, 1], [2, 1, 1], [2, 1, 3], [2, -1, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        duct.Geometry!.Faces[0].PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([2, 0, 2], [-2, 0, 2], -1)];
+        // Behind the duct, one body has its outline, 0.3 mm off as models store it, and one lies inside it.
+        var same = QuadWall(602, [[-2, -1.001, .999], [-2, 1.001, .999], [-2, 1.001, 3.001], [-2, -1.001, 3.001]],
+            [1, 0, 0], (int)BuiltInCategory.OST_DuctFitting);
+        var inside = QuadWall(603, [[-2, -.5, 1.5], [-2, .5, 1.5], [-2, .5, 2.5], [-2, -.5, 2.5]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctFitting);
+
+        var content = ElevationPrinter.Collect(Document(view, duct, same, inside), "section", planeView: view)!;
+
+        var behind = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_DuctFitting).ToList();
+        Assert.Equal(4, behind.Count);
+        Assert.All(behind, edge => Assert.True(Math.Abs(edge.X2 - edge.X1) > 600 || Math.Abs(edge.Y2 - edge.Y1) > 600));
+    }
+
+    [Theory]
+    [InlineData(2, true, false, 6)]
+    [InlineData(3, true, false, 6)]
+    [InlineData(3, false, false, 0)]
+    [InlineData(3, true, true, 0)]
+    public void Collect_CrossesACableTrayThatAMediumOrFineSectionCuts(
+        int detail, bool crossesPlane, bool hidden, int strokes)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detail);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        const int rise = (int)BuiltInCategory.OST_CableTrayRiseDrop;
+        double x = crossesPlane ? 11 : 9;
+        var tray = QuadWall(601, [[x, -1, 1], [x, 1, 1], [x, 1, 2], [x, -1, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_CableTray);
+        tray.Geometry!.Faces[0].PlaneSurface = true;
+        tray.CarrierStrokes = [new([x, 0, 1.5], [8, 0, 1.5], -1)];
+        var document = Document(view, tray, QuadWall(602, [[7, -3, 0], [7, 3, 0], [7, 3, 5], [7, -3, 5]], [1, 0, 0]));
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = (rise, -1, 1, 1, 0x7f00, -3000010),
+        };
+        if (hidden) document.RawData.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [view.Id] = [rise] };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        // The outline and both diagonals, in the rise symbol's own line style.
+        var marks = content.Edges.Where(edge => edge.CategoryId == rise).ToList();
+        Assert.Equal(strokes, marks.Count);
+        Assert.All(marks, edge => Assert.Equal(70, edge.ViewLineStyleId));
+        Assert.Equal(strokes == 0 ? 0 : 2, marks.Count(edge =>
+            Math.Abs(Math.Abs(edge.X2 - edge.X1) - 2 * FeetToMillimetres) < 1e-6
+            && Math.Abs(Math.Abs(edge.Y2 - edge.Y1) - FeetToMillimetres) < 1e-6));
+    }
+
+    [Theory]
+    [InlineData(BuiltInCategory.OST_DuctTerminal, true, 4)]
+    // Seen from behind, the face is not drawn; other categories keep dropping a face seen this steeply.
+    [InlineData(BuiltInCategory.OST_DuctTerminal, false, 0)]
+    [InlineData(BuiltInCategory.OST_Furniture, true, 0)]
+    public void Collect_OutlinesAServiceFaceSeenSteeply(BuiltInCategory category, bool front, int outline)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        // The sloped frame of a ceiling diffuser seen from the side: its normal is nearly across the view.
+        var face = QuadWall(601, [[9, -2, 1], [9, 2, 1], [8, 2, 1.2], [8, -2, 1.2]],
+            front ? [0.196, 0, 0.981] : [-0.196, 0, 0.981], (int)category);
+        face.Geometry!.Faces[0].PlaneSurface = true;
+        var document = Document(view, face, QuadWall(602, [[6, -3, 3], [6, 3, 3], [6, 3, 5], [6, -3, 5]], [1, 0, 0]));
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        Assert.Equal(outline, content.Edges.Count(edge => edge.CategoryId == (int)category));
+    }
+
+    [Theory]
     [InlineData(BuiltInCategory.OST_MechanicalEquipment, false, "east", false)]
     [InlineData(BuiltInCategory.OST_MechanicalEquipment, true, "east", true)]
     [InlineData(BuiltInCategory.OST_MechanicalEquipment, true, "section", true)]
@@ -10568,6 +11480,518 @@ public class ElevationPrinterTests
         Assert.Equal(visible, content.Edges.Any(edge => edge.CategoryId == (int)category));
         var wallFace = content.Faces.Single(face => face.Depth == -7 * FeetToMillimetres);
         Assert.Equal(shadingWithEdges ? 1 : (double?)null, content.FaceFills?.GetValueOrDefault(wallFace.Points));
+    }
+
+    [Theory]
+    [InlineData(false, 0, 5)]
+    // The file can wind one half of a round the other way round.
+    [InlineData(true, 0, 5)]
+    // The silhouette of the round stays inside the outline of a wider body behind it.
+    [InlineData(false, 1, 5)]
+    [InlineData(true, 1, 5)]
+    // A second body in front of the lower part of the round hides that part of its silhouette.
+    [InlineData(false, 2, 5)]
+    // A family the far clip passes through has no outline.
+    [InlineData(false, 0, 0.5)]
+    public void Collect_OutlinesTheWholeServiceFamilyThatAFineShadedElectricalSectionPassesThrough(
+        bool reversedHalf, int bodies, double farClip)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 8);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -5, -1, 5, 6, true) { FarClip = farClip };
+        const int category = (int)BuiltInCategory.OST_MechanicalEquipment;
+        // A round about an upright axis on the section plane, stored as two halves of one cylinder. Its narrow facet
+        // from 80 to 82 degrees is seen steeply, and the joint at 82 degrees is where the round turns away from the view.
+        double[] angles = [0, 80, 82, 180, 270];
+        var bottom = angles.Select(angle => new[]
+            { 10 + Math.Cos(angle * Math.PI / 180), Math.Sin(angle * Math.PI / 180), 1 }).ToArray();
+        var top = bottom.Select(point => new[] { point[0], point[1], 3d }).ToArray();
+        var faces = new List<GeoFace>
+        {
+            new() { PlaneSurface = true, Normal = [0, 0, -1], OuterVertices = [.. Enumerable.Reverse(bottom)] },
+            new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = [.. top] },
+        };
+        for (int i = 0; i < angles.Length; i++)
+        {
+            int next = (i + 1) % angles.Length;
+            double middle = (angles[i] + (next == 0 ? 360 : angles[next])) / 2 * Math.PI / 180;
+            double[] normal = [Math.Cos(middle), Math.Sin(middle), 0];
+            List<double[]> ring = [bottom[i], bottom[next], top[next], top[i]];
+            uint marker = angles[i] < 180 ? 11u : 12u;
+            if (reversedHalf && marker == 11)
+            {
+                ring.Reverse();
+                normal = [-normal[0], -normal[1], 0];
+            }
+            faces.Add(new() { Normal = normal, GeometryNode = 11, MeshMarker = marker, OuterVertices = ring });
+        }
+        var solids = new List<GeoBrepSolid> { new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(0, faces.Count)] } };
+        // A box behind the round, wider than it, and one in front of its lower part.
+        foreach (var (near, far, height) in new[] { (7.5, 8.5, 3.5), (11.2, 11.5, 2.5) }.Take(bodies))
+        {
+            int first = faces.Count;
+            double[][] box = [[near, -2, 0.5], [far, -2, 0.5], [far, 2, 0.5], [near, 2, 0.5]];
+            var lid = box.Select(point => new[] { point[0], point[1], height }).ToArray();
+            faces.Add(new() { PlaneSurface = true, Normal = [0, 0, -1], OuterVertices = [.. Enumerable.Reverse(box)] });
+            faces.Add(new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = [.. lid] });
+            double[][] normals = [[0, -1, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0]];
+            for (int i = 0; i < box.Length; i++)
+                faces.Add(new()
+                {
+                    PlaneSurface = true, Normal = normals[i],
+                    OuterVertices = [box[i], box[(i + 1) % box.Length], lid[(i + 1) % box.Length], lid[i]],
+                });
+            solids.Add(new() { IsClosed = true, FaceIndices = [.. Enumerable.Range(first, faces.Count - first)] });
+        }
+        var fan = new Element
+        {
+            Id = 601, CategoryId = category,
+            NativeRootClassName = "FamilyInstance", NativeRootClassChain = ["FamilyInstance"],
+            Geometry = new()
+            {
+                Faces = faces, BrepSolids = solids,
+                MeshNodes = [new GeometryNode(11, 0, [Half(11, 0), Half(12, Math.PI)], 3)],
+            },
+        };
+        var wall = QuadWall(602, [[7, -3, 0], [7, 3, 0], [7, 3, 5], [7, -3, 5]], [1, 0, 0]);
+        var document = Document(view, fan, wall);
+        document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 0 };
+        // A category with a projection style only is never cut.
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [70] = (category, -1, 1, 5, 0, -3000010),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        if (farClip < 1)
+        {
+            Assert.DoesNotContain(content.Edges, edge => edge.SilhouetteOwnerId == fan.Id);
+            return;
+        }
+        // The half in front of the plane stays, its narrow facet too. Only the silhouettes stand upright: no joint of
+        // facets seen from one side is drawn.
+        Assert.Contains(content.Faces, face => face.Depth < -10.25 * FeetToMillimetres);
+        double[] narrow = [Math.Sin(80 * Math.PI / 180) * FeetToMillimetres, Math.Sin(82 * Math.PI / 180) * FeetToMillimetres];
+        Assert.Contains(content.Faces, face => Math.Abs(face.Points.Min(point => point.X) - narrow[0]) < 1e-6
+            && Math.Abs(face.Points.Max(point => point.X) - narrow[1]) < 1e-6);
+        var uprights = content.Edges.Where(edge => edge.CategoryId == category && Math.Abs(edge.X2 - edge.X1) < 1e-6)
+            .Select(edge => Math.Round(edge.X1 / FeetToMillimetres, 6)).Distinct().Order().ToArray();
+        double silhouette = Math.Round(Math.Sin(82 * Math.PI / 180), 6);
+        Assert.Equal(bodies > 0 ? [-2, -1, silhouette, 2] : [-1, silhouette], uprights);
+        if (bodies == 2)
+        {
+            var visible = content.Edges.Where(edge => edge.CategoryId == category && Math.Abs(edge.X1 + FeetToMillimetres) < 1e-6
+                && Math.Abs(edge.X2 + FeetToMillimetres) < 1e-6).ToArray();
+            Assert.Equal(2.5 * FeetToMillimetres, visible.Min(edge => Math.Min(edge.Y1, edge.Y2)), 3);
+            Assert.Equal(3 * FeetToMillimetres, visible.Max(edge => Math.Max(edge.Y1, edge.Y2)), 3);
+        }
+
+        static BrFace Half(int marker, double angle) => new()
+        {
+            Marker = marker, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+            Cylinder = new()
+            {
+                Radius = 1, Origin = [10, 0, 1], Axis = [0, 0, 1], Ref = [1, 0, 0], UScale = 1,
+                AngleLo = angle, AngleHi = angle + Math.PI, HeightLo = 0, HeightHi = 2,
+            },
+        };
+    }
+
+    [Theory]
+    [InlineData(BuiltInCategory.OST_DuctCurves, 4, 1, true, true, false)]
+    [InlineData(BuiltInCategory.OST_PipeCurves, 16, 2, true, true, false)]
+    [InlineData(BuiltInCategory.OST_DuctCurves, 8, 1, true, true, false)]
+    // A Fine shaded electrical section draws them too.
+    [InlineData(BuiltInCategory.OST_DuctCurves, 8, 1, true, true, true)]
+    [InlineData(BuiltInCategory.OST_DuctCurves, 8, 0, true, false, true)]
+    // Only another duct or pipe leaves a hidden line; anything else hides what is behind it.
+    [InlineData(BuiltInCategory.OST_GenericModel, 4, 1, true, false, false)]
+    // An architectural view, a view without hidden lines and a document that turns them off show none.
+    [InlineData(BuiltInCategory.OST_DuctCurves, 1, 1, true, false, false)]
+    [InlineData(BuiltInCategory.OST_DuctCurves, 4, 0, true, false, false)]
+    [InlineData(BuiltInCategory.OST_DuctCurves, 4, 1, false, false, false)]
+    public void Collect_DrawsTheEdgesThatAnotherServiceHidesWithTheMepHiddenLineStyle(
+        BuiltInCategory coverCategory, int discipline, int hiddenLineMode, bool drawHiddenLines, bool hiddenLines,
+        bool shaded)
+    {
+        const int lineStyle = 500, hiddenStyle = 71;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        if (shaded)
+            view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+                -5, -1, 5, 6, true) { FarClip = 5 };
+        // A duct, pipe or other body in front of an air terminal that reaches out beside it.
+        var cover = QuadWall(600, [[9, -3, 1], [9, 3, 1], [9, 3, 2], [9, -3, 2]], [1, 0, 0], (int)coverCategory);
+        var terminal = QuadWall(601, [[8, 2, 1.25], [8, 4, 1.25], [8, 4, 1.75], [8, 2, 1.75]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctTerminal);
+        var document = Document(view, cover, terminal);
+        document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = hiddenLineMode };
+        if (shaded) document.RawData.ShadedVerticalViewKinds = new Dictionary<int, int> { [view.Id] = 0 };
+        document.RawData.MepHiddenLines = new(drawHiddenLines, lineStyle, 0, 0, 0);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [hiddenStyle] = (lineStyle, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var terminalEdges = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_DuctTerminal)
+            .ToArray();
+        string[] hidden = [.. terminalEdges.Where(edge => edge.ViewLineStyleId == hiddenStyle).Select(EndsInFeet).Order()];
+        Assert.Equal(hiddenLines ? ["2,1.25-2,1.75", "2,1.25-3,1.25", "2,1.75-3,1.75"] : [], hidden);
+        // The part beside the cover stays a visible line.
+        string[] visible = [.. terminalEdges.Where(edge => edge.ViewLineStyleId == 0).Select(EndsInFeet).Order()];
+        Assert.Equal(["3,1.25-4,1.25", "3,1.75-4,1.75", "4,1.25-4,1.75"], visible);
+    }
+
+    [Theory]
+    // Gaps of 0.25 ft inside and 0.5 ft outside the outline of the duct in front at 1:50, square to an upright side.
+    [InlineData(3, 0.005, 0.01, "2,1.25-2,1.75;2,1.25-2.75,1.25;2,1.75-2.75,1.75",
+        "3.5,1.25-4,1.25;3.5,1.75-4,1.75;4,1.25-4,1.75")]
+    // Gaps of 0.1 ft and 0.15 ft square to a side at 45 degrees: the edges lose them times the square root of two.
+    [InlineData(4, 0.002, 0.003, "2,1.25-2,1.75;2,1.25-3.108579,1.25;2,1.75-3.608579,1.75",
+        "3.462132,1.25-4,1.25;3.962132,1.75-4,1.75;4,1.25-4,1.75")]
+    public void Collect_LeavesTheMepHiddenLineGapsWhereAnEdgePassesBehindAnotherService(double coverTopEnd,
+        double insideGap, double outsideGap, string hiddenLines, string visibleLines)
+    {
+        const int lineStyle = 500, hiddenStyle = 71;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        var cover = QuadWall(600, [[9, -3, 1], [9, 3, 1], [9, coverTopEnd, 2], [9, -3, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        var terminal = QuadWall(601, [[8, 2, 1.25], [8, 4, 1.25], [8, 4, 1.75], [8, 2, 1.75]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctTerminal);
+        var document = Document(view, cover, terminal);
+        document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = 1 };
+        document.RawData.MepHiddenLines = new(true, lineStyle, insideGap, outsideGap, 0);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [hiddenStyle] = (lineStyle, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var terminalEdges = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_DuctTerminal)
+            .ToArray();
+        // The end that the duct hides whole keeps its corners: it meets no visible line.
+        Assert.Equal(hiddenLines.Split(';'),
+            terminalEdges.Where(edge => edge.ViewLineStyleId == hiddenStyle).Select(EndsInFeet).Order());
+        Assert.Equal(visibleLines.Split(';'),
+            terminalEdges.Where(edge => edge.ViewLineStyleId == 0).Select(EndsInFeet).Order());
+    }
+
+    [Theory]
+    // A Fine hidden-line engineering section outlines the pipe and draws the part that a duct in front hides as a
+    // hidden line; the duct the section cuts hides what is behind its cut without one.
+    [InlineData(4, 3, true)]
+    [InlineData(8, 3, true)]
+    // An architectural section and a Medium one leave the patches out.
+    [InlineData(1, 3, false)]
+    [InlineData(4, 2, false)]
+    public void Collect_OutlinesAPipeSavedAsCylinderPatchesInAFineHiddenLineEngineeringSection(int discipline,
+        int detailLevel, bool outlined)
+    {
+        const int lineStyle = 500, hiddenStyle = 71;
+        const double radius = 0.05;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, detailLevel);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        // An upright pipe behind the section plane, saved as four quarter patches of one cylinder with three facets
+        // each and no mesh of its own, as Revit saves a pipe.
+        var faces = new List<GeoFace>();
+        for (int i = 0; i < 12; i++)
+        {
+            double from = i * 30 * Math.PI / 180, to = (i + 1) * 30 * Math.PI / 180, middle = (from + to) / 2;
+            double[] Corner(double angle, double z) => [8 + radius * Math.Cos(angle), radius * Math.Sin(angle), z];
+            faces.Add(new()
+            {
+                Normal = [Math.Cos(middle), Math.Sin(middle), 0], CurvedSurface = true, GeometryNode = 1,
+                SourceFace = 6 + (uint)(i / 3), AnalyticCylinderRadius = radius,
+                OuterVertices = [Corner(from, 1), Corner(to, 1), Corner(to, 3), Corner(from, 3)],
+            });
+        }
+        var pipe = new Element
+        {
+            Id = 600, CategoryId = (int)BuiltInCategory.OST_PipeCurves,
+            Geometry = new()
+            {
+                Faces = faces,
+                MeshNodes = [new GeometryNode(1, 0, [.. Enumerable.Range(0, 4).Select(Quarter)], 3)],
+            },
+        };
+        // A duct in front of the pipe and the cut of one the section passes through.
+        var duct = QuadWall(601, [[9, -1, 1.5], [9, 1, 1.5], [9, 1, 2], [9, -1, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        var cutDuct = QuadWall(602, [[10, -1, 2.5], [10, 1, 2.5], [10, 1, 2.8], [10, -1, 2.8]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        var document = Document(view, pipe, duct, cutDuct);
+        document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+        document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = 1 };
+        document.RawData.MepHiddenLines = new(true, lineStyle, 0, 0, 0);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [hiddenStyle] = (lineStyle, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var pipeEdges = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_PipeCurves
+            && Math.Abs(edge.X1 - edge.X2) < 1e-6).ToArray();
+        if (!outlined)
+        {
+            Assert.Empty(pipeEdges);
+            return;
+        }
+        // The two silhouettes, and no joint between the facets that face the view.
+        Assert.Equal(new[] { "-0.05,1--0.05,1.5", "-0.05,2--0.05,2.5", "-0.05,2.8--0.05,3", "0.05,1-0.05,1.5",
+                "0.05,2-0.05,2.5", "0.05,2.8-0.05,3" }.Order(StringComparer.Ordinal),
+            pipeEdges.Where(edge => edge.ViewLineStyleId == 0).Select(EndsInFeet).Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { "-0.05,1.5--0.05,2", "0.05,1.5-0.05,2" }.Order(StringComparer.Ordinal),
+            pipeEdges.Where(edge => edge.ViewLineStyleId == hiddenStyle).Select(EndsInFeet).Order(StringComparer.Ordinal));
+
+        static BrFace Quarter(int quarter) => new()
+        {
+            Marker = 6 + quarter, SurfaceKind = SurfaceKind.Cylinder, Loops = [],
+            Cylinder = new()
+            {
+                Radius = radius, Origin = [8, 0, 1], Axis = [0, 0, 1], Ref = [1, 0, 0], UScale = 1,
+                AngleLo = quarter * Math.PI / 2, AngleHi = (quarter + 1) * Math.PI / 2, HeightLo = 0, HeightHi = 2,
+            },
+        };
+    }
+
+    [Fact]
+    public void Collect_EndsTheMepHiddenLineGapWhereTheEdgeLeavesTheReachOfTheSideItCrosses()
+    {
+        const int lineStyle = 500, hiddenStyle = 71;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        // The lower edge of the air terminal leaves the duct in front across a short side that rises 1 in 20: the
+        // outside gap of 0.05 ft square to that side would stretch past the end of the edge along its line, but the
+        // side ends 0.4 ft on and the gap with it, within 0.05 ft of its end.
+        var cover = QuadWall(600, [[9, -3, 1.2], [9, 2, 1.2], [9, 3.4, 1.27], [9, 3.4, 2], [9, -3, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        var terminal = QuadWall(601, [[8, 2, 1.25], [8, 4, 1.25], [8, 4, 1.75], [8, 2, 1.75]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctTerminal);
+        var document = Document(view, cover, terminal);
+        document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = 1 };
+        document.RawData.MepHiddenLines = new(true, lineStyle, 0, 0.001, 0);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [hiddenStyle] = (lineStyle, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var terminalEdges = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_DuctTerminal)
+            .ToArray();
+        Assert.Equal(new[] { "2,1.25-2,1.75", "2,1.25-3,1.25", "2,1.75-3.4,1.75" }.Order(),
+            terminalEdges.Where(edge => edge.ViewLineStyleId == hiddenStyle).Select(EndsInFeet).Order());
+        Assert.Equal(new[] { "3.445826,1.25-4,1.25", "3.45,1.75-4,1.75", "4,1.25-4,1.75" }.Order(),
+            terminalEdges.Where(edge => edge.ViewLineStyleId == 0).Select(EndsInFeet).Order());
+    }
+
+    [Fact]
+    public void Collect_KeepsEachMepHiddenLineGapWithinTheStretchItBelongsTo()
+    {
+        const int lineStyle = 500, hiddenStyle = 71;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        // The duct in front ends 0.1 ft past a strip of wall over the lower edge of the air terminal, and another strip
+        // stands 0.05 ft past that end. Gaps of 0.25 ft inside and outside the duct's outline stop at the strips: the
+        // hidden line before the first strip and the visible line after the second keep their whole length.
+        var cover = QuadWall(600, [[9, -3, 1], [9, 3.1, 1], [9, 3.1, 2], [9, -3, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        var terminal = QuadWall(601, [[8, 2, 1.25], [8, 4, 1.25], [8, 4, 1.75], [8, 2, 1.75]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctTerminal);
+        var first = QuadWall(602, [[9.5, 2.9, 1.1], [9.5, 3, 1.1], [9.5, 3, 1.4], [9.5, 2.9, 1.4]], [1, 0, 0]);
+        var second = QuadWall(603, [[9.5, 3.15, 1.1], [9.5, 3.3, 1.1], [9.5, 3.3, 1.4], [9.5, 3.15, 1.4]], [1, 0, 0]);
+        var document = Document(view, cover, terminal, first, second);
+        document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = 1 };
+        document.RawData.MepHiddenLines = new(true, lineStyle, 0.005, 0.005, 0);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [hiddenStyle] = (lineStyle, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var terminalEdges = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_DuctTerminal)
+            .ToArray();
+        Assert.Equal(new[] { "2,1.25-2,1.75", "2,1.25-2.9,1.25", "2,1.75-2.85,1.75" }.Order(),
+            terminalEdges.Where(edge => edge.ViewLineStyleId == hiddenStyle).Select(EndsInFeet).Order());
+        Assert.Equal(new[] { "3.3,1.25-4,1.25", "3.35,1.75-4,1.75", "4,1.25-4,1.75" }.Order(),
+            terminalEdges.Where(edge => edge.ViewLineStyleId == 0).Select(EndsInFeet).Order());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    // Without hidden lines the air terminal hides the symbol whole.
+    [InlineData(false)]
+    public void Collect_DrawsTheDropSymbolOfADuctBehindAnAirTerminalAsAHiddenLine(bool drawHiddenLines)
+    {
+        const int lineStyle = 500, hiddenStyle = 71;
+        const int drop = (int)BuiltInCategory.OST_DuctCurvesDrop;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        view.ViewCrop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0],
+            -8, -1, 8, 6, true) { FarClip = 5 };
+        // The air terminal in front of the end of a duct that runs away from the view, as on a sidewall diffuser.
+        var terminal = QuadWall(600, [[9.5, -2, 0.5], [9.5, 2, 0.5], [9.5, 2, 3.5], [9.5, -2, 3.5]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctTerminal);
+        var duct = QuadWall(601, [[9, -1, 1], [9, 1, 1], [9, 1, 3], [9, -1, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        duct.Geometry!.Faces[0].PlaneSurface = true;
+        duct.MechanicalPlanStrokes = [new([9, 0, 2], [8, 0, 2], -1)];
+        duct.SerializedConnectorGraph = [(0, 1, []), (1, 2, [])];
+        duct.SerializedCurveSystemTypeId = 700;
+        var systemType = new Element { Id = 700 };
+        Add(systemType, BuiltInParameter.RBS_SYSTEM_RISEDROP_PARAM, StorageType.Integer, 2);
+        var document = Document(view, terminal, duct, systemType,
+            QuadWall(602, [[7, -3, 0], [7, 3, 0], [7, 3, 5], [7, -3, 5]], [1, 0, 0]));
+        document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = 1 };
+        document.RawData.MepHiddenLines = new(drawHiddenLines, lineStyle, 0, 0, 0);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [hiddenStyle] = (lineStyle, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        var marks = content.Edges.Where(edge => edge.CategoryId == drop).ToArray();
+        if (!drawHiddenLines)
+        {
+            Assert.Empty(marks);
+            return;
+        }
+        // The outline and the cross of the symbol, whole.
+        Assert.All(marks, edge => Assert.Equal(hiddenStyle, edge.ViewLineStyleId));
+        Assert.Equal(new[] { "-1,1--1,3", "-1,1-1,1", "-1,1-1,3", "-1,3-1,1", "-1,3-1,3", "1,1-1,3" }.Order(),
+            marks.Select(EndsInFeet).Order());
+    }
+
+    [Fact]
+    public void Collect_DrawsAsAHiddenLineOnlyWhatNothingButAnotherServiceHides()
+    {
+        const int lineStyle = 500, hiddenStyle = 71;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 50);
+        // A duct in front of an air terminal that reaches out beside it, and a body between them over the middle of the
+        // terminal that reaches past the duct too.
+        var duct = QuadWall(600, [[9, -3, 1], [9, 3, 1], [9, 3, 2], [9, -3, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        var body = QuadWall(601, [[8.5, 2.5, 1], [8.5, 3.5, 1], [8.5, 3.5, 2], [8.5, 2.5, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_GenericModel);
+        var terminal = QuadWall(602, [[8, 2, 1.25], [8, 4, 1.25], [8, 4, 1.75], [8, 2, 1.75]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctTerminal);
+        var document = Document(view, duct, body, terminal);
+        document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = 1 };
+        document.RawData.MepHiddenLines = new(true, lineStyle, 0, 0, 0);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [hiddenStyle] = (lineStyle, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        string[] terminalEdges = [.. content.Edges.Where(edge => edge.CategoryId == terminal.CategoryId)
+            .Select(edge => $"{EndsInFeet(edge)} {edge.ViewLineStyleId}").Order()];
+        // Behind the duct alone a hidden line, behind the body nothing, beside both a visible line.
+        Assert.Equal(
+        [
+            "2,1.25-2,1.75 71", "2,1.25-2.5,1.25 71", "2,1.75-2.5,1.75 71",
+            "3.5,1.25-4,1.25 0", "3.5,1.75-4,1.75 0", "4,1.25-4,1.75 0",
+        ], terminalEdges);
+    }
+
+    [Fact]
+    public void Collect_ClipsTheHiddenLinesOfAServiceBehindAStair()
+    {
+        const int lineStyle = 500, hiddenStyle = 71;
+        var view = SectionView(900, [0, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_SCALE, StorageType.Integer, 20);
+        // A stair in front of one end of a duct and of the air terminal behind the duct.
+        var tread = QuadWall(600, [[-1, 0, 0], [-1, 1, 0], [-1, 1, 3], [-1, 0, 3]], [1, 0, 0],
+            (int)BuiltInCategory.OST_StairsTrisers);
+        tread.Geometry!.Faces[0].PlaneSurface = true;
+        var duct = QuadWall(601, [[-2, 0, 1], [-2, 4, 1], [-2, 4, 2], [-2, 0, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        var terminal = QuadWall(602, [[-3, 0.5, 1.25], [-3, 3, 1.25], [-3, 3, 1.75], [-3, 0.5, 1.75]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctTerminal);
+        var document = Document(view, tread, duct, terminal);
+        document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = 1 };
+        document.RawData.MepHiddenLines = new(true, lineStyle, 0, 0, 0);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [hiddenStyle] = (lineStyle, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        string[] hidden = [.. content.Edges.Where(edge => edge.CategoryId == terminal.CategoryId)
+            .Select(edge => $"{EndsInFeet(edge)} {edge.ViewLineStyleId}").Order()];
+        Assert.Equal(["1,1.25-3,1.25 71", "1,1.75-3,1.75 71", "3,1.25-3,1.75 71"], hidden);
+    }
+
+    [Fact]
+    public void Collect_LeavesOutTheFacetEdgesThatAnotherServiceHidesAtTheirMiddle()
+    {
+        const int lineStyle = 500, hiddenStyle = 71;
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, 4);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        var cover = QuadWall(600, [[9, -3, 1], [9, 3, 1], [9, 3, 2], [9, -3, 2]], [1, 0, 0],
+            (int)BuiltInCategory.OST_DuctCurves);
+        // A facet of a round pipe that reaches out beside the duct. Its edges are kept or hidden by what is in front
+        // of their middle, so no piece of them is known to be hidden: none becomes a hidden line.
+        var pipe = QuadWall(601, [[8, -1, 1.25], [8, 5, 1.25], [8, 5, 1.75], [8, -1, 1.75]], [1, 0, 0],
+            (int)BuiltInCategory.OST_PipeCurves);
+        var facet = Assert.Single(pipe.Geometry!.Faces);
+        facet.PlaneSurface = false;
+        facet.GeometryNode = 11;
+        facet.MeshMarker = 1;
+        var document = Document(view, cover, pipe);
+        document.RawData.ViewHiddenLineModes = new Dictionary<int, int> { [view.Id] = 1 };
+        document.RawData.MepHiddenLines = new(true, lineStyle, 0, 0, 0);
+        document.RawData.GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+        {
+            [hiddenStyle] = (lineStyle, -1, 1, 1, 0, 0),
+        };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view)!;
+
+        string[] pipeEdges = [.. content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_PipeCurves)
+            .Select(edge => $"{EndsInFeet(edge)} {edge.ViewLineStyleId}").Order()];
+        // The end beside the duct stays; the edges along the pipe, hidden at their middle, are left out.
+        Assert.Equal(["5,1.25-5,1.75 0"], pipeEdges);
+        Assert.DoesNotContain(content.Edges, edge => edge.ViewLineStyleId == hiddenStyle);
+    }
+
+    // An edge as its two ends in feet, the lower end first.
+    private static string EndsInFeet(ElevationPrinter.CollectedEdge edge)
+    {
+        var ends = new[] { (edge.X1, edge.Y1), (edge.X2, edge.Y2) }
+            .Select(end => (X: Math.Round(end.Item1 / FeetToMillimetres, 6), Y: Math.Round(end.Item2 / FeetToMillimetres, 6)))
+            .Order().ToArray();
+        return FormattableString.Invariant($"{ends[0].X},{ends[0].Y}-{ends[1].X},{ends[1].Y}");
     }
 
     [Theory]
@@ -10877,6 +12301,42 @@ public class ElevationPrinterTests
             Add(element, BuiltInParameter.WALL_ATTR_ROOM_BOUNDING, StorageType.Integer, 1);
             return element;
         }
+    }
+
+    [Theory]
+    [InlineData(true, 4, true)]
+    [InlineData(false, 4, true)]
+    [InlineData(true, 1, false)]
+    [InlineData(false, 1, false)]
+    public void Collect_HidesWhatStandsBehindACutSlabWithAnOpeningInAnEngineeringSection(bool detail, int discipline,
+        bool hidden)
+    {
+        var view = SectionView(900, [10, 0, 0]);
+        Add(view, BuiltInParameter.VIEW_DETAIL_LEVEL, StorageType.Integer, 3);
+        Add(view, BuiltInParameter.VIEW_DISCIPLINE, StorageType.Integer, discipline);
+        var crop = new ViewCropFrame(10, 0, 0, [0, 1, 0], [0, 0, 1], [-1, 0, 0], -3, -3, 3, 3, true);
+        view.ViewCrop = crop;
+        var slab = new Element
+        {
+            Id = 901, CategoryId = (int)BuiltInCategory.OST_Floors,
+            Geometry = ZoneBox(-1, 0, -2, 2), BoundingBox = [8, -2, -1, 12, 2, 0],
+        };
+        // An opening behind the section plane, clear of the cut.
+        slab.Geometry.Faces[0].InnerVertices = [[[8.5, -0.5, -1], [8.5, 0.5, -1], [9.5, 0.5, -1], [9.5, -0.5, -1]]];
+        slab.Geometry.Faces[1].InnerVertices = [[[8.5, -0.5, 0], [9.5, -0.5, 0], [9.5, 0.5, 0], [8.5, 0.5, 0]]];
+        // A post standing on the slab behind the cut, its foot let into it.
+        var post = QuadWall(902, [[9, 1, -0.5], [9, 1.5, -0.5], [9, 1.5, 1], [9, 1, 1]], [1, 0, 0],
+            (int)BuiltInCategory.OST_StairsRailing);
+        var document = Document(view, slab, post);
+        document.RawData.OpaquePlanViews = new HashSet<int> { view.Id };
+        document.RawData.UnshadedHiddenLineViews = new HashSet<int> { view.Id };
+
+        var content = ElevationPrinter.Collect(document, "section", planeView: view, isDetail: detail,
+            cropWindow: detail ? SheetComposer.CropContentRect(crop) : null, viewportScale: 50)!;
+
+        var edges = content.Edges.Where(edge => edge.CategoryId == (int)BuiltInCategory.OST_StairsRailing).ToList();
+        Assert.NotEmpty(edges);
+        Assert.Equal(hidden ? 0 : -0.5 * FeetToMillimetres, edges.Min(edge => Math.Min(edge.Y1, edge.Y2)), 6);
     }
 
     private static GeometryData ZoneBox(double bottom, double top, double a, double b)
@@ -14201,7 +15661,13 @@ public class ElevationPrinterTests
     [InlineData(false)]
     // The file gives the two halves of a cylinder parameters that differ in the last bit.
     [InlineData(true)]
-    public void Collect_InksARoundColumnAtItsFullWidthWhenTheFacetsBesideTheSilhouetteTurnSteeply(bool halvesDifferInTheLastBit)
+    // A pile, and members that place the facets of their family symbol instead of keeping their own faces.
+    [InlineData(false, BuiltInCategory.OST_StructuralFoundation)]
+    [InlineData(false, BuiltInCategory.OST_StructuralFoundation, true)]
+    [InlineData(false, BuiltInCategory.OST_StructuralFraming, true)]
+    public void Collect_InksARoundMemberAtItsFullWidthWhenTheFacetsBesideTheSilhouetteTurnSteeply(
+        bool halvesDifferInTheLastBit, BuiltInCategory category = BuiltInCategory.OST_StructuralColumns,
+        bool placed = false)
     {
         // A column of twelve facets, joints every 30 degrees, seen along the x axis: the silhouette joints lie at 90 and
         // 270 degrees, between facets turned only 15 degrees from the view plane. The joints between the facets and
@@ -14222,6 +15688,10 @@ public class ElevationPrinterTests
                 AnalyticCylinderOrigin = [x, y, 0], AnalyticCylinderAxis = [0, 0, 1],
                 AnalyticCylinderReferenceDirection = [1, 0, 0], AnalyticCylinderRadius = radius,
             });
+            if (!placed) continue;
+            facets[i].MeshMarker = facets[i].SourceFace;
+            facets[i].SourceFace = 0;
+            facets[i].CurvedSurface = false;
         }
         BrFace Half(int marker, double angle, double halfRadius) => new()
         {
@@ -14238,9 +15708,9 @@ public class ElevationPrinterTests
             MeshNodes = [new GeometryNode(16, 0, [Half(19, 0, radius),
                 Half(20, Math.PI, halvesDifferInTheLastBit ? Math.BitIncrement(radius) : radius)], 5)],
         };
-        var column = new Element { Id = 901, CategoryId = (int)BuiltInCategory.OST_StructuralColumns, Geometry = geometry };
+        var member = new Element { Id = 901, CategoryId = (int)category, Geometry = geometry };
 
-        var content = ElevationPrinter.Collect(Document(view, column), "section", planeView: view)!;
+        var content = ElevationPrinter.Collect(Document(view, member), "section", planeView: view)!;
 
         var lines = content.Edges.Where(edge => Math.Abs(edge.X1 - edge.X2) < 1e-6).Select(edge => Math.Round(edge.X1, 3))
             .Distinct().Order().ToArray();

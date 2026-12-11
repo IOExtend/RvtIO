@@ -82,6 +82,43 @@ public class FamilyCombinationTests
             Associations = [new(Combination, -1002107, 200), .. member is long own ? [new FamilyAssociation(Extrusion, -1002107, own)] : Array.Empty<FamilyAssociation>()],
         }, "unrecognized-reference", "element 60");
 
+    // A void shows no material of its own: the faces it cuts take that of the solid they are of.
+    [Fact]
+    public void AMaterialOfTheCombinationThatOnlyItsVoidsDoNotTakeIsCarried()
+    {
+        const int Void = 52;
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Extrusions = [.. leaf.Extrusions, leaf.Extrusions[0] with { Id = Void }],
+            Referrers = [.. leaf.Referrers, new(Void, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", 40)],
+            Combinations = [new(Combination, [Extrusion, Void], Voids: [Void])],
+            Associations = [new(Extrusion, -1002107, 200), new(Combination, -1002107, 200)],
+        };
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(refusal?.Detail);
+        Assert.Equal(200, model!.Extrusions.Single(extrusion => extrusion.ElementId == Extrusion).MaterialParameterId);
+    }
+
+    // Whether a void that a parameter does not hide follows the visibility of its combination is not established.
+    [Fact]
+    public void AVisibilityOfTheCombinationThatItsVoidDoesNotTakeIsRefused()
+    {
+        const int Void = 52;
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Extrusions = [.. leaf.Extrusions, leaf.Extrusions[0] with { Id = Void }],
+            Referrers = [.. leaf.Referrers, new(Void, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", 40)],
+            Combinations = [new(Combination, [Extrusion, Void], Voids: [Void])],
+            Associations = [new(Extrusion, -1006205, 201), new(Combination, -1006205, 201)],
+        };
+
+        AssertRefused(records, "unrecognized-reference", $"association -1006205 of element {Combination}");
+    }
+
     [Fact]
     public void AParameterThatDrivesTheCombinationItselfIsRefused() =>
         AssertRefused(Leaf(Of(Extrusion)) with { Associations = [new(Combination, -1006205, 201)] }, "unrecognized-reference",

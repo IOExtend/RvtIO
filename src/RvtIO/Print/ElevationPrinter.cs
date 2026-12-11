@@ -374,6 +374,8 @@ public static partial class ElevationPrinter
             double Nx, double Ny, double Nz, int TypeId, int CategoryId, double Depth)>();
         var wallChordSources = new Dictionary<int, (int WallId, int MaterialId)>();
         var slabChordOwners = new Dictionary<int, (int ElementId, int CategoryId)>();
+        var roundCuts = new Dictionary<int, (double X, double Y, double Radius)>();
+        var facetChords = new List<(int Index, double X1, double Y1, double X2, double Y2)>();
         var wallCutRegions = new List<(int WallId, int MaterialId, List<(double X, double Y)> Ring)>();
         bool hideModel = planeView?.LookupParameter(BuiltInParameter.VIEW_MODEL_DISPLAY_MODE)?.Value is 2;
         bool detailPath = window != null || isDetail || cropWindow != null;
@@ -623,9 +625,6 @@ public static partial class ElevationPrinter
         bool calloutFurnitureMeshes = opaqueFineSection && detailCallout && !detailPath;
         var furnitureAmbientSurfaces = calloutFurnitureMeshes && ambient != null
             ? new Dictionary<List<(double X, double Y)>, SmoothSurface>() : null;
-        var meshCovers = opaqueSection && (drawTerrainCut || regularFineSection || calloutFurnitureMeshes)
-            ? new List<(List<(double X, double Y)> Points, double FarDepth, int ElementId)>()
-            : null;
         var furnitureCovers = overviewSection && opaqueSection ? new Dictionary<int, double>() : null;
         Dictionary<int, List<OcclusionFacet>>? ruledCovers = null;
         TerrainHatch? groundHatch = null;
@@ -657,12 +656,18 @@ public static partial class ElevationPrinter
             && document.RawData.ShadedVerticalViewKinds?.TryGetValue(planeView.Id, out int viewKind) == true
             && (viewKind == 2 && viewDetail == 1 || viewKind == 0 && viewDetail == 3);
         bool fineShadedElectricalSection = shadedElectricalView && viewDetail == 3;
+        // A building service projected whole in such a section is outlined over the other solids' planar faces.
+        var meshCovers = opaqueSection && (drawTerrainCut || regularFineSection || calloutFurnitureMeshes)
+            || fineShadedElectricalSection
+            ? new List<(List<(double X, double Y)> Points, double FarDepth, int ElementId)>()
+            : null;
         bool shadedWallPatterns = shadedElectricalView && planeView != null
             && document.RawData.ShadedVerticalViewsWithSurfacePatterns?.Contains(planeView.Id) == true;
         var unassignedServiceMaterials = shadedElectricalView && planeView != null
             && document.RawData.ShadedVerticalViewsWithAmbientLighting?.Contains(planeView.Id) == true
             ? document.RawData.GraphicsStyles?.Where(entry =>
-                    (IsShadedElectricalService(entry.Value.Category) || fineShadedElectricalSection && IsRoundService(entry.Value.Category))
+                    (IsShadedElectricalService(entry.Value.Category) || fineShadedElectricalSection && IsRoundService(entry.Value.Category)
+                        || viewDetail == 1 && entry.Value.Category == (int)BuiltInCategory.OST_ConduitFitting)
                     && document.RawData.GraphicsStylePens?.GetValueOrDefault(entry.Key) is { OwnerId: -1, GStyleType: 1 })
                 .Select(entry => entry.Value).GroupBy(style => style.Category)
                 .Where(styles => styles.All(style => style.Material == -1))
@@ -671,13 +676,47 @@ public static partial class ElevationPrinter
         bool engineeringSection = cut && planeView?.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8;
         bool engineeringHiddenLine = engineeringSection && planeView != null
             && document.RawData.UnshadedHiddenLineViews?.Contains(planeView.Id) == true;
-        var electricalPipes = (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double pipeFar
+        // The cut patterns of the building fade with its lines, whether or not the section paints opaque cuts.
+        bool halftoneCutPatterns = engineeringHiddenLine || unshadedCutSection && engineeringSection;
+        // A mechanical, electrical or plumbing view that shows hidden lines draws the parts of ducts and pipes that other
+        // ducts and pipes hide with the line style of Mechanical Settings.
+        int mepHiddenLineStyle = !hideModel && planeView != null
+            && planeView.LookupParameter(BuiltInParameter.VIEW_DISCIPLINE)?.Value is 4 or 8 or 16
+            && document.RawData.ViewHiddenLineModes?.GetValueOrDefault(planeView.Id) is 1 or 2
+            ? MepHiddenLineStyle(document) : 0;
+        var serviceHiddenLines = mepHiddenLineStyle > 0 ? new List<CollectedEdge>() : null;
+        // A Fine hidden-line engineering section draws its pipes, pipe fittings and flexible ducts whole, by the saved
+        // patches of their round surfaces, which ink their silhouettes only.
+        bool fineRoundServices = viewDetail == 3 && engineeringHiddenLine;
+        // The end face a section cuts through a duct hides what stands behind it without a hidden line (a cut pipe has
+        // no such face yet).
+        double? servicePlaneDepth = cut ? viewPlaneDepth : null;
+        // The gaps are lengths on paper: inside the outline of the service in front, on the hidden line, and outside it.
+        var serviceGaps = mepHiddenLineStyle > 0 && document.RawData.MepHiddenLines is { } hiddenLineSettings
+            ? (hiddenLineSettings.InsideGap * FeetToMillimetres * (viewportScale ?? viewScale),
+                hiddenLineSettings.OutsideGap * FeetToMillimetres * (viewportScale ?? viewScale))
+            : default((double Inside, double Outside));
+        var electricalPipes = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double pipeFar
             ? CollectElectricalPipes(document, H, V, D, viewPlaneDepth, pipeFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
             : null;
-        var electricalDucts = (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double ductFar
+        var electricalDucts = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double ductFar
             ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, ductFar, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories)
+            : null;
+        var carrierLines = !hideModel && (shadedElectricalView || engineeringHiddenLine) && viewDetail == 1 && farClipDepth is double conduitFar
+            ? CollectCableCarriers(document, H, V, D, viewPlaneDepth, conduitFar, viewportScale ?? viewScale,
+                hiddenElements, hiddenCategories)
+            : null;
+        // Medium and Fine sections keep the duct bodies, but a duct seen end on shows its end and its symbol, and a
+        // cable tray they cut does the same.
+        var ductEnds = !hideModel && cut && viewDetail is 2 or 3
+            ? CollectElectricalDucts(document, H, V, D, viewPlaneDepth, farClipDepth ?? double.PositiveInfinity,
+                viewportScale ?? viewScale, hiddenElements, hiddenCategories, endsOnly: true)
+            : null;
+        var pipeCenterLines = !hideModel && !stairsOnly && viewDetail == 3
+            ? CollectPipeCenterLines(document, H, V, D, viewPlaneDepth, farClipDepth ?? double.PositiveInfinity,
+                hiddenElements, hiddenCategories, shadedElectricalView)
             : null;
         // Hidden-line overview sections can ink the common boundary of a curtain panel and its mullion twice.
         bool keepCurtainCategories = overviewSection && planeView != null
@@ -712,7 +751,8 @@ public static partial class ElevationPrinter
             if (element.CategoryId is (int)BuiltInCategory.OST_Viewports or (int)BuiltInCategory.OST_SWallRectOpening
                 || (regularFineSection || drawTerrainCut) && element.RootClassName == "FillPatternElem"
                 || electricalPipes?.ReplacedBodies.Contains(element.Id) == true
-                || electricalDucts?.ReplacedBodies.Contains(element.Id) == true) continue;
+                || electricalDucts?.ReplacedBodies.Contains(element.Id) == true
+                || carrierLines?.ReplacedBodies.Contains(element.Id) == true) continue;
             // The section projects the generated railing symbol through its saved occurrence.
             if (cut && element.NativeRecordClass == 492 && element.SerializedOwningElementId is > 0 and int railingId
                 && document.GetElement(railingId) is { SerializedBaseRailingSymbolId: int symbolId,
@@ -1062,8 +1102,9 @@ public static partial class ElevationPrinter
                 }
                 continue;
             }
-            var ductCap = electricalDucts?.Caps.GetValueOrDefault(element.Id);
-            // A column or a framing member has the geometry of the detail level the view is drawn at, not its Fine one.
+            var ductCap = (electricalDucts ?? ductEnds)?.Caps.GetValueOrDefault(element.Id);
+            // A column, a framing member or a cable tray fitting has the geometry of the detail level the view is drawn
+            // at, not its Fine one.
             var levelGeometry = viewDetail == 2 ? element.MediumGeometry : null;
             if ((ductCap ?? levelGeometry ?? element.Geometry) is not { Faces.Count: > 0 } geometry) continue;
             List<List<(double X, double Y)>>? curtainOpenings = null;
@@ -1102,10 +1143,13 @@ public static partial class ElevationPrinter
                 && PlacedSiteElement(element))
                 foreach (var jog in jogs!)
                     jogEdges.AddRange(CollectJogSolidEdges(geometry, categoryId, H, V, D, jog, viewPlaneDepth, farClipDepth));
-            // These projection-only families stay whole where the section passes through their geometry.
-            bool projectWholeFamily = overviewSection && opaqueSection
-                && categoryId is ((int)BuiltInCategory.OST_SpecialityEquipment or (int)BuiltInCategory.OST_FurnitureSystems)
-                && element.RootClassIs("FamilyInstance")
+            // These projection-only families, the families that never cut in a fine shaded electrical section and the ducts
+            // of a Medium or Fine section stay whole where the section passes through their geometry.
+            bool projectWhole = (overviewSection && opaqueSection
+                    && categoryId is ((int)BuiltInCategory.OST_SpecialityEquipment or (int)BuiltInCategory.OST_FurnitureSystems)
+                    && element.RootClassIs("FamilyInstance")
+                    || fineShadedElectricalSection && element.RootClassIs("FamilyInstance")
+                    || ductEnds != null && categoryId == (int)BuiltInCategory.OST_DuctCurves)
                 && PenWidths.NeverCuts(document, categoryId) && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
             bool fineEquipmentMesh = regularFineSection && categoryId == (int)BuiltInCategory.OST_SpecialityEquipment
                 && element.RootClassIs("FamilyInstance");
@@ -1133,16 +1177,21 @@ public static partial class ElevationPrinter
                 && !geometry.Faces.Any(face => MeshHiddenInView(document, face, hiddenCategories))
                 ? FurnitureFilletSeams(furnitureNode.Faces, furnitureNode.Placement) : null;
             bool furnitureFillets = filletSeams != null;
-            var meshSilhouette = PlacedSiteElement(element) && (fineEquipmentMesh || fineFurniture
-                || overviewFurnitureMesh
-                || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel)
+            // A building service projected whole is outlined by the union of its projected faces.
+            bool wholeServiceMesh = fineShadedElectricalSection && projectWhole && element.RootClassIs("FamilyInstance");
+            var meshSilhouette = !PlacedSiteElement(element) ? null
+                : wholeServiceMesh ? ProjectWholeSolidOutline(geometry, H, V, D, farClipDepth, element.Id, categoryId)
+                : fineEquipmentMesh || fineFurniture || overviewFurnitureMesh
+                    || opaqueSection && drawTerrainCut && categoryId == (int)BuiltInCategory.OST_GenericModel
                 ? ProjectSectionMeshSilhouette(geometry, H, V, D, viewPlaneDepth, element.Id, categoryId,
                     multipleRevolvedNodes: fineEquipmentMesh,
                     cylindricalFurniture: fineFurniture || overviewFurnitureMesh,
                     furnitureCurvesOnly: fineFurnitureCurves, farDepth: fineFurnitureCurves || furnitureFillets ? farClipDepth : null)
                 : null;
             furnitureFillets &= meshSilhouette != null;
-            if (meshSilhouette != null && (fineFurniture || furnitureFillets)) supplementalSilhouettes.Add(element.Id);
+            wholeServiceMesh &= meshSilhouette != null;
+            if (meshSilhouette != null && (fineFurniture || furnitureFillets || wholeServiceMesh))
+                supplementalSilhouettes.Add(element.Id);
             bool finePlumbing = viewDetail == 3 && categoryId == (int)BuiltInCategory.OST_PlumbingFixtures;
             bool canMaskPad = finePlumbing && overviewSection && opaqueSection && PlacedSiteElement(element)
                 && PenWidths.NeverCuts(document, categoryId)
@@ -1319,7 +1368,11 @@ public static partial class ElevationPrinter
             List<List<(double X, double Y)>>? wallCutRings = null;
             List<List<(double X, double Y)>>? roofCutRings = null;
             bool hasClosedWallCut = false;
-            if ((layeredRoofCut || drawGround && categoryId is ((int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors
+            // A cut slab edge or beam covers the soil and takes the cut pattern of its material, as a floor does.
+            // A detail view paints them with the other detail cuts.
+            bool cutSweptBody = opaqueSection && drawGround && !paintDetailCuts
+                && categoryId is (int)BuiltInCategory.OST_EdgeSlab or (int)BuiltInCategory.OST_StructuralFraming;
+            if ((layeredRoofCut || cutSweptBody || drawGround && categoryId is ((int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_Floors
                 or (int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_StructuralFoundation))
                 && element.BoundingBox is { Length: 6 } bounds
                 && Enumerable.Range(0, 3).Sum(i => bounds[D[i] < 0 ? i + 3 : i] * D[i]) * FeetToMillimetres < viewPlaneDepth
@@ -1349,8 +1402,20 @@ public static partial class ElevationPrinter
                     if (floorCuts != null && !HasNestedSectionRings(floorCuts))
                         foreach (var ring in floorCuts)
                             DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V,
-                                floorViewOrigin, layerBoundaries, penWidth: 0.1);
+                                floorViewOrigin, layerBoundaries, penWidth: 0.1, halftone: halftoneCutPatterns);
                 }
+                if (cutSweptBody && sectionTerrainCrop.HasValue && viewDetail == 3 && layerHatches != null
+                    && planeView?.ViewOrigin is { Length: 3 } sweptViewOrigin && !HasNestedSectionRings(rings)
+                    && (geometry.Faces[0].RenderStyleId ?? geometry.Faces[0].NestedRenderStyleId) is > 0 and int sweptMaterial
+                    && geometry.Faces.All(face => (face.RenderStyleId ?? face.NestedRenderStyleId) == sweptMaterial))
+                    foreach (var ring in rings)
+                        DetailAnnotations.AddMaterialCutHatch(layerHatches, document, sweptMaterial, ring, H, V,
+                            sweptViewOrigin, penWidth: 0.1, halftone: halftoneCutPatterns);
+                // An engineering section hides what stands behind a cut slab, with openings in the slab or without.
+                if (engineeringHiddenLine && cutFaces != null && categoryId == (int)BuiltInCategory.OST_Floors
+                    && ClosedSectionWithOpenings(geometry.Faces, planeOrigin, D, H, V, allowUncutCurvedPatches: true)
+                        is { } slabCaps)
+                    cutFaces.AddRange(slabCaps);
                 if (rings.Count > 0)
                 {
                     if (layeredRoofCut) roofCutRings = rings;
@@ -1378,13 +1443,14 @@ public static partial class ElevationPrinter
                 foreach (var ring in rings)
                 {
                     if (!layeredRoofCut || paintDetailCuts) terrainSectionMasks.Add(ring);
-                    if (regularFineSection && categoryId is (int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_Floors)
+                    if (regularFineSection && (cutSweptBody
+                        || categoryId is (int)BuiltInCategory.OST_BuildingPad or (int)BuiltInCategory.OST_Floors))
                         modelSectionMasks?.Add(ring);
                     if (cut) continue;
                     if (categoryId == (int)BuiltInCategory.OST_Floors) elevationFloorCuts?.Add(ring);
                     if (layerHatches != null && planeView?.ViewOrigin is { Length: 3 } cutViewOrigin)
                         DetailAnnotations.AddClosedHostCutHatches(layerHatches, document, element, ring, H, V,
-                            cutViewOrigin, elevationFloorLayers);
+                            cutViewOrigin, elevationFloorLayers, halftone: halftoneCutPatterns);
                     for (int i = 0; i < ring.Count; i++)
                     {
                         var (ax, ay) = ring[i];
@@ -1426,6 +1492,7 @@ public static partial class ElevationPrinter
             bool cutFaceOpenings = splitRoofCut || roofCutRings != null && roofType?.SerializedVariableLayerIndex != null
                 || hostOpeningRings != null || hasClosedWallCut;
             int firstChord = rawChords.Count;
+            facetChords.Clear();
             int firstFace = faces.Count;
             bool isInsert = categoryId is (int)BuiltInCategory.OST_Windows or (int)BuiltInCategory.OST_Doors;
             int? hostId = isInsert
@@ -1438,19 +1505,24 @@ public static partial class ElevationPrinter
                 || !cut && HasEdgeOnRoofGlazing(geometry.Faces));
             // Lit elevations need the structural column's original faces for cast shadows.
             bool projectRoundShafts = showSurfacePatterns && PlacedSiteElement(element)
-                && (patternedOverviewElevation && categoryId == (int)BuiltInCategory.OST_GenericModel
+                && ((patternedOverviewElevation || paintDetailCuts || regularOpaqueSection)
+                        && categoryId == (int)BuiltInCategory.OST_GenericModel
                     || categoryId == (int)BuiltInCategory.OST_StructuralColumns
                         && (regularOpaqueSection || patternedOverviewElevation && shadows == null)
                     || categoryId == (int)BuiltInCategory.OST_StructuralFoundation && (!cut && shadows != null || paintDetailCuts));
             bool shadeStair = ambient != null && IsStairBodyCategory(categoryId);
             var outwardStairFaces = shadeStair ? OutwardConvexStairFaces(geometry) : null;
             bool stairIntersectsCut = shadeStair && SpansSectionPlane(geometry.Faces, D, viewPlaneDepth);
-            bool shadedRoundService = fineShadedElectricalSection && IsRoundService(categoryId);
+            bool shadedRoundService = (fineShadedElectricalSection || fineRoundServices) && IsRoundService(categoryId);
             var smoothSurfaces = SmoothSurfaces(element.Id, geometry);
             var facetFaces = fixtureOutlineFaces?.Select(index => geometry.Faces[index])
                 ?? (fineFurniture && meshSilhouette != null ? geometry.Faces : null);
-            var cylinderFacetEdges = facetFaces != null && smoothSurfaces != null
-                ? CylinderFacetEdges(facetFaces, smoothSurfaces, D) : null;
+            var cylinderFacetEdges = wholeServiceMesh ? CurvedSurfaceJoints(geometry, D)
+                : facetFaces != null && smoothSurfaces != null ? CylinderFacetEdges(facetFaces, smoothSurfaces, D) : null;
+            // A rail along a curve is a surface of revolution, meshed into facets too small to ink one by one. With
+            // consistent colours every facet of a round that faces the view already takes part.
+            var bentRails = IsRailingCategory(categoryId) && !consistentColors ? RevolvedMarkers(geometry) : null;
+            var bentRailFacets = new List<(List<(double X, double Y)> Ring, double[] Depths, bool[] Sides)>();
             foreach (var (face, projectedSilhouette, shaft) in SectionFaces(document, element, geometry,
                 fineSection || cut && drawTerrainCut, H, V, D, planeOrigin, projectRoundShafts,
                 maxElevationTubeDiameter, elevationTubes, farClipDepth, paintDetailCuts))
@@ -1528,7 +1600,7 @@ public static partial class ElevationPrinter
                 // below, next to the face they were carved from.
                 List<(double[] A, double[] B)>? chords = null;
                 bool cutRoofOpeningFace = splitRoofCut && face.InnerVertices is { Count: > 0 };
-                if (cut && !projectWholeFamily && !replaceCurtainCut && planeOrigin.Length == 3 && (facing <= 0.5 || cutRoofOpeningFace))
+                if (cut && !projectWhole && !replaceCurtainCut && planeOrigin.Length == 3 && (facing <= 0.5 || cutRoofOpeningFace))
                     chords = cutFaceOpenings
                         ? CutFaceChords(face, corners, planeOrigin, D)
                         : CutChords(corners, planeOrigin, D);
@@ -1568,6 +1640,7 @@ public static partial class ElevationPrinter
                             wallChordSources.Add(rawChords.Count, (element.Id, chordMaterial));
                         if (categoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_EdgeSlab)
                             slabChordOwners.Add(rawChords.Count, (element.Id, categoryId));
+                        if (!face.PlaneSurface) facetChords.Add((rawChords.Count, ax, ay, bx, by));
                         rawChords.Add((ax, ay, bx, by, nnx, nny, nnz,
                             element.TypeId, element.CategoryId ?? 0, planeDepth));
                         if (fixtureBase && Math.Abs(ay - by) < 1e-6)
@@ -1583,7 +1656,9 @@ public static partial class ElevationPrinter
                     var mask = foreground.Select(point => (X: Project(point, H, 1), Y: Project(point, V, 1))).ToList();
                     if (mask.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(mask)) >= 2000) terrainForeground.Add(mask);
                 }
-                if (!projectWholeFamily && (cut || visibleEquipment || drawTerrainCut || shadedElectricalView) && planeOrigin.Length == 3)
+                // A duct end is already on the plane or behind it, where rounding must not clip it away.
+                if (!projectWhole && ductCap == null && (cut || visibleEquipment || drawTerrainCut || shadedElectricalView)
+                    && planeOrigin.Length == 3)
                 {
                     corners = ClipBehind(corners, planeOrigin, D);
                     if (corners.Count < 3) continue;
@@ -1642,13 +1717,15 @@ public static partial class ElevationPrinter
                     points.Add((corner[0] * H[0] + corner[1] * H[1] + corner[2] * H[2],
                         corner[0] * V[0] + corner[1] * V[1] + corner[2] * V[2]));
                 var railBoundary = straightTopRail && Math.Abs(facing - 1) < 1e-9 ? points : null;
+                bool bentRail = !face.PlaneSurface && bentRails?.Contains((face.GeometryNode, face.MeshMarker)) == true;
                 if (window is { } detail && cut && planeOrigin.Length == 3)
                 {
                     // A detail section shows the part of the cut around the point of its plane, at the height its kind
                     // stands at (a roof detail high, a foundation detail low).
                     double cx = planeOrigin[0] * H[0] + planeOrigin[1] * H[1] + planeOrigin[2] * H[2];
                     double cy = planeOrigin[0] * V[0] + planeOrigin[1] * V[1] + planeOrigin[2] * V[2];
-                    if (incomingEdges == null)
+                    // The depths of a bent rail's facet are read at the corners of the clipped ring.
+                    if (incomingEdges == null && !bentRail)
                         points = ClipToWindow(points, cx - detail.Width / 2, cx + detail.Width / 2,
                             cy - detail.Height / 2, cy + detail.Height / 2);
                     else
@@ -1695,16 +1772,36 @@ public static partial class ElevationPrinter
                     var b = points[(i + 1) % points.Count];
                     projected += a.X * b.Y - b.X * a.Y;
                 }
+                // The facets of a bent rail that are turned one way cover its whole outline.
+                if (bentRail && Project(face.Normal, D, 1) < -1e-9)
+                {
+                    bentRailFacets.Add((points, corners.Select(corner => Project(corner, D, 1)).ToArray(),
+                        corners.Select((_, i) => incomingEdges?[(i + 1) % corners.Count] ?? true).ToArray()));
+                    foreach (var (x, y) in points)
+                    {
+                        minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
+                        minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+                    }
+                }
                 bool roundServiceFront = shadedRoundService && Project(face.Normal, D, 1) < -1e-9;
-                // Every facet of a round column that faces the view takes part in the facet-joint rule: the joints between
-                // them stay unlinked and only the joint where the surface turns away from the view inks, as its silhouette.
-                bool roundColumnFront = cylinderPatch && categoryId == (int)BuiltInCategory.OST_StructuralColumns
-                    && Project(face.Normal, D, 1) < -1e-9;
                 // A small planar sash or sill face still carries a visible edge in a fine section.
                 bool fineWindowFace = opaqueFineSection && categoryId == (int)BuiltInCategory.OST_Windows
                     && face.PlaneSurface && facing > 1 - 1e-9;
                 bool fineEquipmentFace = fineOverviewEquipment && face.PlaneSurface && facing > 1 - 1e-9;
-                bool fineFace = ruledFurniture || roundServiceFront || roundColumnFront || fineFixtureCylinder || fineWindowFace
+                // Every facet of a round part of a structural member that faces the view takes part in the facet-joint
+                // rule, however narrow or steeply seen: the joints between them stay unlinked and only the joint where the
+                // surface turns away from the view inks, as its silhouette. Without the steep facets a round pile prints
+                // narrower than it is. With consistent colours this holds for every category, as a flat face there does
+                // not ink its smooth join with a round.
+                bool roundFront = (consistentColors || categoryId is (int)BuiltInCategory.OST_StructuralFoundation
+                        or (int)BuiltInCategory.OST_StructuralColumns or (int)BuiltInCategory.OST_StructuralFraming)
+                    && surface.HasValue && Project(face.Normal, D, 1) < -1e-9;
+                // The end of a thin-walled member is its section, drawn however little of the sheet its walls cover.
+                bool framingEnd = categoryId == (int)BuiltInCategory.OST_StructuralFraming && face.PlaneSurface
+                    && Project(face.Normal, D, 1) < -1 + 1e-9;
+                // Every facet of a service drawn whole takes part, whichever way the file winds it: it fills the body.
+                bool fineFace = ruledFurniture || roundServiceFront || roundFront || wholeServiceMesh
+                    || fineFixtureCylinder || fineWindowFace || framingEnd
                     || visibleEquipment && face.PlaneSurface
                     || fineEquipmentFace
                     || fineFixture && facing > 0.5 && (face.PlaneSurface
@@ -1774,8 +1871,13 @@ public static partial class ElevationPrinter
                 bool inclinedWallTop = (!cut || overviewSection && opaqueSection)
                     && categoryId == (int)BuiltInCategory.OST_Walls && face.PlaneSurface
                     && face.Normal[2] > 1e-9 && Project(face.Normal, D, 1) < -1e-9;
+                // A building service keeps the outline of a flat face however steeply the view sees it: the faces beside it
+                // are often edge-on, as around the sloped frame of a ceiling diffuser, so nothing else would draw it.
+                bool steepServiceFace = face.PlaneSurface && IsBuildingService(categoryId)
+                    && Project(face.Normal, D, 1) < -1e-9;
                 bool outline = ductCap == null
-                    && (facing > 0.5 || fineFace || inclinedWallTop || dashedSurfacePatterns.ContainsKey(points));
+                    && (facing > 0.5 || fineFace || inclinedWallTop || steepServiceFace
+                        || dashedSurfacePatterns.ContainsKey(points));
                 if (roundShaft) roundShaftFaces.Add(faces.Count);
                 if (face.PlaneSurface && Project(face.Normal, D, 1) > 1e-9) turnedAwayFaces.Add(faces.Count);
                 faces.Add((points, depth, outline));
@@ -1877,16 +1979,13 @@ public static partial class ElevationPrinter
                             + 0.0722 * ((colour >> 16) & 255)) / 255);
                 }
                 // The electrical view retains the architectural faces for occlusion and draws their strokes in halftone.
-                if (shadedElectricalView && IsElectricalViewBackground(categoryId))
+                if (shadedElectricalView && IsShadedElectricalBackground(categoryId))
                     faceFills[points] = 1;
                 else if (unassignedServiceMaterials?.Contains(categoryId) == true
                     && (roundServiceFront || face.PlaneSurface && Project(face.Normal, D, 1) < -1 + 1e-9)
                     && face.RenderStyleId is null or -1 && face.NestedRenderStyleId is null or -1
                     && face.PolyMeshStyle <= 0)
-                {
-                    // Keep the PDF gray above 197/255 after four-decimal serialization.
-                    faceFills[points] = 0.7726;
-                }
+                    faceFills[points] = UnpaintedAmbientGrey;
                 if (fineSection && IsStairBodyCategory(categoryId) && face.PlaneSurface
                     && Math.Abs(facing - 1) < 1e-9 && Math.Abs(minDepth - depth) < 1e-6
                     && face.InnerVertices is not { Count: > 0 } && face.InnerLoops is not { Count: > 0 })
@@ -1996,9 +2095,9 @@ public static partial class ElevationPrinter
                             glazedFace ? fillPatternWidth : 0.1));
                 }
                 // A saved opening is both a paint hole and a source of projection edges.
-                var bodyOpenings = (overviewFurnitureMesh || projectWholeFamily) && PlacedSiteElement(element) && outline
+                var bodyOpenings = (overviewFurnitureMesh || projectWhole) && PlacedSiteElement(element) && outline
                     && face.PlaneSurface && face.InnerVertices is { Count: > 0 } bodyHoles
-                    ? ProjectOpeningEdges(bodyHoles, wallProfile: false, clipAtNearPlane: !projectWholeFamily).ToList() : null;
+                    ? ProjectOpeningEdges(bodyHoles, wallProfile: false, clipAtNearPlane: !projectWhole).ToList() : null;
                 var wallOpeningEdges = patternedOverviewElevation && categoryId == (int)BuiltInCategory.OST_Walls
                     && PlacedSiteElement(element) && outline && face.PlaneSurface && Project(face.Normal, D, 1) < -1e-9
                     && face.InnerVertices is { Count: > 0 } wallHoles
@@ -2232,7 +2331,7 @@ public static partial class ElevationPrinter
                 }
                 // A shaded electrical view shows its services through the architectural context.
                 if (spanOccluders != null && face.PlaneSurface && !element.IsDiscovered
-                    && !(shadedElectricalView && IsElectricalViewBackground(categoryId))
+                    && !(shadedElectricalView && IsShadedElectricalBackground(categoryId))
                     && (face.InnerLoops is not { Count: > 0 } loops || patternedOverviewElevation
                         && Math.Max(face.InnerVertices?.Count ?? 0, faceOpenings?.Count ?? 0) >= loops.Count)
                     && (patternedOverviewElevation || face.InnerVertices is not { Count: > 0 } && faceOpenings is not { Count: > 0 })
@@ -2302,9 +2401,13 @@ public static partial class ElevationPrinter
                         faces.Count - 1, element.CategoryId ?? 0, inkedEdges)
                     {
                         Surface = surface,
+                        PenStyleId = categoryId == (int)BuiltInCategory.OST_StructuralFraming
+                            && document.RawData.GraphicsStylePens?.GetValueOrDefault(face.GeometryStyle)
+                                is { GStyleType: 1 } faceStyle && faceStyle.CategoryId != categoryId ? face.GeometryStyle : 0,
                         FineFixtureCylinder = fineFixtureCylinder,
                         Curved = !face.PlaneSurface,
                         RuledFurniture = ruledFurniture,
+                        WholeSolid = wholeServiceMesh,
                         WindowFrame = hasWindowFrame ? isWindowFrame : null,
                     };
                     if (furnitureFillets && surface is { Radius: > 0 })
@@ -2345,6 +2448,14 @@ public static partial class ElevationPrinter
                     }
                 }
             }
+            foreach (var outline in FacetOutline(bentRailFacets, categoryId))
+            {
+                var (x1, y1, x2, y2) = (outline.X1, outline.Y1, outline.X2, outline.Y2);
+                if (sectionCrop is { } bentCrop && !ClipSegment(x1, y1, x2, y2,
+                    bentCrop.X0, bentCrop.Y0, bentCrop.X1, bentCrop.Y1, out x1, out y1, out x2, out y2)) continue;
+                topRailEdges.Add(outline with { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2 });
+            }
+            if (facetChords.Count > 0) AddRoundCuts(roundCuts, document, geometry, facetChords, H, V, D);
             if (structuralPatterns && rawChords.Count > firstChord
                 && (geometry.Faces[0].RenderStyleId ?? geometry.Faces[0].NestedRenderStyleId) is > 0 and int cutMaterial
                 && FillHatch.SolidMaterialPattern(document, cutMaterial, cut: true) is { } cutInk
@@ -2395,11 +2506,15 @@ public static partial class ElevationPrinter
                         modelSectionMasks?.AddRange(stairCut);
                     foreach (var ring in stairCut)
                         DetailAnnotations.AddMaterialCutHatch(layerHatches, document, stairMaterial, ring, H, V,
-                            stairViewOrigin, fineOverviewSection ? fillPatternWidth : null);
+                            stairViewOrigin, fineOverviewSection ? fillPatternWidth : null, halftone: halftoneCutPatterns);
                 }
             }
+            // A Coarse view replaces the layers of a compound host with its coarse fill. A footing without layers keeps
+            // the cut pattern of its material at every detail level.
             if ((paintDetailCuts || unshadedCutSection && categoryId == (int)BuiltInCategory.OST_Floors)
-                && viewDetail is 2 or 3 && layerHatches != null && rawChords.Count > firstChord
+                && (viewDetail is 2 or 3 || categoryId == (int)BuiltInCategory.OST_StructuralFoundation
+                    && document.GetElement(element.TypeId)?.SerializedHostTypeLayers is null or { Length: 0 })
+                && layerHatches != null && rawChords.Count > firstChord
                 && planeView?.ViewOrigin is { Length: 3 } detailCutOrigin
                 && categoryId is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_EdgeSlab
                     or (int)BuiltInCategory.OST_StructuralFraming or (int)BuiltInCategory.OST_StructuralFoundation)
@@ -2417,7 +2532,7 @@ public static partial class ElevationPrinter
                 {
                     int rgb = document.RawData.MaterialCutPatternColors?.GetValueOrDefault(id) ?? 0;
                     if (rgb is < 0 or > 0xffffff) rgb = 0;
-                    PdfColor? color = (engineeringHiddenLine || unshadedCutSection && engineeringSection)
+                    PdfColor? color = halftoneCutPatterns
                         && categoryId == (int)BuiltInCategory.OST_Floors
                         ? EngineeringHalftone(rgb)
                         : rgb != 0 ? new((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, (rgb >> 16) / 255d) : null;
@@ -2435,9 +2550,10 @@ public static partial class ElevationPrinter
                 double? roofHatchPen = isDetail ? 0.18 : null;
                 if (roofType?.SerializedVariableLayerIndex is not int variableLayer
                     || !AddTaperedRoofLayers(layerBoundaries, roofCutRings, roofStack, variableLayer, H, V, roofCrop,
-                        document, layerHatches, planeView?.ViewOrigin, roofHatchPen))
+                        document, layerHatches, planeView?.ViewOrigin, roofHatchPen, halftoneCutPatterns))
                     AddRoofLayers(layerBoundaries, rawChords.Skip(firstChord), roofCutRings, roofStack, H, V, D, roofCrop,
-                        document, layerHatches, planeView?.ViewOrigin, element.Id, splitRoofCut, roofHatchPen);
+                        document, layerHatches, planeView?.ViewOrigin, element.Id, splitRoofCut, roofHatchPen,
+                        halftoneCutPatterns);
                 if (layerBoundaries.Count > prior)
                 {
                     modelSectionMasks?.AddRange(roofCutRings);
@@ -2477,14 +2593,14 @@ public static partial class ElevationPrinter
                     foreach (var ring in wallCutRings)
                         DetailAnnotations.AddMaterialCutHatch(layerHatches, document, singleWallLayer.RawMaterialId,
                             ring, H, V, viewOrigin, penWidth: overviewWallCut ? 0.1 : null,
-                            halftone: unshadedCutSection && engineeringSection);
+                            halftone: halftoneCutPatterns);
                 }
                 else if (!overviewWallCut || wallCutRings != null)
                     DetailAnnotations.AddLayerHatches(layerHatches, document, element,
                         rawChords.Skip(firstChord).Select(c => (c.X1, c.Y1, c.X2, c.Y2)), H, V, viewOrigin,
                         paintDetailCuts || hasClosedWallCut && detailCallout || drawSectionWallLayers || horizontalCutRings != null
                             ? layerBoundaries : null, wallCutRings ?? horizontalCutRings,
-                        halftone: unshadedCutSection && engineeringSection);
+                        penWidth: overviewWallCut ? 0.1 : null, halftone: halftoneCutPatterns);
                 if (layerBoundaries?.Count > priorBoundaries)
                 {
                     if (drawSectionWallLayers && joinSectionCores) jointRings!.TryAdd(element.Id, wallCutRings!);
@@ -2492,22 +2608,41 @@ public static partial class ElevationPrinter
                 }
             }
             if (planeOrigin.Length == 3 && firstFace < faces.Count
-                && isInsert
+                && (isInsert || categoryId is (int)BuiltInCategory.OST_StructuralFraming
+                    or (int)BuiltInCategory.OST_StructuralColumns)
                 && !element.IsDiscovered && element.NativeIsSymbol != true && !element.RootClassIs("FamilySymbol")
-                && element.SerializedUnplacedOwnerId is not > 0 && geometry.ViewFacingLines is { Count: > 0 } lines)
+                && element.SerializedUnplacedOwnerId is not > 0
+                // The lines carry their own detail condition, and the Medium body of a member does not repeat them.
+                && (geometry.ViewFacingLines ?? element.Geometry?.ViewFacingLines) is { Count: > 0 } lines)
             {
                 foreach (var line in lines)
                 {
-                    if (Project(line.Axis, D, 1) < 1 - 1e-9 || line.DetailCondition is { } detail
+                    bool facing = line.HiddenAlong is { } hiddenAlong
+                        ? hiddenAlong.All(direction => Math.Abs(Project(direction, D, 1)) < 1 - 1e-9)
+                        : Project(line.Axis, D, 1) >= 1 - 1e-9;
+                    if (!facing || line.DetailCondition is { } detail
                         && (viewDetail is not (>= 1 and <= 3)
                             || !Parsing.GRepParserV2.CompareSerializedInteger(viewDetail.Value, detail.Comparison, detail.Level))) continue;
+                    // The view can turn off the family subcategory the line is drawn with.
+                    if (hiddenCategories != null
+                        && document.RawData.GraphicsStylePens?.TryGetValue(line.StyleId, out var lineStyle) == true
+                        && hiddenCategories.Contains(lineStyle.CategoryId)) continue;
                     double startDepth = Project(line.Start, D), endDepth = Project(line.End, D);
                     if (Math.Min(startDepth, endDepth) < viewPlaneDepth - 1e-6
                         || Math.Max(startDepth, endDepth) > farClipDepth + 1e-6) continue;
                     double depth = (startDepth + endDepth) / 2;
-                    viewLines.Add(new CollectedEdge(Project(line.Start, H), Project(line.Start, V),
-                        Project(line.End, H), Project(line.End, V), depth, depth, firstFace, -1, 0, 0, 0, 0,
-                        CategoryId: categoryId, NearDepth: Math.Min(startDepth, endDepth)) { ViewLineStyleId = line.StyleId });
+                    double x1 = Project(line.Start, H), y1 = Project(line.Start, V);
+                    double x2 = Project(line.End, H), y2 = Project(line.End, V);
+                    // A side line of a member turned in plan runs into the view: it is hidden from the depth it has at
+                    // each point.
+                    double dx = x2 - x1, dy = y2 - y1, run = dx * dx + dy * dy, slope = (endDepth - startDepth) / run;
+                    var along = line.HiddenAlong == null || run <= 1e-12 || Math.Abs(endDepth - startDepth) <= 1e-6
+                        ? null
+                        : new FaceDepth(slope * dx, slope * dy, startDepth - slope * (dx * x1 + dy * y1),
+                            Math.Min(startDepth, endDepth), Math.Max(startDepth, endDepth));
+                    viewLines.Add(new CollectedEdge(x1, y1, x2, y2, depth, depth, firstFace, -1, 0, 0, 0, 0,
+                        CategoryId: categoryId, NearDepth: Math.Min(startDepth, endDepth))
+                    { ViewLineStyleId = line.StyleId, EdgeDepth = along });
                 }
             }
             if (roofLayers is { Count: > 1 })
@@ -2530,12 +2665,14 @@ public static partial class ElevationPrinter
             ? CollectZoneSectionLines(document, planeView, planeOrigin, D, H, V, zoneBounds, viewportScale ?? viewScale,
                 hiddenElements, hiddenCategories, shadedElectricalView, useSpaceOutlines: fineShadedElectricalSection)
             : null;
-        if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubes.Count == 0)
+        if (faces.Count == 0 && rawChords.Count == 0 && sectionBillboards.Count == 0 && elevationTubes.Count == 0
+            && topRailEdges.Count == 0)
         {
             if (hideModel && planeView?.ViewCrop is { Active: true } modelHiddenCrop
                 && SheetComposer.ViewBasisMatches(planeView, modelHiddenCrop))
                 (minX, minY, maxX, maxY) = SheetComposer.CropContentRect(modelHiddenCrop);
-            else if ((zoneBoundaries != null || electricalPipes?.Edges.Count > 0 || electricalDucts?.Edges.Count > 0)
+            else if ((zoneBoundaries != null || electricalPipes?.Edges.Count > 0 || electricalDucts?.Edges.Count > 0
+                    || carrierLines?.Edges.Count > 0)
                 && zoneCrop is { } bounds)
                 (minX, minY, maxX, maxY) = bounds;
             else
@@ -2584,13 +2721,13 @@ public static partial class ElevationPrinter
             }
             else
             {
-                cutChords.Add(edge);
+                cutChords.Add(roundCuts.TryGetValue(i, out var circle) ? edge with { Round = circle } : edge);
             }
         }
         var joinedCores = jointRings is { Count: > 1 } && layerBoundaries is { Count: > 0 }
             && layerHatches != null && planeView?.ViewOrigin is { Length: 3 } jointOrigin
             ? ContinueJoinedRoofWallCores(document, jointRings, layerBoundaries, layerHatches,
-                H, V, jointOrigin, viewPlaneDepth) : [];
+                H, V, jointOrigin, viewPlaneDepth, halftoneCutPatterns) : [];
         // Layer boundaries share the exact material bands and keep any spans left by an authored cut edge.
         List<CollectedEdge>? modelLayerEdges = null;
         if (layerBoundaries is { Count: > 0 })
@@ -2766,6 +2903,18 @@ public static partial class ElevationPrinter
                     NearDepth = Math.Min(plane.DepthAt(span.X1, span.Y1), plane.DepthAt(span.X2, span.Y2)),
                 });
         }
+        // A drop symbol is an opaque disc at the depth of the conduit end it marks: nearer mass covers it, and it covers
+        // what stands behind it.
+        if (shadedElectricalView && carrierLines != null)
+            foreach (var (ring, depth, runId, dropCategory) in carrierLines.Discs)
+            {
+                if (!PenWidths.TryGetStyle(document, dropCategory, false, out _, out int dropColor)) continue;
+                faces.Add((ring, depth, false));
+                faceOccluders.Add((depth, runId, null, dropCategory, null, new FaceDepth(0, 0, depth, depth, depth),
+                    false, false, false));
+                solidSurfaces.Add(ring, DropSymbolFill(dropColor,
+                    document.RawData.ShadedVerticalViewsWithAmbientLighting?.Contains(planeView!.Id) == true));
+            }
         var behindRailings = new List<CollectedEdge>();
         var occluded = OccludeEdges(faces, faceOccluders, deduped, keepWindowJambs,
             stairMaskFaces: stairMasks.Count > 0 ? stairMasks : null,
@@ -2776,7 +2925,8 @@ public static partial class ElevationPrinter
             opaqueFineSection: opaqueFineSection,
             patternedOverviewElevation: patternedOverviewElevation, elevationFloorCuts: elevationFloorCuts,
             curtainHost: keepCurtainCategories ? id => document.GetElement(id)?.SerializedCurtainHostId : null,
-            ruledCovers: ruledCovers);
+            ruledCovers: ruledCovers, ductEndCaps: ductEnds?.Caps, serviceHiddenLines: serviceHiddenLines,
+            serviceGaps: serviceGaps, clipRoundServices: fineRoundServices, servicePlaneDepth: servicePlaneDepth);
         if (keepStairDepths)
         {
             var stairEdges = occluded.Where(edge => IsStairBodyCategory(edge.CategoryId) && !edge.IsCut)
@@ -2787,7 +2937,8 @@ public static partial class ElevationPrinter
         }
         if (viewLines.Count > 0)
             viewLines = OccludeEdges(faces, faceOccluders, viewLines, keepWindowJambs: false,
-                furnitureCovers: furnitureCovers);
+                furnitureCovers: furnitureCovers, serviceHiddenLines: serviceHiddenLines, serviceGaps: serviceGaps,
+                servicePlaneDepth: servicePlaneDepth);
         if (drawTerrainCut)
         {
             var visibleComponentEdges = occluded.Where(edge => HasCoincidentComponents(edge.CategoryId, !cut))
@@ -2839,6 +2990,7 @@ public static partial class ElevationPrinter
         // elements that name the view as their owner (OST_Lines, OST_InsulationLines), with their points in
         // model feet вЂ” they lie on the view plane and belong to no solid, so no face ever reaches them.
         List<CollectedEdge>? insulationLines = null;
+        var drawnLines = new List<CollectedEdge>();
         if (planeView != null)
         {
             foreach (var element in document.Elements)
@@ -2876,8 +3028,20 @@ public static partial class ElevationPrinter
                         out ax, out ay, out bx, out by)) continue;
                     if (Math.Abs(bx - ax) + Math.Abs(by - ay) < 1e-6) continue;
                 }
-                edges.Add(new CollectedEdge(ax, ay, bx, by, 0, 0, -1, -1, 0, 0, 0, 0,
-                    false, element.CategoryId ?? 0));
+                // A drawn curve prints with its own line style. An invisible line, and a line of a subcategory the
+                // view turns off, does not print but still frames the drawing. Sketch curves keep the default pen.
+                int curveStyle = element.LookupParameter(BuiltInParameter.BUILDING_CURVE_GSTYLE)?.Value as int? ?? 0;
+                bool unseen = false;
+                if (document.RawData.GraphicsStylePens?.TryGetValue(curveStyle, out var drawn) == true
+                    && drawn.GStyleType == 1)
+                    unseen = drawn.CategoryId == (int)BuiltInCategory.OST_InvisibleLines
+                        || hiddenCategories?.Contains(drawn.CategoryId) == true;
+                else
+                    curveStyle = 0;
+                if (element.CategoryId == (int)BuiltInCategory.OST_SketchLines) curveStyle = 0;
+                if (!unseen)
+                    drawnLines.Add(new CollectedEdge(ax, ay, bx, by, 0, 0, -1, -1, 0, 0, 0, 0,
+                        false, element.CategoryId ?? 0) { ViewLineStyleId = curveStyle });
                 minX = Math.Min(minX, Math.Min(ax, bx)); maxX = Math.Max(maxX, Math.Max(ax, bx));
                 minY = Math.Min(minY, Math.Min(ay, by)); maxY = Math.Max(maxY, Math.Max(ay, by));
             }
@@ -2888,6 +3052,8 @@ public static partial class ElevationPrinter
             edges = ConsolidateCoincident(edges, keepFineSectionProfiles: fineSection, strokeWidth: strokeWidth,
                 cutWidth: CutWidth, isometricStandIn: isometricStandIn, keepCurtainCategories: keepCurtainCategories,
                 strokeOf: strokeOf);
+        // A line drawn in the view prints over the model edge it follows, so neither stands in for the other.
+        edges.AddRange(drawnLines);
         if (roundElevationEdges is { Count: > 0 })
         {
             // Both sides of a round shaft are distinct even when they are closer than the merge tolerance.
@@ -2993,15 +3159,19 @@ public static partial class ElevationPrinter
             }
             return MergeOverlaps(OccludeEdges(faces, faceOccluders, spans, keepWindowJambs: false));
         }
+        var padSides = new List<CollectedEdge>();
         if (terrainSideEdges.Count > 0)
         {
             // Model cuts lie in front of the inset terrain side, including elevation cuts added below.
             var modelCuts = edges.Where(edge => edge.IsCut).Concat(elevationCutEdges).ToArray();
             var supports = opaqueSection ? modelCuts.Where(edge => edge.CategoryId is
                 (int)BuiltInCategory.OST_Walls or (int)BuiltInCategory.OST_BuildingPad).ToArray() : [];
+            // A detail view prints a pad side over the face of the slab or slab edge it digs the soil from.
+            var covering = !paintDetailCuts ? modelCuts : modelCuts.Where(edge => edge.CategoryId is not
+                ((int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_EdgeSlab)).ToArray();
             foreach (var (side, offset, soilSide) in terrainSideEdges)
             {
-                foreach (var visible in UncoveredCollinearSpans(side, modelCuts, 0.1))
+                foreach (var visible in UncoveredCollinearSpans(side, covering, 0.1))
                 {
                     // Compare a pad side and the adjacent cut on the same section plane. The
                     // terrain contour is drawn at its inset, so the two projected uprights can differ.
@@ -3010,24 +3180,26 @@ public static partial class ElevationPrinter
                         .OfType<CollectedEdge>().ToArray();
                     if (contacts.Length == 0)
                     {
-                        terrainEdges.Add(visible);
+                        (paintDetailCuts ? padSides : terrainEdges).Add(visible);
                         continue;
                     }
                     var spans = contacts.Select(edge => edge with
                     {
                         X1 = visible.X1, X2 = visible.X2, TerrainSoilSide = soilSide,
                     }).ToArray();
-                    terrainEdges.AddRange(UncoveredCollinearSpans(visible, spans, 0.1));
+                    (paintDetailCuts ? padSides : terrainEdges).AddRange(UncoveredCollinearSpans(visible, spans, 0.1));
                     terrainEdges.AddRange(spans);
                 }
             }
         }
-        if (terrainEdges.Count > 0)
+        if (terrainEdges.Count > 0 || padSides.Count > 0)
         {
             var terrainMasks = !cut ? terrainForeground
                 : terrainSectionMasks.Count > 0 ? terrainSectionMasks : faces.Select(face => face.Points);
-            var terrainProfile = MergeOverlaps(terrainEdges);
-            var visibleGrade = VisibleTerrainEdges(terrainProfile, terrainMasks, terrainPads).ToList();
+            var terrainProfile = MergeOverlaps([.. terrainEdges, .. padSides]);
+            var visibleGrade = VisibleTerrainEdges(MergeOverlaps(terrainEdges), terrainMasks, terrainPads)
+                .Concat(VisibleTerrainEdges(MergeOverlaps(padSides), terrainMasks, terrainPads, coverBoundary: false,
+                    boundaryTolerance: 0.1)).ToList();
             if (cropWindow is { } gradeCrop)
             {
                 foreach (var edge in visibleGrade)
@@ -3274,8 +3446,16 @@ public static partial class ElevationPrinter
             {
                 double datumOrigin = Project(levelOrigin, H);
                 double left = datumOrigin + freeEnd * FeetToMillimetres;
-                if (extent.Overrides != 0x30 && elevationDatumBounds is { } modelBounds)
-                    left = Math.Max(left, modelBounds.X0);
+                // An end that follows the model stops where the view does.
+                if (extent.Overrides != 0x30)
+                {
+                    if (elevationDatumBounds is { } modelBounds) left = Math.Max(left, modelBounds.X0);
+                    else if (sectionAnnotationCrop is { } levelAnnotation) left = Math.Max(left, levelAnnotation.X0);
+                    else if (fineSection && sectionCrop is { } modelEdge
+                        && planeView is { ViewAnnotationCropActive: false })
+                        left = Math.Max(left, modelEdge.X0
+                            - ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * (viewportScale ?? viewScale));
+                }
                 // A leader remains authored when both endpoints use the model extent.
                 if (extent is { Overrides: 0, BubbleLeader: null }) continue;
                 double headX = extent.Overrides == 0
@@ -3363,7 +3543,8 @@ public static partial class ElevationPrinter
                     if (extent.Overrides == 0x30)
                         bottom += (extent.FreeEnd - extent.FreeEnd3d!.Value) * FeetToMillimetres;
                 }
-                else if (sectionAnnotationCrop is { } annotation)
+                else if (sectionAnnotationCrop is { } annotation
+                    && !(fineSection && extent == null && sectionCrop != null))
                 {
                     bottom = Math.Max(bottom, annotation.Y0);
                     top = Math.Min(top, annotation.Y1);
@@ -3373,7 +3554,8 @@ public static partial class ElevationPrinter
                     bottom = Math.Max(bottom, elevationBounds.Y0);
                     top = Math.Min(top, elevationBounds.Y1);
                 }
-                else if (croppedDefault && sectionCrop is { } modelBounds)
+                // Model extents keep the model crop margin when the annotation crop is active, as the levels do.
+                else if ((croppedDefault || sectionAnnotationCrop.HasValue) && sectionCrop is { } modelBounds)
                 {
                     double margin = ModelCropDatumMarginFeetOnPaper * FeetToMillimetres * (viewportScale ?? viewScale);
                     bottom = Math.Max(bottom, modelBounds.Y0 - margin);
@@ -3428,12 +3610,27 @@ public static partial class ElevationPrinter
         // shortcut: use wholly nearer masks for site meshes until their edges carry per-point depths.
         foreach (var group in viewLines.GroupBy(edge => edge.NearDepth))
             edges.AddRange(VisibleTerrainEdges(group, plantMasks.Where(mask => mask.Far < group.Key).Select(mask => mask.Points), []));
+        // shortcut: the single-line pipes and ducts below name no element they belong to, so another service only hides
+        // them and none of them becomes a hidden line. The duct ends of a Medium or Fine section name their duct.
         if (electricalPipes?.Edges is { Count: > 0 } pipeEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, pipeEdges, keepWindowJambs: false,
-                ignoreArchitecturalContext: true));
-        if (electricalDucts?.Edges is { Count: > 0 } ductEdges)
+                ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
+        // An engineering view shows its ducts through the building; other sections hide what lies behind it.
+        if ((electricalDucts ?? ductEnds)?.Edges is { Count: > 0 } ductEdges)
             edges.AddRange(OccludeEdges(faces, faceOccluders, ductEdges, keepWindowJambs: false,
-                ignoreArchitecturalContext: true));
+                ignoreArchitecturalContext: electricalDucts != null || engineeringSection,
+                mechanicalThroughContext: shadedElectricalView, serviceHiddenLines: serviceHiddenLines,
+                serviceGaps: serviceGaps, servicePlaneDepth: servicePlaneDepth));
+        if (pipeCenterLines is { Count: > 0 })
+            edges.AddRange(OccludeEdges(faces, faceOccluders, pipeCenterLines, keepWindowJambs: false,
+                mechanicalThroughContext: shadedElectricalView));
+        if (carrierLines?.Edges is { Count: > 0 } conduitEdges)
+            edges.AddRange(OccludeEdges(faces, faceOccluders, conduitEdges, keepWindowJambs: false,
+                ignoreArchitecturalContext: true, mechanicalThroughContext: shadedElectricalView));
+        // Hidden lines of services pass behind the stair masks that occlusion left to the stair clip.
+        if (serviceHiddenLines is { Count: > 0 })
+            edges.AddRange(serviceHiddenLines.SelectMany(ClipAtStairs)
+                .Select(edge => edge with { ViewLineStyleId = mepHiddenLineStyle }));
         // Keep layer edges out of the selection of coincident model edges.
         if (modelLayerEdges != null) edges.AddRange(modelLayerEdges);
         if (clippedCalloutWalls.Count > 0)
@@ -3694,8 +3891,12 @@ public static partial class ElevationPrinter
         // Stable at each depth. Shaded electrical views paint equipment and duct caps over muted context.
         var painted = shadedElectricalView
             ? faces.Select((face, index) => (Face: face,
-                    Foreground: IsSeenThroughContext(faceOccluders[index].CategoryId)
-                        || electricalDucts?.Caps.ContainsKey(faceOccluders[index].ElementId) == true))
+                    Foreground: IsBuildingService(faceOccluders[index].CategoryId)
+                        || viewDetail == 1 && faceOccluders[index].CategoryId
+                            is (int)BuiltInCategory.OST_ConduitFitting or (int)BuiltInCategory.OST_ConduitDrop
+                                or (int)BuiltInCategory.OST_ConduitRiseDrop or (int)BuiltInCategory.OST_CableTrayDrop
+                                or (int)BuiltInCategory.OST_CableTrayRiseDrop
+                        || (electricalDucts ?? ductEnds)?.Caps.ContainsKey(faceOccluders[index].ElementId) == true))
                 .OrderBy(item => item.Foreground).ThenByDescending(item => item.Face.Depth)
                 .Select(item => item.Face).ToList()
             : PaintOrder(faces, faceOccluders.Select(owner => (owner.ElementId, owner.Transparent)).ToList(), turnedAwayFaces);
@@ -4020,6 +4221,10 @@ public static partial class ElevationPrinter
         double? NearDepth = null)
     {
         internal int ViewLineStyleId { get; init; }
+        /// <summary>The line style of the subcategory whose pen inks this projected edge; 0 for the category's.</summary>
+        internal int PenStyleId { get; init; }
+        /// <summary>A view line printed with the thinnest pen instead of the pen of its style.</summary>
+        internal bool Hairline { get; init; }
         internal double PaneTransmission { get; init; } = 1;
         internal CollectedEdge? UnclippedViewLine { get; init; }
         /// <summary>For a piece that occlusion cut out of an edge, that whole edge.</summary>
@@ -4030,6 +4235,10 @@ public static partial class ElevationPrinter
         internal bool SharedWindowFrameEdge { get; init; }
         internal bool WallOpening { get; init; }
         internal int TerrainSoilSide { get; init; }
+        /// <summary>The circle a chord of a round cut lies on: the chord is stroked as that arc.</summary>
+        internal (double X, double Y, double Radius)? Round { get; init; }
+        /// <summary>A piece of such an arc, stroked with round ends so that its joints close.</summary>
+        internal bool OnRound { get; init; }
         /// <summary>Depth interpolated along a projected segment whose original endpoints are known.</summary>
         internal FaceDepth? EdgeDepth { get; init; }
     }
@@ -4127,10 +4336,14 @@ public static partial class ElevationPrinter
     {
         /// <summary>The curved surface this flat face is a facet of; null for a face of the model.</summary>
         internal SmoothSurface? Surface { get; init; }
+        /// <summary>The projection line style of the subcategory the face belongs to; 0 for the element's category.</summary>
+        internal int PenStyleId { get; init; }
         internal bool FineFixtureCylinder { get; init; }
         /// <summary>A facet of a curved face, such as the round of a bent plate.</summary>
         internal bool Curved { get; init; }
         internal bool RuledFurniture { get; init; }
+        /// <summary>A face of a solid drawn whole, whose edges are hidden where they pass behind other faces.</summary>
+        internal bool WholeSolid { get; init; }
         /// <summary>Null when the window has no decoded frame face with a glazing opening.</summary>
         internal bool? WindowFrame { get; init; }
         internal bool WallOpening { get; init; }
@@ -4222,7 +4435,7 @@ public static partial class ElevationPrinter
                         + ((ca[2] + cb[2]) / 2) * viewDir[2];
                     nearDepth = Math.Min(Project(ca, viewDir, 1), Project(cb, viewDir, 1));
                     isCut = IsCutEdge(ca, cb);
-                    if (face.RuledFurniture)
+                    if (face.RuledFurniture || face.WholeSolid)
                     {
                         double from = Project(ca, viewDir, 1), to = Project(cb, viewDir, 1);
                         double dx = b.X - a.X, dy = b.Y - a.Y, lengthSquared = dx * dx + dy * dy;
@@ -4238,6 +4451,7 @@ public static partial class ElevationPrinter
                     isCut, categoryId, nearDepth)
                 {
                     FixtureCylinder = face.FineFixtureCylinder ? face.Surface : null,
+                    PenStyleId = face.PenStyleId,
                     EdgeDepth = edgeDepth,
                     SharedWindowFrameEdge = sharedWindowFrameEdge, WallOpening = face.WallOpening,
                 };
@@ -4486,7 +4700,10 @@ public static partial class ElevationPrinter
     /// overlapping its cells; the edge's own incident faces never occlude it. A point
     /// on the boundary of a nearer face counts as inside (half a millimetre): stacked wall layers and window frames
     /// project their edges onto the silhouette of the mass in front, and the reference draws that silhouette
-    /// once.</summary>
+    /// once. With serviceHiddenLines, the stretches of a duct or pipe that only other ducts and pipes hide go there;
+    /// serviceGaps, in millimetres of the model, are taken from such a stretch and from the visible edge beside it
+    /// where the edge crosses the outline of the service in front. A face of a service that lies in the plane
+    /// servicePlaneDepth, its cut, hides without a hidden line.</summary>
     private static List<CollectedEdge> OccludeEdges(
         List<(List<(double X, double Y)> Points, double Depth, bool Outline)> faces,
         List<(double MinDepth, int ElementId, int? HostId, int CategoryId,
@@ -4501,9 +4718,13 @@ public static partial class ElevationPrinter
         bool patternedOverviewElevation = false, IReadOnlyList<List<(double X, double Y)>>? elevationFloorCuts = null,
         IReadOnlyDictionary<CollectedEdge, HashSet<int>>? analyticEdgeFaces = null, Func<int, int?>? curtainHost = null,
         double? roofInsertCutDepth = null,
-        IReadOnlyDictionary<int, List<OcclusionFacet>>? ruledCovers = null)
+        IReadOnlyDictionary<int, List<OcclusionFacet>>? ruledCovers = null,
+        IReadOnlyDictionary<int, GeometryData>? ductEndCaps = null,
+        List<CollectedEdge>? serviceHiddenLines = null, (double Inside, double Outside) serviceGaps = default,
+        bool clipRoundServices = false, double? servicePlaneDepth = null)
     {
         const int Cells = 128;
+        int firstServiceHiddenLine = serviceHiddenLines?.Count ?? 0;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
         foreach (var face in faces)
             foreach (var (x, y) in face.Points)
@@ -4539,13 +4760,20 @@ public static partial class ElevationPrinter
         var parameters = new List<double>();
         var behind = new List<(double From, double To)>();
         var deep = new List<(double From, double To)>();
-        var stretches = new List<(double From, double To, bool Rail)>();
+        var stretches = new List<(double From, double To, bool Rail, bool Service)>();
+        // The faces of other services that took a stretch from the edge.
+        var serviceFaces = new List<int>();
         for (int number = 1; number <= edges.Count; number++)
         {
             var edge = edges[number - 1];
             var analyticFaces = analyticEdgeFaces?.GetValueOrDefault(edge);
             double dx = edge.X2 - edge.X1, dy = edge.Y2 - edge.Y1, length = Math.Sqrt(dx * dx + dy * dy);
             var source = edge.FaceA >= 0 ? faceOccluders[edge.FaceA] : default;
+            // A duct or pipe that another one hides is drawn as a hidden line there. Its own faces only hide it. The
+            // rise or drop symbol of a duct seen end on is the duct's.
+            int serviceOwner = serviceHiddenLines != null && !edge.IsCut && (IsMepHiddenLineCategory(edge.CategoryId)
+                    || edge.CategoryId is (int)BuiltInCategory.OST_DuctCurvesRiseDrop or (int)BuiltInCategory.OST_DuctCurvesDrop)
+                ? edge.SilhouetteOwnerId ?? source.ElementId : 0;
             // A wall end can continue below the slab that separates it from the glazed facade.
             bool wallEndBelowFloor = elevationFloorCuts is { Count: > 0 } && !edge.IsCut
                 && edge.CategoryId == (int)BuiltInCategory.OST_Walls && Math.Abs(dx) < 1e-6 && Math.Abs(dy) > 1e-6
@@ -4580,8 +4808,11 @@ public static partial class ElevationPrinter
                     || edge.NearDepth is double nearest && Math.Abs(nearest - edge.MidDepth) < 1e-6)
                 // shortcut: a tessellated surface inks facet joints wherever the steep facets beside them never become
                 // edges, and only the midpoint rule hides some of those strokes. Structural framing, the round braces,
-                // is clipped; the rest can follow once such a surface inks its silhouette only.
-                && (edge.CategoryId == (int)BuiltInCategory.OST_StructuralFraming
+                // is clipped, and so are the round services whose patches ink their silhouettes only; the rest can follow
+                // once such a surface does the same. A line the family draws is no facet joint, whatever face of its
+                // element it names.
+                && (edge.CategoryId == (int)BuiltInCategory.OST_StructuralFraming || edge.ViewLineStyleId > 0
+                    || clipRoundServices && IsRoundService(edge.CategoryId)
                     || columnUpright || edge.EdgeDepth != null || !IsMeshFacet(edge.FaceA) && !IsMeshFacet(edge.FaceB));
             if (!clipsToStretches)
             {
@@ -4605,6 +4836,8 @@ public static partial class ElevationPrinter
                         break;
                     }
                 }
+                // shortcut: without a depth along it, such an edge never becomes a hidden line of a service. Where another
+                // service hides its middle it is left out; its pieces need that depth to tell what is hidden.
                 if (hidden) continue;
                 if (hiddenByRail) behindRailings!.Add(edge);
                 else kept.Add(edge);
@@ -4614,6 +4847,7 @@ public static partial class ElevationPrinter
             double farthest = ownPlane == null ? edge.MidDepth
                 : Math.Max(ownPlane.At(edge.X1, edge.Y1), ownPlane.At(edge.X2, edge.Y2));
             stretches.Clear();
+            serviceFaces.Clear();
             foreach (int cell in CellsAlong(edge, minX, minY, cellW, cellH, Cells))
                 if (grid[cell] is { } bucket)
                     foreach (int f in bucket)
@@ -4630,16 +4864,64 @@ public static partial class ElevationPrinter
             var covered = JoinStretches(stretches.Select(stretch => (stretch.From, stretch.To)));
             covered.RemoveAll(stretch => (stretch.To - stretch.From) * length <= 0.1
                 && (stretch.From > 1e-9 || stretch.To < 1 - 1e-9));
-            AddPieces(kept, edge, covered);
+            if (!stretches.Any(stretch => stretch.Service)) AddPieces(kept, edge, covered);
+            else
+            {
+                // What only other services cover is drawn as a hidden line.
+                var byService = JoinStretches(stretches.Where(stretch => stretch.Service)
+                    .Select(stretch => (stretch.From, stretch.To)));
+                var byOther = JoinStretches(stretches.Where(stretch => !stretch.Service)
+                    .Select(stretch => (stretch.From, stretch.To)));
+                var hidden = new List<(double From, double To)>();
+                foreach (var (from, to) in covered)
+                    foreach (var (start, end) in byService)
+                        if (Math.Min(to, end) > Math.Max(from, start))
+                            hidden.AddRange(Between(byOther, Math.Max(from, start), Math.Min(to, end)));
+                // Where the edge passes from sight behind the outline of a service, the settings leave a gap before
+                // the outline and another after it, each measured square to the side of the outline it crosses and
+                // within the stretch it belongs to.
+                var outsideGaps = new List<(double From, double To)>();
+                var insideGaps = new List<(double From, double To)>();
+                if (serviceGaps.Inside > 0 || serviceGaps.Outside > 0)
+                {
+                    var rings = serviceFaces.Select(f => faces[f].Points).ToList();
+                    foreach (var (start, end) in Between(covered, 0, 1))
+                        foreach (var (from, to) in hidden)
+                        {
+                            if (Math.Abs(end - from) < 1e-9)
+                            {
+                                if (GapReach(edge, end, serviceGaps.Outside, rings) is { } outside)
+                                    outsideGaps.Add((Math.Max(start, end - outside.Back), end));
+                                if (GapReach(edge, from, serviceGaps.Inside, rings) is { } inside)
+                                    insideGaps.Add((from, Math.Min(to, from + inside.Ahead)));
+                            }
+                            if (Math.Abs(start - to) < 1e-9)
+                            {
+                                if (GapReach(edge, start, serviceGaps.Outside, rings) is { } outside)
+                                    outsideGaps.Add((start, Math.Min(end, start + outside.Ahead)));
+                                if (GapReach(edge, to, serviceGaps.Inside, rings) is { } inside)
+                                    insideGaps.Add((Math.Max(from, to - inside.Back), to));
+                            }
+                        }
+                }
+                AddPieces(kept, edge, outsideGaps.Count > 0 ? JoinStretches(covered.Concat(outsideGaps)) : covered);
+                var gaps = JoinStretches(insideGaps);
+                foreach (var (from, to) in hidden) AddPieces(serviceHiddenLines!, edge, gaps, from, to);
+            }
             if (behindRailings == null) continue;
             // What only a railing covers waits for the railing pass.
             var solid = JoinStretches(stretches.Where(stretch => !stretch.Rail)
                 .Select(stretch => (stretch.From, stretch.To)));
             foreach (var (from, to) in covered) AddPieces(behindRailings, edge, solid, from, to);
 
+            bool ShowsServiceBehind(int f) => serviceOwner > 0 && faceOccluders[f].ElementId != serviceOwner
+                && IsMepHiddenLineCategory(faceOccluders[f].CategoryId)
+                && !(servicePlaneDepth is double plane && faceOccluders[f].DepthPlane is { } cover
+                    && Math.Abs(cover.Near - plane) < 0.01 && Math.Abs(cover.Far - plane) < 0.01);
+
             void AddHiddenStretches(int f)
             {
-                if (f == edge.FaceA || f == edge.FaceB || analyticFaces?.Contains(f) == true) return;
+                if (IsOwnFace(f) || analyticFaces?.Contains(f) == true) return;
                 var (left, bottom, right, top) = boxes[f];
                 if (Math.Max(edge.X1, edge.X2) < left - 0.5 || Math.Min(edge.X1, edge.X2) > right + 0.5
                     || Math.Max(edge.Y1, edge.Y2) < bottom - 0.5 || Math.Min(edge.Y1, edge.Y2) > top + 0.5) return;
@@ -4654,6 +4936,7 @@ public static partial class ElevationPrinter
             {
                 var cover = faceOccluders[f];
                 bool rail = MasksAsRailing(f);
+                bool service = ShowsServiceBehind(f);
                 bool clipAtCurtainPane = cover.CategoryId == (int)BuiltInCategory.OST_CurtainWallPanels
                     && (sweepProfile || coverDepth != null && (wallEndBelowFloor || obliqueWallEdge
                         || patternedOverviewElevation && !edge.IsCut && (stairProjection
@@ -4676,7 +4959,7 @@ public static partial class ElevationPrinter
                     // shortcut: it still counts at its nearest corner, so one pane over the middle of a long edge takes
                     // all of it. Reading it on its plane added wrong lines to the samples; change this together with
                     // a measured rule for what the reference shows through glass.
-                    if (HidesAtMiddle(f)) stretches.Add((0, 1, rail));
+                    if (HidesAtMiddle(f)) stretches.Add((0, 1, rail, service));
                     return;
                 }
                 // A face that nowhere stands in front of any of the edge has no stretch to take.
@@ -4703,7 +4986,7 @@ public static partial class ElevationPrinter
                     // An oblique wall face covers coplanar floor edges running into the section.
                     if (coplanarWallOverFloor)
                     {
-                        if (DistToPolygon(x, y, polygon) > 0.01) stretches.Add((from, to, false));
+                        if (DistToPolygon(x, y, polygon) > 0.01) stretches.Add((from, to, false, service));
                         continue;
                     }
                     // How far the face stands in front of the edge, past what an insert is allowed to be set back by.
@@ -4723,28 +5006,43 @@ public static partial class ElevationPrinter
                 if (deep.Count == 0) return;
                 foreach (var (from, to) in JoinStretches(behind))
                     if (deep.Any(part => part.From >= from - 1e-9 && part.To <= to + 1e-9))
-                        stretches.Add((from, to, rail));
+                    {
+                        stretches.Add((from, to, rail, service));
+                        if (service && (serviceFaces.Count == 0 || serviceFaces[^1] != f)) serviceFaces.Add(f);
+                    }
             }
 
             bool HidesAtMiddle(int f)
             {
                 double mx = (edge.X1 + edge.X2) / 2, my = (edge.Y1 + edge.Y2) / 2;
                 if (!CanHide(f, mx, my, out var sloped)) return false;
-                double coverDepth = sloped?.DepthAt(mx, my) ?? faceOccluders[f].MinDepth;
+                // A facet of a building service covers an edge of its own element at the depth it has there. Its nearest
+                // corner can stand in front of an edge that the facet itself passes behind, as on the rim of a round body.
+                // Elsewhere the nearest corner is what hides the joints of a tessellated surface.
+                double coverDepth = sloped?.DepthAt(mx, my)
+                    ?? (faceOccluders[f] is { MeshFacet: true, DepthPlane: { } facet } && faceOccluders[f].ElementId == source.ElementId
+                        && ReadsOwnFacetsInPlace(edge.CategoryId) ? facet.At(mx, my) : faceOccluders[f].MinDepth);
                 return coverDepth < edge.MidDepth - Clearance(f) && Within(faces[f].Points, mx, my)
                     && !IsNeighbourPaneBeside(f);
             }
+
+            // The faces the edge lies on cannot hide it. A family line only names a face of its element.
+            bool IsOwnFace(int f) => f == edge.FaceB || f == edge.FaceA && edge.ViewLineStyleId == 0;
 
             // Whether the face may hide the edge at a point of it, whatever the depths. sloped is the plane its depth is
             // read on there, null where the face counts at its nearest corner.
             bool CanHide(int f, double x, double y, out PlanarOcclusion? sloped)
             {
                 sloped = null;
-                if (f == edge.FaceA || f == edge.FaceB || analyticFaces?.Contains(f) == true) return false;
+                if (IsOwnFace(f) || analyticFaces?.Contains(f) == true) return false;
                 if (furnitureDepth is double lineDepth && furnitureCovers!.TryGetValue(f, out double farDepth)
                     && farDepth < lineDepth - 1) return false;
                 var cover = faceOccluders[f];
                 int elementId = cover.ElementId, categoryId = cover.CategoryId;
+                // A duct end draws no outline of its own, so a line that coincides with it, such as the outline of the
+                // fitting behind, stays.
+                if (ductEndCaps?.ContainsKey(elementId) == true && DistToPolygon(x, y, faces[f].Points) <= 0.5)
+                    return false;
                 if (curtainHost != null && !edge.IsCut && IsCurtainComponent(edge.CategoryId)
                     && curtainHost(source.ElementId) is > 0 and int host)
                 {
@@ -4763,8 +5061,9 @@ public static partial class ElevationPrinter
                     && DistToPolygon(x, y, faces[f].Points) <= 1e-5)
                     return false;
                 if ((ignoreArchitecturalContext || mechanicalThroughContext
-                    && IsSeenThroughContext(edge.CategoryId))
-                    && IsElectricalViewBackground(categoryId)) return false;
+                    && IsBuildingService(edge.CategoryId))
+                    && (mechanicalThroughContext ? IsShadedElectricalBackground(categoryId)
+                        : IsElectricalViewBackground(categoryId))) return false;
                 // The glazing of a roof insert can meet its frame along the projected edge of a bevel.
                 // Only the interior of that face can cover the glazing line along the opening.
                 if (roofInsert && !edge.IsCut && source.Transparent && elementId == source.ElementId && cover.Plane != null
@@ -4872,6 +5171,13 @@ public static partial class ElevationPrinter
             return (mask.Value, Polygon: polygon, Left: polygon.Min(p => p.X), Right: polygon.Max(p => p.X),
                 Bottom: polygon.Min(p => p.Y), Top: polygon.Max(p => p.Y));
         }).ToArray();
+        // The hidden lines of services that this call added pass behind the same furniture.
+        if (serviceHiddenLines != null && serviceHiddenLines.Count > firstServiceHiddenLine)
+        {
+            var clipped = serviceHiddenLines.Skip(firstServiceHiddenLine).SelectMany(ClipAtFurniture).ToList();
+            serviceHiddenLines.RemoveRange(firstServiceHiddenLine, serviceHiddenLines.Count - firstServiceHiddenLine);
+            serviceHiddenLines.AddRange(clipped);
+        }
         return kept.SelectMany(ClipAtFurniture).ToList();
 
         bool IsMeshFacet(int f) => f >= 0 && faceOccluders[f].MeshFacet;
@@ -5177,7 +5483,8 @@ public static partial class ElevationPrinter
     private static bool AddTaperedRoofLayers(List<DetailAnnotations.LayerBoundary> output,
         List<List<(double X, double Y)>> rings, Internal.RawCompoundStructureLayer[] layers, int variableLayer,
         double[] right, double[] up, (double X0, double Y0, double X1, double Y1) crop,
-        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, double? hatchPen)
+        RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, double? hatchPen,
+        bool halftone = false)
     {
         const double tolerance = 0.01;
         if (Math.Abs(up[2] - 1) > 1e-6 || (uint)variableLayer >= (uint)layers.Length) return false;
@@ -5240,7 +5547,8 @@ public static partial class ElevationPrinter
                     && DetailAnnotations.CutGrids(document, layers[i].RawMaterialId) is { } grids)
                 {
                     var band = upper.Concat(lower.AsEnumerable().Reverse()).ToList();
-                    hatches.Add(new(band, grids, Project(viewOrigin, right), Project(viewOrigin, up), PenWidth: hatchPen ?? 0.1));
+                    hatches.Add(new(band, grids, Project(viewOrigin, right), Project(viewOrigin, up), PenWidth: hatchPen ?? 0.1,
+                        Color: RoofPatternColor(document, layers[i].RawMaterialId, halftone)));
                 }
 
                 if (i < variableLayer || (i < layers.Length - 1 && lowerHeight > bottom + tolerance))
@@ -5256,13 +5564,17 @@ public static partial class ElevationPrinter
         return true;
     }
 
+    // Roof layers print their patterns black; a faded section prints them in halftone like its other cut patterns.
+    private static PdfColor? RoofPatternColor(RvtDocument document, int materialId, bool halftone) =>
+        halftone ? DetailAnnotations.CutPatternColor(document, materialId, halftone) : null;
+
     private static void AddRoofLayers(List<DetailAnnotations.LayerBoundary> output,
         IEnumerable<(double X1, double Y1, double X2, double Y2, double Nx, double Ny, double Nz,
             int TypeId, int CategoryId, double Depth)> chords,
         List<List<(double X, double Y)>> rings, Internal.RawCompoundStructureLayer[] layers,
         double[] right, double[] up, double[] direction, (double X0, double Y0, double X1, double Y1) crop,
         RvtDocument document, List<DetailAnnotations.LayerHatch>? hatches, double[]? viewOrigin, int hostId, bool splitCut,
-        double? hatchPen = null)
+        double? hatchPen = null, bool halftone = false)
     {
         var sides = chords.ToArray();
         if (splitCut)
@@ -5333,7 +5645,8 @@ public static partial class ElevationPrinter
                         var band = RoofMaterialBand(ring, planes[i], planes.Count == 2 ? planes[1 - i] : null,
                             start, offset);
                         if (band.Count >= 3 && Math.Abs(PlanPrinter.SignedArea(band)) > 1e-6)
-                            hatches!.Add(new(band, grids, Project(viewOrigin!, right), Project(viewOrigin!, up), hatchPen));
+                            hatches!.Add(new(band, grids, Project(viewOrigin!, right), Project(viewOrigin!, up), hatchPen,
+                                RoofPatternColor(document, layers[layer].RawMaterialId, halftone)));
                     }
                     if (!drawBoundary) continue;
                     // Projecting the unit roof normal into an oblique section shortens it.
@@ -5566,7 +5879,7 @@ public static partial class ElevationPrinter
         IEnumerable<List<(double X, double Y)>> polygons, List<(double From, double To)> pads,
         double minimumLengthSquared = 0.01, bool coverBoundary = true, bool coverOppositeEdges = false,
         IReadOnlyDictionary<List<(double X, double Y)>, List<List<(double X, double Y)>>>? openings = null,
-        bool preserveDashOrigin = false, bool keepCovered = false)
+        bool preserveDashOrigin = false, bool keepCovered = false, double boundaryTolerance = 1e-5)
     {
         // Clip projected segments to the requested side of the opaque polygons.
         var masks = polygons.Select(points => (Points: points, X0: points.Min(p => p.X), Y0: points.Min(p => p.Y),
@@ -5607,7 +5920,7 @@ public static partial class ElevationPrinter
                     if (to - from < 1e-9) continue;
                     double mid = (from + to) / 2;
                     double x = edge.X1 + dx * mid, y = edge.Y1 + dy * mid;
-                    if (PointInPolygon(x, y, polygon) && (coverBoundary || DistToPolygon(x, y, polygon) > 1e-5)
+                    if (PointInPolygon(x, y, polygon) && (coverBoundary || DistToPolygon(x, y, polygon) > boundaryTolerance)
                         && holes?.Any(hole => PointInPolygon(x, y, hole)) != true)
                         covered.Add((from, to));
                 }
@@ -5971,7 +6284,7 @@ public static partial class ElevationPrinter
         }
     }
 
-    private static bool PointInPolygon(double x, double y, List<(double X, double Y)> polygon)
+    internal static bool PointInPolygon(double x, double y, List<(double X, double Y)> polygon)
     {
         bool inside = false;
         for (int i = 0, j = polygon.Count - 1; i < polygon.Count; j = i++)
@@ -6060,6 +6373,7 @@ public static partial class ElevationPrinter
         double offsetX = (paper.WidthMillimetres - (content.MaxX - content.MinX) / scale - LabelMarginMillimetres) / 2;
         double offsetY = (paper.HeightMillimetres - (content.MaxY - content.MinY) / scale) / 2;
         PdfPage page = pdf.AddPage(paper);
+        page.RoundLineCaps = true;
         if (!string.IsNullOrEmpty(view.Name)) page.OutlineTitle = view.Name;
         if (options.DrawFrame)
         {
@@ -6385,7 +6699,8 @@ public static partial class ElevationPrinter
     /// back of its own opaque solid, behind every face of that solid that faces the view, so it takes the depth of
     /// the solid's farthest face. The average depth of its corners can lie nearer than the faces in front of it (an
     /// inclined flange face whose outline carries many vertices at one end), and the turned face would paint over them.
-    /// Equal depths keep their collection order.</summary>
+    /// At one depth such a face still paints first, under the face of its solid that set the depth; otherwise equal
+    /// depths keep their collection order.</summary>
     internal static List<(List<(double X, double Y)> Points, double Depth, bool Outline)> PaintOrder(
         IReadOnlyList<(List<(double X, double Y)> Points, double Depth, bool Outline)> faces,
         IReadOnlyList<(int ElementId, bool Transparent)> owners, IReadOnlySet<int> turnedAway)
@@ -6401,6 +6716,7 @@ public static partial class ElevationPrinter
                 if (!owners[index].Transparent) depths[index] = farthest[owners[index].ElementId];
         }
         return Enumerable.Range(0, faces.Count).OrderByDescending(index => depths[index])
+            .ThenByDescending(index => turnedAway.Contains(index) && !owners[index].Transparent)
             .Select(index => faces[index]).ToList();
     }
 
@@ -6440,6 +6756,10 @@ public static partial class ElevationPrinter
         int? viewportViewId = null, double? viewportScaleDenominator = null)
     {
         var marks = new List<SectionMark>();
+        var traces = new List<((double X, double Y) Start, (double X, double Y) End)>();
+        var viewportView = viewportViewId is int shownId ? document.GetElement(shownId) : null;
+        if (viewportViewId is int categoriesId && document.RawData.ViewHiddenCategories?.GetValueOrDefault(categoriesId)
+            ?.Contains((int)BuiltInCategory.OST_Sections) == true) return marks;
         var hidden = viewportViewId is int planId ? ViewPhaseVisibility.HiddenInView(document.RawData, planId) : null;
         var planExtents = viewportViewId is int ownerId
             && document.GetElement(ownerId) is { ViewAnnotationCropActive: false, ViewCrop: { Right: [1, 0, 0], Up: [0, 1, 0] } }
@@ -6449,10 +6769,14 @@ public static partial class ElevationPrinter
         {
             if (view.CategoryId != (int)BuiltInCategory.OST_Views) continue;
             if (view.RootClassName is not ("DBViewSection" or "DBViewElevation") || hidden?.Contains(view.Id) == true) continue;
+            if (viewportView != null && (!PlanElevationMarks.ShowsMarkOf(viewportView, view)
+                    || !ReachesViewRange(document, viewportView, view))) continue;
             string name = view.Name ?? "";
-            if (!name.Contains("section", StringComparison.OrdinalIgnoreCase)) continue;
-            if (view.ViewOrigin is not { Length: 3 } origin || view.ViewDirection is not { Length: 3 } direction
-                || view.ViewVerticalDirection is not { Length: 3 } vertical) continue;
+            // The crop frame carries the same axes where the view saved none of its own.
+            var own = view.ViewCrop;
+            if ((view.ViewOrigin ?? (own == null ? null : [own.OriginX, own.OriginY, own.OriginZ])) is not { Length: 3 } origin
+                || (view.ViewDirection ?? own?.Look) is not { Length: 3 } direction
+                || (view.ViewVerticalDirection ?? own?.Up) is not { Length: 3 } vertical) continue;
             if (Math.Abs(vertical[2]) < 0.9) continue;
             // A plan trace needs the file's section extent: traces are drawn from Section records, so a
             // section view with no decoded extent (no viewer record) leaves no trace, the way the
@@ -6486,25 +6810,28 @@ public static partial class ElevationPrinter
             // The file's front-cut polyline is the true trace (a jogged section draws its jogs); without a
             // decoded extent the mark stays a straight ray through the plane origin, as before.
             List<(double X, double Y)> points;
+            (double X, double Y) savedStart, savedEnd;
             bool bounded, usesPlanExtent = false;
             if (section.FrontCut is { Count: >= 2 } cut)
             {
                 points = cut.Select(p => (p[0] * FeetToMillimetres, p[1] * FeetToMillimetres)).ToList();
+                (savedStart, savedEnd) = (points[0], points[^1]);
                 if (planExtents?.GetValueOrDefault(viewerId) is { } extent && extent.SegmentCount == points.Count - 1
                     && document.RawData.SectionTraceOrigins?.TryGetValue(viewerId, out var traceOrigin) == true)
                     usesPlanExtent = ApplyPlanSectionExtent(points, ux, uy, traceOrigin, extent);
-                // A cropped plan with no extent of its own draws a straight section that meets its crop over the
-                // width of the section's own crop.
-                if (!usesPlanExtent && viewportViewId is int croppedPlanId
-                    && document.GetElement(croppedPlanId) is { ViewCrop: { Active: true, Right: [1, 0, 0], Up: [0, 1, 0] } planCrop }
+                // A plan with no extent of its own draws a straight section over the width of the section's own
+                // crop: a plan that is not cropped always, a cropped one where that width meets its crop. The view
+                // the section was drawn in keeps the saved trace.
+                if (!usesPlanExtent && viewportView?.ViewCrop is { Right: [1, 0, 0], Up: [0, 1, 0] } planCrop
                     && view.ViewCrop is { Active: true } sectionCrop
-                    && points.Count == 2 && ClipSegment(points[0].X, points[0].Y, points[1].X, points[1].Y,
-                        Math.Min(planCrop.X0, planCrop.X1) * FeetToMillimetres + planCrop.OriginX * FeetToMillimetres,
-                        Math.Min(planCrop.Y0, planCrop.Y1) * FeetToMillimetres + planCrop.OriginY * FeetToMillimetres,
-                        Math.Max(planCrop.X0, planCrop.X1) * FeetToMillimetres + planCrop.OriginX * FeetToMillimetres,
-                        Math.Max(planCrop.Y0, planCrop.Y1) * FeetToMillimetres + planCrop.OriginY * FeetToMillimetres,
-                        out _, out _, out _, out _))
-                    usesPlanExtent = ApplyCropWidth(points, sectionCrop);
+                    && document.RawData.SectionCreationViews?.GetValueOrDefault(viewerId) != viewportViewId
+                    && points.Count == 2)
+                {
+                    var wide = new List<(double X, double Y)>(points);
+                    if (ApplyCropWidth(wide, sectionCrop)
+                        && (!planCrop.Active || CutToPlanCrop(wide, viewportView, planCrop, viewportScaleDenominator)))
+                        (points, usesPlanExtent) = (wide, true);
+                }
                 bounded = true;
             }
             else if (section.FrontCut != null)
@@ -6514,27 +6841,61 @@ public static partial class ElevationPrinter
             else
             {
                 points = [(x, y), (x + ux, y + uy)];
+                (savedStart, savedEnd) = (points[0], points[^1]);
                 bounded = false;
             }
             // A detail section that shares the plane of the building section marks the same cut: one mark is enough.
-            var (sx, sy) = points[0];
-            var (ex, ey) = points[^1];
-            double sdx = ex - sx, sdy = ey - sy;
+            // The saved cuts are compared, before either mark was stretched to what its plan shows.
+            var (sx, sy) = savedStart;
+            double sdx = savedEnd.X - sx, sdy = savedEnd.Y - sy;
             double slen = Math.Sqrt(sdx * sdx + sdy * sdy);
             if (slen < 1e-9) continue;
-            if (marks.Any(mark =>
+            int same = traces.FindIndex(trace =>
             {
-                var (mx, my) = mark.Points[0];
-                var (mex, mey) = mark.Points[^1];
-                double mdx = mex - mx, mdy = mey - my;
-                double mlen = Math.Sqrt(mdx * mdx + mdy * mdy);
-                if (mlen < 1e-9) return false;
-                return Math.Abs(mark.Points[0].X - sx) < 50 && Math.Abs(mark.Points[0].Y - sy) < 50
-                    && Math.Abs((mdx * sdx + mdy * sdy) / (mlen * slen)) > 0.99;
-            })) continue;
+                double mdx = trace.End.X - trace.Start.X, mdy = trace.End.Y - trace.Start.Y;
+                return Math.Abs(trace.Start.X - sx) < 50 && Math.Abs(trace.Start.Y - sy) < 50
+                    && Math.Abs((mdx * sdx + mdy * sdy) / (Math.Sqrt(mdx * mdx + mdy * mdy) * slen)) > 0.99;
+            });
+            if (same >= 0)
+            {
+                // A mark that stands outside the cropped plan does not stand for one that crosses it.
+                if (bounded && marks[same].Bounded && viewportView?.ViewCrop is { Active: true } seen
+                    && SheetComposer.CropContentRect(seen) is var box
+                    && !Meets(marks[same].Points, box) && Meets(points, box))
+                    marks[same] = new SectionMark(points, bounded, name, view.Id, usesPlanExtent);
+                continue;
+            }
+            traces.Add((savedStart, savedEnd));
             marks.Add(new SectionMark(points, bounded, name, view.Id, usesPlanExtent));
         }
         return marks;
+    }
+
+    /// <summary>Whether any leg of a trace passes through a box.</summary>
+    private static bool Meets(List<(double X, double Y)> trace, (double X0, double Y0, double X1, double Y1) box) =>
+        trace.Skip(1).Where((end, i) => ClipSegment(trace[i].X, trace[i].Y, end.X, end.Y,
+            box.X0, box.Y0, box.X1, box.Y1, out _, out _, out _, out _)).Any();
+
+    /// <summary>Whether the crop of a section reaches into the view range of a plan: the plan shows the mark only
+    /// then. A floor plan sees from its view depth up to its top, a reflected ceiling plan looks up, from its bottom
+    /// to its view depth. A section without an upright crop, and a view without a decoded range, are not
+    /// limited.</summary>
+    private static bool ReachesViewRange(RvtDocument document, Element view, Element section)
+    {
+        if (section.ViewCrop is not { Active: true } crop || !IsVertical(crop)
+            || document.RawData.PlanViewRanges?.GetValueOrDefault(view.Id) is not
+                ({ Length: >= 4 } offsets, { Length: >= 4 } levels))
+            return true;
+        bool looksUp = view.NativeListFields?.GetValueOrDefault(
+            Parsing.TfClassNames.Key("DBViewPlan", "m_planViewType")) == 2;
+        double low = Plane(looksUp ? 2 : 3, double.NegativeInfinity);
+        double high = Plane(looksUp ? 3 : 1, double.PositiveInfinity);
+        return !(crop.OriginZ + Math.Min(crop.Y0, crop.Y1) > high || crop.OriginZ + Math.Max(crop.Y0, crop.Y1) < low);
+
+        // A plane that is not decoded is NaN, which limits nothing.
+        double Plane(int index, double unlimited) => levels[index] == -4 ? unlimited
+            : document.GetElement(levels[index])?.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value is double height
+                ? height + offsets[index] : double.NaN;
     }
 
     private static bool ApplyPlanSectionExtent(List<(double X, double Y)> points, double ux, double uy,
@@ -6562,6 +6923,26 @@ public static partial class ElevationPrinter
             double delta = distance - Along(p);
             return (p.X + delta * ux, p.Y + delta * uy);
         }
+    }
+
+    /// <summary>Whether a straight trace in millimetres meets the crop of a plan. Where the plan crops annotations too,
+    /// the trace is cut to that crop, which stands outside the model crop by the saved offsets on paper.</summary>
+    private static bool CutToPlanCrop(List<(double X, double Y)> points, Element plan, ViewCropFrame crop,
+        double? scaleDenominator)
+    {
+        var box = SheetComposer.CropContentRect(crop);
+        var (a, b) = (points[0], points[1]);
+        if (!ClipSegment(a.X, a.Y, b.X, b.Y, box.X0, box.Y0, box.X1, box.Y1, out _, out _, out _, out _)) return false;
+        if (plan is { ViewAnnotationCropActive: true, ViewAnnotationCrop: { } offsets }
+            && scaleDenominator is double scale && scale > 0)
+        {
+            double paper = FeetToMillimetres * scale;
+            if (ClipSegment(a.X, a.Y, b.X, b.Y, box.X0 - offsets.Left * paper, box.Y0 - offsets.Bottom * paper,
+                    box.X1 + offsets.Right * paper, box.Y1 + offsets.Top * paper,
+                    out double x0, out double y0, out double x1, out double y1))
+                (points[0], points[1]) = ((x0, y0), (x1, y1));
+        }
+        return true;
     }
 
     /// <summary>Stretches a straight trace in millimetres to the width of the crop of its section, keeping each end on
@@ -6741,6 +7122,8 @@ public static partial class ElevationPrinter
             page.FillPolygonUnion(terrainShadows, terrainShadowFill);
             page.EndClip();
         }
+        // From here to the foreground site the white only hides what stands behind: cut regions are filled later.
+        page.BeginProjection();
         if (content.SiteSilhouettes is { } silhouettes)
         {
             var background = silhouettes.Where(ring => content.ForegroundSite?.Sources.Contains(ring) != true).ToList();
@@ -6981,6 +7364,7 @@ public static partial class ElevationPrinter
             page.FillPolygonUnion(site.Shade.Select(ToPage), fill * site.Light);
             page.EndClip();
         }
+        page.EndProjection();
 
         List<(double X, double Y)> ToPage(List<(double X, double Y)> ring) =>
             ring.Select(point => (ToX(point.X), ToY(point.Y))).ToList();
@@ -7062,7 +7446,9 @@ public static partial class ElevationPrinter
         if (content.SectionBillboards is { Count: > 0 } billboards)
         {
             page.BeginClip(ToX(clipX0), ToY(clipY0), (clipX1 - clipX0) / scale, (clipY1 - clipY0) / scale);
+            page.BeginProjection();
             page.FillPolygonUnion(billboards.Select(ToPage), 1);
+            page.EndProjection();
             page.EndClip();
         }
         if (content.DetailCutFaces is { } cutFaces)
@@ -7078,7 +7464,10 @@ public static partial class ElevationPrinter
         {
             page.BeginClip(ToX(clipX0), ToY(clipY0), (clipX1 - clipX0) / scale, (clipY1 - clipY0) / scale);
             foreach (var (color, rings) in solidCuts)
+            {
+                page.CoverBelow(rings.Select(ToPage), evenOdd: true);
                 page.FillPolygons(rings.Select(ToPage), color, evenOdd: true);
+            }
             page.EndClip();
         }
         if (content.SiteOutlines is { Count: > 0 } siteEdges)
@@ -7200,6 +7589,8 @@ public static partial class ElevationPrinter
             {
                 var polygons = group.Select(p => ClipToWindow(p.Polygon, clipX0, clipX1, clipY0, clipY1)
                     .Select(point => (ToX(point.X), ToY(point.Y))).ToList());
+                // A cut pattern marks a cut region, which covers the views below although only its lines are drawn.
+                foreach (var polygon in polygons) page.CoverBelow([polygon]);
                 double anchorX = ToX(group.Key.AnchorX), anchorY = ToY(group.Key.AnchorY);
                 var grids = group.Key.Grids;
                 double draftingPen = group.Key.PenWidth ?? 0.1;
@@ -7233,7 +7624,7 @@ public static partial class ElevationPrinter
         if (isSection && clipRect.HasValue)
             visibleEdges = TrimProjectedEdgesAtCuts(visibleEdges.ToList(),
                 edge => edge.ViewLineStyleId == 0 && CutPen(edge) >= projLine);
-        foreach (var edge in visibleEdges)
+        foreach (var edge in visibleEdges.SelectMany(AlongArc))
         {
             double x1 = edge.X1, y1 = edge.Y1, x2 = edge.X2, y2 = edge.Y2;
             if ((clipRect.HasValue || edge.CategoryId == (int)BuiltInCategory.OST_Topography)
@@ -7263,7 +7654,8 @@ public static partial class ElevationPrinter
                 var color = new PdfColor((style.Color & 255) / 255d, ((style.Color >> 8) & 255) / 255d,
                     ((style.Color >> 16) & 255) / 255d);
                 width = document.RawData.PenWidthTable is { } widths
-                    && PenWidths.TryPenWidth(widths, style.PenNumber, penScale, out double patternPen) ? patternPen : projLine;
+                    && PenWidths.TryPenWidth(widths, edge.Hairline ? 1 : style.PenNumber, penScale, out double patternPen)
+                        ? patternPen : projLine;
                 if (LinePatterns.TryGetPatternDashes(document, style.LinePatternId, out var dashes))
                 {
                     double dx = x2 - x1, dy = y2 - y1;
@@ -7283,10 +7675,11 @@ public static partial class ElevationPrinter
                 page.ResetDash();
                 continue;
             }
-            bool halftone = content.EngineeringHiddenLine && edge.CategoryId is ((int)BuiltInCategory.OST_Walls
-                    or (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_StructuralColumns
-                    or (int)BuiltInCategory.OST_CurtainWallPanels or (int)BuiltInCategory.OST_CurtainWallMullions)
-                || content.ShadedElectricalView && IsElectricalViewBackground(edge.CategoryId);
+            // An engineering view prints the building around the services in halftone.
+            bool halftone = content.EngineeringHiddenLine && (IsShadedElectricalBackground(edge.CategoryId)
+                    || IsRailingCategory(edge.CategoryId) || IsStairBodyCategory(edge.CategoryId)
+                    || edge.CategoryId == (int)BuiltInCategory.OST_StairsRailingBaluster)
+                || content.ShadedElectricalView && IsShadedElectricalBackground(edge.CategoryId);
             if (halftone || content.ShadedElectricalView)
             {
                 int rgb = 0;
@@ -7297,7 +7690,12 @@ public static partial class ElevationPrinter
                     width = savedWidth;
                 var ink = halftone ? EngineeringHalftone(rgb)
                     : new PdfColor((rgb & 255) / 255d, ((rgb >> 8) & 255) / 255d, ((rgb >> 16) & 255) / 255d);
-                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, ink);
+                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, ink, roundCaps: edge.OnRound);
+            }
+            else if (edge.OnRound)
+            {
+                double gray = 253 / 255d * (1 - edge.PaneTransmission);
+                page.DrawLine(ToX(x1), ToY(y1), ToX(x2), ToY(y2), width, new PdfColor(gray, gray, gray), roundCaps: true);
             }
             else
             {
@@ -7349,8 +7747,15 @@ public static partial class ElevationPrinter
 
         // A Consistent Colors section inks a projected edge with its own category's projection pen.
         // A Coarse hidden-line section draws ducts and pipes as single lines inked with their category's projection pen.
-        double ProjectionPen(CollectedEdge edge) => document != null
-            && PenWidths.TryGetWidth(document, edge.CategoryId, false, penScale, out double width) ? width : projLine;
+        // A framing member drawn in a family subcategory, such as the chords of a joist, takes that subcategory's pen.
+        double ProjectionPen(CollectedEdge edge)
+        {
+            if (document == null) return projLine;
+            if (document.RawData.GraphicsStylePens?.GetValueOrDefault(edge.PenStyleId) is { GStyleType: 1 } own
+                && document.RawData.PenWidthTable is { } table
+                && PenWidths.TryPenWidth(table, own.PenNumber, penScale, out double width)) return width;
+            return PenWidths.TryGetWidth(document, edge.CategoryId, false, penScale, out width) ? width : projLine;
+        }
 
         IEnumerable<CollectedEdge> Unmasked(List<CollectedEdge> edges) =>
             masks == null ? edges : VisibleTerrainEdges(edges, masks, []);
@@ -7364,14 +7769,49 @@ public static partial class ElevationPrinter
             or (int)BuiltInCategory.OST_Stairs or (int)BuiltInCategory.OST_StairsRailing
             or (int)BuiltInCategory.OST_StairsTrisers;
 
-    // The building services a shaded electrical view shows through the architectural context in front of them.
-    private static bool IsSeenThroughContext(int categoryId) => categoryId is
+    // Generic models fade with the rest of the background. They stop hiding what is behind them only where services
+    // show through the context.
+    private static bool IsShadedElectricalBackground(int categoryId) =>
+        IsElectricalViewBackground(categoryId) || categoryId == (int)BuiltInCategory.OST_GenericModel;
+
+    // A shaded electrical view shows these through the architectural context in front of them.
+    private static bool IsBuildingService(int categoryId) => categoryId is
         (int)BuiltInCategory.OST_MechanicalEquipment or (int)BuiltInCategory.OST_DuctCurves
         or (int)BuiltInCategory.OST_FlexDuctCurves or (int)BuiltInCategory.OST_DuctFitting
         or (int)BuiltInCategory.OST_DuctTerminal or (int)BuiltInCategory.OST_DuctAccessory
         or (int)BuiltInCategory.OST_PipeCurves or (int)BuiltInCategory.OST_PipeFitting
         or (int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_ElectricalFixtures
         or (int)BuiltInCategory.OST_LightingFixtures or (int)BuiltInCategory.OST_LightingDevices;
+
+    // Also the other runs and devices of the services, whose round bodies have the same rims.
+    private static bool ReadsOwnFacetsInPlace(int categoryId) => IsBuildingService(categoryId) || categoryId is
+        (int)BuiltInCategory.OST_PipeAccessory or (int)BuiltInCategory.OST_FlexPipeCurves
+        or (int)BuiltInCategory.OST_Conduit or (int)BuiltInCategory.OST_ConduitFitting
+        or (int)BuiltInCategory.OST_CableTray or (int)BuiltInCategory.OST_CableTrayFitting
+        or (int)BuiltInCategory.OST_Sprinklers;
+
+    /// <summary>The grey of a face with no material facing the viewer in a view shaded with ambient light alone, kept
+    /// above 197/255 after four-decimal serialization.</summary>
+    internal const double UnpaintedAmbientGrey = 0.7726;
+
+    /// <summary>The projection style of the line style that Mechanical Settings draw hidden ducts and pipes with, or 0
+    /// when the document turns those lines off or the style is not the only projection style of its subcategory.</summary>
+    internal static int MepHiddenLineStyle(RvtDocument document)
+    {
+        if (document.RawData.MepHiddenLines is not { Draw: true, LineStyleId: > 0 and int lineStyle }
+            || document.RawData.GraphicsStylePens is not { } pens) return 0;
+        var styles = pens.Where(entry => entry.Value is { OwnerId: -1, GStyleType: 1 }
+            && entry.Value.CategoryId == lineStyle).Take(2).ToArray();
+        return styles is [var style] ? style.Key : 0;
+    }
+
+    // The duct and pipe runs that Mechanical Settings draw as hidden lines where another of them hides them.
+    private static bool IsMepHiddenLineCategory(int categoryId) => categoryId is
+        (int)BuiltInCategory.OST_DuctCurves or (int)BuiltInCategory.OST_FlexDuctCurves
+        or (int)BuiltInCategory.OST_DuctFitting or (int)BuiltInCategory.OST_DuctAccessory
+        or (int)BuiltInCategory.OST_DuctTerminal or (int)BuiltInCategory.OST_PipeCurves
+        or (int)BuiltInCategory.OST_FlexPipeCurves or (int)BuiltInCategory.OST_PipeFitting
+        or (int)BuiltInCategory.OST_PipeAccessory;
 
     private static bool IsShadedElectricalService(int categoryId) => categoryId is
         (int)BuiltInCategory.OST_ElectricalEquipment or (int)BuiltInCategory.OST_DuctCurves
