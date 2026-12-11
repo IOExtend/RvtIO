@@ -5,11 +5,11 @@ using Xunit;
 namespace RvtIO.Tests;
 
 /// <summary>The fields few elements carry live in side objects of <see cref="Element"/> (views, details, plan graphics, structure,
-/// materials, host types, family symbols, detail levels, other rare fields and remapped 64-bit source IDs); they read and copy as plain properties did.</summary>
+/// materials, host types, family symbols, detail levels, other rare fields, fields of a few percent of the elements and remapped 64-bit source IDs); they read and copy as plain properties did.</summary>
 public class ElementSideObjectTests
 {
     private static readonly string[] SideObjects =
-        ["_view", "_detail", "_planGraphics", "_structure", "_material", "_hostType", "_familySymbol", "_detailLevel", "_rare", "_sourceIds"];
+        ["_view", "_detail", "_planGraphics", "_structure", "_material", "_hostType", "_familySymbol", "_detailLevel", "_rare", "_sourceIds", "_sparse"];
 
     [Fact]
     public void ShallowCopyKeepsRareFieldsAndChangesThemIndependently()
@@ -92,6 +92,25 @@ public class ElementSideObjectTests
             NativeId = null,
             NativeTypeId = null,
             NativeHostId = null,
+            MediumSolidTotals = null,
+            ColumnAttachment = null,
+            OwnSingleFamilyCutout = null,
+            SerializedAreaScheme = null,
+            ExtensibleStorage = null,
+            DebugNativeFields = null,
+            RefStrings = null,
+            TypeGuessOnNoType = 0,
+            TypeIdOnNoType = 0,
+            ValidatedIfcTypeObjectName = null,
+            ValidatedIfcTypeOwnName = null,
+            SuperInstanceId = null,
+            SketchLoops = null,
+            SketchPlaneDatumId = null,
+            BoundingBoxDimensionParamIds = null,
+            ValidatedOriginalFamilySymbolId = null,
+            NativeNamedParameters = null,
+            CuttingElementIds = null,
+            CutOutSteps = null,
         };
 
         foreach (string name in SideObjects)
@@ -102,6 +121,76 @@ public class ElementSideObjectTests
         Assert.Null(element.CoarseSurfaceArea);
         Assert.Equal(element.Id, element.ElementId);
         Assert.Null(element.HostElementId);
+        Assert.Null(element.MediumSolidTotals);
+        Assert.Equal(0, element.TypeIdOnNoType);
+        Assert.Null(element.SuperInstanceId);
+        Assert.Null(element.CutOutSteps);
+    }
+
+    [Fact]
+    public void SparseFieldsReadBackAndChangeIndependentlyInACopy()
+    {
+        var loops = new List<List<double[]>> { new() { new[] { 1.0, 2.0, 3.0 } } };
+        var cuts = new List<int> { 4, 5 };
+        var steps = new List<(ushort ClassId, int ElementId, bool Cutout)> { (6, 7, true) };
+        var dimensions = new HashSet<int> { 8 };
+        var named = new[] { (-9, true) };
+        var source = new Element
+        {
+            MediumSolidTotals = (1.5, 2.5),
+            ColumnAttachment = (true, 3.5, 4),
+            SerializedAreaScheme = ("scheme", "description"),
+            ExtensibleStorage = [],
+            DebugNativeFields = new() { ["a:b"] = 1 },
+            RefStrings = new() { ["1"] = ["s"] },
+            TypeGuessOnNoType = 12,
+            TypeIdOnNoType = 13,
+            ValidatedIfcTypeObjectName = "Family:Type",
+            ValidatedIfcTypeOwnName = "Type",
+            SuperInstanceId = 14,
+            SketchLoops = loops,
+            SketchPlaneDatumId = 15,
+            BoundingBoxDimensionParamIds = dimensions,
+            ValidatedOriginalFamilySymbolId = 16,
+            NativeNamedParameters = named,
+            CuttingElementIds = cuts,
+            CutOutSteps = steps,
+        };
+
+        var copy = source.ShallowCopy();
+        Assert.Equal((1.5, 2.5), copy.MediumSolidTotals);
+        Assert.Equal((true, 3.5, 4), copy.ColumnAttachment);
+        Assert.Equal(("scheme", "description"), copy.SerializedAreaScheme);
+        Assert.NotNull(copy.ExtensibleStorage);
+        Assert.Equal(1, copy.DebugNativeFields!["a:b"]);
+        Assert.Equal(["s"], copy.RefStrings!["1"]);
+        Assert.Equal(12, copy.TypeGuessOnNoType);
+        Assert.Equal(13, copy.TypeIdOnNoType);
+        Assert.Equal("Family:Type", copy.ValidatedIfcTypeObjectName);
+        Assert.Equal("Type", copy.ValidatedIfcTypeOwnName);
+        Assert.Equal(14, copy.SuperInstanceId);
+        Assert.Same(loops, copy.SketchLoops);
+        Assert.Equal(15, copy.SketchPlaneDatumId);
+        Assert.Same(dimensions, copy.BoundingBoxDimensionParamIds);
+        Assert.Equal(16, copy.ValidatedOriginalFamilySymbolId);
+        Assert.Same(named, copy.NativeNamedParameters);
+        Assert.Same(cuts, copy.CuttingElementIds);
+        Assert.Same(steps, copy.CutOutSteps);
+
+        copy.MediumSolidTotals = null;
+        copy.TypeIdOnNoType = 0;
+        copy.SuperInstanceId = 99;
+        copy.CutOutSteps = null;
+        copy.BoundingBoxDimensionParamIds ??= [];
+
+        Assert.Equal((1.5, 2.5), source.MediumSolidTotals);
+        Assert.Equal(13, source.TypeIdOnNoType);
+        Assert.Equal(14, source.SuperInstanceId);
+        Assert.Same(steps, source.CutOutSteps);
+        Assert.Null(copy.MediumSolidTotals);
+        Assert.Equal(0, copy.TypeIdOnNoType);
+        Assert.Equal(99, copy.SuperInstanceId);
+        Assert.Null(copy.CutOutSteps);
     }
 
     [Fact]
@@ -122,6 +211,7 @@ public class ElementSideObjectTests
             CoarseSurfaceArea = 1.5,
             SerializedGroupFamilyLabel = "g",
             NativeTypeId = 10L + int.MaxValue,
+            SuperInstanceId = 11,
         };
         var copy = source.ShallowCopy();
 

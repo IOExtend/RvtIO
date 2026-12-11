@@ -62,12 +62,6 @@ namespace RvtIO.Model
             stairs.ActualTreadDepthFeet = null;
         }
 
-        // Specialized tuples are absent on most elements. Boxing the present values
-        // keeps the empty fields reference-sized while preserving shallow-copy semantics.
-        private object? _mediumSolidTotals;
-        private object? _columnAttachment;
-        private object? _ownSingleFamilyCutout;
-        private object? _serializedAreaScheme;
 
         // Most parsed records carry neither drawing fields nor stair or railing data.
         private DrawingData? _drawing;
@@ -425,6 +419,40 @@ namespace RvtIO.Model
             internal SourceIdData ShallowCopy() => (SourceIdData)MemberwiseClone();
         }
 
+        // Fields that a few percent of the elements of a model carry (nested instances, sketch planes, cut-out steps, name
+        // tables, extensible storage) and that no other side object takes. A field that a pass sets on most elements and
+        // clears again stays out of it: its first write would make this object for those elements. Specialized tuples are
+        // held boxed: the present values keep the empty fields reference-sized and a shallow copy shares them.
+        private SparseData? _sparse;
+
+        private SparseData SparseDataForWrite() =>
+            _sparse ?? LazyInitializer.EnsureInitialized(ref _sparse, static () => new SparseData());
+
+        private sealed class SparseData
+        {
+            internal object? MediumSolidTotals;
+            internal object? ColumnAttachment;
+            internal object? OwnSingleFamilyCutout;
+            internal object? SerializedAreaScheme;
+            internal IReadOnlyList<ExtensibleStorageEntity>? ExtensibleStorage;
+            internal Dictionary<string, object>? DebugNativeFields;
+            internal Dictionary<string, List<string>>? RefStrings;
+            internal int TypeGuessOnNoType;
+            internal int TypeIdOnNoType;
+            internal string? ValidatedIfcTypeObjectName;
+            internal string? ValidatedIfcTypeOwnName;
+            internal int? SuperInstanceId;
+            internal List<List<double[]>>? SketchLoops;
+            internal int? SketchPlaneDatumId;
+            internal HashSet<int>? BoundingBoxDimensionParamIds;
+            internal int? ValidatedOriginalFamilySymbolId;
+            internal (int Id, bool Instance)[]? NativeNamedParameters;
+            internal List<int>? CuttingElementIds;
+            internal List<(ushort ClassId, int ElementId, bool Cutout)>? CutOutSteps;
+
+            internal SparseData ShallowCopy() => (SparseData)MemberwiseClone();
+        }
+
         /// <summary>A copy that shares member values with this element; the caller replaces what it changes.</summary>
         internal Element ShallowCopy()
         {
@@ -447,6 +475,7 @@ namespace RvtIO.Model
             copy._detailLevel = _detailLevel?.ShallowCopy();
             copy._rare = _rare?.ShallowCopy();
             copy._sourceIds = _sourceIds?.ShallowCopy();
+            copy._sparse = _sparse?.ShallowCopy();
             return copy;
         }
 
@@ -669,7 +698,14 @@ namespace RvtIO.Model
 
         /// <summary>Parameter ids whose value is a bounding-box estimate (AddBboxDimensionsIfMissing).</summary>
         [JsonIgnore]
-        internal HashSet<int>? BoundingBoxDimensionParamIds { get; set; }
+        internal HashSet<int>? BoundingBoxDimensionParamIds
+        {
+            get => _sparse?.BoundingBoxDimensionParamIds;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().BoundingBoxDimensionParamIds = value;
+            }
+        }
 
         /// <summary>The total surface (feet squared) of the solids of a door or window at the Coarse detail level; null when the
         /// element has no detail-level alternatives, so its Coarse solids are the Fine ones.</summary>
@@ -712,8 +748,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal (double Volume, double Area)? MediumSolidTotals
         {
-            get => ((double Volume, double Area)?)_mediumSolidTotals;
-            set => _mediumSolidTotals = value;
+            get => ((double Volume, double Area)?)_sparse?.MediumSolidTotals;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().MediumSolidTotals = value;
+            }
         }
 
         /// <summary>EnergyDataSettings.m_buildingTypeId as stored (the project's HVAC load building type).</summary>
@@ -746,8 +785,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal (bool IsTop, double Offset, int Justification)? ColumnAttachment
         {
-            get => ((bool IsTop, double Offset, int Justification)?)_columnAttachment;
-            set => _columnAttachment = value;
+            get => ((bool IsTop, double Offset, int Justification)?)_sparse?.ColumnAttachment;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().ColumnAttachment = value;
+            }
         }
 
         /// <summary>FamilyInstance.m_useOffsetPos as stored: whether the instance keeps its offset when its grid moves.</summary>
@@ -827,7 +869,14 @@ namespace RvtIO.Model
 
         /// <summary>SketchPlane datum reference (PlaneRef m_datumPlaneId) as stored.</summary>
         [JsonIgnore]
-        internal int? SketchPlaneDatumId { get; set; }
+        internal int? SketchPlaneDatumId
+        {
+            get => _sparse?.SketchPlaneDatumId;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().SketchPlaneDatumId = value;
+            }
+        }
 
         /// <summary>Complete planar boundary cache of this unique OST_Rooms owner, in
         /// project coordinates (feet). Kept out of physical geometry and public JSON.</summary>
@@ -1326,7 +1375,14 @@ namespace RvtIO.Model
         /// with known semantic kind/owner prefix. The original symbol,
         /// separate from the display FamilyTypeId and geometry inference.</summary>
         [JsonIgnore]
-        internal int? ValidatedOriginalFamilySymbolId { get; set; }
+        internal int? ValidatedOriginalFamilySymbolId
+        {
+            get => _sparse?.ValidatedOriginalFamilySymbolId;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().ValidatedOriginalFamilySymbolId = value;
+            }
+        }
 
         /// <summary>Hand flip differs from facing flip in the one own FamilyInstance root (a mirrored insert); null when
         /// the root is not unique or the flags are not read.</summary>
@@ -1338,8 +1394,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal (int SymbolId, int HostId, double[] Transform, FamilyCutLoopData Loop)? OwnSingleFamilyCutout
         {
-            get => ((int SymbolId, int HostId, double[] Transform, FamilyCutLoopData Loop)?)_ownSingleFamilyCutout;
-            set => _ownSingleFamilyCutout = value;
+            get => ((int SymbolId, int HostId, double[] Transform, FamilyCutLoopData Loop)?)_sparse?.OwnSingleFamilyCutout;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().OwnSingleFamilyCutout = value;
+            }
         }
         internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnDoorPlanSymbols
         {
@@ -1929,8 +1988,11 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal (string Name, string Description)? SerializedAreaScheme
         {
-            get => ((string Name, string Description)?)_serializedAreaScheme;
-            set => _serializedAreaScheme = value;
+            get => ((string Name, string Description)?)_sparse?.SerializedAreaScheme;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().SerializedAreaScheme = value;
+            }
         }
 
         /// <summary>RoomElem.m_bIsLocationless: the room or area is not placed in a plan.</summary>
@@ -2263,7 +2325,14 @@ namespace RvtIO.Model
         internal bool NativeTailWalkComplete { get; set; }
 
         /// <summary>Negative (built-in) ids of the NamedParams the record's FamilyParams hold, with their instance flag.</summary>
-        internal (int Id, bool Instance)[]? NativeNamedParameters { get; set; }
+        internal (int Id, bool Instance)[]? NativeNamedParameters
+        {
+            get => _sparse?.NativeNamedParameters;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().NativeNamedParameters = value;
+            }
+        }
 
         /// <summary>Values of the schema fields the parameter-list rules read (<see cref="RvtIO.Parsing.TfBlockDeserializer.ListFactFieldKeys"/>),
         /// keyed Declaring:Name; a field the record did not hold is absent.</summary>
@@ -2691,11 +2760,25 @@ namespace RvtIO.Model
 
         /// <summary>The id of the graphic style or the category element that a guess of this element's type named (0: none did).
         /// Neither is a type: the element has none through that guess, and no other guess puts a type in its place.</summary>
-        internal int TypeGuessOnNoType { get; set; }
+        internal int TypeGuessOnNoType
+        {
+            get => _sparse?.TypeGuessOnNoType ?? 0;
+            set
+            {
+                if (value != 0 || _sparse != null) SparseDataForWrite().TypeGuessOnNoType = value;
+            }
+        }
 
         /// <summary>The id of the graphic style or the category element that the guess of <see cref="TypeId"/> named (0: none did),
         /// which leaves the element without a type id.</summary>
-        internal int TypeIdOnNoType { get; set; }
+        internal int TypeIdOnNoType
+        {
+            get => _sparse?.TypeIdOnNoType ?? 0;
+            set
+            {
+                if (value != 0 || _sparse != null) SparseDataForWrite().TypeIdOnNoType = value;
+            }
+        }
 
         /// <summary>Closed-shell quantities of the solids at the Coarse, Medium and Fine detail levels (index 0, 1, 2); null at a level whose
         /// solids are not all closed shells of plane faces. See <c>ElementBuilder.ApplyInstanceQuantities</c>.</summary>
@@ -3061,22 +3144,50 @@ namespace RvtIO.Model
 
         /// <summary>Fully decoded public Extensible Storage entities owned by this element, when available.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public IReadOnlyList<ExtensibleStorageEntity>? ExtensibleStorage { get; internal set; }
+        public IReadOnlyList<ExtensibleStorageEntity>? ExtensibleStorage
+        {
+            get => _sparse?.ExtensibleStorage;
+            internal set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().ExtensibleStorage = value;
+            }
+        }
 
         /// <summary>Family/type name resolved from FamId or ELEM_TYPE_PARAM reference.</summary>
         public string? FamilyName { get; set; }
 
         /// <summary>Diagnostic (RVTIO_ALL_FIELDS=1): all named scalar schema fields, "Declaring:Name" -> value.</summary>
-        public Dictionary<string, object>? DebugNativeFields { get; set; }
+        public Dictionary<string, object>? DebugNativeFields
+        {
+            get => _sparse?.DebugNativeFields;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().DebugNativeFields = value;
+            }
+        }
 
         /// <summary>Export-only Family:Type display name from this element's own name-table
         /// entry and parent-family chain. Never inherited from its TypeId or occurrences.</summary>
         [JsonIgnore]
-        internal string? ValidatedIfcTypeObjectName { get; set; }
+        internal string? ValidatedIfcTypeObjectName
+        {
+            get => _sparse?.ValidatedIfcTypeObjectName;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().ValidatedIfcTypeObjectName = value;
+            }
+        }
 
         /// <summary>The type-name part of <see cref="ValidatedIfcTypeObjectName"/>, without the family.</summary>
         [JsonIgnore]
-        internal string? ValidatedIfcTypeOwnName { get; set; }
+        internal string? ValidatedIfcTypeOwnName
+        {
+            get => _sparse?.ValidatedIfcTypeOwnName;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().ValidatedIfcTypeOwnName = value;
+            }
+        }
 
         /// <summary>WallType.m_function from a unique validated own BasicWallType root.</summary>
         [JsonIgnore]
@@ -3115,7 +3226,14 @@ namespace RvtIO.Model
         }
 
         /// <summary>Strings found near referenced elements, grouped by their TypeId.</summary>
-        public Dictionary<string, List<string>>? RefStrings { get; set; }
+        public Dictionary<string, List<string>>? RefStrings
+        {
+            get => _sparse?.RefStrings;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().RefStrings = value;
+            }
+        }
 
         /// <summary>Parsed geometry from GRep block (faces, edges, vertices).</summary>
         public GeometryData? Geometry { get; set; }
@@ -3179,14 +3297,28 @@ namespace RvtIO.Model
 
         /// <summary>Elements recorded by this host's serialized cut-out geometry steps.</summary>
         [JsonIgnore]
-        internal List<int>? CuttingElementIds { get; set; }
+        internal List<int>? CuttingElementIds
+        {
+            get => _sparse?.CuttingElementIds;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().CuttingElementIds = value;
+            }
+        }
 
         /// <summary>Every element named by this host's cut-out geometry steps, in step order: the cutter
         /// of each inserted-element step (<c>Cutout</c>, as in <see cref="CuttingElementIds"/>) and the other
         /// host of each host-to-host pair step (CutPairGStep and its siblings). Null when not every tracked
         /// step decoded.</summary>
         [JsonIgnore]
-        internal List<(ushort ClassId, int ElementId, bool Cutout)>? CutOutSteps { get; set; }
+        internal List<(ushort ClassId, int ElementId, bool Cutout)>? CutOutSteps
+        {
+            get => _sparse?.CutOutSteps;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().CutOutSteps = value;
+            }
+        }
 
         /// <summary>The element's location curve, such as a wall axis or a grid datum line.</summary>
         public LocationCurve? Location { get; set; }
@@ -3224,7 +3356,14 @@ namespace RvtIO.Model
         /// the closed sketch loops, each an ordered list of [x, y, z] boundary points (feet).
         /// Reconstructed from the member sketch lines by shared-endpoint connectivity.
         /// </summary>
-        public List<List<double[]>>? SketchLoops { get; set; }
+        public List<List<double[]>>? SketchLoops
+        {
+            get => _sparse?.SketchLoops;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().SketchLoops = value;
+            }
+        }
 
         /// <summary>For a sketch line in a simple closed loop of its owner's sketch (every
         /// endpoint shared by exactly two of the owner's lines): the smallest line id of that
@@ -3346,7 +3485,14 @@ namespace RvtIO.Model
         }
 
         /// <summary>Owning nested FamilyInstance stored by FamilyInstance.m_superInstanceId.</summary>
-        public int? SuperInstanceId { get; set; }
+        public int? SuperInstanceId
+        {
+            get => _sparse?.SuperInstanceId;
+            set
+            {
+                if (value != null || _sparse != null) SparseDataForWrite().SuperInstanceId = value;
+            }
+        }
 
         /// <summary>
         /// FamilyInstance placement transform: position + orientation in world coordinates.

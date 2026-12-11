@@ -251,6 +251,9 @@ API between minor releases.
   references, rules and the like) once for all lists with the same summary, instead of in each list. The elements of one
   kind hold equal summaries, so a large model kept a fraction of the objects. A list that changes a value takes the shared
   summary of the new value; the lists and their values are the same.
+- Keep the fields that a few percent of the elements of a model carry (nested instances, sketch planes, cut-out steps,
+  validated IFC type names, extensible storage, the bounding-box dimension ids and the like) in an object of their own,
+  which an element holds only when it carries one of them. The fields and their values are the same.
 
 ### Fixed
 
