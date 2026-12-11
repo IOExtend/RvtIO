@@ -409,6 +409,22 @@ namespace RvtIO.Model
             internal RareData ShallowCopy() => (RareData)MemberwiseClone();
         }
 
+        // Source IDs of an element whose own, type or host key was remapped from a 64-bit ID: only files that hold such IDs
+        // have them, and only on the elements that refer to one.
+        private SourceIdData? _sourceIds;
+
+        private SourceIdData SourceIdDataForWrite() =>
+            _sourceIds ?? LazyInitializer.EnsureInitialized(ref _sourceIds, static () => new SourceIdData());
+
+        private sealed class SourceIdData
+        {
+            internal long? NativeId;
+            internal long? NativeTypeId;
+            internal long? NativeHostId;
+
+            internal SourceIdData ShallowCopy() => (SourceIdData)MemberwiseClone();
+        }
+
         /// <summary>A copy that shares member values with this element; the caller replaces what it changes.</summary>
         internal Element ShallowCopy()
         {
@@ -430,6 +446,7 @@ namespace RvtIO.Model
             copy._familySymbol = _familySymbol?.ShallowCopy();
             copy._detailLevel = _detailLevel?.ShallowCopy();
             copy._rare = _rare?.ShallowCopy();
+            copy._sourceIds = _sourceIds?.ShallowCopy();
             return copy;
         }
 
@@ -461,9 +478,32 @@ namespace RvtIO.Model
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? SourceHostId => NativeHostId?.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-        internal long? NativeId { get; set; }
-        internal long? NativeTypeId { get; set; }
-        internal long? NativeHostId { get; set; }
+        internal long? NativeId
+        {
+            get => _sourceIds?.NativeId;
+            set
+            {
+                if (value != null || _sourceIds != null) SourceIdDataForWrite().NativeId = value;
+            }
+        }
+
+        internal long? NativeTypeId
+        {
+            get => _sourceIds?.NativeTypeId;
+            set
+            {
+                if (value != null || _sourceIds != null) SourceIdDataForWrite().NativeTypeId = value;
+            }
+        }
+
+        internal long? NativeHostId
+        {
+            get => _sourceIds?.NativeHostId;
+            set
+            {
+                if (value != null || _sourceIds != null) SourceIdDataForWrite().NativeHostId = value;
+            }
+        }
 
         /// <summary>The element ID recorded in the creation history, when available.</summary>
         [JsonIgnore]

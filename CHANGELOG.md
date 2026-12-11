@@ -245,6 +245,8 @@ API between minor releases.
 - Keep the fields that only views, annotations, plan graphics, reinforcement, materials, wall and floor types, families
   and a few other kinds of elements carry in objects of their own, which an element holds only when it carries one of
   them. Every element had room for all of them, about half of its size. The fields and their values are the same.
+- Keep the 64-bit source IDs of an element, its type and its host in an object of their own as well: only files that
+  hold IDs past the 32-bit range have them, and only on the elements that refer to one.
 
 ### Fixed
 
