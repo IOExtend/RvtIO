@@ -242,6 +242,9 @@ API between minor releases.
 - Keep the references of the elements of a scene read as they are stored while the read follows them. Two passes read
   them through the editable list, which replaced the compact array of every element with a list for the rest of the read
   and brought the long lists kept in scratch back into memory. The references are the same.
+- Keep the fields that only views, annotations, plan graphics, reinforcement, materials, wall and floor types, families
+  and a few other kinds of elements carry in objects of their own, which an element holds only when it carries one of
+  them. Every element had room for all of them, about half of its size. The fields and their values are the same.
 
 ### Fixed
 
