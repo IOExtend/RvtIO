@@ -159,6 +159,11 @@ API between minor releases.
 
 ### Changed
 
+- A file with several partition streams has each stream read and inflated once. The census that finds the current copy
+  of an element several streams hold was a walk of its own over every stream before the streams were cut; it is now
+  taken from the cut streams, and the copies that are not current are removed after it. The chunks, records and routes
+  are the same. On a synthetic file of three partitions (74 MB stored, 135 MB inflated) the partition step took about
+  half the time, allocated about a third less and had a lower peak working set.
 - A material that a parameter gives a combination of forms no longer refuses the types of a family when only the voids
   of the combination do not take it: a void shows no material, and the faces it cuts are of the solid they cut. A
   visibility is still taken only when every member takes it too.

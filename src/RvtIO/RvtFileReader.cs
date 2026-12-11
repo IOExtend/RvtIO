@@ -1657,7 +1657,7 @@ public partial class RvtFileReader
         diag?.WriteLine($"Wide document units: UnitsElem {document.UnitsElemId}, {options.Options.Length} format options, unit schemas {document.Units.Entries.Length}");
     }
 
-    private List<byte[]> DecompressPartitions(RootStorage root, TextWriter? diag,
+    internal List<byte[]> DecompressPartitions(RootStorage root, TextWriter? diag,
         out Dictionary<uint, OwnPartitionParts.WallParts>? ownPartitionWallParts,
         out List<IReadOnlyList<byte[]>> partitionStreams, out List<PartitionFraming.Framed?> framedStreams,
         out bool staleCopiesRemoved,
@@ -1679,16 +1679,23 @@ public partial class RvtFileReader
         partitionStreams = new List<IReadOnlyList<byte[]>>();
         framedStreams = [];
         ownPartitionWallParts = null;
-        var routing = partEntries.Count > 1
-            ? PlanRecordRouting(root, partStor, partEntries.Select(e => e.Name).ToList(), _options.ResolveCurrentCopies ? diag : null,
-                recoverTypeIds: collectFamilyStorage)
-            : null;
-        routes = (routing?.Current, routing?.UnroutedTypePartitions);
         // the exact framing of the partition streams (PartitionFraming), when the class table names its marker classes and the id width is known
         var formats = FormatsSchema.TryRead(root);
         var framing = formats != null && PartitionFraming.TagsOf(formats) is { } framingTags
             && SchemaRelease.IdWidth(SchemaRelease.Effective(SchemaRelease.Saved(BasicFileInfoReader.Read(root).GetValueOrDefault("RevitVersion")),
                 SchemaRelease.FromSchema(formats))) is int framingIdWidth ? (Tags: framingTags, IdWidth: framingIdWidth) : ((PartitionFraming.Tags Tags, int IdWidth)?)null;
+
+        var routingLog = _options.ResolveCurrentCopies ? diag : null;
+        var partitionNames = partEntries.Select(e => e.Name).ToList();
+        var routingInputs = partEntries.Count > 1 ? ReadRoutingInputs(root, formats, routingLog) : null;
+        // When the census would walk the streams with the framing the chunks are cut by, it is taken from the cut streams after the
+        // loop, and the pruning waits for it: every stream is read and inflated once instead of twice.
+        bool censusFromChunks = routingInputs != null && framing == (routingInputs.Census.Tags, routingInputs.Census.IdWidth);
+        var routing = routingInputs != null && !censusFromChunks
+            ? PlanRecordRouting(routingInputs, partStor, partitionNames, routingLog, recoverTypeIds: collectFamilyStorage)
+            : null;
+        var framingFailures = censusFromChunks ? new List<string?>(partEntries.Count) : null;
+        var streamLengths = censusFromChunks ? new List<long>(partEntries.Count) : null;
 
         ushort? entityCellTag = collectFamilyStorage && framing != null && formats?.IdOf("ESEntityCell") is > 0 and <= ushort.MaxValue and int cell
             ? (ushort)cell : null;
@@ -1715,7 +1722,8 @@ public partial class RvtFileReader
                     ownPartitionWallParts = OwnPartitionParts.Read(raw, wallClasses, framingWidth, out wallFailure);
             }
 
-            var chunks = CutPartition(raw, framing, decompressor, out var stats, out string? framingFailure, out var framed, entityCellTag, wallCollector);
+            var chunks = CutPartition(raw, framing, decompressor, out var stats, out string? framingFailure, out var framed, entityCellTag, wallCollector,
+                countKeyedRecords: censusFromChunks);
             if (wallCollector != null)
             {
                 wallFailure = wallCollector.Failure ?? framingFailure;
@@ -1730,30 +1738,61 @@ public partial class RvtFileReader
                 chunks.Sum(chunk => (long)chunk.Length));
             diag?.WriteLine(framingFailure == null ? $"  Chunks: {chunks.Count} segments of the exact framing"
                 : $"  Chunks: {chunks.Count} decompressed by a search for gzip members (framing: {framingFailure})");
-            if (_options.ResolveCurrentCopies && routing != null && partitionNumber is int pruningPartition
-                && RecordRouting.Stale(routing.Census, routing.Current, pruningPartition) is { Count: > 0 } stale)
+            if (censusFromChunks)
             {
-                // the records of the framing leave out the copies that are not current (both walks give the same offsets)
-                if (framed != null) RecordRouting.Drop(framed.Items, stale);
-                if (RecordRouting.Prune(chunks, routing.Census.SegmentLengths[pruningPartition], stale) is { } pruned)
-                {
-                    // The framing reads its records from the pruned chunks too: the stream is then held once, not as its
-                    // segments and as the chunks cut from them.
-                    if (framed != null && ReferenceEquals(framed.Segments, chunks)) framed = RecordRouting.OnPruned(framed, pruned, stale);
-                    chunks = pruned;
-                    staleCopiesRemoved = true;
-                    diag?.WriteLine($"  Record routing: {stale.Count} records of {partEntry.Name} are not the current copy and were removed");
-                }
-                else diag?.WriteLine($"  Record routing: the chunks of {partEntry.Name} are not the framed segments; {stale.Count} stale records kept");
+                framingFailures!.Add(framingFailure);
+                streamLengths!.Add(raw.Length);
             }
-            allChunks.AddRange(chunks);
+            else
+            {
+                chunks = PruneStaleCopies(chunks, ref framed, partEntry.Name, partitionNumber, routing, diag, ref staleCopiesRemoved);
+                allChunks.AddRange(chunks);
+            }
             partitionStreams.Add(chunks);
             framedStreams.Add(framed);
             progress?.Report(new("partitions", partitionStreams.Count, partEntries.Count));
         }
 
+        if (censusFromChunks)
+        {
+            routing = CensusFromChunks(routingInputs!, partStor, partitionNames, framedStreams, framingFailures!, streamLengths!, routingLog,
+                collectFamilyStorage);
+            for (int index = 0; index < partitionStreams.Count; index++)
+            {
+                var framed = framedStreams[index];
+                string name = partitionNames[index];
+                var chunks = PruneStaleCopies((List<byte[]>)partitionStreams[index], ref framed, name,
+                    int.TryParse(name, out int number) ? number : null, routing, diag, ref staleCopiesRemoved);
+                partitionStreams[index] = chunks;
+                framedStreams[index] = framed;
+                allChunks.AddRange(chunks);
+            }
+        }
+        routes = (routing?.Current, routing?.UnroutedTypePartitions);
         diag?.WriteLine($"Total chunks: {allChunks.Count} decompressed");
         return allChunks;
+    }
+
+    /// <summary>The chunks of one partition stream without the records that are not the current copy of their element, and its framing
+    /// without them too; the chunks as they are when routing does not apply or removes nothing.</summary>
+    private List<byte[]> PruneStaleCopies(List<byte[]> chunks, ref PartitionFraming.Framed? framed, string name, int? partition,
+        RoutingPlan? routing, TextWriter? diag, ref bool staleCopiesRemoved)
+    {
+        if (!_options.ResolveCurrentCopies || routing == null || partition is not int number
+            || RecordRouting.Stale(routing.Census, routing.Current, number) is not { Count: > 0 } stale) return chunks;
+        // the records of the framing leave out the copies that are not current (both walks give the same offsets)
+        if (framed != null) RecordRouting.Drop(framed.Items, stale);
+        if (RecordRouting.Prune(chunks, routing.Census.SegmentLengths[number], stale) is not { } pruned)
+        {
+            diag?.WriteLine($"  Record routing: the chunks of {name} are not the framed segments; {stale.Count} stale records kept");
+            return chunks;
+        }
+        // The framing reads its records from the pruned chunks too: the stream is then held once, not as its
+        // segments and as the chunks cut from them.
+        if (framed != null && ReferenceEquals(framed.Segments, chunks)) framed = RecordRouting.OnPruned(framed, pruned, stale);
+        staleCopiesRemoved = true;
+        diag?.WriteLine($"  Record routing: {stale.Count} records of {name} are not the current copy and were removed");
+        return pruned;
     }
 
     /// <summary>The chunks of a partition stream: when its framing holds (<see cref="PartitionFraming"/>), the output of each segment, every one a
@@ -1761,7 +1800,7 @@ public partial class RvtFileReader
     /// finds, with the recovery of damaged ones (<see cref="ChunkDecompressor"/>), and the reason the framing does not hold.</summary>
     internal static List<byte[]> CutPartition(byte[] raw, (PartitionFraming.Tags Tags, int IdWidth)? framing, ChunkDecompressor decompressor,
         out (int Members, int Decoded, int Failed, int Recovered, int Unverified) stats, out string? framingFailure, out PartitionFraming.Framed? framed,
-        ushort? familyEntityCellTag = null, OwnPartitionParts.Collector? wallCollector = null)
+        ushort? familyEntityCellTag = null, OwnPartitionParts.Collector? wallCollector = null, bool countKeyedRecords = false)
     {
         var segments = new List<byte[]>();
         var items = new List<PartitionFraming.ProjectItem>();
@@ -1769,11 +1808,14 @@ public partial class RvtFileReader
         var familyItems = new List<PartitionFraming.FamilyItem>();
         var familyKeys = familyEntityCellTag.HasValue ? new HashSet<string>(StringComparer.Ordinal) : null;
         byte[]? cellTagBytes = familyEntityCellTag is ushort tag ? BitConverter.GetBytes(tag) : null;
+        int keyedRecords = 0;
         framed = null;
         framingFailure = "the class table names no framing classes or the id width is not known";
         if (framing is var (tags, idWidth) && PartitionFraming.Walk(raw, tags, idWidth, r =>
             {
                 wallCollector?.Observe(r);
+                if (countKeyedRecords && r.Block != 0 && r.Channel == 101 && r.Owner != (idWidth == 8 ? ulong.MaxValue : uint.MaxValue))
+                    keyedRecords++;
                 if (r.Block == 0 && r.Owner != (idWidth == 8 ? ulong.MaxValue : uint.MaxValue))
                     items.Add(new(r.Channel, r.Owner, r.Offset, r.Item.Length));
                 else if (familyKeys != null && r.Key.Length != 0 && r.Channel == 102)
@@ -1791,6 +1833,7 @@ public partial class RvtFileReader
             framed = new PartitionFraming.Framed(segments, items, idWidth)
             {
                 FamilyEntityCandidates = familyItems, FamilyKeys = familyKeys, FamilyAnnotationItems = familyAnnotations,
+                KeyedRecordCount = keyedRecords,
             };
             return segments;
         }
@@ -1802,12 +1845,12 @@ public partial class RvtFileReader
     private sealed record RoutingPlan(RecordRouting.Census Census, Dictionary<ulong, int> Current,
         IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions);
 
-    /// <summary>The current copy of every element that several partition streams hold (<see cref="RecordRouting"/>), or null with the
-    /// reason in the diagnostics when the framing, the element table or the increment table does not decode.</summary>
-    private static RoutingPlan? PlanRecordRouting(RootStorage root, Storage partStor, IReadOnlyList<string> names, TextWriter? diag,
-        bool recoverTypeIds)
+    private sealed record RoutingInputs(RecordRouting.Census Census, List<ElemTableLayout.Row> Rows, DocumentIncrementTable.Table Table);
+
+    /// <summary>An empty census with the element table and the increment table it is routed by, or null with the reason in the
+    /// diagnostics when the schema, the element table or the increment table does not decode.</summary>
+    private static RoutingInputs? ReadRoutingInputs(RootStorage root, FormatsSchema? schema, TextWriter? diag)
     {
-        var schema = FormatsSchema.TryRead(root);
         var census = RecordRouting.Begin(schema, out var failure);
         if (census == null) { diag?.WriteLine($"Record routing: not applied ({failure})"); return null; }
         if (PagedGzipStream.Read(root, "Global", "ElemTable") is not { } elemTable || ElemTableLayout.TryParse(elemTable, schema!) is not { } rows)
@@ -1815,15 +1858,48 @@ public partial class RvtFileReader
         if (PagedGzipStream.Read(root, "Global", "DocumentIncrementTable") is not { } incrementBytes
             || DocumentIncrementTable.TryParse(incrementBytes, schema!, out failure) is not { } table)
         { diag?.WriteLine($"Record routing: not applied (DocumentIncrementTable: {failure ?? "missing"})"); return null; }
+        return new RoutingInputs(census, rows, table);
+    }
+
+    /// <summary>The current copy of every element that several partition streams hold (<see cref="RecordRouting"/>), with the census
+    /// taken by a walk of its own over every stream; null with the reason in the diagnostics when a stream's framing does not hold.</summary>
+    private static RoutingPlan? PlanRecordRouting(RoutingInputs inputs, Storage partStor, IReadOnlyList<string> names, TextWriter? diag,
+        bool recoverTypeIds)
+    {
         foreach (string name in names)
         {
             if (!int.TryParse(name, out int partition)) { diag?.WriteLine($"Record routing: not applied (partition stream '{name}')"); return null; }
             using var stream = partStor.OpenStream(name);
             var raw = new byte[stream.Length];
             stream.ReadExactly(raw);
-            if (!RecordRouting.Collect(census, partition, raw, out failure))
+            if (!RecordRouting.Collect(inputs.Census, partition, raw, out var failure))
             { diag?.WriteLine($"Record routing: not applied (framing of partition {name}: {failure})"); return null; }
         }
+        return FinishRouting(inputs, diag, recoverTypeIds);
+    }
+
+    /// <summary>The routing of <see cref="PlanRecordRouting"/> with the census taken from the streams the reader has already cut by
+    /// the same framing (<see cref="RecordRouting.TryCollectFramed"/>). A stream whose framing failed gives the reason the census walk
+    /// would give; only a case the cut streams cannot answer (two streams with one partition number) walks the streams again.</summary>
+    private static RoutingPlan? CensusFromChunks(RoutingInputs inputs, Storage partStor, IReadOnlyList<string> names,
+        IReadOnlyList<PartitionFraming.Framed?> framed, IReadOnlyList<string?> framingFailures, IReadOnlyList<long> streamLengths,
+        TextWriter? diag, bool recoverTypeIds)
+    {
+        for (int index = 0; index < names.Count; index++)
+        {
+            if (!int.TryParse(names[index], out _)) { diag?.WriteLine($"Record routing: not applied (partition stream '{names[index]}')"); return null; }
+            if (framed[index] == null)
+            { diag?.WriteLine($"Record routing: not applied (framing of partition {names[index]}: {framingFailures[index]})"); return null; }
+        }
+        if (!RecordRouting.TryCollectFramed(inputs.Census, framed, streamLengths))
+            return PlanRecordRouting(inputs, partStor, names, diag, recoverTypeIds);
+        diag?.WriteLine("Record routing: census taken from the framed partition streams");
+        return FinishRouting(inputs, diag, recoverTypeIds);
+    }
+
+    private static RoutingPlan FinishRouting(RoutingInputs inputs, TextWriter? diag, bool recoverTypeIds)
+    {
+        var (census, rows, table) = inputs;
         var current = RecordRouting.Current(census, rows, table);
         diag?.WriteLine($"Record routing: {current.Count} elements are held by several partitions; {census.KeyedRecords} keyed-block records are not project elements");
         return new RoutingPlan(census, current, recoverTypeIds
