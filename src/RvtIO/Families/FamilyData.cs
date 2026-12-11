@@ -83,6 +83,11 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
         return Model?.HeldPlanes.FirstOrDefault(plane => plane.Inputs.Any(input => Of(values, input) != Of(SavedValues!, input)))
             is { } moved ? new("unsupported-construct", moved.Detail) : null;
     }
+
+    /// <summary>The refusal of a type that gives an array a count the file does not store the members for
+    /// (<see cref="FamilyArrayPlace"/>); null when it gives none such.</summary>
+    public RvtFamilyRefusal? UnstoredCount(IReadOnlyDictionary<long, double> values) =>
+        Model?.Placements.Select(placement => placement.Array?.Refusal(values)).FirstOrDefault(refusal => refusal != null);
 }
 
 /// <summary>What the file records about one element, for the shape of the family at its saved type in a 3D view at the Fine

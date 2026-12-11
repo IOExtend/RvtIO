@@ -19,6 +19,10 @@
   const keyOf = (kind, loop, segment) => `${kind} ${loop} ${segment}`;
   const SWEEP_KEY = keyOf(SIDE, -1, -1); // every face of a sweep is of one style
   const isShown = (parameter, values) => parameter === null || (values.has(parameter) && values.get(parameter) !== 0);
+  // A placed instance: its visibility parameter, and the count of the array it is a member of (data written before there were
+  // arrays has none). A count the file does not store the members for is refused in C#.
+  const placementShown = (placement, values) => isShown(placement.visibility, values)
+    && (placement.array === undefined || values.get(placement.array.count) > placement.array.index);
 
   // ---- The relations (FamilySolver): the coefficients are eliminated as fractions of whole numbers; a double is one exactly.
 
@@ -2535,7 +2539,7 @@
         if (instance !== undefined) {
           // An instance of a family loaded into this one: the faces of that family, solved for what this type gives it.
           const placement = placements.get(id);
-          if (!isShown(placement.visibility, values)) {
+          if (!placementShown(placement, values)) {
             elements.push({ id, meshes: [] });
             continue;
           }

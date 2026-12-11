@@ -125,6 +125,10 @@ internal static class FamilyRelationReader
         "VtxConnections.m_vtxPairSet",
     ];
 
+    /// <summary>The fields read of a linear array besides its references, which <see cref="MissingField"/> does not ask for: a
+    /// schema that lacks one refuses the arrays.</summary>
+    private static readonly HashSet<string> ArrayFields = ["Pattern.m_num", "Pattern.m_newElementPosition"];
+
     /// <summary>The counted arrays read whole of a sweep only, which <see cref="MissingField"/> does not ask for either.</summary>
     private static readonly HashSet<string> SweepArrays = ["Path3d.m_curveLoops"];
 
@@ -228,7 +232,7 @@ internal static class FamilyRelationReader
                 string name = c.Name + "." + f.Name;
                 return references.Contains(name) || WholeArrays.Contains(name) || SweepArrays.Contains(name)
                     ? WideBlockWalker.AllItemsKeyPrefix + name
-                    : Fields.Contains(name) || SweepFields.Contains(name) ? name : null;
+                    : Fields.Contains(name) || SweepFields.Contains(name) || ArrayFields.Contains(name) ? name : null;
             }, []);
             var entities = EntitySchemaReader.Read(root, schema);
             walker.UseEntitySchemas(entities);
@@ -296,6 +300,7 @@ internal static class FamilyRelationReader
             var referrers = new HashSet<FamilyReferrer>();
             var associations = new List<FamilyAssociation>();
             var instances = new List<FamilyInstanceRecord>();
+            var arrays = new List<FamilyArrayRecord>();
             foreach (var record in _own.Values)
             {
                 References(record, references, referrers);
@@ -303,6 +308,7 @@ internal static class FamilyRelationReader
                 {
                     Associations(record, associations);
                     if (TfClassNames.IsSubclassOf(record.ClassName, "FamilyInstance")) instances.Add(Instance(record));
+                    else if (record.ClassName == "Pattern") arrays.Add(LinearArray(record));
                     else if (record.ClassName == "CurveElem") lines.Add(Line(record, joints));
                     else if (record.ClassName is "LinearDimString" or "Alignment") dimensions.Add(Dimension(record, driven));
                     else if (record.ClassName == "RadialDim") radials.Add(Radial(record, driven));
@@ -322,6 +328,11 @@ internal static class FamilyRelationReader
                 }
                 catch (Unread unread) { _unsupported.Add(unread.Message); }
             }
+            var spacings = arrays.SelectMany(array => array.DimensionIds).ToHashSet();
+            dimensions = [.. dimensions.Select(dimension => spacings.Contains(dimension.Id)
+                && dimension is { IsAlignment: false, Flags: FamilyRules.ArraySpacingFlags }
+                && dimension.SegmentFlags.All(flags => flags == FamilyRules.EqualSegmentFlag) && dimension.ParameterIds.All(id => id == -1)
+                ? dimension with { SpacesArray = true } : dimension)];
 
             // What is read is no longer content the family cannot compute; what the family shows is the instance that places.
             var shownInstances = instances.Where(instance => _unsupported.Contains($"{_own[instance.Id].ClassName} {instance.Id}"))
@@ -374,7 +385,27 @@ internal static class FamilyRelationReader
                 UsedParameters = UsedParameters(references),
                 HiddenTexts = HiddenTexts(facts, dimensions),
                 Connectors = Connectors(dimensions),
+                Arrays = arrays,
             };
+        }
+
+        /// <summary>A linear array whose members are one group each: the original, and the copies of it, as many in all as the
+        /// array stores (Pattern.m_num). Pattern.m_newElementPosition is 1 for an array that holds its second member and 2 for one
+        /// that holds its last.</summary>
+        private FamilyArrayRecord LinearArray(Record record)
+        {
+            var unread = new Unread($"array {record.Key}");
+            int[] Ids(string field)
+            {
+                int[] items = [.. record.In(-1).Where(item => item.Name.StartsWith(field + "@", StringComparison.Ordinal))
+                    .Select(item => Referenced(item.Value.Integer))];
+                return items.Length == record.Integer(field + "#") ? items : throw unread;
+            }
+            int[] originals = Ids("Pattern.m_origIds"), copies = Ids("Pattern.m_copyIdArrs");
+            long label = record.Integer("BaseArray.m_labelId");
+            if (originals.Length != 1 || record.Integer("Pattern.m_num") != 1 + copies.Length) throw unread;
+            return new(record.Key, label == -1 ? null : ParameterKey(label), [.. originals, .. copies], Ids("Pattern.m_dimIds"),
+                record.Integer("Pattern.m_newElementPosition") switch { 1 => false, 2 => true, _ => throw unread });
         }
 
         /// <summary>What a record keeps of a parameter for itself: the value it has of it, or its place in a list.</summary>

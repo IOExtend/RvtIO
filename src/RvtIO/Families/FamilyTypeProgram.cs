@@ -31,7 +31,7 @@ internal static class FamilyTypeProgram
         // The parameters of the host a page reads.
         var read = model.Equations.Select(equation => equation.ParameterId)
             .Concat(forms.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
-            .Concat(model.Placements.Select(placement => placement.VisibilityParameterId))
+            .Concat(model.Placements.SelectMany(placement => new[] { placement.VisibilityParameterId, placement.Array?.CountParameterId }))
             .OfType<long>().Distinct().Order().ToList();
 
         // The stored face of each face of a form: the material it has without a parameter or the paint no parameter changes, and
@@ -113,11 +113,11 @@ internal static class FamilyTypeProgram
             {
                 json.WriteStartObject();
                 Values("values", read.Where(values.ContainsKey).Select(id => KeyValuePair.Create(id, values[id])));
-                if (prepared.MovedPlane(values) is { } moved) Refusal(moved);
+                if ((prepared.MovedPlane(values) ?? prepared.UnstoredCount(values)) is { } untaken) Refusal(untaken);
                 json.WriteStartObject("nested");
                 foreach (var placement in model.Placements)
                 {
-                    if (!ElementMeshes.IsShown(placement.VisibilityParameterId, values)) continue;
+                    if (!ElementMeshes.IsShown(placement, values)) continue;
                     json.WriteStartObject(Id(placement.ElementId));
                     if (nested.TryGetValue(placement.ElementId, out var state))
                     {
@@ -407,6 +407,15 @@ internal static class FamilyTypeProgram
                     }
                     json.WriteEndArray();
                     Optional("visibility", placement.VisibilityParameterId);
+                    // A member of an array is shown while the count is more than its index; the count of a type the file does not
+                    // store the members for refuses the type, as C# writes.
+                    if (placement.Array is { CountParameterId: long count } member)
+                    {
+                        json.WriteStartObject("array");
+                        json.WriteNumber("count", count);
+                        json.WriteNumber("index", member.Index);
+                        json.WriteEndObject();
+                    }
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();

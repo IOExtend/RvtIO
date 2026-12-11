@@ -145,7 +145,37 @@ internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Membe
 /// parameters are associated with. The shape of the family includes the shape of the instance, placed.
 /// </summary>
 internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSymbolId, IReadOnlyList<int> Origin,
-    double[][] Basis, long? VisibilityParameterId);
+    double[][] Basis, long? VisibilityParameterId)
+{
+    /// <summary>Its place in an array of the family; null for an instance of none.</summary>
+    public FamilyArrayPlace? Array { get; init; }
+}
+
+/// <summary>
+/// The place of an instance in a linear array of the family (a Pattern), whose members are groups of one instance each, equally
+/// spaced: <c>Index</c> along the array, 0 for the original. A type gives the array as many members as its count parameter,
+/// <c>CountParameterId</c>, holds, or <c>Stored</c>, the count of the saved type, when it has none. The file stores the members
+/// of that count only. An array that holds its second member places the others at its spacing, so a type of fewer members has
+/// none beyond its count. One that holds its last member (<c>LastHeld</c>) spreads them between the first and the last, which
+/// puts them where the file has them only at the stored count. Any other count is refused, as one below two, which Revit has no
+/// array of.
+/// </summary>
+internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int Index, int Stored, bool LastHeld)
+{
+    // The count a type gives the array; null when it gives none, or one that is no whole number.
+    private int? Count(IReadOnlyDictionary<long, double> values) =>
+        CountParameterId is not long parameter ? Stored
+        : values.TryGetValue(parameter, out double count) && count == Math.Floor(count) && count is >= 0 and <= int.MaxValue ? (int)count
+        : null;
+
+    /// <summary>Whether the type has this member: its count is more than the index.</summary>
+    public bool Shows(IReadOnlyDictionary<long, double> values) => Count(values) is int count && Index < count;
+
+    /// <summary>The refusal of a type whose count the file does not store the members for; null for one it does.</summary>
+    public RvtFamilyRefusal? Refusal(IReadOnlyDictionary<long, double> values) =>
+        Count(values) is int count && count >= 2 && count <= Stored && (!LastHeld || count == Stored) ? null
+        : new("unsupported-construct", $"count of array {ArrayId}");
+}
 
 /// <summary>
 /// A group of related coordinates without a level, a pinned plane or an oldest element of a kind that was seen to hold its group.

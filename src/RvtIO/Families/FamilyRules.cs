@@ -63,6 +63,10 @@ internal static class FamilyRules
     /// <summary>The bit of Dimension.m_flags of an equality dimension, whose segments keep equal lengths.</summary>
     internal const long EqualityDimensionFlag = 0x80;
 
+    /// <summary>Dimension.m_flags of the dimensions that keep the members of an array equally spaced (Pattern.m_dimIds): those of
+    /// a length (12) with the bit 0x40. A dimension no array lists may have the bit too: it is not read as such.</summary>
+    internal const long ArraySpacingFlags = 76;
+
     /// <summary>The flags of the length of a beam or of a line-based family, labelled with the built-in length of the instance:
     /// those of a length (8 or 12) with the bit 0x20. Only these were found in files.</summary>
     internal static bool IsInstanceLengthFlags(long flags) => flags is 40 or 44;

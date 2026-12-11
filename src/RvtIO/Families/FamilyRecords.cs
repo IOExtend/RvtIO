@@ -29,11 +29,21 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
         && ParameterIds is [var parameter] && FamilyRules.IsInstanceLength(parameter);
 
     /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
-    public bool HasKnownFlags => IsLengthWithEqualityBit || IsInstanceLength || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+    public bool HasKnownFlags => SpacesArray || IsLengthWithEqualityBit || IsInstanceLength || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
 
     /// <summary>A dimension whose segments keep equal lengths.</summary>
-    public bool IsEquality => !IsAlignment && !IsLengthWithEqualityBit && (Flags & FamilyRules.EqualityDimensionFlag) != 0;
+    public bool IsEquality => SpacesArray || !IsAlignment && !IsLengthWithEqualityBit && (Flags & FamilyRules.EqualityDimensionFlag) != 0;
+
+    /// <summary>A dimension an array lists as one that keeps its members equally spaced (<see cref="FamilyArrayRecord"/>), which
+    /// it is: unlabelled, every segment an equality, with the flags <see cref="FamilyRules.ArraySpacingFlags"/>.</summary>
+    public bool SpacesArray { get; init; }
 }
+
+/// <summary>A linear array of the family (a Pattern): the parameter its count is labelled with (null for none), its members,
+/// each a group, the original first and then the copies in the order the array places them, the dimensions that keep them
+/// equally spaced, one along each axis, and whether it holds its last member rather than its second.</summary>
+internal sealed record FamilyArrayRecord(int Id, long? CountParameterId, IReadOnlyList<int> Groups, IReadOnlyList<int> DimensionIds,
+    bool LastHeld);
 
 /// <summary>The circle or arc a curve is: its centre, the unit axes of its plane, its radius, and the angles of its ends
 /// (a point of it is the centre plus the radius times the cosine of the angle along <c>XAxis</c> and the sine along
@@ -236,4 +246,7 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>The connectors on reference planes that a dimension names. Null when that is not read.</summary>
     public IReadOnlyDictionary<int, FamilyConnectorRecord>? Connectors { get; init; }
+
+    /// <summary>The linear arrays of the family.</summary>
+    public IReadOnlyList<FamilyArrayRecord> Arrays { get; init; } = [];
 }

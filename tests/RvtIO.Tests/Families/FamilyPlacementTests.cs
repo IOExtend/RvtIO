@@ -320,4 +320,107 @@ public class FamilyPlacementTests
 
         Assert.Single(model.Placements);
     }
+
+    private const int Array = 80;
+    private static readonly int[] Members = [Instance, 63, 64], Groups = [70, 71, 72];
+
+    // An array (80) of three groups, each of one instance of the symbol, at x 0, 1.5 and 3 (or as given), whose dimensions
+    // 81 to 83 keep them equally spaced along each axis; the alignments are added to the box.
+    private static FamilyRecords Arrayed(double[] xs, bool lastHeld, params FamilyDimensionRecord[] alignments)
+    {
+        FamilyDimensionRecord Spacing(int id, int axis) => SyntheticFamily.Linear(id, axis, FamilyRules.ArraySpacingFlags,
+            [.. Groups.Select(group => (group, axis, -1))], [2, 2], [-1, -1], [axis == 0 ? xs[1] - xs[0] : 0, axis == 0 ? xs[2] - xs[1] : 0])
+            with { SpacesArray = true };
+        var records = SyntheticFamily.Leaf();
+        return records with
+        {
+            Instances = [.. Members.Select((id, index) => new FamilyInstanceRecord(id, Symbol, Symbol, [xs[index], 0.25, 2], Identity, -1,
+                Shown: true))],
+            Symbols = [Planes()],
+            Dimensions = [.. records.Dimensions, .. alignments, Spacing(81, 0), Spacing(82, 1), Spacing(83, 2)],
+            Referrers =
+            [
+                .. records.Referrers,
+                .. Groups.Zip(Members, (group, member) => new FamilyReferrer(group, "ElementGroup", FamilyEmptyContent.GroupMemberField, member)),
+                .. Groups.Zip(Members, (group, member) =>
+                    new FamilyReferrer(member, "FamilyInstance", "ElementGroupMembership.GroupMembership.m_groupId", group)),
+                new FamilyReferrer(90, "ElementGroupType", "ElementGroupType.m_definingGroupInstId", Groups[0]),
+                new FamilyReferrer(Array, "Pattern", "Pattern.m_origIds", Groups[0]),
+            ],
+            Arrays = [new FamilyArrayRecord(Array, 102, Groups, [81, 82, 83], lastHeld)],
+        };
+    }
+
+    // The first member stands on the centre plane and the second on the right side: the third goes as far beyond the second as
+    // the second is from the first, and each placement knows its place in the array.
+    [Fact]
+    public void TheMembersOfAnArrayStandAsItsDimensionsSpaceThem()
+    {
+        var model = Built(Arrayed([0, 1.5, 3], false, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)),
+            SyntheticFamily.Alignment(65, 0, (3, 0, -1), (63, 1, -1))));
+
+        var positions = Solved(model, width: 8);
+        var placements = Members.Select(id => model.Placements.Single(placement => placement.ElementId == id)).ToList();
+        Assert.Equal(new double[] { 0, 4, 8 }, placements.Select(placement => Math.Round(positions[placement.Origin[0]], 9)));
+        Assert.All(placements, placement => Assert.Equal((0.25, 2.0),
+            (Math.Round(positions[placement.Origin[1]], 9), Math.Round(positions[placement.Origin[2]], 9))));
+        Assert.Equal(new FamilyArrayPlace?[] { new(Array, 102, 0, 3, false), new(Array, 102, 1, 3, false), new(Array, 102, 2, 3, false) },
+            placements.Select(placement => placement.Array));
+    }
+
+    // The first and the last member are aligned: they space the array between them, which holds nothing else.
+    [Fact]
+    public void TwoAlignedMembersSpaceTheArrayAlone()
+    {
+        var model = Built(Arrayed([0, 0.75, 1.5], false, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)),
+            SyntheticFamily.Alignment(65, 0, (3, 0, -1), (64, 1, -1))));
+
+        var positions = Solved(model, width: 8);
+        Assert.Equal(new double[] { 0, 2, 4 },
+            Members.Select(id => Math.Round(positions[model.Placements.Single(placement => placement.ElementId == id).Origin[0]], 9)));
+    }
+
+    // Only the first member is aligned: the second, which the array holds, stands where the file left it. Which of its place and
+    // the spacing Revit keeps when the first moves is not known, so a type that moves the members along that axis is refused.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WhatOnlyTheSpacingHoldsOfTheHeldMemberStaysWhereTheFileLeftIt(bool lastHeld)
+    {
+        var model = Built(Arrayed([1.5, 2, 2.5], lastHeld, SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 1, -1))));
+
+        var placements = Members.Select(id => model.Placements.Single(placement => placement.ElementId == id)).ToList();
+        Assert.Equal(new[] { 1.5, 2, 2.5 }, placements.Select(placement => Math.Round(Solved(model, width: 3)[placement.Origin[0]], 9)));
+        var moved = FamilySolver.Solve(model, new Dictionary<long, double> { [100] = 8, [101] = 2 });
+        Assert.Equal("unverified-anchor", moved.Refusal?.Code);
+    }
+
+    [Fact]
+    public void AGroupOfAnArrayThatIsNotOneShownInstanceIsRefused()
+    {
+        var records = Arrayed([0, 1.5, 3], false, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)));
+        AssertRefused(records with
+        {
+            Referrers = [.. records.Referrers, new FamilyReferrer(Groups[1], "ElementGroup", FamilyEmptyContent.GroupMemberField, Instance)],
+        }, "unsupported-construct", "group 71 of array 80");
+    }
+
+    [Fact]
+    public void ADimensionOfAnArrayThatDoesNotSpaceItsGroupsInOrderIsRefused()
+    {
+        var records = Arrayed([0, 1.5, 3], false, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)));
+        AssertRefused(records with
+        {
+            Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == 82
+                ? dimension with { References = [.. dimension.References.Reverse()] } : dimension)],
+        }, "unrecognized-reference", "dimensions of array 80");
+    }
+
+    [Fact]
+    public void ARecordThatRefersToAGroupOfAnArrayInAnUnknownWayIsRefused()
+    {
+        var records = Arrayed([0, 1.5, 3], false, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)));
+        AssertRefused(records with { Referrers = [.. records.Referrers, new FamilyReferrer(91, "ElementGroup", "Unknown.m_elemId", Groups[2])] },
+            "unrecognized-reference", "ElementGroup 91");
+    }
 }

@@ -164,6 +164,11 @@ internal static class FamilyModelBuilder
         private readonly Dictionary<int, FamilySymbolRecord> _symbols = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id);
         // The instances whose origin is tied to the plane they stand on.
         private readonly HashSet<int> _stood = [];
+        // The members of the arrays read, by group: the array, the index of the member along it and its one instance.
+        private readonly Dictionary<int, (FamilyArrayRecord Array, int Index, FamilyInstanceRecord Instance)> _arrayGroups = [];
+        // The dimensions that keep the members of an array equally spaced.
+        private readonly HashSet<int> _spacings = records.Dimensions.Where(dimension => dimension.SpacesArray)
+            .Select(dimension => dimension.Id).ToHashSet();
         private readonly Dictionary<int, FamilyRevolutionRecord> _revolutions =
             (records.Revolutions ?? []).ToDictionary(revolution => revolution.Id);
         private readonly Dictionary<int, FamilyCombinationRecord> _combinations =
@@ -210,6 +215,7 @@ internal static class FamilyModelBuilder
             if (records.UnsupportedContent.Count > 0)
                 throw Unsupported(string.Join(", ", records.UnsupportedContent.Distinct()));
             foreach (var instance in _instances.Values.Where(instance => instance.Shown)) CheckInstance(instance);
+            CheckArrays();
             var axes = _extrusions.Values.ToDictionary(extrusion => extrusion.Id, CheckProfile);
             var turns = _revolutions.Values.ToDictionary(revolution => revolution.Id, CheckRevolution);
             foreach (var sweep in _sweeps.Values) _shapes.Add(sweep.Id, CheckSweep(sweep));
@@ -262,9 +268,25 @@ internal static class FamilyModelBuilder
             var placed = _revolutions.Values.ToDictionary(r => r.Id, r => PlaceRevolution(r, turns[r.Id]));
             var swept = _sweeps.Values.ToDictionary(s => s.Id, PlaceSweep);
             foreach (var (id, sweep) in swept) Carry(_sweeps[id], sweep);
-            var related = _equations.SelectMany(equation => equation.Terms.Select(term => Root(term.Node))).ToHashSet();
-            foreach (int node in origins.Values.SelectMany(origin => origin).Select(Root).Where(node => !related.Contains(node)))
+            var related = _equations.Where(equation => !_spacings.Contains(equation.Source))
+                .SelectMany(equation => equation.Terms.Select(term => Root(term.Node))).ToHashSet();
+            var spaced = _equations.Where(equation => _spacings.Contains(equation.Source))
+                .SelectMany(equation => equation.Terms.Select(term => Root(term.Node))).ToHashSet();
+            foreach (int node in origins.Values.SelectMany(origin => origin).Select(Root)
+                         .Where(node => !related.Contains(node) && !spaced.Contains(node)))
                 _nodes[node].Anchored = true;
+            // Two members of an array that something else places space it between them. Where fewer do, the first member and
+            // the one the array holds, its second or its last, make up the two, in that order, as anchored below.
+            var spreading = new List<(int Node, FamilyArrayRecord Array, int Axis)>();
+            foreach (var array in _arrayGroups.Values.Select(member => member.Array).Distinct())
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    var members = array.Groups.Select(group => Root(origins[_arrayGroups[group].Instance.Id][axis])).ToList();
+                    int missing = 2 - members.Count(related.Contains);
+                    foreach (int index in new[] { 0, array.LastHeld ? members.Count - 1 : 1 }
+                                 .Where(index => !related.Contains(members[index])).Take(Math.Max(0, missing)))
+                        spreading.Add((members[index], array, axis));
+                }
             // What only places forms no type draws needs no anchor: where those go matters only through what is tied to them.
             IEnumerable<T> Seen<T>(Dictionary<int, T> forms) => forms.Where(form => IsDrawn(form.Key)).Select(form => form.Value);
             Anchor(Seen(vertices).SelectMany(loops => loops.SelectMany(loop => loop.SelectMany(v => v)))
@@ -275,6 +297,15 @@ internal static class FamilyModelBuilder
                 .Concat(origins.Values.SelectMany(origin => origin)));
             // After what holds each group is found: a kept arc is no place that the rest of its family can hang from.
             foreach (int node in _keptArcs) _nodes[Root(node)].Anchored = true;
+            // So is a member of an array that makes up the two it is spread from (see spreading): it stands where the file left
+            // it. Whether Revit keeps that place or the spacing when the other moves is not known, so a type that moves the
+            // members along the axis is refused.
+            foreach (var (node, array, axis) in spreading)
+            {
+                _nodes[Root(node)].Anchored = true;
+                var members = array.Groups.Select(group => Root(origins[_arrayGroups[group].Instance.Id][axis])).ToList();
+                if (!_stays.Any(stay => stay.Oldest == array.Id && stay.Nodes.SequenceEqual(members))) _stays.Add((members, array.Id));
+            }
             var model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
             CheckUnheldEnds(model);
             return model;
@@ -1122,7 +1153,35 @@ internal static class FamilyModelBuilder
                 return combination.Faces?.GetValueOrDefault(reference.GeometryTag) is { } origin && combination.Members.Contains(origin.Member)
                     ? Resolve(new(origin.Member, origin.Tag, reference.SubTag), axis, source)
                     : throw Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {id}");
+            // A member of an array, to a dimension that keeps them spaced: its tag is the axis, and the place of the group along it is
+            // that of its one instance, as far from it in every member, as they are copies. The saved state checks that.
+            if (_arrayGroups.TryGetValue(id, out var member))
+                return _spacings.Contains(source) && reference.GeometryTag == axis && reference.SubTag == -1
+                    ? OriginNode(member.Instance, axis)
+                    : throw Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {id}");
             throw Unrecognized($"reference of {source} to element {id}");
+        }
+
+        /// <summary>An array whose members some type shows is read when each member is a group of one instance the family shows,
+        /// and each of its dimensions keeps the members spaced (<see cref="FamilyDimensionRecord.SpacesArray"/>), measuring them in
+        /// their order. One whose members no type shows places nothing that is drawn, and is not read.</summary>
+        private void CheckArrays()
+        {
+            foreach (var array in records.Arrays)
+            {
+                var members = array.Groups.Select(group => records.Referrers
+                    .Where(r => r is { ClassName: "ElementGroup", Field: FamilyEmptyContent.GroupMemberField } && r.RecordId == group)
+                    .Select(r => _instances.GetValueOrDefault(r.TargetId)).ToList()).ToList();
+                if (members.All(held => held.All(instance => instance is { Shown: false }))) continue;
+                for (int index = 0; index < array.Groups.Count; index++)
+                    if (members[index] is not [{ Shown: true } instance]
+                        || _arrayGroups.Values.Any(other => other.Instance.Id == instance.Id)
+                        || !_arrayGroups.TryAdd(array.Groups[index], (array, index, instance)))
+                        throw Unsupported($"group {array.Groups[index]} of array {array.Id}");
+                bool Spaces(int id) => records.Dimensions.FirstOrDefault(dimension => dimension.Id == id) is { SpacesArray: true } spacing
+                    && spacing.References.Select(reference => reference.ElementId).SequenceEqual(array.Groups);
+                if (!array.DimensionIds.All(Spaces)) throw Unrecognized($"dimensions of array {array.Id}");
+            }
         }
 
         /// <summary>The stand of an instance is a turn or a reflection, and the plane it stands on, when it names one, is square
@@ -1915,6 +1974,9 @@ internal static class FamilyModelBuilder
                         or "FamilyInstance.m_masterSymbolId" or "InstanceInfo.InstInfoBase.m_symbolId" or "InsertableInst.m_hostId"
                         // A shared part no type shows goes with its instance and takes nothing along.
                         || !referring.Shown && referrer.Field == FamilyRules.SuperInstanceField
+                        // The member of an array names its group, which the array places (CheckArrays).
+                        || referrer.Field == "ElementGroupMembership.GroupMembership.m_groupId"
+                            && _arrayGroups.TryGetValue(referrer.TargetId, out var group) && group.Instance.Id == referring.Id
                     : referrer.ClassName switch
                     {
                         // A form no type draws that no relation names is not read (FormsToRead): what its sketch holds moves nothing.
@@ -1949,6 +2011,12 @@ internal static class FamilyModelBuilder
                             && records.Planes.FirstOrDefault(plane => plane.ElementId == referrer.RecordId) is { Normal.Length: 3 } member
                             && SketchNormal(referrer.TargetId) is { } across
                             && Math.Abs(Enumerable.Range(0, 3).Sum(i => member.Normal[i] * across[i])) <= Tolerance,
+                        // A group of an array that is read names its one instance, and the type of the group the group that defines it;
+                        // the array names its groups and its dimensions (CheckArrays).
+                        "ElementGroup" => _arrayGroups.TryGetValue(referrer.RecordId, out var grouped)
+                            && referrer.Field == FamilyEmptyContent.GroupMemberField && referrer.TargetId == grouped.Instance.Id,
+                        "ElementGroupType" => referrer.Field == "ElementGroupType.m_definingGroupInstId" && _arrayGroups.ContainsKey(referrer.TargetId),
+                        "Pattern" => records.Arrays.Any(array => array.Id == referrer.RecordId && _arrayGroups.ContainsKey(array.Groups[0])),
                         "AngularDim" => EverySegment(referrer.RecordId, angle => _freeAngles.Contains(angle) || AngleApart(angle)
                             || _turnAngles.Contains(angle) || _slopeAngles.Contains(angle) || HoldUnturned(angle, model, unturned)),
                         "ExtentElem" or "DBViewPlan" or "DBViewSection" or "DBView3d" or "SunAndShadowSettings" or "Opening"
@@ -2296,9 +2364,11 @@ internal static class FamilyModelBuilder
             }).ToList();
             var combinations = (records.Combinations ?? []).Select(combination =>
                 new FamilyCombination(combination.Id, [.. combination.Members]) { Voids = [.. combination.Voids ?? []] }).ToList();
+            var members = _arrayGroups.Values.ToDictionary(member => member.Instance.Id, member => new FamilyArrayPlace(
+                member.Array.Id, member.Array.CountParameterId, member.Index, member.Array.Groups.Count, member.Array.LastHeld));
             var placements = _instances.Values.Where(instance => instance.Shown).Select(instance => new FamilyPlacement(
                 instance.Id, instance.SymbolId, instance.MasterSymbolId, [.. origins[instance.Id].Select(Variable)], instance.Basis,
-                BoundOf(instance.Id, BuiltInParameter.IS_VISIBLE_PARAM))).ToList();
+                BoundOf(instance.Id, BuiltInParameter.IS_VISIBLE_PARAM)) { Array = members.GetValueOrDefault(instance.Id) }).ToList();
             // Every imported drawing stands at one point nothing moves, as the file has it.
             if (records.Imports is { Count: > 0 } imports)
             {

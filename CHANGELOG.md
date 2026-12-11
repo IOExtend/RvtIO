@@ -8,6 +8,17 @@ API between minor releases.
 
 ### Added
 
+- The types of a family with a linear array of instances of a loaded family are computed. The array (`Pattern`) is read
+  when each of its members is a group of one instance the family shows and its dimensions keep the members equally spaced:
+  the members are placed as those dimensions relate them, and a type whose count parameter gives the array fewer members
+  shows only the first ones, as an array that holds its second member places them. The file stores the members of the
+  saved count only: a type that gives more, fewer than two, or, for an array that holds its last member and spreads the
+  others up to it, any other count than the saved one is refused (`unsupported-construct`). Two members that other
+  relations place along an axis space the array between them there. Where fewer do, the first member and the one the array
+  holds make up the two and stand where the file left them; a type that moves the members along that axis is refused
+  (`unverified-anchor`), as Revit could keep either that place or the spacing. Any other array is refused as before. The
+  page computes the same.
+
 - The meshes and the scene of a family file show and hide model text (`Text3dElem`) as its settings say, as they do an
   imported drawing: text shown at the Fine detail level is drawn, text that is not is left out. Model text made the shape
   incomplete before (`unknown-geometry`), which refused every computed type of the family. A family that shows model text in
@@ -57,8 +68,9 @@ API between minor releases.
 - A family with an array (of groups, linear or radial) whose types differ in no parameter the family reads gives every type
   the shape the file stores, as a family without one does. Any parameter that differed between its types refused it
   before. An array takes its count from the parameter it is labelled with (`BaseArray.m_labelId`), which the family reads
-  as it reads any other; an array no parameter labels has the same count in every type. A family whose types give an array
-  another count, or differ in anything else the family reads, stays refused.
+  as it reads any other; an array no parameter labels has the same count in every type. Such a family whose types give an
+  array another count, or differ in anything else the family reads, does not take the saved shape: only a linear array
+  computed as the entry above describes can give its types another count.
 - The list of the parameters that a family loaded into another counts as trivial (`FamilyBase.m_trivialParamIds`) no
   longer counts as the host reading them. They are the loaded family's parameters, which the host gives values only
   through its associations, read as before; a built-in one on the list, such as the type comments, was taken for the

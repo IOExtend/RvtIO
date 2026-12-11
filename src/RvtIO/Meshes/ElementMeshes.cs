@@ -276,7 +276,7 @@ public static class ElementMeshes
     {
         var model = prepared.Model!;
         RvtFamilyTypeMeshes Refused(string code, long id) => new(null, new(code, id.ToString(CultureInfo.InvariantCulture)));
-        if (prepared.MovedPlane(values) is { } movedPlane) return new(null, movedPlane);
+        if ((prepared.MovedPlane(values) ?? prepared.UnstoredCount(values)) is { } untaken) return new(null, untaken);
         foreach (long visibility in model.Extrusions.Select(extrusion => extrusion.VisibilityParameterId)
             .Concat(model.Revolutions.Select(revolution => revolution.VisibilityParameterId))
             .Concat(model.Sweeps.Select(sweep => sweep.VisibilityParameterId))
@@ -311,7 +311,7 @@ public static class ElementMeshes
             if (prepared.Carried?.TryGetValue(id, out var carried) == true)
             {
                 var placement = model.Placements.Single(item => item.ElementId == id);
-                if (!IsShown(placement.VisibilityParameterId, values))
+                if (!IsShown(placement, values))
                 {
                     elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                     continue;
@@ -335,12 +335,12 @@ public static class ElementMeshes
             if (prepared.Nested?.TryGetValue(id, out var instance) == true)
             {
                 var placement = model.Placements.Single(item => item.ElementId == id);
-                if (!IsShown(placement.VisibilityParameterId, values))
+                if (!IsShown(placement, values))
                 {
                     elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                     continue;
                 }
-                var (placed, why) = FamilyNested.Solve(instance.Shape, placement, records!, values, positions);
+                var (placed, why) =FamilyNested.Solve(instance.Shape, placement, records!, values, positions);
                 if (placed == null) return new(null, why);
                 var nestedFaces = new List<GeoFace>();
                 foreach (var (elementId, key, face) in FamilyNested.Faces(placed, placement, facetsPerTurn))
@@ -686,6 +686,10 @@ public static class ElementMeshes
 
     internal static bool IsShown(long? visibilityParameterId, IReadOnlyDictionary<long, double> values) =>
         visibilityParameterId is not long parameter || values.TryGetValue(parameter, out double value) && value != 0;
+
+    /// <summary>Whether a type shows a placed instance: its visibility parameter, and the count of the array it is a member of.</summary>
+    internal static bool IsShown(FamilyPlacement placement, IReadOnlyDictionary<long, double> values) =>
+        IsShown(placement.VisibilityParameterId, values) && placement.Array?.Shows(values) != false;
 
     /// <summary>The material of each face in a type: that of the parameter that gives it, unless the face is painted, else
     /// the stored one.</summary>

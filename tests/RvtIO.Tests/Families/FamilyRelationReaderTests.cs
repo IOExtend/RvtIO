@@ -60,6 +60,29 @@ public class FamilyRelationReaderTests
             index => Assert.Null(ElementMeshes.ComputeFamilyType(document, index).Refusal));
     }
 
+    // The fixture has a linear array whose count a parameter gives. The file stores as many groups in it as that parameter
+    // gives in the saved type, the original first, and the dimensions that keep them equally spaced, which name the groups in
+    // their order.
+    [SkippableFact]
+    public void TheArrayOfAFileIsReadWithItsGroupsAndTheDimensionsThatSpaceThem()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/array-data-only-types.rfa"), new RvtReaderOptions { R22Layout = true });
+        var family = document.RawData.Family!;
+        var records = family.Records!;
+
+        var array = Assert.Single(records.Arrays);
+        var label = Assert.Single(records.Referrers, referrer => referrer.Field == "BaseArray.m_labelId");
+        Assert.Equal((array.Id, (long?)label.TargetId), (label.RecordId, array.CountParameterId));
+        Assert.Equal(ElementMeshes.ValuesOf(family.Types!.Types[family.Types.CurrentIndex])[label.TargetId], array.Groups.Count);
+        Assert.NotEmpty(array.DimensionIds);
+        Assert.All(array.DimensionIds, id =>
+        {
+            var spacing = Assert.Single(records.Dimensions, dimension => dimension.Id == id);
+            Assert.True(spacing.SpacesArray);
+            Assert.Equal(array.Groups, spacing.References.Select(reference => reference.ElementId));
+        });
+    }
+
     // An element index of a sketch constraint follows four objects of the sketch and its absorbed curves, and counts only
     // the filled places among the curves: a curve removed from a sketch leaves its place empty.
     [Theory]

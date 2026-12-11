@@ -62,7 +62,10 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId Loops MaterialParameterId Materials Normal PlanePosition VisibilityParameterId")]
     [InlineData(typeof(FamilyCombination), "ElementId Members Voids")]
     // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
-    [InlineData(typeof(FamilyPlacement), "Basis ElementId MasterSymbolId Origin SymbolId VisibilityParameterId")]
+    [InlineData(typeof(FamilyPlacement), "Array Basis ElementId MasterSymbolId Origin SymbolId VisibilityParameterId")]
+    // Whether a type refuses an array for its count is decided in C#, which writes that refusal for each type; the page hides
+    // the members beyond the count.
+    [InlineData(typeof(FamilyArrayPlace), "ArrayId CountParameterId Index LastHeld Stored")]
     [InlineData(typeof(FamilyFaceKey), "Kind Loop Segment")]
     [InlineData(typeof(FamilyFaceKind), "EndCap Side StartCap")]
     [InlineData(typeof(NestedPlacementState), "Shape Stored")]
@@ -787,6 +790,39 @@ public class FamilyTypeProgramTests
         var codes = AssertSame(prepared, [(Visible, 0)], [(Visible, 1)]);
 
         Assert.Equal(["", "unsupported-construct"], codes);
+    }
+
+    // An array of three members along x at 0, 1 and 2, the third kept at the spacing of the first two, whose count a parameter
+    // gives. Its members are instances taken from the file, the stored count of them: a type of fewer has no members beyond its
+    // count, one of more, or of fewer than two, is refused. An array that holds its last member spreads the others between the
+    // first and that one: only the stored count keeps them where the file has them.
+    [SkippableTheory]
+    [InlineData(false, new[] { "", "", "unsupported-construct", "unsupported-construct" })]
+    [InlineData(true, new[] { "", "unsupported-construct", "unsupported-construct", "unsupported-construct" })]
+    public void TheMembersOfAnArrayAreThoseOfItsCountAsInCSharp(bool lastHeld, string[] expected)
+    {
+        const long count = 300;
+        var model = new FamilyModel([new(0, true), new(1, true), new(2, false)], [new([new(0, -1), new(1, 2), new(2, -1)], null, 1, 0, 95)], [])
+        {
+            Placements = [.. Enumerable.Range(0, 3).Select(index => new FamilyPlacement(80 + index, 61, 61, [index, 0, 0],
+                [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null) { Array = new(90, count, index, 3, lastHeld) })],
+        };
+        GeoFace Held(int at) => new([at, 0, 1], [0, 0, 1])
+        {
+            OuterVertices = [[at, 0, 1], [at + 0.5, 0, 1], [at + 0.5, 0.5, 1], [at, 0.5, 1]], RenderStyleId = 7,
+        };
+        var why = new RvtFamilyRefusal("unsupported-construct", "nested family 5: forms that a parameter hides");
+        var prepared = new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [80, 81, 82], null)
+        {
+            Carried = Enumerable.Range(0, 3).ToDictionary(index => 80 + index,
+                index => new CarriedInstance([Held(index)], new Dictionary<long, double?>(), why)),
+        };
+
+        var codes = AssertSame(prepared, [(count, 3)], [(count, 2)], [(count, 4)], [(count, 1)]);
+
+        Assert.Equal(expected, codes);
+        var two = ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double> { [count] = 2 }, MaterialOf, 0);
+        if (!lastHeld) Assert.Equal([1, 1, 0], two.Elements!.Select(element => element.Meshes.Count));
     }
 
     // The halves of this circle of 0.1 meet above and below the path, so it reaches furthest to the side in the middle of each
