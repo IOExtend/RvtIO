@@ -101,7 +101,8 @@ public sealed class PdfTrueTypeFont
         }
     }
 
-    /// <summary>The OS/2 cap height of Arial (regular, bold and italic) in its 2048 units per em.</summary>
+    /// <summary>The OS/2 cap height of regular Arial in its 2048 units per em (bold and italic store 1466, bold
+    /// italic 1465).</summary>
     internal const int ArialCapHeight = 1467;
 
     /// <summary>Whether a font file name is one of the Arial substitutes that keep the advance widths of Arial:

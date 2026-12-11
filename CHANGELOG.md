@@ -170,7 +170,6 @@ API between minor releases.
 - Print text at Revit's size where Liberation Sans or Arimo stands in for Arial (Linux): their own cap height made every
   title block and annotation text about 4% larger and wider than Revit's. They now use the cap height of Arial when a
   stored cap height becomes a font size.
-
 - Draw a family of a category Revit never cuts whole in a Fine section of an electrical view with shading and edges,
   as the reference does, such as a rooftop fan the section passes through: its near side was cut away, which showed
   the inside of the fan. Its outline is now drawn around all of it, and the facets of its round faces join without
