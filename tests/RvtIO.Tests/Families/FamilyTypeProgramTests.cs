@@ -213,6 +213,17 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "", "degenerate-geometry"], codes);
     }
 
+    // An equality of locked segments holds what it measures, as every locked length does.
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALockedEqualityIsComputedAsInCSharp(bool rightLocked)
+    {
+        var codes = AssertSame(Prepared(Model(SyntheticFamily.LockedEquality(rightLocked))), [(Width, 3), (Height, 2)], [(Width, 4), (Height, 2)], [(Width, 3), (Height, 5)]);
+
+        Assert.Equal(["", "inconsistent", ""], codes);
+    }
+
     [SkippableFact]
     public void AMaterialAndAVisibilityParameterActAsInCSharp()
     {

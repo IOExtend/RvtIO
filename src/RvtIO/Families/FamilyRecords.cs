@@ -23,6 +23,12 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
         && (Flags is 136 or 137 && ParameterIds is [not -1] && SegmentFlags is [FamilyRules.LockedSegmentFlag]
             || Flags is 140 && SegmentFlags is [FamilyRules.UnlockedSegmentFlag] && DrivenSegments.Count == 0);
 
+    /// <summary>An equality of two or more segments that are all locked, unlabelled, at one length. Whether the padlock locks the
+    /// chain or each segment, every segment keeps that length in every type, which is how it is held; the equality adds nothing.</summary>
+    public bool IsLockedEquality => IsEquality && !SpacesArray && SegmentFlags.Count > 1 && SegmentValues.Count == SegmentFlags.Count
+        && SegmentFlags.All(flags => flags == FamilyRules.EqualLockedSegmentFlag) && ParameterIds.All(parameter => parameter == -1)
+        && SegmentValues.All(value => Math.Abs(Math.Abs(value) - Math.Abs(SegmentValues[0])) <= 1e-9);
+
     /// <summary>A length of one segment labelled with the built-in length of the instance, whose flags carry the bit Revit adds
     /// for it. It is a label as any other: each type stores a value for that parameter.</summary>
     public bool IsInstanceLength => !IsAlignment && FamilyRules.IsInstanceLengthFlags(Flags)

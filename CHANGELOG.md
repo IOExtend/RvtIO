@@ -8,6 +8,11 @@ API between minor releases.
 
 ### Added
 
+- The types of a family with a dimension that keeps its segments equal and whose every segment is locked at one length are
+  computed. Whether the padlock locks the chain or each segment, no type moves a segment, so each stays at the length the file
+  stores for it and a label that asks for another length is `inconsistent`. Before, the dimension was refused and so was
+  every type of the family. The flags are read from the file; this was not run against Revit. An equality locked in only some
+  segments, or at different lengths, is still refused. The page computes the same.
 - The types of a family with a revolution whose profile is half of a circle closed by the line that joins its ends (a ball)
   are computed in every size, when the sketch holds one end of the arc at its angle. The line lies on a diameter, so the
   free end is the one opposite the held end, whatever radius a type gives the circle: the arc keeps its centre and its ends

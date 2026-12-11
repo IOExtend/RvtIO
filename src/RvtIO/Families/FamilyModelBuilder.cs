@@ -1163,7 +1163,7 @@ internal static class FamilyModelBuilder
                     long flags = dimension.SegmentFlags[i];
                     bool labelled = dimension.ParameterIds[i] != -1;
                     return dimension.IsAlignment ? !labelled && flags == FamilyRules.LockedSegmentFlag
-                        : equality ? !labelled && flags == FamilyRules.EqualSegmentFlag
+                        : equality ? !labelled && (flags == FamilyRules.EqualSegmentFlag || dimension.IsLockedEquality)
                         : flags is FamilyRules.UnlockedSegmentFlag or FamilyRules.LockedSegmentFlag;
                 });
             if (!known) throw Unrecognized($"segments of dimension {id}");
@@ -2443,7 +2443,8 @@ internal static class FamilyModelBuilder
             }
 
             int segments = dimension.SegmentFlags.Count;
-            if (dimension.IsEquality)
+            // The segments of a locked equality keep their lengths, which is more than their being equal.
+            if (dimension.IsEquality && !dimension.IsLockedEquality)
             {
                 for (int i = 0; i + 1 < segments; i++)
                 {
@@ -2459,7 +2460,8 @@ internal static class FamilyModelBuilder
                     : (Stored(i + 1) < Stored(i) ? -1 : 1) * Math.Abs(dimension.SegmentValues[i]);
                 if (dimension.ParameterIds[i] is var parameter && parameter != -1)
                     Hold(parameter, Way(i), 0, false, length);
-                else if (dimension.SegmentFlags[i] == FamilyRules.LockedSegmentFlag) Hold(null, 1, value, false, length);
+                else if (dimension.SegmentFlags[i] is FamilyRules.LockedSegmentFlag or FamilyRules.EqualLockedSegmentFlag)
+                    Hold(null, 1, value, false, length);
                 else if (!dimension.DrivenSegments.Contains(i)) Hold(null, 1, value, true, length);
             }
         }

@@ -462,6 +462,49 @@ public class FamilyModelBuilderTests
         }, "unrecognized-reference", "30");
     }
 
+    // An equality whose segments are all locked at one length holds each at it, whether the padlock locks the chain or each of its
+    // segments: either way no type moves a segment, and a label that asks it to is a contradiction. With the right half locked
+    // elsewhere the equality alone tells the left one: held strongly, it contradicts the width; held as a weak length it would
+    // yield. Without it the equality relation alone would let both halves grow together, which the locked lengths do not.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnEqualityLockedAtOneLengthHoldsItsSegments(bool rightLocked)
+    {
+        var locked = SyntheticFamily.LockedEquality(rightLocked);
+
+        var (corners, _, _) = Shape(locked, 3, 2);
+
+        Assert.Equal([(-1.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-1.5, 0.5)], corners);
+        Assert.Equal("inconsistent", FamilySolver.Solve(Model(locked), Values(4, 2)).Refusal?.Code);
+    }
+
+    // Only segments that are all locked, at one length, say what the padlock holds.
+    [Theory]
+    [InlineData(2, 3, 1.5, 1.5)]
+    [InlineData(3, 3, 1.5, 1.0)]
+    public void AnEqualityLockedInPartOrAtDifferentLengthsRefuses(long first, long second, double firstValue, double secondValue)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        AssertRefused(leaf with
+        {
+            Dimensions = [.. leaf.Dimensions.Select(d => d.Id == 20
+                ? d with { SegmentFlags = [first, second], SegmentValues = [firstValue, secondValue] } : d)],
+        }, "unrecognized-reference", "20");
+    }
+
+    // One segment has nothing to be equal to, and nothing shows what the padlock of one locks.
+    [Fact]
+    public void AnEqualityOfOneLockedSegmentRefuses()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        AssertRefused(leaf with
+        {
+            Dimensions = [.. leaf.Dimensions.Select(d => d.Id == 21
+                ? d with { Flags = 140, SegmentFlags = [3], ParameterIds = [-1] } : d)],
+        }, "unrecognized-reference", "21");
+    }
+
     [Fact]
     public void AnUnknownReferrerRefuses() =>
         AssertRefused(SyntheticFamily.Leaf().Add(new FamilyReferrer(60, "AngularDimString",
@@ -1184,6 +1227,18 @@ internal static class SyntheticFamily
 {
     public const int Extrusion = 50;
     private const long Width = 100, Height = 101;
+
+    /// <summary>The leaf whose equality of the two halves of the width is locked in both. With <paramref name="rightLocked"/> the
+    /// right half is locked once more by a dimension of its own, so that the equality alone tells the left one.</summary>
+    public static FamilyRecords LockedEquality(bool rightLocked = false)
+    {
+        var leaf = Leaf();
+        return leaf with
+        {
+            Dimensions = [.. leaf.Dimensions.Select(d => d.Id == 20 ? d with { SegmentFlags = [3, 3] } : d),
+                .. rightLocked ? new[] { Linear(25, 0, 12, [(1, 0, -1), (3, 0, -1)], [1], [-1], [1.5]) } : []],
+        };
+    }
 
     public static FamilyRecords Leaf()
     {

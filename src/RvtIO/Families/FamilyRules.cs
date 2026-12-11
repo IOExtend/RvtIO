@@ -84,8 +84,8 @@ internal static class FamilyRules
     /// <summary>The values of DimSegInfo.m_flags. A segment holds when it is locked, an equality or labelled with a family
     /// parameter. An unlocked one holds only what those leave free, unless the family's dimension manager lists it as driven
     /// (FamDimConstrMgrImpl.m_drivenDimSegs): then its value follows from others and it holds nothing. It never moves an end
-    /// of an extrusion.</summary>
-    internal const long UnlockedSegmentFlag = 0, LockedSegmentFlag = 1, EqualSegmentFlag = 2;
+    /// of an extrusion. 3 is both bits: read only on an equality whose every segment has it (<see cref="FamilyDimensionRecord.IsLockedEquality"/>).</summary>
+    internal const long UnlockedSegmentFlag = 0, LockedSegmentFlag = 1, EqualSegmentFlag = 2, EqualLockedSegmentFlag = 3;
 
     /// <summary>RefPlaneBase.m_refName of Center (Left/Right), Center (Front/Back) and Center (Elevation), the numbers of the
     /// "Is Reference" setting. A level or a pinned reference plane (Element.m_locked) stays where it is. This setting, or
