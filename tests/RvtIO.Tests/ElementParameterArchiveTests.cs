@@ -1,3 +1,4 @@
+using System.Reflection;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -122,6 +123,107 @@ public class ElementParameterArchiveTests
         Assert.Equal(1, scratch.Reads);
     }
 
+    [Fact]
+    public void ListsWithEqualSummariesShareOneInstanceUntilOneIsEdited()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var first = TypedElement(1001);
+        var second = TypedElement(1001);
+        var other = TypedElement(2002);
+        archive.Archive(first);
+        archive.Archive(second);
+        archive.Archive(other);
+
+        Assert.Same(FactsOf(first), FactsOf(second));
+        Assert.NotSame(FactsOf(first), FactsOf(other));
+        Assert.Equal(2, UsersOf(FactsOf(first)));
+        Assert.Equal(1, UsersOf(FactsOf(other)));
+        Assert.Equal(2, SharedFactsCount(archive));
+
+        Assert.True(first.TryReplaceArchivedPhase(created: true, 7));
+
+        Assert.NotSame(FactsOf(first), FactsOf(second));
+        Assert.Equal(7, first.FirstPositiveCreatedPhase);
+        Assert.Equal(12, second.FirstPositiveCreatedPhase);
+        Assert.Equal(7, ArchivedCreatedPhase(first));
+        Assert.Equal(12, ArchivedCreatedPhase(second));
+        Assert.Equal(1, UsersOf(FactsOf(second)));
+        Assert.Equal(3, SharedFactsCount(archive));
+
+        // A second edit takes another summary and gives up the one nobody holds any more, so the table does not grow.
+        Assert.True(first.TryReplaceArchivedPhase(created: true, 9));
+        Assert.Equal(1, UsersOf(FactsOf(first)));
+        Assert.Equal(9, ArchivedCreatedPhase(first));
+        Assert.Equal(12, ArchivedCreatedPhase(second));
+        Assert.Equal(3, SharedFactsCount(archive));
+
+        static Element TypedElement(int type) => new()
+        {
+            Parameters =
+            [
+                new() { Id = -1012100, StorageType = StorageType.ElementId, Value = 12 },
+                new() { Id = -1002050, StorageType = StorageType.ElementId, Value = type },
+            ],
+        };
+    }
+
+    [Fact]
+    public void AppendedParametersChangeOnlyTheSummaryOfTheirOwnList()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var first = new Element { Parameters = [new() { Id = 20, StorageType = StorageType.Integer, Value = 1 }] };
+        var second = new Element { Parameters = [new() { Id = 20, StorageType = StorageType.Integer, Value = 1 }] };
+        archive.Archive(first);
+        archive.Archive(second);
+        Assert.Same(FactsOf(first), FactsOf(second));
+
+        Assert.True(first.TryAppendArchivedWorkset(5));
+
+        Assert.NotSame(FactsOf(first), FactsOf(second));
+        Assert.Equal(5, first.ArchivedWorkset!.Value.Value);
+        Assert.Equal(-1, second.ArchivedWorkset!.Value.Index);
+        Assert.Null(second.ArchivedWorkset!.Value.Value);
+        Assert.Equal(2, first.ReadParameters.Count);
+        Assert.Single(second.ReadParameters);
+    }
+
+    [Fact]
+    public void LevelElevationsOfDifferentSignKeepTheirOwnSummaries()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        int elevation = (int)RvtIO.BuiltIns.BuiltInParameter.LEVEL_ELEV;
+        var positive = new Element { Parameters = [new() { Id = elevation, StorageType = StorageType.Double, Value = 0.0 }] };
+        var negative = new Element { Parameters = [new() { Id = elevation, StorageType = StorageType.Double, Value = -0.0 }] };
+        archive.Archive(positive);
+        archive.Archive(negative);
+
+        Assert.NotSame(FactsOf(positive), FactsOf(negative));
+        Assert.Equal(0L, BitConverter.DoubleToInt64Bits(positive.ArchivedParameterNameFacts!.Value.FirstElevation!.Value));
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0), BitConverter.DoubleToInt64Bits(negative.ArchivedParameterNameFacts!.Value.FirstElevation!.Value));
+    }
+
+    private static object FactsOf(Element element)
+    {
+        var list = typeof(Element).GetField("_storedParameters", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(element)!;
+        return list.GetType().GetField("facts", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(list)!;
+    }
+
+    private static int UsersOf(object facts) => (int)facts.GetType().GetField("Users", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(facts)!;
+
+    private static int SharedFactsCount(ElementParameterArchive archive)
+    {
+        var set = typeof(ElementParameterArchive).GetField("sharedFacts", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(archive)!;
+        return (int)set.GetType().GetProperty("Count")!.GetValue(set)!;
+    }
+
+    private static int? ArchivedCreatedPhase(Element element)
+    {
+        Assert.True(element.TryGetArchivedPhases(out var created, out _));
+        return created.ElementId;
+    }
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

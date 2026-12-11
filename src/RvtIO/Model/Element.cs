@@ -2761,14 +2761,16 @@ namespace RvtIO.Model
             }
         }
 
-        internal struct ParameterNameFacts
+        // A record struct, so the lists that archive equal facts can share them. The elevation is kept as its bits: 0.0 and -0.0 are
+        // different facts.
+        internal record struct ParameterNameFacts
         {
-            private double elevation;
+            private long elevationBits;
             private bool hasElevation;
             internal bool HasElevationParameter { get; private set; }
             internal bool IsStoredLevel { get; private set; }
             internal bool HasUnnamedDefinition { get; private set; }
-            internal readonly double? FirstElevation => hasElevation ? elevation : null;
+            internal readonly double? FirstElevation => hasElevation ? BitConverter.Int64BitsToDouble(elevationBits) : null;
 
             internal bool Observe(Parameter parameter)
             {
@@ -2779,7 +2781,7 @@ namespace RvtIO.Model
                     HasElevationParameter = true;
                     if (parameter.Value is double value)
                     {
-                        elevation = value;
+                        elevationBits = BitConverter.DoubleToInt64Bits(value);
                         hasElevation = true;
                     }
                 }

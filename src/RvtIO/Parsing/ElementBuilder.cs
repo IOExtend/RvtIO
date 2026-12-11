@@ -3254,7 +3254,7 @@ internal static partial class ElementBuilder
     /// NO category get ELEM_CATEGORY_PARAM(-1140362)/_MT(-1140363) = -1 - this is exactly what the
     /// Revit API returns for uncategorized (internal) elements.
     /// </summary>
-    internal struct CategoryFamilyParameterState
+    internal record struct CategoryFamilyParameterState
     {
         private bool hasCategory, hasCategoryMt, hasFamily, hasHost, hasOffset;
         private int emittedCategory;

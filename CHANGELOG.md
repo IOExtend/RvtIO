@@ -247,6 +247,10 @@ API between minor releases.
   them. Every element had room for all of them, about half of its size. The fields and their values are the same.
 - Keep the 64-bit source IDs of an element, its type and its host in an object of their own as well: only files that
   hold IDs past the 32-bit range have them, and only on the elements that refer to one.
+- Hold the summary that an element's archived parameter list keeps (category and family, phases, workset, type
+  references, rules and the like) once for all lists with the same summary, instead of in each list. The elements of one
+  kind hold equal summaries, so a large model kept a fraction of the objects. A list that changes a value takes the shared
+  summary of the new value; the lists and their values are the same.
 
 ### Fixed
 
