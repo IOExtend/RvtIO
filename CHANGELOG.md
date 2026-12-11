@@ -8,6 +8,11 @@ API between minor releases.
 
 ### Added
 
+- The types of a family whose sketch of a sweep path has a line that starts on another line (a branch on a run, as a tee has)
+  are computed. The constraint that puts the start on the line holds nothing a type could move apart from the coordinates the
+  join of the two lines already ties together, so it is read when both lines run along an axis; a slanted line, or a start on
+  the line that no join records, is still refused. The types of such a family were refused in every size before. Nothing of the
+  equations changes, so the page computes the same; this was not run against Revit.
 - The types of a family with a dimension that keeps its segments equal and whose every segment is locked at one length are
   computed. Whether the padlock locks the chain or each segment, no type moves a segment, so each stays at the length the file
   stores for it and a label that asks for another length is `inconsistent`. Before, the dimension was refused and so was

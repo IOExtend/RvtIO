@@ -641,6 +641,76 @@ public class FamilyModelBuilderTests
         else AssertRefused(helper, "unrecognized-reference", "VarSketchPtOnLSegConstrObj");
     }
 
+    // The same in the path sketch of a sweep, where a line that starts on the path is a form's: the join merges what the
+    // constraint holds only of lines that keep an axis, so a slanted one, or no join, leaves it unread.
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(true, "line")] // the line that starts on the path is slanted
+    [InlineData(true, "path")] // the line it starts on is slanted
+    [InlineData(true, "second")] // one of two such joins is of a slanted line
+    public void APointOnLineConstraintInTheSketchOfAFormNeedsItsJoinAndLinesAlongAxes(bool joined, string slanted) =>
+        AssertRefused(OnThePath(joined, slanted), "unrecognized-reference", "VarSketchPtOnLSegConstrObj");
+
+    // Where it is read the line starts where the path is: a label that puts its start at a height other than the path's
+    // contradicts it. Only the join says so, as the constraint itself holds nothing.
+    [Theory]
+    [InlineData(2, null)]
+    [InlineData(1, "inconsistent")]
+    public void ALineThatStartsOnThePathFollowsItAcrossThePath(double drop, string? refusal)
+    {
+        var drawn = OnThePath(true, "");
+        drawn = drawn with { Dimensions = [.. drawn.Dimensions, SyntheticFamily.Linear(36, 2, 8, [(7, 0, -1), (65, 0, 0)], [0], [Drop], [2])] };
+
+        var solution = FamilySolver.Solve(Model(drawn), new Dictionary<long, double>
+        {
+            [SyntheticSweep.Width] = 2, [SyntheticSweep.Height] = 2, [SyntheticSweep.Depth] = 0.2, [Drop] = drop,
+        });
+
+        Assert.Equal(refusal, solution.Refusal?.Code);
+    }
+
+    private const long Drop = 107;
+
+    // The sweep of a path whose top line has a line that starts on it, the line (65) held across the centre plane, and what
+    // the arguments say of its join and of lines that run along no axis.
+    private static FamilyRecords OnThePath(bool joined, string slanted)
+    {
+        var pi = SyntheticSweep.Pi();
+        bool second = slanted == "second";
+        return pi with
+        {
+            Lines =
+            [
+                .. pi.Lines, new(65, 60, true, [0, 0, 2], slanted == "line" ? [0.3, 0, 1] : [0, 0, 1]),
+                .. slanted == "path" ? [new FamilySketchLine(66, 60, true, [-0.5, 0, 1.5], [0.5, 0, 2.5])] : Array.Empty<FamilySketchLine>(),
+                .. second ? [new FamilySketchLine(67, 60, true, [0.5, 0, 2], [0.8, 0, 1])] : Array.Empty<FamilySketchLine>(),
+            ],
+            Joints =
+            [
+                .. pi.Joints, .. joined ? [new FamilySketchJoint(65, 0, slanted == "path" ? 66 : 62, -1)] : Array.Empty<FamilySketchJoint>(),
+                .. second ? [new FamilySketchJoint(67, 0, 62, -1)] : Array.Empty<FamilySketchJoint>(),
+            ],
+            Constraints = [.. pi.Constraints, .. Enumerable.Repeat(new FamilySketchConstraint(60, "VarSketchPtOnLSegConstrObj"), second ? 2 : 1)],
+            Dimensions = [.. pi.Dimensions, SyntheticFamily.Alignment(35, 0, (1, 0, -1), (65, 0, 0))],
+        };
+    }
+
+    // Beside no form such a line is not read at all, so it may run any way.
+    [Fact]
+    public void ASlantedLineThatStartsOnALineOfAHelperSketchIsNotRead()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var helper = leaf with
+        {
+            Lines = [.. leaf.Lines, new(61, 60, true, [-1.5, 0, 0], [1.5, 0, 0]), new(62, 60, true, [0.5, 0, 0], [1, -1, 0])],
+            Joints = [.. leaf.Joints, new FamilySketchJoint(62, 0, 61, -1)],
+            Constraints = [.. leaf.Constraints, new(60, "VarSketchPtOnLSegConstrObj")],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(35, 0, (3, 0, -1), (62, 0, 0))],
+        };
+
+        Assert.Null(Solve(helper, 4).Refusal);
+    }
+
     // The X group is held by the centre plane, the oldest in it; without that setting no anchor of a checked kind holds it.
     private static FamilyRecords Unanchored()
     {

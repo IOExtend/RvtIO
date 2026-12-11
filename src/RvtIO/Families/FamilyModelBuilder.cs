@@ -2196,9 +2196,13 @@ internal static class FamilyModelBuilder
                     // Each holds the end of an arc of a path tangent to a line, which CheckPathArc has looked at. A constraint names
                     // no line, so they are known to hold those ends only where every join of an arc to a line has one of its own.
                     || name == TangentJoin && _tangentSketches.Contains(sketch) && group.Count() == TangentJoins(sketch)
-                    // The point and the line of this one are read from the joins of the curves.
-                    || name == "VarSketchPtOnLSegConstrObj" && !profiles.Contains(sketch) && group.Count() <= records.Joints
-                        .Count(j => j.OtherEnd == -1 && _lines.TryGetValue(j.LineId, out var l) && l.SketchId == sketch);
+                    // The point and the line of this one are read from the joins of the curves. In the sketch of a form that join
+                    // merges the coordinates across the line only where both lines keep an axis, which each of them must.
+                    || name == "VarSketchPtOnLSegConstrObj" && group.Count() <= records.Joints
+                        .Count(j => j.OtherEnd == -1 && _lines.TryGetValue(j.LineId, out var l) && l.SketchId == sketch)
+                    && (!profiles.Contains(sketch) || records.Joints.Where(j => j.OtherEnd == -1 && _lines.TryGetValue(j.LineId, out var l)
+                        && l.SketchId == sketch).All(j => Direction(_lines[j.LineId]) != null
+                        && _lines.TryGetValue(j.OtherLineId, out var other) && Direction(other) != null));
                 if (!known) throw Unrecognized($"{name} of sketch {sketch}");
             }
         }
