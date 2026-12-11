@@ -854,6 +854,16 @@
     const side = sideOfAxis(profileOutlines(revolution, positions, 0).map((outline) => outline.points));
     return [side * revolution.startAngle, side * revolution.endAngle];
   };
+  // The angles a type turns a revolution to where parameters give them (FamilyRevolution.TurnedBy), C# having refused a type that
+  // gives no turn: a whole turn is one whose angles the page is not given.
+  const turnedBy = (revolution, values) => {
+    if (revolution.startParameter === undefined) return revolution;
+    const angleOf = (parameter, stored) => (parameter === null ? stored : revolution.sense * values.get(parameter));
+    const start = angleOf(revolution.startParameter, revolution.startAngle);
+    const end = angleOf(revolution.endParameter, revolution.endAngle);
+    const whole = 2 * Math.PI - Math.abs(end - start) <= 1e-6;
+    return { ...revolution, startAngle: whole ? undefined : start, endAngle: whole ? undefined : end };
+  };
   // The equal steps a part turn is cut into: as many as it takes of at most those of a whole turn cut into facets.
   const turnSteps = (turn, facets) => Math.max(1, Math.ceil(Math.abs(turn) / (2 * Math.PI) * facets - 1e-9));
 
@@ -2557,7 +2567,6 @@
     const shapes = data.shapes.map(withSweeps);
     const materials = new Set(data.materials);
     const extrusions = new Map(model.extrusions.map((extrusion) => [extrusion.id, extrusion]));
-    const revolutions = new Map(model.revolutions.map((revolution) => [revolution.id, revolution]));
     const sweeps = new Map(model.sweeps.map((sweep) => [sweep.id, sweep]));
     const combinations = new Map(model.combinations.map((combination) => [combination.id, combination]));
     const placements = new Map(model.placements.map((placement) => [placement.id, placement]));
@@ -2579,9 +2588,11 @@
       const shown = {
         ...model,
         extrusions: model.extrusions.filter((extrusion) => isShown(extrusion.visibility, values)),
-        revolutions: model.revolutions.filter((revolution) => isShown(revolution.visibility, values)),
+        revolutions: model.revolutions.filter((revolution) => isShown(revolution.visibility, values))
+          .map((revolution) => turnedBy(revolution, values)),
         sweeps: model.sweeps.filter((sweep) => isShown(sweep.visibility, values)),
       };
+      const revolutions = new Map(shown.revolutions.map((revolution) => [revolution.id, revolution]));
       for (const { material } of [...shown.extrusions, ...shown.revolutions, ...shown.sweeps]) {
         if (material !== null && !values.has(material)) return refusal('underdetermined', material);
       }

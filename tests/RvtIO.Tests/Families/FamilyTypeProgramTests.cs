@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
+using RvtIO.BuiltIns;
 using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -60,7 +61,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyBlend), "Arcs EndInward Loop StartInward")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
     // A whole turn is one whose angles the page is not given.
-    [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId EndAngle IsWholeTurn Loops MaterialParameterId Materials Normal PlanePosition StartAngle VisibilityParameterId")]
+    [InlineData(typeof(FamilyRevolution), "Arcs Axis AxisPosition ElementId EndAngle EndAngleParameterId IsWholeTurn Loops MaterialParameterId Materials Normal PlanePosition Sense StartAngle StartAngleParameterId VisibilityParameterId")]
     [InlineData(typeof(FamilyCombination), "ElementId Members Voids")]
     // The symbols of a placement are read in C#, which calculates the formulas of the loaded family.
     [InlineData(typeof(FamilyPlacement), "Array Basis ElementId MasterSymbolId Origin SymbolId VisibilityParameterId")]
@@ -282,6 +283,28 @@ public class FamilyTypeProgramTests
             [(Width, 2), (Height, 2)], [(Width, 3), (Height, 4)]);
 
         Assert.Equal(["", ""], ring);
+    }
+
+    // A parameter that gives an angle of a turn gives it in each type: the page turns the profile to it as C# does, closes a whole
+    // turn without ends, and takes from C# the refusal of a type that gives no turn.
+    [SkippableFact]
+    public void AnglesTypesGiveAreComputedAsInCSharp()
+    {
+        const long Angle = 110;
+        FamilyRecords Driven(double end, BuiltInParameter property) => SyntheticRevolution.Cylinder() with
+        {
+            Revolutions = [SyntheticRevolution.Turn() with { StartAngle = 0, EndAngle = end }],
+            Associations = [new(50, (long)property, Angle)],
+        };
+        (long, double)[] Type(double angle) => [(Width, 1), (Height, 2), (Angle, angle)];
+
+        var part = AssertSame(Prepared(Model(Driven(Math.PI / 2, BuiltInParameter.REVOLUTION_END_ANGLE))),
+            Type(Math.PI / 2), Type(Math.PI / 3), Type(-1.2 * Math.PI), Type(2 * Math.PI), Type(0), [(Width, 1), (Height, 2)]);
+        // A whole turn has no ends stored, which a part turn of another type needs.
+        var whole = AssertSame(Prepared(Model(Driven(2 * Math.PI, BuiltInParameter.REVOLUTION_START_ANGLE))), Type(0), Type(Math.PI));
+
+        Assert.Equal(["", "", "", "", "unsupported-construct", "underdetermined"], part);
+        Assert.Equal(["", "degenerate-geometry"], whole);
     }
 
     [SkippableFact]

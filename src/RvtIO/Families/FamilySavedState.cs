@@ -44,6 +44,11 @@ internal static class FamilySavedState
             if (!(Math.Abs(equation.Terms.Sum(term => term.Coefficient * positions[term.Variable]) - target) <= Tolerance))
                 return Mismatch($"relation of {equation.SourceElementId}");
         }
+        // The saved type gives a revolution the angles the file stores it at.
+        foreach (var revolution in model.Revolutions.Concat(model.UnseenRevolutions))
+            if (revolution.TurnedBy(values).Turned is not { } turned || !(Math.Abs(turned.StartAngle - revolution.StartAngle) <= Tolerance
+                    && Math.Abs(turned.EndAngle - revolution.EndAngle) <= Tolerance))
+                return Mismatch($"relation of {revolution.ElementId}");
         if (FamilyContourChecks.Check(model, positions, values) is { } contour) return Mismatch($"profile of {contour.Detail}");
 
         var matched = new Dictionary<(int, FamilyFaceKey), GeoFace>();

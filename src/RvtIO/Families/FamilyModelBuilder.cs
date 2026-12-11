@@ -2067,7 +2067,10 @@ internal static class FamilyModelBuilder
                 bool known = onExtrusion && (property is BuiltInParameter.MATERIAL_ID_PARAM or BuiltInParameter.IS_VISIBLE_PARAM
                         || (blend ? property is BuiltInParameter.BLEND_START_PARAM or BuiltInParameter.BLEND_END_PARAM
                             : property is BuiltInParameter.EXTRUSION_START_PARAM or BuiltInParameter.EXTRUSION_END_PARAM))
-                    || onOther && property is BuiltInParameter.MATERIAL_ID_PARAM or BuiltInParameter.IS_VISIBLE_PARAM;
+                    || onOther && property is BuiltInParameter.MATERIAL_ID_PARAM or BuiltInParameter.IS_VISIBLE_PARAM
+                    // A type turns a revolution to the angles its parameters give (FamilyRevolution.TurnedBy).
+                    || _revolutions.ContainsKey(association.ElementId)
+                        && property is BuiltInParameter.REVOLUTION_START_ANGLE or BuiltInParameter.REVOLUTION_END_ANGLE;
                 if (!known)
                     throw Unrecognized($"association {association.ElementPropertyId} of element {association.ElementId}");
             }
@@ -2465,15 +2468,20 @@ internal static class FamilyModelBuilder
                 IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs = !Curves(revolution).Any(line => line.Arc != null || line.Ellipse != null)
                     ? null : [.. revolution.Loops.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(Arc)])];
                 // Revit turns a profile by a positive angle away from the side the normal of its sketch plane points to, whichever
-                // way the axis line runs: so do the stored faces of every part turn of the corpus.
-                bool whole = Math.Abs(Math.Abs(revolution.EndAngle - revolution.StartAngle) - 2 * Math.PI) <= Tolerance;
-                double towards = -Math.Sign(revolution.PlaneNormal[normal]);
+                // way the axis line runs: so do the stored faces of every part turn of the corpus. A type turns from the angle the
+                // file stores to the one a parameter gives, so a whole turn keeps them where one does.
+                long? startParameter = BoundOf(revolution.Id, BuiltInParameter.REVOLUTION_START_ANGLE);
+                long? endParameter = BoundOf(revolution.Id, BuiltInParameter.REVOLUTION_END_ANGLE);
+                bool whole = Math.Abs(Math.Abs(revolution.EndAngle - revolution.StartAngle) - 2 * Math.PI) <= Tolerance
+                    && startParameter == null && endParameter == null;
+                int towards = -Math.Sign(revolution.PlaneNormal[normal]);
                 return new FamilyRevolution(revolution.Id, loops, axis, normal, Variable(axisPosition), Variable(plane),
                     new Dictionary<FamilyFaceKey, int>(), BoundOf(revolution.Id, BuiltInParameter.MATERIAL_ID_PARAM),
                     BoundOf(revolution.Id, BuiltInParameter.IS_VISIBLE_PARAM), arcs)
                 {
                     StartAngle = whole ? 0 : towards * revolution.StartAngle,
                     EndAngle = whole ? 2 * Math.PI : towards * revolution.EndAngle,
+                    StartAngleParameterId = startParameter, EndAngleParameterId = endParameter, Sense = towards,
                 };
             }).ToList();
             var sweeps = (records.Sweeps ?? []).Select(sweep =>

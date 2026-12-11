@@ -32,6 +32,7 @@ internal static class FamilyTypeProgram
         var read = model.Equations.Select(equation => equation.ParameterId)
             .Concat(forms.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
             .Concat(model.Placements.SelectMany(placement => new[] { placement.VisibilityParameterId, placement.Array?.CountParameterId }))
+            .Concat(model.Revolutions.SelectMany(revolution => new[] { revolution.StartAngleParameterId, revolution.EndAngleParameterId }))
             .OfType<long>().Distinct().Order().ToList();
 
         // The stored face of each face of a form: the material it has without a parameter or the paint no parameter changes, and
@@ -113,7 +114,8 @@ internal static class FamilyTypeProgram
             {
                 json.WriteStartObject();
                 Values("values", read.Where(values.ContainsKey).Select(id => KeyValuePair.Create(id, values[id])));
-                if ((prepared.MovedPlane(values) ?? prepared.UnstoredCount(values)) is { } untaken) Refusal(untaken);
+                if ((prepared.MovedPlane(values) ?? prepared.UnstoredCount(values) ?? prepared.UnmadeTurn(values)) is { } untaken)
+                    Refusal(untaken);
                 json.WriteStartObject("nested");
                 foreach (var placement in model.Placements)
                 {
@@ -333,10 +335,18 @@ internal static class FamilyTypeProgram
                     json.WriteNumber("normal", revolution.Normal);
                     json.WriteNumber("axisPosition", revolution.AxisPosition);
                     json.WriteNumber("planePosition", revolution.PlanePosition);
-                    if (!revolution.IsWholeTurn)
+                    bool driven = revolution.StartAngleParameterId != null || revolution.EndAngleParameterId != null;
+                    if (!revolution.IsWholeTurn || driven)
                     {
                         json.WriteNumber("startAngle", revolution.StartAngle);
                         json.WriteNumber("endAngle", revolution.EndAngle);
+                    }
+                    // A type turns to the angles these give (FamilyRevolution.TurnedBy); C# refuses one that gives no turn.
+                    if (driven)
+                    {
+                        Optional("startParameter", revolution.StartAngleParameterId);
+                        Optional("endParameter", revolution.EndAngleParameterId);
+                        json.WriteNumber("sense", revolution.Sense);
                     }
                     Arcs(revolution.Arcs);
                     Optional("material", revolution.MaterialParameterId);

@@ -123,7 +123,8 @@ axis of the sketch, or to a line along one, holds its run across that axis at th
 dimension may measure it) and
 arcs whose ends lie on the axes through their centre, a whole number of quarter turns, and whose centre and radius the family fixes (a circle is two such arcs, or one closed arc),
 and of revolutions of a whole turn whose profile is closed loops of straight lines about a line of the sketch along an axis of
-its plane (each surface is cut into 18 facets; a revolution of an arc or a part of a turn is not computed),
+its plane (each surface is cut into 18 facets; a part of a turn turns between the angles the file stores, or those family
+parameters give a type),
 and of combinations of such forms (without voids, drawn as the faces of their members, whole, and the trimmed faces the file
 stores for the joined shape compared by their box only; with voids, drawn as the solid members joined less the void members,
 and their flat faces and openings compared with the stored ones), and of instances of a family loaded into it (each solved from the document of the loaded

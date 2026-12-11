@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace RvtIO.Families;
 
 /// <summary>A coordinate of the family along one axis, in feet; an anchored one keeps its stored value.</summary>
@@ -87,15 +89,44 @@ internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyLi
     long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
 {
     /// <summary>The angle, in radians, the turn starts at, from where the sketch draws the profile, positive towards the
-    /// positive end of the axis <c>Normal</c>: 0 for a whole turn.</summary>
+    /// positive end of the axis <c>Normal</c>: 0 for a whole turn no parameter gives an angle of.</summary>
     public double StartAngle { get; init; }
 
-    /// <summary>The angle the turn ends at, as <see cref="StartAngle"/>: 2π for a whole turn. The turn runs between the two,
-    /// whichever is the larger.</summary>
+    /// <summary>The angle the turn ends at, as <see cref="StartAngle"/>: 2π for a whole turn no parameter gives an angle of. The
+    /// turn runs between the two, whichever is the larger.</summary>
     public double EndAngle { get; init; } = 2 * Math.PI;
 
     /// <summary>Whether the profile turns a whole turn, closing on itself.</summary>
     public bool IsWholeTurn => Math.Abs(Math.Abs(EndAngle - StartAngle) - 2 * Math.PI) <= 1e-9;
+
+    /// <summary>The parameter that gives the angle the turn starts at, in radians as the file stores the angle; null where the
+    /// file fixes it. <see cref="Sense"/> makes its value <see cref="StartAngle"/>.</summary>
+    public long? StartAngleParameterId { get; init; }
+
+    /// <summary>The parameter that gives the angle the turn ends at, as <see cref="StartAngleParameterId"/>.</summary>
+    public long? EndAngleParameterId { get; init; }
+
+    /// <summary>1 or -1: the angles of the model are those of the file times this, as Revit turns a profile away from the side the
+    /// normal of its sketch plane points to.</summary>
+    public int Sense { get; init; } = 1;
+
+    /// <summary>The revolution with the angles the values of a type give it where parameters give them, or why the type has no
+    /// turn of it: a parameter it gives no value, or a turn through nothing or more than a whole turn, as the builder refuses one
+    /// of the saved type.</summary>
+    public (FamilyRevolution? Turned, RvtFamilyRefusal? Refusal) TurnedBy(IReadOnlyDictionary<long, double> values)
+    {
+        const double Tolerance = 1e-6;
+        if (StartAngleParameterId == null && EndAngleParameterId == null) return (this, null);
+        foreach (long parameter in new[] { StartAngleParameterId, EndAngleParameterId }.OfType<long>())
+            if (!values.ContainsKey(parameter)) return (null, new("underdetermined", parameter.ToString(CultureInfo.InvariantCulture)));
+        double start = StartAngleParameterId is long first ? Sense * values[first] : StartAngle;
+        double end = EndAngleParameterId is long last ? Sense * values[last] : EndAngle;
+        double turn = Math.Abs(end - start);
+        if (!(turn > Tolerance && turn <= 2 * Math.PI + Tolerance)) return (null, new("unsupported-construct", $"sweep of {ElementId}"));
+        // A whole turn within the tolerance is the whole turn.
+        if (2 * Math.PI - turn <= Tolerance) end = start + Math.Sign(end - start) * 2 * Math.PI;
+        return (this with { StartAngle = start, EndAngle = end }, null);
+    }
 }
 
 /// <summary>The way a segment of the path of a sweep runs: along the axis <c>Axis</c>, with it (1) or against it (-1).</summary>

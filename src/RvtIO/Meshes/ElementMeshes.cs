@@ -276,7 +276,8 @@ public static class ElementMeshes
     {
         var model = prepared.Model!;
         RvtFamilyTypeMeshes Refused(string code, long id) => new(null, new(code, id.ToString(CultureInfo.InvariantCulture)));
-        if ((prepared.MovedPlane(values) ?? prepared.UnstoredCount(values)) is { } untaken) return new(null, untaken);
+        if ((prepared.MovedPlane(values) ?? prepared.UnstoredCount(values) ?? prepared.UnmadeTurn(values)) is { } untaken)
+            return new(null, untaken);
         foreach (long visibility in model.Extrusions.Select(extrusion => extrusion.VisibilityParameterId)
             .Concat(model.Revolutions.Select(revolution => revolution.VisibilityParameterId))
             .Concat(model.Sweeps.Select(sweep => sweep.VisibilityParameterId))
@@ -285,7 +286,8 @@ public static class ElementMeshes
         var shown = model with
         {
             Extrusions = [.. model.Extrusions.Where(extrusion => IsShown(extrusion.VisibilityParameterId, values))],
-            Revolutions = [.. model.Revolutions.Where(revolution => IsShown(revolution.VisibilityParameterId, values))],
+            Revolutions = [.. model.Revolutions.Where(revolution => IsShown(revolution.VisibilityParameterId, values))
+                .Select(revolution => revolution.TurnedBy(values).Turned!)],
             Sweeps = [.. model.Sweeps.Where(sweep => IsShown(sweep.VisibilityParameterId, values))],
         };
         foreach (long finish in shown.Extrusions.Select(extrusion => extrusion.MaterialParameterId)

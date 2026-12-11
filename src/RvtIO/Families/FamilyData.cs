@@ -88,6 +88,11 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     /// (<see cref="FamilyArrayPlace"/>); null when it gives none such.</summary>
     public RvtFamilyRefusal? UnstoredCount(IReadOnlyDictionary<long, double> values) =>
         Model?.Placements.Select(placement => placement.Array?.Refusal(values)).FirstOrDefault(refusal => refusal != null);
+
+    /// <summary>The refusal of a type that gives a revolution no turn (<see cref="FamilyRevolution.TurnedBy"/>), whether it
+    /// shows it or not; null when it gives each one.</summary>
+    public RvtFamilyRefusal? UnmadeTurn(IReadOnlyDictionary<long, double> values) =>
+        Model?.Revolutions.Select(revolution => revolution.TurnedBy(values).Refusal).FirstOrDefault(refusal => refusal != null);
 }
 
 /// <summary>What the file records about one element, for the shape of the family at its saved type in a 3D view at the Fine

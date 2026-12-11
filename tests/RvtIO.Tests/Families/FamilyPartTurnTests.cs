@@ -1,3 +1,4 @@
+using RvtIO.BuiltIns;
 using RvtIO.Families;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -214,6 +215,98 @@ public class FamilyPartTurnTests
 
         Assert.Equal(expected.Count, actual.Count);
         foreach (var (a, b) in expected.Zip(actual)) Assert.Equal(a.OuterVertices!.SelectMany(c => c), b.OuterVertices!.SelectMany(c => c));
+    }
+
+    private const long Angle = 110;
+
+    /// <summary><see cref="Turned"/> with the angle the turn ends at given by the parameter 110, or the one it starts at.</summary>
+    private static FamilyRecords Driven(double start, double end, bool startDriven = false) => Turned(start, end) with
+    {
+        Associations = [new(50, (long)(startDriven ? BuiltInParameter.REVOLUTION_START_ANGLE : BuiltInParameter.REVOLUTION_END_ANGLE), Angle)],
+    };
+
+    private static Dictionary<long, double> Type(double? angle)
+    {
+        var values = new Dictionary<long, double> { [100] = 1, [101] = 2 };
+        if (angle is double given) values[Angle] = given;
+        return values;
+    }
+
+    // A parameter gives the angle as the file stores it: each type turns the profile as a revolution stored with that angle does.
+    [Theory]
+    [InlineData(Math.PI / 3, false)]
+    [InlineData(-0.7 * Math.PI, false)]
+    [InlineData(-Math.PI / 4, true)]
+    public void EachTypeTurnsTheProfileToTheAngleItsParameterGives(double angle, bool startDriven)
+    {
+        var model = Model(Driven(0, Math.PI / 2, startDriven));
+        var revolution = Assert.Single(model.Revolutions);
+        var positions = Stored(model);
+
+        var (turned, refusal) = revolution.TurnedBy(Type(angle));
+
+        Assert.Null(refusal);
+        var expected = Faces(Model(startDriven ? Turned(angle, Math.PI / 2) : Turned(0, angle)), positions);
+        var actual = FamilyRevolutionBuilder.Faces(turned!, positions, _ => 0);
+        Assert.Equal(expected.Count, actual.Count);
+        foreach (var (a, b) in expected.Zip(actual)) Assert.Equal(a.OuterVertices!.SelectMany(c => c), b.OuterVertices!.SelectMany(c => c));
+    }
+
+    // An angle that gives a whole turn makes the whole turn from the profile, without its ends.
+    [Fact]
+    public void ATypeWhoseAngleGivesAWholeTurnTurnsTheWholeTurn()
+    {
+        var model = Model(Driven(0, Math.PI / 2));
+        var positions = Stored(model);
+
+        var (turned, refusal) = Assert.Single(model.Revolutions).TurnedBy(Type(-2 * Math.PI));
+
+        Assert.Null(refusal);
+        Assert.True(turned!.IsWholeTurn);
+        Assert.Equal(Faces(Model(SyntheticRevolution.Cylinder()), positions).Count, FamilyRevolutionBuilder.Faces(turned, positions, _ => 0).Count);
+    }
+
+    [Theory]
+    [InlineData(0.0, "unsupported-construct", "sweep of 50")]
+    [InlineData(3 * Math.PI, "unsupported-construct", "sweep of 50")]
+    [InlineData(null, "underdetermined", "110")]
+    public void ATypeThatGivesNoTurnOrNoAngleIsRefused(double? angle, string code, string detail)
+    {
+        var model = Model(Driven(0, Math.PI / 2));
+
+        var (turned, refusal) = Assert.Single(model.Revolutions).TurnedBy(Type(angle));
+
+        Assert.Null(turned);
+        Assert.Equal(new RvtFamilyRefusal(code, detail), refusal);
+    }
+
+    // The saved type gives the angle the file stores the revolution at: another is not the stored state.
+    [Theory]
+    [InlineData(Math.PI / 2, true)]
+    [InlineData(Math.PI / 3, false)]
+    public void TheSavedTypeGivesTheStoredAngle(double angle, bool reproduced)
+    {
+        var model = Model(Driven(0, Math.PI / 2));
+        var stored = new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = Faces(model, Stored(model)) };
+
+        var refusal = FamilySavedState.Check(model, Type(angle), (_, _) => 0, stored);
+
+        Assert.Equal(reproduced ? null : new RvtFamilyRefusal("saved-state-mismatch", "relation of 50"), refusal);
+    }
+
+    // The fixture is a bend whose revolution ends at the angle of a parameter: the saved type gives the angle the file stores,
+    // and is computed, with the file's facets and smooth.
+    [SkippableFact]
+    public void TheSavedTypeOfABendTurnedToTheAngleOfAParameterIsComputed()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/angle-parameter-elbow.rfa"), new RvtReaderOptions { R22Layout = true });
+        var family = document.RawData.Family!;
+        var revolutions = family.Records!.Revolutions!.Select(revolution => revolution.Id).ToHashSet();
+
+        Assert.Contains(family.Records.Associations, association => revolutions.Contains(association.ElementId)
+            && association.ElementPropertyId == (long)BuiltInParameter.REVOLUTION_END_ANGLE);
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, family.Types!.CurrentIndex).Refusal);
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, family.Types.CurrentIndex, true).Refusal);
     }
 
     // The fixture is a block cut by voids that turn their profiles through part of a turn, on either side of their axes: the

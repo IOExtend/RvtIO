@@ -8,14 +8,20 @@ API between minor releases.
 
 ### Added
 
+- The types of a family with a revolution whose start or end angle a family parameter gives are computed. Each type turns
+  the profile from the angle the file stores to the one its parameter gives, which the file stores as it stores the angles
+  of the revolution; an angle that makes a whole turn closes the turn on itself. The saved type must give the angles the
+  file stores the revolution at. A type that gives no value for such a parameter, or angles that turn through nothing or
+  through more than a turn, is refused, and so is a part turn of a type where the file stores a whole turn, which has no
+  stored ends to take the style of its ends from. The page computes the same.
 - The types of a family with a revolution that turns its profile through less than a whole turn are computed. The profile
   turns between the start and end angles the file stores for the revolution, a positive angle away from the side the normal
   of the sketch plane points to, whichever way the axis line runs, as the stored faces of every such revolution read show. The
   shown turn is cut into as many equal steps as it takes of at most those of a whole turn, a line across the axis turns into a sector,
   and the profile closes the solid at each end. The saved state is compared as for a whole turn, and the stored faces must
   also stay between the angles, reach both of them, and hold the profile at each end. A revolution that turns through
-  nothing or through more than a turn, one whose angles a parameter gives, and a profile on both sides of the axis are
-  refused as before. The page computes the same.
+  nothing or through more than a turn and a profile on both sides of the axis are refused as before. The page computes the
+  same.
 - The types of a family with a revolution whose profile has a part of an ellipse (`GEllipse`) are computed. The part must
   turn one to three whole quarters of the ellipse's angle, with its own axes along those of the sketch plane, so its ends
   lie on the axes through its centre. Its ends follow the centre and both semi-axes, which dimensions to the ends of the
