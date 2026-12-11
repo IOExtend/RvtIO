@@ -2303,7 +2303,12 @@ The page is white with a frame at the margin, and the drawing is centred. Lines 
 written with an embedded TrueType font found on the machine (Arial or its metric-compatible substitutes
 Liberation Sans and Arimo on Linux, Arial on macOS, Arial, Segoe UI or Tahoma on Windows; `RVTIO_FONTS` names extra
 folders searched first, `:` on Linux/macOS and `;` on Windows, as in rvt-prt's `RVT_PRT_FONTS`); without such a font the page is drawn without a title, because the standard PDF font
-holds no Cyrillic. Elements are selected by their level
+holds no Cyrillic. Revit stores text heights as cap heights of Arial; Liberation Sans and Arimo keep the widths of
+Arial but draw shorter capitals (1409 against 1467 of 2048 units), so they take the cap height of Arial when a stored
+cap height is turned into a font size. A text then lands at the half-point size and width Revit writes with Arial (the
+rst_basic sheet names print at 31.5 pt, not 33 pt), and only its capitals stay about 4% shorter. On the eight rst_basic
+sheets this raised line-ink recall by 0.002 to 0.008 and precision by 0.003 to 0.012 against Revit's PDFs on Linux.
+Elements are selected by their level
 (`LEVEL_PARAM`); a wall without a location line or a column without a footprint is left out and counted by neither
 selection nor drawing.
 

@@ -1,5 +1,6 @@
 using System.Text;
 using RvtIO.Pdf;
+using RvtIO.Print;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -135,6 +136,63 @@ public class PdfTrueTypeFontTests
             foreach (char character in characters)
                 Assert.Contains($"<{font.GlyphOf(character):X4}> <{(int)character:X4}>", toUnicode);
         }
+    }
+
+    [Theory]
+    [InlineData("LiberationSans-Regular", true)]
+    [InlineData("LiberationSans-Bold", true)]
+    [InlineData("LiberationSans-Italic", true)]
+    [InlineData("Arimo-Regular", true)]
+    [InlineData("arial", false)]
+    [InlineData("DejaVuSans", false)]
+    [InlineData("LiberationSerif-Regular", false)]
+    [InlineData("LiberationMono-Regular", false)]
+    public void IsArialMetricClone_KnowsTheArialSubstitutes(string name, bool clone) =>
+        Assert.Equal(clone, PdfTrueTypeFont.IsArialMetricClone(name));
+
+    private static readonly string[] LiberationSansFiles =
+    [
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/TTF/LiberationSans-Regular.ttf",
+    ];
+
+    private static PdfTrueTypeFont LiberationSans() =>
+        LiberationSansFiles.FirstOrDefault(File.Exists) is { } path
+            ? new PdfTrueTypeFont(path)
+            : throw new SkipException("Liberation Sans is not installed on this machine.");
+
+    [SkippableFact]
+    public void LiberationSans_TakesTheCapHeightOfArial()
+    {
+        PdfTrueTypeFont font = LiberationSans();
+
+        Assert.Equal(2048, font.UnitsPerEm);
+        Assert.Equal(PdfTrueTypeFont.ArialCapHeight, font.CapHeight);
+    }
+
+    [SkippableFact]
+    public void LiberationSans_SetsALabelAtTheHalfPointSizeRevitWritesWithArial()
+    {
+        // rst_basic S202: Revit exports the sheet name label in ArialMT at 31.5 pt. Its stored cap height is the cap
+        // of Arial at that size; Liberation Sans's own cap height (1409) would round it up to 33 pt.
+        PdfTrueTypeFont font = LiberationSans();
+        const double PtToMm = 25.4 / 72;
+        double capFeet = 31.5 * PtToMm * 1467 / 2048 / 304.8;
+
+        double sizeMm = SheetComposer.SymbolLabelTextSize(font, frameHeight: 0, capHeightFeet: capFeet);
+
+        Assert.Equal(31.5, sizeMm / PtToMm, 6);
+    }
+
+    [SkippableFact]
+    public void OtherFonts_KeepTheirOwnCapHeight()
+    {
+        const string path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+        if (!File.Exists(path)) throw new SkipException("DejaVu Sans is not installed on this machine.");
+        var font = new PdfTrueTypeFont(path);
+
+        Assert.NotEqual(PdfTrueTypeFont.ArialCapHeight, font.CapHeight);
     }
 
     [Fact]
