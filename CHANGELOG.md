@@ -161,7 +161,7 @@ API between minor releases.
   segment size counts 4 more bytes per record. Before, such streams had no exact framing, so record routing and the
   framed chunks were not used for them. Checked only on synthetic streams built in the tests; no file saved by these
   releases was read. The record decoders still follow the layouts of 2020 and later, and the editors and the writer
-  still refuse these streams.
+  still refuse these streams. `rvtio downgrade` still refuses a source or a profile saved before Revit 2019.
 
 ### Changed
 
