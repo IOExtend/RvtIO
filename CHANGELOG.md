@@ -8,6 +8,15 @@ API between minor releases.
 
 ### Added
 
+- Print the title block labels that show several parameters, such as a project name over its address, with each
+  parameter in its saved order, prefix, suffix, spaces and line break. Only the first parameter printed before. A
+  parameter without a value is left out with its prefix and suffix. The line break saved with a parameter starts a new
+  line only when both that parameter and the one before it print; this rule was not compared with Revit.
+  Title block labels also print the text a sheet or the project information stores for parameters that printed nothing
+  before: Designed By, Approved By, Sheet Issue Date, Project Address, Project Status, Author, Building Name,
+  Organization Name and Description, and project or shared text parameters. Numbers, lengths, yes/no values and the
+  current revision fields of a sheet are still left out: they need Revit's formatting or the revisions of the clouds
+  on the sheet.
 - Print the parts of ducts, pipes, their fittings, accessories and air terminals that another of them hides as hidden
   lines in a section or elevation of a mechanical, electrical or plumbing discipline that shows hidden lines, in the
   Hidden Line style or Shaded with edges, with the line style of Mechanical Settings (Hidden Line), as Revit does. They
@@ -159,6 +168,11 @@ API between minor releases.
 
 ### Changed
 
+- A file with several partition streams has each stream read and inflated once. The census that finds the current copy
+  of an element several streams hold was a walk of its own over every stream before the streams were cut; it is now
+  taken from the cut streams, and the copies that are not current are removed after it. The chunks, records and routes
+  are the same. On a synthetic file of three partitions (74 MB stored, 135 MB inflated) the partition step took about
+  half the time, allocated about a third less and had a lower peak working set.
 - A material that a parameter gives a combination of forms no longer refuses the types of a family when only the voids
   of the combination do not take it: a void shows no material, and the faces it cuts are of the solid they cut. A
   visibility is still taken only when every member takes it too.
