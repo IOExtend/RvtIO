@@ -87,7 +87,7 @@ public partial class RvtFileReader
     {
         Dictionary<int, List<RevitFileInfo.SpotCoordinate>>? byView = null;
         var styles = new Dictionary<int, RevitFileInfo.SpotCoordinateStyle?>();
-        foreach (var (id, saved) in state.NativeParams)
+        foreach (var (id, saved) in state.NativeParams.Having(NativeParameterStore.Features.SpotCoordinate))
         {
             if (saved is not { SpotPoint: { } point, SpotValues: [_, var east, var north] }) continue;
             var fields = saved.Fields;

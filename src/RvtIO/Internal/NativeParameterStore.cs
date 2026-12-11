@@ -54,6 +54,9 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         Halftone = 1 << 14,
         FamilyMember = 1 << 15,
         PlanTag = 1 << 16,
+        ViewDrawOrder = 1 << 17,
+        SpotCoordinate = 1 << 18,
+        LegacyStairType = 1 << 19,
     }
 
     private readonly record struct Entry(NativeParams? Resident, PartitionChunks.Chunk? Stored,
@@ -74,6 +77,8 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         if (value.ViewFilters is { Count: > 0 }) features |= Features.ViewFilters;
         if (value.ParameterFilter != null) features |= Features.ParameterFilter;
         if (value.CapturedDoubleFields?.ContainsKey("3934:m_headLocation@0") == true) features |= Features.PlanTag;
+        if (value.ViewDrawOrder is { Count: > 0 }) features |= Features.ViewDrawOrder;
+        if (value.SpotPoint != null) features |= Features.SpotCoordinate;
         if (fields.Count == 0) return features;
         if (fields.ContainsKey("1990:m_attrId")) features |= Features.PlanTag;
         if (fields.ContainsKey("3702:m_stairsLinkElementId")) features |= Features.StairPath;
@@ -82,6 +87,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         if (fields.ContainsKey("1016:m_sectionViewType")) features |= Features.SectionViewType;
         if (fields.ContainsKey("2140:m_halftoneBrightness")) features |= Features.Halftone;
         if (fields.TryGetValue("m_famId", out int family) && family > 0) features |= Features.FamilyMember;
+        if (fields.ContainsKey("3669:m_stairsAttrVersion")) features |= Features.LegacyStairType;
         return features;
     }
 
@@ -104,11 +110,12 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     public IEnumerable<NativeParams> Values => entries.Values.Select(Read);
 
     /// <summary>The records that can have all of <paramref name="required"/>, in the order of the store. A record kept in scratch is
-    /// decoded only if it has them; a record kept in memory is always given, as the caller tests it anyway.</summary>
+    /// decoded only if it has them; a record kept in memory, such as one with view data, is always given, as the caller tests it
+    /// anyway.</summary>
     internal IEnumerable<KeyValuePair<uint, NativeParams>> Having(Features required)
     {
         foreach (var (id, entry) in entries)
-            if (backing == null || (entry.Features & required) == required) yield return new(id, Read(entry));
+            if (entry.Resident != null || (entry.Features & required) == required) yield return new(id, Read(entry));
     }
     public bool ContainsKey(uint id) => entries.ContainsKey(id);
     internal void Remove(uint id)

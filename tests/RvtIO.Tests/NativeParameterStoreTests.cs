@@ -92,35 +92,45 @@ public class NativeParameterStoreTests
         store[11] = new TfBlockDeserializer.NativeParams { Fields = { ["m_id"] = 11, ["m_famId"] = 0, ["1016:m_sectionViewType"] = 2 } };
         store[12] = new TfBlockDeserializer.NativeParams
         {
-            Fields = { ["m_id"] = 12, ["4108:m_surfaces"] = 4, ["1016:m_sectionViewType"] = 0, ["1990:m_attrId"] = 9 },
-            SiteContours = [], ViewHiddenElements = [1], ViewDesignOptions = [(1, 2)],
+            Fields = { ["m_id"] = 12, ["4108:m_surfaces"] = 4, ["1016:m_sectionViewType"] = 0, ["1990:m_attrId"] = 9,
+                ["3669:m_stairsAttrVersion"] = 1 },
         };
         store[13] = new TfBlockDeserializer.NativeParams { DoubleFields = { ["3934:m_headLocation@0"] = 1.5, ["2247:m_pos@0"] = 2 } };
         store[14] = new TfBlockDeserializer.NativeParams { ViewDesignOptions = [], ViewFilters = [], PlanNoteText = ("note", 12) };
         store[15] = new TfBlockDeserializer.NativeParams { Fields = { ["3702:m_stairsLinkElementId"] = 3, ["693:m_roomColorScheme"] = -1,
-            ["2140:m_halftoneBrightness"] = 30 }, DimensionLine = ([0, 0, 0], [1, 0, 0]), DimensionReferences = [], DimensionValues = [] };
+            ["2140:m_halftoneBrightness"] = 30 } };
+        store[16] = new TfBlockDeserializer.NativeParams
+        {
+            Fields = { ["m_famId"] = 4 }, DimensionLine = ([0, 0, 0], [1, 0, 0]), DimensionReferences = [], DimensionValues = [],
+            SiteContours = [], ViewHiddenElements = [1], ViewDesignOptions = [(1, 2)], ViewDrawOrder = [3], SpotPoint = [0, 0, 0],
+        };
         return store;
     }
+
+    // The scratch layout has no place for view data: a record with it stays in memory and every pass is given it.
+    private static readonly uint[] RecordsWithViewData = [14, 16];
 
     [Theory]
     [InlineData((ulong)(NativeParameterStore.Features.FamilyMember), new uint[] { 10 })]
     [InlineData((ulong)(NativeParameterStore.Features.DisplayStyle), new uint[] { 10, 12 })]
     [InlineData((ulong)(NativeParameterStore.Features.SectionViewType), new uint[] { 11, 12 })]
     [InlineData((ulong)(NativeParameterStore.Features.DisplayStyle | NativeParameterStore.Features.SectionViewType), new uint[] { 12 })]
-    [InlineData((ulong)(NativeParameterStore.Features.SiteContours | NativeParameterStore.Features.ViewHiddenElements), new uint[] { 12 })]
-    [InlineData((ulong)(NativeParameterStore.Features.ViewDesignOptions), new uint[] { 12 })]
+    [InlineData((ulong)(NativeParameterStore.Features.SiteContours | NativeParameterStore.Features.ViewHiddenElements), new uint[0])]
+    [InlineData((ulong)(NativeParameterStore.Features.ViewDesignOptions), new uint[0])]
     [InlineData((ulong)(NativeParameterStore.Features.ViewFilters), new uint[0])]
     [InlineData((ulong)(NativeParameterStore.Features.PlanTag), new uint[] { 12, 13 })]
     [InlineData((ulong)(NativeParameterStore.Features.ElevationMarker), new uint[] { 13 })]
-    [InlineData((ulong)(NativeParameterStore.Features.PlanNote), new uint[] { 14 })]
+    [InlineData((ulong)(NativeParameterStore.Features.PlanNote), new uint[0])]
     [InlineData((ulong)(NativeParameterStore.Features.StairPath | NativeParameterStore.Features.RoomColorScheme | NativeParameterStore.Features.Halftone), new uint[] { 15 })]
-    [InlineData((ulong)(NativeParameterStore.Features.PlanDimension), new uint[] { 15 })]
+    [InlineData((ulong)(NativeParameterStore.Features.PlanDimension), new uint[0])]
+    [InlineData((ulong)(NativeParameterStore.Features.LegacyStairType), new uint[] { 12 })]
+    [InlineData((ulong)(NativeParameterStore.Features.ViewDrawOrder | NativeParameterStore.Features.SpotCoordinate), new uint[0])]
     public void ARecordInScratchIsDecodedOnlyWhenItCanHaveTheFeaturesAPassLooksFor(ulong features, uint[] expected)
     {
         var required = (NativeParameterStore.Features)features;
         using var scratch = new MemoryStream();
         var store = StoreWithFeatures(archived: true, scratch);
-        Assert.Equal(expected, store.Having(required).Select(entry => entry.Key));
+        Assert.Equal(expected.Concat(RecordsWithViewData).Order(), store.Having(required).Select(entry => entry.Key));
         Assert.All(store.Having(required), entry => Assert.Equal(store[entry.Key].Fields.Count, entry.Value.Fields.Count));
     }
 
@@ -129,7 +139,7 @@ public class NativeParameterStoreTests
     {
         using var scratch = new MemoryStream();
         var store = StoreWithFeatures(archived: false, scratch);
-        Assert.Equal(new uint[] { 10, 11, 12, 13, 14, 15 }, store.Having(NativeParameterStore.Features.PlanDimension).Select(entry => entry.Key));
+        Assert.Equal(new uint[] { 10, 11, 12, 13, 14, 15, 16 }, store.Having(NativeParameterStore.Features.PlanDimension).Select(entry => entry.Key));
     }
 
     [Fact]

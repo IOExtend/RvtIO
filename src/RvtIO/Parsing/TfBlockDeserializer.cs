@@ -170,7 +170,8 @@ internal static partial class TfBlockDeserializer
             || PlanNoteText != null || PlanNoteUnderlined || PlanNoteLeaders != null || ViewHiddenElements != null
             || ViewHiddenCategories != null || ViewFilters != null || ParameterFilter != null || ViewDesignOptions != null
             || ModelClipBox != null || ModelClipBoxEnabled != null || SunStudyOutline != null || SiteContours != null
-            || SiteContourLabels != null || PlanViewRangeOffsets != null || PlanViewRangeLevelIds != null;
+            || SiteContourLabels != null || PlanViewRangeOffsets != null || PlanViewRangeLevelIds != null || ViewDrawOrder != null
+            || SpotPoint != null || SpotValues != null;
         public int Count => Doubles.Count + Ints.Count + Strings.Count + ElementIds.Count
             + Fields.Count + (_doubleFields?.Count ?? 0) + (_stringFields?.Count ?? 0) + (SitePropertyCurve == null ? 0 : 1);
 

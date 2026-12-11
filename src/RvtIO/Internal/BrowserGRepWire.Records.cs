@@ -14,8 +14,8 @@ internal sealed partial class BrowserGRepWire
     {
         if (value.CoarseQuantityAvailability != false && !ReferenceEquals(value, _deferredQuantityRoot))
             throw Unsupported;
-        // The curves of a door symbol have no codec here: such a block is decoded from its bytes again.
-        if (value.DoorPlanSymbols != null) throw Unsupported;
+        // The curves of a door or window symbol have no codec here: such a block is decoded from its bytes again.
+        if (value.DoorPlanSymbols != null || value.WindowPlanSymbols != null) throw Unsupported;
         Writer.Write(value.GStyleElemId);
         Writer.Write(value.Flags);
         WriteDoubles(value.BoundingBox);
@@ -52,6 +52,11 @@ internal sealed partial class BrowserGRepWire
         WriteList(value.ViewFacingLines, item0 => { WriteRef(item0, WriteViewFacingLine); });
         WriteList(value.CoarseStrokes, item0 => { WriteRef(item0, WriteStyledModelLine); });
         WriteRef(value.PipeElbow, WriteCoarsePipeElbow);
+        WriteRef(value.ResolvedBodySource, WriteGRepInstance);
+        WriteList(value.BelowFineStrokes, item0 => { WriteRef(item0, WriteStyledModelLine); });
+        WriteList(value.BelowFineTopStrokes, item0 => { WriteRef(item0, WriteStyledModelLine); });
+        Writer.Write(value.BodyOnlyInFine);
+        Writer.Write(value.BodyOnlyAboveCoarse);
     }
 
     private GRepData ReadGRepData()
@@ -94,6 +99,11 @@ internal sealed partial class BrowserGRepWire
             ViewFacingLines = (ReadList(() => ReadRef(ReadViewFacingLine)!) as List<ViewFacingLine>),
             CoarseStrokes = (ReadList(() => ReadRef(ReadStyledModelLine)!) as List<StyledModelLine>),
             PipeElbow = ReadRef(ReadCoarsePipeElbow),
+            ResolvedBodySource = ReadRef(ReadGRepInstance),
+            BelowFineStrokes = (ReadList(() => ReadRef(ReadStyledModelLine)!) as List<StyledModelLine>),
+            BelowFineTopStrokes = (ReadList(() => ReadRef(ReadStyledModelLine)!) as List<StyledModelLine>),
+            BodyOnlyInFine = Reader.ReadBoolean(),
+            BodyOnlyAboveCoarse = Reader.ReadBoolean(),
         };
         return geometry;
     }
@@ -114,10 +124,11 @@ internal sealed partial class BrowserGRepWire
         WriteDoubles(value.Axis);
         Writer.Write(value.StyleId);
         WriteNullable(value.DetailCondition, value => { Writer.Write(value.Item1); Writer.Write(value.Item2); });
+        WriteList(value.HiddenAlong, item0 => { WriteDoubles(item0); });
     }
 
     private ViewFacingLine ReadViewFacingLine() => new(ReadDoubles()!, ReadDoubles()!, ReadDoubles()!, Reader.ReadInt32(),
-        ReadNullable(() => (Reader.ReadInt32(), Reader.ReadInt32())));
+        ReadNullable(() => (Reader.ReadInt32(), Reader.ReadInt32())), ReadList(() => ReadDoubles()!) as double[][]);
 
     private void WriteCoarsePipeElbow(CoarsePipeElbow value)
     {
@@ -159,6 +170,7 @@ internal sealed partial class BrowserGRepWire
         Writer.Write(value.SymbolElemId);
         WriteDoubles(value.Transform);
         Writer.Write(value.NodeOrder);
+        WriteList(value.ViewFacingLines, item0 => { WriteRef(item0, WriteViewFacingLine); });
     }
 
     private GRepInstance ReadGRepInstance()
@@ -168,6 +180,7 @@ internal sealed partial class BrowserGRepWire
             SymbolElemId = Reader.ReadInt32(),
             Transform = ReadDoubles()!,
             NodeOrder = Reader.ReadInt64(),
+            ViewFacingLines = (ReadList(() => ReadRef(ReadViewFacingLine)!) as List<ViewFacingLine>),
         };
     }
 

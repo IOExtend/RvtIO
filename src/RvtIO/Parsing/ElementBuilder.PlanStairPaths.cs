@@ -64,7 +64,7 @@ internal static partial class ElementBuilder
     internal static Dictionary<int, (double CapHeight, bool Opaque)> ReadLegacyStairTextStyles(ParsingState state)
     {
         var styles = new Dictionary<int, (double, bool)>();
-        foreach (var (id, type) in state.NativeParams)
+        foreach (var (id, type) in state.NativeParams.Having(NativeParameterStore.Features.LegacyStairType))
             if (id <= int.MaxValue && type.Fields.ContainsKey("3669:m_stairsAttrVersion")
                 && RegularArialHeight(state, type) is { } height)
                 styles[(int)id] = (height, type.Fields.GetValueOrDefault("625:m_background", -1) == 0);

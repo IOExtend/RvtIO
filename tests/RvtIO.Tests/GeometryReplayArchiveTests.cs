@@ -43,19 +43,22 @@ public class GeometryReplayArchiveTests
         Assert.Equal(Described(source), Described(archive.Read(record)));
     }
 
-    [Fact]
-    public void ABlockWithDoorPlanSymbolsIsLeftToTheSourceDecode()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ABlockWithDoorOrWindowPlanSymbolsIsLeftToTheSourceDecode(bool window)
     {
         using var scratch = new MemoryStream();
         var archive = new GeometryReplayArchive(new PartitionChunks.Backing(scratch));
+        DoorPlanSymbol[] symbols = [new(null, [])];
 
-        Assert.Null(archive.TryWrite(new GRepData { DoorPlanSymbols = [new(null, [])] }));
+        Assert.Null(archive.TryWrite(window ? new GRepData { WindowPlanSymbols = symbols } : new GRepData { DoorPlanSymbols = symbols }));
     }
 
     // The block bytes and the deferred decode belong to the store; the surfaces and curve evaluators stay in memory beside
     // the record, and the faces of one solid refer to each other (each has a test of its own).
     private static readonly string[] NotInTheRecord =
-        ["Source", "CoarseQuantities", "DoorPlanSymbols", "Surface", "ProfileAt", "Solid"];
+        ["Source", "CoarseQuantities", "DoorPlanSymbols", "WindowPlanSymbols", "Surface", "ProfileAt", "Solid"];
 
     private static IEnumerable<PropertyInfo> Values(Type type) =>
         type.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
