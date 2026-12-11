@@ -1008,8 +1008,29 @@ internal static class FamilyModelBuilder
                         _ellipses.Add(line.Id);
                     }
                 }
+                if (OpenEndOfHalfDisc(loop, normal) is { } open) _unheldEnds.Add(open);
             }
             return (axis, normal);
+        }
+
+        /// <summary>The arc and its end that the sketch holds at no angle, in a profile that is one arc of half a circle and the
+        /// straight line that joins its two ends (as of a ball), when the sketch holds the other end of the arc at its angle. Half
+        /// a circle ends at the two ends of a diameter, and the line lies on it: the free end is the one opposite the held end,
+        /// whatever radius a type gives the circle, so the arc keeps its centre and its ends follow its radius. Null for any other
+        /// profile. The line must be joined to the two ends of the arc, at different ends of itself: no other join says that the
+        /// free end is the one opposite.</summary>
+        private (int Arc, int End)? OpenEndOfHalfDisc(IReadOnlyList<FamilyProfileCurve> loop, int normal)
+        {
+            if (loop.Count != 2) return null;
+            var lines = loop.Select(curve => _lines[curve.LineId]).ToList();
+            if (lines.FirstOrDefault(line => line.Arc != null) is not { } arc || lines.FirstOrDefault(line => line.IsStraight) is not { } diameter
+                || QuarterShape(arc, normal) is not { Quarters: 2 })
+                return null;
+            bool Joined(int arcEnd, int lineEnd) => records.Joints.Any(j =>
+                j.LineId == arc.Id && j.End == arcEnd && j.OtherLineId == diameter.Id && j.OtherEnd == lineEnd
+                || j.OtherLineId == arc.Id && j.OtherEnd == arcEnd && j.LineId == diameter.Id && j.End == lineEnd);
+            var held = HeldEnds(arc);
+            return held[0] != held[1] && (Joined(0, 0) && Joined(1, 1) || Joined(0, 1) && Joined(1, 0)) ? (arc.Id, held[0] ? 1 : 0) : null;
         }
 
         private static bool SameAngle(double one, double other) => Math.Abs(Math.IEEERemainder(one - other, 2 * Math.PI)) <= Tolerance;
@@ -1688,8 +1709,9 @@ internal static class FamilyModelBuilder
                             _equations.Add(new(terms, null, 1, 0, line.Id, false, IsAssumed: along == 0 && _unheldEnds.Contains((line.Id, end))));
                         }
                     // An end the sketch of a revolution holds at no angle leaves the arc wherever the solver of Revit puts it once
-                    // something moves: it stays as the file draws it, and a type that would move it is refused.
-                    if (turned && !HeldEnds(line).All(held => held))
+                    // something moves: it stays as the file draws it, and a type that would move it is refused. The free end of
+                    // the half of a circle closed by its diameter is the exception: it is where the diameter ends (OpenEndOfHalfDisc).
+                    if (turned && !HeldEnds(line).All(held => held) && !_unheldEnds.Contains((line.Id, HeldEnds(line)[0] ? 1 : 0)))
                         _keptArcs.AddRange([Centre(line, (axis + 1) % 3), Centre(line, (axis + 2) % 3), Radius(line)]);
                 }
             }

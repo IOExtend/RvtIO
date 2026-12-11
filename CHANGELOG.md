@@ -8,6 +8,12 @@ API between minor releases.
 
 ### Added
 
+- The types of a family with a revolution whose profile is half of a circle closed by the line that joins its ends (a ball)
+  are computed in every size, when the sketch holds one end of the arc at its angle. The line lies on a diameter, so the
+  free end is the one opposite the held end, whatever radius a type gives the circle: the arc keeps its centre and its ends
+  follow its radius, as a native Revit session shows for every type of the families it was run on (the boxes of every
+  element agree to 0.001 mm). Before, such an arc stayed as the file draws it and a type that moved it was refused
+  (`inconsistent`); an arc whose ends the sketch holds at no angle still does. The page computes the same.
 - The types of a family whose sketch has a side that runs along no axis, and whose dimensions measure along the normal of
   that side, are computed. A length between the ends of such sides, a whole side that holds its slope, and reference planes
   across an axis is read along the direction the file stores for the dimension, rounded to a grid of 2^-30 so that two

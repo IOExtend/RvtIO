@@ -343,8 +343,14 @@ public class FamilyTypeProgramTests
         var kept = AssertSame(Prepared(Model(SyntheticRevolution.Rounded(heldEnds: 1))),
             [(Width, 2), (Height, 2), (Diameter, 0.5)], [(Width, 3), (Height, 2), (Diameter, 0.5)]);
 
+        // The half of a circle closed by its diameter on the axis follows a diameter, the arc kept where it is when no end is held.
+        var ball = AssertSame(Prepared(Model(SyntheticRevolution.Ball())), [(Width, 2)], [(Width, 1.5)], [(Width, 4)]);
+        var loose = AssertSame(Prepared(Model(SyntheticRevolution.Ball([]))), [(Width, 2)], [(Width, 4)]);
+
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], rounded);
         Assert.Equal(["", "inconsistent"], kept);
+        Assert.Equal(["", "", ""], ball);
+        Assert.Equal(["", "inconsistent"], loose);
     }
 
     // A quarter of an ellipse has a semi-axis of its own along each axis of the plane: the page cuts it as C# does.

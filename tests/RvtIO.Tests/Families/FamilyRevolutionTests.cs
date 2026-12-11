@@ -685,6 +685,60 @@ public class FamilyRevolutionTests
         Assert.Equal(["inconsistent", "inconsistent", "inconsistent"], codes);
     }
 
+    // The side of a ball of the radius R about the origin: the half of its circle, a quarter cut into five pieces.
+    private static (double R, double Z)[] BallSide(double radius) =>
+    [
+        .. Enumerable.Range(0, 11).Select(i => -Math.PI / 2 + Math.PI * i / 10)
+            .Select(angle => (Math.Max(0, radius * Math.Cos(angle)), radius * Math.Sin(angle))),
+    ];
+
+    // The line that closes the half of a circle lies on the axis through its centre, so where the sketch holds one end of the arc
+    // at its angle the other is the other place where that line meets the circle, whatever the radius: the arc keeps its centre
+    // and its ends follow its radius, as Revit's ball does for every diameter of a family.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void AHalfCircleClosedByTheLineOnTheAxisFollowsItsLabelledDiameterWhenOneEndIsHeld(int held)
+    {
+        var model = Model(SyntheticRevolution.Ball([held]));
+
+        Assert.Equal(Turned(BallSide(1)), Volume(Faces(model, Stored(model))), 1e-9);
+        foreach (double diameter in new[] { 1.5, 4 })
+        {
+            var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = diameter });
+
+            Assert.Null(solution.Refusal);
+            Assert.Equal(Turned(BallSide(diameter / 2)), Volume(Faces(model, solution.Positions!)), 1e-9);
+        }
+    }
+
+    // Where the line is not joined to an end of the arc nothing says the free end is opposite the held one: the arc does not follow
+    // its label, whichever end is left unjoined.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void AHalfCircleWhoseEndTheLineDoesNotJoinDoesNotFollowItsLabelledDiameter(int unjoinedArcEnd)
+    {
+        var records = SyntheticRevolution.Ball();
+        var unjoined = records with
+        {
+            Joints = [.. records.Joints.Where(joint => (joint.LineId == 43 ? joint.End : joint.OtherEnd) != unjoinedArcEnd)],
+        };
+        var model = Model(unjoined);
+
+        Assert.NotNull(FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 4 }).Refusal);
+    }
+
+    // Neither end held, either end of the line could be either end of the diameter: the arc stays as the file draws it.
+    [Fact]
+    public void AHalfCircleWhoseEndsNothingHoldsStaysAsTheFileDrawsItAndRefusesATypeThatMovesIt()
+    {
+        var model = Model(SyntheticRevolution.Ball([]));
+
+        Assert.Null(FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 2 }).Refusal);
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 4 }).Refusal?.Code);
+    }
+
     // The side of the cylinder of the radius R and the height H whose top edge is a quarter of an ellipse of the semi-axis a
     // across the axis and b along it, cut into equal steps of its angle.
     private static (double R, double Z)[] EllipsedSide(double radius, double height, double across, double along, int pieces) =>
@@ -870,6 +924,38 @@ internal static class SyntheticRevolution
                 SyntheticFamily.Alignment(37, 0, (1, 0, -1), (43, 1, -1)), SyntheticFamily.Alignment(38, 2, (4, 0, -1), (43, 1, -1)),
             ],
             RadialDimensions = [new(36, new(43, 0, -1), TopRadius, 2.5, 8, 0, false, 2)],
+        };
+    }
+
+    /// <summary>A ball: the half of the circle 43 of radius 1 about the origin on the side of +X, from (0, 0, -1) to (0, 0, 1), and
+    /// the line 46 on the axis that closes it, turned about the axis 45 (a vertical through the origin). A radial dimension of the
+    /// style of a diameter, 36, labels the circle with the parameter 100 (a diameter of 2 at the stored state); the centre is held
+    /// to the centre plane and the level, the line to the centre plane. The sketch holds the ends of the arc in
+    /// <paramref name="held"/> (0 at its start, at the bottom; 1 at its end; by default the end) at their angles.</summary>
+    public static FamilyRecords Ball(int[]? held = null)
+    {
+        held ??= [1];
+        var cylinder = Records(1, 1);
+        var arc = new FamilyArc([0, 0, 0], [1, 0, 0], [0, 0, 1], 1, -Math.PI / 2, Math.PI / 2);
+        FamilySketchLine[] lines =
+        [
+            new(43, 40, false, [0, 0, -1], [0, 0, 1], arc), new(46, 40, true, [0, 0, 1], [0, 0, -1]),
+            new(AxisLine, 40, true, [0, 0, 0], [0, 0, 2], IsRevolutionAxis: true),
+        ];
+        return cylinder with
+        {
+            Lines = lines,
+            Joints = [new(43, 1, 46, 0), new(46, 1, 43, 0)],
+            Planes = [.. cylinder.Planes.Where(plane => plane.ElementId is 1 or 3 or 4)],
+            Constraints = [.. cylinder.Constraints, new(40, "VarSketchArcEndAngleConstrObj")],
+            Dimensions =
+            [
+                SyntheticFamily.Alignment(30, 0, (1, 0, -1), (46, 0, -1)), SyntheticFamily.Alignment(31, 0, (1, 0, -1), (AxisLine, 0, -1)),
+                SyntheticFamily.Alignment(37, 0, (1, 0, -1), (43, 1, -1)), SyntheticFamily.Alignment(38, 2, (4, 0, -1), (43, 1, -1)),
+            ],
+            RadialDimensions = [new(36, new(43, 0, -1), Radius, 2, 12, 0, false, 9)],
+            ArcEndAngles = [.. held.Select(end => new FamilyArcEndAngle(40, 43, end))],
+            Revolutions = [Turn() with { Loops = [[new(43, false), new(46, false)]] }],
         };
     }
 
