@@ -119,8 +119,13 @@ in the file.
 
 A family is computed only when it is made of extrusions whose profiles are straight sides in the plane of the sketch (the ends
 of a side that runs along no axis of the family must each be held, where an unlabelled angle from the side to a plane across an
-axis of the sketch, or to a line along one, holds its run across that axis at the slope the file draws it at; no other angular
-dimension may measure it) and
+axis of the sketch, or to a line along one, or to another such side that holds its slope, holds its run across that axis at
+the slope the file draws it at; an angle of flags not checked against Revit only has to agree with the shape; no other angular
+dimension may measure it; a length along a direction that runs along no axis, between the ends of such sides, or a whole side
+that holds its slope in every type (one whose unlocked angle lets it turn is refused), and reference planes across an axis,
+is the difference of their coordinates along that direction, the
+plane taken as the point the file stores for the dimension, held where the plane is, so that a type that moves the plane is
+refused) and
 arcs whose ends lie on the axes through their centre, a whole number of quarter turns, and whose centre and radius the family fixes (a circle is two such arcs, or one closed arc),
 and of revolutions of a whole turn whose profile is closed loops of straight lines about a line of the sketch along an axis of
 its plane (each surface is cut into 18 facets; a part of a turn turns between the angles the file stores, or those family

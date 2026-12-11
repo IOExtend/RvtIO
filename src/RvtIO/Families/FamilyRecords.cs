@@ -37,6 +37,11 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
     /// <summary>A dimension an array lists as one that keeps its members equally spaced (<see cref="FamilyArrayRecord"/>), which
     /// it is: unlabelled, every segment an equality, with the flags <see cref="FamilyRules.ArraySpacingFlags"/>.</summary>
     public bool SpacesArray { get; init; }
+
+    /// <summary>The point the file keeps for each reference (<c>Dimension.m_refPnts</c>), null where it has none. A dimension
+    /// along no axis is measured from it for a reference plane that does not cross the dimension: it is the point of the plane
+    /// that the dimension line leaves from, the centre of a hexagon for a plane through its centre.</summary>
+    public IReadOnlyList<double[]>? RefPoints { get; init; }
 }
 
 /// <summary>A linear array of the family (a Pattern): the parameter its count is labelled with (null for none), its members,

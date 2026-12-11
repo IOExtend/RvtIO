@@ -54,7 +54,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
     [InlineData(typeof(FamilyVariable), "Anchored Stored")]
-    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak ParameterId Sign SourceElementId Terms")]
+    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SourceElementId Terms")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
     [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
@@ -154,6 +154,33 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "", "degenerate-geometry"], codes);
     }
 
+    // The place of a side along its normal is a sum of two coordinates against a point a plane keeps: the page eliminates it as
+    // C# does. The third type puts the right side behind the left one.
+    [SkippableFact]
+    public void ALengthAlongTheNormalOfASlantedSideIsComputedAsInCSharp()
+    {
+        double root5 = FamilySlantedDimensionTests.Root5;
+        (long, double)[] Type(double width, double depth, double distance) => [(FamilySlantedDimensionTests.Width, width),
+            (FamilySlantedDimensionTests.Height, 2), (FamilySlantedDimensionTests.Depth, depth),
+            (FamilySlantedDimensionTests.Distance, distance)];
+        var codes = AssertSame(Prepared(Model(FamilySlantedDimensionTests.FromCentre())),
+            Type(4, 2, 3 / root5), Type(3, 1, 2.5 / root5), Type(3, 1, -4 / root5));
+
+        Assert.Equal(["", "", "degenerate-geometry"], codes);
+    }
+    // A weak angle that yields to the places of the ends of a side a dimension measures to is checked by the page as by C#: the
+    // type that turns the side is refused.
+    [SkippableFact]
+    public void ASideThatTurnsFromWhereADimensionMeasuresToItIsRefusedAsInCSharp()
+    {
+        double distance = 2.5 / FamilySlantedDimensionTests.Root5;
+        (long, double)[] Type(double width, double depth) => [(FamilySlantedDimensionTests.Width, width),
+            (FamilySlantedDimensionTests.Height, 2), (FamilySlantedDimensionTests.Depth, depth),
+            (FamilySlantedDimensionTests.Distance, distance)];
+        var codes = AssertSame(Prepared(Model(FamilySlantedDimensionTests.TurnableSide())), Type(3, 1), Type(4, 2));
+
+        Assert.Equal(["", "inconsistent"], codes);
+    }
     [SkippableFact]
     public void SlantedSidesOfASweepAreComputedAsInCSharp()
     {

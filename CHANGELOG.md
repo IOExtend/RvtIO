@@ -8,6 +8,17 @@ API between minor releases.
 
 ### Added
 
+- The types of a family whose sketch has a side that runs along no axis, and whose dimensions measure along the normal of
+  that side, are computed. A length between the ends of such sides, a whole side that holds its slope, and reference planes
+  across an axis is read along the direction the file stores for the dimension, rounded to a grid of 2^-30 so that two
+  dimensions of one side are one relation; the plane is the point the file stores for the dimension (`Dimension.m_refPnts`)
+  and stays where it is, so that a type that moves the plane is refused (`unverified-anchor`). An unlabelled angle between
+  such a side and another side, a line along an axis of the sketch or a plane across one now holds the side at that angle,
+  or agrees with the slope it already has; an angle of flags 13, which the Revit API shows no different from flags 12, only
+  has to agree. A whole side a dimension measures to keeps its slope in every type: where its unlocked angle yields to the
+  places of its ends and the side turns, the type is refused (`inconsistent`). An alignment along such a direction, a
+  dimension without a length, a plane the file keeps no point for, a reference line of a sketch of its own and a whole side
+  that holds no slope are refused (`unsupported-construct`). The page computes the same from the same relations.
 - The types of a family with a revolution whose start or end angle a family parameter gives are computed. Each type turns
   the profile from the angle the file stores to the one its parameter gives, which the file stores as it stores the angles
   of the revolution; an angle that makes a whole turn closes the turn on itself. The saved type must give the angles the

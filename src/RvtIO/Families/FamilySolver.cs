@@ -124,7 +124,7 @@ internal static class FamilySolver
             positions[pivot] = row.Right - row.Coefficients.Where(term => term.Key != pivot)
                 .Sum(term => term.Value.Value * model.Variables[term.Key].Stored);
 
-        var broken = all.Where(e => !yielding.Contains(e) && !(Math.Abs(
+        var broken = all.Where(e => (!yielding.Contains(e) || model.Equations[e].MustHold) && !(Math.Abs(
                 model.Equations[e].Terms.Sum(term => term.Coefficient * positions[term.Variable]) - targets[e]) <= Tolerance))
             .Select(e => (long)model.Equations[e].SourceElementId)
             // An end the relations place must be on its circle, and at its angle when the sketch holds it there.

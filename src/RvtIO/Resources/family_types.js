@@ -200,7 +200,7 @@
       positions[pivot] = row.right - sum;
     }
     const broken = all.filter((e) => {
-      if (yielding.has(e)) return false;
+      if (yielding.has(e) && !model.equations[e].mustHold) return false;
       let sum = 0;
       for (const [variable, coefficient] of model.equations[e].terms) sum += coefficient * positions[variable];
       return !(Math.abs(sum - targets[e]) <= TOLERANCE);

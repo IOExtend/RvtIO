@@ -55,6 +55,10 @@ internal static class FamilyRules
     internal static bool IsKnownDimensionFlags(bool isAlignment, long flags) =>
         isAlignment ? flags is 10 or 14 or 26 or 30 : flags is 0 or 8 or 12 or 24 or 28 or 136 or 140;
 
+    /// <summary>The flags of an angle between two lines that agrees with the shape of the others in files, the dimension flags of
+    /// an angle less the one bit that Revit 2022 shows no difference for: it only checks a shape, it places nothing.</summary>
+    internal static bool IsCheckedAngleFlags(long flags) => flags == 13;
+
     /// <summary>How many radii the number of a radial dimension measures, by the kind of its dimension style
     /// (DimensionStyle.m_dimensionStyleType): 1 for a radius (kinds 0 and 2), 2 for a diameter (kind 9), null for another
     /// kind. The kinds were read from the files, and the stored state of each family confirms the choice.</summary>

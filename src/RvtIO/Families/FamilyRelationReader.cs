@@ -140,6 +140,10 @@ internal static class FamilyRelationReader
     /// <summary>The counted arrays read whole of a sweep only, which <see cref="MissingField"/> does not ask for either.</summary>
     private static readonly HashSet<string> SweepArrays = ["Path3d.m_curveLoops"];
 
+    /// <summary>The points a dimension keeps for its references, which <see cref="MissingField"/> does not ask for: a schema that
+    /// lacks them leaves a dimension along no axis unread, and refuses it.</summary>
+    private static readonly HashSet<string> DimensionArrays = ["Dimension.m_refPnts"];
+
     /// <summary>Counted arrays that are read whole besides the arrays of references to elements.</summary>
     private static readonly HashSet<string> WholeArrays =
         ["ElementExtrusionHelper.m_pCurveLoops", "CurveLoop.m_curves", "VarSketchConstrObj.m_constrElems", "VarSketch.m_elemRecs", "VarSketch.m_pointRecs",
@@ -238,7 +242,7 @@ internal static class FamilyRelationReader
             var walker = new WideBlockWalker(schema, (c, f) =>
             {
                 string name = c.Name + "." + f.Name;
-                return references.Contains(name) || WholeArrays.Contains(name) || SweepArrays.Contains(name)
+                return references.Contains(name) || WholeArrays.Contains(name) || SweepArrays.Contains(name) || DimensionArrays.Contains(name)
                     ? WideBlockWalker.AllItemsKeyPrefix + name
                     : Fields.Contains(name) || SweepFields.Contains(name) || ArrayFields.Contains(name) || EllipseFields.Contains(name)
                         ? name : null;
@@ -912,8 +916,18 @@ internal static class FamilyRelationReader
                 : record.Vector("GLine.m_dirVec", record.Pointer("LinearConstraint.m_pDimLine"));
             return new(record.Key, alignment, axis, record.Integer("Dimension.m_flags"),
                 [.. held.Select(s => s.Flags!.Value)], references, [.. held.Select(s => ParameterKey(s.Parameter!.Value))],
-                [.. held.Select(s => s.Value!.Value)], driven.GetValueOrDefault(record.Key) ?? []);
+                [.. held.Select(s => s.Value!.Value)], driven.GetValueOrDefault(record.Key) ?? []) { RefPoints = RefPoints(record) };
         }
+
+        // The points of Dimension.m_refPnts, one per reference, or null where the file keeps none.
+        private static List<double[]>? RefPoints(Record record) =>
+            record.Find("Dimension.m_refPnts#", -1)?.Integer is long count && count > 0 && record.Find("Dimension.m_refPnts@0/0", -1) != null
+                ? [.. Enumerable.Range(0, (int)count).Select(i => new[]
+                {
+                    record.Real($"Dimension.m_refPnts@{i}/0", -1), record.Real($"Dimension.m_refPnts@{i}/1", -1),
+                    record.Real($"Dimension.m_refPnts@{i}/2", -1),
+                })]
+                : null;
 
         private static (double[] Origin, double[] Normal) Surface(Record record, int slot)
         {
