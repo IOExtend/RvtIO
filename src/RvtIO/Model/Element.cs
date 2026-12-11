@@ -453,6 +453,76 @@ namespace RvtIO.Model
             internal SparseData ShallowCopy() => (SparseData)MemberwiseClone();
         }
 
+        // The nullable fields below that most elements of a model carry as a value hold the value alone; one bit each says
+        // whether it is present. A Nullable<int> takes eight bytes, an int four, so the bits of all of them cost one word.
+        [Flags]
+        private enum Present
+        {
+            SerializedCreatedPhaseId = 1 << 0,
+            SerializedDemolishedPhaseId = 1 << 1,
+            InstanceSymbolId = 1 << 2,
+            AssocSketchPlaneId = 1 << 3,
+            DocumentAccessHandle = 1 << 4,
+            SerializedFamilyId = 1 << 5,
+            SerializedUnplacedOwnerId = 1 << 6,
+            SerializedOwnerDbViewId = 1 << 7,
+            NativeHeaderCategoryId = 1 << 8,
+            NativeHeaderDesignOptionId = 1 << 9,
+            SerializedOwningElementId = 1 << 10,
+            SerializedGroupId = 1 << 11,
+            NativeCellListTag = 1 << 12,
+            NativeRecordClass = 1 << 13,
+            NativeMasterSymbolId = 1 << 14,
+            CategoryId = 1 << 15,
+            SketchLoopKey = 1 << 16,
+            HostId = 1 << 17,
+            SerializedHostId = 1 << 18,
+            WorksetId = 1 << 19,
+            OriginalElementId = 1 << 20,
+            SerializedExportId = 1 << 21,
+            SerializedHandleExportId = 1 << 22,
+        }
+
+        private int _present;
+        private int _serializedCreatedPhaseId;
+        private int _serializedDemolishedPhaseId;
+        private int _instanceSymbolId;
+        private int _assocSketchPlaneId;
+        private int _documentAccessHandle;
+        private int _serializedFamilyId;
+        private int _serializedUnplacedOwnerId;
+        private int _serializedOwnerDbViewId;
+        private int _nativeHeaderCategoryId;
+        private int _nativeHeaderDesignOptionId;
+        private int _serializedOwningElementId;
+        private int _serializedGroupId;
+        private int _nativeCellListTag;
+        private int _nativeRecordClass;
+        private int _nativeMasterSymbolId;
+        private int _categoryId;
+        private int _sketchLoopKey;
+        private int _hostId;
+        private int _serializedHostId;
+        private int _worksetId;
+        private long _originalElementId;
+        private Guid _serializedExportId;
+        private Guid _serializedHandleExportId;
+
+        // The bit is read before the value, so a value seen with its bit set is one that was stored.
+        private T? ReadPacked<T>(Present bit, ref T slot) where T : struct =>
+            (Volatile.Read(ref _present) & (int)bit) != 0 ? slot : null;
+
+        // The value is stored before the bit is set, and a bit is changed without touching the others, so a reader sees the
+        // old or the new value and two threads setting different fields of one element lose neither bit.
+        private void WritePacked<T>(Present bit, ref T slot, T? value) where T : struct
+        {
+            if (value is { } present)
+            {
+                slot = present;
+                Interlocked.Or(ref _present, (int)bit);
+            }
+            else if ((Volatile.Read(ref _present) & (int)bit) != 0) Interlocked.And(ref _present, ~(int)bit);
+        }
         /// <summary>A copy that shares member values with this element; the caller replaces what it changes.</summary>
         internal Element ShallowCopy()
         {
@@ -536,7 +606,11 @@ namespace RvtIO.Model
 
         /// <summary>The element ID recorded in the creation history, when available.</summary>
         [JsonIgnore]
-        public long? OriginalElementId { get; internal set; }
+        public long? OriginalElementId
+        {
+            get => ReadPacked(Present.OriginalElementId, ref _originalElementId);
+            internal set => WritePacked(Present.OriginalElementId, ref _originalElementId, value);
+        }
 
         /// <summary>The full creation ID as decimal text when it exceeds the supported UniqueId derivation range.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -680,9 +754,17 @@ namespace RvtIO.Model
 
         /// <summary>Element.m_createdPhaseId / m_demolishedPhaseId as stored.</summary>
         [JsonIgnore]
-        internal int? SerializedCreatedPhaseId { get; set; }
+        internal int? SerializedCreatedPhaseId
+        {
+            get => ReadPacked(Present.SerializedCreatedPhaseId, ref _serializedCreatedPhaseId);
+            set => WritePacked(Present.SerializedCreatedPhaseId, ref _serializedCreatedPhaseId, value);
+        }
         [JsonIgnore]
-        internal int? SerializedDemolishedPhaseId { get; set; }
+        internal int? SerializedDemolishedPhaseId
+        {
+            get => ReadPacked(Present.SerializedDemolishedPhaseId, ref _serializedDemolishedPhaseId);
+            set => WritePacked(Present.SerializedDemolishedPhaseId, ref _serializedDemolishedPhaseId, value);
+        }
 
         /// <summary>Structural connection type ids of the two ends as stored (StructFramUserData / StructColumnUserData
         /// m_connectionType: start/base, end/top).</summary>
@@ -768,7 +850,11 @@ namespace RvtIO.Model
 
         /// <summary>The instance's own geometry symbol (InstanceInfo m_symbolId) as stored.</summary>
         [JsonIgnore]
-        internal int? InstanceSymbolId { get; set; }
+        internal int? InstanceSymbolId
+        {
+            get => ReadPacked(Present.InstanceSymbolId, ref _instanceSymbolId);
+            set => WritePacked(Present.InstanceSymbolId, ref _instanceSymbolId, value);
+        }
 
         /// <summary>Framing length regenerated into an instance symbol: StructSetbackSymFamRef.m_Length, equal at both ends.</summary>
         [JsonIgnore]
@@ -827,7 +913,11 @@ namespace RvtIO.Model
 
         /// <summary>FamilyInstance.m_assocSketchPlaneId as stored.</summary>
         [JsonIgnore]
-        internal int? AssocSketchPlaneId { get; set; }
+        internal int? AssocSketchPlaneId
+        {
+            get => ReadPacked(Present.AssocSketchPlaneId, ref _assocSketchPlaneId);
+            set => WritePacked(Present.AssocSketchPlaneId, ref _assocSketchPlaneId, value);
+        }
 
         /// <summary>The instance is a curtain cell or mullion (CurtainCellFamRef / MullionFamRef with its own m_hostId).</summary>
         [JsonIgnore]
@@ -952,11 +1042,19 @@ namespace RvtIO.Model
 
         /// <summary>Exact serialized Element.m_docAccess handle.</summary>
         [JsonIgnore]
-        internal int? DocumentAccessHandle { get; set; }
+        internal int? DocumentAccessHandle
+        {
+            get => ReadPacked(Present.DocumentAccessHandle, ref _documentAccessHandle);
+            set => WritePacked(Present.DocumentAccessHandle, ref _documentAccessHandle, value);
+        }
 
         /// <summary>Exact serialized Element.m_famId value.</summary>
         [JsonIgnore]
-        internal int? SerializedFamilyId { get; set; }
+        internal int? SerializedFamilyId
+        {
+            get => ReadPacked(Present.SerializedFamilyId, ref _serializedFamilyId);
+            set => WritePacked(Present.SerializedFamilyId, ref _serializedFamilyId, value);
+        }
 
         [JsonIgnore]
         internal double? ValidatedRailingLengthFeet
@@ -970,11 +1068,19 @@ namespace RvtIO.Model
 
         /// <summary>Exact serialized Element.m_unplacedOwnerId value.</summary>
         [JsonIgnore]
-        internal int? SerializedUnplacedOwnerId { get; set; }
+        internal int? SerializedUnplacedOwnerId
+        {
+            get => ReadPacked(Present.SerializedUnplacedOwnerId, ref _serializedUnplacedOwnerId);
+            set => WritePacked(Present.SerializedUnplacedOwnerId, ref _serializedUnplacedOwnerId, value);
+        }
 
         /// <summary>Exact serialized Element.m_ownerDBViewId value.</summary>
         [JsonIgnore]
-        internal int? SerializedOwnerDbViewId { get; set; }
+        internal int? SerializedOwnerDbViewId
+        {
+            get => ReadPacked(Present.SerializedOwnerDbViewId, ref _serializedOwnerDbViewId);
+            set => WritePacked(Present.SerializedOwnerDbViewId, ref _serializedOwnerDbViewId, value);
+        }
 
         /// <summary>Exact serialized DBView.m_viewerId value: the section annotation element of a
         /// section/elevation view, null when the reader decoded none.</summary>
@@ -1589,7 +1695,11 @@ namespace RvtIO.Model
         /// (<see cref="Parsing.ElementHeaderCategory"/>; -1 is the null id). Unlike <see cref="CategoryId"/> it is never derived from
         /// other data. Null when the walk accepted no record of this id or its records disagree.</summary>
         [JsonIgnore]
-        internal int? NativeHeaderCategoryId { get; set; }
+        internal int? NativeHeaderCategoryId
+        {
+            get => ReadPacked(Present.NativeHeaderCategoryId, ref _nativeHeaderCategoryId);
+            set => WritePacked(Present.NativeHeaderCategoryId, ref _nativeHeaderCategoryId, value);
+        }
 
         /// <summary>FamilyInstance.m_structType as stored (StructuralType: 0 non-structural, 1 beam, 2 brace, 3 column, 4 footing, 5 unknown
         /// framing); null when the walk did not read it.</summary>
@@ -1605,7 +1715,11 @@ namespace RvtIO.Model
 
         /// <summary>ElementHeader.m_designOptionId of a file with 64-bit ids; null when not decoded.</summary>
         [JsonIgnore]
-        internal int? NativeHeaderDesignOptionId { get; set; }
+        internal int? NativeHeaderDesignOptionId
+        {
+            get => ReadPacked(Present.NativeHeaderDesignOptionId, ref _nativeHeaderDesignOptionId);
+            set => WritePacked(Present.NativeHeaderDesignOptionId, ref _nativeHeaderDesignOptionId, value);
+        }
 
         /// <summary>PhaseFilterElem.m_phaseStatusPresentation: how a phase filter presents each element status
         /// (Revit's ElementOnPhaseStatus order; 0 = not displayed). Null for another element.</summary>
@@ -1736,7 +1850,11 @@ namespace RvtIO.Model
 
         /// <summary>Independent CRC-validated Global/ElemTable owning element id.</summary>
         [JsonIgnore]
-        internal int? SerializedOwningElementId { get; set; }
+        internal int? SerializedOwningElementId
+        {
+            get => ReadPacked(Present.SerializedOwningElementId, ref _serializedOwningElementId);
+            set => WritePacked(Present.SerializedOwningElementId, ref _serializedOwningElementId, value);
+        }
 
         /// <summary>Own helper core, reciprocally owned and equal to the native typed
         /// inverse ownership set. Ordering is not an API naming ordinal.</summary>
@@ -1971,7 +2089,11 @@ namespace RvtIO.Model
 
         /// <summary>GroupMembership.m_groupId of the element: the model group instance it belongs to.</summary>
         [JsonIgnore]
-        internal int? SerializedGroupId { get; set; }
+        internal int? SerializedGroupId
+        {
+            get => ReadPacked(Present.SerializedGroupId, ref _serializedGroupId);
+            set => WritePacked(Present.SerializedGroupId, ref _serializedGroupId, value);
+        }
 
         /// <summary>FamInstDesignPropertyManager.m_idRoom of a family instance: the room it is in.</summary>
         [JsonIgnore]
@@ -2205,12 +2327,20 @@ namespace RvtIO.Model
         /// 32 bits XORed with the original element id (Global/History and Global/ElemTable);
         /// null when either table is not read exactly.</summary>
         [JsonIgnore]
-        internal Guid? SerializedExportId { get; set; }
+        internal Guid? SerializedExportId
+        {
+            get => ReadPacked(Present.SerializedExportId, ref _serializedExportId);
+            set => WritePacked(Present.SerializedExportId, ref _serializedExportId, value);
+        }
 
         /// <summary>The episode GUID with its last 32 bits XORed with the element's current id (not its original id):
         /// the base the current profile gives a sub-element GUID.</summary>
         [JsonIgnore]
-        internal Guid? SerializedHandleExportId { get; set; }
+        internal Guid? SerializedHandleExportId
+        {
+            get => ReadPacked(Present.SerializedHandleExportId, ref _serializedHandleExportId);
+            set => WritePacked(Present.SerializedHandleExportId, ref _serializedHandleExportId, value);
+        }
 
         /// <summary>Own wall/floor/ceiling type link, validated against one unique
         /// materialized type's exact root and category. Never a public type guess.</summary>
@@ -2314,7 +2444,11 @@ namespace RvtIO.Model
 
         /// <summary>Element.m_cellList of the decoded record: 0 when the element has no cell list, otherwise the class
         /// tag of the owned CellList object (or -1 for a plain handle); null when the record was not decoded.</summary>
-        internal int? NativeCellListTag { get; set; }
+        internal int? NativeCellListTag
+        {
+            get => ReadPacked(Present.NativeCellListTag, ref _nativeCellListTag);
+            set => WritePacked(Present.NativeCellListTag, ref _nativeCellListTag, value);
+        }
 
         /// <summary>Class tags of the cells held by <see cref="NativeCellListTag"/>'s CellList; null when the deferred
         /// walk of the record did not reach the CellList object.</summary>
@@ -2358,7 +2492,11 @@ namespace RvtIO.Model
 
         /// <summary>Tf class tag of the element's record (the class the record is an instance of, by its schema name); null when the
         /// record was not walked.</summary>
-        internal int? NativeRecordClass { get; set; }
+        internal int? NativeRecordClass
+        {
+            get => ReadPacked(Present.NativeRecordClass, ref _nativeRecordClass);
+            set => WritePacked(Present.NativeRecordClass, ref _nativeRecordClass, value);
+        }
 
         /// <summary>The vertical extent of a Grid's datum plane in feet, [lowest, highest]: the V interval of
         /// <c>DatumPlane.m_pSurface</c> placed at its origin. The grid is put on the levels inside it.
@@ -2752,7 +2890,11 @@ namespace RvtIO.Model
         /// of signal <see cref="ValidatedProxyTypeReferenceName"/> already reads directly from
         /// NativeParams.Fields["m_masterSymbolId"].</summary>
         [JsonIgnore]
-        internal int? NativeMasterSymbolId { get; set; }
+        internal int? NativeMasterSymbolId
+        {
+            get => ReadPacked(Present.NativeMasterSymbolId, ref _nativeMasterSymbolId);
+            set => WritePacked(Present.NativeMasterSymbolId, ref _nativeMasterSymbolId, value);
+        }
 
         /// <summary>The element's type id came from the field its root class keeps it in
         /// (<see cref="RvtIO.Parsing.NativeTypePointers"/>), so type guesses must not replace it.</summary>
@@ -2794,7 +2936,11 @@ namespace RvtIO.Model
         private static readonly IReadOnlyList<int> EmptyLevelSolidCounts = [0, 0, 0];
 
         /// <summary>Revit BuiltInCategory ID (e.g. -2000011 = OST_Walls).</summary>
-        public int? CategoryId { get; set; }
+        public int? CategoryId
+        {
+            get => ReadPacked(Present.CategoryId, ref _categoryId);
+            set => WritePacked(Present.CategoryId, ref _categoryId, value);
+        }
 
         /// <summary>BuiltInCategory name (e.g. "OST_Walls").</summary>
         public string? Category { get; set; }
@@ -3369,17 +3515,29 @@ namespace RvtIO.Model
         /// endpoint shared by exactly two of the owner's lines): the smallest line id of that
         /// loop. Revit numbers the openings of a host's sketch in this order.</summary>
         [JsonIgnore]
-        internal int? SketchLoopKey { get; set; }
+        internal int? SketchLoopKey
+        {
+            get => ReadPacked(Present.SketchLoopKey, ref _sketchLoopKey);
+            set => WritePacked(Present.SketchLoopKey, ref _sketchLoopKey, value);
+        }
 
         /// <summary>Host element ID for inserts (doors/windows -> host wall).</summary>
-        public int? HostId { get; set; }
+        public int? HostId
+        {
+            get => ReadPacked(Present.HostId, ref _hostId);
+            set => WritePacked(Present.HostId, ref _hostId, value);
+        }
 
         /// <summary>
         /// Exact InsertableInst.m_hostId stored in the RVT stream. A value of -1 is
         /// significant: the instance is not a host-cutting insert, even when its generic
         /// reference graph contains a wall.
         /// </summary>
-        public int? SerializedHostId { get; set; }
+        public int? SerializedHostId
+        {
+            get => ReadPacked(Present.SerializedHostId, ref _serializedHostId);
+            set => WritePacked(Present.SerializedHostId, ref _serializedHostId, value);
+        }
 
         internal (int SurfaceId, int BoundaryElementId)? SerializedSiteBoundary
         {
@@ -3395,7 +3553,11 @@ namespace RvtIO.Model
         /// Revit 2027 uses 0 for the default workset of a non-workshared file and -1 for its ELEM_PARTITION_PARAM.
         /// Null when no workset can be resolved.
         /// </summary>
-        public int? WorksetId { get; set; }
+        public int? WorksetId
+        {
+            get => ReadPacked(Present.WorksetId, ref _worksetId);
+            set => WritePacked(Present.WorksetId, ref _worksetId, value);
+        }
 
         /// <summary>Own direct CurtainCellFamRef/MullionFamRef membership, distinct from
         /// the host which this instance can cut. Attached only from a unique native root.</summary>

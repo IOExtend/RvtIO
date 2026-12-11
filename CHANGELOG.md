@@ -254,6 +254,10 @@ API between minor releases.
 - Keep the fields that a few percent of the elements of a model carry (nested instances, sketch planes, cut-out steps,
   validated IFC type names, extensible storage, the bounding-box dimension ids and the like) in an object of their own,
   which an element holds only when it carries one of them. The fields and their values are the same.
+- Keep whether each of the 23 nullable id fields of an element has a value (the category, host, workset, phase and group
+  ids, the element's original id and its two export GUIDs, and the like) as a bit in one word of the element, instead
+  of a flag next to every value that took as much room as the value. The properties read and write as before; a bit is
+  set and cleared atomically, so two threads setting different fields of one element lose neither.
 
 ### Fixed
 
