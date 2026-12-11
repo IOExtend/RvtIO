@@ -18,13 +18,6 @@ public class FamilySavedShapeTests
     public void TypesShapeAlikeWhenNothingReadsWhatDiffers(int count, long[] differing, long[] used, long[] followed, bool alike) =>
         Assert.Equal(alike, ElementMeshes.ShapeAlike(Types(count, differing), Records(used, followed)));
 
-    // Where an array takes its count is not established, so anything that differs could be it.
-    [Theory]
-    [InlineData(new long[] { 1 }, false)]
-    [InlineData(new long[0], true)]
-    public void TypesOfAFamilyWithAnArrayDifferInNothing(long[] differing, bool alike) =>
-        Assert.Equal(alike, ElementMeshes.ShapeAlike(Types(2, differing), Records([], []) with { HasArrays = true }));
-
     private static RvtFamilyTypes Types(int count, long[] differing)
     {
         static RvtFamilyType Type(string name) => new(name, [new Parameter { Id = 1 }, new Parameter { Id = 2 }]);
@@ -76,6 +69,50 @@ public class FamilySavedShapeTests
         Assert.NotNull(FamilyModelBuilder.Build(family.Records!).Model);
         Assert.True(shapes.Count > 1);
         Assert.All(shapes, shape => Assert.Null(shape.Refusal));
+    }
+
+    // The fixture has an array whose count a parameter gives, and types that differ only in what nothing in it reads. An array
+    // takes its count from the parameter it is labelled with (BaseArray.m_labelId), which its records name: the file holds as
+    // many groups in the array as that parameter gives in the saved type.
+    [SkippableFact]
+    public void TypesOfAFamilyWithAnArrayThatDifferInDataOnlyAreTheSavedShape()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/array-data-only-types.rfa"), new RvtReaderOptions { R22Layout = true });
+        var family = document.RawData.Family!;
+        var records = family.Records!;
+        var types = family.Types!;
+
+        var label = Assert.Single(records.Referrers, referrer => referrer.Field == "BaseArray.m_labelId");
+        int members = records.Referrers.Count(referrer => referrer.ClassName == "ElementGroup" && referrer.TargetId == label.RecordId
+            && referrer.Field.EndsWith("GroupMembership.m_groupId", StringComparison.Ordinal));
+        var shapes = Enumerable.Range(0, types.Types.Count).Select(index => ElementMeshes.ComputeFamilyType(document, index)).ToList();
+
+        Assert.Contains(label.TargetId, records.UsedParameters!);
+        Assert.True(members > 1);
+        Assert.Equal(members, ElementMeshes.ValuesOf(types.Types[types.CurrentIndex])[label.TargetId]);
+        Assert.True(types.Types.Count > 1);
+        Assert.All(shapes, shape => Assert.Null(shape.Refusal));
+        var saved = Points(shapes[types.CurrentIndex]);
+        Assert.NotEmpty(saved);
+        Assert.All(shapes, shape => Assert.Equal(saved, Points(shape)));
+
+        static List<double> Points(RvtFamilyTypeMeshes shape) =>
+            shape.Elements!.SelectMany(element => element.Meshes).SelectMany(mesh => mesh.Positions).ToList();
+    }
+
+    // The fixture's types differ in their type comments, which nothing in it names but the list of the parameters that the
+    // family loaded into it counts as trivial (FamilyBase.m_trivialParamIds). That list is of the loaded family's parameters,
+    // which the fixture gives values only through associations: it reads none of the fixture's own.
+    [SkippableFact]
+    public void TheTrivialParametersOfALoadedFamilyAreNotReadByTheHost()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/array-data-only-types.rfa"), new RvtReaderOptions { R22Layout = true });
+        var family = document.RawData.Family!;
+        const long comments = (long)BuiltIns.BuiltInParameter.ALL_MODEL_TYPE_COMMENTS;
+
+        Assert.DoesNotContain(comments, family.Types!.StoredAlike);
+        Assert.Contains(family.Types.Types, type => type.Parameters.Any(parameter => parameter.Id == comments));
+        Assert.DoesNotContain(comments, family.Records!.UsedParameters!);
     }
 
     // Faces read without the stored points of their circles are not cut finer: the cut can open them.

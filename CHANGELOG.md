@@ -54,6 +54,15 @@ API between minor releases.
   not it shows the sweep. Where some type gives one of them no number and the types do not store it alike, every type is
   refused. Any other property of a sweep that a parameter gives, such as the type of its profile family
   (`PROFILE_FAM_TYPE`), is refused as before.
+- A family with an array (of groups, linear or radial) whose types differ in no parameter the family reads gives every type
+  the shape the file stores, as a family without one does. Any parameter that differed between its types refused it
+  before. An array takes its count from the parameter it is labelled with (`BaseArray.m_labelId`), which the family reads
+  as it reads any other; an array no parameter labels has the same count in every type. A family whose types give an array
+  another count, or differ in anything else the family reads, stays refused.
+- The list of the parameters that a family loaded into another counts as trivial (`FamilyBase.m_trivialParamIds`) no
+  longer counts as the host reading them. They are the loaded family's parameters, which the host gives values only
+  through its associations, read as before; a built-in one on the list, such as the type comments, was taken for the
+  host's parameter of the same number. Types of the host that differ only in such a parameter are now alike in shape.
 - A reference plane drawn in the sketch of an extrusion, blend or revolution, or of the path of a sweep, no longer refuses
   every type of the family (`unrecognized-reference`) when it stands across the plane of that sketch: the sketch plane moves
   along its normal, which leaves such a plane where it is, and the dimensions to it place it as any other plane. One that

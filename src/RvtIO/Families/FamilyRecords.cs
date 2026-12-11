@@ -226,12 +226,10 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     public bool LinesAreShape { get; init; }
 
     /// <summary>The parameters the records of the family read: every one a record of it names, but for what a record keeps of
-    /// its own and for what is given to an element that has no shape. What a loaded family follows is in <c>Symbols</c>.
+    /// its own, for the lists of the parameters that families loaded into it count as trivial and for what is given to an
+    /// element that has no shape. What a loaded family follows is in <c>Symbols</c>.
     /// Null when that is not known, for a record or a symbol that is not read.</summary>
     public IReadOnlySet<long>? UsedParameters { get; init; }
-
-    /// <summary>Whether the family has an array of elements.</summary>
-    public bool HasArrays { get; init; }
 
     /// <summary>The model texts no type shows that a dimension names. Null when that is not read.</summary>
     public IReadOnlyDictionary<int, FamilyTextRecord>? HiddenTexts { get; init; }

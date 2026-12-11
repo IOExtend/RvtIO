@@ -492,15 +492,16 @@ public static class ElementMeshes
     }
 
     /// <summary>Whether there are types to switch between that differ in nothing the family reads: each parameter that its
-    /// records name or that a loaded family follows is stored alike in all of them. With an array every parameter has to be:
-    /// where an array takes its count is not established.</summary>
+    /// records name or that a loaded family follows is stored alike in all of them. An array takes its count from the
+    /// parameter it is labelled with (BaseArray.m_labelId), which its record names; an array no parameter labels has the
+    /// same count in every type.</summary>
     internal static bool ShapeAlike(RvtFamilyTypes types, FamilyRecords records)
     {
         if (types.Types.Count < 2 || records.UsedParameters is not { } used) return false;
         var followed = (records.Symbols ?? []).SelectMany(symbol => symbol.Associations)
             .Select(association => association.FamilyParameterId).ToHashSet();
         return types.Types.SelectMany(type => type.Parameters).All(parameter => types.StoredAlike.Contains(parameter.Id)
-            || !records.HasArrays && !used.Contains(parameter.Id) && !followed.Contains(parameter.Id));
+            || !used.Contains(parameter.Id) && !followed.Contains(parameter.Id));
     }
 
     /// <summary>A family whose types differ in nothing that shapes it, without a model of its relations: every type is the shape

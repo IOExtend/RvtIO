@@ -372,7 +372,6 @@ internal static class FamilyRelationReader
                 facts.Where(IsImport).Select(fact => fact.ElementId).ToHashSet(), sweeps)
             {
                 UsedParameters = UsedParameters(references),
-                HasArrays = _own.Values.Any(record => TfClassNames.IsSubclassOf(record.ClassName, "BaseArray")),
                 HiddenTexts = HiddenTexts(facts, dimensions),
                 Connectors = Connectors(dimensions),
             };
@@ -380,6 +379,12 @@ internal static class FamilyRelationReader
 
         /// <summary>What a record keeps of a parameter for itself: the value it has of it, or its place in a list.</summary>
         private static readonly HashSet<string> OwnValues = ["NamedParam.m_paramId", "GroupAndParamsPair.m_paramIds"];
+
+        /// <summary>The list of the parameters a family loaded into this one counts as trivial, in the record of that family
+        /// (this family's own record is not among the records read here). They are the loaded family's parameters, which this
+        /// one gives values only through associations, read as uses; a built-in one on the list, such as the type comments,
+        /// would otherwise be taken for this family's parameter of the same number.</summary>
+        private const string TrivialParameters = "FamilyBase.m_trivialParamIds";
 
         /// <summary>Elements that are no part of the shape: what a parameter gives one moves and shows no solid.</summary>
         private static readonly HashSet<string> NoShape = ["ConnectorElem", "CurveElem", "TagNote"];
@@ -395,7 +400,8 @@ internal static class FamilyRelationReader
                 {
                     string field = value.DeclaringClass + "." + value.Field;
                     if (value.Kind != WideBlockWalker.CaptureKind.Integer || name.EndsWith('#') || !references.Contains(field)
-                        || OwnValues.Contains(field) || field == "ParamIdPair.m_famParamId" && NoShape.Contains(record.ClassName)) continue;
+                        || OwnValues.Contains(field) || field == TrivialParameters
+                        || field == "ParamIdPair.m_famParamId" && NoShape.Contains(record.ClassName)) continue;
                     long parameter = ParameterKey(value.Integer);
                     if (parameter != record.Key) used.Add(parameter); // The definition of a parameter names itself.
                 }
