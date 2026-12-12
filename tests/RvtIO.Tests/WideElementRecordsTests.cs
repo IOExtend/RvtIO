@@ -545,6 +545,32 @@ public class WideElementRecordsTests
     }
 
     [Fact]
+    public void FramedIndex_ReadsRootsBeyondTheSigned32BitPartitionBoundary()
+    {
+        var (stream, ids) = BuildSchema();
+        var schema = FileSchema.Parse(stream)!;
+        byte[] header = Record(ids, 10, [], -2000011), root = Block(10, ids.Level);
+        var chunks = new PartitionChunks();
+        var padding = new byte[1 << 20];
+        for (int segment = 0; segment < 2049; segment++) chunks.Add(padding);
+        long offset = (long)chunks.Count * padding.Length;
+        chunks.Add(root);
+        chunks.Add(header);
+        var frame = new PartitionFraming.Framed(chunks,
+            [new(102, 10, offset, root.Length), new(101, 10, offset + root.Length, header.Length)], 8);
+        var payloads = new List<byte[]>();
+
+        var index = WideElementRecords.BuildIndex([chunks], schema, new HashSet<uint> { 10 },
+            (_, buffer, start, size, _) => payloads.Add(buffer.AsSpan(start, size).ToArray()), [frame]);
+
+        Assert.NotNull(index);
+        Assert.Equal((1, 1), (index.Records, index.Blocks));
+        Assert.Equal(ids.Level, index.RootClasses[10]);
+        Assert.Equal(-2000011, index.HeaderCategories[10]);
+        Assert.Equal(root[16..^4], Assert.Single(payloads));
+    }
+
+    [Fact]
     public void FramedIndex_AllocationDoesNotScaleWithUnindexedFamilyData()
     {
         var (stream, ids) = BuildSchema();
@@ -560,6 +586,55 @@ public class WideElementRecordsTests
 
         Assert.Equal(ids.Level, index.RootClasses[10]);
         Assert.True(allocated < chunks[2].Length, $"Indexing two project records allocated {allocated} bytes.");
+    }
+
+    [Fact]
+    public void FramedRootVisitorReadsOnlySelectedBodiesWithAValidHeader()
+    {
+        var (stream, ids) = BuildSchema();
+        var schema = FileSchema.Parse(stream)!;
+        using var scratch = new CountingReadStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var items = new List<PartitionFraming.ProjectItem>();
+        long offset = 0;
+        var unselected = Block(11, ids.Wall, 1 << 20);
+        var orphan = Block(12, ids.Level);
+        var selected = Block(10, ids.Level);
+        selected[^5] = 0xA7;
+        Add(102, 11, ids.Wall, unselected);
+        Add(102, 12, ids.Level, orphan);
+        Add(102, 10, ids.Level, selected);
+        Add(101, 11, ids.Header, Record(ids, 11, [], -6));
+        Add(101, 10, ids.Header, Record(ids, 10, [], -5));
+        var frame = new PartitionFraming.Framed(chunks, items, 8);
+        var roots = new List<(uint Id, byte[] Payload)>();
+
+        WideElementRecords.VisitRoots([chunks], schema, new HashSet<uint> { 10, 11, 12 }, cls => cls == ids.Level,
+            (id, data, start, size, _) => roots.Add((id, data.AsSpan(start, size).ToArray())), [frame], ids: null);
+
+        var root = Assert.Single(roots);
+        Assert.Equal(10u, root.Id);
+        Assert.Equal(selected[16..^4], root.Payload);
+        Assert.Equal(selected.Length, scratch.BytesRead);
+
+        void Add(int channel, ulong owner, int cls, byte[] data)
+        {
+            chunks.Add(data);
+            items.Add(new(channel, owner, offset, data.Length, (ushort)cls));
+            offset += data.Length;
+        }
+    }
+
+    private sealed class CountingReadStream : MemoryStream
+    {
+        internal long BytesRead { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int count = base.Read(buffer);
+            BytesRead += count;
+            return count;
+        }
     }
 
     private sealed record OutlineIds(int Header, int Outline, int Parents, int Level);
@@ -692,6 +767,51 @@ public class WideElementRecordsTests
         var index = WideElementRecords.BuildIndex([[OutlineRecord(outlineIds, 10, [0, 0, 0, 1, 1, 1])]], FileSchema.Parse(other)!, new HashSet<uint> { 10 })!;
         Assert.Equal(-2000011, index.HeaderCategories[10]);
         Assert.Empty(index.HeaderBoundingBoxes);
+    }
+
+    [Fact]
+    public void BuildIndex_LeavesOutOnlyTheStreamWhoseBytesDoNotFitOneArray()
+    {
+        var (stream, ids) = BuildSchema();
+        var schema = FileSchema.Parse(stream)!;
+        var data = Join(Record(ids, 10, [], -2000011), Block(10, ids.Level));
+        // 2 GiB of one stream without framing: the same chunk many times, which takes no memory of its own
+        byte[][] oversized = Enumerable.Repeat(new byte[1 << 20], 2048).ToArray();
+        var index = WideElementRecords.BuildIndex([oversized, [data]], schema, new HashSet<uint> { 10 });
+        Assert.NotNull(index);
+        Assert.Equal(-2000011, index.HeaderCategories[10]);
+        Assert.Equal(ids.Level, index.RootClasses[10]);
+    }
+
+    [Fact]
+    public void APartitionTooLargeToScanIsReportedAsALimitAndNotAsASchemaProblem()
+    {
+        var (schemaBytes, ids) = BuildSchema();
+        // the schema names no framing classes, so the partition is scanned position by position
+        byte[] records = Join(Record(ids, 9, [], -2000011), Block(9, ids.Wall));
+        string path = TestFiles.Scratch($"wide-unframed-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            CoverageCensusTests.WriteFile(path,
+                ("BasicFileInfo", RvtWriterTests.BuildBasicFileInfoBytes(2027)),
+                ("Formats/Latest", Paged(schemaBytes)),
+                ("Global/ElemTable", Paged(ElemTable(ids, (9, 0, 9, -1)))),
+                ("Partitions/0", Paged(records)));
+            Assert.Equal(-2000011, Assert.Single(new RvtFileReader().Read(path).Elements).NativeHeaderCategoryId);
+
+            var diagnostics = new RvtReadDiagnostics();
+            using var log = new StringWriter();
+            var options = new RvtReaderOptions { Diagnostics = diagnostics, DiagnosticOutput = log };
+            new RvtFileReader(options) { MaxPartitionScanBytes = records.Length - 1 }.Read(path);
+
+            var hit = Assert.Single(diagnostics.LimitHits);
+            Assert.Equal(("Partitions/0", "partition-record-scan", false), (hit.Stream, hit.Limit, hit.Raisable));
+            Assert.Contains(hit.Detail, log.ToString());
+            Assert.DoesNotContain("ElementHeader", log.ToString());
+        }
+        finally { File.Delete(path); }
+
+        static byte[] Paged(byte[] bytes) => RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(bytes));
     }
 
     [Fact]

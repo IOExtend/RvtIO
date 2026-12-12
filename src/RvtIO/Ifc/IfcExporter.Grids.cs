@@ -26,7 +26,7 @@ public partial class IfcExporter
         foreach (var element in elements.Where(element => element.CategoryId == GridCategoryId && !element.IsDiscovered).OrderBy(element => element.Id))
         {
             // A datum plane without a category (ELEM_CATEGORY_PARAM -1) is no Grid and never reaches the exporter.
-            if (element.Parameters.Any(parameter => parameter.Id == -1140362 && parameter.Value is int or long
+            if (element.ReadParameters.Any(parameter => parameter.Id == -1140362 && parameter.Value is int or long
                     && Convert.ToInt64(parameter.Value, CultureInfo.InvariantCulture) == -1))
                 continue;
             if (element.Location is not { CurveType: "Line", ArcRadius: null } curve
@@ -52,7 +52,7 @@ public partial class IfcExporter
     }
 
     private static string GridLabel(Element grid) =>
-        grid.Parameters.FirstOrDefault(parameter => parameter.Id == -1008000
+        grid.ReadParameters.FirstOrDefault(parameter => parameter.Id == -1008000
             && parameter.Value is string value && !string.IsNullOrWhiteSpace(value))?.Value as string
         ?? (!string.IsNullOrWhiteSpace(grid.Name) ? grid.Name : null)
         ?? grid.Id.ToString(CultureInfo.InvariantCulture);

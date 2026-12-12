@@ -165,6 +165,17 @@ API between minor releases.
 - Print the "UP" label of a stair that was dragged from its default place in a plan, at the saved position; it was
   left out before.
 - Hide the floor pattern under the cut flight of a stair with stringers that turns higher up, as for a straight stair.
+- Read a file with less in managed memory: `RvtReaderOptions.CreatePartitionScratch` and
+  `RvtSceneOptions.CreatePartitionScratch` give the read a stream for the inflated partitions and other intermediate data,
+  and `RvtSceneReader.ReadStream(stream, options, triangleScratch)` keeps the triangle buffers of a scene in a stream as
+  well. The model and the exports are the same as without them.
+- Add `RvtSceneOptions.ReadSourceSceneGeometry`, which reads the scene geometry of a later release by its own class
+  schema without converting the file to the Revit 2022 layout; with it, `RvtSceneOptions.EarlyGeometryPreview` receives a
+  first partial scene. `RvtSceneOptions.MeshProgress` and `RvtReadProgress.GeometryBlocks` report finer progress.
+- Let a host that runs the library in a browser inflate partitions and decode parameters in its own workers, with the
+  `Browser*` members of `RvtFileReader` and `DecodeBrowserParameterBatch`.
+- Report the number of elements of the element table in `RvtReadProgress.Elements`, with a second `metadata` update as
+  soon as the table is read, so that a host can size its memory for the read before the heavy phases begin.
 
 ### Changed
 
@@ -178,6 +189,42 @@ API between minor releases.
   visibility is still taken only when every member takes it too.
 - The types of a family read the structural material (`STRUCTURAL_MATERIAL_PARAM`) of each type as an element id; it was
   read without a value, and the types whose forms take it were refused as `underdetermined`.
+- The compact JSON of a file of a release other than Revit 2022 measures the saved geometry by the class schema of the
+  file in its second read, instead of reading the file converted to the Revit 2022 layout. `rvtio` with several outputs
+  takes these measures from the same second read, instead of from the model of its IFC read. Some curve elements that
+  the converted read did not measure, such as ellipses of a sketch, now have a Length.
+- A family file whose family element cannot be determined now draws its authored bodies, which have no project phase.
+- Note the rare facts of a parameter record kept in scratch (view display style, section type, plan annotations, family
+  document membership and the like) when it is stored. The passes that look for them in every record of the file decode
+  only the records that can have them, and read the same result.
+- Let the browser geometry workers decode the blocks that carry a deferred quantity view (door and window hidden variants)
+  and the blocks above one packet of 1 MiB, up to 8 MiB, which the main thread decoded alone while the workers waited.
+  The reader makes the quantity view again, lazily, from the same block, so the geometry is the same.
+- Leave out the SHA-256 digests of the wall records of a single-partition file when the read is a scene read. Only the export
+  keeps the provenance that they confirm; the scene is the same, and such a file unpacks sooner in the browser.
+- Read the stored parameter records and the stored geometry records of up to 256 KiB into a buffer of the thread instead
+  of a new array each, and keep them out of the chunk cache. The large arrays that these reads made set off a full
+  collection of the heap every few dozen megabytes, so a large model now reads sooner in the browser.
+- Share up to 65 536 parameter definitions among the parameter records kept in scratch, instead of 4 096. A large model
+  can have several times as many, and each definition past the table wrote its names into every record that holds it
+  and read them back as new strings, so the browser spent much of its post-processing on those strings.
+- Copy the parameters of an element kept in scratch into its list in one step when the list is first asked for, instead
+  of adding them one by one to a growing list.
+- Keep the geometry blocks, from which the placed faces of instances are built on demand, as their encoded bytes when the
+  read has them in its scratch, instead of decoded. A large Revit 2022 file read for a scene in the browser held a great
+  many decoded objects for these faces, which the scene does not read, and every full collection of the heap went
+  through them. The faces are the same when they are read.
+- Hold one instance of each format option that the units elements of a model hold, instead of a copy in each. A model
+  with many loaded families holds much the same options in the units element of every family.
+- Hold the stored fields that the parameter-list rules read as one array of numbers in each element, instead of a
+  dictionary of its own. A large model kept one of these dictionaries in many of its elements after it was read, and every
+  full collection of the heap in the browser went through them. The fields and their values are the same.
+- Keep the references of the elements of a scene read as they are stored while the read follows them. Two passes read
+  them through the editable list, which replaced the compact array of every element with a list for the rest of the read
+  and brought the long lists kept in scratch back into memory. The references are the same.
+- Keep the fields that only views, annotations, plan graphics, reinforcement, materials, wall and floor types, families
+  and a few other kinds of elements carry in objects of their own, which an element holds only when it carries one of
+  them. Every element had room for all of them, about half of its size. The fields and their values are the same.
 
 ### Fixed
 
@@ -248,6 +295,10 @@ API between minor releases.
   whether their type formats lengths with the project units. A sheet of such a file read in the Revit 2022 layout now
   prints them, as for a Revit 2022 file. The filled faces of a symbol that Revit 2026 saves without the fill flag of
   the earlier releases are still left out.
+- A partition of a later release too large to scan for element records as one array (about 2 GiB) no longer leaves the
+  read without categories and native parameters while the diagnostic blames the `ElementHeader` schema: a partition whose
+  framing holds is scanned item by item, and one that cannot be scanned is reported as the reader limit
+  `partition-record-scan`, with only its own elements left without these facts.
 
 ## [0.8.0] - 2026-12-09
 

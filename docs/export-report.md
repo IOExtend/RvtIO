@@ -37,6 +37,7 @@ The report lists reader limits under `limits.hit`. Reaching a recoverable limit 
 | `elem-table-recovery-bytes` | 268435456 (256 MiB) | the platform array length | The output of the recovery of a damaged `Global/ElemTable`. The table keeps what the ordinary decoders produced. |
 | `elem-table-recovery-iterations` | 4096 | unbounded (each iteration moves forward in the stream) | The number of relocks the recovery of a damaged `Global/ElemTable` makes. |
 | `array-length` | the platform array length | cannot be raised | A stream of the compound file longer than one array. Exit code 3 whatever the options. |
+| `partition-record-scan` | 2147483583 bytes | cannot be raised | The element records of a partition of a later release whose framing does not hold and whose decoded bytes do not fit one array: the categories, header facts and parameters of its elements are not read. The rest of the file is read, and `--allow-partial` permits export. |
 | `element-id-range` | 2147483647 (`Int32.MaxValue`) | cannot be raised | An authoritative `Global/ElemTable` contains an ID above the local key range and the read has no project partition storage to map the ID. The diagnostic includes that ID. |
 
 ## Report format

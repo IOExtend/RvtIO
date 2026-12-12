@@ -232,8 +232,10 @@ public class ElementMeshesTests
         Assert.Equal(MeshCoverage.Partial, element.Coverage);
     }
 
-    [Fact]
-    public void SymbolPlacedInAnElementWithGhostNodes_IsNotShared()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SymbolPlacedInAnElementWithGhostNodes_IsNotShared(bool archive)
     {
         // The symbol alone drops its untaken node; the element, which has a ghost node, keeps it.
         List<GeoFace> faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1], node: 1), Face([[0, 0, 5], [2, 0, 5], [2, 2, 5]], [0, 0, 1], node: -2)];
@@ -244,12 +246,73 @@ public class ElementMeshesTests
             GhostNodes = [(3, 0, 0)],
         };
         var symbol = new Element { Id = 5, Geometry = new GeometryData { Faces = faces } };
+        var occurrence = Product(1, geometry);
+        using var scratch = new MemoryStream();
+        if (archive)
+        {
+            var faceStore = new GeometryFaceStore(new PartitionChunks.Backing(scratch));
+            faceStore.Archive(occurrence);
+            faceStore.Archive(symbol);
+        }
 
-        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, geometry), symbol)).Elements);
+        var element = Assert.Single(ElementMeshes.Extract(Document(occurrence, symbol)).Elements);
 
         Assert.Empty(element.Placements);
         Assert.Equal(0.5 + 2, Area(element.Meshes), 12);
         Assert.Equal(MeshCoverage.Partial, element.Coverage);
+    }
+
+    [Fact]
+    public void SceneScratchPreservesExactFamilySurface()
+    {
+        using var scratch = new MemoryStream();
+        var surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2)!;
+        var face = Face([[2, 0, 0], [0, 2, 0], [0, 2, 1]], [1, 1, 0]);
+        face.Surface = surface;
+        var geometry = new GeometryData { Faces = [face] };
+
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(new Element { Geometry = geometry });
+
+        var restored = Assert.Single(geometry.ReadFaces);
+        Assert.NotSame(face, restored);
+        Assert.Same(surface, restored.Surface);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(0u, true)]
+    [InlineData(ProductRules.FaceFillFlag, false)]
+    public void ArchivedFaceFacts_DoNotReadFaces(uint? flags, bool onlyUnfilled)
+    {
+        var geometry = new GeometryData
+        {
+            Faces =
+            [
+                new GeoFace { GeometryNode = 1, GInfoFlags = 0, OuterVertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]] },
+                new GeoFace { GeometryNode = -2, GInfoFlags = flags },
+            ],
+        };
+        var element = Product(1, geometry);
+        geometry.ArchiveFaces(faces => new UnreadableFaces(faces.Count));
+
+        Assert.Equal(1, geometry.BoundaryFaceCount);
+        Assert.True(geometry.HasTakenFaceNode);
+        Assert.True(geometry.HasUntakenFaceNode);
+        Assert.Equal(onlyUnfilled, ProductRules.HasOnlyUnfilledFaces(element));
+
+        geometry.Faces = [new GeoFace { GeometryNode = -2, GInfoFlags = ProductRules.FaceFillFlag }];
+        Assert.Equal(0, geometry.BoundaryFaceCount);
+        Assert.False(geometry.HasTakenFaceNode);
+        Assert.True(geometry.HasUntakenFaceNode);
+        Assert.False(ProductRules.HasOnlyUnfilledFaces(element));
+    }
+
+    private sealed class UnreadableFaces(int count) : IReadOnlyList<GeoFace>
+    {
+        public int Count => count;
+        public GeoFace this[int index] => throw new InvalidOperationException("The test archive must not be decoded.");
+        public IEnumerator<GeoFace> GetEnumerator() => throw new InvalidOperationException("The test archive must not be decoded.");
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     // ---- materials ----
@@ -666,6 +729,90 @@ public class ElementMeshesTests
         var set = ElementMeshes.Extract(Document(Product(1, Triangle()), blockOnly, template, withoutPhase, room, run, stair));
 
         Assert.Equal([1, 6], set.Elements.Select(element => element.ElementId));
+    }
+
+    // Cutting a family's surfaces fine drops a face left with fewer than three corners. When that face is the only one of a
+    // taken Geometry node, the faces of the other nodes are still drawn.
+    [Fact]
+    public void SmoothFamilySurfaces_KeepUntakenNodesWhenTheTakenFaceHasNoArea()
+    {
+        var empty = new GeoFace([2, 0, 0], [1, 0, 0])
+        {
+            OuterVertices = [[2, 0, 0], [2, 0, 0], [0, 2, 0]], GeometryNode = 1,
+            Surface = RvtIO.Internal.ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2),
+        };
+        var drawn = Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1]);
+        drawn.GeometryNode = -2;
+        var info = new RevitFileInfo
+        {
+            Family = new RvtIO.Families.FamilyData
+            {
+                Elements = [new RvtIO.Families.FamilyElementFacts(1, "Extrusion", true, true, false, true, false)],
+            },
+            Elements = [new Element { Id = 1, NativeRootClassName = "Extrusion", Geometry = new GeometryData { Faces = [empty, drawn] } }],
+        };
+
+        var set = ElementMeshes.Extract(RvtDocument.FromInfo(info), new ElementMeshOptions { SmoothFamilySurfaces = true });
+
+        Assert.Equal(1, Assert.Single(Assert.Single(set.Elements).Meshes).Indices.Length / 3);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnphasedBody_IsDrawableOnlyInAStandaloneFamily(bool isStandalone)
+    {
+        static Element Body(int id)
+        {
+            var element = Product(id, new GeometryData
+            {
+                Faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1])],
+            });
+            element.Parameters.Clear();
+            element.SerializedCreatedPhaseId = null;
+            return element;
+        }
+
+        var body = Body(1);
+        var type = Body(2);
+        body.Parameters.Add(new Parameter { Id = -1002050, Value = type.Id });
+        var voidHelper = Body(3);
+        voidHelper.Geometry!.Faces[0].GInfoFlags = 0;
+        var info = new RevitFileInfo { IsStandaloneFamily = isStandalone, Elements = [body, type, voidHelper] };
+
+        var drawable = ElementMeshes.DrawableElements(info);
+
+        if (isStandalone) Assert.Same(body, Assert.Single(drawable).Element);
+        else Assert.Empty(drawable);
+    }
+
+    [Fact]
+    public void StandaloneFamilyGeometry_ContainsOnlyBodiesOfTheDocumentOwner()
+    {
+        static Element OwnedBody(int id, int owner)
+        {
+            var body = Product(id, new GeometryData
+            {
+                Faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1])],
+            });
+            body.Parameters.Clear();
+            body.SerializedCreatedPhaseId = null;
+            body.SerializedFamilyId = owner;
+            return body;
+        }
+        var owned = OwnedBody(1, 17);
+        var nestedDefinition = OwnedBody(2, 18);
+        var info = new RevitFileInfo
+        {
+            IsStandaloneFamily = true,
+            FamilyOwnerId = 17,
+            Elements = [owned, nestedDefinition],
+        };
+
+        Assert.Same(owned, Assert.Single(ElementMeshes.DrawableElements(info)).Element);
+
+        info.FamilyOwnerId = null;
+        Assert.Empty(ElementMeshes.DrawableElements(info));
     }
 
     [Fact]

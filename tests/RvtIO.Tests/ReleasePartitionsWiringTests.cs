@@ -12,27 +12,68 @@ public class ReleasePartitionsWiringTests
     private const int GridChainId = 30, GridTypeId = 31, WallTypeId = 40, NamedId = 41;
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WhatTheReaderTakesFromThePartitionsReachesTheModel(bool releasePartitions)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void WhatTheReaderTakesFromThePartitionsReachesTheModel(bool releasePartitions, bool useScratch)
     {
         string path = TestFiles.Scratch($"release-partitions-wiring-{System.Guid.NewGuid():N}.rvt");
         try
         {
             WriteModel(path);
 
-            var reader = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = releasePartitions });
+            int? wallFunction = null;
+            int? chunkCount = null;
+            var reader = new RvtFileReader(new RvtReaderOptions
+            {
+                ReleasePartitions = releasePartitions,
+                CreatePartitionScratch = useScratch ? () => new MemoryStream() : null,
+            })
+            {
+                CaptureScratchExportFacts = state =>
+                {
+                    if (state.WallTypeFunctions.TryGetValue(WallTypeId, out int function)) wallFunction = function;
+                    chunkCount = state.Chunks.Count;
+                },
+            };
             var info = reader.Read(path);
-            var state = reader.LastParsingState!;
 
-            Assert.Equal(releasePartitions, state.Chunks.Count == 0);
+            Assert.NotNull(chunkCount);
+            Assert.Equal(releasePartitions, chunkCount == 0);
             Assert.True(info.SharedTransformIsActiveLocation);
             Assert.Equal(0.9730210579868378, info.SiteLatitudeRadians);
-            Assert.Equal(1, state.WallTypeFunctions[WallTypeId]);
+            Assert.Equal(1, wallFunction);
             Assert.Equal(GridTypeId, info.Elements.Single(element => element.Id == GridChainId).TypeId);
             Assert.Equal("Scanned Name", info.Elements.Single(element => element.Id == NamedId).Name);
         }
         finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void FamilyForgeIdsComeFromTheLastMatchingBlockForAKnownOwner()
+    {
+        const string prefix = "autodesk.parameter.aec.revit.family:";
+        byte[] data =
+        [
+            .. FamilyBlock(10, prefix + "1-1.0"),
+            .. FamilyBlock(11, prefix + "2-1.0"),
+            .. FamilyBlock(10, prefix + "3-1.0", prefix + "4-1.0"),
+            .. BitConverter.GetBytes(10), .. new byte[4], .. BitConverter.GetBytes(int.MaxValue), .. BitConverter.GetBytes(0x0725),
+            .. FamilyBlock(10, prefix + "5-1.0"),
+        ];
+
+        var matches = RvtFileReader.ScanFamilyForgeIds(data, [10]);
+
+        var owner = Assert.Single(matches!);
+        Assert.Equal(10u, owner.Key);
+        Assert.Equal([prefix + "3-1.0", prefix + "4-1.0"], owner.Value);
+
+        static byte[] FamilyBlock(int owner, params string[] forgeIds)
+        {
+            byte[] body = [0x61, 0, 0x7f, .. new byte[22], .. Encoding.Unicode.GetBytes(string.Join("\0\0", forgeIds)), .. new byte[32]];
+            return [.. BitConverter.GetBytes(owner), .. new byte[4], .. BitConverter.GetBytes(body.Length), .. BitConverter.GetBytes(0x0725), .. body];
+        }
     }
 
     private static void WriteModel(string path)

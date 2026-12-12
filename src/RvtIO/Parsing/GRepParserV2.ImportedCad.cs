@@ -36,7 +36,7 @@ internal static partial class GRepParserV2
         for (int i = 0; i < count; i++)
         {
             lines[i] = ReadCadString(c);
-            ReadString(c); // UniformTextFragment.m_trimmedText
+            if (!TryReadString(c)) throw Stop; // UniformTextFragment.m_trimmedText
             c.Take(8); // sheet extent
             int tab = c.U32(), fragmentFlags = c.U32();
             plainLines &= tab == 0 && fragmentFlags == 4;
@@ -152,7 +152,7 @@ internal static partial class GRepParserV2
     private static string ReadCadString(Cur c)
     {
         int start = c.Pos + 4;
-        ReadString(c);
+        if (!TryReadString(c)) throw Stop;
         return System.Text.Encoding.Unicode.GetString(c.D, start, c.Pos - start);
     }
 

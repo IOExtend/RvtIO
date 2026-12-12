@@ -62,11 +62,382 @@ namespace RvtIO.Model
             stairs.ActualTreadDepthFeet = null;
         }
 
-        /// <summary>Copies the element's property values and shares their reference-valued contents.</summary>
+        // Specialized tuples are absent on most elements. Boxing the present values
+        // keeps the empty fields reference-sized while preserving shallow-copy semantics.
+        private object? _mediumSolidTotals;
+        private object? _columnAttachment;
+        private object? _ownSingleFamilyCutout;
+        private object? _serializedAreaScheme;
+
+        // Most parsed records carry neither drawing fields nor stair or railing data.
+        private DrawingData? _drawing;
+
+        private sealed class DrawingData
+        {
+            internal string? Text;
+            internal double[]? TextPosition;
+            internal double? TextFontSizePoints;
+            internal int? ViewportScale;
+            internal int? ImageWidth;
+            internal int? ImageHeight;
+            internal double[]? ViewOrigin;
+            internal double[]? ViewHorizontalDirection;
+            internal double[]? ViewVerticalDirection;
+            internal double[]? ViewDirection;
+            internal int? ViewportViewId;
+            internal double[]? ViewportOffset;
+
+            internal DrawingData ShallowCopy() => (DrawingData)MemberwiseClone();
+        }
+
+        private WallData? _wall;
+
+        private sealed class WallData
+        {
+            internal IReadOnlyList<int>? OwnWallCutoutInstanceIds;
+            internal IReadOnlyList<Parsing.TfBlockDeserializer.OwnWallCutoutStep>? OwnWallCutoutSteps;
+            internal double[][]? OwnWallAxisLine;
+            internal double[][]? OwnWallTrimmedAxis;
+            internal int? OwnWallCrossSection;
+            internal Parsing.TfBlockDeserializer.OwnWallHelperInput? OwnWallHelper;
+            internal double? ValidatedWallTypeThicknessFeet;
+            internal GeometryData? OwnPrimaryPlanarBody;
+            internal double[]? OwnWallSide0NormalCurrent;
+            internal GeometryData? OwnCurrentCutPairBodyCurrent;
+            internal bool? SerializedWallFlipped;
+            internal bool? SerializedWallJoinedToTop;
+            internal IReadOnlyList<Parsing.TfBlockDeserializer.WallEndJoin>? SerializedWallEndJoins;
+            internal int? SerializedCurtainWallFunction;
+            internal string? SerializedCurtainWallTypeName;
+            internal string? SerializedBasicWallTypeName;
+            internal bool IsSerializedStackedWallType;
+            internal int? SerializedBasicWallTypeFunction;
+            internal int? SerializedCurtainHostId;
+            internal int[]? SerializedCurtainPanelOrder;
+
+            internal WallData ShallowCopy() => (WallData)MemberwiseClone();
+        }
+
+        private MepData? _mep;
+
+        private sealed class MepData
+        {
+            internal IReadOnlyList<(int Index, int Direction, int SystemType)>? SerializedMepConnectors;
+            internal IReadOnlyList<(int Index, int Direction, IReadOnlyList<(int Id, int Index, int Type)> Refs)>? SerializedConnectorGraph;
+            internal IReadOnlyList<int>? SerializedConnectorSystems;
+            internal IReadOnlyList<int>? SerializedConnectorModes;
+            internal (string Name, int TypeId)? SerializedMepSystem;
+            internal int? SerializedCurveSystemTypeId;
+            internal int? SerializedCircuitBaseEquipmentId;
+            internal string? ValidatedDuctTypeName;
+            internal string? ValidatedMepTypeName;
+            internal string? ValidatedMepFamilyName;
+            internal int? SerializedMepCurveTypeId;
+
+            internal MepData ShallowCopy() => (MepData)MemberwiseClone();
+        }
+
+        private SpaceData? _space;
+
+        private sealed class SpaceData
+        {
+            internal GeometryData? SerializedSpaceBoundary;
+            internal GeometryData? SerializedCurvedSpaceBoundary;
+            internal GeometryData? SerializedLiteralSpaceBoundary;
+            internal IReadOnlyList<(double X, double Y)>? SerializedPlanBoundary;
+            internal int? SerializedRoomPhaseId;
+            internal double? SerializedRoomPlanAreaSquareFeet;
+            internal int? SerializedRoomId;
+            internal bool? SerializedRoomIsLocationless;
+            internal bool? SerializedZoneIsDefault;
+            internal int? SerializedSpaceZoneId;
+            internal Dictionary<string, double>? NativeRoomFields;
+            internal int? EnergyBuildingTypeId;
+
+            internal SpaceData ShallowCopy() => (SpaceData)MemberwiseClone();
+        }
+
+        private TypeReferenceData? _typeReferences;
+
+        private sealed class TypeReferenceData
+        {
+            internal int? SerializedSystemTypeId;
+            internal ushort? SerializedSystemTypeClassId;
+            internal string? ValidatedFloorTypeReferenceName;
+            internal string? ValidatedFloorOwnTypeName;
+            internal bool ValidatedFloorTypeReferenceIsExplicit;
+            internal bool ValidatedFloorTypeReferenceIsBlocked;
+            internal int? SerializedCeilingTypeId;
+            internal string? ValidatedCeilingTypeReferenceName;
+            internal bool ValidatedCeilingTypeReferenceIsExplicit;
+            internal bool ValidatedCeilingTypeReferenceIsBlocked;
+            internal string? ValidatedWindowTypeReferenceName;
+            internal bool ValidatedWindowTypeReferenceIsExplicit;
+            internal bool ValidatedWindowTypeReferenceIsBlocked;
+            internal string? ValidatedProxyTypeReferenceName;
+            internal bool ValidatedProxyTypeReferenceIsExplicit;
+            internal bool ValidatedProxyTypeReferenceIsBlocked;
+            internal string? ValidatedDistributionTypeReferenceName;
+            internal bool ValidatedDistributionTypeReferenceIsExplicit;
+            internal bool ValidatedDistributionTypeReferenceIsBlocked;
+            internal string? ValidatedRoofOrRailingTypeReferenceName;
+            internal bool ValidatedRoofOrRailingTypeReferenceIsExplicit;
+            internal bool ValidatedRoofOrRailingTypeReferenceIsBlocked;
+            internal string? ValidatedSystemFamilyName;
+            internal string? ValidatedCorniceTypeName;
+
+            internal TypeReferenceData ShallowCopy() => (TypeReferenceData)MemberwiseClone();
+        }
+
+        private CurveDriverData? _curveDriver;
+
+        private sealed class CurveDriverData
+        {
+            internal LocationCurve? NativeModelArc;
+            internal (double StartZ, double EndZ)? CurveDriverLineZ;
+            internal (double X, double Y, double Z)? CurveDriverLineDirection;
+            internal double? CurveDriverLineLength;
+            internal int? CurveDriverRefLevelId;
+            internal double? CurveDriverRotation;
+
+            internal CurveDriverData ShallowCopy() => (CurveDriverData)MemberwiseClone();
+        }
+
+        private FamilyPlacementData? _familyPlacement;
+
+        private sealed class FamilyPlacementData
+        {
+            internal (double X, double Y)? InstanceOriginXY;
+            internal double? InstanceOriginZ;
+            internal bool? InstanceUsesOffsetPosition;
+            internal bool? InstanceIsVertical;
+            internal int? NativeStructuralType;
+            internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? FamilyLevelRefs;
+            internal double? FramingCopingDistance;
+            internal double? SymbolFramingLength;
+
+            internal FamilyPlacementData ShallowCopy() => (FamilyPlacementData)MemberwiseClone();
+        }
+
+        // Fields of views, viewports and callouts: few elements of a model are views.
+        private ViewData? _view;
+
+        private ViewData ViewDataForWrite() =>
+            _view ?? LazyInitializer.EnsureInitialized(ref _view, static () => new ViewData());
+
+        private sealed class ViewData
+        {
+            internal double[]? ViewportLabelOrigin;
+            internal double? ViewportLabelLength;
+            internal ViewCropFrame? ViewCrop;
+            internal ViewModelBounds? OrthographicModelBounds;
+            internal bool HasSavedOrthographicProjection;
+            internal ViewModelDisplay? OrthographicDisplay;
+            internal ViewModelDisplay? SectionDisplay;
+            internal ViewSolarStudy? SolarStudy;
+            internal bool? ViewAnnotationCropActive;
+            internal (double Left, double Right, double Top, double Bottom)? ViewAnnotationCrop;
+            internal (int ParentId, double[] Head, double[]? Elbow)? SectionCallout;
+            internal (int ParentId, int TargetViewId, ViewCropFrame Boundary, double[] Head, double[]? Elbow)? ReferenceCallout;
+            internal int? SectionViewerId;
+
+            internal ViewData ShallowCopy() => (ViewData)MemberwiseClone();
+        }
+
+        // Fields of detail, legend, image and site annotations.
+        private DetailData? _detail;
+
+        private DetailData DetailDataForWrite() =>
+            _detail ?? LazyInitializer.EnsureInitialized(ref _detail, static () => new DetailData());
+
+        private sealed class DetailData
+        {
+            internal (double Width, double Scale, bool Mirrored)? DetailInsulation;
+            internal Parsing.TfBlockDeserializer.BreakLineProfile? DetailBreak;
+            internal Parsing.TfBlockDeserializer.RegionSketch? FilledRegionSketch;
+            internal IReadOnlyList<Internal.DetailSymbolFill>? DetailSymbolFills;
+            internal IReadOnlyList<Internal.DetailSymbolCurve>? DetailSymbolLines;
+            internal InstanceTransform? DetailSymbolPlacement;
+            internal Internal.AnnotationSymbolDrawing? AnnotationSymbol;
+            internal Internal.DeviceSymbolPlacement? DeviceSymbol;
+            internal Internal.PlacedRepeatingDetail? RepeatingDetail;
+            internal (int ForegroundId, int BackgroundId, int BackgroundColor, int CategoryId, bool Masking)? FilledRegionStyle;
+            internal (double X, double Y, double Radius)? DetailCircle;
+            internal (double Width, double Height)? ImagePaperSize;
+            internal int? ImageHolderId;
+            internal (double X, double Y)? RoomLegendOrigin;
+            internal (double Width, double Height)? ColorLegendSwatch;
+            internal (double Width, double Height)? ImageInstanceScale;
+            internal IReadOnlyList<(double X, double Y)>? SitePropertyCurve;
+            internal (double X, double Y)? SitePropertyArcCenter;
+            internal Parsing.PlanWire? PlanWire;
+            internal Parsing.ElectricalCircuit? ElectricalCircuit;
+            internal IReadOnlyList<Parsing.MatchlineSegment>? Matchline;
+
+            internal DetailData ShallowCopy() => (DetailData)MemberwiseClone();
+        }
+
+        // Plan symbols and coarse MEP graphics, read for printing.
+        private PlanGraphicsData? _planGraphics;
+
+        private PlanGraphicsData PlanGraphicsDataForWrite() =>
+            _planGraphics ?? LazyInitializer.EnsureInitialized(ref _planGraphics, static () => new PlanGraphicsData());
+
+        private sealed class PlanGraphicsData
+        {
+            internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnDoorPlanSymbols;
+            internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnWindowPlanSymbols;
+            internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics;
+            internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? MechanicalPlanStrokes;
+            internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? CarrierStrokes;
+            internal bool CarrierLinesReplaceBody;
+            internal double[][]? FlexDuctAxisNodes;
+            internal RvtIO.Internal.CoarseDuctTap? MechanicalPlanTap;
+            internal RvtIO.Internal.CoarsePipeElbow? MechanicalPlanPipeElbow;
+            internal RvtIO.Internal.PlacedPipeFitting? PipeFitting;
+
+            internal PlanGraphicsData ShallowCopy() => (PlanGraphicsData)MemberwiseClone();
+        }
+
+        // Fields of reinforcement, beam systems and structural connections.
+        private StructureData? _structure;
+
+        private StructureData StructureDataForWrite() =>
+            _structure ?? LazyInitializer.EnsureInitialized(ref _structure, static () => new StructureData());
+
+        private sealed class StructureData
+        {
+            internal Parsing.RebarBars? RebarBars;
+            internal Parsing.AreaSketchPlane? AreaReinforcementPlane;
+            internal Parsing.JoistSystemData? JoistSystem;
+            internal (int First, int Second)? StructuralConnectionTypes;
+
+            internal StructureData ShallowCopy() => (StructureData)MemberwiseClone();
+        }
+
+        // Fields of material elements.
+        private MaterialData? _material;
+
+        private MaterialData MaterialDataForWrite() =>
+            _material ?? LazyInitializer.EnsureInitialized(ref _material, static () => new MaterialData());
+
+        private sealed class MaterialData
+        {
+            internal string? SerializedMaterialName;
+            internal double? SerializedMaterialTransparency;
+            internal bool? SerializedMaterialUsesRenderAppearance;
+            internal int? SerializedMaterialAssetColor;
+            internal bool HasShadingAppearance;
+
+            internal MaterialData ShallowCopy() => (MaterialData)MemberwiseClone();
+        }
+
+        // Compound structures of wall, floor, roof and ceiling types.
+        private HostTypeData? _hostType;
+
+        private HostTypeData HostTypeDataForWrite() =>
+            _hostType ?? LazyInitializer.EnsureInitialized(ref _hostType, static () => new HostTypeData());
+
+        private sealed class HostTypeData
+        {
+            internal Internal.RawCompoundStructureLayer[]? SerializedCeilingTypeLayers;
+            internal Internal.RawCompoundStructureLayer[]? SerializedHostTypeLayers;
+            internal (int Exterior, int Interior)? SerializedHostTypeShellLayers;
+            internal (int PatternId, int Color)? SerializedHostTypeCoarseFill;
+            internal int? SerializedVariableLayerIndex;
+            internal double? ValidatedCeilingTypeThicknessFeet;
+            internal string? ValidatedHostTypeLayerSetName;
+
+            internal HostTypeData ShallowCopy() => (HostTypeData)MemberwiseClone();
+        }
+
+        // Fields of families and family symbols.
+        private FamilySymbolData? _familySymbol;
+
+        private FamilySymbolData FamilySymbolDataForWrite() =>
+            _familySymbol ?? LazyInitializer.EnsureInitialized(ref _familySymbol, static () => new FamilySymbolData());
+
+        private sealed class FamilySymbolData
+        {
+            internal int? SymbolFamilyId;
+            internal bool? FamilyIsHostBased;
+            internal bool? FamilyAllowsRawHost;
+            internal GeometryData? FamilyCutGeometry;
+            internal double[]? FamilyCutClosurePlaneOrigin;
+            internal double[]? FamilyCutClosurePlaneNormal;
+            internal List<FamilyCutLoopData>? FamilyCutLoops;
+            internal int? SerializedCutLoopCount;
+            internal int? SerializedFamilySymbolFunction;
+
+            internal FamilySymbolData ShallowCopy() => (FamilySymbolData)MemberwiseClone();
+        }
+
+        // Coarse and Medium detail-level alternatives of doors, windows, columns and framing.
+        private DetailLevelData? _detailLevel;
+
+        private DetailLevelData DetailLevelDataForWrite() =>
+            _detailLevel ?? LazyInitializer.EnsureInitialized(ref _detailLevel, static () => new DetailLevelData());
+
+        private sealed class DetailLevelData
+        {
+            internal double? CoarseSurfaceArea;
+            internal bool HasMediumAlternatives;
+            internal GeometryData? MediumGeometry;
+
+            internal DetailLevelData ShallowCopy() => (DetailLevelData)MemberwiseClone();
+        }
+
+        // Fields that few elements of any kind carry: design options, datum planes, railings, site boundaries, hosts of hosts,
+        // group and family labels, light sources.
+        private RareData? _rare;
+
+        private RareData RareDataForWrite() =>
+            _rare ?? LazyInitializer.EnsureInitialized(ref _rare, static () => new RareData());
+
+        private sealed class RareData
+        {
+            internal int? NativePrimaryDesignOptionId;
+            internal int? NativeDesignOptionSetId;
+            internal string? NativeDesignOptionName;
+            internal GridPlaneData? LevelPlane;
+            internal GridPlaneData? GridPlane;
+            internal double[]? SerializedGridLevelInterval;
+            internal double? ValidatedRailingLengthFeet;
+            internal (int SurfaceId, int BoundaryElementId)? SerializedSiteBoundary;
+            internal int? SerializedHostParentId;
+            internal int[]? SerializedWallTopAttachmentTargets;
+            internal string? SerializedGroupFamilyLabel;
+            internal string? SerializedUiFamilyLabel;
+            internal GeometryData? LightSourceGeometry;
+            internal GeometryData? SerializedComputedSymbolGeometry;
+            internal List<int>? ExplicitHostIds;
+            internal List<int>? ExtraHostIds;
+            internal int[]? SerializedPhaseStatusPresentation;
+
+            internal RareData ShallowCopy() => (RareData)MemberwiseClone();
+        }
+
+        /// <summary>A copy that shares member values with this element; the caller replaces what it changes.</summary>
         internal Element ShallowCopy()
         {
             var copy = (Element)MemberwiseClone();
+            copy._drawing = _drawing?.ShallowCopy();
             if (_stairs is { } stairs) copy._stairs = stairs with { };
+            copy._wall = _wall?.ShallowCopy();
+            copy._mep = _mep?.ShallowCopy();
+            copy._space = _space?.ShallowCopy();
+            copy._typeReferences = _typeReferences?.ShallowCopy();
+            copy._curveDriver = _curveDriver?.ShallowCopy();
+            copy._familyPlacement = _familyPlacement?.ShallowCopy();
+            copy._view = _view?.ShallowCopy();
+            copy._detail = _detail?.ShallowCopy();
+            copy._planGraphics = _planGraphics?.ShallowCopy();
+            copy._structure = _structure?.ShallowCopy();
+            copy._material = _material?.ShallowCopy();
+            copy._hostType = _hostType?.ShallowCopy();
+            copy._familySymbol = _familySymbol?.ShallowCopy();
+            copy._detailLevel = _detailLevel?.ShallowCopy();
+            copy._rare = _rare?.ShallowCopy();
             return copy;
         }
 
@@ -134,38 +505,101 @@ namespace RvtIO.Model
 
         /// <summary>Start/end z of the FamInstCurveDriver drive curve (CurveDriver.m_pCrv GLine), project coordinates (feet).</summary>
         [JsonIgnore]
-        internal (double StartZ, double EndZ)? CurveDriverLineZ { get; set; }
+        internal (double StartZ, double EndZ)? CurveDriverLineZ
+        {
+            get => _curveDriver?.CurveDriverLineZ;
+            set
+            {
+                if (value != null || _curveDriver != null) (_curveDriver ??= new()).CurveDriverLineZ = value;
+            }
+        }
 
         /// <summary>The circular drive curve owned by this curve element, in internal coordinates.</summary>
-        internal LocationCurve? NativeModelArc { get; set; }
+        internal LocationCurve? NativeModelArc
+        {
+            get => _curveDriver?.NativeModelArc;
+            set
+            {
+                if (value != null || _curveDriver != null) (_curveDriver ??= new()).NativeModelArc = value;
+            }
+        }
 
         /// <summary>Unit direction of the straight drive curve (CurveDriver.m_pCrv GLine dirVec); absent for an arc driver.</summary>
         [JsonIgnore]
-        internal (double X, double Y, double Z)? CurveDriverLineDirection { get; set; }
+        internal (double X, double Y, double Z)? CurveDriverLineDirection
+        {
+            get => _curveDriver?.CurveDriverLineDirection;
+            set
+            {
+                if (value != null || _curveDriver != null) (_curveDriver ??= new()).CurveDriverLineDirection = value;
+            }
+        }
 
         /// <summary>Length of the straight drive curve (CurveDriver.m_pCrv GLine: the end-parameter span times the stored direction vector), feet.</summary>
         [JsonIgnore]
-        internal double? CurveDriverLineLength { get; set; }
+        internal double? CurveDriverLineLength
+        {
+            get => _curveDriver?.CurveDriverLineLength;
+            set
+            {
+                if (value != null || _curveDriver != null) (_curveDriver ??= new()).CurveDriverLineLength = value;
+            }
+        }
 
         /// <summary>StructuralUserData.m_copingDistance as stored (-1 when the member has no coped end).</summary>
         [JsonIgnore]
-        internal double? FramingCopingDistance { get; set; }
+        internal double? FramingCopingDistance
+        {
+            get => _familyPlacement?.FramingCopingDistance;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).FramingCopingDistance = value;
+            }
+        }
 
         /// <summary>FamInstCurveDriver.m_refLevelId as stored (-1 when the driver has no reference level of its own).</summary>
         [JsonIgnore]
-        internal int? CurveDriverRefLevelId { get; set; }
+        internal int? CurveDriverRefLevelId
+        {
+            get => _curveDriver?.CurveDriverRefLevelId;
+            set
+            {
+                if (value != null || _curveDriver != null) (_curveDriver ??= new()).CurveDriverRefLevelId = value;
+            }
+        }
 
         /// <summary>Material whose appearance came from a shading (0x09B6) payload or its shading holder.</summary>
         [JsonIgnore]
-        internal bool HasShadingAppearance { get; set; }
+        internal bool HasShadingAppearance
+        {
+            get => _material?.HasShadingAppearance ?? false;
+            set
+            {
+                if (value || _material != null) MaterialDataForWrite().HasShadingAppearance = value;
+            }
+        }
 
         /// <summary>FamilyInstance.m_instOrigin z as stored (the placement height relative to the instance's host/level).</summary>
         [JsonIgnore]
-        internal double? InstanceOriginZ { get; set; }
+        internal double? InstanceOriginZ
+        {
+            get => _familyPlacement?.InstanceOriginZ;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceOriginZ = value;
+            }
+        }
 
         /// <summary>FamilyInstance.m_refs FamilyLevelRef pair as stored: base (first) and top (second) level and offset.</summary>
         [JsonIgnore]
-        internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? FamilyLevelRefs { get; set; }
+        internal (int BaseLevel, double BaseOffset, int TopLevel, double TopOffset)? FamilyLevelRefs
+        {
+            get => _familyPlacement?.FamilyLevelRefs;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).FamilyLevelRefs = value;
+            }
+        }
 
         /// <summary>Domain-checked field rows in application order. The first row for each id also
         /// records whether to remove or restore that parameter when no row matches its final domain.</summary>
@@ -174,7 +608,14 @@ namespace RvtIO.Model
 
         /// <summary>StructCurveDriverBase.m_rotation as stored.</summary>
         [JsonIgnore]
-        internal double? CurveDriverRotation { get; set; }
+        internal double? CurveDriverRotation
+        {
+            get => _curveDriver?.CurveDriverRotation;
+            set
+            {
+                if (value != null || _curveDriver != null) (_curveDriver ??= new()).CurveDriverRotation = value;
+            }
+        }
 
         /// <summary>Element.m_createdPhaseId / m_demolishedPhaseId as stored.</summary>
         [JsonIgnore]
@@ -185,7 +626,14 @@ namespace RvtIO.Model
         /// <summary>Structural connection type ids of the two ends as stored (StructFramUserData / StructColumnUserData
         /// m_connectionType: start/base, end/top).</summary>
         [JsonIgnore]
-        internal (int First, int Second)? StructuralConnectionTypes { get; set; }
+        internal (int First, int Second)? StructuralConnectionTypes
+        {
+            get => _structure?.StructuralConnectionTypes;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().StructuralConnectionTypes = value;
+            }
+        }
 
         /// <summary>Parameter ids whose value is a bounding-box estimate (AddBboxDimensionsIfMissing).</summary>
         [JsonIgnore]
@@ -194,26 +642,58 @@ namespace RvtIO.Model
         /// <summary>The total surface (feet squared) of the solids of a door or window at the Coarse detail level; null when the
         /// element has no detail-level alternatives, so its Coarse solids are the Fine ones.</summary>
         [JsonIgnore]
-        internal double? CoarseSurfaceArea { get; set; }
+        internal double? CoarseSurfaceArea
+        {
+            get => _detailLevel?.CoarseSurfaceArea;
+            set
+            {
+                if (value != null || _detailLevel != null) DetailLevelDataForWrite().CoarseSurfaceArea = value;
+            }
+        }
 
         /// <summary>The geometry of a column has Medium detail-level alternatives that differ from the Fine solids (a tube drawn with sharp
         /// corners at the Medium level and with round ones at the Fine level); without them the Medium solids are the Fine ones.</summary>
         [JsonIgnore]
-        internal bool HasMediumAlternatives { get; set; }
+        internal bool HasMediumAlternatives
+        {
+            get => _detailLevel?.HasMediumAlternatives ?? false;
+            set
+            {
+                if (value || _detailLevel != null) DetailLevelDataForWrite().HasMediumAlternatives = value;
+            }
+        }
 
         /// <summary>The geometry of a structural framing member, column or cable tray fitting at the Medium detail level, for a view drawn at that level;
         /// null when the element has no alternatives for it, so the Medium geometry is <see cref="Geometry"/> (the Fine one).</summary>
         [JsonIgnore]
-        internal GeometryData? MediumGeometry { get; set; }
+        internal GeometryData? MediumGeometry
+        {
+            get => _detailLevel?.MediumGeometry;
+            set
+            {
+                if (value != null || _detailLevel != null) DetailLevelDataForWrite().MediumGeometry = value;
+            }
+        }
 
         /// <summary>The volume (cubic metres) and surface (square metres) of the taken solids of a column at the Medium level when it
         /// differs from the Fine one; null when the element has no alternatives or its Medium solids have no surface integrals.</summary>
         [JsonIgnore]
-        internal (double Volume, double Area)? MediumSolidTotals { get; set; }
+        internal (double Volume, double Area)? MediumSolidTotals
+        {
+            get => ((double Volume, double Area)?)_mediumSolidTotals;
+            set => _mediumSolidTotals = value;
+        }
 
         /// <summary>EnergyDataSettings.m_buildingTypeId as stored (the project's HVAC load building type).</summary>
         [JsonIgnore]
-        internal int? EnergyBuildingTypeId { get; set; }
+        internal int? EnergyBuildingTypeId
+        {
+            get => _space?.EnergyBuildingTypeId;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).EnergyBuildingTypeId = value;
+            }
+        }
 
         /// <summary>The instance's own geometry symbol (InstanceInfo m_symbolId) as stored.</summary>
         [JsonIgnore]
@@ -221,23 +701,55 @@ namespace RvtIO.Model
 
         /// <summary>Framing length regenerated into an instance symbol: StructSetbackSymFamRef.m_Length, equal at both ends.</summary>
         [JsonIgnore]
-        internal double? SymbolFramingLength { get; set; }
+        internal double? SymbolFramingLength
+        {
+            get => _familyPlacement?.SymbolFramingLength;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).SymbolFramingLength = value;
+            }
+        }
 
         /// <summary>The attachment record of a column end (AttachInfo 699): <c>IsTop</c> is m_baseOrTop = 1.</summary>
         [JsonIgnore]
-        internal (bool IsTop, double Offset, int Justification)? ColumnAttachment { get; set; }
+        internal (bool IsTop, double Offset, int Justification)? ColumnAttachment
+        {
+            get => ((bool IsTop, double Offset, int Justification)?)_columnAttachment;
+            set => _columnAttachment = value;
+        }
 
         /// <summary>FamilyInstance.m_useOffsetPos as stored: whether the instance keeps its offset when its grid moves.</summary>
         [JsonIgnore]
-        internal bool? InstanceUsesOffsetPosition { get; set; }
+        internal bool? InstanceUsesOffsetPosition
+        {
+            get => _familyPlacement?.InstanceUsesOffsetPosition;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceUsesOffsetPosition = value;
+            }
+        }
 
         /// <summary>FamilyInstance.m_instOrigin x and y as stored (project coordinates, feet).</summary>
         [JsonIgnore]
-        internal (double X, double Y)? InstanceOriginXY { get; set; }
+        internal (double X, double Y)? InstanceOriginXY
+        {
+            get => _familyPlacement?.InstanceOriginXY;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceOriginXY = value;
+            }
+        }
 
         /// <summary>FamilyInstance.m_bVertical as stored.</summary>
         [JsonIgnore]
-        internal bool? InstanceIsVertical { get; set; }
+        internal bool? InstanceIsVertical
+        {
+            get => _familyPlacement?.InstanceIsVertical;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).InstanceIsVertical = value;
+            }
+        }
 
         /// <summary>FamilyInstance.m_assocSketchPlaneId as stored.</summary>
         [JsonIgnore]
@@ -249,16 +761,37 @@ namespace RvtIO.Model
 
         /// <summary>FamilySymbol.m_familyId as stored.</summary>
         [JsonIgnore]
-        internal int? SymbolFamilyId { get; set; }
+        internal int? SymbolFamilyId
+        {
+            get => _familySymbol?.SymbolFamilyId;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().SymbolFamilyId = value;
+            }
+        }
 
         /// <summary>Family.m_bIsHostBased as stored (wall/ceiling/floor/roof-hosted family templates).</summary>
         [JsonIgnore]
-        internal bool? FamilyIsHostBased { get; set; }
+        internal bool? FamilyIsHostBased
+        {
+            get => _familySymbol?.FamilyIsHostBased;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyIsHostBased = value;
+            }
+        }
 
         /// <summary>The raw host is permitted for curtain/mullion families,
         /// curve-driven structural framing, or a nonzero Family.m_refTypeIds[0]. SketchPlane hosts are resolved separately.</summary>
         [JsonIgnore]
-        internal bool? FamilyAllowsRawHost { get; set; }
+        internal bool? FamilyAllowsRawHost
+        {
+            get => _familySymbol?.FamilyAllowsRawHost;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyAllowsRawHost = value;
+            }
+        }
 
         /// <summary>SketchPlane datum reference (PlaneRef m_datumPlaneId) as stored.</summary>
         [JsonIgnore]
@@ -267,32 +800,74 @@ namespace RvtIO.Model
         /// <summary>Complete planar boundary cache of this unique OST_Rooms owner, in
         /// project coordinates (feet). Kept out of physical geometry and public JSON.</summary>
         [JsonIgnore]
-        internal GeometryData? SerializedSpaceBoundary { get; set; }
+        internal GeometryData? SerializedSpaceBoundary
+        {
+            get => _space?.SerializedSpaceBoundary;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).SerializedSpaceBoundary = value;
+            }
+        }
 
         /// <summary>The cache of a room whose boundary also holds analytic cylinders (a round wall): the current profile body of the room is
         /// written from the face meshes of its Geometry node. Kept apart from <see cref="SerializedSpaceBoundary"/> (planar boundaries
         /// only), which the legacy profile target and the room area read.</summary>
-        internal GeometryData? SerializedCurvedSpaceBoundary { get; set; }
+        internal GeometryData? SerializedCurvedSpaceBoundary
+        {
+            get => _space?.SerializedCurvedSpaceBoundary;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).SerializedCurvedSpaceBoundary = value;
+            }
+        }
 
         /// <summary>The planar cache of a room read literally (loops of the coedges as they are, no welding, no closed-shell validation): the
         /// body of a room whose welded cache is refused or is no manifold shell. See GRepParserV2.ParseLiteralPlanarSpaceBoundary.</summary>
-        internal GeometryData? SerializedLiteralSpaceBoundary { get; set; }
+        internal GeometryData? SerializedLiteralSpaceBoundary
+        {
+            get => _space?.SerializedLiteralSpaceBoundary;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).SerializedLiteralSpaceBoundary = value;
+            }
+        }
 
         /// <summary>The outline (feet, plan coordinates) of a room or area that has no geometry block, from its circuit in the level room plan: the profile
         /// The current profile extrudes for it. Null when there is none or the circuit cannot be read exactly (see Parsing.RoomPlanBoundary).</summary>
-        internal IReadOnlyList<(double X, double Y)>? SerializedPlanBoundary { get; set; }
+        internal IReadOnlyList<(double X, double Y)>? SerializedPlanBoundary
+        {
+            get => _space?.SerializedPlanBoundary;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).SerializedPlanBoundary = value;
+            }
+        }
 
         /// <summary>The planar boundary of a room, else its curved one: what the current profile export reads.</summary>
         internal GeometryData? SerializedSpaceBoundaryCurrent => SerializedSpaceBoundary ?? SerializedCurvedSpaceBoundary;
 
         /// <summary>RoomElem.m_phaseId from a unique, validated room owner root.</summary>
         [JsonIgnore]
-        internal int? SerializedRoomPhaseId { get; set; }
+        internal int? SerializedRoomPhaseId
+        {
+            get => _space?.SerializedRoomPhaseId;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).SerializedRoomPhaseId = value;
+            }
+        }
 
         /// <summary>The area (square feet) of the circuit RoomElem.m_cachedCircuitId names in the single level room plan
         /// that holds this room, less its islands.</summary>
         [JsonIgnore]
-        internal double? SerializedRoomPlanAreaSquareFeet { get; set; }
+        internal double? SerializedRoomPlanAreaSquareFeet
+        {
+            get => _space?.SerializedRoomPlanAreaSquareFeet;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).SerializedRoomPlanAreaSquareFeet = value;
+            }
+        }
 
         /// <summary>Exact serialized Element.m_docAccess handle.</summary>
         [JsonIgnore]
@@ -303,7 +878,14 @@ namespace RvtIO.Model
         internal int? SerializedFamilyId { get; set; }
 
         [JsonIgnore]
-        internal double? ValidatedRailingLengthFeet { get; set; }
+        internal double? ValidatedRailingLengthFeet
+        {
+            get => _rare?.ValidatedRailingLengthFeet;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().ValidatedRailingLengthFeet = value;
+            }
+        }
 
         /// <summary>Exact serialized Element.m_unplacedOwnerId value.</summary>
         [JsonIgnore]
@@ -316,7 +898,14 @@ namespace RvtIO.Model
         /// <summary>Exact serialized DBView.m_viewerId value: the section annotation element of a
         /// section/elevation view, null when the reader decoded none.</summary>
         [JsonIgnore]
-        internal int? SectionViewerId { get; set; }
+        internal int? SectionViewerId
+        {
+            get => _view?.SectionViewerId;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().SectionViewerId = value;
+            }
+        }
 
         /// <summary>
         /// The id of the view that owns this element, as stored in the element's <c>m_ownerDBViewId</c>: the sheet or
@@ -332,107 +921,400 @@ namespace RvtIO.Model
         /// <summary>The plain text of a text note, decoded from the RTF string Revit stores for it; null for every other
         /// element and for a text note whose block was not decoded.</summary>
         [JsonIgnore]
-        public string? Text { get; set; }
+        public string? Text
+        {
+            get => _drawing?.Text;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).Text = value;
+            }
+        }
 
         /// <summary>The position of a text note in the coordinates of its view (feet), [x, y, z]; null when not
         /// decoded.</summary>
         [JsonIgnore]
-        public double[]? TextPosition { get; set; }
+        public double[]? TextPosition
+        {
+            get => _drawing?.TextPosition;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).TextPosition = value;
+            }
+        }
 
         /// <summary>The font size of the text note in points, when the stored RTF declares one.</summary>
         [JsonIgnore]
-        public double? TextFontSizePoints { get; set; }
+        public double? TextFontSizePoints
+        {
+            get => _drawing?.TextFontSizePoints;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).TextFontSizePoints = value;
+            }
+        }
 
         /// <summary>The view scale of a viewport (the denominator), decoded from the viewport record; null when the
         /// reader did not decode it.</summary>
         [JsonIgnore]
-        public int? ViewportScale { get; set; }
+        public int? ViewportScale
+        {
+            get => _drawing?.ViewportScale;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ViewportScale = value;
+            }
+        }
 
         /// <summary>The pixel width of an image symbol, when the reader decoded it.</summary>
         [JsonIgnore]
-        public int? ImageWidth { get; set; }
+        public int? ImageWidth
+        {
+            get => _drawing?.ImageWidth;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ImageWidth = value;
+            }
+        }
 
         /// <summary>The pixel height of an image symbol, when the reader decoded it.</summary>
         [JsonIgnore]
-        public int? ImageHeight { get; set; }
+        public int? ImageHeight
+        {
+            get => _drawing?.ImageHeight;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ImageHeight = value;
+            }
+        }
 
         /// <summary>The origin of a view's plane (feet), [x, y, z]; null when the reader did not decode it.</summary>
         [JsonIgnore]
-        public double[]? ViewOrigin { get; set; }
+        public double[]? ViewOrigin
+        {
+            get => _drawing?.ViewOrigin;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ViewOrigin = value;
+            }
+        }
 
         /// <summary>The horizontal axis of a view's plane, a unit vector; null when not decoded.</summary>
         [JsonIgnore]
-        public double[]? ViewHorizontalDirection { get; set; }
+        public double[]? ViewHorizontalDirection
+        {
+            get => _drawing?.ViewHorizontalDirection;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ViewHorizontalDirection = value;
+            }
+        }
 
         /// <summary>The vertical axis of a view's plane, a unit vector; null when not decoded.</summary>
         [JsonIgnore]
-        public double[]? ViewVerticalDirection { get; set; }
+        public double[]? ViewVerticalDirection
+        {
+            get => _drawing?.ViewVerticalDirection;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ViewVerticalDirection = value;
+            }
+        }
 
         /// <summary>The direction a view looks at, a unit vector; null when not decoded.</summary>
         [JsonIgnore]
-        public double[]? ViewDirection { get; set; }
+        public double[]? ViewDirection
+        {
+            get => _drawing?.ViewDirection;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ViewDirection = value;
+            }
+        }
 
         /// <summary>For a viewport: the element id of the view it displays; null when the reader did not decode it.</summary>
         [JsonIgnore]
-        public int? ViewportViewId { get; set; }
+        public int? ViewportViewId
+        {
+            get => _drawing?.ViewportViewId;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ViewportViewId = value;
+            }
+        }
 
         /// <summary>For a viewport: the offset of the displayed view on the sheet (feet), [x, y, z]; null when not
         /// decoded.</summary>
         [JsonIgnore]
-        public double[]? ViewportOffset { get; set; }
+        public double[]? ViewportOffset
+        {
+            get => _drawing?.ViewportOffset;
+            set
+            {
+                if (value != null || _drawing != null) (_drawing ??= new()).ViewportOffset = value;
+            }
+        }
 
         /// <summary>For a viewport: the origin of the view title's extension line on the sheet (feet), [x, y, z];
         /// null when the reader did not decode it.</summary>
         [JsonIgnore]
-        public double[]? ViewportLabelOrigin { get; set; }
+        public double[]? ViewportLabelOrigin
+        {
+            get => _view?.ViewportLabelOrigin;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().ViewportLabelOrigin = value;
+            }
+        }
 
         /// <summary>For a viewport: the length of the view title's extension line (feet); null when the reader
         /// did not decode it.</summary>
         [JsonIgnore]
-        public double? ViewportLabelLength { get; set; }
+        public double? ViewportLabelLength
+        {
+            get => _view?.ViewportLabelLength;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().ViewportLabelLength = value;
+            }
+        }
 
         /// <summary>For a view: the crop frame of its viewer (the crop region Revit prints), in view feet: the
         /// origin and the right/up axes of the view, and the crop rectangle. Null when the reader did not decode
         /// it; <see cref="ViewCropFrame.Active"/> is false when no side is active (Revit prints the whole model)
         /// or the rectangle runs past ±10000 feet.</summary>
         [JsonIgnore]
-        public ViewCropFrame? ViewCrop { get; set; }
+        public ViewCropFrame? ViewCrop
+        {
+            get => _view?.ViewCrop;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().ViewCrop = value;
+            }
+        }
 
-        internal ViewModelBounds? OrthographicModelBounds { get; set; }
-        internal bool HasSavedOrthographicProjection { get; set; }
-        internal ViewModelDisplay? OrthographicDisplay { get; set; }
-        internal ViewModelDisplay? SectionDisplay { get; set; }
-        internal ViewSolarStudy? SolarStudy { get; set; }
+        internal ViewModelBounds? OrthographicModelBounds
+        {
+            get => _view?.OrthographicModelBounds;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().OrthographicModelBounds = value;
+            }
+        }
+        internal bool HasSavedOrthographicProjection
+        {
+            get => _view?.HasSavedOrthographicProjection ?? false;
+            set
+            {
+                if (value || _view != null) ViewDataForWrite().HasSavedOrthographicProjection = value;
+            }
+        }
+        internal ViewModelDisplay? OrthographicDisplay
+        {
+            get => _view?.OrthographicDisplay;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().OrthographicDisplay = value;
+            }
+        }
+        internal ViewModelDisplay? SectionDisplay
+        {
+            get => _view?.SectionDisplay;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().SectionDisplay = value;
+            }
+        }
+        internal ViewSolarStudy? SolarStudy
+        {
+            get => _view?.SolarStudy;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().SolarStudy = value;
+            }
+        }
 
-        internal bool? ViewAnnotationCropActive { get; set; }
+        internal bool? ViewAnnotationCropActive
+        {
+            get => _view?.ViewAnnotationCropActive;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().ViewAnnotationCropActive = value;
+            }
+        }
 
         // Annotation crop offsets are in paper feet, relative to the model crop.
-        internal (double Left, double Right, double Top, double Bottom)? ViewAnnotationCrop { get; set; }
+        internal (double Left, double Right, double Top, double Bottom)? ViewAnnotationCrop
+        {
+            get => _view?.ViewAnnotationCrop;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().ViewAnnotationCrop = value;
+            }
+        }
 
-        internal (int ParentId, double[] Head, double[]? Elbow)? SectionCallout { get; set; }
-        internal (int ParentId, int TargetViewId, ViewCropFrame Boundary, double[] Head, double[]? Elbow)?
-            ReferenceCallout { get; set; }
+        internal (int ParentId, double[] Head, double[]? Elbow)? SectionCallout
+        {
+            get => _view?.SectionCallout;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().SectionCallout = value;
+            }
+        }
+        internal (int ParentId, int TargetViewId, ViewCropFrame Boundary, double[] Head, double[]? Elbow)? ReferenceCallout
+        {
+            get => _view?.ReferenceCallout;
+            set
+            {
+                if (value != null || _view != null) ViewDataForWrite().ReferenceCallout = value;
+            }
+        }
 
-        internal (double Width, double Scale, bool Mirrored)? DetailInsulation { get; set; }
-        internal Parsing.TfBlockDeserializer.BreakLineProfile? DetailBreak { get; set; }
-        internal Parsing.TfBlockDeserializer.RegionSketch? FilledRegionSketch { get; set; }
-        internal IReadOnlyList<Internal.DetailSymbolFill>? DetailSymbolFills { get; set; }
-        internal IReadOnlyList<Internal.DetailSymbolCurve>? DetailSymbolLines { get; set; }
+        internal (double Width, double Scale, bool Mirrored)? DetailInsulation
+        {
+            get => _detail?.DetailInsulation;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().DetailInsulation = value;
+            }
+        }
+        internal Parsing.TfBlockDeserializer.BreakLineProfile? DetailBreak
+        {
+            get => _detail?.DetailBreak;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().DetailBreak = value;
+            }
+        }
+        internal Parsing.TfBlockDeserializer.RegionSketch? FilledRegionSketch
+        {
+            get => _detail?.FilledRegionSketch;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().FilledRegionSketch = value;
+            }
+        }
+        internal IReadOnlyList<Internal.DetailSymbolFill>? DetailSymbolFills
+        {
+            get => _detail?.DetailSymbolFills;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().DetailSymbolFills = value;
+            }
+        }
+        internal IReadOnlyList<Internal.DetailSymbolCurve>? DetailSymbolLines
+        {
+            get => _detail?.DetailSymbolLines;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().DetailSymbolLines = value;
+            }
+        }
         /// <summary>Where the detail graphics stand, for an element whose graphics are not placed by
         /// <see cref="Transform"/>.</summary>
-        internal InstanceTransform? DetailSymbolPlacement { get; set; }
-        internal Internal.AnnotationSymbolDrawing? AnnotationSymbol { get; set; }
-        internal Internal.DeviceSymbolPlacement? DeviceSymbol { get; set; }
-        internal Internal.PlacedRepeatingDetail? RepeatingDetail { get; set; }
-        internal (int ForegroundId, int BackgroundId, int BackgroundColor, int CategoryId, bool Masking)? FilledRegionStyle { get; set; }
-        internal (double X, double Y, double Radius)? DetailCircle { get; set; }
-        internal (double Width, double Height)? ImagePaperSize { get; set; }
-        internal int? ImageHolderId { get; set; }
-        internal (double X, double Y)? RoomLegendOrigin { get; set; }
-        internal (double Width, double Height)? ColorLegendSwatch { get; set; }
-        internal (double Width, double Height)? ImageInstanceScale { get; set; }
-        internal IReadOnlyList<(double X, double Y)>? SitePropertyCurve { get; set; }
-        internal (double X, double Y)? SitePropertyArcCenter { get; set; }
+        internal InstanceTransform? DetailSymbolPlacement
+        {
+            get => _detail?.DetailSymbolPlacement;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().DetailSymbolPlacement = value;
+            }
+        }
+        internal Internal.AnnotationSymbolDrawing? AnnotationSymbol
+        {
+            get => _detail?.AnnotationSymbol;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().AnnotationSymbol = value;
+            }
+        }
+        internal Internal.DeviceSymbolPlacement? DeviceSymbol
+        {
+            get => _detail?.DeviceSymbol;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().DeviceSymbol = value;
+            }
+        }
+        internal Internal.PlacedRepeatingDetail? RepeatingDetail
+        {
+            get => _detail?.RepeatingDetail;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().RepeatingDetail = value;
+            }
+        }
+        internal (int ForegroundId, int BackgroundId, int BackgroundColor, int CategoryId, bool Masking)? FilledRegionStyle
+        {
+            get => _detail?.FilledRegionStyle;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().FilledRegionStyle = value;
+            }
+        }
+        internal (double X, double Y, double Radius)? DetailCircle
+        {
+            get => _detail?.DetailCircle;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().DetailCircle = value;
+            }
+        }
+        internal (double Width, double Height)? ImagePaperSize
+        {
+            get => _detail?.ImagePaperSize;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().ImagePaperSize = value;
+            }
+        }
+        internal int? ImageHolderId
+        {
+            get => _detail?.ImageHolderId;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().ImageHolderId = value;
+            }
+        }
+        internal (double X, double Y)? RoomLegendOrigin
+        {
+            get => _detail?.RoomLegendOrigin;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().RoomLegendOrigin = value;
+            }
+        }
+        internal (double Width, double Height)? ColorLegendSwatch
+        {
+            get => _detail?.ColorLegendSwatch;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().ColorLegendSwatch = value;
+            }
+        }
+        internal (double Width, double Height)? ImageInstanceScale
+        {
+            get => _detail?.ImageInstanceScale;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().ImageInstanceScale = value;
+            }
+        }
+        internal IReadOnlyList<(double X, double Y)>? SitePropertyCurve
+        {
+            get => _detail?.SitePropertyCurve;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().SitePropertyCurve = value;
+            }
+        }
+        internal (double X, double Y)? SitePropertyArcCenter
+        {
+            get => _detail?.SitePropertyArcCenter;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().SitePropertyArcCenter = value;
+            }
+        }
 
         /// <summary>Exact BaseRailing.m_baseRailingSymbolId stored by this occurrence.</summary>
         [JsonIgnore]
@@ -456,44 +1338,160 @@ namespace RvtIO.Model
         /// <summary>One active own computed-symbol cut with paired InstanceInfo transform;
         /// only a unique, non-inplace family with no nested instances is admitted.</summary>
         [JsonIgnore]
-        internal (int SymbolId, int HostId, double[] Transform, FamilyCutLoopData Loop)? OwnSingleFamilyCutout { get; set; }
-        internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnDoorPlanSymbols { get; set; }
-        internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnWindowPlanSymbols { get; set; }
-        internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics { get; set; }
-        internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? MechanicalPlanStrokes { get; set; }
+        internal (int SymbolId, int HostId, double[] Transform, FamilyCutLoopData Loop)? OwnSingleFamilyCutout
+        {
+            get => ((int SymbolId, int HostId, double[] Transform, FamilyCutLoopData Loop)?)_ownSingleFamilyCutout;
+            set => _ownSingleFamilyCutout = value;
+        }
+        internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnDoorPlanSymbols
+        {
+            get => _planGraphics?.OwnDoorPlanSymbols;
+            set
+            {
+                if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().OwnDoorPlanSymbols = value;
+            }
+        }
+        internal (IReadOnlyList<RvtIO.Internal.DoorPlanSymbol> Symbols, double[] Transform)? OwnWindowPlanSymbols
+        {
+            get => _planGraphics?.OwnWindowPlanSymbols;
+            set
+            {
+                if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().OwnWindowPlanSymbols = value;
+            }
+        }
+        internal RvtIO.Internal.PlanFixtureGraphics? PlacedPlanFixtureGraphics
+        {
+            get => _planGraphics?.PlacedPlanFixtureGraphics;
+            set
+            {
+                if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().PlacedPlanFixtureGraphics = value;
+            }
+        }
+        internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? MechanicalPlanStrokes
+        {
+            get => _planGraphics?.MechanicalPlanStrokes;
+            set
+            {
+                if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().MechanicalPlanStrokes = value;
+            }
+        }
         /// <summary>The one-line drawing of a conduit or cable tray (its location line) or of one of their fittings (the
         /// lines its family shows), in model feet.</summary>
-        internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? CarrierStrokes { get; set; }
+        internal IReadOnlyList<RvtIO.Internal.StyledModelLine>? CarrierStrokes
+        {
+            get => _planGraphics?.CarrierStrokes;
+            set
+            {
+                if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().CarrierStrokes = value;
+            }
+        }
         /// <summary>True for a conduit or tray and for a fitting whose family shows none of its body where it shows the
         /// lines; a junction box keeps its body and only adds the lines.</summary>
-        internal bool CarrierLinesReplaceBody { get; set; }
+        internal bool CarrierLinesReplaceBody
+        {
+            get => _planGraphics?.CarrierLinesReplaceBody == true;
+            set
+            {
+                if (value || _planGraphics != null) PlanGraphicsDataForWrite().CarrierLinesReplaceBody = value;
+            }
+        }
         /// <summary>Saved Hermite nodes: parameter, position in feet, and tangent.</summary>
-        internal double[][]? FlexDuctAxisNodes { get; set; }
-        internal RvtIO.Internal.CoarseDuctTap? MechanicalPlanTap { get; set; }
-        internal RvtIO.Internal.CoarsePipeElbow? MechanicalPlanPipeElbow { get; set; }
-        internal RvtIO.Internal.PlacedPipeFitting? PipeFitting { get; set; }
+        internal double[][]? FlexDuctAxisNodes
+        {
+            get => _planGraphics?.FlexDuctAxisNodes;
+            set
+            {
+                if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().FlexDuctAxisNodes = value;
+            }
+        }
+        internal RvtIO.Internal.CoarseDuctTap? MechanicalPlanTap
+        {
+            get => _planGraphics?.MechanicalPlanTap;
+            set
+            {
+                if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().MechanicalPlanTap = value;
+            }
+        }
+        internal RvtIO.Internal.CoarsePipeElbow? MechanicalPlanPipeElbow
+        {
+            get => _planGraphics?.MechanicalPlanPipeElbow;
+            set
+            {
+                if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().MechanicalPlanPipeElbow = value;
+            }
+        }
+        internal RvtIO.Internal.PlacedPipeFitting? PipeFitting
+        {
+            get => _planGraphics?.PipeFitting;
+            set
+            {
+                if (value != null || _planGraphics != null) PlanGraphicsDataForWrite().PipeFitting = value;
+            }
+        }
 
         /// <summary>Own phase-4 cutout instance IDs in source order, not inferred inverse hosts.</summary>
         [JsonIgnore]
-        internal IReadOnlyList<int>? OwnWallCutoutInstanceIds { get; set; }
+        internal IReadOnlyList<int>? OwnWallCutoutInstanceIds
+        {
+            get => _wall?.OwnWallCutoutInstanceIds;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).OwnWallCutoutInstanceIds = value;
+            }
+        }
 
         [JsonIgnore]
-        internal IReadOnlyList<Parsing.TfBlockDeserializer.OwnWallCutoutStep>? OwnWallCutoutSteps { get; set; }
+        internal IReadOnlyList<Parsing.TfBlockDeserializer.OwnWallCutoutStep>? OwnWallCutoutSteps
+        {
+            get => _wall?.OwnWallCutoutSteps;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).OwnWallCutoutSteps = value;
+            }
+        }
 
         [JsonIgnore]
-        internal double[][]? OwnWallAxisLine { get; set; }
+        internal double[][]? OwnWallAxisLine
+        {
+            get => _wall?.OwnWallAxisLine;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).OwnWallAxisLine = value;
+            }
+        }
 
         /// <summary>The location line of a straight own wall, bounded by its trimmed curve: start and end
         /// point, feet. Null when the side faces of the wall are not both known.</summary>
         [JsonIgnore]
-        internal double[][]? OwnWallTrimmedAxis { get; set; }
+        internal double[][]? OwnWallTrimmedAxis
+        {
+            get => _wall?.OwnWallTrimmedAxis;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).OwnWallTrimmedAxis = value;
+            }
+        }
 
         [JsonIgnore]
-        internal int? OwnWallCrossSection { get; set; }
+        internal int? OwnWallCrossSection
+        {
+            get => _wall?.OwnWallCrossSection;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).OwnWallCrossSection = value;
+            }
+        }
 
         /// <summary>Profile helper of the own wall root; null when the root is not readable or not unique.</summary>
         [JsonIgnore]
-        internal Parsing.TfBlockDeserializer.OwnWallHelperInput? OwnWallHelper { get; set; }
+        internal Parsing.TfBlockDeserializer.OwnWallHelperInput? OwnWallHelper
+        {
+            get => _wall?.OwnWallHelper;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).OwnWallHelper = value;
+            }
+        }
 
         /// <summary>Exact BaseRailing.m_stairsRailingAttrId stored by this occurrence.</summary>
         [JsonIgnore]
@@ -567,7 +1565,14 @@ namespace RvtIO.Model
         /// <summary>FamilyInstance.m_structType as stored (StructuralType: 0 non-structural, 1 beam, 2 brace, 3 column, 4 footing, 5 unknown
         /// framing); null when the walk did not read it.</summary>
         [JsonIgnore]
-        internal int? NativeStructuralType { get; set; }
+        internal int? NativeStructuralType
+        {
+            get => _familyPlacement?.NativeStructuralType;
+            set
+            {
+                if (value != null || _familyPlacement != null) (_familyPlacement ??= new()).NativeStructuralType = value;
+            }
+        }
 
         /// <summary>ElementHeader.m_designOptionId of a file with 64-bit ids; null when not decoded.</summary>
         [JsonIgnore]
@@ -576,19 +1581,47 @@ namespace RvtIO.Model
         /// <summary>PhaseFilterElem.m_phaseStatusPresentation: how a phase filter presents each element status
         /// (Revit's ElementOnPhaseStatus order; 0 = not displayed). Null for another element.</summary>
         [JsonIgnore]
-        internal int[]? SerializedPhaseStatusPresentation { get; set; }
+        internal int[]? SerializedPhaseStatusPresentation
+        {
+            get => _rare?.SerializedPhaseStatusPresentation;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().SerializedPhaseStatusPresentation = value;
+            }
+        }
 
         /// <summary>DesignOptionSet.m_mainDesignOption of a design option set (class 1080): the primary option; null when not decoded.</summary>
         [JsonIgnore]
-        internal int? NativePrimaryDesignOptionId { get; set; }
+        internal int? NativePrimaryDesignOptionId
+        {
+            get => _rare?.NativePrimaryDesignOptionId;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().NativePrimaryDesignOptionId = value;
+            }
+        }
 
         /// <summary>DesignOption.m_DesignOptionSetId of a design option (class 1074); null when not decoded.</summary>
         [JsonIgnore]
-        internal int? NativeDesignOptionSetId { get; set; }
+        internal int? NativeDesignOptionSetId
+        {
+            get => _rare?.NativeDesignOptionSetId;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().NativeDesignOptionSetId = value;
+            }
+        }
 
         /// <summary>DesignOption.m_strName or DesignOptionSet.m_strName; null when not decoded.</summary>
         [JsonIgnore]
-        internal string? NativeDesignOptionName { get; set; }
+        internal string? NativeDesignOptionName
+        {
+            get => _rare?.NativeDesignOptionName;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().NativeDesignOptionName = value;
+            }
+        }
 
         /// <summary>Whether the root class derives from Symbol, by the class schema of a file with 64-bit ids; null for the other files.</summary>
         [JsonIgnore]
@@ -601,17 +1634,59 @@ namespace RvtIO.Model
 
         /// <summary>The bars of a reinforcement element (Rebar, RebarInSystem), null for every other element.</summary>
         [JsonIgnore]
-        internal Parsing.RebarBars? RebarBars { get; set; }
-        internal Parsing.PlanWire? PlanWire { get; set; }
-        internal Parsing.ElectricalCircuit? ElectricalCircuit { get; set; }
-        internal IReadOnlyList<Parsing.MatchlineSegment>? Matchline { get; set; }
+        internal Parsing.RebarBars? RebarBars
+        {
+            get => _structure?.RebarBars;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().RebarBars = value;
+            }
+        }
+        internal Parsing.PlanWire? PlanWire
+        {
+            get => _detail?.PlanWire;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().PlanWire = value;
+            }
+        }
+        internal Parsing.ElectricalCircuit? ElectricalCircuit
+        {
+            get => _detail?.ElectricalCircuit;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().ElectricalCircuit = value;
+            }
+        }
+        internal IReadOnlyList<Parsing.MatchlineSegment>? Matchline
+        {
+            get => _detail?.Matchline;
+            set
+            {
+                if (value != null || _detail != null) DetailDataForWrite().Matchline = value;
+            }
+        }
 
         [JsonIgnore]
-        internal Parsing.AreaSketchPlane? AreaReinforcementPlane { get; set; }
+        internal Parsing.AreaSketchPlane? AreaReinforcementPlane
+        {
+            get => _structure?.AreaReinforcementPlane;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().AreaReinforcementPlane = value;
+            }
+        }
 
         /// <summary>The type and the beams of a beam system (JoistSystem), null for every other element.</summary>
         [JsonIgnore]
-        internal Parsing.JoistSystemData? JoistSystem { get; set; }
+        internal Parsing.JoistSystemData? JoistSystem
+        {
+            get => _structure?.JoistSystem;
+            set
+            {
+                if (value != null || _structure != null) StructureDataForWrite().JoistSystem = value;
+            }
+        }
 
         /// <summary>For a file with a <see cref="NativeRootClassName"/>: that class followed by its base classes in the file's schema.</summary>
         [JsonIgnore]
@@ -696,70 +1771,182 @@ namespace RvtIO.Model
 
         /// <summary>Material.m_name from this material's own single MaterialElem root.</summary>
         [JsonIgnore]
-        internal string? SerializedMaterialName { get; set; }
+        internal string? SerializedMaterialName
+        {
+            get => _material?.SerializedMaterialName;
+            set
+            {
+                if (value != null || _material != null) MaterialDataForWrite().SerializedMaterialName = value;
+            }
+        }
 
         /// <summary>The transparency of the material as the file stores it (a float fraction, 0.975 where the Revit parameter
         /// is the integer percent 97); null when the block did not give it.</summary>
         [JsonIgnore]
-        internal double? SerializedMaterialTransparency { get; set; }
+        internal double? SerializedMaterialTransparency
+        {
+            get => _material?.SerializedMaterialTransparency;
+            set
+            {
+                if (value != null || _material != null) MaterialDataForWrite().SerializedMaterialTransparency = value;
+            }
+        }
 
         /// <summary>Whether the material uses the appearance asset in place of its stored shading colour.</summary>
         [JsonIgnore]
-        internal bool? SerializedMaterialUsesRenderAppearance { get; set; }
+        internal bool? SerializedMaterialUsesRenderAppearance
+        {
+            get => _material?.SerializedMaterialUsesRenderAppearance;
+            set
+            {
+                if (value != null || _material != null) MaterialDataForWrite().SerializedMaterialUsesRenderAppearance = value;
+            }
+        }
 
         /// <summary>The colour (Revit 0x00BBGGRR) of the material's appearance asset, the one a Realistic view draws; null when the
         /// asset holds no plain colour (a texture, or an asset the file does not store).</summary>
         [JsonIgnore]
-        internal int? SerializedMaterialAssetColor { get; set; }
+        internal int? SerializedMaterialAssetColor
+        {
+            get => _material?.SerializedMaterialAssetColor;
+            set
+            {
+                if (value != null || _material != null) MaterialDataForWrite().SerializedMaterialAssetColor = value;
+            }
+        }
 
         /// <summary>The lowest and highest elevation (feet) at which a Grid is shown in plan views
         /// (the V envelope of its DatumPlane surface).</summary>
         [JsonIgnore]
-        internal double[]? SerializedGridLevelInterval { get; set; }
+        internal double[]? SerializedGridLevelInterval
+        {
+            get => _rare?.SerializedGridLevelInterval;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().SerializedGridLevelInterval = value;
+            }
+        }
 
         /// <summary>Ordered layers of this CompoundCeilingType's own CompoundStructure,
         /// from its single exact class-646 root.</summary>
         [JsonIgnore]
-        internal Internal.RawCompoundStructureLayer[]? SerializedCeilingTypeLayers { get; set; }
+        internal Internal.RawCompoundStructureLayer[]? SerializedCeilingTypeLayers
+        {
+            get => _hostType?.SerializedCeilingTypeLayers;
+            set
+            {
+                if (value != null || _hostType != null) HostTypeDataForWrite().SerializedCeilingTypeLayers = value;
+            }
+        }
 
         /// <summary>Own ordered HostObjAttr CompoundStructure layer field records, separate from
         /// legacy public Layers so source cannot change geometry or material contents.</summary>
         [JsonIgnore]
-        internal Internal.RawCompoundStructureLayer[]? SerializedHostTypeLayers { get; set; }
-        internal (int Exterior, int Interior)? SerializedHostTypeShellLayers { get; set; }
+        internal Internal.RawCompoundStructureLayer[]? SerializedHostTypeLayers
+        {
+            get => _hostType?.SerializedHostTypeLayers;
+            set
+            {
+                if (value != null || _hostType != null) HostTypeDataForWrite().SerializedHostTypeLayers = value;
+            }
+        }
+        internal (int Exterior, int Interior)? SerializedHostTypeShellLayers
+        {
+            get => _hostType?.SerializedHostTypeShellLayers;
+            set
+            {
+                if (value != null || _hostType != null) HostTypeDataForWrite().SerializedHostTypeShellLayers = value;
+            }
+        }
 
         /// <summary>Fill pattern element id and colour (BGR) the wall type's cut is drawn with in a
         /// coarse-detail view, from the single exact BasicWallType's compound structure.</summary>
         [JsonIgnore]
-        internal (int PatternId, int Color)? SerializedHostTypeCoarseFill { get; set; }
+        internal (int PatternId, int Color)? SerializedHostTypeCoarseFill
+        {
+            get => _hostType?.SerializedHostTypeCoarseFill;
+            set
+            {
+                if (value != null || _hostType != null) HostTypeDataForWrite().SerializedHostTypeCoarseFill = value;
+            }
+        }
 
         /// <summary>Index of the layer of variable thickness a roof or floor type names in its compound structure.</summary>
         [JsonIgnore]
-        internal int? SerializedVariableLayerIndex { get; set; }
+        internal int? SerializedVariableLayerIndex
+        {
+            get => _hostType?.SerializedVariableLayerIndex;
+            set
+            {
+                if (value != null || _hostType != null) HostTypeDataForWrite().SerializedVariableLayerIndex = value;
+            }
+        }
 
         /// <summary>Own thick CompoundCeilingType's original getter result, in internal feet.
         /// Only the validated null-vertical-structure branch; not a public parameter override.</summary>
         [JsonIgnore]
-        internal double? ValidatedCeilingTypeThicknessFeet { get; set; }
+        internal double? ValidatedCeilingTypeThicknessFeet
+        {
+            get => _hostType?.ValidatedCeilingTypeThicknessFeet;
+            set
+            {
+                if (value != null || _hostType != null) HostTypeDataForWrite().ValidatedCeilingTypeThicknessFeet = value;
+            }
+        }
 
         /// <summary>Own basic-wall type getter, bound through the exact occurrence type link.
         /// Separate from legacy Layers and propagated parameters; internal feet.</summary>
         [JsonIgnore]
-        internal double? ValidatedWallTypeThicknessFeet { get; set; }
+        internal double? ValidatedWallTypeThicknessFeet
+        {
+            get => _wall?.ValidatedWallTypeThicknessFeet;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).ValidatedWallTypeThicknessFeet = value;
+            }
+        }
 
         // Kept separate until the writer has completed the host/void contract.
         [JsonIgnore]
-        internal GeometryData? OwnPrimaryPlanarBody { get; set; }
+        internal GeometryData? OwnPrimaryPlanarBody
+        {
+            get => _wall?.OwnPrimaryPlanarBody;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).OwnPrimaryPlanarBody = value;
+            }
+        }
 
         [System.Text.Json.Serialization.JsonIgnore]
-        internal double[]? OwnWallSide0NormalCurrent { get; set; }
+        internal double[]? OwnWallSide0NormalCurrent
+        {
+            get => _wall?.OwnWallSide0NormalCurrent;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).OwnWallSide0NormalCurrent = value;
+            }
+        }
 
         [System.Text.Json.Serialization.JsonIgnore]
-        internal GeometryData? OwnCurrentCutPairBodyCurrent { get; set; }
+        internal GeometryData? OwnCurrentCutPairBodyCurrent
+        {
+            get => _wall?.OwnCurrentCutPairBodyCurrent;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).OwnCurrentCutPairBodyCurrent = value;
+            }
+        }
 
         /// <summary>VWall.m_isFlipped read from the wall's own native record; null when not decoded.</summary>
         [JsonIgnore]
-        internal bool? SerializedWallFlipped { get; set; }
+        internal bool? SerializedWallFlipped
+        {
+            get => _wall?.SerializedWallFlipped;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedWallFlipped = value;
+            }
+        }
 
         /// <summary>GroupMembership.m_groupId of the element: the model group instance it belongs to.</summary>
         [JsonIgnore]
@@ -767,15 +1954,33 @@ namespace RvtIO.Model
 
         /// <summary>FamInstDesignPropertyManager.m_idRoom of a family instance: the room it is in.</summary>
         [JsonIgnore]
-        internal int? SerializedRoomId { get; set; }
+        internal int? SerializedRoomId
+        {
+            get => _space?.SerializedRoomId;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).SerializedRoomId = value;
+            }
+        }
 
         /// <summary>AreaMeasureElem.m_areaElemName and m_areaElemDescription of an area scheme.</summary>
         [JsonIgnore]
-        internal (string Name, string Description)? SerializedAreaScheme { get; set; }
+        internal (string Name, string Description)? SerializedAreaScheme
+        {
+            get => ((string Name, string Description)?)_serializedAreaScheme;
+            set => _serializedAreaScheme = value;
+        }
 
         /// <summary>RoomElem.m_bIsLocationless: the room or area is not placed in a plan.</summary>
         [JsonIgnore]
-        internal bool? SerializedRoomIsLocationless { get; set; }
+        internal bool? SerializedRoomIsLocationless
+        {
+            get => _space?.SerializedRoomIsLocationless;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).SerializedRoomIsLocationless = value;
+            }
+        }
 
         /// <summary>True for the defining (template) instance of a group type and for its members: they are stored
         /// in the file but are not elements of the model.</summary>
@@ -784,12 +1989,26 @@ namespace RvtIO.Model
 
         /// <summary>The localized "Model Group" family label of a model group instance.</summary>
         [JsonIgnore]
-        internal string? SerializedGroupFamilyLabel { get; set; }
+        internal string? SerializedGroupFamilyLabel
+        {
+            get => _rare?.SerializedGroupFamilyLabel;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().SerializedGroupFamilyLabel = value;
+            }
+        }
 
         /// <summary>The family label Revit puts before the name of a level ("Level") or a topography surface
         /// ("Surface") in its "Family:Type" names, in the locale of the system family names.</summary>
         [JsonIgnore]
-        internal string? SerializedUiFamilyLabel { get; set; }
+        internal string? SerializedUiFamilyLabel
+        {
+            get => _rare?.SerializedUiFamilyLabel;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().SerializedUiFamilyLabel = value;
+            }
+        }
 
         /// <summary>StairsType.m_minTreadWidthOnInsideBoundary in feet (own stairs type root).</summary>
         [JsonIgnore]
@@ -811,24 +2030,52 @@ namespace RvtIO.Model
         /// piping (2382) connector calculation direction and its system type (null when the domains are mixed
         /// or the connector objects do not match the calculations one to one).</summary>
         [JsonIgnore]
-        internal IReadOnlyList<(int Index, int Direction, int SystemType)>? SerializedMepConnectors { get; set; }
+        internal IReadOnlyList<(int Index, int Direction, int SystemType)>? SerializedMepConnectors
+        {
+            get => _mep?.SerializedMepConnectors;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).SerializedMepConnectors = value;
+            }
+        }
 
         /// <summary>Every connector of the element in stored order: Connector.m_nIndex, the stored flow direction
         /// (SegmentConnectorCalculation.m_eDirection, 0 when none) and Connector.m_arrRefs, the connected
         /// (element id, connector index, connection type) entries. The element's own other connectors are among them.</summary>
         [JsonIgnore]
-        internal IReadOnlyList<(int Index, int Direction, IReadOnlyList<(int Id, int Index, int Type)> Refs)>? SerializedConnectorGraph { get; set; }
+        internal IReadOnlyList<(int Index, int Direction, IReadOnlyList<(int Id, int Index, int Type)> Refs)>? SerializedConnectorGraph
+        {
+            get => _mep?.SerializedConnectorGraph;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).SerializedConnectorGraph = value;
+            }
+        }
 
         /// <summary>The MEP system element each connector of <see cref="SerializedConnectorGraph"/> belongs to, in the
         /// same order (the connector's m_idSystem from the segment calculation of a curve or the hvac/piping
         /// calculation of a family instance; 0 or negative for none).</summary>
         [JsonIgnore]
-        internal IReadOnlyList<int>? SerializedConnectorSystems { get; set; }
+        internal IReadOnlyList<int>? SerializedConnectorSystems
+        {
+            get => _mep?.SerializedConnectorSystems;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).SerializedConnectorSystems = value;
+            }
+        }
 
         /// <summary>The mode of each connector of <see cref="SerializedConnectorGraph"/>, in the same order; null when the walk of
         /// the file does not know the mode (Revit 2022 layout).</summary>
         [JsonIgnore]
-        internal IReadOnlyList<int>? SerializedConnectorModes { get; set; }
+        internal IReadOnlyList<int>? SerializedConnectorModes
+        {
+            get => _mep?.SerializedConnectorModes;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).SerializedConnectorModes = value;
+            }
+        }
 
         /// <summary>The vertical extent (feet) of a Grid's finite surface: the interval of levels the grid belongs to.
         /// Null for a grid whose surface was not decoded.</summary>
@@ -842,37 +2089,93 @@ namespace RvtIO.Model
         /// <summary>MEPCurve.m_idSystemType, the system type an MEP curve (duct, flex duct, pipe) stores itself, also when it
         /// belongs to no system (its System Type parameter is then -1); null when the element stores none.</summary>
         [JsonIgnore]
-        internal int? SerializedCurveSystemTypeId { get; set; }
+        internal int? SerializedCurveSystemTypeId
+        {
+            get => _mep?.SerializedCurveSystemTypeId;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).SerializedCurveSystemTypeId = value;
+            }
+        }
 
         /// <summary>ZoneElement.m_bDefault of an HVAC zone (whether it is the default zone); null for other elements.</summary>
         [JsonIgnore]
-        internal bool? SerializedZoneIsDefault { get; set; }
+        internal bool? SerializedZoneIsDefault
+        {
+            get => _space?.SerializedZoneIsDefault;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).SerializedZoneIsDefault = value;
+            }
+        }
 
         /// <summary>RoomElem.m_zoneElementId of a space: the HVAC zone it belongs to; null when it belongs to none.</summary>
         [JsonIgnore]
-        internal int? SerializedSpaceZoneId { get; set; }
+        internal int? SerializedSpaceZoneId
+        {
+            get => _space?.SerializedSpaceZoneId;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).SerializedSpaceZoneId = value;
+            }
+        }
 
         /// <summary>RbsSystem.m_strName and m_typeId of an MEP system element (piping or duct system); null for other elements.</summary>
         [JsonIgnore]
-        internal (string Name, int TypeId)? SerializedMepSystem { get; set; }
+        internal (string Name, int TypeId)? SerializedMepSystem
+        {
+            get => _mep?.SerializedMepSystem;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).SerializedMepSystem = value;
+            }
+        }
 
         /// <summary>The base equipment (panel) of an electrical circuit, from its connector manager; null for other elements and for a circuit with none.</summary>
         [JsonIgnore]
-        internal int? SerializedCircuitBaseEquipmentId { get; set; }
+        internal int? SerializedCircuitBaseEquipmentId
+        {
+            get => _mep?.SerializedCircuitBaseEquipmentId;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).SerializedCircuitBaseEquipmentId = value;
+            }
+        }
 
         /// <summary>Own SymbolInfo type name with the original localized system family,
         /// used for LayerSet metadata and IFC floor/ceiling Type.Name; the name remains
         /// separate from the public Name/FamilyName projection.</summary>
         [JsonIgnore]
-        internal string? ValidatedHostTypeLayerSetName { get; set; }
+        internal string? ValidatedHostTypeLayerSetName
+        {
+            get => _hostType?.ValidatedHostTypeLayerSetName;
+            set
+            {
+                if (value != null || _hostType != null) HostTypeDataForWrite().ValidatedHostTypeLayerSetName = value;
+            }
+        }
 
         /// <summary>Whether the wall's own root carries a top attachment
         /// (JoinToRoofGStep with m_baseOrTop = 1); null when unvalidated.</summary>
         [JsonIgnore]
-        internal bool? SerializedWallJoinedToTop { get; set; }
+        internal bool? SerializedWallJoinedToTop
+        {
+            get => _wall?.SerializedWallJoinedToTop;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedWallJoinedToTop = value;
+            }
+        }
 
         /// <summary>Targets from this wall's verified native top-attachment geometry steps.</summary>
-        internal int[]? SerializedWallTopAttachmentTargets { get; set; }
+        internal int[]? SerializedWallTopAttachmentTargets
+        {
+            get => _rare?.SerializedWallTopAttachmentTargets;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().SerializedWallTopAttachmentTargets = value;
+            }
+        }
 
         /// <summary>The export id of the element: its episode GUID with the last
         /// 32 bits XORed with the original element id (Global/History and Global/ElemTable);
@@ -888,17 +2191,38 @@ namespace RvtIO.Model
         /// <summary>Own wall/floor/ceiling type link, validated against one unique
         /// materialized type's exact root and category. Never a public type guess.</summary>
         [JsonIgnore]
-        internal int? SerializedSystemTypeId { get; set; }
+        internal int? SerializedSystemTypeId
+        {
+            get => _typeReferences?.SerializedSystemTypeId;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).SerializedSystemTypeId = value;
+            }
+        }
 
         /// <summary>Exact own native root class of that wall/floor/ceiling type.
         /// Kept independently of localization and the public TypeId normalization.</summary>
         [JsonIgnore]
-        internal ushort? SerializedSystemTypeClassId { get; set; }
+        internal ushort? SerializedSystemTypeClassId
+        {
+            get => _typeReferences?.SerializedSystemTypeClassId;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).SerializedSystemTypeClassId = value;
+            }
+        }
 
         /// <summary>Control joins of the wall's own driver: per end (0 start, 1 end) the joined
         /// element and its joined end; null when the wall block is not read exactly.</summary>
         [JsonIgnore]
-        internal IReadOnlyList<Parsing.TfBlockDeserializer.WallEndJoin>? SerializedWallEndJoins { get; set; }
+        internal IReadOnlyList<Parsing.TfBlockDeserializer.WallEndJoin>? SerializedWallEndJoins
+        {
+            get => _wall?.SerializedWallEndJoins;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedWallEndJoins = value;
+            }
+        }
 
         /// <summary>Exact StairsElement.m_actualNumberOfRisers occurrence value.</summary>
         [JsonIgnore]
@@ -927,14 +2251,28 @@ namespace RvtIO.Model
         /// <summary>Exact WallType.m_function serialized by this element's own
         /// NewCurtainWallType root block (0=Interior, 1=Exterior, ...).</summary>
         [JsonIgnore]
-        internal int? SerializedCurtainWallFunction { get; set; }
+        internal int? SerializedCurtainWallFunction
+        {
+            get => _wall?.SerializedCurtainWallFunction;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedCurtainWallFunction = value;
+            }
+        }
 
         /// <summary>FUNCTION_PARAM stored by this FamilySymbol's own FamilyParams prefix (the first
         /// matching NamedParam, its separate integer member), accepted only for a unique root block
         /// and a value from 0 to 5. A symbol without such a record has no value here, which is not
         /// validation that the parameter is absent.</summary>
         [JsonIgnore]
-        internal int? SerializedFamilySymbolFunction { get; set; }
+        internal int? SerializedFamilySymbolFunction
+        {
+            get => _familySymbol?.SerializedFamilySymbolFunction;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().SerializedFamilySymbolFunction = value;
+            }
+        }
 
         /// <summary>Ids of the built-in parameters the element stores in its own parameter value sets
         /// (double, integer, text and element id containers) and as negative NamedParams. Exactly
@@ -967,12 +2305,25 @@ namespace RvtIO.Model
 
         /// <summary>Values of the schema fields the parameter-list rules read (<see cref="RvtIO.Parsing.TfBlockDeserializer.ListFactFieldKeys"/>),
         /// keyed Declaring:Name; a field the record did not hold is absent.</summary>
-        internal Dictionary<string, int>? NativeListFields { get; set; }
+        internal NativeListFieldValues? NativeListFields
+        {
+            get => _nativeListFields is { } stored ? NativeListFieldValues.FromStored(stored) : null;
+            set => _nativeListFields = value?.Stored;
+        }
+
+        private long[]? _nativeListFields;
 
         /// <summary>Values of the schema fields the room of a family instance is found from
         /// (<see cref="RvtIO.Parsing.TfBlockDeserializer.RoomRuleFieldKeys"/>), keyed Declaring:Name; a field the record did not hold is
         /// absent.</summary>
-        internal Dictionary<string, double>? NativeRoomFields { get; set; }
+        internal Dictionary<string, double>? NativeRoomFields
+        {
+            get => _space?.NativeRoomFields;
+            set
+            {
+                if (value != null || _space != null) (_space ??= new()).NativeRoomFields = value;
+            }
+        }
 
         /// <summary>Tf class tag of the element's record (the class the record is an instance of, by its schema name); null when the
         /// record was not walked.</summary>
@@ -987,16 +2338,37 @@ namespace RvtIO.Model
         /// <summary>Own unique NewCurtainWallType SymbolInfo name, not a mark or an
         /// occurrence-name fallback. Kept separate from public identity/name fields.</summary>
         [JsonIgnore]
-        internal string? SerializedCurtainWallTypeName { get; set; }
+        internal string? SerializedCurtainWallTypeName
+        {
+            get => _wall?.SerializedCurtainWallTypeName;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedCurtainWallTypeName = value;
+            }
+        }
 
         /// <summary>Own unique BasicWallType SymbolInfo name, independent of public name fallbacks.</summary>
         [JsonIgnore]
-        internal string? SerializedBasicWallTypeName { get; set; }
+        internal string? SerializedBasicWallTypeName
+        {
+            get => _wall?.SerializedBasicWallTypeName;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedBasicWallTypeName = value;
+            }
+        }
 
         /// <summary>Own unique StackedWallType root. Such a type's placed parent wall is
         /// a container, not a separate IFC wall product; its component walls remain sources.</summary>
         [JsonIgnore]
-        internal bool IsSerializedStackedWallType { get; set; }
+        internal bool IsSerializedStackedWallType
+        {
+            get => _wall?.IsSerializedStackedWallType ?? false;
+            set
+            {
+                if (value || _wall != null) (_wall ??= new()).IsSerializedStackedWallType = value;
+            }
+        }
 
         /// <summary>Element name (first useful string found near this element in the binary stream).</summary>
         public string? Name { get; set; }
@@ -1007,49 +2379,105 @@ namespace RvtIO.Model
         /// block. This is isolated from <see cref="Name"/>: it may override only floor/slab-
         /// opening Reference properties, never IFC identity fields.</summary>
         [JsonIgnore]
-        internal string? ValidatedFloorTypeReferenceName { get; set; }
+        internal string? ValidatedFloorTypeReferenceName
+        {
+            get => _typeReferences?.ValidatedFloorTypeReferenceName;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).ValidatedFloorTypeReferenceName = value;
+            }
+        }
 
         /// <summary>The own name of the floor type (its unique HostObjAttr root, validated), set when no Reference parameter
         /// decides the floor Reference. The current IFC profile prefers it to <see cref="ValidatedFloorTypeReferenceName"/>, which
         /// ends in a text parameter of a type that carries some.</summary>
         [JsonIgnore]
-        internal string? ValidatedFloorOwnTypeName { get; set; }
+        internal string? ValidatedFloorOwnTypeName
+        {
+            get => _typeReferences?.ValidatedFloorOwnTypeName;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).ValidatedFloorOwnTypeName = value;
+            }
+        }
 
         /// <summary>True when <see cref="ValidatedFloorTypeReferenceName"/> came from an
         /// explicit instance/type Reference parameter rather than the terminal type name.
         /// Such a value can create the main product Pset even when the parsed element name
         /// is missing.</summary>
         [JsonIgnore]
-        internal bool ValidatedFloorTypeReferenceIsExplicit { get; set; }
+        internal bool ValidatedFloorTypeReferenceIsExplicit
+        {
+            get => _typeReferences?.ValidatedFloorTypeReferenceIsExplicit ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedFloorTypeReferenceIsExplicit = value;
+            }
+        }
 
         /// <summary>An exact floor/type relationship was validated, but a higher-priority
         /// Reference parameter could not be reproduced deterministically. Lower-priority
         /// name source must not leak past that parameter.</summary>
         [JsonIgnore]
-        internal bool ValidatedFloorTypeReferenceIsBlocked { get; set; }
+        internal bool ValidatedFloorTypeReferenceIsBlocked
+        {
+            get => _typeReferences?.ValidatedFloorTypeReferenceIsBlocked ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedFloorTypeReferenceIsBlocked = value;
+            }
+        }
 
         /// <summary>Exact Ceiling.m_ceilingAttributesId carried from this occurrence's
         /// own class-642 root block after owner, class, uniqueness and category validation.
         /// It is isolated from the public type graph and must never rewrite
         /// <see cref="TypeId"/> or type-related parameters.</summary>
         [JsonIgnore]
-        internal int? SerializedCeilingTypeId { get; set; }
+        internal int? SerializedCeilingTypeId
+        {
+            get => _typeReferences?.SerializedCeilingTypeId;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).SerializedCeilingTypeId = value;
+            }
+        }
 
         /// <summary>Exact ceiling QTO Reference source reached through
         /// <see cref="SerializedCeilingTypeId"/>. It is isolated from product identity,
         /// public names, the structural type graph and material resolution.</summary>
         [JsonIgnore]
-        internal string? ValidatedCeilingTypeReferenceName { get; set; }
+        internal string? ValidatedCeilingTypeReferenceName
+        {
+            get => _typeReferences?.ValidatedCeilingTypeReferenceName;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).ValidatedCeilingTypeReferenceName = value;
+            }
+        }
 
         /// <summary>True when the validated ceiling Reference came from an explicit
         /// instance/serialized-type parameter rather than terminal type-name source.</summary>
         [JsonIgnore]
-        internal bool ValidatedCeilingTypeReferenceIsExplicit { get; set; }
+        internal bool ValidatedCeilingTypeReferenceIsExplicit
+        {
+            get => _typeReferences?.ValidatedCeilingTypeReferenceIsExplicit ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedCeilingTypeReferenceIsExplicit = value;
+            }
+        }
 
         /// <summary>The exact ceiling relationship was validated, but a higher-priority
         /// Reference parameter could not be reproduced deterministically.</summary>
         [JsonIgnore]
-        internal bool ValidatedCeilingTypeReferenceIsBlocked { get; set; }
+        internal bool ValidatedCeilingTypeReferenceIsBlocked
+        {
+            get => _typeReferences?.ValidatedCeilingTypeReferenceIsBlocked ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedCeilingTypeReferenceIsBlocked = value;
+            }
+        }
 
         /// <summary>Exact window Reference source reached through the instance's own
         /// directly-decoded FamilyInstance.m_masterSymbolId (never the general TypeId/
@@ -1060,19 +2488,40 @@ namespace RvtIO.Model
         /// from <see cref="Name"/>: it may override only Pset_QuantityTakeOff/Pset_WindowCommon
         /// Reference, never IFC identity fields.</summary>
         [JsonIgnore]
-        internal string? ValidatedWindowTypeReferenceName { get; set; }
+        internal string? ValidatedWindowTypeReferenceName
+        {
+            get => _typeReferences?.ValidatedWindowTypeReferenceName;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).ValidatedWindowTypeReferenceName = value;
+            }
+        }
 
         /// <summary>True when <see cref="ValidatedWindowTypeReferenceName"/> came from an
         /// explicit instance/type Reference parameter rather than the resolved symbol's
         /// name-table terminal name.</summary>
         [JsonIgnore]
-        internal bool ValidatedWindowTypeReferenceIsExplicit { get; set; }
+        internal bool ValidatedWindowTypeReferenceIsExplicit
+        {
+            get => _typeReferences?.ValidatedWindowTypeReferenceIsExplicit ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedWindowTypeReferenceIsExplicit = value;
+            }
+        }
 
         /// <summary>An exact window/symbol relationship was validated, but a higher-priority
         /// Reference parameter could not be reproduced deterministically. Lower-priority
         /// name-table source must not leak past that parameter.</summary>
         [JsonIgnore]
-        internal bool ValidatedWindowTypeReferenceIsBlocked { get; set; }
+        internal bool ValidatedWindowTypeReferenceIsBlocked
+        {
+            get => _typeReferences?.ValidatedWindowTypeReferenceIsBlocked ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedWindowTypeReferenceIsBlocked = value;
+            }
+        }
 
         /// <summary>Exact IfcBuildingElementProxy Reference source, same mechanism and
         /// precedence as <see cref="ValidatedWindowTypeReferenceName"/> - the instance's own
@@ -1085,42 +2534,112 @@ namespace RvtIO.Model
         /// Isolated from <see cref="Name"/>: it may override only Pset_QuantityTakeOff/
         /// Pset_BuildingElementProxyCommon Reference, never IFC identity fields.</summary>
         [JsonIgnore]
-        internal string? ValidatedProxyTypeReferenceName { get; set; }
+        internal string? ValidatedProxyTypeReferenceName
+        {
+            get => _typeReferences?.ValidatedProxyTypeReferenceName;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).ValidatedProxyTypeReferenceName = value;
+            }
+        }
 
         /// <summary>True when <see cref="ValidatedProxyTypeReferenceName"/> came from an
         /// explicit instance/type Reference parameter rather than the resolved symbol's
         /// name-table terminal name.</summary>
         [JsonIgnore]
-        internal bool ValidatedProxyTypeReferenceIsExplicit { get; set; }
+        internal bool ValidatedProxyTypeReferenceIsExplicit
+        {
+            get => _typeReferences?.ValidatedProxyTypeReferenceIsExplicit ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedProxyTypeReferenceIsExplicit = value;
+            }
+        }
 
         /// <summary>An exact proxy/symbol relationship was validated, but a higher-priority
         /// Reference parameter could not be reproduced deterministically. Lower-priority
         /// name-table source must not leak past that parameter.</summary>
         [JsonIgnore]
-        internal bool ValidatedProxyTypeReferenceIsBlocked { get; set; }
+        internal bool ValidatedProxyTypeReferenceIsBlocked
+        {
+            get => _typeReferences?.ValidatedProxyTypeReferenceIsBlocked ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedProxyTypeReferenceIsBlocked = value;
+            }
+        }
 
         /// <summary>Own FamilyInstance -> FamilySymbol -> SymbolInfo validation, confined to
         /// distribution-flow QTO/Common Reference. Never changes product/type identity.</summary>
         [JsonIgnore]
-        internal string? ValidatedDistributionTypeReferenceName { get; set; }
+        internal string? ValidatedDistributionTypeReferenceName
+        {
+            get => _typeReferences?.ValidatedDistributionTypeReferenceName;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).ValidatedDistributionTypeReferenceName = value;
+            }
+        }
         [JsonIgnore]
-        internal bool ValidatedDistributionTypeReferenceIsExplicit { get; set; }
+        internal bool ValidatedDistributionTypeReferenceIsExplicit
+        {
+            get => _typeReferences?.ValidatedDistributionTypeReferenceIsExplicit ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedDistributionTypeReferenceIsExplicit = value;
+            }
+        }
         [JsonIgnore]
-        internal bool ValidatedDistributionTypeReferenceIsBlocked { get; set; }
+        internal bool ValidatedDistributionTypeReferenceIsBlocked
+        {
+            get => _typeReferences?.ValidatedDistributionTypeReferenceIsBlocked ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedDistributionTypeReferenceIsBlocked = value;
+            }
+        }
 
         /// <summary>Own RoofAttributes/StairsRailingAttr name for QTO Reference only.</summary>
         [JsonIgnore]
-        internal string? ValidatedRoofOrRailingTypeReferenceName { get; set; }
+        internal string? ValidatedRoofOrRailingTypeReferenceName
+        {
+            get => _typeReferences?.ValidatedRoofOrRailingTypeReferenceName;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).ValidatedRoofOrRailingTypeReferenceName = value;
+            }
+        }
         [JsonIgnore]
-        internal bool ValidatedRoofOrRailingTypeReferenceIsExplicit { get; set; }
+        internal bool ValidatedRoofOrRailingTypeReferenceIsExplicit
+        {
+            get => _typeReferences?.ValidatedRoofOrRailingTypeReferenceIsExplicit ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedRoofOrRailingTypeReferenceIsExplicit = value;
+            }
+        }
         [JsonIgnore]
-        internal bool ValidatedRoofOrRailingTypeReferenceIsBlocked { get; set; }
+        internal bool ValidatedRoofOrRailingTypeReferenceIsBlocked
+        {
+            get => _typeReferences?.ValidatedRoofOrRailingTypeReferenceIsBlocked ?? false;
+            set
+            {
+                if (value || _typeReferences != null) (_typeReferences ??= new()).ValidatedRoofOrRailingTypeReferenceIsBlocked = value;
+            }
+        }
 
         /// <summary>Localized system family name of THIS type element (Revit's own resource
         /// string for its exact root class). Set only on type elements; occurrences read it
         /// through their type link. Never derived from names or marks.</summary>
         [JsonIgnore]
-        internal string? ValidatedSystemFamilyName { get; set; }
+        internal string? ValidatedSystemFamilyName
+        {
+            get => _typeReferences?.ValidatedSystemFamilyName;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).ValidatedSystemFamilyName = value;
+            }
+        }
 
         /// <summary>THIS stair component type's own SymbolInfo name, independent of
         /// the public Name/TypeId propagation. Never a borrowed level or occurrence name.</summary>
@@ -1134,29 +2653,64 @@ namespace RvtIO.Model
         /// <summary>THIS CorniceAttr type's own SymbolInfo name. Never a borrowed
         /// public Name; used only with its original system family for IFC type naming.</summary>
         [JsonIgnore]
-        internal string? ValidatedCorniceTypeName { get; set; }
+        internal string? ValidatedCorniceTypeName
+        {
+            get => _typeReferences?.ValidatedCorniceTypeName;
+            set
+            {
+                if (value != null || _typeReferences != null) (_typeReferences ??= new()).ValidatedCorniceTypeName = value;
+            }
+        }
 
         /// <summary>THIS circular duct type's own SymbolInfo name, independent of
         /// general Name propagation; used only for IFC type-object naming.</summary>
         [JsonIgnore]
-        internal string? ValidatedDuctTypeName { get; set; }
+        internal string? ValidatedDuctTypeName
+        {
+            get => _mep?.ValidatedDuctTypeName;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).ValidatedDuctTypeName = value;
+            }
+        }
 
         /// <summary>THIS pipe, flex pipe, pipe insulation or cable tray type's own SymbolInfo name; the name table can hold a
         /// different string for these types.</summary>
         [JsonIgnore]
-        internal string? ValidatedMepTypeName { get; set; }
+        internal string? ValidatedMepTypeName
+        {
+            get => _mep?.ValidatedMepTypeName;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).ValidatedMepTypeName = value;
+            }
+        }
 
         /// <summary>Localized system family name of THIS pipe, flex pipe, pipe insulation or cable tray type. Kept apart
         /// from <see cref="ValidatedSystemFamilyName"/>: only the current profile naming reads it (the legacy profile has no such
         /// products).</summary>
         [JsonIgnore]
-        internal string? ValidatedMepFamilyName { get; set; }
+        internal string? ValidatedMepFamilyName
+        {
+            get => _mep?.ValidatedMepFamilyName;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).ValidatedMepFamilyName = value;
+            }
+        }
 
         /// <summary>The type of THIS MEP curve occurrence (pipe, flex pipe, pipe insulation, duct, cable tray) read
         /// from its own RbsCurve.m_idType and checked against the type's exact root class. The general
         /// FamilyTypeId can name another element's symbol for these occurrences.</summary>
         [JsonIgnore]
-        internal int? SerializedMepCurveTypeId { get; set; }
+        internal int? SerializedMepCurveTypeId
+        {
+            get => _mep?.SerializedMepCurveTypeId;
+            set
+            {
+                if (value != null || _mep != null) (_mep ??= new()).SerializedMepCurveTypeId = value;
+            }
+        }
 
         /// <summary>Exact FamilyInstance.m_masterSymbolId decoded for THIS occurrence
         /// (schema field presence, not an identity/name value). Set only when the native
@@ -1200,8 +2754,303 @@ namespace RvtIO.Model
         /// <summary>BuiltInCategory name (e.g. "OST_Walls").</summary>
         public string? Category { get; set; }
 
+        private List<Parameter>? _parameters = new();
+        private IReadOnlyList<Parameter>? _storedParameters;
+
         /// <summary>The parameters of the element.</summary>
-        public List<Parameter> Parameters { get; set; } = new();
+        public List<Parameter> Parameters
+        {
+            get
+            {
+                if (_parameters == null && _storedParameters != null)
+                    // The archived list is no ICollection, so ToList would grow the list one parameter at a time.
+                    _parameters = _storedParameters is IArchivedParameters archived
+                        ? archived.CopyToList() : _storedParameters.ToList();
+                return _parameters!;
+            }
+            set
+            {
+                _parameters = value;
+                _storedParameters = null;
+            }
+        }
+
+        internal IReadOnlyList<Parameter> ReadParameters => _parameters ?? _storedParameters!;
+
+        internal void RemovePresentPositiveParameterIds(HashSet<int> ids)
+        {
+            if (_parameters == null && _storedParameters is IArchivedParameters archived)
+                archived.RemovePresentPositiveParameterIds(ids);
+            else
+                foreach (var parameter in ReadParameters)
+                    if (parameter.Id > 0 && ids.Remove(parameter.Id) && ids.Count == 0) break;
+        }
+
+        internal int FamilyNameReferenceId
+        {
+            get
+            {
+                if (_parameters == null && _storedParameters is IArchivedParameters archived)
+                    return archived.FamilyNameReferenceId;
+                foreach (var parameter in ReadParameters)
+                    if (parameter.Id == (int)BuiltIns.BuiltInParameter.ELEM_FAMILY_PARAM)
+                        return parameter.Value is int id && id > 0 ? id : 0;
+                return 0;
+            }
+        }
+
+        internal struct ParameterNameFacts
+        {
+            private double elevation;
+            private bool hasElevation;
+            internal bool HasElevationParameter { get; private set; }
+            internal bool IsStoredLevel { get; private set; }
+            internal bool HasUnnamedDefinition { get; private set; }
+            internal readonly double? FirstElevation => hasElevation ? elevation : null;
+
+            internal bool Observe(Parameter parameter)
+            {
+                if (parameter.Id == -1012107 && parameter.Value is (int)BuiltIns.BuiltInCategory.OST_Levels)
+                    IsStoredLevel = true;
+                if (parameter.Id == (int)BuiltIns.BuiltInParameter.LEVEL_ELEV && !HasElevationParameter)
+                {
+                    HasElevationParameter = true;
+                    if (parameter.Value is double value)
+                    {
+                        elevation = value;
+                        hasElevation = true;
+                    }
+                }
+                if (parameter.Id <= 0 || !string.IsNullOrEmpty(parameter.DefinitionName)) return false;
+                HasUnnamedDefinition = true;
+                return true;
+            }
+        }
+
+        internal ParameterNameFacts? ArchivedParameterNameFacts =>
+            _parameters == null && _storedParameters is IArchivedParameters archived ? archived.NameFacts : null;
+
+        internal enum ProductParameter
+        {
+            PhaseCreated = (int)BuiltIns.BuiltInParameter.PHASE_CREATED,
+            ExportToIfc = (int)BuiltIns.BuiltInParameter.IFC_EXPORT_ELEMENT,
+            ExportTypeToIfc = (int)BuiltIns.BuiltInParameter.IFC_EXPORT_ELEMENT_TYPE,
+        }
+
+        internal readonly record struct ProductParameterValues(int? PhaseCreated, int? ExportToIfc, int? ExportTypeToIfc);
+
+        internal int? FirstProductParameterInteger(ProductParameter parameter)
+        {
+            if (_parameters == null && _storedParameters is IArchivedParameters archived)
+            {
+                var values = archived.ProductParameters;
+                return parameter switch
+                {
+                    ProductParameter.PhaseCreated => values.PhaseCreated,
+                    ProductParameter.ExportToIfc => values.ExportToIfc,
+                    ProductParameter.ExportTypeToIfc => values.ExportTypeToIfc,
+                    _ => throw new ArgumentOutOfRangeException(nameof(parameter)),
+                };
+            }
+            foreach (var value in ReadParameters)
+                if (value.Id == (int)parameter) return value.Value as int?;
+            return null;
+        }
+
+        internal readonly record struct ArchivedPhaseParameter(int Index, int? ElementId)
+        {
+            internal bool IsPresent => Index >= 0;
+        }
+
+        internal readonly record struct TypeParameterReference(int IndexPlusOne, int TargetId)
+        {
+            internal bool IsPresent => IndexPlusOne > 0;
+            internal int Index => IndexPlusOne - 1;
+
+            internal static TypeParameterReference Read(Parameter parameter, int index) =>
+                new(index + 1, parameter.Value is int id ? id : 0);
+        }
+
+        internal TypeParameterReference ReadTypeParameterReference(BuiltIns.BuiltInParameter id)
+        {
+            if (_parameters == null && _storedParameters is IArchivedParameters archived)
+                return archived.ReadTypeParameterReference(id);
+            int index = 0;
+            foreach (var parameter in ReadParameters)
+            {
+                if (parameter.Id == (int)id) return TypeParameterReference.Read(parameter, index);
+                index++;
+            }
+            return default;
+        }
+
+        internal readonly record struct WorksetParameter(int Index, int? Value, bool HasStoredInteger)
+        {
+            internal static WorksetParameter Absent => new(-1, null, false);
+
+            internal static WorksetParameter Read(Parameter parameter, int index)
+                => new(index, parameter.Value is int value ? value : null, parameter.StorageType == StorageType.Integer
+                    && !parameter.HasNoRevitValue && !parameter.HasResolvedZeroElementId);
+        }
+
+        internal interface IArchivedParameters : IReadOnlyList<Parameter>
+        {
+            void RemovePresentPositiveParameterIds(HashSet<int> ids);
+            int FamilyNameReferenceId { get; }
+            ParameterNameFacts NameFacts { get; }
+            int FamilyTypeId { get; }
+            int FamilyAndTypeReferenceId { get; }
+            int? FirstBuiltInTypeParameterValue { get; }
+            TypeParameterReference ReadTypeParameterReference(BuiltIns.BuiltInParameter id);
+            int FirstTypeVote { get; }
+            Parameter.ZeroReferenceKinds ZeroReferences { get; }
+            int FirstPositiveCreatedPhase { get; }
+            ArchivedPhaseParameter CreatedPhase { get; }
+            ArchivedPhaseParameter DemolishedPhase { get; }
+            WorksetParameter Workset { get; }
+            bool HasHostQuantityPlaceholder { get; }
+            bool HasFreeHostParameter { get; }
+            bool NeedsValueFinalization { get; }
+            LocalParameterRules LocalRules { get; }
+            ProductParameterValues ProductParameters { get; }
+            void ApplyMainModelDesignOptionName();
+            void ApplyCategoryAndFamilyDefaults(int? category, List<Parameter> additions);
+            void ApplyEditedByDefault(string user);
+            void AppendWorkset(int value);
+            bool TryReplacePhase(bool created, int value);
+            /// <summary>A new list of the parameters, copied from the decoded page in one step.</summary>
+            List<Parameter> CopyToList();
+        }
+
+        [Flags]
+        internal enum LocalParameterRules : byte
+        {
+            None = 0,
+            WallBaseConstraint = 1,
+            UnresolvedCreatedPhase = 2,
+            WallStructuralUsage = 4,
+            ScheduleLevel = 8,
+            PanelDimensions = 16,
+            UnresolvedSymbolId = 32,
+            MissingForgeId = 64,
+            ForgePlaceholder = 128,
+        }
+
+        internal bool CanSkipArchivedLocalRule(LocalParameterRules rule) =>
+            _parameters == null && _storedParameters is IArchivedParameters archived && (archived.LocalRules & rule) == 0;
+
+        internal int? FirstBuiltInTypeParameterValue
+        {
+            get
+            {
+                if (_parameters == null && _storedParameters is IArchivedParameters archived)
+                    return archived.FirstBuiltInTypeParameterValue;
+                foreach (var parameter in ReadParameters)
+                    if (parameter.Id == (int)BuiltIns.BuiltInParameter.ELEM_TYPE_PARAM)
+                        return parameter.Value as int?;
+                return null;
+            }
+        }
+
+        // The type vote considers all three built-in IDs in parameter order and ignores small IDs.
+        internal int FirstTypeVote
+        {
+            get
+            {
+                if (_parameters == null && _storedParameters is IArchivedParameters archived)
+                    return archived.FirstTypeVote;
+                foreach (var parameter in ReadParameters)
+                    if (parameter.Id is -1002050 or -1002052 or -1002000 && parameter.Value is int id && id > 1000)
+                        return id;
+                return -1;
+            }
+        }
+
+        internal bool TryGetArchivedPhases(out ArchivedPhaseParameter created, out ArchivedPhaseParameter demolished)
+        {
+            if (_parameters == null && _storedParameters is IArchivedParameters archived)
+            {
+                created = archived.CreatedPhase;
+                demolished = archived.DemolishedPhase;
+                return true;
+            }
+
+            created = demolished = default;
+            return false;
+        }
+
+        internal bool TryReplaceArchivedPhase(bool created, int value) =>
+            _parameters == null && _storedParameters is IArchivedParameters archived && archived.TryReplacePhase(created, value);
+
+        internal bool TryApplyArchivedEditedBy(string user)
+        {
+            if (_parameters != null || _storedParameters is not IArchivedParameters archived) return false;
+            archived.ApplyEditedByDefault(user);
+            return true;
+        }
+
+        internal bool TryAppendArchivedWorkset(int value)
+        {
+            if (_parameters != null || _storedParameters is not IArchivedParameters archived) return false;
+            archived.AppendWorkset(value);
+            return true;
+        }
+
+        internal WorksetParameter? ArchivedWorkset =>
+            _parameters == null && _storedParameters is IArchivedParameters archived ? archived.Workset : null;
+
+        internal int FirstPositiveCreatedPhase
+        {
+            get
+            {
+                if (_parameters == null && _storedParameters is IArchivedParameters archived)
+                    return archived.FirstPositiveCreatedPhase;
+                foreach (var parameter in ReadParameters)
+                    if (parameter.Id == -1012100 && parameter.Value is int phase && phase > 0) return phase;
+                return -1;
+            }
+        }
+
+        internal bool HasHostQuantityPlaceholder =>
+            _parameters == null && _storedParameters is IArchivedParameters archived
+                ? archived.HasHostQuantityPlaceholder
+                : ReadParameters.Any(Parameter.IsHostQuantityPlaceholder);
+
+        internal bool HasFreeHostParameter =>
+            _parameters == null && _storedParameters is IArchivedParameters archived
+                ? archived.HasFreeHostParameter
+                : ReadParameters.Any(parameter => parameter.Id == (int)BuiltIns.BuiltInParameter.INSTANCE_FREE_HOST_PARAM);
+
+        internal bool CanSkipArchivedValueFinalization =>
+            _parameters == null && _storedParameters is IArchivedParameters { NeedsValueFinalization: false };
+
+        internal Parameter.ZeroReferenceKinds? ArchivedZeroReferences =>
+            _parameters == null && _storedParameters is IArchivedParameters archived ? archived.ZeroReferences : null;
+
+        internal bool TryApplyArchivedMainModelDesignOptionName()
+        {
+            if (_parameters != null || _storedParameters is not IArchivedParameters archived) return false;
+            archived.ApplyMainModelDesignOptionName();
+            return true;
+        }
+
+        internal bool TryApplyArchivedCategoryAndFamilyDefaults(List<Parameter> additions)
+        {
+            if (_parameters != null || _storedParameters is not IArchivedParameters archived) return false;
+            archived.ApplyCategoryAndFamilyDefaults(CategoryId, additions);
+            return true;
+        }
+
+        internal void ArchiveParameters(Func<List<Parameter>, IReadOnlyList<Parameter>?, IReadOnlyList<Parameter>?> store)
+        {
+            if (_parameters == null) return;
+            var archived = _parameters.Count == 0 ? Array.Empty<Parameter>() : store(_parameters, _storedParameters);
+            _storedParameters = archived;
+            if (archived != null)
+            {
+                _parameters = null;
+            }
+        }
 
         /// <summary>The axis-aligned outline the element header stores: [minX, minY, minZ, maxX, maxY, maxZ] in Revit internal
         /// units (feet, project coordinates) - the box the application reports. Null when the header stores no outline; the
@@ -1219,13 +3068,32 @@ namespace RvtIO.Model
         /// reports an outline for a roof that only holds curtain panels). Everything that reads the box of an element in the IFC export reads this one.</summary>
         internal double[]? DecodedBox => BoundingBoxIsHeaderOutline ? Geometry?.BoundingBox : BoundingBox;
 
+        private string? _uniqueId;
+        private bool _uniqueIdFromExportId;
+
         /// <summary>
         /// Revit UniqueId: the creation episode GUID followed by the original element ID in hexadecimal (at least eight
         /// digits). Both are read from the element's history in the document's element table. Null when the
         /// file holds no history for the element (for example an element found only in a stream), since its UniqueId cannot
         /// be known then.
         /// </summary>
-        public string? UniqueId { get; set; }
+        public string? UniqueId
+        {
+            get => _uniqueIdFromExportId
+                ? Parsing.ElementExportIds.UniqueIdFromExportId(SerializedExportId!.Value, (ulong)OriginalElementId!.Value)
+                : _uniqueId;
+            set
+            {
+                _uniqueIdFromExportId = false;
+                _uniqueId = value;
+            }
+        }
+
+        internal void DeferUniqueId()
+        {
+            _uniqueId = null;
+            _uniqueIdFromExportId = true;
+        }
 
         /// <summary>Fully decoded public Extensible Storage entities owned by this element, when available.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -1248,10 +3116,39 @@ namespace RvtIO.Model
 
         /// <summary>WallType.m_function from a unique validated own BasicWallType root.</summary>
         [JsonIgnore]
-        internal int? SerializedBasicWallTypeFunction { get; set; }
+        internal int? SerializedBasicWallTypeFunction
+        {
+            get => _wall?.SerializedBasicWallTypeFunction;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedBasicWallTypeFunction = value;
+            }
+        }
 
         /// <summary>IDs of directly referenced elements.</summary>
-        public List<int>? References { get; set; }
+        public List<int>? References
+        {
+            get
+            {
+                if (_references != null && _references is not List<int>)
+                    _references = _references.ToList();
+                return (List<int>?)_references;
+            }
+            set => _references = value;
+        }
+
+        private IReadOnlyList<int>? _references;
+        internal IReadOnlyList<int>? ReadReferences => _references;
+
+        internal void SetReferences(IEnumerable<int> references, bool editable) =>
+            _references = editable ? references.ToList() : references.ToArray();
+
+        internal void ArchiveReferences(Func<int[], IReadOnlyList<int>> store)
+        {
+            // Short arrays already take less space than an index into scratch.
+            if (_references is int[] { Length: > 32 } values)
+                _references = store(values);
+        }
 
         /// <summary>Strings found near referenced elements, grouped by their TypeId.</summary>
         public Dictionary<string, List<string>>? RefStrings { get; set; }
@@ -1261,25 +3158,60 @@ namespace RvtIO.Model
 
         /// <summary>Exact FamilySymbol complex-cut BRep in family-local coordinates.</summary>
         [JsonIgnore]
-        internal GeometryData? FamilyCutGeometry { get; set; }
+        internal GeometryData? FamilyCutGeometry
+        {
+            get => _familySymbol?.FamilyCutGeometry;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyCutGeometry = value;
+            }
+        }
 
         /// <summary>Dummy-host closure plane used to substitute the real host thickness.</summary>
         [JsonIgnore]
-        internal double[]? FamilyCutClosurePlaneOrigin { get; set; }
+        internal double[]? FamilyCutClosurePlaneOrigin
+        {
+            get => _familySymbol?.FamilyCutClosurePlaneOrigin;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyCutClosurePlaneOrigin = value;
+            }
+        }
 
         [JsonIgnore]
-        internal double[]? FamilyCutClosurePlaneNormal { get; set; }
+        internal double[]? FamilyCutClosurePlaneNormal
+        {
+            get => _familySymbol?.FamilyCutClosurePlaneNormal;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyCutClosurePlaneNormal = value;
+            }
+        }
 
         /// <summary>Exact InsertableObj.m_pCutLoops profiles and their serialized cut
         /// directions from the FamilySymbol block, in family-local coordinates.</summary>
         [JsonIgnore]
-        internal List<FamilyCutLoopData>? FamilyCutLoops { get; set; }
+        internal List<FamilyCutLoopData>? FamilyCutLoops
+        {
+            get => _familySymbol?.FamilyCutLoops;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().FamilyCutLoops = value;
+            }
+        }
 
         /// <summary>Number of InsertableObj.m_pCutLoops entries of a FamilySymbol, whether or
         /// not they decode: Revit can cut a wall out with the instance's profile
         /// only when there is one.</summary>
         [JsonIgnore]
-        internal int? SerializedCutLoopCount { get; set; }
+        internal int? SerializedCutLoopCount
+        {
+            get => _familySymbol?.SerializedCutLoopCount;
+            set
+            {
+                if (value != null || _familySymbol != null) FamilySymbolDataForWrite().SerializedCutLoopCount = value;
+            }
+        }
 
         /// <summary>Elements recorded by this host's serialized cut-out geometry steps.</summary>
         [JsonIgnore]
@@ -1297,11 +3229,25 @@ namespace RvtIO.Model
 
         /// <summary>For a grid: its datum plane.</summary>
         [JsonIgnore]
-        internal GridPlaneData? GridPlane { get; set; }
+        internal GridPlaneData? GridPlane
+        {
+            get => _rare?.GridPlane;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().GridPlane = value;
+            }
+        }
 
         /// <summary>For a level: its datum plane (envelope, origin, X / Y vectors, feet).</summary>
         [JsonIgnore]
-        internal GridPlaneData? LevelPlane { get; set; }
+        internal GridPlaneData? LevelPlane
+        {
+            get => _rare?.LevelPlane;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().LevelPlane = value;
+            }
+        }
 
         /// <summary>CompoundStructure layers (wall/floor/ceiling types). Each layer has thickness, function, material.</summary>
         public List<MaterialLayer>? Layers { get; set; }
@@ -1332,7 +3278,14 @@ namespace RvtIO.Model
         /// </summary>
         public int? SerializedHostId { get; set; }
 
-        internal (int SurfaceId, int BoundaryElementId)? SerializedSiteBoundary { get; set; }
+        internal (int SurfaceId, int BoundaryElementId)? SerializedSiteBoundary
+        {
+            get => _rare?.SerializedSiteBoundary;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().SerializedSiteBoundary = value;
+            }
+        }
 
         /// <summary>
         /// The workset ID of the element as returned by Autodesk.Revit.DB.Element.WorksetId.
@@ -1344,40 +3297,89 @@ namespace RvtIO.Model
         /// <summary>Own direct CurtainCellFamRef/MullionFamRef membership, distinct from
         /// the host which this instance can cut. Attached only from a unique native root.</summary>
         [JsonIgnore]
-        internal int? SerializedCurtainHostId { get; set; }
+        internal int? SerializedCurtainHostId
+        {
+            get => _wall?.SerializedCurtainHostId;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedCurtainHostId = value;
+            }
+        }
 
         /// <summary>The geometry of an instance whose own Faces are all unfilled (a void or cut helper, see
         /// <see cref="ProductRules.HasOnlyUnfilledFaces"/>) while its computed symbol has filled ones: the symbol's geometry placed by the
         /// instance's own transform, with that symbol as its one mapped instance. The current profile exports such an instance with the body of the
         /// symbol (for example louvers whose own geometry is the box they fill). Null for any other element.</summary>
         [JsonIgnore]
-        internal GeometryData? SerializedComputedSymbolGeometry { get; set; }
+        internal GeometryData? SerializedComputedSymbolGeometry
+        {
+            get => _rare?.SerializedComputedSymbolGeometry;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().SerializedComputedSymbolGeometry = value;
+            }
+        }
 
         /// <summary>The solids of the Light Source of the element, alone (Revit's exporter writes the Light Source subcategory of a
         /// lighting fixture family as part of the body): closed shells made of faces whose graphics style has the category
         /// OST_LightingFixtureSource. The current profile exports the element with them appended to a copy of its full
         /// <see cref="Geometry"/> (see IfcExporter.UseLightSourceGeometryCurrent); null when the element has none.</summary>
         [JsonIgnore]
-        internal GeometryData? LightSourceGeometry { get; set; }
+        internal GeometryData? LightSourceGeometry
+        {
+            get => _rare?.LightSourceGeometry;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().LightSourceGeometry = value;
+            }
+        }
 
         /// <summary>The panels of a curtain wall in the order its CurtainGrid stores them (m_panelIds, the grids of its
         /// drivers one after the other): the order they are exported in. Null for any other element and for a wall whose
         /// root did not decode exactly.</summary>
         [JsonIgnore]
-        internal int[]? SerializedCurtainPanelOrder { get; set; }
+        internal int[]? SerializedCurtainPanelOrder
+        {
+            get => _wall?.SerializedCurtainPanelOrder;
+            set
+            {
+                if (value != null || _wall != null) (_wall ??= new()).SerializedCurtainPanelOrder = value;
+            }
+        }
 
         /// <summary>Exact host-of-host m_hostId reached through this element's own
         /// serialized m_hostId and the raw NativeParams record of that direct host.
         /// Unlike <see cref="HostId"/>, this remains available when the intermediary
         /// host has no materialized <see cref="Element"/>.</summary>
         [JsonIgnore]
-        internal int? SerializedHostParentId { get; set; }
+        internal int? SerializedHostParentId
+        {
+            get => _rare?.SerializedHostParentId;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().SerializedHostParentId = value;
+            }
+        }
 
         /// <summary>Additional hosts stored by InsertableInst.m_extraHostIds.</summary>
-        public List<int>? ExtraHostIds { get; set; }
+        public List<int>? ExtraHostIds
+        {
+            get => _rare?.ExtraHostIds;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().ExtraHostIds = value;
+            }
+        }
 
         /// <summary>Explicit hosts stored by InsertableInst.m_explicitHostIds.</summary>
-        public List<int>? ExplicitHostIds { get; set; }
+        public List<int>? ExplicitHostIds
+        {
+            get => _rare?.ExplicitHostIds;
+            set
+            {
+                if (value != null || _rare != null) RareDataForWrite().ExplicitHostIds = value;
+            }
+        }
 
         /// <summary>Owning nested FamilyInstance stored by FamilyInstance.m_superInstanceId.</summary>
         public int? SuperInstanceId { get; set; }
@@ -1394,7 +3396,7 @@ namespace RvtIO.Model
         /// </summary>
         public Parameter? LookupParameter(string name)
         {
-            foreach (var p in Parameters)
+            foreach (var p in ReadParameters)
                 if (p.DefinitionName == name) return p;
             return null;
         }
@@ -1405,7 +3407,7 @@ namespace RvtIO.Model
         public Parameter? LookupParameter(BuiltIns.BuiltInParameter bip)
         {
             int bipId = (int)bip;
-            foreach (var p in Parameters)
+            foreach (var p in ReadParameters)
                 if (p.DefinitionId == bipId) return p;
             return null;
         }
@@ -1416,7 +3418,7 @@ namespace RvtIO.Model
         public IReadOnlyList<Parameter> GetParameters(string name)
         {
             var result = new List<Parameter>();
-            foreach (var p in Parameters)
+            foreach (var p in ReadParameters)
                 if (p.DefinitionName == name) result.Add(p);
             return result;
         }
@@ -1426,17 +3428,22 @@ namespace RvtIO.Model
         /// Returns -1 if no type reference found.
         /// </summary>
         [JsonIgnore]
-        public int FamilyTypeId
+        public int FamilyTypeId => GetTypeReferenceId(includeFamilyAndType: false);
+
+        internal int GetTypeReferenceId(bool includeFamilyAndType)
         {
-            get
-            {
-                foreach (var p in Parameters)
-                {
-                    if (p.DefinitionName is "ELEM_TYPE_PARAM" && p.Value is int id && id > 0)
-                        return id;
-                }
-                return -1;
-            }
+            if (_parameters == null && _storedParameters is IArchivedParameters archived)
+                return includeFamilyAndType ? archived.FamilyAndTypeReferenceId : archived.FamilyTypeId;
+            return FindTypeReferenceId(ReadParameters, includeFamilyAndType);
+        }
+
+        internal static int FindTypeReferenceId(IReadOnlyList<Parameter> parameters, bool includeFamilyAndType)
+        {
+            foreach (var parameter in parameters)
+                if (parameter.Value is int id && id > 0 && (parameter.DefinitionName is "ELEM_TYPE_PARAM"
+                    || includeFamilyAndType && parameter.DefinitionName is "ELEM_FAMILY_AND_TYPE_PARAM"))
+                    return id;
+            return -1;
         }
 
         /// <summary>

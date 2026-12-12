@@ -16,7 +16,7 @@ public partial class IfcExporter
     private static bool OthersCurrentLoopsIntersectThemselves(OthersCurrentFace face)
     {
         if (face.Regions.Any(region => region.MeshArcs is { Count: > 0 })) return false;
-        IEnumerable<IReadOnlyList<double[]>> rings = face.Regions[0].SourceLoops is { Count: > 0 } sourceLoops
+        IEnumerable<IReadOnlyList<double[]>> rings = face.FirstRegion.SourceLoops is { Count: > 0 } sourceLoops
             ? sourceLoops
             : face.Regions.SelectMany(region => new[] { region.OuterVertices }.Concat(region.InnerVertices ?? []))
                 .Where(ring => ring != null).Select(ring => (IReadOnlyList<double[]>)ring!);
@@ -130,7 +130,7 @@ public partial class IfcExporter
     {
         if (axis[0] != 0 || axis[1] != 0 || axis[2] != 1) return false;
         if (lower.Regions.Any(item => item.MeshArcs is { Count: > 0 })) return false;
-        IReadOnlyList<double[]>? ring = lower.Regions[0].FirstSourceLoop ?? lower.Regions[0].OuterVertices;
+        IReadOnlyList<double[]>? ring = lower.FirstRegion.FirstSourceLoop ?? lower.FirstRegion.OuterVertices;
         if (ring is not { Count: >= 3 }) return false;
         var vertices = new List<double[]>();
         foreach (var point in ring)
@@ -144,12 +144,15 @@ public partial class IfcExporter
     /// <summary>A serialized solid whose Edge records do not close it but whose polygons are an exact closed shell: its volume
     /// is computed and it is written as a Brep, not as the IfcFaceBasedSurfaceModel of a body without volume. Only the
     /// faces of the solid are judged, and all of them must be in orientable closed components.</summary>
-    internal static bool IsExactClosedDespiteOpenTopologyCurrent(GeometryData geo, GeoBrepSolid solid, bool preserveValidatedPlanarFaces)
+    internal static bool IsExactClosedDespiteOpenTopologyCurrent(GeometryData geo, GeoBrepSolid solid, bool preserveValidatedPlanarFaces) =>
+        IsExactClosedDespiteOpenTopologyCurrent(geo.SnapshotFaces(), solid, preserveValidatedPlanarFaces);
+
+    private static bool IsExactClosedDespiteOpenTopologyCurrent(IReadOnlyList<GeoFace> faces, GeoBrepSolid solid, bool preserveValidatedPlanarFaces)
     {
-        var indices = solid.FaceIndices.Distinct().Where(index => (uint)index < geo.Faces.Count).Order().ToList();
+        var indices = solid.FaceIndices.Distinct().Where(index => (uint)index < faces.Count).Order().ToList();
         if (indices.Count < 4) return false;
-        var components = GetExactFaceComponents(geo.Faces, indices);
+        var components = GetExactFaceComponents(faces, indices);
         return components.Count > 0 && components.Sum(component => component.Count) == indices.Count
-            && components.All(component => TryOrientExactFacetedShell(geo.Faces, component, out _, triangulateNonPlanarFaces: !preserveValidatedPlanarFaces));
+            && components.All(component => TryOrientExactFacetedShell(faces, component, out _, triangulateNonPlanarFaces: !preserveValidatedPlanarFaces));
     }
 }

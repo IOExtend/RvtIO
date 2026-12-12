@@ -22,19 +22,23 @@ internal static class ProductRules
     /// <summary>Whether every decoded Face of the element lacks <see cref="FaceFillFlag"/>. The current IFC profile writes no such instance:
     /// an instance whose own geometry is null is not exported (for example the floor-hosted family
     /// "Assignment - Rectangular opening (floor)"). Faces whose flags are not known (placed from a nested symbol) count as filled.</summary>
-    internal static bool HasOnlyUnfilledFaces(Element element) =>
-        element.Geometry?.FacesOnDemand is { } left ? left.Count > 0 && left.OnlyUnfilled
-        : element.Geometry?.Faces is { Count: > 0 } faces
-            && faces.All(face => face.GInfoFlags is uint flags && (flags & FaceFillFlag) == 0);
+    internal static bool HasOnlyUnfilledFaces(Element element) => element.Geometry?.HasOnlyUnfilledFaces == true;
+
+    internal static bool IsGeometryPreviewCategory(int category) =>
+        (BuiltInCategory)category is BuiltInCategory.OST_Walls or BuiltInCategory.OST_Floors or BuiltInCategory.OST_Roofs
+            or BuiltInCategory.OST_StructuralColumns or BuiltInCategory.OST_StructuralFraming;
+
+    internal static bool IsUnfilledFace(GeoFace face) =>
+        face.GInfoFlags is uint flags && (flags & FaceFillFlag) == 0;
 
     /// <summary>Whether the element names its created phase (PHASE_CREATED) in its own record graph. Preview and type records
     /// inherit the parameter during parameter propagation without referencing that phase.</summary>
     internal static bool HasProjectPhaseReference(Element e)
     {
-        int? phase = e.Parameters.FirstOrDefault(p => p.Id == -1012100)?.Value is int n ? n : null; // PHASE_CREATED
+        int? phase = e.FirstProductParameterInteger(Element.ProductParameter.PhaseCreated);
         // Id 0 is a phase of Revit 2023 and later (the first project phase, a row of its
         // element table); the earlier layouts number phases from 1.
-        return phase is > 0 && (e.References?.Contains(phase.Value) == true || e.SerializedCreatedPhaseId == phase.Value)
+        return phase is > 0 && (e.ReadReferences?.Contains(phase.Value) == true || e.SerializedCreatedPhaseId == phase.Value)
             || phase == 0 && e.SerializedCreatedPhaseId == 0;
     }
 
@@ -43,7 +47,7 @@ internal static class ProductRules
     {
         var typeElementIds = new HashSet<int>();
         foreach (var e in elements)
-            foreach (var p in e.Parameters)
+            foreach (var p in e.ReadParameters)
                 if (p.Id is -1002050 or -1002052 && p.Value is int typeId && typeId > 0)
                     typeElementIds.Add(typeId);
         return typeElementIds;

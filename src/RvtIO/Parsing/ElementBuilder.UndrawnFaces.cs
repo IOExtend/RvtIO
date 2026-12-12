@@ -9,13 +9,12 @@ internal static partial class ElementBuilder
     internal static HashSet<int> GroupTemplateIds(ParsingState state)
     {
         var templateIds = new HashSet<int>();
-        foreach (var native in state.NativeParams.Values)
-            if (native.Fields.TryGetValue("1333:m_definingGroupInstId", out int defining) && defining > 0)
-            {
-                templateIds.Add(defining);
-                if (state.GroupMembers.TryGetValue((uint)defining, out var templateMembers))
-                    foreach (int member in templateMembers) templateIds.Add(member);
-            }
+        foreach (int defining in state.NativeParams.DefiningGroupInstances())
+        {
+            templateIds.Add(defining);
+            if (state.GroupMembers.TryGetValue((uint)defining, out var templateMembers))
+                foreach (int member in templateMembers) templateIds.Add(member);
+        }
         return templateIds;
     }
 
@@ -78,7 +77,7 @@ internal static partial class ElementBuilder
         void Walk(int symbolId, double[] transform)
         {
             if (symbolId <= 0 || transform.Length < 12 || !path.Add(symbolId)) return;
-            var symbol = decoded is { } one && one.Owner == symbolId ? one.Block : state.GrepBlocks.GetValueOrDefault((uint)symbolId);
+            var symbol = decoded is { } one && one.Owner == symbolId ? one.Block : state.GrepBlocks.TryGetValue((uint)symbolId, out var block) ? block : null;
             if (symbol != null && !(symbol.FaceCount > ScaledComponentFaceBudget && IsRescaledPlacement(transform)))
             {
                 read.Add(symbolId);
@@ -290,7 +289,7 @@ internal static partial class ElementBuilder
     /// <summary>What a reader on the way to a scene asks of faces that are not there (see GeometryData.FaceFacts).</summary>
     private static GeometryData.FaceFacts FactsOf(GeometryData geometry, List<GeoFace> faces, bool measureShell = true) => new(
         faces.Count, faces.Any(face => face.GeometryNode > 0),
-        faces.All(face => face.GInfoFlags is uint flags && (flags & ProductRules.FaceFillFlag) == 0),
+        faces.All(ProductRules.IsUnfilledFace),
         measureShell ? SolidQuantities.OfSingleClosedShell(geometry) : null) { ShellMeasured = measureShell };
 
     /// <summary>The categories whose faces a finalization pass reads, whether the element is drawn or not: the solids and the

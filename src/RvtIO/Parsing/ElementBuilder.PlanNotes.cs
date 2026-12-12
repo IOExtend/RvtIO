@@ -9,7 +9,7 @@ internal static partial class ElementBuilder
     internal static Dictionary<int, List<RevitFileInfo.PlanNote>> ReadPlanNotes(ParsingState state)
     {
         var byView = new Dictionary<int, List<RevitFileInfo.PlanNote>>();
-        foreach (var (id, note) in state.NativeParams)
+        foreach (var (id, note) in state.NativeParams.Having(NativeParameterStore.Features.PlanNote))
         {
             var fields = note.Fields;
             var numbers = note.DoubleFields;

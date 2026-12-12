@@ -69,21 +69,59 @@ public static class RvtSceneReader
     /// <exception cref="ArgumentException"><paramref name="stream"/> is not readable or not seekable, or is closed, or
     /// <see cref="RvtSceneOptions.ModelKey"/> is null or empty.</exception>
     /// <exception cref="RvtInputException">The stream is empty, is not a compound file, or is cut or damaged.</exception>
-    /// <exception cref="RvtLimitException">A stream is longer than one array can hold, or a file with no project
-    /// partitions contains a source element ID above the range of document-local keys.</exception>
-    public static RvtSceneResult ReadStream(Stream stream, RvtSceneOptions options)
+    /// <exception cref="RvtLimitException">A stream that requires an array is longer than one array can hold, or a file
+    /// with no project partitions contains a source element ID above the range of document-local keys.</exception>
+    public static RvtSceneResult ReadStream(Stream stream, RvtSceneOptions options) =>
+        ReadStreamCore(stream, options, null);
+
+    /// <summary>Reads a scene and keeps its triangle buffers, intermediate faces and element parameters in a separate temporary stream.
+    /// The caller owns that stream and keeps it open until the scene is no longer needed.</summary>
+    /// <param name="stream">The readable, seekable RVT input.</param>
+    /// <param name="options">The options of the read, including the required model key.</param>
+    /// <param name="triangleScratch">An empty, readable, writable, seekable stream distinct from the input
+    /// and any partition scratch stream. Its contents are written during conversion and read while rendering or exporting the scene.</param>
+    /// <exception cref="ArgumentException">The triangle scratch stream is not empty or separate, or does not support
+    /// reading, writing and seeking.</exception>
+    public static RvtSceneResult ReadStream(Stream stream, RvtSceneOptions options, Stream triangleScratch)
+    {
+        ArgumentNullException.ThrowIfNull(triangleScratch);
+        if (ReferenceEquals(stream, triangleScratch) || !triangleScratch.CanRead || !triangleScratch.CanWrite
+            || !triangleScratch.CanSeek || triangleScratch.Length != 0)
+            throw new ArgumentException("Use a separate, empty, readable, writable, seekable triangle scratch stream.", nameof(triangleScratch));
+        return ReadStreamCore(stream, options, triangleScratch);
+    }
+
+    private static RvtSceneResult ReadStreamCore(Stream stream, RvtSceneOptions options, Stream? triangleScratch)
     {
         ArgumentNullException.ThrowIfNull(options);
         string key = RequiredKey(options);
         var readDiagnostics = new RvtReadDiagnostics();
-        var document = RvtDocument.OpenStream(stream, ReaderOptions(readDiagnostics, options));
-        return Map(document, ExtractSceneMeshes(document, options), key, options, ReadDiagnostics(readDiagnostics));
+        var readerOptions = ReaderOptions(readDiagnostics, options);
+        if (triangleScratch != null && readerOptions.CreatePartitionScratch is { } createPartitionScratch)
+            readerOptions.CreatePartitionScratch = () =>
+            {
+                var partitionScratch = createPartitionScratch();
+                if (ReferenceEquals(partitionScratch, triangleScratch))
+                    throw new ArgumentException("Partition scratch must be separate from triangle scratch.", nameof(options));
+                return partitionScratch;
+            };
+        var scratch = triangleScratch == null ? null : new SceneMeshScratch(triangleScratch);
+        if (scratch != null)
+        {
+            readerOptions.ArchiveSceneGeometry = scratch.ArchiveGeometry;
+            readerOptions.ArchiveSceneParameters = scratch.ArchiveParameters;
+        }
+        var document = RvtDocument.OpenStream(stream, readerOptions);
+        var meshes = ExtractSceneMeshes(document, options, scratch);
+        return Map(document, meshes, key, options, ReadDiagnostics(readDiagnostics), scratch);
     }
 
     internal static RvtReaderOptions ReaderOptions(RvtReadDiagnostics diagnostics, RvtSceneOptions? options)
         => new()
         {
-            R22Layout = true,
+            R22Layout = options?.ReadSourceSceneGeometry != true,
+            SceneOnly = true,
+            ReadSourceSceneGeometry = options?.ReadSourceSceneGeometry == true,
             SystemFamilyNameLocale = "ENU",
             SeparateFacesWithDistinctOpenings = true,
             // The scene is mapped from the document alone, so the raw partitions would only raise the peak memory of the read.
@@ -103,7 +141,64 @@ public static class RvtSceneReader
             FineCircularEdges = options?.FineCircularEdges ?? false,
             Diagnostics = diagnostics,
             Progress = options?.ReadProgress,
+            CreatePartitionScratch = options?.CreatePartitionScratch,
+            PreviewOwnGeometry = CreateGeometryPreview(options),
         };
+
+    private static Func<int, int, Internal.GRepData, bool>? CreateGeometryPreview(RvtSceneOptions? options)
+    {
+        if (options?.EarlyGeometryPreview is not { } report || !options.ReadSourceSceneGeometry) return null;
+
+        const int elementBudget = 24;
+        const int faceBudgetPerElement = 256;
+        const int vertexBudgetPerElement = 2048;
+        string key = options.ModelKey ?? "RVT";
+        var preview = new SceneDocument { Title = key };
+        preview.Models.Add(new SceneModel { Id = ModelId, Key = key, Name = key, SourceFormat = "rvt", SourceLengthUnit = "ft" });
+        var included = new HashSet<int>();
+        bool reported = false;
+        return (owner, category, source) =>
+        {
+            // The first preview uses project structures whose own meshes do not depend on a resolved symbol.
+            if (reported) return false;
+            if (!ProductRules.IsGeometryPreviewCategory(category)
+                || included.Contains(owner) || source.Faces.Count > faceBudgetPerElement) return true;
+            int vertices = 0;
+            foreach (var face in source.Faces)
+            {
+                vertices += face.Vertices?.Count ?? 4;
+                if (face.InnerVertices is { } holes)
+                    foreach (var hole in holes) vertices += hole.Count;
+                vertices += face.InnerLoops.Count * 4;
+                if (vertices > vertexBudgetPerElement) return true;
+            }
+
+            if (Parsing.ElementBuilder.BuildGeometryData(source, separateFacesWithDistinctOpenings: true)
+                is not { HasOnlyUnfilledFaces: false } body)
+                return true;
+            var (meshes, _) = ElementMeshes.Triangulate(body.ReadFaces, static _ => 0, body.GhostNodes is { Count: > 0 });
+            if (meshes.Count == 0 || meshes[0].Positions.Length < 3) return true;
+            var positions = meshes[0].Positions;
+            var origin = new MeshVector(positions[0], positions[1], positions[2]);
+            preview.Elements.Add(new SceneElement { Id = owner, ModelId = ModelId, Kind = SceneNodeKind.Element });
+            foreach (var mesh in meshes)
+            {
+                var geometry = Geometry(preview.Geometries.Count + 1, mesh, origin);
+                preview.Geometries.Add(geometry);
+                preview.Instances.Add(new SceneInstance
+                {
+                    ElementId = owner,
+                    GeometryId = geometry.Id,
+                    Transform = Transform3d.Translate(Vector(origin) * MetresPerFoot),
+                });
+            }
+            included.Add(owner);
+            if (included.Count != elementBudget) return true;
+            reported = true;
+            report(preview);
+            return false;
+        };
+    }
 
     /// <summary>The scene diagnostics of a read: <c>read-cut</c> for each stream a reader limit cut, then for each stream read, in
     /// the order read, the members that failed to decode, were rebuilt by structural recovery or decoded without a matching
@@ -163,8 +258,8 @@ public static class RvtSceneReader
         return Map(document, meshes, RequiredKey(options), options);
     }
 
-    private static MeshSet ExtractSceneMeshes(RvtDocument document, RvtSceneOptions? options) =>
-        Smoothed(document, ElementMeshes.Extract(document, MeshOptions(options)));
+    private static MeshSet ExtractSceneMeshes(RvtDocument document, RvtSceneOptions? options, SceneMeshScratch? scratch = null) =>
+        Smoothed(document, ElementMeshes.ExtractCore(document, MeshOptions(options), scratch == null ? null : scratch.Store, options?.MeshProgress));
 
     private static ElementMeshOptions? MeshOptions(RvtSceneOptions? options) =>
         options is null ? null : new()
@@ -179,8 +274,8 @@ public static class RvtSceneReader
         : throw new ArgumentException("A document has no file name: give the model key in RvtSceneOptions.ModelKey.", nameof(options));
 
     /// <summary>The scene of the meshes of <paramref name="document"/>; the element facts come from the document.</summary>
-    private static RvtSceneResult Map(RvtDocument document, MeshSet meshes, string modelKey, RvtSceneOptions? options,
-        IEnumerable<SceneDiagnostic>? diagnostics = null)
+    internal static RvtSceneResult Map(RvtDocument document, MeshSet meshes, string modelKey, RvtSceneOptions? options = null,
+        IEnumerable<SceneDiagnostic>? diagnostics = null, SceneMeshScratch? scratch = null)
     {
         var scene = new SceneDocument { Title = modelKey };
         scene.Models.Add(new SceneModel
@@ -214,7 +309,8 @@ public static class RvtSceneReader
 
         var symbols = new Dictionary<int, List<(int GeometryId, int? MaterialId)>>();
         foreach (var (symbolId, symbolMeshes) in meshes.Symbols.OrderBy(symbol => symbol.Key))
-            symbols[symbolId] = symbolMeshes.Select(mesh => (AddGeometry(scene, mesh, default), MaterialOf(mesh.MaterialId))).ToList();
+            symbols[symbolId] = AddGeometries(scene, symbolMeshes, default, scratch)
+                .Select(mesh => (mesh.GeometryId, MaterialOf(mesh.MaterialId))).ToList();
 
         var typeSets = new Dictionary<int, int?>();
         var coverage = new Dictionary<MeshCoverage, int>();
@@ -223,13 +319,14 @@ public static class RvtSceneReader
         foreach (var mesh in meshes.Elements)
         {
             var element = document.GetElement(mesh.ElementId);
+            string? uniqueId = element?.UniqueId;
             var sceneElement = new SceneElement
             {
                 Id = mesh.ElementId,
                 ModelId = ModelId,
                 LevelId = mesh.IsDatum ? null : storeys?.GetStoreyId(mesh.ElementId),
-                SourceId = element?.UniqueId,
-                IfcGuid = element != null ? IfcGuidOf(element) : null,
+                SourceId = uniqueId,
+                IfcGuid = element != null ? IfcGuidOf(element, uniqueId) : null,
                 Kind = SceneNodeKind.Element,
                 Name = (mesh.Line != null || mesh.Arc != null) && string.IsNullOrWhiteSpace(element?.Name) ? "Model Lines" : element?.Name ?? string.Empty,
                 Category = CategoryName(element),
@@ -238,12 +335,12 @@ public static class RvtSceneReader
             if (sceneElement.SourceId == null) withoutUniqueId++;
             if (element != null)
             {
-                if (AddPropertySet(scene, "Instance", "revit:instance", element.Parameters, element) is int instanceSet)
+                if (AddPropertySet(scene, "Instance", "revit:instance", element.ReadParameters, element) is int instanceSet)
                     sceneElement.PropertySetIds.Add(instanceSet);
                 if (document.GetTypeElement(element) is { } type)
                 {
                     if (!typeSets.TryGetValue(type.Id, out int? typeSet))
-                        typeSets[type.Id] = typeSet = AddPropertySet(scene, "Type", "revit:type", type.Parameters);
+                        typeSets[type.Id] = typeSet = AddPropertySet(scene, "Type", "revit:type", type.ReadParameters);
                     if (typeSet is int set) sceneElement.PropertySetIds.Add(set);
                 }
             }
@@ -300,12 +397,12 @@ public static class RvtSceneReader
             }
             if (mesh.Meshes.Count > 0)
             {
-                var origin = LowestCorner(mesh.Meshes);
+                var origin = (mesh.Meshes as SceneMeshScratch.MeshList)?.Origin ?? LowestCorner(mesh.Meshes);
                 var transform = Transform3d.Translate(Vector(origin) * MetresPerFoot);
-                foreach (var own in mesh.Meshes)
+                foreach (var own in AddGeometries(scene, mesh.Meshes, origin, scratch))
                     scene.Instances.Add(new SceneInstance
                     {
-                        ElementId = mesh.ElementId, GeometryId = AddGeometry(scene, own, origin), Transform = transform, MaterialId = MaterialOf(own.MaterialId),
+                        ElementId = mesh.ElementId, GeometryId = own.GeometryId, Transform = transform, MaterialId = MaterialOf(own.MaterialId),
                     });
             }
             if (scene.Instances.Count > instancesBefore) withGeometry++;
@@ -561,7 +658,7 @@ public static class RvtSceneReader
             if (DisplayText(parameter) is not { } text) continue;
             properties.Add(new SceneProperty
             {
-                Name = parameter.Definition?.Name ?? parameter.Id.ToString(CultureInfo.InvariantCulture),
+                Name = parameter.DefinitionName ?? parameter.Id.ToString(CultureInfo.InvariantCulture),
                 Key = parameter.Id < 0 ? "revit:bip:" + parameter.Id.ToString(CultureInfo.InvariantCulture) : null,
                 Value = SceneValue.FromText(text),
             });
@@ -610,13 +707,13 @@ public static class RvtSceneReader
     /// <summary>The IFC GlobalId Revit's IFC export gives the element: the value of its built-in IfcGUID parameter (IFC_GUID)
     /// when it is a valid GlobalId, else the export id of its UniqueId (the episode GUID with its last 64 bits XORed with the
     /// element id the UniqueId ends with) in the IFC base-64 form; null without either.</summary>
-    private static string? IfcGuidOf(Element element)
+    private static string? IfcGuidOf(Element element, string? uniqueId)
     {
-        if (element.Parameters.Where(parameter => parameter.Id == (int)BuiltInParameter.IFC_GUID)
+        if (element.ReadParameters.Where(parameter => parameter.Id == (int)BuiltInParameter.IFC_GUID)
             .Select(parameter => parameter.Value as string).FirstOrDefault(IsIfcGuid) is { } stored) return stored;
 
         // The original element id has a minimum width of eight hex digits.
-        if (element.UniqueId is not { Length: >= 45 and <= 53 } uniqueId || uniqueId[36] != '-'
+        if (uniqueId is not { Length: >= 45 and <= 53 } || uniqueId[36] != '-'
             || !Guid.TryParseExact(uniqueId.AsSpan(0, 36), "D", out var episode)
             || !long.TryParse(uniqueId.AsSpan(37), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out long originalId)
             || originalId < 0)
@@ -644,30 +741,70 @@ public static class RvtSceneReader
         return new SceneMaterial { Id = id, Name = element?.Name ?? $"Material {id}", Color = color };
     }
 
-    /// <summary>Adds the mesh as a geometry in metres, its vertices relative to <paramref name="origin"/> (feet).</summary>
-    private static int AddGeometry(SceneDocument scene, TriangleMesh mesh, MeshVector origin)
+    /// <summary>Adds meshes in metres, their vertices relative to <paramref name="origin"/> (feet).</summary>
+    private static IEnumerable<(int GeometryId, int MaterialId)> AddGeometries(SceneDocument scene,
+        IReadOnlyList<TriangleMesh> meshes, MeshVector origin, SceneMeshScratch? scratch)
     {
-        var geometry = Geometry(scene.Geometries.Count + 1, mesh, origin);
-        scene.Geometries.Add(geometry);
-        return geometry.Id;
+        if (scratch != null && meshes is SceneMeshScratch.MeshList stored)
+        {
+            foreach (var mesh in stored.StoredMeshes)
+            {
+                int id = scene.Geometries.Count + 1;
+                scene.Geometries.Add(new SceneGeometry
+                {
+                    Id = id, Topology = SceneTopology.Triangles,
+                    Vertices = scratch.StoreSceneVectors(mesh.Positions, origin),
+                    Indices = mesh.Indices,
+                    Normals = scratch.StoreSceneVectors(mesh.Normals),
+                });
+                yield return (id, mesh.Material);
+            }
+        }
+        else
+            foreach (var mesh in meshes)
+            {
+                var geometry = Geometry(scene.Geometries.Count + 1, mesh, origin, scratch);
+                scene.Geometries.Add(geometry);
+                yield return (geometry.Id, mesh.MaterialId);
+            }
     }
 
-    private static SceneGeometry Geometry(int id, TriangleMesh mesh, MeshVector origin)
+    private static SceneGeometry Geometry(int id, TriangleMesh mesh, MeshVector origin, SceneMeshScratch? scratch = null)
     {
-        var vertices = new Vector3d[mesh.Positions.Length / 3];
+        var vertices = RelativeVertices(mesh.Positions, origin);
+        var normals = SceneNormals(mesh.Normals);
+        return new SceneGeometry
+        {
+            Id = id, Topology = SceneTopology.Triangles,
+            Vertices = scratch == null ? vertices : scratch.Store(vertices),
+            Indices = scratch == null ? mesh.Indices : scratch.Store(mesh.Indices),
+            Normals = scratch == null ? normals : scratch.Store(normals),
+        };
+    }
+
+    private static Vector3d[] RelativeVertices(double[] positions, MeshVector origin)
+    {
+        var vertices = new Vector3d[positions.Length / 3];
         for (int vertex = 0; vertex < vertices.Length; vertex++)
-            vertices[vertex] = new Vector3d(
-                (mesh.Positions[3 * vertex] - origin.X) * MetresPerFoot,
-                (mesh.Positions[3 * vertex + 1] - origin.Y) * MetresPerFoot,
-                (mesh.Positions[3 * vertex + 2] - origin.Z) * MetresPerFoot);
-        var normals = new Vector3d[mesh.Normals.Length / 3];
+            vertices[vertex] = RelativeVertex(positions, 3 * vertex, origin);
+        return vertices;
+    }
+
+    internal static Vector3d RelativeVertex(double[] positions, int start, MeshVector origin) =>
+        new((positions[start] - origin.X) * MetresPerFoot,
+            (positions[start + 1] - origin.Y) * MetresPerFoot,
+            (positions[start + 2] - origin.Z) * MetresPerFoot);
+
+    internal static Vector3d[] SceneNormals(double[] values)
+    {
+        var normals = new Vector3d[values.Length / 3];
         for (int vertex = 0; vertex < normals.Length; vertex++)
-            normals[vertex] = new Vector3d(mesh.Normals[3 * vertex], mesh.Normals[3 * vertex + 1], mesh.Normals[3 * vertex + 2]);
-        return new SceneGeometry { Id = id, Topology = SceneTopology.Triangles, Vertices = vertices, Indices = mesh.Indices, Normals = normals };
+            normals[vertex] = new Vector3d(values[3 * vertex], values[3 * vertex + 1], values[3 * vertex + 2]);
+        return normals;
     }
 
     /// <summary>The lowest x, y and z of the vertices of <paramref name="meshes"/>, in feet.</summary>
-    private static MeshVector LowestCorner(IReadOnlyList<TriangleMesh> meshes)
+    internal static MeshVector LowestCorner(IReadOnlyList<TriangleMesh> meshes)
     {
         double x = double.PositiveInfinity, y = double.PositiveInfinity, z = double.PositiveInfinity;
         foreach (var mesh in meshes)

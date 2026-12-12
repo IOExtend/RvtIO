@@ -186,6 +186,60 @@ public class PlacedFacesOnDemandOptionTests
         }
     }
 
+    /// <summary>A read whose blocks are in its scratch, as a browser reads: the blocks kept for the faces left to demand are not
+    /// held decoded, neither while the elements are built nor after, and the faces are built, the same faces, once the scratch
+    /// is gone.</summary>
+    [Fact]
+    public void BlocksInTheScratchOfTheRead_AreNotHeldDecoded_AndGiveTheFacesOnceTheScratchIsGone()
+    {
+        var kept = BuiltInstance(onDemand: false).Instance;
+        var scratch = new MemoryStream();
+        var (instance, decoded) = Read(scratch);
+        Assert.True(scratch.Length > 0, "the blocks are not in the scratch");
+        scratch.Dispose();
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.All(decoded, block => Assert.False(block.IsAlive, "a decoded block is still held"));
+        Assert.NotNull(instance.Geometry!.FacesOnDemand);
+        Assert.Equal(Digest(kept.Geometry!.Faces), Digest(instance.Geometry.Faces));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static (Element Instance, WeakReference[] Decoded) Read(Stream scratch)
+        {
+            var (instance, state) = BuiltInstance(onDemand: true, detach: false, scratch: scratch);
+            // the blocks the read decoded to build the elements, while anything holds them
+            var decoded = new uint[] { NestedId, SymbolId, InstanceId }.Select(id => new WeakReference(state.GrepBlocks[id])).ToArray();
+            state.PlacedFaces!.Detach(state);
+            state.ReleaseDecodedGeometry();
+            return (instance, decoded);
+        }
+    }
+
+    /// <summary>A real file read as a browser reads it, with its blocks in the scratch of the read, which is gone when the read is
+    /// done: the faces built on demand after that are the faces of a read without the option.</summary>
+    [SkippableFact]
+    public void Test2022_WithItsBlocksInScratch_TheFacesBuiltOnDemandAreTheFacesOfAReadWithoutTheOption()
+    {
+        string path = TestFiles.Find("Test_2022.rvt");
+        var kept = Read(onDemand: false);
+        var onDemand = Read(onDemand: true);
+
+        int left = onDemand.Elements.Count(element => element.Geometry?.FacesOnDemand != null);
+        Assert.True(left > 100, $"{left} elements left their faces to demand");
+        Assert.Equal(kept.Elements.Select(element => Digest(element, withFaces: false)), onDemand.Elements.Select(element => Digest(element, withFaces: false)));
+        Assert.Equal(kept.Elements.Select(element => Digest(element.Geometry?.Faces)), onDemand.Elements.Select(element => Digest(element.Geometry?.Faces)));
+        Assert.DoesNotContain(onDemand.Elements, element => element.Geometry?.FacesOnDemand != null);
+
+        RevitFileInfo Read(bool onDemand) => new RvtFileReader(new RvtReaderOptions
+        {
+            ReleasePartitions = true, DetailLevelQuantities = false, PlacedFacesOnDemand = onDemand,
+            ReadSourceSceneGeometry = true, CreatePartitionScratch = () => new MemoryStream(),
+        }).Read(path);
+    }
+
     /// <summary>A real file with instances of families. With the option their faces are left to demand; nothing else of any
     /// element differs, the parameters measured from the faces included; the questions answered from the facts have the
     /// answers the faces give; and the faces built on demand are the faces of a read without the option, field by field.</summary>
@@ -242,20 +296,27 @@ public class PlacedFacesOnDemandOptionTests
 
     /// <summary>A symbol of one triangle that places a nested symbol, and an instance that places the symbol twice: built by
     /// the element builder of the reader, which then drops the blocks it decoded, as a scene read does. Without
-    /// <paramref name="detach"/> the state is left as the reader has it between building the elements and that.</summary>
-    private static (Element Instance, ParsingState State) BuiltInstance(bool onDemand, bool detach = true)
+    /// <paramref name="detach"/> the state is left as the reader has it between building the elements and that. With
+    /// <paramref name="scratch"/> the blocks are in the scratch of the read, as in a browser.</summary>
+    private static (Element Instance, ParsingState State) BuiltInstance(bool onDemand, bool detach = true, Stream? scratch = null)
     {
-        var state = new ParsingState { PlacedFaces = onDemand ? new() : null };
-        state.GrepBlocks[NestedId] = Triangle(5);
-        state.GrepBlocks[SymbolId] = Triangle(0, NestedId);
-        state.GrepBlocks[InstanceId] = new GRepData
+        var state = new ParsingState
+        {
+            PlacedFaces = onDemand ? new() : null,
+            GrepBlocks = scratch == null ? new() : new(new GeometryReplayArchive(new PartitionChunks.Backing(scratch))),
+        };
+        // where a block lies in the partitions, which a block in the scratch is not read from again
+        PartitionChunks.Block? stored = scratch == null ? null : new PartitionChunks.Block([], 0, 0, null);
+        state.GrepBlocks.Set(NestedId, Triangle(5), stored);
+        state.GrepBlocks.Set(SymbolId, Triangle(0, NestedId), stored);
+        state.GrepBlocks.Set(InstanceId, new GRepData
         {
             Instances =
             [
                 new GRepInstance { SymbolElemId = SymbolId, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 20, 30] },
                 new GRepInstance { SymbolElemId = SymbolId, Transform = [0, 1, 0, -1, 0, 0, 0, 0, 1, -4, 0, 2] },
             ],
-        };
+        }, stored);
         var info = new RevitFileInfo();
         foreach (int id in new[] { NestedId, SymbolId, InstanceId }) ElementBuilder.BuildBlockOnlyElement((uint)id, state, info);
         if (detach)

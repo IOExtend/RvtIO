@@ -37,10 +37,22 @@ compound file, or is cut or damaged is an `RvtInputException`, as for a path rea
 you as the stream threw it, not as a damaged file. A null stream is an `ArgumentNullException`; an unreadable, non-seekable or
 closed one is an `ArgumentException`.
 
+Set `RvtSceneOptions.ReadSourceSceneGeometry` to read geometry using the file's class schema in either file-opening
+overload. This skips conversion to the Revit 2022 layout. The default retains the existing conversion. With it,
+`RvtSceneOptions.EarlyGeometryPreview` can receive one partial scene, a bounded selection of real geometry without element
+properties, while the rest is still being decoded; some files give only the complete scene.
+
+A host with little memory can keep intermediate data outside it. `RvtSceneOptions.CreatePartitionScratch` is the
+`RvtReaderOptions.CreatePartitionScratch` of the read (see [the public API](public-api.md)).
+`ReadStream(stream, options, triangleScratch)` also keeps the triangle buffers of the scene, with the intermediate faces
+and element parameters, in `triangleScratch`: an empty, readable, writable and seekable stream of its own, which the
+caller keeps open as long as it uses the scene. `RvtSceneOptions.MeshProgress` receives the completed and total counts
+of drawable elements during mesh extraction, which `ReadProgress` does not cover.
+
 Set `RvtSceneOptions.ReadProgress` to observe the reader phases and work counts during `Read(path)`; it is the
 `RvtReaderOptions.Progress` of that read (see [the public API](public-api.md)), including its guarantees on order and thread.
 Pass an `IProgress<RvtReadProgress>` of your own when order matters, as `Progress<T>` can deliver updates late and out of order.
-The final reader update, `complete`, marks the end of the file read. Mesh extraction and scene mapping follow it and report nothing.
+The final reader update, `complete`, marks the end of the file read. Mesh extraction and scene mapping follow it; of these, only mesh extraction reports, through `MeshProgress`.
 
 Set `RvtSceneOptions.IncludeModelLinesAndReinforcement` to include straight model lines as line primitives and reinforcement with decoded bar paths as triangles. The native RVT-to-NWC tool enables this option.
 

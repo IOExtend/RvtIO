@@ -20,22 +20,23 @@ public partial class IfcExporter
     /// <summary>Writes the Geometry nodes exported as triangle sets: one IfcFacetedBrep per node holding one IfcFace per triangle of the
     /// face meshes, the vertices shared by a tolerant per-node cache, nothing dropped or reordered. A node whose
     /// faces are not all there (or do not mesh) is left to the dense polygons. Returns the nodes written.</summary>
-    private HashSet<int> WriteTriangleNodes(StepWriter w, GeometryData geo, double offX, double offY, double offZ,
-        Func<double[], double[]>? localFrame, List<(long Order, int Node, int BrepId)> items)
+    private HashSet<int> WriteTriangleNodes(StepWriter w, GeometryData geo, IReadOnlyList<GeoFace> sourceFaces,
+        double offX, double offY, double offZ, Func<double[], double[]>? localFrame,
+        List<(long Order, int Node, int BrepId)> items)
     {
         var written = new HashSet<int>();
         if (!CurrentProfile || !GRepParserV2.MeshEnabled || geo.MeshNodes is not { Count: > 0 } nodes)
         {
-            if (MeshLogOn && CurrentProfile && geo.Faces.Count > 200)
-                MeshLog($"geometry without the reference nodes: {geo.Faces.Count} faces, nodes {string.Join(" ", geo.Faces.GroupBy(f => f.GeometryNode).OrderBy(g => g.Key).Take(12).Select(g => $"{g.Key}:{g.Count()}"))}, meshNodes={(geo.MeshNodes == null ? "null" : "0")}");
+            if (MeshLogOn && CurrentProfile && sourceFaces.Count > 200)
+                MeshLog($"geometry without the reference nodes: {sourceFaces.Count} faces, nodes {string.Join(" ", sourceFaces.GroupBy(f => f.GeometryNode).OrderBy(g => g.Key).Take(12).Select(g => $"{g.Key}:{g.Count()}"))}, meshNodes={(geo.MeshNodes == null ? "null" : "0")}");
             return written;
         }
         if (MeshLogOn)
-            MeshLog("geometry: nodes " + string.Join(" ", geo.Faces.GroupBy(f => f.GeometryNode).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}"))
+            MeshLog("geometry: nodes " + string.Join(" ", sourceFaces.GroupBy(f => f.GeometryNode).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}"))
                 + $" ghost={geo.GhostNodes?.Count ?? 0} decoded=" + string.Join(",", nodes.Select(n => $"{n.Node}:{n.Faces.Count}")));
         foreach (var node in nodes)
         {
-            var nodeFaces = geo.Faces.Where(face => face.GeometryNode == node.Node).ToList();
+            var nodeFaces = sourceFaces.Where(face => face.GeometryNode == node.Node).ToList();
             if (!node.Ghost && (nodeFaces.Count == 0 || nodeFaces.Any(face => (face.SourceFace == 0 && face.MeshMarker == 0)
                 || !node.Faces.Any(meshFace => (uint)meshFace.Marker == (face.SourceFace != 0 ? face.SourceFace : face.MeshMarker)))))
             {

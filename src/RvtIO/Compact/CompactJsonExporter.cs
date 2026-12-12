@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.ExceptionServices;
+using RvtIO.Internal;
 using RvtIO.Model;
 
 namespace RvtIO.Compact;
@@ -31,14 +32,22 @@ public static class CompactJsonExporter
         ArgumentException.ThrowIfNullOrEmpty(outputPath);
         readerOptions ??= new RvtReaderOptions();
         var diagnostics = readerOptions.DiagnosticOutput;
-        var reader = new RvtFileReader(readerOptions) { ReleaseExportPartitions = true };
+        // Partition scratch closes with the read, which then keeps no parsing state: the maps that name and list the
+        // elements are copied while it is open.
+        JsonReadFacts? copied = null;
+        var reader = new RvtFileReader(readerOptions)
+        {
+            ReleaseExportPartitions = true,
+            CaptureScratchExportFacts = readerOptions.CreatePartitionScratch == null ? null
+                : parsed => copied = new JsonReadFacts(parsed, withValues: true),
+        };
         var info = reader.Read(rvtPath);
-        var state = reader.LastParsingState ?? throw new InvalidOperationException("The reader kept no parsing state.");
+        var state = copied ?? reader.LastParsingState ?? throw new InvalidOperationException("The reader kept no parsing state.");
         // The compact export reads Element.Name only where it is validated.
         var names = new CompactElementNames(info, state);
         names.ApplyValidatedNames(info, state);
         var identity = new CompactIdentity(CompactUniverse.Enumerate(info));
-        // A wide layout does not decode geometry or curves: their quantities come from a second read in the Revit 2022 layout.
+        // The initial read of a wide layout skips geometry. Measure the saved geometry in a second read.
         var gate = CompactValueGate.ForLayout(info.GeometryUndecoded);
         var quantities = info.GeometryUndecoded ? CompactSolidQuantities.Read(rvtPath, readerOptions, gate.HasSolidRules) : null;
         // A project (.rvt) is a document without an owner family; an .rfa is not decided.

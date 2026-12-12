@@ -77,6 +77,22 @@ public class WideNativeParamsTests
         Assert.Equal("Caption", reader.OwnName(walk, 22));
     }
 
+    [Fact]
+    public void SceneLevelNameComesFromTheRootDatumText()
+    {
+        var reader = new WideNativeParams(Schema(), captureSceneMetadata: true);
+        var walk = new WideBlockWalker.Walk { RootRead = true };
+        walk.Captures.Add(new("0:m_text", WideBlockWalker.CaptureKind.Text, 0, 0, "Nested", false, 0, "DatumPlane", "m_text"));
+
+        Assert.DoesNotContain("m_text", reader.Build(walk, LevelId)!.StringFields.Keys);
+        walk.Captures.Add(new("0:m_text", WideBlockWalker.CaptureKind.Text, 0, 0, "Ground", true, -1, "DatumPlane", "m_text"));
+
+        var level = reader.Build(walk, LevelId)!;
+        Assert.Equal("Ground", level.StringFields["m_text"]);
+        Assert.Equal(1, level.Fields["__isLevel"]);
+        Assert.DoesNotContain("m_text", reader.Build(walk, RootId)!.StringFields.Keys);
+    }
+
     private static byte[] Block(int classId, Action<BinaryWriter> body)
     {
         var stream = new MemoryStream();

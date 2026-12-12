@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using RvtIO.Geometry;
 using RvtIO.Internal;
@@ -498,7 +500,7 @@ public partial class IfcExporter
     }
     /// <summary>Whether any of the elements holds a decoded body: a solid or a face.</summary>
     private static bool AnyElementHoldsABody(IEnumerable<Element> elements) =>
-        elements.Any(e => e.Geometry is { } geometry && (geometry.BrepSolids is { Count: > 0 } || geometry.Faces is { Count: > 0 }));
+        elements.Any(e => e.Geometry is { } geometry && (geometry.BrepSolids is { Count: > 0 } || geometry.ReadFaces is { Count: > 0 }));
 
     /// <summary>The quality of the geometry an element is written from. <paramref name="bodyFromMappedSymbols"/>: the body written
     /// is the full geometry of the symbols the element maps, so the cut of the instance's own placed faces (a flag of the faces
@@ -576,6 +578,7 @@ public partial class IfcExporter
         _bodyItemOrigins.Clear();
         _spaceBodyGeometry.Clear();
         _othersCurrentPlans.Clear();
+        _othersCurrentDriverAxes.Clear();
         _facetedPlans.Clear();
         if (LengthUnit is { } explicitUnit && !Enum.IsDefined(explicitUnit))
             throw new ArgumentOutOfRangeException(nameof(LengthUnit), explicitUnit, "Unsupported IFC length unit family.");
@@ -686,7 +689,7 @@ public partial class IfcExporter
                 && !groupDefinitionTopographyIds.Contains(element.Id)
                 // A topography whose export flags say No is no site either.
                 && !ExportFlagIsNo(element, elementByIdForTerrain)
-                && element.Geometry?.Faces.Count(face => face.OuterVertices is { Count: >= 3 }) >= 3)
+                && element.Geometry?.BoundaryFaceCount >= 3)
             .ToList();
         var placedTopographyById = placedTopographies.ToDictionary(element => element.Id);
         var terrainAssemblies = new List<(Element Root, List<Element> Surfaces)>();
@@ -921,11 +924,13 @@ public partial class IfcExporter
                 storeyIfcIds, storeyPlacements, storeyContents);
         var representationMapsBySymbol =
             new Dictionary<int, RepresentationMapCacheEntry>();
+        long planStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         PrecomputeSymbolFacetedPlans(info.Elements, elemById);
+        _diag?.WriteLine($"Timing: faceted symbol plans took {System.Diagnostics.Stopwatch.GetElapsedTime(planStarted).TotalSeconds:F1}s");
 
         static int? IntParam(Element e, int id)
         {
-            object? value = e.Parameters.FirstOrDefault(p => p.Id == id)?.Value;
+            object? value = e.ReadParameters.FirstOrDefault(p => p.Id == id)?.Value;
             return value is int n ? n : null;
         }
         // Element types can carry preview/type geometry in the RVT stream, but they are definitions
@@ -962,7 +967,7 @@ public partial class IfcExporter
             .Where(e => e.CategoryId == -2000011)
             .Where(e =>
             {
-                int rich = e.Geometry?.Faces?.Count(f => f.OuterVertices is { Count: >= 3 }) ?? 0;
+                int rich = e.Geometry?.BoundaryFaceCount ?? 0;
                 return e.Location != null || rich >= 3 || ProductRules.HasProjectPhaseReference(e);
             })
             .Select(e => e.Id)
@@ -1701,7 +1706,7 @@ public partial class IfcExporter
                 continue;
             }
 
-            var explicitLevelIds = opening.Parameters
+            var explicitLevelIds = opening.ReadParameters
                 .Where(parameter => parameter.DefinitionName is
                     "LEVEL_PARAM" or "FAMILY_LEVEL_PARAM" or "SCHEDULE_LEVEL_PARAM"
                     or "INSTANCE_REFERENCE_LEVEL_PARAM")
@@ -1862,8 +1867,20 @@ public partial class IfcExporter
         bool splitRebarSets = _resolvedConfig.SplitRebarSets;
         var exportClock = System.Diagnostics.Stopwatch.StartNew();
         _diag?.WriteLine("Timing: product loop starts");
+        bool traceBrowserProducts = OperatingSystem.IsBrowser() && _diag != null;
+        long nextProductTrace = 10000;
+        int processedProducts = 0;
         foreach (var elem in productLoopElements)
         {
+            if (traceBrowserProducts)
+            {
+                processedProducts++;
+                if (exportClock.ElapsedMilliseconds >= nextProductTrace)
+                {
+                    nextProductTrace = exportClock.ElapsedMilliseconds + 10000;
+                    _diag?.WriteLine($"Timing: product loop visited {processedProducts} records and wrote {exportedCount} products at {exportClock.Elapsed.TotalSeconds:F1}s");
+                }
+            }
             if (ExportFlagIsNo(elem, elemById)) { Skip(elem, "export-to-ifc-flag-no"); continue; }
             if (spatialTerrainElementIds.Contains(elem.Id)
                 || groupDefinitionTopographyIds.Contains(elem.Id))
@@ -1908,7 +1925,7 @@ public partial class IfcExporter
 
             // A placed family instance must reference a project level when its serialized level
             // parameters point to Level elements.
-            var explicitLevelIds = elem.Parameters
+            var explicitLevelIds = elem.ReadParameters
                 .Where(parameter => parameter.DefinitionName is
                     "LEVEL_PARAM" or "FAMILY_LEVEL_PARAM" or "SCHEDULE_LEVEL_PARAM"
                     or "INSTANCE_REFERENCE_LEVEL_PARAM")
@@ -1982,7 +1999,7 @@ public partial class IfcExporter
                 // Uncategorized elements with substantial REAL geometry (orphan blocks whose
                 // records sit in unrecoverable stream members - e.g. heavy slabs with hundreds of
                 // decoded faces) still belong in the model as proxies.
-                if (elem.Geometry?.Faces?.Count(f => f.OuterVertices is { Count: >= 3 }) >= 4
+                if (elem.Geometry?.BoundaryFaceCount >= 4
                     && (!CurrentProfile || elem.TypeId > 0))
                     ifcType = "IFCBUILDINGELEMENTPROXY";
                 else { Skip(elem, "no-ifc-class-for-category"); continue; }
@@ -2012,8 +2029,8 @@ public partial class IfcExporter
                     elem.SerializedUnplacedOwnerId, elem.SerializedOwnerDbViewId, elem.DocumentAccessHandle,
                     elem.Geometry?.Faces?.Count ?? 0, elem.Geometry?.BrepSolids?.Count ?? 0, elem.DecodedBox != null ? 1 : 0,
                     elem.Location != null ? 1 : 0, elem.Geometry?.Instances?.Count ?? 0,
-                    elem.Parameters.FirstOrDefault(p => p.Id == -1019012)?.Value?.ToString() ?? "-",
-                    (elem.TypeId > 0 && elemById.TryGetValue(elem.TypeId, out var diagType) ? diagType.Parameters.FirstOrDefault(p => p.Id == -1019013)?.Value?.ToString() : null) ?? "-",
+                    elem.ReadParameters.FirstOrDefault(p => p.Id == -1019012)?.Value?.ToString() ?? "-",
+                    (elem.TypeId > 0 && elemById.TryGetValue(elem.TypeId, out var diagType) ? diagType.ReadParameters.FirstOrDefault(p => p.Id == -1019013)?.Value?.ToString() : null) ?? "-",
                     elem.SerializedRoomId?.ToString(CultureInfo.InvariantCulture) ?? "-",
                     elem.NativeRootClassName ?? "-", elem.NativeStructuralType?.ToString(CultureInfo.InvariantCulture) ?? "-") + "\n");
 
@@ -2076,7 +2093,7 @@ public partial class IfcExporter
                 File.AppendAllText(storeyDiag, string.Join(';', elem.Id, ifcType, elem.CategoryId, elem.SuperInstanceId, elem.NativeMasterSymbolId,
                     (elem.DecodedBox ?? elem.Geometry?.BoundingBox) is { Length: >= 6 } diagBox ? diagBox[2].ToString("R", CultureInfo.InvariantCulture) : "-",
                     storeyIds.FirstOrDefault(pair => pair.Value == elemStoreyId).Key,
-                    string.Join(',', elem.Parameters.Where(p => p.StorageType == StorageType.ElementId && p.Value is int)
+                    string.Join(',', elem.ReadParameters.Where(p => p.StorageType == StorageType.ElementId && p.Value is int)
                         .Select(p => $"{p.Id}:{p.DefinitionName}={p.Value}"))) + "\n");
 
             if (ifcType == "IFCCURTAINWALL" && exactCurtainChildren.ContainsKey(elem.Id))
@@ -2110,7 +2127,7 @@ public partial class IfcExporter
                 {
                     // A wall with neither a solid body nor a face body has nothing to show, where the bodies of the file are decoded.
                     if (CurrentProfile && bodiesDecoded && ifcType is "IFCWALL" or "IFCWALLSTANDARDCASE" && elem.Geometry?.BrepSolids is not { Count: > 0 }
-                        && elem.Geometry?.Faces is not { Count: > 0 })
+                        && elem.Geometry?.ReadFaces is not { Count: > 0 })
                     { Skip(elem, "wall-without-solid"); continue; }
                     elemPlacementId = w.Add("IFCLOCALPLACEMENT", $"{R(elemStoreyPlacementId)},{R(axisId)}");
                     goto productWithoutGeometry;
@@ -2168,7 +2185,7 @@ public partial class IfcExporter
 
             // Real tessellated BRep (GRepParserV2 world faces): a face carrying explicit
             // OuterVertices is the actual boundary in world coords.
-            int decodedRichFaces = elem.Geometry?.Faces?.Count(f => f.OuterVertices is { Count: >= 3 }) ?? 0;
+            int decodedRichFaces = elem.Geometry?.BoundaryFaceCount ?? 0;
             bool debugGeometry = Environment.GetEnvironmentVariable("RVTIO_GEOM_DBG_ID") is { } debugIds
                 && debugIds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .Any(x => int.TryParse(x, out int id) && id == elem.Id);
@@ -5194,7 +5211,7 @@ public partial class IfcExporter
             }
 
             // Raw Revit parameters are intentionally opt-in.
-            if (EffectiveIncludeRevitPropertySets && elem.Parameters.Count > 0)
+            if (EffectiveIncludeRevitPropertySets && elem.ReadParameters.Count > 0)
             {
                 ExportPropertySets(w, elem, elemEntityId, ownerHistId, elemById);
             }
@@ -5213,7 +5230,7 @@ public partial class IfcExporter
         {
             stairLevelElevations = [];
             foreach (var projectLevel in info.Elements)
-                if (IsProjectLevel(projectLevel) && projectLevel.Parameters.Any(parameter => parameter.Id == -1007102
+                if (IsProjectLevel(projectLevel) && projectLevel.ReadParameters.Any(parameter => parameter.Id == -1007102
                         && parameter.StorageType == StorageType.Double && parameter.Value is double feet && double.IsFinite(feet)))
                     stairLevelElevations[projectLevel.Id] = StoreyElevationMetres(projectLevel);
         }
@@ -5324,7 +5341,7 @@ public partial class IfcExporter
                 ExportQuantityTakeOffPropertySet(w, parent, entity, ownerHistId, quantityReference, propertySingleValueIds);
                 ExportCurtainWallCommonPropertySet(w, parent, type, entity, ownerHistId, propertySingleValueIds);
             }
-            if (EffectiveIncludeRevitPropertySets && parent.Parameters.Count > 0)
+            if (EffectiveIncludeRevitPropertySets && parent.ReadParameters.Count > 0)
                 ExportPropertySets(w, parent, entity, ownerHistId, elemById);
             if (pending.CountedSuppressed)
             {
@@ -5461,6 +5478,8 @@ public partial class IfcExporter
                 propertySingleValueIds,
                 CurrentProfile ? ResolveOccurrenceThermalTransmittanceCurrent(pending.Element, elemById) : null);
         }
+
+        _diag?.WriteLine($"Timing: occurrence Common property sets at {exportClock.Elapsed.TotalSeconds:F1}s");
 
         // A wall promoted from an authored holed BRep to a gross swept solid must retain its
         // separately related void even if the filling product itself was filtered.
@@ -5952,6 +5971,8 @@ public partial class IfcExporter
                 bldgLocalPlacementId, ownerHistId, bodySubCtxId, propertySingleValueIds);
         }
 
+        _diag?.WriteLine($"Timing: hosted openings at {exportClock.Elapsed.TotalSeconds:F1}s");
+
         // Horizontal slab BReps already contain these void loops in their face topology, but Revit
         // also exports each authored loop as an explicit IfcOpeningElement.
         var exportedSlabIds = exportedIfcElements
@@ -6009,14 +6030,14 @@ public partial class IfcExporter
                     $"{S(mepSpace ? "MEP space interiors" : "Room interiors")},.BOTH.,{StepWriter.List(R(roomRenderingId))}");
             }
             else if (elemById.TryGetValue(materialElementId, out var materialElement)
-                && materialElement.Parameters.FirstOrDefault(parameter =>
+                && materialElement.ReadParameters.FirstOrDefault(parameter =>
                     parameter.DefinitionName == "MATERIAL_PARAM_COLOR")?.Value is int packedColor)
             {
                 var (red, green, blue) = DecodePackedMaterialColor(packedColor);
-                int transparencyPercent = materialElement.Parameters.FirstOrDefault(parameter =>
+                int transparencyPercent = materialElement.ReadParameters.FirstOrDefault(parameter =>
                     parameter.DefinitionName == "MATERIAL_PARAM_TRANSPARENCY")?.Value is int transparency
                     ? Math.Clamp(transparency, 0, 100) : 0;
-                int shininess = materialElement.Parameters.FirstOrDefault(parameter =>
+                int shininess = materialElement.ReadParameters.FirstOrDefault(parameter =>
                     parameter.DefinitionName == "MATERIAL_PARAM_SHININESS")?.Value is int shine
                     ? Math.Max(0, shine) : 0;
 
@@ -6090,7 +6111,7 @@ public partial class IfcExporter
         // of its faces.
         if (CurrentProfile && siteShapeId.HasValue)
             bodyStyles.Solids[siteId] = spatialTerrainSurfaces.Select(surface => DominantFaceMaterialId(
-                surface.Geometry!.Faces, id => elemById.TryGetValue(id, out var m) && IsSerializedMaterial(m)) ?? 0).ToList();
+                surface.Geometry!.ReadFaces, id => elemById.TryGetValue(id, out var m) && IsSerializedMaterial(m)) ?? 0).ToList();
 
         var layerAssociatedElementIds = new HashSet<int>();
         int unnamedMaterialIfcId = 0;
@@ -6222,7 +6243,7 @@ public partial class IfcExporter
                 if (first.Native != null)
                 {
                     double? ownFeet = first.Element.ValidatedWallTypeThicknessFeet
-                        ?? (first.Element.Parameters.FirstOrDefault(parameter => parameter.Id == -1001000)?.Value as double?);
+                        ?? (first.Element.ReadParameters.FirstOrDefault(parameter => parameter.Id == -1001000)?.Value as double?);
                     if (ownFeet is > 0) totalMm = ownFeet.Value * 304.8;
                 }
                 layerSet = (layerSetId, totalMm);
@@ -6304,7 +6325,7 @@ public partial class IfcExporter
 
             // A family product can use several authored materials.
             var sources = new List<Element> { element };
-            var linkedSourceIds = element.Parameters
+            var linkedSourceIds = element.ReadParameters
                 .Where(parameter => parameter.Id is -1002050 or -1002052 or -1002000)
                 .Select(parameter => parameter.Value).OfType<int>()
                 .Concat([element.TypeId, element.FamilyTypeId,
@@ -6323,51 +6344,18 @@ public partial class IfcExporter
                 sources.Add(ownSymbol);
             }
 
-            var candidateIds = new List<int>();
-            foreach (var source in sources)
-            {
-                if (source.Geometry?.GStyleElemId is > 0)
-                    candidateIds.Add(source.Geometry.GStyleElemId);
-                candidateIds.AddRange(source.Parameters
-                    .Where(parameter => parameter.DefinitionName?.Contains(
-                        "MATERIAL", StringComparison.OrdinalIgnoreCase) == true)
-                    .Select(parameter => parameter.Value).OfType<int>());
-                candidateIds.AddRange(source.References ?? Enumerable.Empty<int>());
-                candidateIds.AddRange((source.Geometry?.Faces ?? []).Select(face => face.RenderStyleId).OfType<int>().Where(id => id > 0));
-            }
-
-            var materialElementIds = candidateIds.Distinct()
-                .Where(candidateId => elemById.TryGetValue(candidateId, out var candidate)
-                    && IsSerializedMaterial(candidate))
-                .Order()
-                .ToList();
-            // The instance's own material values replace the values of the same parameters on its
-            // type and symbol: the references of those records still hold the replaced defaults.
-            {
-                var instanceValues = element.Parameters.Select(parameter => parameter.Value).OfType<int>().ToHashSet();
-                var overridden = new HashSet<int>();
-                var kept = new HashSet<int>();
-                foreach (var source in sources.Skip(1))
-                    foreach (var parameter in source.Parameters)
-                    {
-                        if (parameter.Value is not int value) continue;
-                        if (element.Parameters.Any(own => own.Id == parameter.Id && own.Value is int ownValue && ownValue > 0 && elemById.TryGetValue(ownValue, out var ownMaterial) && IsSerializedMaterial(ownMaterial))) overridden.Add(value);
-                        else kept.Add(value);
-                    }
-                materialElementIds.RemoveAll(id => overridden.Contains(id) && !kept.Contains(id) && !instanceValues.Contains(id));
-            }
-
             // The geometry read is that of the symbol the instance places (the last source that has
             // geometry), else its own.
             Element? geometrySource = element.CategoryId is not (-2000011 or -2000032 or -2000035 or -2000038)
                 && (CurrentProfile || element.CategoryId != -2001300)
-                ? sources.Skip(1).LastOrDefault(source => source.Geometry?.Faces is { Count: > 0 })
-                    ?? (element.Geometry?.Faces is { Count: > 0 } ? element : null)
+                ? sources.Skip(1).LastOrDefault(source => source.Geometry?.ReadFaces is { Count: > 0 })
+                    ?? (element.Geometry?.ReadFaces is { Count: > 0 } ? element : null)
                 : null;
             // The current profile: an instance whose own body differs from its symbol's exports
             // that body (usesInstanceGeometry), and its materials are those of the solids of that
             // one body, not the union of the materials of the instance.
             bool pieceBased = false;
+            List<int> materialElementIds;
             List<int>? partMaterials = null;
             if (CurrentProfile && geometrySource != null)
             {
@@ -6389,7 +6377,7 @@ public partial class IfcExporter
                 int? structuralFallback = null;
                 if (pieces.Any(piece => piece.Material == 0) && element.CategoryId is -2001330 or -2001320 or -2001300 or -2001263)
                 {
-                    int? structural = sources.Select(source => source.Parameters
+                    int? structural = sources.Select(source => source.ReadParameters
                             .FirstOrDefault(parameter => parameter.Id == -1005500 && parameter.StorageType == StorageType.ElementId)?.Value as int?)
                         .FirstOrDefault(id => id is > 0 && elemById.TryGetValue(id.Value, out var m) && IsSerializedMaterial(m));
                     if (structural is int structuralMaterial)
@@ -6428,30 +6416,68 @@ public partial class IfcExporter
                 }
                 pieceBased = true;
             }
-            if (geometrySource != null && !pieceBased)
+            else
             {
-                var faceMaterialIds = sources.SelectMany(source => source.Geometry?.Faces ?? [])
-                    .Select(face => face.RenderStyleId).OfType<int>().Where(id => id > 0).ToHashSet();
-                if (faceMaterialIds.Count > 0)
-                    materialElementIds.RemoveAll(id => !faceMaterialIds.Contains(id));
-            }
+                // Only products without a solid-based association need the fallback source scan.
+                var candidateIds = new List<int>();
+                foreach (var source in sources)
+                {
+                    if (source.Geometry?.GStyleElemId is > 0)
+                        candidateIds.Add(source.Geometry.GStyleElemId);
+                    candidateIds.AddRange(source.ReadParameters
+                        .Where(parameter => parameter.DefinitionName?.Contains(
+                            "MATERIAL", StringComparison.OrdinalIgnoreCase) == true)
+                        .Select(parameter => parameter.Value).OfType<int>());
+                    candidateIds.AddRange(source.References ?? Enumerable.Empty<int>());
+                    candidateIds.AddRange((source.Geometry?.ReadFaces ?? []).Select(face => face.RenderStyleId).OfType<int>().Where(id => id > 0));
+                }
 
-            var parameterMaterialIds = ParameterMaterialIds(element)
-                ?? ParameterMaterialIds(element.TypeId > 0
-                    && elemById.TryGetValue(element.TypeId, out var typeElement) && !ReferenceEquals(typeElement, element)
-                    ? typeElement : null);
-            if (parameterMaterialIds != null && !pieceBased)
-            {
-                bool hasNull = parameterMaterialIds.Contains(0);
-                materialElementIds = (hasNull ? new List<int> { 0 } : new List<int>())
-                    .Concat(parameterMaterialIds.Where(id => id > 0 && elemById.TryGetValue(id, out var m)
-                        && IsSerializedMaterial(m)).Concat(materialElementIds).Distinct().Order())
+                materialElementIds = candidateIds.Distinct()
+                    .Where(candidateId => elemById.TryGetValue(candidateId, out var candidate)
+                        && IsSerializedMaterial(candidate))
+                    .Order()
                     .ToList();
+                // The instance's own material values replace the values of the same parameters on its
+                // type and symbol: the references of those records still hold the replaced defaults.
+                {
+                    var instanceValues = element.ReadParameters.Select(parameter => parameter.Value).OfType<int>().ToHashSet();
+                    var overridden = new HashSet<int>();
+                    var kept = new HashSet<int>();
+                    foreach (var source in sources.Skip(1))
+                        foreach (var parameter in source.ReadParameters)
+                        {
+                            if (parameter.Value is not int value) continue;
+                            if (element.ReadParameters.Any(own => own.Id == parameter.Id && own.Value is int ownValue && ownValue > 0 && elemById.TryGetValue(ownValue, out var ownMaterial) && IsSerializedMaterial(ownMaterial))) overridden.Add(value);
+                            else kept.Add(value);
+                        }
+                    materialElementIds.RemoveAll(id => overridden.Contains(id) && !kept.Contains(id) && !instanceValues.Contains(id));
+                }
+
+                if (geometrySource != null)
+                {
+                    var faceMaterialIds = sources.SelectMany(source => source.Geometry?.ReadFaces ?? [])
+                        .Select(face => face.RenderStyleId).OfType<int>().Where(id => id > 0).ToHashSet();
+                    if (faceMaterialIds.Count > 0)
+                        materialElementIds.RemoveAll(id => !faceMaterialIds.Contains(id));
+                }
+
+                var parameterMaterialIds = ParameterMaterialIds(element)
+                    ?? ParameterMaterialIds(element.TypeId > 0
+                        && elemById.TryGetValue(element.TypeId, out var typeElement) && !ReferenceEquals(typeElement, element)
+                        ? typeElement : null);
+                if (parameterMaterialIds != null)
+                {
+                    bool hasNull = parameterMaterialIds.Contains(0);
+                    materialElementIds = (hasNull ? new List<int> { 0 } : new List<int>())
+                        .Concat(parameterMaterialIds.Where(id => id > 0 && elemById.TryGetValue(id, out var m)
+                            && IsSerializedMaterial(m)).Concat(materialElementIds).Distinct().Order())
+                        .ToList();
+                }
+                if (geometrySource != null
+                    && HasUnstyledSolid(geometrySource.Geometry!)
+                    && !materialElementIds.Contains(0))
+                    materialElementIds.Insert(0, 0);
             }
-            if (geometrySource != null && !pieceBased
-                && HasUnstyledSolid(geometrySource.Geometry!)
-                && !materialElementIds.Contains(0))
-                materialElementIds.Insert(0, 0);
             if (CurrentProfile && product.ifcType == "IFCCOVERING" && element.CategoryId == -2008122)
             {
                 bool IsMaterialElement(int id) => elemById.TryGetValue(id, out var m) && IsSerializedMaterial(m);
@@ -6462,7 +6488,7 @@ public partial class IfcExporter
                         && !ReferenceEquals(insulationType, element)
                         ? FirstParameterMaterialId(insulationType, IsMaterialElement) : null)
                     ?? SystemTypeMaterialId(element)
-                    ?? DominantFaceMaterialId(element.Geometry?.Faces ?? [], IsMaterialElement);
+                    ?? DominantFaceMaterialId(element.Geometry?.ReadFaces ?? [], IsMaterialElement);
                 materialElementIds = bestInsulationMaterial is int best ? [best] : [];
             }
             if (materialElementIds.Count == 0) continue;
@@ -6509,21 +6535,24 @@ public partial class IfcExporter
             }
         }
 
+        _diag?.WriteLine($"Timing: material associations at {exportClock.Elapsed.TotalSeconds:F1}s");
+
         // True when a solid of the geometry has no face with a material (GFace.m_renderStyleId
         // unset).
         static bool HasUnstyledSolid(GeometryData geometry)
         {
-            var groups = geometry.BrepSolids is { Count: > 0 } solids
-                ? solids.Select(solid => solid.FaceIndices.Where(index => index >= 0 && index < geometry.Faces.Count).ToList())
-                : [Enumerable.Range(0, geometry.Faces.Count).ToList()];
-            return groups.Any(faceIndices => !faceIndices.Any(index => geometry.Faces[index].RenderStyleId is > 0));
+            if (geometry.BrepSolids is not { Count: > 0 } solids)
+                return !geometry.ReadFaces.Any(face => face.RenderStyleId is > 0);
+            var faces = geometry.SnapshotFaces();
+            return solids.Any(solid => !solid.FaceIndices.Any(index =>
+                (uint)index < (uint)faces.Count && faces[index].RenderStyleId is > 0));
         }
 
         static List<int>? ParameterMaterialIds(Element? source)
         {
             if (source == null) return null;
             List<int>? ids = null;
-            foreach (var parameter in source.Parameters)
+            foreach (var parameter in source.ReadParameters)
             {
                 if (parameter.StorageType != StorageType.ElementId || parameter.Value is not int id) continue;
                 if (!ApiParameterDefinitions.TryGet(parameter.Id, out _, out int groupId, out string dataType)
@@ -6540,7 +6569,7 @@ public partial class IfcExporter
         {
             int systemTypeId = ResolveTypeKeySystemTypeId(product, product);
             if (systemTypeId <= 0 || !elemById.TryGetValue(systemTypeId, out var systemType)) return null;
-            foreach (var parameter in systemType.Parameters)
+            foreach (var parameter in systemType.ReadParameters)
                 if (parameter.Id == -1002107 && parameter.StorageType == StorageType.ElementId
                     && parameter.Value is int material and > 0
                     && elemById.TryGetValue(material, out var materialElement) && IsSerializedMaterial(materialElement))
@@ -6574,17 +6603,21 @@ public partial class IfcExporter
 
         // The material of each part of a ramp made of its solids, in the order of the parts.
         static List<(int Material, int Style, int Node)> RampPartMaterials(GeometryData geometry,
-            List<(List<int> FaceIndices, bool IsLanding)> parts, Func<int, bool> isMaterial, Func<int, int> styleMaterial) =>
-            parts.Select(part => PieceMaterial(part.FaceIndices.Select(index => geometry.Faces[index]).ToList(), isMaterial, styleMaterial)).ToList();
+            List<(List<int> FaceIndices, bool IsLanding)> parts, Func<int, bool> isMaterial, Func<int, int> styleMaterial)
+        {
+            var faces = geometry.SnapshotFaces();
+            return parts.Select(part => PieceMaterial(part.FaceIndices.Select(index => faces[index]).ToList(), isMaterial, styleMaterial)).ToList();
+        }
 
         // The body export: every solid of the exported geometry gets its best material
         // (the dominant face material, else the null material, id 0); one entry per solid, in the
         // order of the solids.
         static List<(int Material, int Style, int Node)> PieceMaterials(GeometryData geometry, Func<int, bool> isMaterial, Func<int, int> styleMaterial)
         {
-            var pieces = geometry.Faces.Where(face => face.GeometryNode > 0).GroupBy(face => face.GeometryNode)
+            var sourceFaces = geometry.SnapshotFaces();
+            var pieces = sourceFaces.Where(face => face.GeometryNode > 0).GroupBy(face => face.GeometryNode)
                 .Select(node => node.ToList()).ToList();
-            var unknownNode = geometry.Faces.Select((face, index) => (face, index)).Where(item => item.face.GeometryNode == 0)
+            var unknownNode = sourceFaces.Select((face, index) => (face, index)).Where(item => item.face.GeometryNode == 0)
                 .Select(item => item.index).ToHashSet();
             if (unknownNode.Count > 0)
             {
@@ -6593,10 +6626,10 @@ public partial class IfcExporter
                         .Where(indices => indices.Count > 0).ToList()
                     : [];
                 var inShell = shells.SelectMany(indices => indices).ToHashSet();
-                pieces.AddRange(shells.Select(indices => indices.Select(index => geometry.Faces[index]).ToList()));
+                pieces.AddRange(shells.Select(indices => indices.Select(index => sourceFaces[index]).ToList()));
                 // (faces outside every shell were never a piece of their own: only a geometry
                 // without shells has them all)
-                var rest = unknownNode.Where(index => !inShell.Contains(index)).Select(index => geometry.Faces[index]).ToList();
+                var rest = unknownNode.Where(index => !inShell.Contains(index)).Select(index => sourceFaces[index]).ToList();
                 if (rest.Count > 0 && geometry.BrepSolids is not { Count: > 0 }) pieces.Add(rest);
             }
             var ids = new List<(int Material, int Style, int Node)>();
@@ -6622,10 +6655,10 @@ public partial class IfcExporter
         bool IsSerializedMaterial(Element candidate) =>
             candidate.CategoryId == -2000700
             && (candidate.HasShadingAppearance
-                && candidate.Parameters.Any(parameter =>
+                && candidate.ReadParameters.Any(parameter =>
                     parameter.DefinitionName == "MATERIAL_PARAM_COLOR"
                     && parameter.Value is int)
-                && candidate.Parameters.Any(parameter =>
+                && candidate.ReadParameters.Any(parameter =>
                     parameter.DefinitionName == "MATERIAL_PARAM_SHININESS"
                     && parameter.Value is int)
                 || CurrentProfile && candidate.SerializedMaterialName is { Length: > 0 });
@@ -6988,6 +7021,7 @@ public partial class IfcExporter
                 w.ReplaceArgs(i, string.Join(",", attributes));
             }
         }
+        _diag?.WriteLine($"Timing: writing {w.EntityCount} entities at {exportClock.Elapsed.TotalSeconds:F1}s");
         w.WriteTo(output, headerFileName, FormatIfcSchemaName(_resolvedConfig.Schema), desc, appName, headerOrganization, Timestamp);
 
         ExportedProducts = exportedCount;
@@ -7154,7 +7188,7 @@ public partial class IfcExporter
                 || type.SerializedHostTypeLayers is not { Length: > 0 } native
                 || string.IsNullOrEmpty(type.ValidatedHostTypeLayerSetName)
                 || HasIfcTypeOverride(element) || HasIfcTypeOverride(type)
-                || type.Parameters.Any(parameter => ParameterNameEquals(parameter, "IfcMaterialLayerSet.Name")))
+                || type.ReadParameters.Any(parameter => ParameterNameEquals(parameter, "IfcMaterialLayerSet.Name")))
                 return null;
             bool agrees = (type.SerializedSystemTypeClassId, element.CategoryId, ifcType) switch
             {
@@ -7200,12 +7234,12 @@ public partial class IfcExporter
         // name.
         if (materialElementId > 0 && material.Id == materialElementId
             && material.SerializedMaterialName is { Length: > 0 } ownName
-            && !material.Parameters.Any(parameter => ParameterNameEquals(parameter, "IfcName")
+            && !material.ReadParameters.Any(parameter => ParameterNameEquals(parameter, "IfcName")
                 || ParameterNameEquals(parameter, "NameOverride")))
             return ownName;
 
         // The tagged MATERIAL_NAME field is the authored material display name when it is present.
-        string? serializedName = material.Parameters.FirstOrDefault(parameter =>
+        string? serializedName = material.ReadParameters.FirstOrDefault(parameter =>
             parameter.DefinitionName == "MATERIAL_NAME")?.Value as string;
         if (IsUsableName(serializedName)) return serializedName!;
 
@@ -7343,7 +7377,7 @@ public partial class IfcExporter
                     int endId = w.Add("IFCCARTESIANPOINT", StepWriter.List(
                         D(curve.EndPoint[0] * FeetToMetres), D(curve.EndPoint[1] * FeetToMetres)));
                     int curveId = w.Add("IFCPOLYLINE", StepWriter.List(R(startId), R(endId)));
-                    string? datumText = axes[index].Element.Parameters.FirstOrDefault(parameter =>
+                    string? datumText = axes[index].Element.ReadParameters.FirstOrDefault(parameter =>
                         parameter.Id == -1008000
                         && parameter.Value is string value
                         && !string.IsNullOrWhiteSpace(value))?.Value as string;
@@ -7393,7 +7427,7 @@ public partial class IfcExporter
                 portCount = 1;
                 if (elem.CategoryId == -2001160)
                 {
-                    int rich = elem.Geometry?.Faces?.Count(f => f.OuterVertices is { Count: >= 3 }) ?? 0;
+                    int rich = elem.Geometry?.BoundaryFaceCount ?? 0;
                     if (rich is >= 80 and < 200) portCount = 6;
                     else if (rich >= 200) portCount = 3;
                     else if (descriptor.Contains("Steel", StringComparison.OrdinalIgnoreCase)
@@ -8442,14 +8476,14 @@ public partial class IfcExporter
         // symbol of its instances needs one.
         var symbolAxes = profileName != null ? OthersCurrentSymbolAxes(element, ifcType) : null;
         bool extrudeSymbols = CurrentProfile && profileName != null && ifcType != "IFCFLOWCONTROLLER" && instances.All(instance =>
-            elementsById.TryGetValue(instance.SymbolId, out var candidate) && candidate.Geometry?.Faces is { Count: > 0 }
+            elementsById.TryGetValue(instance.SymbolId, out var candidate) && candidate.Geometry?.ReadFaces is { Count: > 0 }
             && (symbolAxes != null && OthersCurrentGetPlan(candidate.Geometry, symbolAxes) != null
                 || TryGetExactCircularExtrusion(candidate.Geometry, out _, allowTessellated: CurrentProfile)));
         var mappedItems = new List<int>();
         foreach (var instance in instances)
         {
             if (!elementsById.TryGetValue(instance.SymbolId, out var symbol)
-                || symbol.Geometry?.Faces is not { Count: > 0 })
+                || symbol.Geometry?.ReadFaces is not { Count: > 0 })
                 return false;
 
             // The extruded and the faceted map of one symbol are different maps.
@@ -8564,7 +8598,8 @@ public partial class IfcExporter
             return false;
 
         var faceIndices = geometry.BrepSolids[0].FaceIndices.Distinct().Order().ToList();
-        if (faceIndices.Count != geometry.Faces.Count
+        var faces = geometry.ReadFaces;
+        if (faceIndices.Count != faces.Count
             || faceIndices.Where((faceIndex, index) => faceIndex != index).Any())
             return false;
 
@@ -8580,11 +8615,21 @@ public partial class IfcExporter
             && double.IsFinite(face.AnalyticCylinderRadius)
             && face.AnalyticCylinderRadius > 0;
 
-        if (geometry.Faces.Any(face => HasAnyCylinderProvenance(face)
-                && !HasCompleteCylinderProvenance(face)))
-            return false;
-        var sideFaces = geometry.Faces.Where(HasCompleteCylinderProvenance).ToList();
-        var capFaces = geometry.Faces.Where(face => !HasAnyCylinderProvenance(face)).ToList();
+        var sideFaces = new List<GeoFace>();
+        var capFaces = new List<GeoFace>(2);
+        foreach (var face in faces)
+        {
+            if (HasAnyCylinderProvenance(face))
+            {
+                if (!HasCompleteCylinderProvenance(face)) return false;
+                sideFaces.Add(face);
+            }
+            else
+            {
+                if (capFaces.Count == 2) return false;
+                capFaces.Add(face);
+            }
+        }
         if (sideFaces.Count < 3 || capFaces.Count != 2
             || sideFaces.Any(face => face.OuterVertices is not { Count: 4 }
                 || face.InnerVertices is { Count: > 0 }
@@ -8923,36 +8968,40 @@ public partial class IfcExporter
 
     /// <summary>The closed shells of a geometry with their oriented faces: a pure function of the geometry and the two flags (it reads
     /// <paramref name="geo"/>, clones what it orients, and writes no field, no static and no STEP entity), so it can run on any thread.</summary>
-    internal static List<ClosedComponentCurrent> ComputeClosedComponents(GeometryData geo, bool preserveValidatedPlanarFaces, bool currentProfile)
+    internal static List<ClosedComponentCurrent> ComputeClosedComponents(GeometryData geo, bool preserveValidatedPlanarFaces, bool currentProfile) =>
+        ComputeClosedComponentsFromFaces(geo.SnapshotFaces(), geo.BrepSolids, preserveValidatedPlanarFaces, currentProfile);
+
+    private static List<ClosedComponentCurrent> ComputeClosedComponentsFromFaces(IReadOnlyList<GeoFace> faces,
+        IReadOnlyList<GeoBrepSolid>? solids, bool preserveValidatedPlanarFaces, bool currentProfile)
     {
         var closedComponents = new List<ClosedComponentCurrent>();
-        // The face of geo.Faces each oriented face was made of, when the oriented list is the
+        // The source index of each oriented face, when the oriented list is the
         // sorted source faces one for one.
         static List<int>? OrientedSources(IEnumerable<int> indices, int orientedCount)
         {
             var sorted = indices.Distinct().Order().ToList();
             return sorted.Count == orientedCount ? sorted : null;
         }
-        if (geo.BrepSolids is { Count: > 0 } serializedSolids)
+        if (solids is { Count: > 0 } serializedSolids)
         {
             // Edge.m_pFace is Revit's serialized BRep topology. It remains authoritative when
             // independently tessellated curved faces acquire T-junctions or coordinate roundoff at
             // their shared boundary.
-            foreach (var solid in serializedSolids.Where(solid => solid.IsClosed || currentProfile && IsExactClosedDespiteOpenTopologyCurrent(geo, solid, preserveValidatedPlanarFaces)))
+            foreach (var solid in serializedSolids.Where(solid => solid.IsClosed || currentProfile && IsExactClosedDespiteOpenTopologyCurrent(faces, solid, preserveValidatedPlanarFaces)))
             {
                 var sourceIndices = solid.FaceIndices.Distinct()
-                    .Where(index => (uint)index < geo.Faces.Count).Order().ToList();
+                    .Where(index => (uint)index < faces.Count).Order().ToList();
                 if (sourceIndices.Count < 4) continue;
                 var facetedIndices = sourceIndices
-                    .Where(index => !FaceCollapsesAtIfcPrecision(geo.Faces[index]))
+                    .Where(index => !FaceCollapsesAtIfcPrecision(faces[index]))
                     .ToList();
                 if (facetedIndices.Count < 4) continue;
 
                 // Some serialized solids contain a disconnected construction section in addition to
                 // their real boundary (for example a mullion cut plane).
-                var exactShells = GetExactFaceComponents(geo.Faces, facetedIndices)
+                var exactShells = GetExactFaceComponents(faces, facetedIndices)
                     .Select(component => TryOrientExactFacetedShell(
-                            geo.Faces, component, out var componentFaces,
+                            faces, component, out var componentFaces,
                             triangulateNonPlanarFaces: !preserveValidatedPlanarFaces)
                         ? (Indices: component, Faces: componentFaces)
                         : (Indices: (List<int>?)null, Faces: (List<GeoFace>?)null))
@@ -8978,7 +9027,7 @@ public partial class IfcExporter
                         .ToList();
                     var crossings = remainder.ToDictionary(index => index,
                         index => IsFaceCrossingConvexClosedShell(
-                            geo.Faces[index], shell.Faces));
+                            faces[index], shell.Faces));
                     if (remainder.Count > 0
                         && crossings.Values.All(crossing => crossing))
                     {
@@ -8990,7 +9039,7 @@ public partial class IfcExporter
 
                 // Quantization can collapse a chain of sub-precision tessellation strips between
                 // otherwise valid facets.
-                if (TryOrientPrecisionContractedFacetedShell(geo.Faces, sourceIndices,
+                if (TryOrientPrecisionContractedFacetedShell(faces, sourceIndices,
                         out var contractedIndices, out var contractedFaces))
                 {
                     var contractedComponents = GetExactFaceComponents(contractedFaces,
@@ -9021,9 +9070,9 @@ public partial class IfcExporter
                 List<GeoFace> orientedFaces;
                 if (exactShells is [var complete] && complete.Indices.Count == facetedIndices.Count)
                     orientedFaces = complete.Faces;
-                else if (!TryOrientExactFacetedShell(geo.Faces, facetedIndices, out orientedFaces,
+                else if (!TryOrientExactFacetedShell(faces, facetedIndices, out orientedFaces,
                         triangulateNonPlanarFaces: !preserveValidatedPlanarFaces))
-                    orientedFaces = facetedIndices.Select(index => geo.Faces[index]).ToList();
+                    orientedFaces = facetedIndices.Select(index => faces[index]).ToList();
                 // Two independently authored BReps may share source faces.
                 closedComponents.Add(new(facetedIndices, orientedFaces, sourceIndices,
                     OrientedSources(facetedIndices, orientedFaces.Count)));
@@ -9032,8 +9081,8 @@ public partial class IfcExporter
         else
         {
             foreach (var component in GetExactFaceComponents(
-                         geo.Faces, Enumerable.Range(0, geo.Faces.Count).ToList()))
-                if (TryOrientExactFacetedShell(geo.Faces, component, out var orientedFaces,
+                         faces, Enumerable.Range(0, faces.Count).ToList()))
+                if (TryOrientExactFacetedShell(faces, component, out var orientedFaces,
                         triangulateNonPlanarFaces: !preserveValidatedPlanarFaces))
                     closedComponents.Add(new(component, orientedFaces, component,
                         OrientedSources(component, orientedFaces.Count)));
@@ -9050,8 +9099,9 @@ public partial class IfcExporter
         List<ClosedComponentCurrent>? precomputedComponents = null,
         bool keepClosedComponentsSeparate = false)
     {
+        var sourceFaces = geo.SnapshotFaces();
         var closedComponents = precomputedComponents
-            ?? ComputeClosedComponents(geo, preserveValidatedPlanarFaces, CurrentProfile);
+            ?? ComputeClosedComponentsFromFaces(sourceFaces, geo.BrepSolids, preserveValidatedPlanarFaces, CurrentProfile);
 
         // IFC topology identity follows the exact coordinate lattice used by this writer.
         var pointIds = new Dictionary<(long X, long Y, long Z), int>();
@@ -9171,7 +9221,7 @@ public partial class IfcExporter
         {
             int node = 0;
             foreach (int index in component.SourceIndices)
-                if ((uint)index < geo.Faces.Count && geo.Faces[index].GeometryNode > node) node = geo.Faces[index].GeometryNode;
+                if ((uint)index < sourceFaces.Count && sourceFaces[index].GeometryNode > node) node = sourceFaces[index].GeometryNode;
             return node > 0 ? node : int.MaxValue;
         }
         var brepSlots = new List<(int Node, List<PreparedFaceCurrent> Faces)>();
@@ -9187,9 +9237,9 @@ public partial class IfcExporter
         {
             List<GeoFace>? sources = null;
             if (CurrentProfile && component.OrientedSources is { } mapped && mapped.Count == component.OrientedFaces.Count
-                && mapped.All(index => (uint)index < geo.Faces.Count))
+                && mapped.All(index => (uint)index < sourceFaces.Count))
             {
-                sources = mapped.Select(index => geo.Faces[index]).ToList();
+                sources = mapped.Select(index => sourceFaces[index]).ToList();
                 if (sources.Any(source => source.CurvedSurface)) sources = null;
             }
             return component.OrientedFaces.Select((face, index) =>
@@ -9252,7 +9302,7 @@ public partial class IfcExporter
         // nested symbols where their GInstance stands (see GRepParserV2.ComputeNodeOrders); a node
         // without a known place goes last, in the order of its id.
         var orderByNode = CurrentProfile
-            ? geo.Faces.Where(face => face.GeometryNode != 0 && face.NodeOrder != 0)
+            ? sourceFaces.Where(face => face.GeometryNode != 0 && face.NodeOrder != 0)
                 .GroupBy(face => Math.Abs(face.GeometryNode)).ToDictionary(group => group.Key, group => group.First().NodeOrder)
             : new Dictionary<int, long>();
         long OrderOf(int node) => orderByNode.GetValueOrDefault(node, long.MaxValue);
@@ -9261,22 +9311,22 @@ public partial class IfcExporter
         //: the faces of a node it does not take
         // (a negative node id, for example the same body at another detail level) are not part of
         bool perNode = CurrentProfile && geo.GhostNodes is not { Count: > 0 };
-        bool dropUntakenNodes = perNode && geo.Faces.Any(face => face.GeometryNode > 0);
-        bool geometryHasNodeIds = geo.Faces.Any(face => face.GeometryNode != 0);
+        bool dropUntakenNodes = perNode && sourceFaces.Any(face => face.GeometryNode > 0);
+        bool geometryHasNodeIds = sourceFaces.Any(face => face.GeometryNode != 0);
         if (dropUntakenNodes)
-            for (int faceIndex = 0; faceIndex < geo.Faces.Count; faceIndex++)
-                if (geo.Faces[faceIndex].GeometryNode < 0) assignedFaces.Add(faceIndex);
+            for (int faceIndex = 0; faceIndex < sourceFaces.Count; faceIndex++)
+                if (sourceFaces[faceIndex].GeometryNode < 0) assignedFaces.Add(faceIndex);
         var referenceWritten = keepClosedComponentsSeparate
-            ? [] : WriteTriangleNodes(w, geo, offX, offY, offZ, localFrame, shellItems);
+            ? [] : WriteTriangleNodes(w, geo, sourceFaces, offX, offY, offZ, localFrame, shellItems);
         if (referenceWritten.Count > 0)
-            for (int faceIndex = 0; faceIndex < geo.Faces.Count; faceIndex++)
-                if (referenceWritten.Contains(Math.Abs(geo.Faces[faceIndex].GeometryNode))) assignedFaces.Add(faceIndex);
+            for (int faceIndex = 0; faceIndex < sourceFaces.Count; faceIndex++)
+                if (referenceWritten.Contains(Math.Abs(sourceFaces[faceIndex].GeometryNode))) assignedFaces.Add(faceIndex);
         foreach (var component in closedComponents)
         {
             int componentNodeId = ComponentNode(component);
             if (referenceWritten.Contains(componentNodeId == int.MaxValue ? 0 : Math.Abs(componentNodeId))) continue;
-            if (dropUntakenNodes && component.SourceIndices.Count > 0 && (uint)component.SourceIndices[0] < geo.Faces.Count
-                && geo.Faces[component.SourceIndices[0]].GeometryNode < 0)
+            if (dropUntakenNodes && component.SourceIndices.Count > 0 && (uint)component.SourceIndices[0] < sourceFaces.Count
+                && sourceFaces[component.SourceIndices[0]].GeometryNode < 0)
                 continue;
             var emittedFaces = PrepareFaces(component)
                 .Select(face => (Face: face, Valid: CanEmitFace(face.Face),
@@ -9326,10 +9376,10 @@ public partial class IfcExporter
             .Select(item => item.BrepId));
 
         var faceEntityByIndex = new Dictionary<int, int>();
-        for (int faceIndex = 0; faceIndex < geo.Faces.Count; faceIndex++)
+        for (int faceIndex = 0; faceIndex < sourceFaces.Count; faceIndex++)
         {
             if (assignedFaces.Contains(faceIndex)) continue;
-            int faceId = CreateFaceEntity(geo.Faces[faceIndex]);
+            int faceId = CreateFaceEntity(sourceFaces[faceIndex]);
             if (faceId > 0) faceEntityByIndex[faceIndex] = faceId;
         }
         if (brepIds.Count == 0 && faceEntityByIndex.Count == 0)
@@ -9371,7 +9421,7 @@ public partial class IfcExporter
                     openShellIds.Add(AddFaceGroup(component.Select(index => faceEntityByIndex[index])));
                     emittedOpenShellCount++;
                     emittedOpenShellFaceCount += component.Count;
-                    foreach (int faceIndex in component) { surfaceFaces.Add(faceIndex); surfaceNodes.Add(geo.Faces[faceIndex].GeometryNode); }
+                    foreach (int faceIndex in component) { surfaceFaces.Add(faceIndex); surfaceNodes.Add(sourceFaces[faceIndex].GeometryNode); }
                 }
                 if (CurrentProfile && LooseMeshFaces(geo, faceEntityByIndex.Keys.Where(index => !assignedFaces.Contains(index) && !surfaceFaces.Contains(index))) is { Count: > 0 } looseFaces)
                 {
@@ -9400,7 +9450,7 @@ public partial class IfcExporter
                 emittedOpenShellCount++;
                 emittedOpenShellFaceCount += ungroupedFaceIds.Count;
                 foreach (var (faceIndex, _) in faceEntityByIndex.Where(kv => !assignedFaces.Contains(kv.Key) && !surfaceFaces.Contains(kv.Key)))
-                    surfaceNodes.Add(geo.Faces[faceIndex].GeometryNode);
+                    surfaceNodes.Add(sourceFaces[faceIndex].GeometryNode);
             }
 
             if (openShellIds.Count > 0 || looseSetIds.Count > 0)
@@ -9659,20 +9709,37 @@ public partial class IfcExporter
         IReadOnlyCollection<((long X, long Y, long Z) A,
             (long X, long Y, long Z) B)> boundaryEdges)
     {
-        var incident = new Dictionary<(long X, long Y, long Z),
-            List<(long X, long Y, long Z)>>();
-        void Add((long X, long Y, long Z) vertex,
-            (long X, long Y, long Z) other)
-        {
-            if (!incident.TryGetValue(vertex, out var neighbours))
-                incident[vertex] = neighbours = [];
-            neighbours.Add(other);
-        }
+        var incident = new Dictionary<(long X, long Y, long Z), BoundaryNeighbours>();
         foreach (var edge in boundaryEdges)
+            AddBoundaryEdge(incident, edge.A, edge.B);
+        return GetReciprocalInteriorAxisBoundaryPairs(incident);
+    }
+
+    private struct BoundaryNeighbours
+    {
+        internal (long X, long Y, long Z) First, Second;
+        internal int Count;
+
+        internal void Add((long X, long Y, long Z) other)
         {
-            Add(edge.A, edge.B);
-            Add(edge.B, edge.A);
+            if (Count == 0) First = other;
+            else if (Count == 1) Second = other;
+            Count++;
         }
+    }
+
+    private static void AddBoundaryEdge(
+        Dictionary<(long X, long Y, long Z), BoundaryNeighbours> incident,
+        (long X, long Y, long Z) first, (long X, long Y, long Z) second)
+    {
+        CollectionsMarshal.GetValueRefOrAddDefault(incident, first, out _).Add(second);
+        CollectionsMarshal.GetValueRefOrAddDefault(incident, second, out _).Add(first);
+    }
+
+    private static List<((long X, long Y, long Z) First,
+        (long X, long Y, long Z) Second)> GetReciprocalInteriorAxisBoundaryPairs(
+        Dictionary<(long X, long Y, long Z), BoundaryNeighbours> incident)
+    {
         static System.Numerics.BigInteger BoundaryTurn(
             (long X, long Y, long Z) vertex,
             (long X, long Y, long Z) first,
@@ -9685,43 +9752,61 @@ public partial class IfcExporter
                 * ((System.Numerics.BigInteger)second.Z - vertex.Z);
         var interior = incident
             .Where(pair => pair.Value.Count == 2
-                && BoundaryTurn(pair.Key, pair.Value[0], pair.Value[1]) < 0)
-            .Select(pair => pair.Key).ToHashSet();
-        var nearest = new Dictionary<(long X, long Y, long Z),
-            (long X, long Y, long Z)>();
-        foreach (var vertex in interior)
+                && BoundaryTurn(pair.Key, pair.Value.First, pair.Value.Second) < 0)
+            .Select(pair => pair.Key).ToArray();
+        if (interior.Length < 2) return [];
+
+        static (long FixedA, long FixedB, long Along) LinePosition(
+            (long X, long Y, long Z) point, int axis) => axis switch
         {
-            var existingNeighbours = incident[vertex].ToHashSet();
-            var candidates = interior
-                .Where(candidate => candidate != vertex
-                    && !existingNeighbours.Contains(candidate)
-                    && ((candidate.X != vertex.X ? 1 : 0)
-                        + (candidate.Y != vertex.Y ? 1 : 0)
-                        + (candidate.Z != vertex.Z ? 1 : 0)) == 1)
-                .Select(candidate => new
-                {
-                    Vertex = candidate,
-                    Distance = System.Numerics.BigInteger.Abs(
-                        ((System.Numerics.BigInteger)candidate.X - vertex.X)
-                        + ((System.Numerics.BigInteger)candidate.Y - vertex.Y)
-                        + ((System.Numerics.BigInteger)candidate.Z - vertex.Z)),
-                })
-                .OrderBy(candidate => candidate.Distance)
-                .ToList();
-            if (candidates.Count == 0) continue;
-            var minimum = candidates[0].Distance;
-            var minima = candidates.Where(candidate => candidate.Distance == minimum)
-                .Take(2).ToList();
-            if (minima.Count == 1) nearest[vertex] = minima[0].Vertex;
+            0 => (point.Y, point.Z, point.X),
+            1 => (point.Z, point.X, point.Y),
+            _ => point,
+        };
+
+        var nearest = new Dictionary<(long X, long Y, long Z),
+            ((long X, long Y, long Z) Vertex, ulong Distance, bool Tied)>(interior.Length);
+        for (int axis = 0; axis < 3; axis++)
+        {
+            Array.Sort(interior, (a, b) => LinePosition(a, axis).CompareTo(LinePosition(b, axis)));
+            for (int index = 0; index < interior.Length; index++)
+            {
+                ConsiderNearest(index, -1, axis);
+                ConsiderNearest(index, 1, axis);
+            }
         }
+
+        // The final pass leaves vertices sorted by (X, Y, Z).
         var result = new List<((long X, long Y, long Z) First,
             (long X, long Y, long Z) Second)>();
-        foreach (var pair in nearest.OrderBy(pair => pair.Key))
-            if (pair.Key.CompareTo(pair.Value) < 0
-                && nearest.TryGetValue(pair.Value, out var reciprocal)
-                && reciprocal == pair.Key)
-                result.Add((pair.Key, pair.Value));
+        foreach (var vertex in interior)
+            if (nearest.TryGetValue(vertex, out var candidate) && !candidate.Tied
+                && vertex.CompareTo(candidate.Vertex) < 0
+                && nearest.TryGetValue(candidate.Vertex, out var reciprocal) && !reciprocal.Tied
+                && reciprocal.Vertex == vertex)
+                result.Add((vertex, candidate.Vertex));
         return result;
+
+        void ConsiderNearest(int index, int step, int axis)
+        {
+            var vertex = interior[index];
+            var position = LinePosition(vertex, axis);
+            var neighbours = incident[vertex];
+            // A line is contiguous in this ordering. Only the closest non-neighbour on each
+            // side can determine the minimum distance or make it ambiguous.
+            for (int next = index + step; (uint)next < (uint)interior.Length; next += step)
+            {
+                var candidate = interior[next];
+                var other = LinePosition(candidate, axis);
+                if (other.FixedA != position.FixedA || other.FixedB != position.FixedB) return;
+                if (candidate == neighbours.First || candidate == neighbours.Second) continue;
+                ulong distance = (ulong)Int128.Abs((Int128)other.Along - position.Along);
+                ref var best = ref CollectionsMarshal.GetValueRefOrAddDefault(nearest, vertex, out bool found);
+                if (!found || distance < best.Distance) best = (candidate, distance, false);
+                else if (distance == best.Distance) best.Tied = true;
+                return;
+            }
+        }
     }
 
     /// <summary>
@@ -9738,8 +9823,8 @@ public partial class IfcExporter
         if (indices.Count < 4 || indices.Any(index => (uint)index >= faces.Count))
             return false;
 
-        var parent = new Dictionary<(long X, long Y, long Z),
-            (long X, long Y, long Z)>();
+        var vertices = new Dictionary<(long X, long Y, long Z),
+            ((long X, long Y, long Z) Parent, double[]? Position)>();
         static bool Finite(double[] p) => p.Length >= 3 && double.IsFinite(p[0]) && double.IsFinite(p[1]) && double.IsFinite(p[2]);
         IEnumerable<IReadOnlyList<double[]>> Rings(GeoFace face)
         {
@@ -9752,14 +9837,14 @@ public partial class IfcExporter
                     if (Finite(point))
                     {
                         var key = IfcPrecisionKeyFeet(point);
-                        parent.TryAdd(key, key);
+                        vertices.TryAdd(key, (key, null));
                     }
-        if (parent.Count < 4) return false;
+        if (vertices.Count < 4) return false;
 
         (long X, long Y, long Z) Find((long X, long Y, long Z) key)
         {
-            var root = parent[key];
-            if (root != key) parent[key] = root = Find(root);
+            var root = vertices[key].Parent;
+            if (root != key) vertices[key] = (root = Find(root), null);
             return root;
         }
         bool Union((long X, long Y, long Z) first, (long X, long Y, long Z) second)
@@ -9768,52 +9853,39 @@ public partial class IfcExporter
             second = Find(second);
             if (first == second) return false;
             if (first.CompareTo(second) > 0) (first, second) = (second, first);
-            parent[second] = first;
+            vertices[second] = (first, null);
             return true;
-        }
-        static GeoFace CopyFace(GeoFace source, Func<double[], double[]> copyPoint)
-        {
-            List<double[]> CopyRing(IEnumerable<double[]> ring) =>
-                ring.Select(copyPoint).ToList();
-            return new GeoFace
-            {
-                Origin = (double[])source.Origin.Clone(),
-                XVector = (double[])source.XVector.Clone(),
-                YVector = (double[])source.YVector.Clone(),
-                Normal = (double[])source.Normal.Clone(),
-                Envelope = source.Envelope is null ? null : (double[])source.Envelope.Clone(),
-                Area = source.Area,
-                InnerLoops = source.InnerLoops?.Select(loop => (double[])loop.Clone()).ToList(),
-                OuterVertices = source.OuterVertices is null
-                    ? null : CopyRing(source.OuterVertices),
-                InnerVertices = source.InnerVertices?.Select(CopyRing).ToList(),
-                AlternativeOuterVertices = source.AlternativeOuterVertices is null
-                    ? null : CopyRing(source.AlternativeOuterVertices),
-                EdgeIndices = source.EdgeIndices?.ToList(),
-            };
         }
         double precisionFeet = IfcGeometryPrecisionMetres / FeetToMetres;
         double precisionSquared = precisionFeet * precisionFeet;
-        GeoFace Materialize(GeoFace source)
+        double[] Point(double[] point)
         {
-            double[] Point(double[] point)
+            if (!Finite(point)) return point;
+            var key = IfcPrecisionKeyFeet(point);
+            // Alternative display rings can contain points outside the authored BRep shell.
+            ref var vertex = ref CollectionsMarshal.GetValueRefOrNullRef(vertices, key);
+            if (Unsafe.IsNullRef(ref vertex)) return point;
+            if (vertex.Parent != key)
             {
-                if (!Finite(point))
-                    return (double[])point.Clone();
-                var key = IfcPrecisionKeyFeet(point);
-                // Alternative display rings are copied for metadata fidelity but do not participate
-                // in the authored BRep shell.
-                if (!parent.ContainsKey(key)) return (double[])point.Clone();
-                var root = Find(key);
-                return
-                [
-                    root.X * precisionFeet,
-                    root.Y * precisionFeet,
-                    root.Z * precisionFeet,
-                ];
+                key = Find(key);
+                vertex = ref CollectionsMarshal.GetValueRefOrNullRef(vertices, key);
             }
-            return CopyFace(source, Point);
+            // Prepared rings read these positions. Shell orientation clones the output points.
+            return vertex.Position ??= [key.X * precisionFeet, key.Y * precisionFeet, key.Z * precisionFeet];
         }
+        List<double[]> MaterializeRing(List<double[]> ring) => ring.Select(Point).ToList();
+
+        // The contraction passes only inspect the metadata. Shell orientation clones it for the returned faces.
+        GeoFace Materialize(GeoFace source) => new(source.Origin, source.XVector, source.YVector, source.Normal)
+        {
+            Envelope = source.Envelope,
+            Area = source.Area,
+            InnerLoops = source.InnerLoops,
+            OuterVertices = source.OuterVertices is { } outer ? MaterializeRing(outer) : null,
+            InnerVertices = source.InnerVertices?.Select(MaterializeRing).ToList(),
+            AlternativeOuterVertices = source.AlternativeOuterVertices is { } alternative ? MaterializeRing(alternative) : null,
+            EdgeIndices = source.EdgeIndices,
+        };
 
         bool contracted = false;
         bool changed;
@@ -9843,7 +9915,8 @@ public partial class IfcExporter
                         // Only a short edge between distinct bins can change this face's unions.
                         // Test collapse once, before the first such union changes the current mapping.
                         if (firstKey != secondKey
-                            && (collapsed ??= FaceCollapsesAtIfcPrecision(Materialize(faces[faceIndex])))
+                            && (collapsed ??= faces[faceIndex].OuterVertices is { } outer
+                                && FaceCollapsesAtIfcPrecision(MaterializeRing(outer)))
                             && Union(firstKey, secondKey))
                         {
                             contracted = true;
@@ -9856,6 +9929,7 @@ public partial class IfcExporter
         while (changed);
 
         var boundaryMergedKeys = new HashSet<(long X, long Y, long Z)>();
+        var boundaryRoots = new HashSet<(long X, long Y, long Z)>();
         bool UnionBoundary((long X, long Y, long Z) first,
             (long X, long Y, long Z) second)
         {
@@ -9865,21 +9939,27 @@ public partial class IfcExporter
             return true;
         }
 
-        (List<int> Sources, List<GeoFace> Faces) PrepareFaces()
+        var preparedSources = new List<int>();
+        var preparedFaces = new List<GeoFace>();
+        void PrepareFaces()
         {
-            static List<double[]> Clean(IEnumerable<double[]> ring)
+            static void Clean(List<double[]> ring)
             {
-                var clean = new List<double[]>();
-                foreach (var point in ring)
-                    if (clean.Count == 0
-                        || IfcPrecisionKeyFeet(clean[^1]) != IfcPrecisionKeyFeet(point))
-                        clean.Add(point);
-                if (clean.Count > 1
-                    && IfcPrecisionKeyFeet(clean[0]) == IfcPrecisionKeyFeet(clean[^1]))
-                    clean.RemoveAt(clean.Count - 1);
-                return clean;
+                // Materialize already copied the ring, so compact that temporary list in place.
+                int kept = 0;
+                for (int index = 0; index < ring.Count; index++)
+                {
+                    var point = ring[index];
+                    if (kept == 0 || IfcPrecisionKeyFeet(ring[kept - 1]) != IfcPrecisionKeyFeet(point))
+                        ring[kept++] = point;
+                }
+                if (kept > 1 && IfcPrecisionKeyFeet(ring[0]) == IfcPrecisionKeyFeet(ring[kept - 1]))
+                    kept--;
+                ring.RemoveRange(kept, ring.Count - kept);
             }
-            var boundaryRoots = boundaryMergedKeys.Select(Find).ToHashSet();
+            boundaryRoots.Clear();
+            foreach (var key in boundaryMergedKeys)
+                boundaryRoots.Add(Find(key));
             bool HasSubPrecisionEdge(GeoFace face)
             {
                 foreach (var ring in Rings(face))
@@ -9906,45 +9986,54 @@ public partial class IfcExporter
                     }
                 return false;
             }
-            var source = new List<int>();
-            var result = new List<GeoFace>();
+            preparedSources.Clear();
+            preparedFaces.Clear();
             foreach (int faceIndex in indices)
             {
                 var face = Materialize(faces[faceIndex]);
                 if (face.OuterVertices is not { Count: >= 3 } outer) continue;
-                face.OuterVertices = Clean(outer);
-                if (face.OuterVertices.Count < 3 || FaceCollapsesAtIfcPrecision(face)
+                Clean(outer);
+                if (outer.Count < 3 || FaceCollapsesAtIfcPrecision(face)
                     || HasSubPrecisionEdge(face))
                     continue;
-                face.InnerVertices = face.InnerVertices?
-                    .Select(Clean)
-                    .Where(ring => ring.Count >= 3
-                        && !FaceCollapsesAtIfcPrecision(
-                            new GeoFace { OuterVertices = ring }))
-                    .ToList();
-                source.Add(faceIndex);
-                result.Add(face);
+                if (face.InnerVertices is { } holes)
+                {
+                    foreach (var ring in holes)
+                        Clean(ring);
+                    holes.RemoveAll(ring => ring.Count < 3 || FaceCollapsesAtIfcPrecision(ring));
+                }
+                preparedSources.Add(faceIndex);
+                preparedFaces.Add(face);
             }
-            return (source, result);
         }
 
         // A collapsed strip can leave a sub-precision boundary cycle even when none of its
         // surviving facets is itself degenerate.
-        (List<int> Sources, List<GeoFace> Faces) prepared;
+        var faceMap = new Dictionary<int, GeoFace>();
+        var preparedIndices = new List<int>();
+        var edgeUses = new Dictionary<((long X, long Y, long Z) A,
+            (long X, long Y, long Z) B), EdgeUses>(EdgeKeyComparer.Instance);
+        var splitVertices = new HashSet<(long X, long Y, long Z)>();
+        var incident = new Dictionary<(long X, long Y, long Z), BoundaryNeighbours>();
+        var uniqueNear = new Dictionary<(long X, long Y, long Z), (long X, long Y, long Z)>();
+        Span<(long X, long Y, long Z)> adjacent = stackalloc (long, long, long)[6];
         while (true)
         {
-            prepared = PrepareFaces();
-            var faceMap = Enumerable.Range(0, prepared.Faces.Count)
-                .ToDictionary(index => index, index => prepared.Faces[index]);
-            var preparedIndices = Enumerable.Range(0, prepared.Faces.Count).ToList();
-            if (preparedIndices.Count < 4) break;
-            bool closedEdges = TryGetFacetedAtomicEdgeUses(
-                faceMap, preparedIndices, out var edgeUses);
-            if (closedEdges)
-                break;
+            PrepareFaces();
+            if (preparedFaces.Count < 4) break;
+            faceMap.Clear();
+            faceMap.EnsureCapacity(preparedFaces.Count);
+            preparedIndices.Clear();
+            preparedIndices.EnsureCapacity(preparedFaces.Count);
+            for (int index = 0; index < preparedFaces.Count; index++)
+            {
+                faceMap.Add(index, preparedFaces[index]);
+                preparedIndices.Add(index);
+            }
+            if (TryGetFacetedAtomicEdgeUses(faceMap, preparedIndices, edgeUses, splitVertices)) break;
+
             bool boundaryChanged = false;
-            var boundaryEdges = edgeUses
-                .Where(pair => pair.Value.Count == 1).Select(pair => pair.Key).ToList();
+            incident.Clear();
             static System.Numerics.BigInteger SquaredBins(
                 (long X, long Y, long Z) first, (long X, long Y, long Z) second)
             {
@@ -9955,8 +10044,10 @@ public partial class IfcExporter
                     + (System.Numerics.BigInteger)dy * dy
                     + (System.Numerics.BigInteger)dz * dz;
             }
-            foreach (var edge in boundaryEdges)
+            foreach (var (edge, uses) in edgeUses)
             {
+                if (uses.Count != 1) continue;
+                AddBoundaryEdge(incident, edge.A, edge.B);
                 if (SquaredBins(edge.A, edge.B) > 1) continue;
                 if (UnionBoundary(edge.A, edge.B))
                 {
@@ -9966,24 +10057,11 @@ public partial class IfcExporter
             }
             // Removing a collapsed triangular wedge leaves exactly two boundary edges incident at
             // its surviving endpoint.
-            var incident = new Dictionary<(long X, long Y, long Z),
-                List<(long X, long Y, long Z)>>();
-            void AddIncident((long X, long Y, long Z) vertex,
-                (long X, long Y, long Z) other)
+            foreach (var neighbours in incident.Values)
             {
-                if (!incident.TryGetValue(vertex, out var others))
-                    incident[vertex] = others = [];
-                others.Add(other);
-            }
-            foreach (var edge in boundaryEdges)
-            {
-                AddIncident(edge.A, edge.B);
-                AddIncident(edge.B, edge.A);
-            }
-            foreach (var pair in incident.Where(pair => pair.Value.Count == 2))
-            {
-                var first = pair.Value[0];
-                var second = pair.Value[1];
+                if (neighbours.Count != 2) continue;
+                var first = neighbours.First;
+                var second = neighbours.Second;
                 if (first == second || SquaredBins(first, second) > 1) continue;
                 if (UnionBoundary(first, second))
                 {
@@ -9992,22 +10070,24 @@ public partial class IfcExporter
                 }
             }
             // A removed strip can also leave two parallel boundary chains with no shared endpoint.
-            var boundaryVertices = boundaryEdges
-                .SelectMany(edge => new[] { edge.A, edge.B }).Distinct().ToHashSet();
-            var uniqueNear = new Dictionary<(long X, long Y, long Z),
-                (long X, long Y, long Z)>();
-            foreach (var vertex in boundaryVertices)
+            uniqueNear.Clear();
+            foreach (var vertex in incident.Keys)
             {
-                var candidates = new[]
+                adjacent[0] = (vertex.X - 1, vertex.Y, vertex.Z);
+                adjacent[1] = (vertex.X + 1, vertex.Y, vertex.Z);
+                adjacent[2] = (vertex.X, vertex.Y - 1, vertex.Z);
+                adjacent[3] = (vertex.X, vertex.Y + 1, vertex.Z);
+                adjacent[4] = (vertex.X, vertex.Y, vertex.Z - 1);
+                adjacent[5] = (vertex.X, vertex.Y, vertex.Z + 1);
+                (long X, long Y, long Z) neighbour = default;
+                int count = 0;
+                foreach (var candidate in adjacent)
                 {
-                    (vertex.X - 1, vertex.Y, vertex.Z),
-                    (vertex.X + 1, vertex.Y, vertex.Z),
-                    (vertex.X, vertex.Y - 1, vertex.Z),
-                    (vertex.X, vertex.Y + 1, vertex.Z),
-                    (vertex.X, vertex.Y, vertex.Z - 1),
-                    (vertex.X, vertex.Y, vertex.Z + 1),
-                }.Where(boundaryVertices.Contains).ToList();
-                if (candidates.Count == 1) uniqueNear[vertex] = candidates[0];
+                    if (!incident.ContainsKey(candidate)) continue;
+                    neighbour = candidate;
+                    if (++count > 1) break;
+                }
+                if (count == 1) uniqueNear[vertex] = neighbour;
             }
             foreach (var pair in uniqueNear)
                 if (uniqueNear.TryGetValue(pair.Value, out var reciprocal)
@@ -10021,7 +10101,7 @@ public partial class IfcExporter
             // can be more than one precision bin apart cumulatively.
             if (!boundaryChanged)
             {
-                foreach (var pair in GetReciprocalInteriorAxisBoundaryPairs(boundaryEdges))
+                foreach (var pair in GetReciprocalInteriorAxisBoundaryPairs(incident))
                     if (UnionBoundary(pair.First, pair.Second))
                     {
                         contracted = true;
@@ -10032,11 +10112,10 @@ public partial class IfcExporter
         }
         if (!contracted) return false;
 
-        retainedSourceIndices.AddRange(prepared.Sources);
-        var contractedFaces = prepared.Faces;
-        bool oriented = contractedFaces.Count >= 4
-            && TryOrientExactFacetedShell(contractedFaces,
-                Enumerable.Range(0, contractedFaces.Count).ToList(), out orientedFaces);
+        retainedSourceIndices.AddRange(preparedSources);
+        bool oriented = preparedFaces.Count >= 4
+            && FacetedShell.TryOrientExactFacetedShell(preparedFaces, preparedIndices, out orientedFaces,
+                !s_keepNonPlanarPolygons, splitVertices, edgeUses);
         if (!oriented)
         {
             retainedSourceIndices = [];
@@ -10955,7 +11034,7 @@ public partial class IfcExporter
         static double P(Element e, params int[] bips)
         {
             foreach (int bip in bips)
-                foreach (var p in e.Parameters)
+                foreach (var p in e.ReadParameters)
                     if (p.Id == bip && p.Value is double d && d > 0.01 && d < 100) return d;
             return 0;
         }
@@ -11059,7 +11138,7 @@ public partial class IfcExporter
         static double P(Element e, params int[] bips)
         {
             foreach (int bip in bips)
-                foreach (var p in e.Parameters)
+                foreach (var p in e.ReadParameters)
                     if (p.Id == bip && p.Value is double d && d > 0.01 && d < 100) return d;
             return 0;
         }
@@ -11859,7 +11938,7 @@ public partial class IfcExporter
                 return compoundWidthFt;
 
             double? parameterWidth = null;
-            foreach (var p in e.Parameters)
+            foreach (var p in e.ReadParameters)
                 if (p.Id == -1001000 && p.Value is double d && d > 0.001 && d < 50)
                 {
                     parameterWidth = d;
@@ -12080,7 +12159,7 @@ public partial class IfcExporter
                 cx = (centreAlong * refDirX + centreAcross * normalX) * FeetToMetres;
                 cy = (centreAlong * refDirY + centreAcross * normalY) * FeetToMetres;
             }
-            double? baseOffsetFt = elem.Parameters
+            double? baseOffsetFt = elem.ReadParameters
                 .Where(parameter => (parameter.Id is -1001111 or -1001108)
                     && parameter.Value is double)
                 .OrderBy(parameter => parameter.Id == -1001111 ? 0 : 1)
@@ -12090,7 +12169,7 @@ public partial class IfcExporter
             double bboxHeightFt = bbox[5] - bbox[2];
             dz = bboxHeightFt * FeetToMetres;
             double hFt = 0;
-            foreach (var p in elem.Parameters)
+            foreach (var p in elem.ReadParameters)
                 if (p.Id == -1001105 && p.Value is double hv && hv > 0.1 && hv < 10000) { hFt = hv; break; }
             if (hFt > 0) dz = hFt * FeetToMetres;
             z0 = ResolveStraightWallBaseFeet(elem, loc, baseOffsetFt ?? 0, hFt) * FeetToMetres;
@@ -15119,7 +15198,7 @@ public partial class IfcExporter
         static bool TryGetUniqueExternalLength(
             Element element, Guid expectedGuid, out double value)
         {
-            var matches = element.Parameters.Where(parameter =>
+            var matches = element.ReadParameters.Where(parameter =>
                     parameter.Id > 0
                     && parameter.StorageType == StorageType.Double
                     && parameter.ForgeId?.StartsWith(
@@ -31735,7 +31814,7 @@ public partial class IfcExporter
             Element element, string name, out double value,
             out int nameMatches, out int exactMatches)
         {
-            var named = element.Parameters.Where(parameter =>
+            var named = element.ReadParameters.Where(parameter =>
                     parameter.DefinitionName == name)
                 .ToList();
             var matches = named.Where(parameter =>
@@ -31777,7 +31856,7 @@ public partial class IfcExporter
             return matches.Count == 1;
         }
         static string DescribeNamedParameters(Element element, string name) =>
-            string.Join("|", element.Parameters
+            string.Join("|", element.ReadParameters
                 .Where(parameter => parameter.DefinitionName == name)
                 .Select(parameter =>
                     $"id={parameter.Id},guid={parameter.Guid?.ToString() ?? "null"},"
@@ -39175,12 +39254,12 @@ public partial class IfcExporter
             || !(operand.HeightFt > 0))
             return Reject("exact-parameterized-operand");
 
-        var computedBaseParameters = wall.Parameters
+        var computedBaseParameters = wall.ReadParameters
             .Where(parameter => parameter.Id == -1001111
                 && parameter.Value is double value
                 && double.IsFinite(value))
             .ToList();
-        var authoredBaseParameters = wall.Parameters
+        var authoredBaseParameters = wall.ReadParameters
             .Where(parameter => parameter.Id == -1001108
                 && parameter.Value is double value
                 && double.IsFinite(value))
@@ -39188,7 +39267,7 @@ public partial class IfcExporter
         if (computedBaseParameters.Count > 1
             || authoredBaseParameters.Count > 1)
             return Reject("base-parameter-ambiguity");
-        var heightParameters = wall.Parameters
+        var heightParameters = wall.ReadParameters
             .Where(parameter => parameter.Id == -1001105
                 && parameter.Value is double value
                 && double.IsFinite(value)
@@ -41541,7 +41620,7 @@ public partial class IfcExporter
             || wall.Location is not
                 { CurveType: "Line", ArcRadius: null } location)
             return false;
-        var heightValues = wall.Parameters
+        var heightValues = wall.ReadParameters
             .Where(parameter => parameter.Id == -1001105
                 && parameter.Value is double value
                 && double.IsFinite(value)
@@ -41550,13 +41629,13 @@ public partial class IfcExporter
             .Distinct().ToList();
         if (heightValues.Count != 1)
             return false;
-        var preferredBaseOffsets = wall.Parameters
+        var preferredBaseOffsets = wall.ReadParameters
             .Where(parameter => parameter.Id == -1001111
                 && parameter.Value is double value
                 && double.IsFinite(value))
             .Select(parameter => (double)parameter.Value!)
             .Distinct().ToList();
-        var fallbackBaseOffsets = wall.Parameters
+        var fallbackBaseOffsets = wall.ReadParameters
             .Where(parameter => parameter.Id == -1001108
                 && parameter.Value is double value
                 && double.IsFinite(value))
@@ -45652,14 +45731,14 @@ public partial class IfcExporter
     private static bool WallVerticalParametersMatchSerializedBounds(Element element,
         LocationCurve location, IReadOnlyList<double> bounds)
     {
-        double baseOffsetFt = element.Parameters
+        double baseOffsetFt = element.ReadParameters
             .Where(parameter => parameter.Id is -1001111 or -1001108
                 && parameter.Value is double)
             .OrderBy(parameter => parameter.Id == -1001111 ? 0 : 1)
             .Select(parameter => (double)parameter.Value!)
             .Cast<double?>()
             .FirstOrDefault() ?? 0;
-        double heightFt = element.Parameters
+        double heightFt = element.ReadParameters
             .Where(parameter => parameter.Id == -1001105
                 && parameter.Value is double value && double.IsFinite(value)
                 && value > 0.1 && value < 10000)
@@ -45686,7 +45765,7 @@ public partial class IfcExporter
             && Math.Abs(location.StartPoint[2] - location.EndPoint[2]) <= toleranceFt
             && Math.Abs(lineBaseFt - bodyBounds[2]) <= toleranceFt
             && Math.Abs(lineBaseFt + heightFt - bodyBounds[5]) <= toleranceFt
-            && wall.Parameters.Any(p => p.Id == -1001103 && p.Value is int topLevel && topLevel > 0))
+            && wall.ReadParameters.Any(p => p.Id == -1001103 && p.Value is int topLevel && topLevel > 0))
             return lineBaseFt;
         return offsetBaseFt;
     }
@@ -46994,7 +47073,7 @@ public partial class IfcExporter
             if (totalMillimetres > 0) layerWidth = totalMillimetres / 304.8;
         }
 
-        double? parameterWidth = elem.Parameters
+        double? parameterWidth = elem.ReadParameters
             .Where(parameter => parameter.Id == -1001000
                 && parameter.Value is double value && double.IsFinite(value) && value > 0)
             .Select(parameter => (double?)parameter.Value)
@@ -53265,10 +53344,10 @@ public partial class IfcExporter
             return true;
 
         if (!TryGetSerializedHostedOpeningDimensions(
-                hostedElement.Parameters, out double widthFt,
+                hostedElement.ReadParameters, out double widthFt,
                 out double heightFt, out double depthFt)
             && (hostedType == null || !TryGetSerializedHostedOpeningDimensions(
-                hostedType.Parameters, out widthFt, out heightFt, out depthFt)))
+                hostedType.ReadParameters, out widthFt, out heightFt, out depthFt)))
             return false;
         if (!(widthFt > 0.03) || !(heightFt > 0.03) || !(depthFt > 0)
             || !TryGetSerializedPlanAxis(hostedElement, out double axisX, out double axisY)
@@ -55168,7 +55247,7 @@ public partial class IfcExporter
         bool ExactLength(Element cutter, Guid guid, out double value)
         {
             value = double.NaN;
-            var claims = cutter.Parameters.Where(p => p.Guid == guid
+            var claims = cutter.ReadParameters.Where(p => p.Guid == guid
                 || BipHelpers.ParseGuidFromForgeId(p.ForgeId ?? "") == guid).ToList();
             if (claims.Count != 1) return false;
             var claim = claims[0];
@@ -56217,7 +56296,7 @@ public partial class IfcExporter
             out double value)
         {
             value = double.NaN;
-            var claims = element.Parameters.Where(parameter =>
+            var claims = element.ReadParameters.Where(parameter =>
             {
                 Guid? forgeGuid = parameter.ForgeId?.StartsWith(
                         "autodesk.parameter.aec.revit.external.-1:",
@@ -57730,7 +57809,7 @@ public partial class IfcExporter
             (Element Cutter, HostedOpeningGeometry Opening)>();
         foreach (Element cutter in genericCutters)
         {
-            var familyTypeParameters = cutter.Parameters.Where(parameter =>
+            var familyTypeParameters = cutter.ReadParameters.Where(parameter =>
                     parameter.DefinitionName == "ELEM_TYPE_PARAM")
                 .ToList();
             if (familyTypeParameters is not
@@ -58378,7 +58457,7 @@ public partial class IfcExporter
                 || !HostedElementCanCutHost(hostedBounds, wall)))
             return Reject("instance-host-set");
 
-        var familyTypeParameters = hostedElement.Parameters
+        var familyTypeParameters = hostedElement.ReadParameters
             .Where(parameter => parameter.DefinitionName == "ELEM_TYPE_PARAM")
             .ToList();
         if (familyTypeParameters is not
@@ -59160,7 +59239,7 @@ public partial class IfcExporter
         bool TryGetExactInstanceFamilyLength(
             string name, out double value)
         {
-            var parameters = hostedElement.Parameters
+            var parameters = hostedElement.ReadParameters
                 .Where(parameter => parameter.DefinitionName == name
                     && parameter.Id > 0
                     && parameter.Guid == null
@@ -59456,7 +59535,7 @@ public partial class IfcExporter
         static bool TryGetUniqueExternalLength(
             Element element, Guid expectedGuid, out double value)
         {
-            var matches = element.Parameters.Where(parameter =>
+            var matches = element.ReadParameters.Where(parameter =>
                     parameter.Id > 0
                     && parameter.StorageType == StorageType.Double
                     && parameter.ForgeId?.StartsWith(
@@ -59481,7 +59560,7 @@ public partial class IfcExporter
 
         bool TryGetUniqueFamilyLength(string name, out double value)
         {
-            var matches = hostedElement.Parameters.Where(parameter =>
+            var matches = hostedElement.ReadParameters.Where(parameter =>
                     parameter.DefinitionName == name
                     && parameter.Id > 0
                     && parameter.Guid == null
@@ -59501,7 +59580,7 @@ public partial class IfcExporter
             return matches.Count == 1;
         }
 
-        var sillParameters = hostedElement.Parameters
+        var sillParameters = hostedElement.ReadParameters
             .Where(parameter => parameter.Id == -1001361
                 && parameter.StorageType == StorageType.Double
                 && parameter.Value is double value
@@ -59768,7 +59847,7 @@ public partial class IfcExporter
         static bool TryGetUniqueExternalLength(
             Element element, Guid expectedGuid, out double value)
         {
-            var matches = element.Parameters.Where(parameter =>
+            var matches = element.ReadParameters.Where(parameter =>
                     parameter.Id > 0
                     && parameter.StorageType == StorageType.Double
                     && parameter.ForgeId?.StartsWith(
@@ -59793,7 +59872,7 @@ public partial class IfcExporter
 
         bool TryGetUniqueFamilyLength(string name, out double value)
         {
-            var matches = hostedElement.Parameters.Where(parameter =>
+            var matches = hostedElement.ReadParameters.Where(parameter =>
                     parameter.DefinitionName == name
                     && parameter.Id > 0
                     && parameter.Guid == null
@@ -59813,7 +59892,7 @@ public partial class IfcExporter
             return matches.Count == 1;
         }
 
-        var sillParameters = hostedElement.Parameters
+        var sillParameters = hostedElement.ReadParameters
             .Where(parameter => parameter.Id == -1001361
                 && parameter.StorageType == StorageType.Double
                 && parameter.Value is double value
@@ -60228,7 +60307,7 @@ public partial class IfcExporter
         bool TryGetExactInstanceFamilyLength(
             string name, out double value)
         {
-            var parameters = hostedElement.Parameters
+            var parameters = hostedElement.ReadParameters
                 .Where(parameter => parameter.DefinitionName == name
                     && parameter.Id > 0
                     && parameter.Guid == null
@@ -60612,7 +60691,7 @@ public partial class IfcExporter
         bool TryGetExactInstanceFamilyLength(
             string name, bool requireWritable, out double value)
         {
-            var parameters = hostedElement.Parameters
+            var parameters = hostedElement.ReadParameters
                 .Where(parameter => parameter.DefinitionName == name
                     && parameter.Id > 0
                     && parameter.Guid == null
@@ -61694,7 +61773,7 @@ public partial class IfcExporter
         bool TryGetExactInstanceFamilyLength(
             string name, bool requireWritable, out double value)
         {
-            var parameters = hostedElement.Parameters
+            var parameters = hostedElement.ReadParameters
                 .Where(parameter => parameter.DefinitionName == name
                     && parameter.Id > 0
                     && parameter.Guid == null
@@ -62588,8 +62667,8 @@ public partial class IfcExporter
                 validation, outerSegmentMinimum, outerSegmentMaximum)))
             return Reject("segment-containment");
 
-        var serializedLengths = hostedElement.Parameters
-            .Concat(hostedType?.Parameters ?? Enumerable.Empty<Parameter>())
+        var serializedLengths = hostedElement.ReadParameters
+            .Concat(hostedType?.ReadParameters ?? Enumerable.Empty<Parameter>())
             .Where(parameter => parameter.Value is double value
                 && value > 0 && double.IsFinite(value)
                 && parameter.SpecType?.Contains(
@@ -62608,7 +62687,7 @@ public partial class IfcExporter
             "Подоконник_Проем_Ширина";
         const string UpperQuarterName =
             "Четверть Сверху";
-        var directedDepthParameters = hostedElement.Parameters
+        var directedDepthParameters = hostedElement.ReadParameters
             .Where(parameter =>
                 parameter.DefinitionName is
                     InnerAdditionalDepthName
@@ -62617,7 +62696,7 @@ public partial class IfcExporter
         bool TryGetUniqueFamilyLength(
             string name, out double value)
         {
-            var matches = hostedElement.Parameters
+            var matches = hostedElement.ReadParameters
                 .Where(parameter =>
                     parameter.DefinitionName == name
                     && parameter.Id > 0
@@ -63365,8 +63444,8 @@ public partial class IfcExporter
         const double MachineEpsilon = 2.2204460492503131e-16;
         double scale = Math.Max(1.0, Math.Max(authoredWidthFt, wallThicknessFt));
         double roundoff = 1024 * MachineEpsilon * scale;
-        var matches = hostedElem.Parameters
-            .Concat(hostedType?.Parameters ?? Enumerable.Empty<Parameter>())
+        var matches = hostedElem.ReadParameters
+            .Concat(hostedType?.ReadParameters ?? Enumerable.Empty<Parameter>())
             .Where(parameter => parameter.Value is double value && value > 0
                 && double.IsFinite(value)
                 && (parameter.SpecType?.Contains(":length", StringComparison.OrdinalIgnoreCase) == true
@@ -63383,8 +63462,8 @@ public partial class IfcExporter
         Element elem, Element? typeElem, params int[] ids)
     {
         foreach (int id in ids)
-            foreach (var parameter in elem.Parameters.Concat(
-                         typeElem?.Parameters ?? Enumerable.Empty<Parameter>()))
+            foreach (var parameter in elem.ReadParameters.Concat(
+                         typeElem?.ReadParameters ?? Enumerable.Empty<Parameter>()))
                 if (parameter.Id == id && parameter.Value is double value
                     && value > 0 && double.IsFinite(value))
                     return value;
@@ -63460,10 +63539,10 @@ public partial class IfcExporter
     /// the type; any other value defers to the "Export Type to IFC" flag (-1019013) of the type of the element.</summary>
     internal static bool ExportFlagIsNo(Element element, IReadOnlyDictionary<int, Element> elementsById)
     {
-        static int? Flag(Element e, int id) => e.Parameters.FirstOrDefault(p => p.Id == id)?.Value is int n ? n : null;
-        int? own = Flag(element, -1019012);
+        int? own = element.FirstProductParameterInteger(Element.ProductParameter.ExportToIfc);
         if (own is 1 or 2) return own == 2;
-        return element.TypeId > 0 && elementsById.TryGetValue(element.TypeId, out var flagType) && Flag(flagType, -1019013) == 2;
+        return element.TypeId > 0 && elementsById.TryGetValue(element.TypeId, out var flagType)
+            && flagType.FirstProductParameterInteger(Element.ProductParameter.ExportTypeToIfc) == 2;
     }
 
     /// <summary>Exact product-role authority recovered from Element.m_unplacedOwnerId.</summary>
@@ -63822,7 +63901,7 @@ public partial class IfcExporter
             if (elementIdOccurrenceCounts.GetValueOrDefault(materialId) != 1
                 || !elementsById.TryGetValue(materialId, out Element? material)
                 || material.SerializedMaterialName is not string name
-                || material.Parameters.Any(parameter =>
+                || material.ReadParameters.Any(parameter =>
                     ParameterNameEquals(parameter, "IfcName")
                     || ParameterNameEquals(parameter, "NameOverride")))
                 return null;
@@ -63837,13 +63916,13 @@ public partial class IfcExporter
     /// non-text or conflicting, else its value.
     /// </summary>
     private static (bool Blocked, string? Value) ResolveExactNamedText(Element element, string name, string propertySet) =>
-        element.Parameters.Any(parameter => ParameterNameEquals(parameter, $"{propertySet}.{name}"))
+        element.ReadParameters.Any(parameter => ParameterNameEquals(parameter, $"{propertySet}.{name}"))
             ? ResolveExactNamedText(element, $"{propertySet}.{name}")
             : ResolveExactNamedText(element, name);
 
     private static (bool Blocked, string? Value) ResolveExactNamedText(Element element, string name)
     {
-        List<Parameter> matches = element.Parameters
+        List<Parameter> matches = element.ReadParameters
             .Where(parameter => ParameterNameEquals(parameter, name)).ToList();
         if (matches.Count == 0) return (false, null);
         List<Parameter> valued = matches
@@ -64186,8 +64265,8 @@ public partial class IfcExporter
     private static bool HasStairCommonOverrideCandidate(
         Element occurrence, Element type, string propertyName, string propertySet) =>
         new[] { $"{propertySet}.{propertyName}", propertyName }.Any(name =>
-            occurrence.Parameters.Any(parameter => ParameterNameEquals(parameter, name))
-            || type.Parameters.Any(parameter =>
+            occurrence.ReadParameters.Any(parameter => ParameterNameEquals(parameter, name))
+            || type.ReadParameters.Any(parameter =>
                 ParameterNameEquals(parameter, name)
                 || ParameterNameEquals(parameter, name + "[Type]")));
 
@@ -64314,7 +64393,7 @@ public partial class IfcExporter
     private static ExactIsExternalParameterResult ResolveExactWallStructuralUsageParameter(
         Element element, int parameterId = WallStructuralUsageParamId)
     {
-        List<Parameter> matches = element.Parameters
+        List<Parameter> matches = element.ReadParameters
             .Where(parameter => parameter.DefinitionId == parameterId)
             .ToList();
         if (matches.Count == 0)
@@ -64436,7 +64515,7 @@ public partial class IfcExporter
         Element element, ISet<Guid> usedExportIds, int subElementIndex = 0, bool handleBased = false)
     {
         if (element.SerializedExportId is not Guid exportId) return null;
-        if (subElementIndex == 0 && HasIfcGuidOverride(element.Parameters, handleBased)) return null;
+        if (subElementIndex == 0 && HasIfcGuidOverride(element.ReadParameters, handleBased)) return null;
         Guid guid = subElementIndex == 0 ? exportId
             : ElementExportIds.SubElementId(handleBased ? element.SerializedHandleExportId ?? exportId : exportId, subElementIndex);
         return usedExportIds.Add(guid) ? IfcGuid.ToIfcGuid(guid) : null;
@@ -64487,7 +64566,7 @@ public partial class IfcExporter
         overridden ? null : ResolveDocumentGlobalId(info, (int)type, _usedExportIds);
 
     internal static bool HasProjectLevelGuidParameter(RevitFileInfo info) =>
-        info.Elements.Any(element => element.Parameters.Any(parameter =>
+        info.Elements.Any(element => element.ReadParameters.Any(parameter =>
             parameter.Id is (int)BuiltIns.BuiltInParameter.IFC_PROJECT_GUID
                 or (int)BuiltIns.BuiltInParameter.IFC_BUILDING_GUID or (int)BuiltIns.BuiltInParameter.IFC_SITE_GUID
             || parameter.DefinitionId is (int)BuiltIns.BuiltInParameter.IFC_PROJECT_GUID
@@ -64886,7 +64965,7 @@ public partial class IfcExporter
             if (globalIds.Contains(openingGlobalId)) continue;
 
             string name = arguments[2];
-            bool nameOverride = insert.Parameters.Any(parameter =>
+            bool nameOverride = insert.ReadParameters.Any(parameter =>
                 ParameterNameEquals(parameter, "IfcName") || ParameterNameEquals(parameter, "NameOverride"));
             if (!nameOverride)
             {
@@ -64939,7 +65018,7 @@ public partial class IfcExporter
             || tag == hostId
             || !elementsById.TryGetValue(hostId, out Element? host)
             || cutter.CategoryId is -2000023 or -2000014 && cutter.SerializedHostId == hostId
-            || cutter.Parameters.Any(parameter =>
+            || cutter.ReadParameters.Any(parameter =>
                 ParameterNameEquals(parameter, "IfcName") || ParameterNameEquals(parameter, "NameOverride"))
             || !indexById.TryGetValue(hostEntity, out int hostIndex)
             || SplitStepArguments(w.EntityAt(hostIndex).Args) is not { Length: > 2 } hostArguments
@@ -65285,7 +65364,7 @@ public partial class IfcExporter
         if (element.CategoryId != FloorCategoryId)
             return new(ExactIsExternalParameterState.Absent);
 
-        List<Parameter> matches = element.Parameters
+        List<Parameter> matches = element.ReadParameters
             .Where(parameter => parameter.DefinitionId == FloorParamIsStructuralId)
             .ToList();
         if (matches.Count == 0)
@@ -65358,13 +65437,13 @@ public partial class IfcExporter
     internal static bool IsValidatedHorizontalSlab(Element slab, Element? type)
     {
         if (type == null || type.Id == slab.Id
-            || slab.Parameters.Any(parameter =>
+            || slab.ReadParameters.Any(parameter =>
                 ParameterNameEquals(parameter, "PitchAngle")
                 || ParameterNameEquals(parameter, "Pset_SlabCommon.PitchAngle")
                 || ParameterNameEquals(parameter, "Slope")
                 || parameter.Id is RampMinInverseSlopeParamId
                     or BeamEnd0ElevationParamId or BeamEnd1ElevationParamId)
-            || type.Parameters.Any(parameter => ParameterNameEquals(parameter, "Slope")))
+            || type.ReadParameters.Any(parameter => ParameterNameEquals(parameter, "Slope")))
             return false;
 
         GeometryData? geometry = slab.Geometry;
@@ -65463,7 +65542,7 @@ public partial class IfcExporter
             w, valuePool, "IsExternal", "IFCBOOLEAN(.T.)");
         var values = new List<int> { isExternalValueId };
         if (referenceValueId.HasValue) values.Insert(0, referenceValueId.Value);
-        if (elem.Parameters.FirstOrDefault(parameter => parameter.Id == -1012805)?.Value is double hostAreaFeet
+        if (elem.ReadParameters.FirstOrDefault(parameter => parameter.Id == -1012805)?.Value is double hostAreaFeet
             && double.IsFinite(hostAreaFeet) && hostAreaFeet > 0)
         {
             // Revit writes the stored HOST_AREA_COMPUTED as ProjectedArea; its TotalArea, the live sloped area, is not reproduced.
@@ -65789,7 +65868,7 @@ public partial class IfcExporter
     private static ExactIsExternalParameterResult ResolveExactNamedIntParameter(
         Element element, string name)
     {
-        List<ExactIsExternalParameterResult> candidates = element.Parameters
+        List<ExactIsExternalParameterResult> candidates = element.ReadParameters
             .Where(parameter => ParameterNameEquals(parameter, name))
             .Select(ClassifyExactNamedIntParameter).ToList();
         return MergeExactIntCandidates(candidates);
@@ -65808,7 +65887,7 @@ public partial class IfcExporter
     private static ExactIsExternalParameterResult
         ResolveExactOccurrenceBooleanParameter(Element element, string name)
     {
-        List<Parameter> matches = element.Parameters
+        List<Parameter> matches = element.ReadParameters
             .Where(parameter => ParameterNameEquals(parameter, name))
             .ToList();
         if (matches.Count == 0)
@@ -65901,7 +65980,7 @@ public partial class IfcExporter
             candidates.Add(new(
                 ExactIsExternalParameterState.Value, serializedFunction));
 
-        foreach (Parameter parameter in elementType.Parameters.Where(
+        foreach (Parameter parameter in elementType.ReadParameters.Where(
                      parameter => parameter.Id == FunctionParamId))
         {
             if (parameter.IsApproximate)
@@ -66044,10 +66123,10 @@ public partial class IfcExporter
             return false;
 
         // As in Revit's exporter, the set-qualified name wins over the property name.
-        List<Parameter> instanceSpanCandidates = element.Parameters.Where(
+        List<Parameter> instanceSpanCandidates = element.ReadParameters.Where(
             parameter => ParameterNameEquals(parameter, "Pset_MemberCommon.Span")).ToList();
         if (instanceSpanCandidates.Count == 0)
-            instanceSpanCandidates = element.Parameters.Where(
+            instanceSpanCandidates = element.ReadParameters.Where(
                 parameter => ParameterNameEquals(parameter, "Span")).ToList();
         ExactSpanParameterResult instanceSpan = ResolveExactSpanParameter(
             instanceSpanCandidates);
@@ -66070,7 +66149,7 @@ public partial class IfcExporter
             TryGetSyntheticRuntimeInstanceLengthMarker(element, out Parameter? marker)
                 ? marker
                 : null;
-        List<Parameter> directLengthCandidates = element.Parameters.Where(parameter =>
+        List<Parameter> directLengthCandidates = element.ReadParameters.Where(parameter =>
             IsDirectLengthDisplayNameCandidate(parameter)
             && !ReferenceEquals(parameter, runtimeLengthMarker)).ToList();
 
@@ -66099,10 +66178,10 @@ public partial class IfcExporter
         // A type is read by the same names, then by the names with [Type] (revit-ifc order).
         List<Parameter> TypeCandidates(string name)
         {
-            var qualified = elementType?.Parameters.Where(
+            var qualified = elementType?.ReadParameters.Where(
                 parameter => ParameterNameEquals(parameter, "Pset_MemberCommon." + name)).ToList() ?? [];
             return qualified.Count > 0 ? qualified
-                : elementType?.Parameters.Where(parameter => ParameterNameEquals(parameter, name)).ToList() ?? [];
+                : elementType?.ReadParameters.Where(parameter => ParameterNameEquals(parameter, name)).ToList() ?? [];
         }
         List<Parameter> typeSpanCandidates = TypeCandidates("Span");
         List<Parameter> typeSpanTypeCandidates = TypeCandidates("Span[Type]");
@@ -66157,7 +66236,7 @@ public partial class IfcExporter
 
     private static ExactSpanParameterResult ResolveExactSpanParameter(
         Element element, Func<Parameter, bool> predicate)
-        => ResolveExactSpanParameter(element.Parameters.Where(predicate).ToList());
+        => ResolveExactSpanParameter(element.ReadParameters.Where(predicate).ToList());
 
     private static ExactSpanParameterResult ResolveExactSpanParameter(
         IReadOnlyList<Parameter> candidates)
@@ -66199,7 +66278,7 @@ public partial class IfcExporter
         Element element, out Parameter? marker)
     {
         marker = null;
-        List<Parameter> candidates = element.Parameters.Where(
+        List<Parameter> candidates = element.ReadParameters.Where(
             parameter => parameter.Id == CurveElemLengthParamId).ToList();
         if (candidates.Count != 1)
             return false;
@@ -66579,7 +66658,7 @@ public partial class IfcExporter
         const int elemTypeParam = -1002050, elemFamilyParam = -1002051, elemFamilyAndTypeParam = -1002052;
         const int elemCategoryParam = -1140362, elemCategoryParamMt = -1140363;
         Element? typeOf(Element e) =>
-            e.Parameters.FirstOrDefault(q => q.Id == elemTypeParam)?.Value is int typeId
+            e.ReadParameters.FirstOrDefault(q => q.Id == elemTypeParam)?.Value is int typeId
                 && elemById.TryGetValue(typeId, out var t) ? t : null;
         switch (p.Id)
         {
@@ -66640,7 +66719,7 @@ public partial class IfcExporter
         bool useIfcUnits = RevitParameterUnits == IfcRevitParameterUnits.Ifc;
         bool useInternalUnits = RevitParameterUnits == IfcRevitParameterUnits.Internal;
 
-        foreach (var p in elem.Parameters)
+        foreach (var p in elem.ReadParameters)
         {
             if (!p.HasRevitValue) continue;
 
@@ -66795,7 +66874,7 @@ public partial class IfcExporter
 
         static double NamedDimension(Element e, Element? type, string token)
         {
-            foreach (var p in e.Parameters.Concat(type?.Parameters ?? Enumerable.Empty<Parameter>()))
+            foreach (var p in e.ReadParameters.Concat(type?.ReadParameters ?? Enumerable.Empty<Parameter>()))
                 if (p.Value is double d && d > 0.03 && d < 100
                     && p.DefinitionName?.Contains(token, StringComparison.OrdinalIgnoreCase) == true)
                     return d;
@@ -67216,7 +67295,7 @@ public partial class IfcExporter
             var members = spacesByZone[zone.Id].ToList();
             if (members.Count == 0 || ExportFlagIsNo(zone, elemById)) continue;
             string number = zone.SerializedZoneIsDefault == true ? "Default"
-                : zone.Parameters.FirstOrDefault(p => p.Id == -1114300)?.Value as string ?? "";
+                : zone.ReadParameters.FirstOrDefault(p => p.Id == -1114300)?.Value as string ?? "";
             string id = zone.Id.ToString(CultureInfo.InvariantCulture);
             string globalId = ResolveExactElementGlobalId(zone, _usedExportIds, handleBased: true) ?? IfcGuid.FromName($"hvac-zone:{id}");
             int zoneEntity = w.Add("IFCZONE", $"{S(globalId)},{R(ownerHistId)},{S($"{number}:{id}")},'',''");
@@ -67900,7 +67979,7 @@ public partial class IfcExporter
             }
             else if (guidSourceId > 0 && elemById[guidSourceId] is { } source
                 && source.SerializedExportId is { } exportId
-                && !HasIfcGuidOverride(source.Parameters.Concat(typeElem.Parameters), currentProfile))
+                && !HasIfcGuidOverride(source.ReadParameters.Concat(typeElem.ReadParameters), currentProfile))
                 // The current profile gives a door or window style the DoorStyle sub-element (21) of the symbol's ExportId.
                 exactTypeGuids[typeEntityId] = IfcGuid.ToIfcGuid(currentProfile && typeClass is "IFCDOORSTYLE" or "IFCWINDOWSTYLE"
                     ? ElementExportIds.SubElementId(source.SerializedHandleExportId ?? exportId, DoorStyleSubElementIndex) : exportId);
@@ -67931,7 +68010,7 @@ public partial class IfcExporter
         };
         if (parameterId == 0) return 0;
         if (instance.SerializedCurveSystemTypeId is > 0 and var stored) return stored;
-        if (instance.Parameters.FirstOrDefault(p => p.Id == parameterId)?.Value is int id and > 0) return id;
+        if (instance.ReadParameters.FirstOrDefault(p => p.Id == parameterId)?.Value is int id and > 0) return id;
         return connectedSystemTypes != null && connectedSystemTypes.TryGetValue(instance.Id, out int connected) ? connected : 0;
     }
 
@@ -68314,7 +68393,7 @@ public partial class IfcExporter
             "IfcExportAs[Type]", "IfcExportType[Type]", "IfcType[Type]" })
             if (ExactIfcStringParameterResolver.Resolve(element, name).State != ExactIfcStringParameterState.Absent)
                 return true;
-        return element.Parameters.Any(parameter => parameter.Id is >= -1019017 and <= -1019012
+        return element.ReadParameters.Any(parameter => parameter.Id is >= -1019017 and <= -1019012
             && parameter.Value != null
             && !(unsetIntegerIsNoOverride && parameter.StorageType == StorageType.Integer && parameter.Value is -1)
             && (parameter.Value is not string value || value.Length != 0));
@@ -68350,7 +68429,7 @@ public partial class IfcExporter
         StepWriter w, int ownerHistId, Element typeElem, string typeIdentityKey)
     {
         const int allModelManufacturerParamId = -1010108;
-        if (typeElem.Parameters.FirstOrDefault(parameter => parameter.Id == allModelManufacturerParamId)?.Value
+        if (typeElem.ReadParameters.FirstOrDefault(parameter => parameter.Id == allModelManufacturerParamId)?.Value
             is not string { Length: > 0 } manufacturer)
             return null;
         int propertyId = w.Add("IFCPROPERTYSINGLEVALUE", $"{S("Manufacturer")},$,IFCLABEL({S(manufacturer)}),$");
@@ -68438,7 +68517,7 @@ public partial class IfcExporter
             // PropertySetDescription maps ThermalTransmittance to
             // ANALYTICAL_HEAT_TRANSFER_COEFFICIENT; the stored value is written unchanged.
             const int heatTransferCoefficientParamId = -1005430;
-            if (typeElem.Parameters.FirstOrDefault(parameter => parameter.Id == heatTransferCoefficientParamId && parameter.HasRevitValue)?.Value
+            if (typeElem.ReadParameters.FirstOrDefault(parameter => parameter.Id == heatTransferCoefficientParamId && parameter.HasRevitValue)?.Value
                     is double thermalTransmittance
                 && thermalTransmittance > 0)
                 propertyIds.Add(w.Add("IFCPROPERTYSINGLEVALUE",
@@ -68622,7 +68701,7 @@ public partial class IfcExporter
                 storeyId = storeyBelowId;
             else continue;
 
-            string? number = elem.Parameters.FirstOrDefault(p => p.Id == RoomNumberParam)?.Value as string;
+            string? number = elem.ReadParameters.FirstOrDefault(p => p.Id == RoomNumberParam)?.Value as string;
             // A 64-bit-id file keeps the name of a room only as its ROOM_NAME parameter (no scanned
             // fallback name).
             string? longName = elem.Name ?? (_geometryUndecoded ? RoomStringParam(elem, RoomNameParam) : null);
@@ -68952,13 +69031,13 @@ public partial class IfcExporter
 
     private static int? RoomIntParam(Element e, int paramId)
     {
-        object? value = e.Parameters.FirstOrDefault(p => p.Id == paramId)?.Value;
+        object? value = e.ReadParameters.FirstOrDefault(p => p.Id == paramId)?.Value;
         return value is int n ? n : null;
     }
 
     private static string? RoomStringParam(Element e, int paramId)
     {
-        object? value = e.Parameters.FirstOrDefault(p => p.Id == paramId)?.Value;
+        object? value = e.ReadParameters.FirstOrDefault(p => p.Id == paramId)?.Value;
         return value is string s && !string.IsNullOrEmpty(s) ? s : null;
     }
 
@@ -69107,7 +69186,7 @@ public partial class IfcExporter
             && ids.Split(',').Contains(wall.Id.ToString()))
         {
             var detail = new System.Text.StringBuilder().Append("# wall ").Append(wall.Id).Append(" name=").Append(wall.Name).Append(" cat=").Append(wall.CategoryId).Append('\n');
-            foreach (var p in wall.Parameters) detail.Append("  p ").Append(p.Id).Append(' ').Append(p.DefinitionName).Append(" = ").Append(p.Value).Append('\n');
+            foreach (var p in wall.ReadParameters) detail.Append("  p ").Append(p.Id).Append(' ').Append(p.DefinitionName).Append(" = ").Append(p.Value).Append('\n');
             for (int fi = 0; fi < faces.Count; fi++)
             {
                 var f = faces[fi];

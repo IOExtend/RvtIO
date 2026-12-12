@@ -85,9 +85,9 @@ internal static class BrepMeasures
         return length < 1e-12 ? null : [n.X / length, n.Y / length, n.Z / length];
     }
 
-    private static IEnumerable<(List<GeoFace> Faces, bool Closed)> ShellFaces(GeometryData? geometry)
+    private static IEnumerable<(IReadOnlyList<GeoFace> Faces, bool Closed)> ShellFaces(GeometryData? geometry)
     {
-        if (geometry?.Faces is not { Count: > 0 } faces) yield break;
+        if (geometry?.ReadFaces is not { Count: > 0 } faces) yield break;
         if (geometry.BrepSolids is not { Count: > 0 } solids)
             yield return (faces, false);
         else
@@ -95,16 +95,16 @@ internal static class BrepMeasures
                 yield return (solid.FaceIndices.Where(i => (uint)i < (uint)faces.Count).Select(i => faces[i]).ToList(), solid.IsClosed);
     }
 
-    private static (double Area, double Volume)? SourceMeasures(GeometryData geometry, List<GeoFace> faces)
+    private static (double Area, double Volume)? SourceMeasures(GeometryData geometry, IReadOnlyList<GeoFace> faces)
     {
-        if (geometry.MeshNodes == null || faces.Count == 0) return null;
+        if (faces.Count == 0) return null;
         int nodeId = faces[0].GeometryNode;
         if (faces.Any(face => face.GeometryNode != nodeId)
-            || geometry.NodeMeasures?.Any(measure => measure.Node == nodeId && measure.Volume < 0) == true
-            || geometry.MeshNodes.FirstOrDefault(node => node.Node == nodeId) is not { SourceMeasures: { } measures } source)
+            || geometry.NodeMeasures?.Any(measure => measure.Node == nodeId && measure.Volume < 0) == true)
             return null;
-        return faces.Select(face => face.SourceFace != 0 ? face.SourceFace : face.MeshMarker).ToHashSet()
-            .SetEquals(source.Faces.Select(face => (uint)face.Marker)) ? measures : null;
+        return geometry.TryGetMeshNodeMeasures(nodeId,
+            faces.Select(face => face.SourceFace != 0 ? face.SourceFace : face.MeshMarker), out var measures)
+            ? measures : null;
     }
 
     /// <summary>The shells of an element geometry (all faces as one shell when none are listed).</summary>
@@ -145,9 +145,9 @@ internal static class BrepMeasures
         if (geometry is not { UntriangulatedFaces: 0, BrepSolids: [{ IsClosed: true } solid],
                 NodeMeasures: [{ Node: > 0, Volume: > 0 } measure] }
             || !double.IsFinite(measure.Volume)
-            || solid.FaceIndices.Count != geometry.Faces.Count
-            || geometry.Faces.Any(face => face.CurvedSurface || face.GeometryNode != measure.Node)
-            || !FacetedShell.TryOrientExactFacetedShell(geometry.Faces, solid.FaceIndices,
+            || solid.FaceIndices.Count != geometry.ReadFaces.Count
+            || geometry.ReadFaces.Any(face => face.CurvedSurface || face.GeometryNode != measure.Node)
+            || !FacetedShell.TryOrientExactFacetedShell(geometry.ReadFaces, solid.FaceIndices,
                 out var faces, out geometricVolume, triangulateNonPlanarFaces: false))
             return null;
         return new ShellInfo(faces, Closed: true, measure.Volume, measure.Area);
@@ -229,10 +229,10 @@ internal static class BrepMeasures
     /// (a cutting node, whose measure has a negative volume, is not taken). Null unless every node of the geometry has its integrals.</summary>
     internal static (double Volume, double Area)? NodeSolidTotalsCurrent(GeometryData? geometry)
     {
-        if (geometry?.NodeMeasures is not { Count: > 0 } measures || geometry.Faces.Count == 0) return null;
+        if (geometry?.NodeMeasures is not { Count: > 0 } measures || geometry.ReadFaces.Count == 0) return null;
         var byNode = new Dictionary<int, RvtIO.Parsing.MeshNodeMeasure>();
         foreach (var measure in measures) byNode.TryAdd(measure.Node, measure);
-        if (geometry.Faces.Any(face => face.GeometryNode > 0 && !byNode.ContainsKey(face.GeometryNode))) return null;
+        if (geometry.ReadFaces.Any(face => face.GeometryNode > 0 && !byNode.ContainsKey(face.GeometryNode))) return null;
         var taken = byNode.Values.Where(measure => measure.Volume > 0).ToList();
         if (taken.Count == 0) return null;
         return (taken.Sum(measure => measure.Volume) * CubicFeetToCubicMetres, taken.Sum(measure => measure.Area) * SquareFeetToSquareMetres);

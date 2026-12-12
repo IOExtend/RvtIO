@@ -57,7 +57,7 @@ namespace RvtIO.Model
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyDictionary<int, string>? SourceElementIds => ElementIds?.SourceIdsAsText();
 
-        internal void AttachSourceElementIds()
+        internal void AttachSourceElementIds(Action<Element>? archiveParameters = null)
         {
             if (ElementIds is not { } ids) return;
             long? WhenRemapped(int key)
@@ -70,9 +70,18 @@ namespace RvtIO.Model
                 element.NativeId = WhenRemapped(element.Id);
                 element.NativeTypeId = WhenRemapped(element.TypeId);
                 element.NativeHostId = element.HostId is int host ? WhenRemapped(host) : null;
-                foreach (var parameter in element.Parameters)
+                int index = -1;
+                foreach (var parameter in element.ReadParameters)
+                {
+                    index++;
                     if (parameter.StorageType == StorageType.ElementId && parameter.Value is int key)
-                        parameter.NativeElementId = WhenRemapped(key);
+                    {
+                        long? sourceId = WhenRemapped(key);
+                        if (parameter.NativeElementId != sourceId)
+                            element.Parameters[index].NativeElementId = sourceId;
+                    }
+                }
+                archiveParameters?.Invoke(element);
             }
         }
 
@@ -90,6 +99,9 @@ namespace RvtIO.Model
         /// geometry was decoded. (<see cref="GeometryUndecoded"/> stays true for such a file read with the rewrite.)</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         internal bool WideLayoutNotRewritten { get; set; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal bool SourceSchemaSceneGeometry { get; set; }
 
         /// <summary>GStyleElem id -> the ElementId of its GStyle material (-1 or 0 stand for no material) and the
         /// ElementId of its category, for the graphics styles whose block decoded exactly once. The material

@@ -132,7 +132,7 @@ public sealed class PartitionCensusReuseTests : IDisposable
         return path;
     }
 
-    private sealed record Decompressed(List<byte[]> Chunks, List<IReadOnlyList<byte[]>> Streams, List<PartitionFraming.Framed?> Framed,
+    private sealed record Decompressed(IReadOnlyList<byte[]> Chunks, List<IReadOnlyList<byte[]>> Streams, List<PartitionFraming.Framed?> Framed,
         bool StaleRemoved, IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? Unrouted, string Diagnostics);
 
     private static Decompressed Decompress(string path, bool resolve = true, bool familyStorage = false)
@@ -172,7 +172,7 @@ public sealed class PartitionCensusReuseTests : IDisposable
         {
             var cut = RvtFileReader.CutPartition(Raw(name), (census.Tags, census.IdWidth), new ChunkDecompressor(), out _, out failure, out var framed);
             Assert.Null(failure);
-            var stale = RecordRouting.Stale(census, current, int.Parse(name));
+            var stale = RecordRouting.StaleByPartition(census, current).GetValueOrDefault(int.Parse(name)) ?? [];
             RecordRouting.Drop(framed!.Items, stale);
             var pruned = RecordRouting.Prune(cut, census.SegmentLengths[int.Parse(name)], stale)!;
             chunks.AddRange(pruned);

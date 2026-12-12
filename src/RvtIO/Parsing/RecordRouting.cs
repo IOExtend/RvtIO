@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 namespace RvtIO.Parsing;
 
 /// <summary>
@@ -47,24 +49,33 @@ internal static class RecordRouting
     /// <summary>Walks one partition stream into the census; false (with the reason) when its framing does not hold.</summary>
     internal static bool Collect(Census census, int partition, byte[] raw, out string? failure,
         Action<PartitionFraming.Record>? visit = null)
+        => CollectCore(census, partition, raw, null, out failure, visit);
+
+    internal static bool CollectStream(Census census, int partition, Stream stream, out string? failure)
+        => CollectCore(census, partition, null, stream, out failure);
+
+    private static bool CollectCore(Census census, int partition, byte[]? raw, Stream? stream, out string? failure,
+        Action<PartitionFraming.Record>? visit = null)
     {
         var lengths = new List<int>();
         var holders = new List<(ulong Owner, long Offset, int Length)>();
-        var hashers = new Dictionary<ulong, System.Security.Cryptography.IncrementalHash>();
+        var hashers = new Dictionary<ulong, IncrementalHash>();
         int keyed = 0;
         bool ok;
         try
         {
-            ok = PartitionFraming.Walk(raw, census.Tags, census.IdWidth, r =>
+            void CollectRecord(PartitionFraming.Record r)
             {
                 if (r.Owner == (census.IdWidth == 8 ? ulong.MaxValue : uint.MaxValue)) return;
                 if (r.Block != 0) { if (r.Channel == 101) keyed++; return; }
                 visit?.Invoke(r);
                 holders.Add((r.Owner, r.Offset, r.Item.Length));
                 if (!hashers.TryGetValue(r.Owner, out var hasher))
-                    hashers[r.Owner] = hasher = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+                    hashers[r.Owner] = hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 hasher.AppendData(r.Item.Span);
-            }, out failure, out _, lengths);
+            }
+            ok = stream == null ? PartitionFraming.Walk(raw!, census.Tags, census.IdWidth, CollectRecord, out failure, out _, lengths)
+                : PartitionFraming.WalkSegments(stream, census.Tags, census.IdWidth, CollectRecord, out failure, out _, lengths);
             if (!ok) return false;
             foreach (var (owner, hasher) in hashers) census.Digests[(owner, partition)] = hasher.GetHashAndReset();
         }
@@ -72,10 +83,10 @@ internal static class RecordRouting
         {
             foreach (var hasher in hashers.Values) hasher.Dispose();
         }
-        census.StreamLengths[partition] = raw.Length;
+        census.StreamLengths[partition] = raw?.LongLength ?? stream!.Length;
         census.SegmentLengths[partition] = lengths;
         census.KeyedRecords += keyed;
-        foreach (var (owner, offset, length) in holders) AddItem(census, partition, owner, offset, length);
+        foreach (var (owner, offset, length) in holders) AddProjectItem(census, partition, owner, offset, length);
         return true;
     }
 
@@ -89,32 +100,40 @@ internal static class RecordRouting
         if (frames.Count != streamLengths.Count) return false;
         var partitions = new HashSet<int>();
         foreach (var frame in frames)
-            if (frame?.Partition is not int partition || frame.IdWidth != census.IdWidth || !partitions.Add(partition)) return false;
+        {
+            if (frame?.Partition is not int partition || frame.IdWidth != census.IdWidth || !partitions.Add(partition))
+                return false;
+        }
 
         for (int index = 0; index < frames.Count; index++)
         {
             var frame = frames[index]!;
             int partition = frame.Partition!.Value;
             census.StreamLengths[partition] = streamLengths[index];
-            census.SegmentLengths[partition] = [.. frame.Segments.Select(segment => segment.Length)];
+            var lengths = new List<int>(frame.Segments.Count);
+            for (int segment = 0; segment < frame.Segments.Count; segment++)
+                lengths.Add(PartitionChunks.LengthAt(frame.Segments, segment));
+            census.SegmentLengths[partition] = lengths;
             census.KeyedRecords += frame.KeyedRecordCount;
-            foreach (var item in frame.Items) AddItem(census, partition, item.Owner, item.Offset, item.Length);
+            foreach (var item in frame.Items) AddProjectItem(census, partition, item.Owner, item.Offset, item.Length);
         }
 
+        if (!census.Holders.Values.Any(holders => holders.Count > 1)) return true;
         foreach (var frame in frames)
         {
-            var hashers = new Dictionary<ulong, System.Security.Cryptography.IncrementalHash>();
+            int partition = frame!.Partition!.Value;
+            var hashers = new Dictionary<ulong, IncrementalHash>();
             try
             {
-                foreach (var item in frame!.Items)
+                foreach (var item in frame.Items)
                 {
                     if (census.Holders[item.Owner].Count < 2) continue;
                     if (!hashers.TryGetValue(item.Owner, out var hasher))
-                        hashers[item.Owner] = hasher = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
-                    var (data, start, _) = frame.Bytes(item);
-                    hasher.AppendData(data, start, item.Length);
+                        hashers[item.Owner] = hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    var (bytes, start) = frame.ReadItem(item);
+                    hasher.AppendData(bytes.AsSpan(start, item.Length));
                 }
-                foreach (var (owner, hasher) in hashers) census.Digests[(owner, frame.Partition!.Value)] = hasher.GetHashAndReset();
+                foreach (var (owner, hasher) in hashers) census.Digests[(owner, partition)] = hasher.GetHashAndReset();
             }
             finally
             {
@@ -124,7 +143,7 @@ internal static class RecordRouting
         return true;
     }
 
-    private static void AddItem(Census census, int partition, ulong owner, long offset, int length)
+    private static void AddProjectItem(Census census, int partition, ulong owner, long offset, int length)
     {
         census.Items.Add(new Item(partition, owner, offset, length));
         if (!census.Holders.TryGetValue(owner, out var list)) census.Holders[owner] = list = [];
@@ -159,17 +178,21 @@ internal static class RecordRouting
     }
 
     /// <summary>Byte ranges (in the inflated stream of the partition) of the records that are not the current copy.</summary>
-    internal static List<(long Start, int Length)> Stale(Census census, Dictionary<ulong, int> current, int partition)
+    internal static Dictionary<int, List<(long Start, int Length)>> StaleByPartition(Census census, Dictionary<ulong, int> current)
     {
-        var ranges = new List<(long Start, int Length)>();
+        var byPartition = new Dictionary<int, List<(long Start, int Length)>>();
+        if (current.Count == 0) return byPartition;
         foreach (var item in census.Items)
-            if (item.Partition == partition && current.TryGetValue(item.Owner, out int keep) && keep != partition)
+            if (current.TryGetValue(item.Owner, out int keep) && keep != item.Partition)
+            {
+                if (!byPartition.TryGetValue(item.Partition, out var ranges)) byPartition[item.Partition] = ranges = [];
                 ranges.Add((item.Offset, item.Length));
-        ranges.Sort();
-        return ranges;
+            }
+        foreach (var ranges in byPartition.Values) ranges.Sort();
+        return byPartition;
     }
 
-    /// <summary>The records of the framing of one partition stream without those the given ranges (<see cref="Stale"/>) mark as not
+    /// <summary>The records of the framing of one partition stream without those the given ranges (<see cref="StaleByPartition"/>) mark as not
     /// current: both walks of the stream place an item at the same offset.</summary>
     internal static void Drop(List<PartitionFraming.ProjectItem> items, IReadOnlyList<(long Start, int Length)> stale)
     {
@@ -212,23 +235,32 @@ internal static class RecordRouting
     /// <summary>The chunks of one partition stream without the given byte ranges of its inflated stream. Null when the chunks are
     /// not the segments of the framing (same count, same lengths), so a range could not be placed exactly.</summary>
     internal static List<byte[]>? Prune(IReadOnlyList<byte[]> chunks, IReadOnlyList<int> segmentLengths, IReadOnlyList<(long Start, int Length)> ranges)
+        => PruneCore(chunks, segmentLengths, ranges)?.ToList();
+
+    internal static PartitionChunks? PrunePartition(PartitionChunks chunks, IReadOnlyList<int> segmentLengths, IReadOnlyList<(long Start, int Length)> ranges)
+        => PruneCore(chunks, segmentLengths, ranges);
+
+    private static PartitionChunks? PruneCore(IReadOnlyList<byte[]> chunks, IReadOnlyList<int> segmentLengths, IReadOnlyList<(long Start, int Length)> ranges)
     {
         if (chunks.Count != segmentLengths.Count) return null;
         for (int i = 0; i < chunks.Count; i++)
-            if (chunks[i].Length != segmentLengths[i]) return null;
-        var result = new List<byte[]>(chunks.Count);
+            if (PartitionChunks.LengthAt(chunks, i) != segmentLengths[i]) return null;
+        var stored = chunks as PartitionChunks;
+        var result = new PartitionChunks(stored?.Store);
         long chunkStart = 0;
         int next = 0;
-        foreach (var chunk in chunks)
+        for (int i = 0; i < chunks.Count; i++)
         {
-            long chunkEnd = chunkStart + chunk.Length;
+            long chunkEnd = chunkStart + segmentLengths[i];
             // a chunk no range reaches is kept as it is (the framing of the stream holds on to it as well)
             if (next >= ranges.Count || ranges[next].Start >= chunkEnd)
             {
-                result.Add(chunk);
+                if (stored == null) result.Add(chunks[i]);
+                else result.Add(stored.Reference(i));
                 chunkStart = chunkEnd;
                 continue;
             }
+            byte[] chunk = chunks[i];
             // The ranges of the chunk are walked twice, for the length that stays and for the copy: no buffer in between.
             byte[]? kept = null;
             int written = 0;

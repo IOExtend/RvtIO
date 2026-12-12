@@ -26,9 +26,12 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="RvtIO.Tests" />
+    <InternalsVisibleTo Include="RvtIO.Scene" />
     <InternalsVisibleTo Include="RvtIO.Cli" />
     <InternalsVisibleTo Include="RvtIO.RootProbe" />
-    <InternalsVisibleTo Include="IOExtend.Operations" Condition="'$(IOExtendParallelDowngradeGzip)' == 'true' or '$(IOExtendDowngradePayloadCache)' == 'true' or '$(IOExtendParallelDowngradeRecords)' == 'true'" />
+    <!-- Internals stay closed unless a host build asks for them. -->
+    <InternalsVisibleTo Include="IOExtend.Operations" Condition="'$(IOExtendParallelDowngradeGzip)' == 'true' or '$(IOExtendDowngradePayloadCache)' == 'true' or '$(IOExtendParallelDowngradeRecords)' == 'true' or '$(IOExtendBrowserReader)' == 'true'" />
+    <InternalsVisibleTo Include="IOExtend.Web" Condition="'$(IOExtendBrowserReader)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup>

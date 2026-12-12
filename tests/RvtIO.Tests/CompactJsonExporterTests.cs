@@ -209,6 +209,53 @@ public class CompactJsonExporterTests
         }
     }
 
+    // The partition scratch closes with the read, so the export has to take what it needs before that.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadingWithPartitionScratch_WritesTheSameDocument(bool laterRelease)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"rvtio-compact-scratch-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            if (laterRelease) StreamInputTests.WriteLaterRelease(path);
+            else CliExitCodeTests.WriteSyntheticRvt(path, [1, 2, 3]);
+            AssertScratchExportEquals(path);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [SkippableFact]
+    public void ReadingSampleFilesWithPartitionScratch_WritesTheSameDocument()
+    {
+        foreach (string path in PageCodecSampleTests.ProjectFiles().OrderBy(file => new FileInfo(file).Length).Take(3))
+            AssertScratchExportEquals(path);
+    }
+
+    private static void AssertScratchExportEquals(string path)
+    {
+        string stem = Path.Combine(Path.GetTempPath(), $"rvtio-compact-scratch-{Guid.NewGuid():N}");
+        string expected = stem + "-memory.json", actual = stem + "-scratch.json";
+        int opened = 0;
+        try
+        {
+            CompactJsonExporter.Export(path, expected);
+            CompactJsonExporter.Export(path, actual, new RvtReaderOptions
+            {
+                CreatePartitionScratch = () => new FileStream($"{stem}-{++opened}.scratch", FileMode.CreateNew, FileAccess.ReadWrite,
+                    FileShare.None, 4096, FileOptions.DeleteOnClose),
+            });
+            Assert.True(opened > 0);
+            Assert.True(File.ReadAllBytes(expected).AsSpan().SequenceEqual(File.ReadAllBytes(actual)),
+                $"the JSON of {Path.GetFileName(path)} read with partition scratch differs");
+        }
+        finally
+        {
+            File.Delete(expected);
+            File.Delete(actual);
+        }
+    }
+
     [Fact]
     public void Diagnostics_NameTheCountsAndTheUnresolvedClassNames()
     {

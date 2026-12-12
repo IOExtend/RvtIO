@@ -37,11 +37,19 @@ internal static partial class PartitionFraming
 
     /// <summary>Where a record of the null-key map lies: its channel, owner, and the whole item (owner to closing size) at <see cref="Offset"/>
     /// for <see cref="Length"/> bytes in the stream's inflated output.</summary>
-    internal readonly record struct ProjectItem(int Channel, ulong Owner, long Offset, int Length);
+    internal readonly record struct ProjectItem(int Channel, ulong Owner, long Offset, int Length, ushort? BodyClass = null)
+    {
+        internal ProjectItem(Record record) : this(record.Channel, record.Owner, record.Offset, record.Item.Length,
+            record.Body.Length >= sizeof(ushort) ? BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span) : null)
+        {
+        }
+    }
 
     internal readonly record struct FamilyItem(string ContentKey, ProjectItem Item);
 
     internal delegate byte[]? CrossingRecordBuffer(ReadOnlySpan<byte> prefix, int length);
+    /// <summary>The inflated segment is borrowed for the duration of the callback.</summary>
+    internal delegate void StreamSegmentSink(ReadOnlySpan<byte> segment);
 
     /// <summary>A partition stream read by its framing: the output of every segment in file order, and the records of the project's own block
     /// (the null-key map) in file order, without the chain terminators. The records of the keyed blocks (loaded family documents) are not listed.
@@ -59,27 +67,65 @@ internal static partial class PartitionFraming
 
         /// <summary>Where the bytes of the item are: in its segment when it lies in one, else in a copy (an item can run into the next segment
         /// of its chain); Copied tells which.</summary>
-        internal (byte[] Data, int Start, bool Copied) Bytes(ProjectItem item) => Bytes(item, null);
+        internal (byte[] Data, int Start, bool Copied) Bytes(ProjectItem item) => Bytes(item, out _);
+
+        internal (byte[] Data, int Start, bool Copied) Bytes(ProjectItem item, CrossingRecordBuffer? borrow) =>
+            Bytes(item, out _, borrow);
+
+        internal (byte[] Data, int Start) ReadItem(ProjectItem item)
+        {
+            var (data, start, _) = Bytes(item, out _, boundUncachedRead: true);
+            return (data, start);
+        }
+
+        /// <summary>The first two body bytes of a complete framed item.</summary>
+        internal ushort ReadBodyClass(ProjectItem item)
+        {
+            if (item.BodyClass is ushort tag) return tag;
+            int header = IdWidth + (item.Channel == 101 ? sizeof(uint) : 2 * sizeof(uint));
+            var (data, start) = ReadItem(item with { Length = header + sizeof(ushort) });
+            return BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(start + header));
+        }
 
         // A synchronous consumer can lend storage for a crossing record. Only item.Length bytes belong to it.
-        internal (byte[] Data, int Start, bool Copied) Bytes(ProjectItem item, CrossingRecordBuffer? borrow)
+        internal (byte[] Data, int Start, bool Copied) Bytes(ProjectItem item, out PartitionChunks.Block? stored,
+            CrossingRecordBuffer? borrow = null, bool boundUncachedRead = false)
         {
+            stored = null;
             if (starts == null)
             {
                 var at = new long[Segments.Count];
-                for (int i = 1; i < at.Length; i++) at[i] = at[i - 1] + Segments[i - 1].Length;
+                for (int i = 1; i < at.Length; i++) at[i] = at[i - 1] + PartitionChunks.LengthAt(Segments, i - 1);
                 starts = at;
             }
             int s = Array.BinarySearch(starts, item.Offset);
             if (s < 0) s = ~s - 1;
-            while (s < starts.Length - 1 && starts[s + 1] <= item.Offset && Segments[s].Length == 0) s++;
+            while (s < starts.Length - 1 && starts[s + 1] <= item.Offset && PartitionChunks.LengthAt(Segments, s) == 0) s++;
             int from = (int)(item.Offset - starts[s]);
-            if (from + (long)item.Length <= Segments[s].Length) return (Segments[s], from, false);
+            int segmentLength = PartitionChunks.LengthAt(Segments, s);
+            if (from + (long)item.Length <= segmentLength)
+            {
+                stored = (Segments as PartitionChunks)?.StoredBlock(s, from, item.Length);
+                if (boundUncachedRead && stored is { } slice && item.Length < segmentLength
+                    && !PartitionChunks.Backing.IsCacheable(segmentLength))
+                {
+                    var (data, start) = slice.Read();
+                    // The item still lies inside one segment even though its bytes were read separately.
+                    return (data, start, false);
+                }
+                return (Segments[s], from, false);
+            }
             var copy = borrow?.Invoke(Segments[s].AsSpan(from), item.Length) ?? new byte[item.Length];
             for (int done = 0; done < item.Length; s++, from = 0)
             {
-                int n = Math.Min(item.Length - done, Segments[s].Length - from);
-                Buffer.BlockCopy(Segments[s], from, copy, done, n);
+                int length = PartitionChunks.LengthAt(Segments, s);
+                int n = Math.Min(item.Length - done, length - from);
+                if (boundUncachedRead && !PartitionChunks.Backing.IsCacheable(length)
+                    && Segments is PartitionChunks { Store: { } backing } segments
+                    && segments.Reference(s) is { Memory: null } chunk)
+                    backing.ReadSlice(chunk, from, copy.AsSpan(done, n));
+                else
+                    Buffer.BlockCopy(Segments[s], from, copy, done, n);
                 done += n;
             }
             return (copy, 0, true);
@@ -97,8 +143,9 @@ internal static partial class PartitionFraming
     /// <summary>Walks the stream; <paramref name="onRecord"/> sees every record of every block in file order. Returns false
     /// with the reason in <paramref name="failure"/> when the framing does not hold. <paramref name="idWidth"/> is 4 or 8.</summary>
     internal static bool Walk(byte[] raw, Tags tags, int idWidth, Action<Record> onRecord, out string? failure, out int blocks,
-        List<int>? segmentLengths = null, List<byte[]>? segmentBytes = null) =>
-        WalkCore(raw, null, tags, idWidth, onRecord, out failure, out blocks, segmentLengths, segmentBytes);
+        List<int>? segmentLengths = null, List<byte[]>? segmentBytes = null)
+        => WalkCore(() => new Cursor(raw, paged: true), tags, idWidth, onRecord, out failure, out blocks,
+            segmentLengths, retainSegment: segmentBytes is null ? null : segmentBytes.Add);
 
     internal sealed record BlockCallbacks(Action<int, string, uint> Begin,
         Action<int, uint, uint> BeginChain, Action EndChain, Action End);
@@ -123,37 +170,50 @@ internal static partial class PartitionFraming
         out string? failure, out int blocks, BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null,
         IReadOnlySet<ulong>? omitBodiesForOwners = null, bool? streamRecords = null,
         Action<ReadOnlyMemory<byte>, int>? validatePage = null, bool? bufferPages = null) =>
-        WalkCore(default, stored, tags, idWidth, onRecord, out failure, out blocks, null, null, onBlock, chainBuffer,
-            streamRecords ?? UseStreamedRecords, omitBodiesForOwners, validatePage: validatePage, bufferPages: bufferPages);
+        WalkCore(() => new Cursor(new PartitionPages(stored, validatePage, bufferPages ?? UseBufferedPages)),
+            tags, idWidth, onRecord, out failure, out blocks, onBlock: onBlock, chainBuffer: chainBuffer,
+            streamRecords: streamRecords ?? UseStreamedRecords, omitBodiesForOwners: omitBodiesForOwners);
 
     internal static bool VerifyStreamRecords(Stream stored, Tags tags, int idWidth, out string? failure,
         Action<ReadOnlyMemory<byte>, int>? validatePage = null, bool? bufferPages = null) =>
-        WalkCore(default, stored, tags, idWidth, static _ => { }, out failure, out _, null, null,
-            streamRecords: true, verifyChecksums: true, validatePage: validatePage, bufferPages: bufferPages);
+        WalkCore(() => new Cursor(new PartitionPages(stored, validatePage, bufferPages ?? UseBufferedPages)),
+            tags, idWidth, static _ => { }, out failure, out _, streamRecords: true, verifyChecksums: true);
 
-    private static bool WalkCore(ReadOnlyMemory<byte> raw, Stream? stored, Tags tags, int idWidth, Action<Record> onRecord,
-        out string? failure, out int blocks, List<int>? segmentLengths, List<byte[]>? segmentBytes,
+    /// <summary>The reader's walk of a stored stream for partition scratch: each inflated segment goes to <paramref name="onSegment"/>
+    /// as it is read, and a record is reported as soon as its last member is there. Record bytes are borrowed for the callback.
+    /// <paramref name="inflateBatch"/> can inflate several members at once; <paramref name="verifiedPayloadLength"/> is the logical
+    /// length when the page tails were checked before.</summary>
+    internal static bool WalkSegments(Stream raw, Tags tags, int idWidth, Action<Record> onRecord, out string? failure, out int blocks,
+        List<int>? segmentLengths = null, StreamSegmentSink? onSegment = null, Func<byte[], byte[]>? inflateBatch = null,
+        long? verifiedPayloadLength = null)
+        => WalkCore(() => new Cursor(new CachedPages(raw, lookahead: onSegment != null && inflateBatch != null, verifiedPayloadLength)),
+            tags, idWidth, onRecord, out failure, out blocks, segmentLengths, storeSegment: onSegment,
+            incremental: true, inflateBatch: inflateBatch);
+
+    private static bool WalkCore(Func<Cursor> open, Tags tags, int idWidth, Action<Record> onRecord,
+        out string? failure, out int blocks, List<int>? segmentLengths = null, Action<byte[]>? retainSegment = null,
+        StreamSegmentSink? storeSegment = null, bool incremental = false, Func<byte[], byte[]>? inflateBatch = null,
         BlockCallbacks? onBlock = null, MemoryStream? chainBuffer = null, bool streamRecords = false,
-        IReadOnlySet<ulong>? omitBodiesForOwners = null, bool verifyChecksums = false,
-        Action<ReadOnlyMemory<byte>, int>? validatePage = null, bool? bufferPages = null)
+        IReadOnlySet<ulong>? omitBodiesForOwners = null, bool verifyChecksums = false)
     {
         failure = null;
         blocks = 0;
         try
         {
-            using var pages = stored is null ? null : new PartitionPages(stored, validatePage,
-                bufferPages ?? UseBufferedPages);
-            var input = new Cursor(raw, paged: true, pages);
+            var input = open();
+            using var rented = input.Pages as IDisposable; // the pooled page window, returned when the walk ends
             Require(input.U32() == 9 && input.U32() == 0, "format");
             var keys = new HashSet<string>();
             var scratch = new InflateScratch();
 #if RVTIO_EXACT_ZLIB
-            if (stored is not null && ExactBrowserGzip.Enabled)
+            if (input.Pages is PartitionPages && ExactBrowserGzip.Enabled)
                 scratch.ExactBuffer = new byte[ExactBrowserGzip.BufferSize];
 #endif
-            using var prefetch = segmentBytes == null || OperatingSystem.IsBrowser() ? null : new SegmentPrefetch(tags);
+            using var prefetch = (retainSegment != null || storeSegment != null)
+                && (inflateBatch != null || (!incremental && !OperatingSystem.IsBrowser()))
+                ? new SegmentPrefetch(tags, inflateBatch) : null;
             var recordSequence = streamRecords ? new RecordSequence(idWidth, onRecord, omitBodiesForOwners, verifyChecksums) : null;
-            long inflated = 0; // output of all finished chains
+            long inflated = 0; // bytes of records already emitted
             // One buffer for every chain of the stream: a chain is read by onRecord while it lies there and is gone with the next.
             using var ownedBuffer = chainBuffer is null ? new MemoryStream() : null;
             var chain = chainBuffer ?? ownedBuffer!;
@@ -170,7 +230,7 @@ internal static partial class PartitionFraming
                 if (expectedOwners == uint.MaxValue)
                 {
                     Require(pointer == 0 && blocks > 0, "terminal-marker");
-                    pages?.CheckRemainingTails();
+                    input.Pages?.CheckRemainingTails();
                     // what follows the terminal is no part of the stream (measured: 432 of 434 partition streams of 52 files have bytes after it)
                     return true;
                 }
@@ -178,7 +238,7 @@ internal static partial class PartitionFraming
                 onBlock?.Begin(blocks, key, expectedOwners);
                 HashSet<ulong>[] owners = [new(), new(), new()];
                 uint? chainIndex = null;
-                long countSum = 0, sizeSum = 0;
+                long countSum = 0, sizeSum = 0, actualCount = 0, actualSize = 0;
                 while (true)
                 {
                     bool prefetched = prefetch?.Prepare(input) == true;
@@ -221,36 +281,45 @@ internal static partial class PartitionFraming
                         countSum = sizeSum = 0;
                         continue;
                     }
-                    byte[]? decoded = prefetched ? prefetch!.Take() : null;
-                    if (decoded == null)
+                    ReadOnlyMemory<byte> decoded = default;
+                    if (!prefetched)
                     {
                         int before = (int)chain.Length;
                         Inflate(payload, chain, scratch);
                         int length = (int)chain.Length - before;
                         segmentLengths?.Add(length);
-                        segmentBytes?.Add(chain.GetBuffer().AsSpan(before, length).ToArray());
+                        var inflatedSegment = chain.GetBuffer().AsSpan(before, length);
+                        retainSegment?.Invoke(inflatedSegment.ToArray());
+                        storeSegment?.Invoke(inflatedSegment);
                     }
                     else
                     {
+                        decoded = prefetch!.Take();
                         Require(chain.Length + decoded.Length <= int.MaxValue, "gzip-length");
                         segmentLengths?.Add(decoded.Length);
-                        segmentBytes!.Add(decoded);
-                        if (mode != 0) chain.Write(decoded);
+                        if (retainSegment != null)
+                            retainSegment(MemoryMarshal.TryGetArray(decoded, out var owned)
+                                && owned.Array is { } array && array.Length == owned.Count ? array : decoded.ToArray());
+                        storeSegment?.Invoke(decoded.Span);
+                        if (mode != 0) chain.Write(decoded.Span);
                     }
-                    if (mode is not (0 or 1)) continue;
+                    bool final = mode is 0 or 1;
+                    if (!final && !incremental) continue;
 
-                    var memory = decoded != null && mode == 0
-                        ? decoded.AsMemory() : chain.GetBuffer().AsMemory(0, checked((int)chain.Length));
+                    ReadOnlyMemory<byte> memory = prefetched && mode == 0
+                        ? decoded : chain.GetBuffer().AsMemory(0, checked((int)chain.Length));
                     var records = new Cursor(memory);
-                    long actualCount = 0, actualSize = 0;
+                    int committed = 0;
+                    int headerSize = idWidth + (index == 101 ? 4 : 8);
                     while (records.Remaining > 0)
                     {
-                        int begin = records.Position;
+                        if (!final && records.Remaining < headerSize) break;
                         ulong owner = idWidth == 8 ? records.U64() : records.U32();
                         uint extra = index != 101 ? records.U32() : 0;
                         uint bodySize = records.U32();
                         Require(bodySize <= int.MaxValue, "record-length");
-                        int bodyAt = records.Position;
+                        if (!final && records.Remaining < (long)bodySize + 4) break;
+                        int bodyAt = (int)records.Position;
                         records.Bytes((int)bodySize);
                         Require(records.U32() == bodySize, "record-footer");
                         actualCount++;
@@ -258,15 +327,24 @@ internal static partial class PartitionFraming
                         // the channel census only counts real owners; the id -1 record is the chain terminator of the block
                         bool terminator = owner == (idWidth == 8 ? ulong.MaxValue : uint.MaxValue);
                         if (!terminator) owners[index - 101].Add(owner);
-                        onRecord(new Record(blocks, key, (int)index, owner, extra, memory.Slice(bodyAt, (int)bodySize), memory.Slice(begin, records.Position - begin), inflated + begin));
+                        int finish = (int)records.Position;
+                        onRecord(new Record(blocks, key, (int)index, owner, extra, memory.Slice(bodyAt, (int)bodySize),
+                            memory.Slice(committed, finish - committed), inflated + committed));
+                        committed = finish;
                     }
+                    inflated += committed;
+                    // A record may straddle many members; retain only its unfinished suffix between members.
+                    // With nothing committed, the unfinished record is already at the front of the chain.
+                    int remaining = memory.Length - committed;
+                    if (committed != 0 && remaining != 0)
+                        memory.Span[committed..].CopyTo(chain.GetBuffer());
+                    chain.SetLength(remaining);
+                    chain.Position = chain.Length;
+                    if (!final) continue;
                     Require(actualCount == countSum && actualSize == sizeSum, "chain-counts");
                     onBlock?.EndChain();
-                    inflated += memory.Length;
-                    chain.SetLength(0);
-                    chain.Position = 0;
                     chainIndex = null;
-                    countSum = sizeSum = 0;
+                    countSum = sizeSum = actualCount = actualSize = 0;
                 }
                 Require(owners[0].Count == expectedOwners && owners[0].SetEquals(owners[1]) && owners[0].SetEquals(owners[2]), "owner-census");
                 Require(input.U16() == tags.SignatureMarker, "signature-marker");
@@ -297,29 +375,36 @@ internal static partial class PartitionFraming
 
     // A verified member is independent of its neighbours. Look ahead only for work
     // scheduling, then let the main cursor commit records and report failures in order.
-    private sealed class SegmentPrefetch(Tags tags) : IDisposable
+    private sealed class SegmentPrefetch(Tags tags, Func<byte[], byte[]>? inflateBatch) : IDisposable
     {
         private const int BatchSize = 128;
         private const int BatchBytes = 32 * 1024 * 1024;
-        private readonly List<(int Start, ReadOnlyMemory<byte> Payload)> _batch = new(BatchSize);
-        private readonly byte[]?[] _decoded = new byte[BatchSize][];
+        // The compressed payload budget excludes the 26-byte header and 6-byte footer.
+        // Allow the header of the first rejected member and a partially used first page.
+        internal const int PageCacheLength =
+            (BatchBytes + (BatchSize + 1) * 32 + PagedGzipStream.PageDataLength - 1) / PagedGzipStream.PageDataLength + 1;
+        private readonly List<(long Start, ReadOnlyMemory<byte> Payload)> _batch = new(BatchSize);
+        private readonly ReadOnlyMemory<byte>[] _decoded = new ReadOnlyMemory<byte>[BatchSize];
         private readonly string?[] _errors = new string?[BatchSize];
         private readonly ThreadLocal<InflateScratch> _scratch = new(() => new InflateScratch());
         private int _next;
 
+        private bool _browserUnavailable;
+
         internal bool Prepare(Cursor input)
         {
+            if (_browserUnavailable) return false;
             if (_next < _batch.Count && _batch[_next].Start == input.Position) return true;
             Fill(input.Fork());
             return _batch.Count != 0;
         }
 
-        internal byte[] Take()
+        internal ReadOnlyMemory<byte> Take()
         {
             int index = _next++;
             if (_errors[index] is { } error) throw new InvalidDataException(error);
-            var output = _decoded[index]!;
-            _decoded[index] = null;
+            var output = _decoded[index];
+            _decoded[index] = default;
             return output;
         }
 
@@ -327,10 +412,10 @@ internal static partial class PartitionFraming
         {
             _batch.Clear();
             _next = 0;
-            long expectedBytes = 0;
+            long expectedBytes = 0, packedBytes = sizeof(int);
             while (_batch.Count < BatchSize && cursor.Remaining >= 18)
             {
-                int position = cursor.Position;
+                long position = cursor.Position;
                 if (cursor.U16() != tags.SegmentMarker) break;
                 cursor.Skip(8); // The main walk validates flags and counts.
                 uint size = cursor.U32();
@@ -338,16 +423,30 @@ internal static partial class PartitionFraming
                 if (size < 26 || size > int.MaxValue || cursor.Remaining < size + 6L) break;
                 if (cursor.U32() is not (101 or 102 or 103)) break;
                 cursor.Skip(4);
+                long lengthWithMember = packedBytes + sizeof(int) + size - 8;
+                if (inflateBatch != null && lengthWithMember > BatchBytes) break;
                 var member = cursor.Take((int)size - 8);
                 if (cursor.U16() != tags.SegmentCheckback || cursor.U32() != size
                     || !member.Span[..10].SequenceEqual(GzipHeader)) break;
-                expectedBytes += BinaryPrimitives.ReadUInt32LittleEndian(member.Span[^4..]);
-                if (expectedBytes > BatchBytes) break;
+                long nextExpected = expectedBytes + BinaryPrimitives.ReadUInt32LittleEndian(member.Span[^4..]);
+                if (nextExpected > BatchBytes) break;
+                expectedBytes = nextExpected;
+                packedBytes = lengthWithMember;
                 _batch.Add((position, member));
             }
             if (_batch.Count <= 1)
             {
                 _batch.Clear();
+                return;
+            }
+
+            if (inflateBatch != null)
+            {
+                if (!TryBrowserInflate(inflateBatch, (int)packedBytes, (int)expectedBytes))
+                {
+                    _browserUnavailable = true;
+                    _batch.Clear();
+                }
                 return;
             }
 
@@ -363,10 +462,36 @@ internal static partial class PartitionFraming
                 }
                 catch (Exception exception) when (exception is InvalidDataException or SharpZipBaseException or OverflowException)
                 {
-                    _decoded[index] = null;
+                    _decoded[index] = default;
                     _errors[index] = exception.Message;
                 }
             });
+        }
+
+        private bool TryBrowserInflate(Func<byte[], byte[]> dispatch, int packedBytes, int expectedBytes)
+        {
+            if (expectedBytes == 0) return false;
+            var packet = GC.AllocateUninitializedArray<byte>(packedBytes);
+            BinaryPrimitives.WriteInt32LittleEndian(packet, _batch.Count);
+            int position = sizeof(int) * (1 + _batch.Count);
+            for (int i = 0; i < _batch.Count; i++)
+            {
+                var member = _batch[i].Payload.Span;
+                BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(sizeof(int) * (1 + i)), member.Length);
+                member.CopyTo(packet.AsSpan(position));
+                position += member.Length;
+            }
+
+            var result = dispatch(packet);
+            if (result.Length != expectedBytes) return false;
+            position = 0;
+            for (int i = 0; i < _batch.Count; i++)
+            {
+                int length = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(_batch[i].Payload.Span[^4..]));
+                _decoded[i] = result.AsMemory(position, length);
+                position += length;
+            }
+            return true;
         }
 
         public void Dispose() => _scratch.Dispose();
@@ -435,7 +560,29 @@ internal static partial class PartitionFraming
         if (!condition) throw new InvalidDataException(reason);
     }
 
-    private sealed class PartitionPages : IDisposable
+    private static long PhysicalOffset(long logicalOffset) => logicalOffset
+        + logicalOffset / PagedGzipStream.PageDataLength * PagedGzipStream.SegmentLength;
+
+    // The logical bytes of a stored stream, without its page tails.
+    private abstract class PageSource
+    {
+        internal abstract long Length { get; }
+        internal abstract void Read(long position, Span<byte> value);
+
+        /// <summary>A gzip member, valid until the next read.</summary>
+        internal virtual ReadOnlyMemory<byte> ReadMember(long position, int length)
+        {
+            var data = new byte[length];
+            Read(position, data);
+            return data;
+        }
+
+        internal virtual void CheckRemainingTails() { }
+    }
+
+    // Reads forward one page at a time (from a window of several pages in a browser), checking each tail (and the page
+    // itself when asked) as it passes it.
+    private sealed class PartitionPages : PageSource, IDisposable
     {
         private const int DataLength = PagedGzipStream.PageDataLength;
         private const int Stride = PagedGzipStream.PageStride;
@@ -467,16 +614,16 @@ internal static partial class PartitionFraming
             window = ArrayPool<byte>.Shared.Rent(windowSize);
         }
 
-        internal int Length { get; }
+        internal override long Length { get; }
 
-        internal ReadOnlyMemory<byte> ReadMember(int position, int length)
+        internal override ReadOnlyMemory<byte> ReadMember(long position, int length)
         {
             if (member.Length < length) member = new byte[length];
             Read(position, member.AsSpan(0, length));
             return member.AsMemory(0, length);
         }
 
-        internal void CheckRemainingTails()
+        internal override void CheckRemainingTails()
         {
             // The physical parity check covers bytes after the logical partition terminator as well.
             CheckPagesBefore(storedLength);
@@ -553,11 +700,11 @@ internal static partial class PartitionFraming
             return window.AsMemory((int)(offset - windowStart), length);
         }
 
-        internal void Read(int position, Span<byte> value)
+        internal override void Read(long position, Span<byte> value)
         {
             while (!value.IsEmpty)
             {
-                int within = position % DataLength;
+                int within = (int)(position % DataLength);
                 long start = position - within;
                 if (pageStart != start)
                 {
@@ -591,13 +738,97 @@ internal static partial class PartitionFraming
         public void Dispose() => ArrayPool<byte>.Shared.Return(window);
     }
 
-    private sealed class Cursor(ReadOnlyMemory<byte> bytes, bool paged = false, PartitionPages? pages = null)
+    // Replays the pages that lookahead just read. Seeking back on a CFB stream restarts its FAT chain, even when the bytes
+    // are cached in the browser. Unless the caller already has, every tail is checked before the first record is reported.
+    private sealed class CachedPages : PageSource
     {
-        private readonly int length = pages?.Length ?? (paged ? PayloadLength(bytes.Span) : bytes.Length);
+        private readonly Stream stream;
+        private readonly byte[]?[] buffers;
+        private readonly long[] starts;
 
-        internal int Position { get; private set; }
-        internal int Remaining => length - Position;
-        internal ReadOnlySpan<byte> Bytes(int count) => Take(count).Span;
+        internal CachedPages(Stream stream, bool lookahead, long? verifiedPayloadLength)
+        {
+            this.stream = stream;
+            buffers = new byte[lookahead ? SegmentPrefetch.PageCacheLength : 1][];
+            starts = new long[buffers.Length];
+            if (verifiedPayloadLength is long payloadLength)
+            {
+                Length = payloadLength;
+                return;
+            }
+            long rawLength = stream.Length;
+            long tails = 0;
+            Span<byte> tag = stackalloc byte[2];
+            for (long offset = PagedGzipStream.PageDataLength; offset < rawLength;)
+            {
+                long remaining = rawLength - offset;
+                Require(remaining >= PagedGzipStream.SegmentLength, "page-framing");
+                if (remaining > PagedGzipStream.SegmentLength)
+                {
+                    stream.Position = offset;
+                    stream.ReadExactly(tag);
+                    Require(tag[0] == 0 && (tag[1] & 0x0f) == 0, "page-framing");
+                }
+                tails++;
+                if (remaining <= PagedGzipStream.PageStride) break;
+                offset += PagedGzipStream.PageStride;
+            }
+            Length = rawLength - tails * PagedGzipStream.SegmentLength;
+        }
+
+        internal override long Length { get; }
+
+        internal override void Read(long position, Span<byte> value)
+        {
+            while (!value.IsEmpty)
+            {
+                int inside = (int)(position % PagedGzipStream.PageDataLength);
+                byte[] page = Page(position - inside);
+                int count = Math.Min(value.Length, page.Length - inside);
+                page.AsSpan(inside, count).CopyTo(value);
+                value = value[count..];
+                position += count;
+            }
+        }
+
+        private byte[] Page(long start)
+        {
+            int slot = (int)(start / PagedGzipStream.PageDataLength % buffers.Length);
+            var page = buffers[slot];
+            if (page != null && starts[slot] == start) return page;
+            page ??= new byte[PagedGzipStream.PageDataLength];
+            stream.Position = PhysicalOffset(start);
+            stream.ReadExactly(page.AsSpan(0, (int)Math.Min(page.Length, Length - start)));
+            starts[slot] = start;
+            buffers[slot] = page;
+            return page;
+        }
+    }
+
+    private sealed class Cursor
+    {
+        private readonly ReadOnlyMemory<byte> bytes;
+        private readonly bool paged;
+        private readonly long length;
+        private readonly byte[] scalar = new byte[16];
+
+        internal Cursor(ReadOnlyMemory<byte> bytes, bool paged = false)
+        {
+            this.bytes = bytes;
+            this.paged = paged;
+            length = paged ? PayloadLength(bytes.Span) : bytes.Length;
+        }
+
+        internal Cursor(PageSource pages)
+        {
+            Pages = pages;
+            length = pages.Length;
+        }
+
+        /// <summary>The stored stream the cursor reads, null for bytes in memory.</summary>
+        internal PageSource? Pages { get; }
+        internal long Position { get; private set; }
+        internal long Remaining => length - Position;
         internal Cursor Fork() => (Cursor)MemberwiseClone();
 
         internal void SkipPayload(int count)
@@ -606,70 +837,63 @@ internal static partial class PartitionFraming
             Position += count;
         }
 
+        /// <summary>The bytes of a gzip member the caller reads before it moves the cursor again.</summary>
         internal ReadOnlyMemory<byte> TakePayload(int count)
         {
-            if (pages is null) return Take(count);
-            int start = Position;
+            if (Pages is null) return Take(count);
+            long start = Position;
             SkipPayload(count);
-            return pages.ReadMember(start, count);
+            return Pages.ReadMember(start, count);
+        }
+
+        internal ReadOnlySpan<byte> Bytes(int count)
+        {
+            if (Pages is null) return Take(count).Span;
+            Require(count >= 0 && count <= Remaining && count <= scalar.Length, "bounds");
+            var target = scalar.AsSpan(0, count);
+            Pages.Read(Position, target);
+            Position += count;
+            return target;
         }
 
         /// <summary>The next <paramref name="count"/> bytes: a view of the stream where they lie, a copy only when a page tail runs through them.</summary>
         internal ReadOnlyMemory<byte> Take(int count)
         {
-            int start = Position;
+            long start = Position;
             SkipPayload(count);
             if (count == 0) return default;
-            if (pages is not null)
+            if (Pages != null)
             {
                 var data = new byte[count];
-                pages.Read(start, data);
+                Pages.Read(start, data);
                 return data;
             }
-            if (!paged) return bytes.Slice(start, count);
+            if (!paged) return bytes.Slice((int)start, count);
 
-            int inPage = start % PagedGzipStream.PageDataLength;
+            int inPage = (int)(start % PagedGzipStream.PageDataLength);
             int available = PagedGzipStream.PageDataLength - inPage;
-            if (count <= available) return bytes.Slice(PhysicalOffset(start), count);
+            if (count <= available) return bytes.Slice((int)PhysicalOffset(start), count);
 
             // The inflater needs one contiguous gzip member. Only values spanning a page tail need a copy.
             var value = new byte[count];
             for (int copied = 0; copied < count;)
             {
-                int offset = start + copied;
-                int take = Math.Min(count - copied, PagedGzipStream.PageDataLength - offset % PagedGzipStream.PageDataLength);
-                bytes.Span.Slice(PhysicalOffset(offset), take).CopyTo(value.AsSpan(copied));
+                long offset = start + copied;
+                int take = Math.Min(count - copied, PagedGzipStream.PageDataLength - (int)(offset % PagedGzipStream.PageDataLength));
+                bytes.Span.Slice((int)PhysicalOffset(offset), take).CopyTo(value.AsSpan(copied));
                 copied += take;
             }
             return value;
         }
-        internal ushort U16()
-        {
-            if (pages is null) return BinaryPrimitives.ReadUInt16LittleEndian(Bytes(2));
-            Span<byte> value = stackalloc byte[2];
-            int start = Position;
-            SkipPayload(value.Length);
-            pages.Read(start, value);
-            return BinaryPrimitives.ReadUInt16LittleEndian(value);
-        }
-        internal uint U32()
-        {
-            if (pages is null) return BinaryPrimitives.ReadUInt32LittleEndian(Bytes(4));
-            Span<byte> value = stackalloc byte[4];
-            int start = Position;
-            SkipPayload(value.Length);
-            pages.Read(start, value);
-            return BinaryPrimitives.ReadUInt32LittleEndian(value);
-        }
+
+        internal ushort U16() => BinaryPrimitives.ReadUInt16LittleEndian(Bytes(2));
+        internal uint U32() => BinaryPrimitives.ReadUInt32LittleEndian(Bytes(4));
         internal ulong U64() => BinaryPrimitives.ReadUInt64LittleEndian(Bytes(8));
         internal void Skip(long count)
         {
             Require(count >= 0 && count <= Remaining, "signature-bounds");
-            Position += (int)count;
+            Position += count;
         }
-
-        private static int PhysicalOffset(int logicalOffset) => logicalOffset
-            + logicalOffset / PagedGzipStream.PageDataLength * PagedGzipStream.SegmentLength;
 
         private static int PayloadLength(ReadOnlySpan<byte> raw)
         {

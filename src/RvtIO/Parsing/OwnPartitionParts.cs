@@ -31,9 +31,17 @@ internal static class OwnPartitionParts
     internal static Dictionary<uint, WallParts>? Read(byte[] raw, out string? failure) => Read(raw, Revit2022, 4, out failure);
 
     internal static Dictionary<uint, WallParts>? Read(byte[] raw, Classes classes, int idWidth, out string? failure)
+        => Read(raw, null, classes, idWidth, out failure);
+
+    internal static Dictionary<uint, WallParts>? Read(Stream raw, Classes classes, int idWidth, out string? failure)
+        => Read(null, raw, classes, idWidth, out failure);
+
+    private static Dictionary<uint, WallParts>? Read(byte[]? raw, Stream? stream, Classes classes, int idWidth, out string? failure)
     {
         var collector = new Collector(classes, idWidth);
-        bool walked = PartitionFraming.Walk(raw, classes.Tags, idWidth, collector.Observe, out failure, out _);
+        bool walked = stream == null
+            ? PartitionFraming.Walk(raw!, classes.Tags, idWidth, collector.Observe, out failure, out _)
+            : PartitionFraming.WalkSegments(stream, classes.Tags, idWidth, collector.Observe, out failure, out _);
         failure = collector.Failure ?? failure;
         return walked ? collector.Finish() : null;
     }

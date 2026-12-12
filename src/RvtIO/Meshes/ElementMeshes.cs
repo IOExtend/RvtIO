@@ -19,7 +19,8 @@ namespace RvtIO.Meshes;
 /// not outside the last project phase (demolished or not yet created), not a reveal, not a rectangular wall opening (a void), not
 /// the container of a stacked wall (its member walls are drawn), not a record outside an exact element table, not owned by a
 /// family, not of a non-physical category (annotations, rooms, spaces, ...), names its project phase (walls and family instances
-/// of a generic category excepted), and not a void helper whose faces are all unfilled. An element whose geometry is exactly
+/// of a generic category excepted), and not a void helper whose faces are all unfilled. An authored body in a standalone family
+/// has no project phase and can be drawn when it passes the other product rules. An element whose geometry is exactly
 /// other drawable elements placed (a stair of its runs and landings, a model group of its members) is left out, as those
 /// elements are listed themselves; a placement of a drawable element is likewise left out of an element's placements. A
 /// drawable element is listed when it has a geometry record, or, in a document whose geometry was not decoded, a bounding box.
@@ -43,7 +44,12 @@ public static class ElementMeshes
 
     /// <summary>The meshes of the drawable elements of <paramref name="document"/>.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
-    public static MeshSet Extract(RvtDocument document, ElementMeshOptions? options = null)
+    public static MeshSet Extract(RvtDocument document, ElementMeshOptions? options = null) =>
+        ExtractCore(document, options, null);
+
+    internal static MeshSet ExtractCore(RvtDocument document, ElementMeshOptions? options,
+        Func<IReadOnlyList<TriangleMesh>, IReadOnlyList<TriangleMesh>>? store,
+        IProgress<(int Completed, int Total)>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         options ??= new ElementMeshOptions();
@@ -58,10 +64,21 @@ public static class ElementMeshes
         var symbolCache = new Dictionary<int, SymbolMeshes?>();
         var placedSymbols = new Dictionary<int, IReadOnlyList<TriangleMesh>>();
 
+        IReadOnlyList<TriangleMesh> Keep(IReadOnlyList<TriangleMesh> meshes) =>
+            store != null && meshes.Count > 0 ? store(meshes) : meshes;
+
         int MaterialOf(GeoFace face) => ElementMeshes.MaterialOf(document, face);
 
-        (List<TriangleMesh> Meshes, int Failed) Draw(IReadOnlyList<GeoFace> faces, bool ghosts, bool cut = true) =>
-            Triangulate(smooth && cut ? SurfaceRefinement.Refine(faces) : faces, MaterialOf, ghosts, smooth);
+        (List<TriangleMesh> Meshes, int Failed) Draw(GeometryData geometry, bool cut)
+        {
+            var faces = geometry.ReadFaces;
+            bool ghosts = geometry.GhostNodes is { Count: > 0 };
+            // Refinement can drop the only face of a taken node, so refined faces are asked. Other faces have the fact recorded
+            // and are not read twice from scratch storage.
+            return smooth && cut
+                ? Triangulate(SurfaceRefinement.Refine(faces), MaterialOf, ghosts, smooth)
+                : TriangulateCore(faces, MaterialOf, !ghosts && geometry.HasTakenFaceNode, smooth);
+        }
 
         SymbolMeshes? SymbolOf(int symbolId)
         {
@@ -72,10 +89,11 @@ public static class ElementMeshes
             if (document.GetElement(symbolId) is { Geometry: { PlacedSymbolClipped: false, PlacedSymbolBox: false } geometry } of)
             {
                 bool ghosts = geometry.GhostNodes is { Count: > 0 };
-                var (meshes, failed) = Draw(geometry.Faces, ghosts, of.RootClassName != FamilyRules.ImportSymbolClass);
+                bool dropsUntaken = !ghosts && geometry.HasTakenFaceNode;
+                var (meshes, failed) = Draw(geometry, of.RootClassName != FamilyRules.ImportSymbolClass);
                 if (meshes.Count > 0)
-                    symbol = new SymbolMeshes(meshes, failed + geometry.UntriangulatedFaces, geometry.UntriangulatedFaces,
-                        DropsUntakenNodes(geometry.Faces, ghosts), geometry.Faces.Any(face => face.GeometryNode < 0), ghosts);
+                    symbol = new SymbolMeshes(Keep(meshes), failed + geometry.UntriangulatedFaces, geometry.UntriangulatedFaces,
+                        dropsUntaken, geometry.HasUntakenFaceNode, ghosts);
             }
             symbolCache[symbolId] = symbol;
             return symbol;
@@ -86,8 +104,7 @@ public static class ElementMeshes
         {
             if (geometry.ExactMappedInstances is not { Count: > 0 } mapped || geometry.PlacedSymbolClipped || geometry.PlacedSymbolBox)
                 return null;
-            bool dropsUntaken = geometry.FacesOnDemand is { } left ? geometry.GhostNodes is not { Count: > 0 } && left.AnyTakenNode
-                : DropsUntakenNodes(geometry.Faces, geometry.GhostNodes is { Count: > 0 });
+            bool dropsUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
             var placements = new List<SymbolPlacement>(mapped.Count);
             int failed = 0;
             int untriangulatedInSymbols = 0;
@@ -110,8 +127,15 @@ public static class ElementMeshes
         }
 
         var elements = new List<ElementMesh>();
+        var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
+        progress?.Report((0, drawable.Count));
         foreach (var (element, body) in drawable)
         {
+            if (clock?.ElapsedMilliseconds >= 500 && elements.Count > 0)
+            {
+                progress!.Report((elements.Count, drawable.Count));
+                clock.Restart();
+            }
             // Hidden by the saved type: listed without geometry, so that another type has the element to show.
             if (familyShape?.Hidden.Contains(element.Id) == true)
             {
@@ -144,9 +168,9 @@ public static class ElementMeshes
                     Line = line,
                     Arc = arc,
                     LinePairs = linePairs,
-                    Meshes = rebar == null ? [] : [rebar],
+                    Meshes = rebar == null ? [] : Keep([rebar]),
                     Coverage = line != null || arc != null || linePairs != null || rebar != null ? MeshCoverage.Complete
-                        : info.WideLayoutNotRewritten ? MeshCoverage.Undecoded : MeshCoverage.NoGeometry,
+                        : info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry ? MeshCoverage.Undecoded : MeshCoverage.NoGeometry,
                 });
                 continue;
             }
@@ -165,17 +189,18 @@ public static class ElementMeshes
                 });
                 continue;
             }
-            var (meshes, failed) = Draw(body.Faces, body.GhostNodes is { Count: > 0 }, element.RootClassName != FamilyRules.ImportClass);
+            var (meshes, failed) = Draw(body, element.RootClassName != FamilyRules.ImportClass);
             // A face left out of the reader's triangulation of its trim loops (see GeometryData.UntriangulatedFaces).
             failed += body.UntriangulatedFaces;
             elements.Add(new ElementMesh
             {
                 ElementId = element.Id,
-                Meshes = meshes,
+                Meshes = Keep(meshes),
                 Coverage = CoverageOf(meshes.Count > 0, body, failed, false),
                 UntriangulatedFaces = failed,
             });
         }
+        if (drawable.Count > 0) progress?.Report((drawable.Count, drawable.Count));
         if (options.IncludeDatumGeometry)
         {
             var existing = elements.Select(element => element.ElementId).ToHashSet();
@@ -192,7 +217,9 @@ public static class ElementMeshes
         }
         return new MeshSet
         {
-            Elements = elements, Symbols = placedSymbols, GeometryUndecoded = info.WideLayoutNotRewritten,
+            Elements = elements,
+            Symbols = placedSymbols,
+            GeometryUndecoded = info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry,
             FamilyGaps = familyShape?.Gaps ?? (info.IsStandaloneFamily ? ["owner"] : []),
         };
     }
@@ -787,15 +814,19 @@ public static class ElementMeshes
                 || ProductRules.IsGroupDefinitionTopography(element, elementsById)
                 || info.ElemTableIsExact && element.IsDiscovered
                 || element.SerializedFamilyId is > 0
+                    && (!info.IsStandaloneFamily || element.SerializedFamilyId != info.FamilyOwnerId)
                 || (!modelLine && !areaReinforcement && ProductRules.IsNonPhysicalCategory(element.Category)))
                 continue;
             bool namesPhase = ProductRules.HasProjectPhaseReference(element) || ProductRules.IsTransformOnlyFamily(element);
+            bool standaloneBody = info.IsStandaloneFamily && element.Geometry?.ReadFaces is { Count: > 0 };
             if (!namesPhase && !modelLine && !rebar && !areaReinforcement
-                && (typeElementIds.Contains(element.Id) || element.CategoryId != WallsCategoryId)) continue;
+                && (typeElementIds.Contains(element.Id) || (!standaloneBody && element.CategoryId != WallsCategoryId)))
+                continue;
             GeometryData? body = element.Geometry;
             if (element.SerializedComputedSymbolGeometry is { } computed) body = computed;
             else if (ProductRules.HasOnlyUnfilledFaces(element)) continue;
-            if (body != null || modelLine || rebar || areaReinforcement || info.WideLayoutNotRewritten && element.BoundingBox != null)
+            if (body != null || modelLine || rebar || areaReinforcement
+                || info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry && element.BoundingBox != null)
                 drawable.Add((element, body));
         }
         // A stair places its runs and landings, a model group its members: those are drawn as elements of their own.
@@ -815,7 +846,7 @@ public static class ElementMeshes
         if (element.CategoryId is not ((int)BuiltInCategory.OST_Lines or (int)BuiltInCategory.OST_RoomSeparationLines
             or (int)BuiltInCategory.OST_MEPSpaceSeparationLines) || element.OwnerViewId != null
             || !element.RootClassIs("CurveElem")
-            || !element.Parameters.Any(p => p.Id == (int)BuiltInParameter.CURVE_IS_DETAIL && p.Value is 0))
+            || !element.ReadParameters.Any(p => p.Id == (int)BuiltInParameter.CURVE_IS_DETAIL && p.Value is 0))
             return null;
         return element.NativeModelArc ?? (element.Location is { CurveType: "Line" } line ? line : null);
     }
@@ -835,7 +866,7 @@ public static class ElementMeshes
         if (!(length > 0 && double.IsFinite(length))) return null;
         var normal = direction / length;
         var origin = Pt3.From(plane.Origin);
-        var faces = host.Faces.Where(face => face.OuterVertices is { Count: >= 3 } loop &&
+        var faces = host.ReadFaces.Where(face => face.OuterVertices is { Count: >= 3 } loop &&
             loop.All(point => point.Length == 3 && Math.Abs(normal.Dot(Pt3.From(point) - origin)) <= tolerance))
             .Take(2).ToArray();
         if (faces.Length != 1) return null;
@@ -901,9 +932,12 @@ public static class ElementMeshes
     /// number of faces that could not be triangulated. The faces of untaken Geometry nodes (a negative node id) are left out when
     /// a face of a taken node is there, unless the geometry has ghost nodes (<paramref name="hasGhostNodes"/>).</summary>
     internal static (List<TriangleMesh> Meshes, int Failed) Triangulate(IReadOnlyList<GeoFace> faces, Func<GeoFace, int> materialOf,
-        bool hasGhostNodes = false, bool smoothNormals = false)
+        bool hasGhostNodes = false, bool smoothNormals = false) =>
+        TriangulateCore(faces, materialOf, DropsUntakenNodes(faces, hasGhostNodes), smoothNormals);
+
+    private static (List<TriangleMesh> Meshes, int Failed) TriangulateCore(IReadOnlyList<GeoFace> faces,
+        Func<GeoFace, int> materialOf, bool dropUntakenNodes, bool smoothNormals)
     {
-        bool dropUntakenNodes = DropsUntakenNodes(faces, hasGhostNodes);
         var builders = new List<MeshBuilder>();
         var builderOfMaterial = new Dictionary<int, MeshBuilder>();
         int failed = 0;
