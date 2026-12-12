@@ -62,6 +62,95 @@ public sealed class DatumExtentTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ExtractDatumHead_ReadsTheCenterSegmentStyleAndEndSegmentLengthOfAGridType(int centerStyle)
+    {
+        const int type = 100, symbol = 102, bubblePosition = 3;
+        const ushort gridClass = 2109;
+        const double endSegmentLength = 0.08;
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        buffer.Position = 0x2e;
+        writer.Write(1);
+        writer.Write(type);
+        foreach (int id in new[] { -1, -1, -1, -1, -1, -1, -1 }) writer.Write(id);
+        writer.Write(new byte[3]);
+        writer.Write(0); // symbol info pointer
+        writer.Write(-1);
+        writer.Write(-1);
+        writer.Write(103); // font
+        writer.Write(101); // line category
+        writer.Write(0); // background
+        writer.Write(new byte[3]);
+        writer.Write(endSegmentLength);
+        writer.Write(104); // leader category
+        writer.Write(symbol);
+        writer.Write(105); // category for the center segment
+        writer.Write(centerStyle);
+        writer.Write(bubblePosition);
+        writer.Write(false); // bubble at end 1
+        writer.Write(true); // bubble at end 2
+        uint size = (uint)buffer.Position - 12;
+        writer.Write(size);
+        buffer.Position = 0;
+        writer.Write(type);
+        writer.Write(0);
+        writer.Write(size);
+        writer.Write(gridClass);
+
+        var head = TfBlockDeserializer.ExtractDatumHead(buffer.ToArray(), 0, size, gridClass);
+
+        Assert.NotNull(head);
+        Assert.Equal(symbol, head.SymbolId);
+        Assert.Equal(centerStyle, head.CenterSegmentStyle);
+        Assert.Equal(endSegmentLength, head.EndSegmentLength);
+        Assert.Equal(bubblePosition, head.GridBubblePosition);
+        Assert.False(head.BubbleAtEnd1);
+        Assert.True(head.BubbleAtEnd2);
+    }
+
+    [Fact]
+    public void ExtractDatumHead_LeavesTheCenterSegmentStyleOfALevelHeadUnread()
+    {
+        const int type = 100, symbol = 102;
+        const ushort levelAttributes = 2301;
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        buffer.Position = 0x2e;
+        writer.Write(1);
+        writer.Write(type);
+        foreach (int id in new[] { -1, -1, -1, -1, -1, -1, -1 }) writer.Write(id);
+        writer.Write(new byte[3]);
+        writer.Write(0); // symbol info pointer
+        writer.Write(-1);
+        writer.Write(-1);
+        writer.Write(103); // font
+        writer.Write(101); // line category
+        writer.Write(0); // background
+        writer.Write(new byte[3]);
+        writer.Write(0.0);
+        writer.Write(104); // leader category
+        writer.Write(0);
+        writer.Write(symbol);
+        writer.Write(false);
+        uint size = (uint)buffer.Position - 12;
+        writer.Write(size);
+        buffer.Position = 0;
+        writer.Write(type);
+        writer.Write(0);
+        writer.Write(size);
+        writer.Write(levelAttributes);
+
+        var head = TfBlockDeserializer.ExtractDatumHead(buffer.ToArray(), 0, size, levelAttributes);
+
+        Assert.NotNull(head);
+        Assert.Null(head.CenterSegmentStyle);
+        Assert.Null(head.EndSegmentLength);
+    }
+
+    [Theory]
     [InlineData(-1, 0, true)]
     [InlineData(-1, 1, false)]
     [InlineData(0, 0, false)]
@@ -268,5 +357,45 @@ public sealed class DatumExtentTests
         {
             foreach (double value in values) writer.Write(value);
         }
+    }
+
+    [Fact]
+    public void ExtractViewDatumExtents_ReadsTheEndSegmentLengthsOfTheView()
+    {
+        const int owner = 100, view = 200, datum = 300;
+        const ushort extentClass = 1471, datumClass = 1054;
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        writer.BaseStream.Position = 0x2e;
+        writer.Write(1); // project document handle
+        writer.Write(owner);
+        foreach (int id in new[] { -1, -1, -1, view, -1, -1, -1 }) writer.Write(id);
+        writer.Write(new byte[3]); // element flags
+        foreach (double value in new double[] { 0, 0, -1 }) writer.Write(value);
+        writer.Write(view);
+        writer.Write(1); // extent map count
+        writer.Write(datum);
+        writer.Write(uint.MaxValue);
+        writer.Write(datumClass);
+        // Free and bubble ends, their 3D copies, then the two end segment lengths that the view keeps.
+        foreach (double value in new double[] { 0, 0, 0, 0, 54.5, 65 }) writer.Write(value);
+        writer.Write(view);
+        writer.Write((byte)1);
+        writer.Write(0); // no bubble leader
+        writer.Write(0); // no free end leader
+        uint size = (uint)buffer.Position - 12;
+        writer.Write(size);
+        writer.BaseStream.Position = 0;
+        writer.Write(owner);
+        writer.Write(0);
+        writer.Write(size);
+        writer.Write(extentClass);
+
+        var result = TfBlockDeserializer.ExtractViewDatumExtents(buffer.ToArray(), 0, size, extentClass);
+
+        Assert.NotNull(result);
+        var extent = Assert.Single(result.Datums).Value;
+        Assert.Equal((54.5, 65d), extent.EndSegmentLengths);
+        Assert.Equal(1, extent.Overrides);
     }
 }
