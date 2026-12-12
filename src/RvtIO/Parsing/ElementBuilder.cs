@@ -389,7 +389,7 @@ internal static partial class ElementBuilder
         try
         {
             GeometryData? own;
-            GRepData? box;
+            GRepBlockStore.PlacementBox? box;
             IReadOnlyList<GRepInstance> instances;
             bool fine = detail == GeometryDetail.Fine && scaledComponentFaceBudget >= 0;
             if (fine && state.GrepBlocks.TryGetCachedFinePlacement((uint)symbolId, transform, scaledComponentFaceBudget,
@@ -410,15 +410,15 @@ internal static partial class ElementBuilder
                     symbol = SelectDetailGeometry(symbol, detail)!;
                     instances = symbol.Instances;
                 }
-                box = symbol != null && symbol.FaceCount > scaledComponentFaceBudget && IsRescaledPlacement(transform) ? symbol : null;
+                box = symbol != null && symbol.FaceCount > scaledComponentFaceBudget && IsRescaledPlacement(transform)
+                    ? GRepBlockStore.PlacementBox.From(symbol) : null;
                 own = box == null ? LocalSymbolGeometry(symbol, state) : null;
             }
 
             if (box != null)
             {
-                var (material, style) = MostFrequentMaterialAndStyle(box);
                 if (placedBox != null) placedBox.Value = true;
-                return BuildPlacedBox(box.BoundingBox, transform, material > 0 ? material : null, style);
+                return BuildPlacedBox(box.Bounds, transform, box.Material > 0 ? box.Material : null, box.Style);
             }
             // The transformed local geometry already owns its faces and their buffers.
             var result = own?.Faces is { Count: > 0 }

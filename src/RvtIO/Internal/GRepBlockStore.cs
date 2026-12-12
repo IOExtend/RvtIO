@@ -46,6 +46,10 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         internal readonly Rank Rank = deferredSceneRank ?? Rank.From(decoded);
         internal int FaceCount => Rank.FaceCount;
         internal readonly double[]? BoundingBox = decoded.BoundingBox;
+        // A rescaled placement above the face budget only needs the box and its two styles.
+        // A deferred scene header has counts and bounds, but no faces to count styles on.
+        internal readonly PlacementBox? Box = archive != null && deferredSceneRank == null
+            && decoded.FaceCount > ElementBuilder.ScaledComponentFaceBudget ? PlacementBox.From(decoded) : null;
         internal readonly List<GRepInstance> Instances = decoded.Instances;
         private readonly DetailAlternatives visibleAlternatives = GetVisibleAlternatives(decoded);
         private int quantityAvailability = decoded.CoarseQuantityAvailability switch
@@ -289,7 +293,16 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         return true;
     }
 
-    internal readonly record struct FinePlacement(GeometryData? Local, GRepData? Box, IReadOnlyList<GRepInstance> Instances);
+    internal sealed record PlacementBox(double[]? Bounds, int Material, int Style)
+    {
+        internal static PlacementBox From(GRepData block)
+        {
+            var (material, style) = ElementBuilder.MostFrequentMaterialAndStyle(block);
+            return new(block.BoundingBox, material, style);
+        }
+    }
+
+    internal readonly record struct FinePlacement(GeometryData? Local, PlacementBox? Box, IReadOnlyList<GRepInstance> Instances);
 
     internal void BeginFinePlacementCache(Func<GRepData, GeometryData?> build, long limit = PartitionChunks.Backing.CacheLimit)
     {
@@ -327,6 +340,11 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             lock (bySource)
             {
                 requests++;
+                if (source.Box is { } box && UseBox(source.FaceCount))
+                {
+                    hits++;
+                    return new(null, box, source.Instances);
+                }
                 if (bySource.TryGetValue(source, out var node) && !UseBox(node.Value.FaceCount))
                 {
                     recent.Remove(node);
@@ -338,7 +356,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
 
                 long before = GC.GetAllocatedBytesForCurrentThread();
                 var block = source.Read(out bool restored);
-                if (UseBox(block.FaceCount)) return new(null, block, block.Instances);
+                if (UseBox(block.FaceCount)) return new(null, PlacementBox.From(block), block.Instances);
                 var local = build(block);
                 long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
                 // Charge all allocations of a fresh replay and conversion. A weak-cache hit

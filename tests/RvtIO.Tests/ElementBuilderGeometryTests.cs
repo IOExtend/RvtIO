@@ -761,6 +761,104 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void LargeRescaledSymbolKeepsItsExactBoxStylesWithoutReplayingFaces()
+    {
+        using var scratch = new PlacementReadStream();
+        var blocks = new GRepBlockStore(new GeometryReplayArchive(new PartitionChunks.Backing(scratch)));
+        var state = new ParsingState { GrepBlocks = blocks };
+        var source = TriangleAt(0);
+        source.BoundingBox = [0, 0, 0, 1, 2, 3];
+        var a = source.Faces[0];
+        a.GeometryStyle = 12;
+        var b = TriangleAt(1).Faces[0];
+        b.RenderStyleId = 21;
+        b.GeometryStyle = 23;
+        int pairs = ElementBuilder.ScaledComponentFaceBudget / 2 + 1;
+        source.Faces = [.. Enumerable.Repeat(a, pairs), .. Enumerable.Repeat(b, pairs)];
+        blocks.Set(1, source, new PartitionChunks.Block([], 0, 0, null));
+        blocks.BeginFinePlacementCache(block => ElementBuilder.BuildGeometryData(block));
+        double[] scaled = [2, 0, 0, 0, 2, 0, 0, 0, 2, 1, 2, 3];
+
+        for (int i = 0; i < 2; i++)
+        {
+            var placed = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, scaled, state, []));
+            Assert.Equal(new double[] { 1, 2, 3, 3, 6, 9 }, placed.BoundingBox);
+            Assert.Equal(6, placed.Faces.Count);
+            Assert.All(placed.Faces, face =>
+            {
+                Assert.Equal(21, face.NestedRenderStyleId);
+                Assert.Equal(12, face.GeometryStyle);
+            });
+        }
+        Assert.Equal(0, scratch.BytesRead);
+
+        // A different budget or a unit transform must still use the full geometry.
+        Assert.True(blocks.TryGetCachedFinePlacement(1, scaled, source.FaceCount, out var full));
+        Assert.Null(full.Box);
+        Assert.NotNull(full.Local);
+        Assert.True(scratch.BytesRead > 0);
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        Assert.True(blocks.TryGetCachedFinePlacement(1, identity, 0, out var unscaled));
+        Assert.Null(unscaled.Box);
+        Assert.NotNull(unscaled.Local);
+        blocks.EndFinePlacementCache();
+    }
+
+    [Fact]
+    public void OversizeUnarchivedSymbolStillPlacesItsBoxWithoutTheOriginalRecord()
+    {
+        using var scratch = new PlacementReadStream();
+        var blocks = new GRepBlockStore(new GeometryReplayArchive(new PartitionChunks.Backing(scratch)));
+        var state = new ParsingState { GrepBlocks = blocks };
+        var source = TriangleAt(0);
+        source.BoundingBox = [0, 0, 0, 1, 2, 3];
+        source.RootBoundingBox = new double[530_000]; // Exceed the replay archive's per-record limit.
+        source.Faces[0].GeometryStyle = 17;
+        source.Faces = [.. Enumerable.Repeat(source.Faces[0], ElementBuilder.ScaledComponentFaceBudget + 1)];
+        // With an empty source, a fallback to the original record would fail.
+        blocks.Set(1, source, new PartitionChunks.Block([], 0, 0, null));
+        Assert.Equal(0, scratch.Length);
+        blocks.BeginFinePlacementCache(_ => throw new InvalidOperationException("Unexpected face conversion."));
+        double[] scaled = [2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0];
+        for (int i = 0; i < 2; i++)
+        {
+            scaled[9] = i;
+            var placed = Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(1, scaled, state, []));
+            Assert.Equal(new double[] { i, 0, 0, i + 2, 4, 6 }, placed.BoundingBox);
+            Assert.Equal(6, placed.Faces.Count);
+            Assert.All(placed.Faces, face =>
+            {
+                Assert.Equal(42, face.NestedRenderStyleId);
+                Assert.Equal(17, face.GeometryStyle);
+            });
+        }
+        blocks.EndFinePlacementCache();
+    }
+
+    [Fact]
+    public void DeferredSceneHeaderDoesNotSupplyTheBoxStyles()
+    {
+        using var scratch = new PlacementReadStream();
+        var blocks = new GRepBlockStore(new GeometryReplayArchive(new PartitionChunks.Backing(scratch)));
+        var source = TriangleAt(0);
+        source.BoundingBox = [0, 0, 0, 1, 1, 1];
+        using var encoded = new MemoryStream();
+        using var writer = new BinaryWriter(encoded);
+        Assert.True(new BrowserGRepWire(writer: writer).TryWrite(source));
+        blocks.Set(1, new GRepData(), new PartitionChunks.Block([], 0, 0, null),
+            encoded: encoded.ToArray(), deferredSceneRank: GRepBlockStore.Rank.From(source));
+        blocks.BeginFinePlacementCache(block => ElementBuilder.BuildGeometryData(block));
+        double[] scaled = [2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0];
+        Assert.True(blocks.TryGetCachedFinePlacement(1, scaled, 0, out var placement));
+        var box = Assert.IsType<GRepBlockStore.PlacementBox>(placement.Box);
+        Assert.Equal(42, box.Material);
+        Assert.Equal(-1, box.Style);
+        Assert.Equal(source.BoundingBox, box.Bounds);
+        Assert.True(scratch.BytesRead > 0);
+        blocks.EndFinePlacementCache();
+    }
+
+    [Fact]
     public void LocalFacesThatExceedThePlacementCacheBudgetStillBuild()
     {
         using var scratch = new PlacementReadStream();
