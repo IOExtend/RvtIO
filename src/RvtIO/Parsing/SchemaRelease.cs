@@ -13,6 +13,7 @@ internal static class SchemaRelease
     // ContentMarker class id -> release (the marker classes are looked up by name, their numbers belong to the release)
     private static readonly Dictionary<int, int> ByMarker = new()
     {
+        [744] = 2016, [758] = 2017, [771] = 2018, [772] = 2019,
         [779] = 2020, [801] = 2021, [817] = 2022, [869] = 2023, [891] = 2024, [913] = 2025, [931] = 2026, [951] = 2027,
     };
 

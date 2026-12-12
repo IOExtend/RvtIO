@@ -1681,7 +1681,7 @@ public partial class RvtFileReader
         ownPartitionWallParts = null;
         // the exact framing of the partition streams (PartitionFraming), when the class table names its marker classes and the id width is known
         var formats = FormatsSchema.TryRead(root);
-        var framing = formats != null && PartitionFraming.TagsOf(formats) is { } framingTags
+        var framing = formats != null && PartitionFraming.TagsOf(formats, allowUnsigned: true) is { } framingTags
             && SchemaRelease.IdWidth(SchemaRelease.Effective(SchemaRelease.Saved(BasicFileInfoReader.Read(root).GetValueOrDefault("RevitVersion")),
                 SchemaRelease.FromSchema(formats))) is int framingIdWidth ? (Tags: framingTags, IdWidth: framingIdWidth) : ((PartitionFraming.Tags Tags, int IdWidth)?)null;
 
