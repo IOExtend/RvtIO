@@ -476,6 +476,15 @@ use the saved centre lines and projection pen. The centre lines are depth-tested
 through transparent surfaces. Realistic appearance textures, other graphics overrides, per-position
 presentation and solid or unobscured reinforcement still need separate handling.
 
+The view's Parts Visibility decides between parts and the elements they divide. Show Parts draws the parts and leaves
+out each element they divide; a part that was divided again is left out for its own parts, so the joints between the
+last parts print as edges, as in Revit. Show Original leaves the parts out, Show Both draws both, and a part that is
+excluded never prints. A view that shows parts but hides the Parts category draws the original elements, as Revit does.
+The reader does not keep the part maker that links a part to its element, so an element (or a part) counts as divided
+when the smaller parts that name its category and type and lie inside its box fill at least 90 % of its volume. In
+rst_basic this finds the four divided `CL_W1` walls and the four parts divided again, and no other element. Plans,
+elevations and sections do not follow the setting yet.
+
 A Shaded 3D view with a saved section box and a sun that follows the camera prints with its saved light. The file
 keeps the lighting of every 3D view in its graphic display (`ViewDisplayLighting`: ambient, sunlight and shadow
 intensities and the id of the sun setting; `ViewDisplayShadows`: cast shadows) and the sun itself in a

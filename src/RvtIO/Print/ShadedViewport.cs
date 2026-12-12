@@ -169,6 +169,7 @@ internal static partial class ShadedViewport
             ? document.RawData.AnalyticalMemberGraphics : null;
         var hidden = ViewPhaseVisibility.HiddenInView(document.RawData, view.Id);
         var hiddenCategories = display?.HiddenCategories ?? document.RawData.ViewHiddenCategories?.GetValueOrDefault(view.Id);
+        int partsMode = PartsVisibility.Mode(view, hiddenCategories);
         bool ExcludedByOwner(Element element)
         {
             if (element.SerializedOwningElementId is not > 0) return false;
@@ -390,6 +391,8 @@ internal static partial class ShadedViewport
                 continue;
             }
             // Analytical boundary-condition families describe glyphs in their own coordinates.
+            // A view of parts draws them in place of the element they divide.
+            if (PartsVisibility.Hides(document, partsMode, element)) continue;
             if (ExcludedByOwner(element) || display != null
                 && category == (int)BuiltInCategory.OST_BoundaryConditions && element.SerializedOwningElementId is > 0) continue;
             if (display != null && category == (int)BuiltInCategory.OST_Rebar
