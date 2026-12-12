@@ -2034,6 +2034,27 @@ internal static partial class ElementBuilder
             return -1;
         }
 
+        var additions = new List<Parameter>(4);
+        void AddMissingTypeParameters(Element element, int typeId, bool includeFamily)
+        {
+            additions.Clear();
+            var archived = archiveParameters == null ? null : element.ReadParameters as Element.IArchivedParameters;
+            Add(BuiltIns.BuiltInParameter.ELEM_TYPE_PARAM, "ELEM_TYPE_PARAM");
+            Add(BuiltIns.BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM, "ELEM_FAMILY_AND_TYPE_PARAM");
+            Add(BuiltIns.BuiltInParameter.SYMBOL_ID_PARAM, "SYMBOL_ID_PARAM");
+            if (includeFamily && !(archived?.HasFamilyParameter ?? element.ReadParameters.Any(p => p.Id == -1002051)))
+                additions.Add(BipHelpers.MakeBipParam(-1002051, "ELEM_FAMILY_PARAM", StorageType.ElementId, typeId));
+            if (additions.Count == 0) return;
+            if (archived != null) archived.AppendTypeParameters(additions);
+            else element.Parameters.AddRange(additions);
+
+            void Add(BuiltIns.BuiltInParameter id, string name)
+            {
+                if (!element.ReadTypeParameterReference(id).IsPresent)
+                    additions.Add(BipHelpers.MakeBipParam((int)id, name, StorageType.ElementId, typeId));
+            }
+        }
+
         // Weak (automatic) dimensions reference their dim style FIRST - a small built-in element id
         // (e.g. 277), below the >1000 cutoff of the voting heuristic underneath.
         foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
@@ -2043,10 +2064,7 @@ internal static partial class ElementBuilder
             if (t <= 0 || e.FirstTypeVote > 0) continue;
             t = TypeOfGuess(e, t);
             if (t <= 0) continue;
-            AddBipIfMissing(e, -1002050, "ELEM_TYPE_PARAM", t);
-            AddBipIfMissing(e, -1002052, "ELEM_FAMILY_AND_TYPE_PARAM", t);
-            AddBipIfMissing(e, -1002000, "SYMBOL_ID_PARAM", t);
-            AddBipIfMissing(e, -1002051, "ELEM_FAMILY_PARAM", t);
+            AddMissingTypeParameters(e, t, includeFamily: true);
         }
 
         // Seed: type element ids that some element already carries (from the binary body).
@@ -2114,9 +2132,7 @@ internal static partial class ElementBuilder
             if (chosen < 0) continue;
             chosen = TypeOfGuess(e, chosen);
             if (chosen <= 0) continue;
-            AddBipIfMissing(e, -1002050, "ELEM_TYPE_PARAM", chosen);
-            AddBipIfMissing(e, -1002052, "ELEM_FAMILY_AND_TYPE_PARAM", chosen);
-            AddBipIfMissing(e, -1002000, "SYMBOL_ID_PARAM", chosen);
+            AddMissingTypeParameters(e, chosen, includeFamily: false);
         }
     }
 
@@ -3186,12 +3202,6 @@ internal static partial class ElementBuilder
         e.BoundingBoxDimensionParamIds?.Remove(id);
     }
 
-    private static void AddBipIfMissing(Element e, int id, string name, int value)
-    {
-        foreach (var p in e.ReadParameters) if (p.Id == id) return;
-        e.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.ElementId, value));
-    }
-
     private static IEnumerable<Element> ElementsWithParameterEdits(List<Element> elements, Action<Element>? archive)
     {
         return archive == null ? elements : StoreEach(elements, archive);
@@ -3271,6 +3281,7 @@ internal static partial class ElementBuilder
         private bool hasDemolishedPhase;
         private int typeValue;
         internal int FamilyNameReferenceId { get; private set; }
+        internal readonly bool HasFamilyParameter => hasFamily;
 
         internal void Observe(Parameter parameter)
         {

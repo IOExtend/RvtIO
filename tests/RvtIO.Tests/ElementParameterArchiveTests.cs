@@ -470,6 +470,68 @@ public class ElementParameterArchiveTests
             element.ReadParameters.Select(parameter => parameter.Value));
     }
 
+    [Theory]
+    [InlineData(2111, false)]
+    [InlineData(2111, true)]
+    [InlineData(277, false)]
+    [InlineData(277, true)]
+    public void TypeReferencesAppendInOrderAndKeepExistingIdsAndNamedReferences(int target, bool existing)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var resident = MakeElement();
+        var stored = MakeElement();
+        var seed = new Element { Id = 2, Parameters = [new() { Id = -1002050, Value = 2111 }] };
+        archive.Archive(seed);
+        archive.Archive(stored);
+        var writes = scratch.Writes;
+        Resolve(resident, null);
+        Resolve(stored, archive.Archive);
+        Resolve(stored, archive.Archive);
+
+        Assert.Equal(writes + 1, scratch.Writes);
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(target > 1000 ? target : -1, stored.FirstTypeVote);
+        Assert.Equal(existing ? -1 : target, stored.FirstBuiltInTypeParameterValue);
+        Assert.Equal(existing ? 87 : target, stored.FamilyTypeId);
+        Assert.Equal(existing ? 86 : target, stored.GetTypeReferenceId(includeFamilyAndType: true));
+        Assert.Equal(resident.FamilyNameReferenceId, stored.FamilyNameReferenceId);
+        foreach (var id in new[] { BuiltIns.BuiltInParameter.ELEM_TYPE_PARAM,
+            BuiltIns.BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM, BuiltIns.BuiltInParameter.SYMBOL_ID_PARAM })
+            Assert.Equal(resident.ReadTypeParameterReference(id), stored.ReadTypeParameterReference(id));
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(Snapshot(resident), Snapshot(stored));
+
+        var residentInfo = new RevitFileInfo { Elements = [resident] };
+        var storedInfo = new RevitFileInfo { Elements = [stored] };
+        ElementBuilder.AddCategoryAndFamilyParams(residentInfo, null);
+        ElementBuilder.AddCategoryAndFamilyParams(storedInfo, archive.Archive);
+        Assert.Equal(Snapshot(resident), Snapshot(stored));
+
+        Element MakeElement()
+        {
+            var element = new Element { Id = 1, CategoryId = target == 277 ? -2000261 : null,
+                References = [target], Parameters = [new() { Id = 5, Value = "original" }] };
+            if (existing)
+            {
+                element.Parameters.Add(new Parameter { Id = 6, Definition = new Definition { Name = "ELEM_FAMILY_AND_TYPE_PARAM" }, Value = 86 });
+                element.Parameters.Add(new Parameter { Id = 7, Definition = new Definition { Name = "ELEM_TYPE_PARAM" }, Value = 87 });
+                element.Parameters.Add(new Parameter { Id = -1002050, Value = -1 });
+                element.Parameters.Add(new Parameter { Id = -1002051, Value = 0 });
+            }
+            return element;
+        }
+
+        void Resolve(Element element, Action<Element>? save)
+        {
+            var info = new RevitFileInfo { Elements = [seed, element] };
+            ElementBuilder.ResolveTypeParams(info, info.Elements.ToDictionary(e => e.Id), archiveParameters: save);
+        }
+
+        static (int, object?, StorageType, string?)[] Snapshot(Element element) =>
+            element.ReadParameters.Select(p => (p.Id, p.Value, p.StorageType, p.DefinitionName)).ToArray();
+    }
+
     [Fact]
     public void MainModelNamePreservesTheEncodedPrefixWhenTheSlotGrows()
     {

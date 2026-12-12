@@ -3107,6 +3107,8 @@ namespace RvtIO.Model
             LocalParameterRules LocalRules { get; }
             ProductParameterValues ProductParameters { get; }
             void ApplyMainModelDesignOptionName();
+            bool HasFamilyParameter { get; }
+            void AppendTypeParameters(List<Parameter> additions);
             void ApplyCategoryAndFamilyDefaults(int? category, List<Parameter> additions);
             void ApplyEditedByDefault(string user);
             void AppendWorkset(int value);

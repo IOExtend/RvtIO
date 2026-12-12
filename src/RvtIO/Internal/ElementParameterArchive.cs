@@ -573,6 +573,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         internal ElementParameterArchive Owner => store;
         public int Count { get; private set; }
         public int FamilyNameReferenceId => facts.Values.CategoryFamily.FamilyNameReferenceId;
+        public bool HasFamilyParameter => facts.Values.CategoryFamily.HasFamilyParameter;
         public Element.ParameterNameFacts NameFacts => facts.Values.NameFacts;
         public int FamilyTypeId => facts.Values.FamilyTypeId;
         public int FamilyAndTypeReferenceId => facts.Values.FamilyAndTypeReferenceId;
@@ -691,6 +692,13 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public void ApplyCategoryAndFamilyDefaults(int? category, List<Parameter> additions)
         {
             facts.Values.CategoryFamily.AddMissing(category, additions);
+            AppendDefaults(additions);
+        }
+
+        public void AppendTypeParameters(List<Parameter> additions) => AppendDefaults(additions);
+
+        private void AppendDefaults(List<Parameter> additions)
+        {
             if (additions.Count == 0) return;
 
             try
@@ -698,8 +706,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 foreach (var parameter in additions) store.WriteParameter(store.output, parameter);
                 AppendEncoded();
 
-                // These defaults leave the other summaries alone. Only a new option ID
-                // and a new demolished phase affect values used by later archive passes.
+                // Both passes append only missing IDs. Named references may already
+                // exist under a different ID and retain their original precedence.
                 var values = facts.Values;
                 foreach (var parameter in additions)
                 {
@@ -714,6 +722,17 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                     values.NameFacts.Observe(parameter);
                     values.LocalRules |= ForgeRule(parameter);
                     values.TypeParameters.Observe(parameter, Count);
+                    if (parameter.Id is -1002050 or -1002052 or -1002000 && parameter.Value is int typeId && typeId > 0)
+                    {
+                        if (parameter.Id == -1002050)
+                        {
+                            values.FirstBuiltInTypeParameterValue = typeId;
+                            if (values.FamilyTypeId < 0) values.FamilyTypeId = typeId;
+                        }
+                        if (parameter.Id != -1002000 && values.FamilyAndTypeReferenceId < 0)
+                            values.FamilyAndTypeReferenceId = typeId;
+                        if (values.FirstTypeVote < 0 && typeId > 1000) values.FirstTypeVote = typeId;
+                    }
                     Count++;
                 }
                 facts = store.Share(facts, values);
