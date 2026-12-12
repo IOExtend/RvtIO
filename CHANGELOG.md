@@ -258,6 +258,10 @@ API between minor releases.
   ids, the element's original id and its two export GUIDs, and the like) as a bit in one word of the element, instead
   of a flag next to every value that took as much room as the value. The properties read and write as before; a bit is
   set and cleared atomically, so two threads setting different fields of one element lose neither.
+- Hold one array for all elements that carry the same cell classes, parameter store ids or schema list fields, instead
+  of an array of each. A model has hundreds of thousands of such small arrays and a few thousand different contents;
+  the values read are the same. The origin and the plane axes of a classifier-only face are made when they are first
+  read, as the plane axes of a placed face already were, instead of three zero arrays for each face.
 
 ### Fixed
 

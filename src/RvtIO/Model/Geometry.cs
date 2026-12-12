@@ -329,7 +329,7 @@ namespace RvtIO.Model
 
         internal GeoFace(double[] origin, double[] normal, bool includePlaneAxes = true)
         {
-            Origin = origin;
+            _origin = origin;
             Normal = normal;
             _xVector = includePlaneAxes ? DeferredAxis : [];
             _yVector = includePlaneAxes ? DeferredAxis : [];
@@ -378,7 +378,7 @@ namespace RvtIO.Model
 
         internal GeoFace(double[] origin, double[] xVector, double[] yVector, double[] normal)
         {
-            Origin = origin;
+            _origin = origin;
             Normal = normal;
             _xVector = xVector;
             _yVector = yVector;
@@ -410,7 +410,13 @@ namespace RvtIO.Model
         internal IReadOnlyList<RvtIO.Internal.SurfaceMaterialRegion>? SurfaceRegions { get; set; }
 
         /// <summary>Plane origin [x, y, z] in feet.</summary>
-        public double[] Origin { get; set; }
+        public double[] Origin
+        {
+            get => GetAxis(ref _origin);
+            set => Volatile.Write(ref _origin, value);
+        }
+
+        private double[] _origin;
 
         /// <summary>Plane X direction vector [x, y, z].</summary>
         public double[] XVector

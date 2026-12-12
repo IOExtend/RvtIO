@@ -1164,10 +1164,10 @@ internal static partial class ElementBuilder
             Flags = grep.Flags,
             BoundingBox = grep.BoundingBox,
             RootBoundingBox = grep.RootBoundingBox,
-            InactiveFaces = grep.InactiveFaces?.Select(face => new GeoFace
+            // The origin and the plane axes of a classifier-only face are zero: they are made when someone reads them.
+            InactiveFaces = grep.InactiveFaces?.Select(face => new GeoFace(GeoFace.DeferredAxis, face.XVector)
             {
-                SourceFace = face.SourceFace, GeometryNode = face.GeometryNode,
-                Normal = face.XVector, CurvedSurface = face.CurvedSurface,
+                SourceFace = face.SourceFace, GeometryNode = face.GeometryNode, CurvedSurface = face.CurvedSurface,
             }).ToList(),
             // Copies: what is placed into this geometry is appended to these two lists, and others read the block as decoded.
             MeshNodes = grep.MeshNodes?.ToList(),
@@ -4222,6 +4222,8 @@ internal static partial class ElementBuilder
         var templateIds = GroupTemplateIds(state);
         bool hasZeroPhase = Parameter.HasZeroProjectPhase(info, state);
         bool hasZeroDimStyle = Parameter.HasZeroDimensionStyle(info, state);
+        // Most elements of a class hold the same cell classes, parameter store ids and list fields: one array serves them all.
+        var sharedArrays = new SharedArrays();
         if (state.ArchiveSceneParameters != null || effectsScratch != null)
             ApplyRange(0, info.Elements.Count);
         else if (info.Elements.Count > 0)
@@ -4345,7 +4347,7 @@ internal static partial class ElementBuilder
             foreach (var p in e.Parameters) byId.TryAdd(p.Id, p);
             e.NativeParameterStoresComplete = np.RootParameterStoresComplete;
             e.NativeCellListTag = np.Fields.TryGetValue("37:m_cellList", out int cellListTag) ? cellListTag : null;
-            e.NativeCellClasses = np.CellClasses;
+            e.NativeCellClasses = np.CellClasses is { } cellClasses ? sharedArrays.Share(cellClasses) : null;
             e.NativeTailWalkComplete = np.TailWalkComplete;
             e.ExtensibleStorage = np.ExtensibleStorage;
             if (np.NamedParams.Count > 0)
@@ -4372,7 +4374,8 @@ internal static partial class ElementBuilder
                 var listFields = nativeFieldRows.Select(ordinal => TfBlockDeserializer.ListFactFieldKeys[ordinal])
                     .Select(key => KeyValuePair.Create(key, np.Fields[key]));
                 // a repeated pass keeps the fields of the earlier one that it does not give again
-                e.NativeListFields = e.NativeListFields is { } earlier ? earlier.With(listFields) : new(listFields);
+                var values = e.NativeListFields is { } earlier ? earlier.With(listFields) : new(listFields);
+                e.NativeListFields = NativeListFieldValues.FromStored(sharedArrays.Share(values.Stored));
             }
             foreach (string key in TfBlockDeserializer.RoomRuleFieldKeys)
             {
@@ -4458,7 +4461,7 @@ internal static partial class ElementBuilder
                 if (pid != -1002053)
                     Apply(pid, StorageType.ElementId, v, noRevitValue: !Parameter.IsSetElementId(pid, v, Parameter.IsValidZeroElementIdTarget(e, pid, hasZeroPhase, hasZeroDimStyle)));
             }
-            var storeSnapshot = storeIds.ToArray();
+            var storeSnapshot = sharedArrays.Share(storeIds.ToArray());
             e.NativeParameterStoreIds = storeSnapshot;
             // Both properties describe stored provenance. Only named-only IDs need a second snapshot.
             foreach (var named in np.NamedParams)
