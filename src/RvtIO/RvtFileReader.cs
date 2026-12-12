@@ -4100,6 +4100,7 @@ public partial class RvtFileReader
             && !state.FineCircularEdges && !state.KeepSurfaces && !state.CollectPrintGraphics && !DiagnosticSink.IsActive
             && !GRepParserV2.IsDecodeTracingEnabled() ? BrowserPendingGeometry.QueueFactory?.Invoke() : null;
         var notReferredTo = state.RecordsNotReferredTo;
+        var rejected = recoveryQueue != null && notReferredTo != null ? new BlockParser.RejectedStoredGReps() : null;
         if (notReferredTo != null)
         {
             // The walk has read the family id of every element. An element of the table that belongs to the document of a
@@ -4111,7 +4112,7 @@ public partial class RvtFileReader
             if (state.UndrawnFaces is { LeaveBlocks: true }) ElementBuilder.LeaveBlocksAtDecode(state);
             foreach (var pass in state.CollectedGReps ?? [])
                 BlockParser.ApplyPendingGReps(state, pass, unreadable, owner => !notReferredTo.Contains(owner),
-                    workerQueue: recoveryQueue);
+                    workerQueue: recoveryQueue, rejected: rejected);
             DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements; {state.FamilyDocumentElements.Count} elements of family documents wait");
         }
         DecodeWalkCandidates(owner => notReferredTo?.Contains(owner) != true);
@@ -4123,7 +4124,13 @@ public partial class RvtFileReader
             foreach (var candidate in wallGReps)
                 if (!state.GrepBlocks.ContainsKey(candidate.Owner) && ofOwner(candidate.Owner))
                     jobs.Add(new(candidate.Block, candidate.Size, candidate.Owner));
-            ApplyFirstDecodableGReps(state, jobs, unreadable, recoveryProgress, recoveryQueue);
+            DecodeRecovery(jobs);
+        }
+
+        int DecodeRecovery(List<RecoveryJob> jobs)
+        {
+            if (rejected != null) jobs.RemoveAll(job => rejected.Contains(job.Block, job.Size));
+            return ApplyFirstDecodableGReps(state, jobs, unreadable, recoveryProgress, recoveryQueue);
         }
 
         // Second pass: geometry blocks the anchored walk missed. Family symbols live in
@@ -4170,7 +4177,7 @@ public partial class RvtFileReader
                 if (wave.Count == 0) break;
                 notReferredTo.ExceptWith(wave);
                 foreach (var pass in state.CollectedGReps ?? [])
-                    BlockParser.ApplyPendingGReps(state, pass, unreadable, wave.Contains, workerQueue: recoveryQueue);
+                    BlockParser.ApplyPendingGReps(state, pass, unreadable, wave.Contains, workerQueue: recoveryQueue, rejected: rejected);
                 DecodeWalkCandidates(wave.Contains);
                 var missing = new HashSet<uint>();
                 foreach (uint id in wave)
@@ -4289,7 +4296,7 @@ public partial class RvtFileReader
                 scanGReps.Add(new RecoveryJob(block, ds, eid));
             }
             if (reportScan) progress?.Report(new("recover-geometry", ++completedRecoveryPasses, recoveryPasses));
-            int found = ApplyFirstDecodableGReps(state, scanGReps, unreadable, recoveryProgress, recoveryQueue);
+            int found = DecodeRecovery(scanGReps);
             DiagnosticSink.WriteLine($"  [gscan] targeted scan recovered {found} G-blocks + {foundSketch} sketch curves for {missingIds.Count} candidate ids");
         }
     }

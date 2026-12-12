@@ -202,6 +202,17 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
     // A storage error must never be treated as a malformed record and skipped.
     internal sealed class StorageFailure(string message, Exception cause) : Exception(message, cause);
 
+    // An overwrite can create a new chunk with the same offset and length. Only a reference
+    // to the original chunk identifies the bytes shared by a scan and a later window.
+    internal readonly record struct StoredRange(Chunk Chunk, int Start, int Length)
+    {
+        public bool Equals(StoredRange other) =>
+            ReferenceEquals(Chunk, other.Chunk) && Start == other.Start && Length == other.Length;
+
+        public override int GetHashCode() =>
+            HashCode.Combine(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Chunk), Start, Length);
+    }
+
     internal readonly struct Block
     {
         private readonly object? source;
@@ -236,6 +247,15 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
             this.source = source;
             this.start = start;
             this.length = length;
+        }
+
+        internal StoredRange? SingleChunkRange()
+        {
+            if (source is WindowSource window) return window.SingleChunkRange(start, length);
+            if (stored == null) return null;
+            int count = length == 0 ? stored.Length : length;
+            if (start < 0 || count <= 0 || start > stored.Length - count) return null;
+            return new(stored, (int)start, count);
         }
 
         internal (byte[] Data, int Start) Read()
@@ -296,6 +316,17 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
                 yield return (start, length, limit);
                 start += limit;
             }
+        }
+
+        internal StoredRange? SingleChunkRange(long offset, int count)
+        {
+            if (offset < 0 || count <= 0 || offset > Length - count) return null;
+            int index = Array.BinarySearch(starts, offset);
+            if (index < 0) index = ~index - 1;
+            // Several empty chunks can share the start of the next nonempty one.
+            while (starts[index + 1] <= offset) index++;
+            if (offset + count > starts[index + 1] || chunks[index].Memory != null) return null;
+            return new(chunks[index], (int)(offset - starts[index]), count);
         }
 
         internal byte[] Read(long offset, int count)

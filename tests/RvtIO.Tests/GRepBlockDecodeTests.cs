@@ -128,6 +128,32 @@ public class GRepBlockDecodeTests
     }
 
     [Fact]
+    public void BrowserWorkerDecodesEachGeometryBlockAsAnIsolatedScratchRead()
+    {
+        static byte[] Frame(int index, ReadOnlySpan<byte> block)
+        {
+            var frame = new byte[BrowserPendingGeometry.FrameHeaderSize + block.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(frame, index);
+            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4), block.Length - BrowserPendingGeometry.BlockHeaderSize);
+            block.CopyTo(frame.AsSpan(BrowserPendingGeometry.FrameHeaderSize));
+            return frame;
+        }
+
+        var block = ScaledInstanceComponentTests.SymbolBlock();
+        var partial = Frame(0, block.AsSpan(0, block.Length / 2));
+        var complete = Frame(1, block);
+        var empty = Frame(2, new byte[BrowserPendingGeometry.BlockHeaderSize]);
+        var first = BrowserPendingGeometry.DecodeWorkerBatch(partial);
+        var second = BrowserPendingGeometry.DecodeWorkerBatch(complete);
+        var third = BrowserPendingGeometry.DecodeWorkerBatch(empty);
+        Assert.True(BinaryPrimitives.ReadInt32LittleEndian(second.AsSpan(4)) > 0);
+        Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(third.AsSpan(4)));
+
+        var combined = BrowserPendingGeometry.DecodeWorkerBatch([.. partial, .. complete, .. empty]);
+        Assert.Equal(first.Concat(second).Concat(third).ToArray(), combined);
+    }
+
+    [Fact]
     public void BrowserWorkerRejectsATruncatedGeometryPacket()
     {
         Assert.Throws<InvalidDataException>(() => BrowserPendingGeometry.DecodeWorkerBatch(new byte[23]));
@@ -185,6 +211,35 @@ public class GRepBlockDecodeTests
         Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(captured));
         Assert.Equal(payloadBytes, BinaryPrimitives.ReadInt32LittleEndian(captured.AsSpan(4)));
         Assert.Equal(data.AsSpan(prefixBytes, blockBytes).ToArray(), captured[BrowserPendingGeometry.FrameHeaderSize..]);
+    }
+
+    [Fact]
+    public void ScratchRejectionMatchesOnlyExactSingleChunkRangesAcrossWindows()
+    {
+        using var stream = new MemoryStream();
+        var backing = new PartitionChunks.Backing(stream);
+        var chunks = new PartitionChunks(backing);
+        chunks.Add(new byte[8]);
+        chunks.Add(Array.Empty<byte>());
+        chunks.Add(Array.Empty<byte>());
+        chunks.Add(new byte[32]);
+        chunks.Add(new byte[32]);
+        var window = new PartitionChunks.WindowSource(chunks);
+        var rejected = new BlockParser.RejectedStoredGReps();
+        rejected.Add(chunks.StoredBlock(3, 0, 24)!.Value, 8);
+        Assert.True(rejected.Contains(new(window, 8, 24), 8));
+        Assert.False(rejected.Contains(new(window, 9, 24), 8));
+        Assert.False(rejected.Contains(new(window, 8, 24), 7));
+        Assert.False(rejected.Contains(new(window, 8, 23), 7));
+        Assert.False(rejected.Contains(new(window, 8, 25), 8));
+        Assert.False(rejected.Contains(new(window, 40, 24), 8));
+        Assert.False(rejected.Contains(new(new byte[24], 0, 24, null), 8));
+        var crossing = new PartitionChunks.Block(window, 32, 24);
+        rejected.Add(crossing, 8);
+        Assert.False(rejected.Contains(crossing, 8));
+
+        var replacement = backing.Overwrite(chunks.Reference(3).Offset, new byte[32], 32);
+        Assert.False(rejected.Contains(new(backing, replacement, 0, 24), 8));
     }
 
     [Fact]

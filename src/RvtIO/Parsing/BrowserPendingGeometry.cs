@@ -189,7 +189,10 @@ internal static class BrowserPendingGeometry
     internal static byte[] DecodeWorkerBatch(byte[] packet) =>
         EncodeWorkerBatch(packet, (start, size, output, codec) =>
         {
-            if (GRepParserV2.Parse(packet, start, size) is not { } geometry) return true;
+            // The decoder can inspect bytes past the last object. Match an isolated scratch read
+            // even when a different record follows this one in the worker packet.
+            var block = packet.AsSpan(start, (int)size + BlockHeaderSize).ToArray();
+            if (GRepParserV2.Parse(block, 0, size) is not { } geometry) return true;
             output.Write(geometry.CoarseQuantityAvailability == null);
             return codec.TryWrite(geometry, allowDeferredRootQuantities: true);
         }, boundOutput: true);

@@ -21,6 +21,22 @@ internal static class BlockParser
     }
     internal readonly record struct GRepRange(byte[] Chunk, int Start, uint Size);
 
+    // Scoped to one walk with fixed decode options. A failed candidate never rules out
+    // another block of the same owner or a longer view of the same bytes.
+    internal sealed class RejectedStoredGReps
+    {
+        private readonly HashSet<PartitionChunks.StoredRange> ranges = [];
+
+        internal void Add(PartitionChunks.Block block, uint size)
+        {
+            if (block.SingleChunkRange() is { } range && range.Length == (long)size + 16) ranges.Add(range);
+        }
+
+        internal bool Contains(PartitionChunks.Block block, uint size) =>
+            ranges.Count != 0 && block.SingleChunkRange() is { } range
+            && range.Length == (long)size + 16 && ranges.Contains(range);
+    }
+
     internal const int PendingGRepBatchSize = 8192;
 
     internal static void SkipRepeatedFirstGReps(List<PendingGRep> firstPass, List<PendingGRep> secondPass)
@@ -39,10 +55,12 @@ internal static class BlockParser
     /// <summary>Decodes collected blocks, then applies them in their original order.</summary>
     internal static void ApplyPendingGReps(ParsingState state, List<PendingGRep> pending,
         HashSet<GRepRange>? unreadable = null, Func<uint, bool>? ofOwner = null, Action<int, int>? progress = null,
-        BrowserSourceGeometry.IQueue? workerQueue = null)
+        BrowserSourceGeometry.IQueue? workerQueue = null, RejectedStoredGReps? rejected = null)
     {
         // The blocks of one owner keep their order, and the merge of an owner reads no other owner.
-        if (ofOwner != null) pending = pending.Where(job => ofOwner(job.Eid)).ToList();
+        if (ofOwner != null || rejected != null)
+            pending = pending.Where(job => (ofOwner == null || ofOwner(job.Eid))
+                && (rejected == null || job.Stored is not { } stored || !rejected.Contains(stored, job.Size))).ToList();
         if (pending.Count == 0) return;
         var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
         progress?.Invoke(0, pending.Count);
@@ -101,7 +119,11 @@ internal static class BlockParser
         void Apply(int index, GRepData? geometry, PlanFixtureGraphics? fixtures, DetailGraphics? details)
         {
             var job = pending[index];
-            if (geometry == null && job.Stored == null) unreadable?.Add(new(job.Chunk, job.Start, job.Size));
+            if (geometry == null)
+            {
+                if (job.Stored is { } stored) rejected?.Add(stored, job.Size);
+                else unreadable?.Add(new(job.Chunk, job.Start, job.Size));
+            }
             ApplyPendingGRep(state, job, geometry, fixtures, details);
             int completed = index + 1;
             if (clock != null && (completed == pending.Count || clock.ElapsedMilliseconds >= 500))

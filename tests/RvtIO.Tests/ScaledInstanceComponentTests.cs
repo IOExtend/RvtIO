@@ -265,6 +265,38 @@ public class ScaledInstanceComponentTests
     }
 
     [Fact]
+    public void ScratchRejectionSkipsOnlyTheFailedBlockAndPreservesOtherCandidatesOfTheOwner()
+    {
+        using var stream = new MemoryStream();
+        var backing = new PartitionChunks.Backing(stream);
+        var chunks = new PartitionChunks(backing);
+        var valid = SymbolBlock();
+        uint size = BitConverter.ToUInt32(valid, 8);
+        chunks.Add(new byte[16]);
+        chunks.Add(valid);
+        var first = chunks.StoredBlock(0, 0, 16)!.Value;
+        var next = chunks.StoredBlock(1, 0, checked((int)size + 16))!.Value;
+        var rejected = new BlockParser.RejectedStoredGReps();
+        var state = new ParsingState();
+        BlockParser.ApplyPendingGReps(state, [new([], 20, 0, 0, false) { Stored = first }], rejected: rejected);
+
+        var window = new PartitionChunks.WindowSource(chunks);
+        var retry = new PartitionChunks.Block(window, 0, 16);
+        Assert.True(rejected.Contains(retry, 0));
+        List<BlockParser.PendingGRep> jobs =
+        [
+            new([], 20, 0, 0, false) { Stored = retry },
+            new([], 20, 0, size, false) { Stored = next },
+        ];
+        var reports = new List<(int, int)>();
+        BlockParser.ApplyPendingGReps(state, jobs, progress: (done, total) => reports.Add((done, total)), rejected: rejected);
+        Assert.Equal((1, 1), reports[^1]);
+        Assert.Equal(2, jobs.Count);
+        Assert.False(rejected.Contains(next, size));
+        Assert.Single(state.GrepBlocks[20].Instances);
+    }
+
+    [Fact]
     public void PendingGeometryPreservesCollectionOrderAcrossBatches()
     {
         var block = SymbolBlock();
