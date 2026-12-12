@@ -338,6 +338,8 @@ internal static partial class TfBlockDeserializer
         "838:m_detail", "838:m_showCenterMark", "838:m_useOffsetPos", "838:m_sketchPlaneId", "838:m_referenceType", "838:m_areaSeparation",
         "838:m_bMEPSpaceSeparation", "838:m_bMEPLoadAreaSeparation", "838:m_isAreaMeasurementScheme", "838:m_categoryId",
         "838:m_pCurveDriver", "838:m_oArcCntr", "838:m_oEllipseElemData", "838:m_famElemVisibility", "838:m_data",
+        // A footprint roof (ProfileRoof) names its sketch; a sketch line of the roof (ProfileRoofCurveData) says whether it defines the slope.
+        "3054:m_sketchId", "1918:m_definingCurve", "1918:m_definesHeight",
         "602:m_idSystemCategory", "602:m_iEndReference", "602:m_idLevelStart", "602:m_pCurveDriver", "602:m_pConnectorManager",
         "527:m_leader", "527:m_leaderEndCondition", "527:m_tagRelOffsetCondition", "527:m_isRelPosValid", "527:m_hideTagIn3DView",
         "527:m_oTagOrientationCell", "527:m_symbolId", "527:m_taggedEntitiesCell", "527:m_multiReferenceAnnotationId",

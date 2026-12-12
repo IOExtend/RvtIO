@@ -165,6 +165,12 @@ API between minor releases.
 - Print the "UP" label of a stair that was dragged from its default place in a plan, at the saved position; it was
   left out before.
 - Hide the floor pattern under the cut flight of a stair with stringers that turns higher up, as for a straight stair.
+- Print on a sheet the outline of a footprint roof that stands above the view range of a floor plan, dashed in the
+  Overhead line style, as Revit does; it printed nothing before. The roof must be of a basic roof type and its sketch must
+  have a slope arrow and no line that defines the slope. A roof with a line that defines the slope, a roof of the sloped
+  glazing type, a roof without a slope arrow, a ceiling plan and a view that hides roofs print as before. The roof without a
+  slope arrow was not compared with Revit. The sketch lines of a roof are read from Revit 2022 files so far; the files of
+  the other versions that were tried print as before.
 
 ### Changed
 
