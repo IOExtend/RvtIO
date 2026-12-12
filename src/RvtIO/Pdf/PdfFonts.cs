@@ -60,8 +60,10 @@ public static class PdfFonts
             @"C:\Windows\Fonts\tahomabd.ttf"
         ], out _);
 
-    internal static PdfTrueTypeFont? TryFindNamed(string name, bool bold = false, bool italic = false)
+    internal static PdfTrueTypeFont? TryFindNamed(string name, bool bold = false, bool italic = false,
+        Func<string, string?>? getEnv = null)
     {
+        getEnv ??= Environment.GetEnvironmentVariable;
         string[] files = (name.ToUpperInvariant(), bold, italic) switch
         {
             ("ARIAL NARROW", false, false) => ["ARIALN.TTF", "arialn.ttf", "Arial Narrow.ttf"],
@@ -76,17 +78,18 @@ public static class PdfFonts
             ("COURIER NEW", true, true) => ["courbi.ttf", "Courier New Bold Italic.ttf"],
             _ => [],
         };
-        if (files.Length == 0) return null;
-        string[] folders = [.. ExtraDirectories(Environment.GetEnvironmentVariable),
+        // A face with no installed file of its own (bold or italic Arial Narrow) can still have a substitute.
+        string[] folders = [.. ExtraDirectories(getEnv),
             @"C:\Windows\Fonts", "/System/Library/Fonts/Supplemental", "/usr/share/fonts/truetype/msttcorefonts"];
         return TryFind(folders.SelectMany(folder => files.Select(file => Path.Combine(folder, file))), out _)
-            ?? TryFind(MetricSubstitutes(name, bold, italic), out _);
+            ?? TryFind(MetricSubstitutes(name, bold, italic, getEnv), out _);
     }
 
     /// <summary>The files of the free fonts that keep the advance widths and vertical metrics of a named font, tried
     /// when the font itself is missing (most Linux machines): Liberation Sans or Arimo for Arial, Liberation Mono or
     /// Cousine for Courier New, Liberation Sans Narrow for Arial Narrow, in the same style. Arial Black has none.</summary>
-    internal static IEnumerable<string> MetricSubstitutes(string name, bool bold, bool italic)
+    internal static IEnumerable<string> MetricSubstitutes(string name, bool bold, bool italic,
+        Func<string, string?>? getEnv = null)
     {
         string style = (bold, italic) switch
         {
@@ -104,7 +107,7 @@ public static class PdfFonts
         };
         string[] folders =
         [
-            .. ExtraDirectories(Environment.GetEnvironmentVariable),
+            .. ExtraDirectories(getEnv ?? Environment.GetEnvironmentVariable),
             // Debian Bookworm and later ship Liberation in fonts-liberation2, older releases in fonts-liberation.
             "/usr/share/fonts/truetype/liberation2", "/usr/share/fonts/truetype/liberation",
             "/usr/share/fonts/truetype/croscore", "/usr/share/fonts/truetype/arimo", "/usr/share/fonts/truetype/cousine",

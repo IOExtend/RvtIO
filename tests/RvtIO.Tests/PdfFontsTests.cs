@@ -75,4 +75,36 @@ public class PdfFontsTests
             Directory.Delete(folder, true);
         }
     }
+
+    // Arial Narrow has no installed file of its own for these faces, so only a substitute can answer.
+    [SkippableTheory]
+    [InlineData(true, false, "LiberationSansNarrow-Bold")]
+    [InlineData(false, true, "LiberationSansNarrow-Italic")]
+    [InlineData(true, true, "LiberationSansNarrow-BoldItalic")]
+    public void TryFindNamed_ArialNarrowBoldAndItalicTakeTheSubstituteOfTheirStyle(bool bold, bool italic, string name)
+    {
+        PdfFonts.TryFind(out string? source);
+        if (source == null) throw new SkipException("A PDF font is required.");
+        string folder = Path.Combine(Path.GetTempPath(), "rvtio-narrow-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            File.Copy(source, Path.Combine(folder, name + ".ttf"));
+
+            var font = PdfFonts.TryFindNamed("Arial Narrow", bold, italic, _ => folder);
+
+            Assert.NotNull(font);
+            Assert.Equal(name, font.Name);
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("Arial Black", true)]
+    [InlineData("Times New Roman", false)]
+    public void TryFindNamed_FacesWithoutAFileOrASubstituteStayMissing(string name, bool italic) =>
+        Assert.Null(PdfFonts.TryFindNamed(name, false, italic, _ => null));
 }
