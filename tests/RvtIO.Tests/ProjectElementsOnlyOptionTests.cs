@@ -477,6 +477,51 @@ public class ProjectElementsOnlyOptionTests
         Assert.True(RvtSceneReader.ReaderOptions(new RvtReadDiagnostics(), null).SceneOnly);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ArchivedReferencesExcludeOnlyTheOwningFamilyAndSurviveFurtherWaves(bool familyFirst)
+    {
+        var state = new ParsingState { FamilyDocumentElements = new() { [20] = 500, [30] = 500, [40] = 500 } };
+        foreach (uint id in new uint[] { 10, 20, 30, 40, 500 }) state.ElemTable[id] = 0;
+        using var scratch = new WriteOnlyScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var references = new HashSet<int>();
+        var family = ElementWithValues(500, 20, 30, 40);
+        var instance = ElementWithValues(10, 0, -1, 500, 30, 30, "20", 40.0);
+        List<Element> elements = familyFirst ? [family, instance] : [instance, family];
+        foreach (var element in elements) Collect(element);
+        Assert.Equal(30, Assert.Single(references));
+        var waves = new List<uint[]>();
+
+        var leftOut = RvtFileReader.BuildReferredToOutsideTheTable(state, elements, [20, 30, 40, 60], ids =>
+        {
+            waves.Add([.. ids]);
+            var built = ids.Select(id => ElementWithValues((int)id, id switch { 30 => 40, 40 => 60, _ => 30 })).ToList();
+            foreach (var element in built) Collect(element);
+            return built;
+        }, references);
+
+        Assert.Equal([[30u], [40u], [60u]], waves);
+        Assert.Equal([10, 30, 40, 500, 60], elements.Select(e => e.Id));
+        Assert.Equal([20u], leftOut);
+        Assert.Empty(references);
+
+        void Collect(Element element)
+        {
+            RvtFileReader.CollectParameterReferences(state, element, references);
+            archive.Archive(element);
+        }
+
+        static Element ElementWithValues(int id, params object[] values) =>
+            new() { Id = id, Parameters = values.Select(value => new Parameter { Value = value }).ToList() };
+    }
+
+    private sealed class WriteOnlyScratch : MemoryStream
+    {
+        public override int Read(Span<byte> buffer) => throw new InvalidOperationException("Reopened archived parameters.");
+    }
+
     [Fact]
     public void BuildUsesParameterReferencesCollectedBeforeEachWaveWasArchived()
     {

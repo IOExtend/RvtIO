@@ -1109,8 +1109,7 @@ public partial class RvtFileReader
         var familyContent = state.FamilyDocumentElements;
         bool buildProjectDependencies = projectElementsOnly && elemTableIsExact
             && (extraRecordIds.Count > 0 || familyContent is { Count: > 0 });
-        HashSet<int>? archivedParameterReferences = buildProjectDependencies && archiveParameters != null
-            && familyContent is not { Count: > 0 } ? [] : null;
+        HashSet<int>? archivedParameterReferences = buildProjectDependencies && archiveParameters != null ? [] : null;
         var buildClock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
         if (elementJobs > 0) progress?.Report(new("build-model", 0, elementJobs));
 
@@ -1124,9 +1123,7 @@ public partial class RvtFileReader
                     archiveGeometry?.Invoke(element);
                     long parameterStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
                     if (archivedParameterReferences != null)
-                        foreach (var parameter in element.ReadParameters)
-                            if (parameter.Value is int id && id > 0 && !state.ElemTable.ContainsKey((uint)id))
-                                archivedParameterReferences.Add(id);
+                        CollectParameterReferences(state, element, archivedParameterReferences);
                     archiveParameters?.Invoke(element);
                     if (traceBuild)
                     {

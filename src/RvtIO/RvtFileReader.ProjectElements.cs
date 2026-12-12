@@ -20,9 +20,22 @@ public partial class RvtFileReader
         return family;
     }
 
-    /// <summary>An id that is read whatever refers to it: an element of the table that is not content of a family document.</summary>
-    private static bool IsProjectElement(ParsingState state, uint id) =>
-        state.ElemTable.ContainsKey(id) && state.FamilyDocumentElements?.ContainsKey(id) != true;
+    // Project elements are already built. A family listing its own content is not a use
+    // of that content, but an independent reference to the same id must still count.
+    private static bool NeedsProjectReference(ParsingState state, uint id, uint source) =>
+        state.FamilyDocumentElements?.TryGetValue(id, out int family) == true
+            ? family != source
+            : !state.ElemTable.ContainsKey(id);
+
+    internal static void CollectParameterReferences(ParsingState state, Element element, HashSet<int> references)
+    {
+        // Filter before deduplication, while each parameter still has its owner. The
+        // dependency walk can then consume one set without reopening archived lists.
+        uint source = element.Id > 0 ? (uint)element.Id : 0;
+        foreach (var parameter in element.ReadParameters)
+            if (parameter.Value is int id && id > 0 && NeedsProjectReference(state, (uint)id, source))
+                references.Add(id);
+    }
 
     /// <summary>Builds, of the ids <paramref name="outsideTable"/> (the records outside the element table and the elements of
     /// family documents), the elements that the built elements refer to, wave by wave. Those of the table join
@@ -152,8 +165,6 @@ public partial class RvtFileReader
         uint source = 0;
         Action<long> reachElement = Reach;
         Action<uint> reachStyle = ReachStyle;
-        // A shared list has lost the parameter owner's identity. Family-owned records need it.
-        if (state.FamilyDocumentElements is { Count: > 0 }) archivedParameterReferences = null;
         foreach (var element in elements)
         {
             source = element.Id > 0 ? (uint)element.Id : 0;
@@ -181,10 +192,8 @@ public partial class RvtFileReader
 
         void Reach(long id)
         {
-            if (id <= 0 || id > uint.MaxValue || IsProjectElement(state, (uint)id) || reached.Contains((uint)id)) return;
-            // A family lists the content of its document: that is what the family owns, not what the project uses.
-            if (state.FamilyDocumentElements?.TryGetValue((uint)id, out int family) == true && family == source) return;
-            reached.Add((uint)id);
+            if (id <= 0 || id > uint.MaxValue || !NeedsProjectReference(state, (uint)id, source) || !reached.Add((uint)id))
+                return;
             added.Add((uint)id);
             pending.Enqueue((uint)id);
         }
