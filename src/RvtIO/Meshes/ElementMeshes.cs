@@ -242,7 +242,7 @@ public static class ElementMeshes
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
         if (prepared.Refusal is { } refused) return new(null, refused);
         return ComputeShape(prepared, family.Records, ValuesOf(types.Types[typeIndex]), face => MaterialOf(document, face),
-            facetsPerTurn);
+            facetsPerTurn, prepared.MovedTexts.ElementAtOrDefault(typeIndex));
     }
 
     /// <summary>What a page needs to compute the types <paramref name="typeIndexes"/> of <see cref="RvtDocument.FamilyTypes"/>
@@ -265,18 +265,21 @@ public static class ElementMeshes
         if (prepared.Refusal is { } refused) return new(null, [], [], refused);
         var (data, materials) = FamilyTypeProgram.Describe(prepared, family.Records,
             [.. typeIndexes.Select(index => ValuesOf(types.Types[index]))], face => MaterialOf(document, face),
-            id => IsMaterial(document, id), unitsPerFoot, SmoothFacets);
+            id => IsMaterial(document, id), unitsPerFoot, SmoothFacets,
+            [.. typeIndexes.Select(index => prepared.MovedTexts.ElementAtOrDefault(index))]);
         return new(data, prepared.Elements, materials, null);
     }
 
     /// <summary>The shape of a prepared family for the values of one type. Its twin in a page is <c>family_types.js</c>:
-    /// a change here is made there too (FamilyTypeProgramTests compares them).</summary>
+    /// a change here is made there too (FamilyTypeProgramTests compares them). <paramref name="movedText"/> is the refusal of a
+    /// type that gives another text than the saved type to an input of a held plane (<see cref="FamilyPreparation.MovedTexts"/>);
+    /// it is given after that of the numbers, as the data written for a page gives it.</summary>
     internal static RvtFamilyTypeMeshes ComputeShape(FamilyPreparation prepared, FamilyRecords? records,
-        IReadOnlyDictionary<long, double> values, Func<GeoFace, int> materialOf, int facetsPerTurn)
+        IReadOnlyDictionary<long, double> values, Func<GeoFace, int> materialOf, int facetsPerTurn, RvtFamilyRefusal? movedText = null)
     {
         var model = prepared.Model!;
         RvtFamilyTypeMeshes Refused(string code, long id) => new(null, new(code, id.ToString(CultureInfo.InvariantCulture)));
-        if ((prepared.MovedPlane(values) ?? prepared.UnstoredCount(values) ?? prepared.UnmadeTurn(values)) is { } untaken)
+        if ((prepared.MovedPlane(values) ?? movedText ?? prepared.UnstoredCount(values) ?? prepared.UnmadeTurn(values)) is { } untaken)
             return new(null, untaken);
         foreach (long visibility in model.Extrusions.Select(extrusion => extrusion.VisibilityParameterId)
             .Concat(model.Revolutions.Select(revolution => revolution.VisibilityParameterId))
@@ -538,8 +541,23 @@ public static class ElementMeshes
     internal static RvtFamilyRefusal? UntoldHeldPlane(FamilyModel model, RvtFamilyTypes types)
     {
         var numbers = types.Types.Select(ValuesOf).ToList();
-        return model.HeldPlanes.FirstOrDefault(plane => plane.Inputs.Any(input => !FamilyNested.TellsApart(types, numbers, input)))
+        return model.HeldPlanes.FirstOrDefault(plane => plane.Inputs.Any(input =>
+                !FamilyNested.TellsApart(types, numbers, input) && !FamilyNested.GivesText(types, input)))
             is { } held ? new("unsupported-construct", held.Detail) : null;
+    }
+
+    /// <summary>For each type of <paramref name="types"/>, the refusal of the type that gives a text input of a plane held as
+    /// saved (<see cref="FamilyHeldPlane"/>) another text than the saved type does; null for a type that gives each the same.
+    /// The numbers are compared by <see cref="FamilyPreparation.MovedPlane"/>. Only the inputs that every type gives a text are
+    /// compared here; the others are told apart or refuse the family (<see cref="UntoldHeldPlane"/>).</summary>
+    internal static IReadOnlyList<RvtFamilyRefusal?> MovedTexts(FamilyModel model, RvtFamilyTypes types)
+    {
+        var saved = types.Types[types.CurrentIndex];
+        var texts = model.HeldPlanes.Select(plane => (Plane: plane, Inputs: plane.Inputs.Where(input => FamilyNested.GivesText(types, input)).ToList()))
+            .Where(held => held.Inputs.Count > 0).ToList();
+        return [.. types.Types.Select(type => texts.FirstOrDefault(held => held.Inputs.Any(input =>
+                FamilyNested.TextOf(type, input) != FamilyNested.TextOf(saved, input))) is { Plane: { } moved }
+            ? new RvtFamilyRefusal("unsupported-construct", moved.Detail) : null)];
     }
 
     /// <summary>The model of a family, once its saved state is reproduced, or why it has none.</summary>
@@ -578,6 +596,7 @@ public static class ElementMeshes
         var preparation = new FamilyPreparation(model, matched!, listed.Select(item => item.Element.Id).ToArray(), null)
         {
             SavedValues = saved,
+            MovedTexts = model.HeldPlanes.Count == 0 ? [] : MovedTexts(model, types),
         };
         return model.Placements.Count == 0 ? preparation : PrepareInstances(document, family, types, preparation, storedFaces);
     }

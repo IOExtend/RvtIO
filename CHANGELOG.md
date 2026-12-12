@@ -8,6 +8,12 @@ API between minor releases.
 
 ### Added
 
+- A parameter of the host that every type gives a text (a key of a size table, say) now tells the types apart where it is an
+  input of a plane or a profile held as saved: a type that gives the text the saved type does is computed as the saved type,
+  any other type is refused with the detail of the held plane, whether or not it shows the form, as one that gives another number
+  is. Before, such a family was refused as a whole, because the numbers of the types did not tell the texts apart. A type that
+  stores no text for the parameter is read as the empty text; a family where some types give the parameter no text is still
+  refused as a whole. C# writes the refusal for each type, so the page needs no change. This was not run against Revit.
 - The types of a family whose sweep has a profile of a loaded profile family with a formula that a parameter of the host could
   change are no longer all refused: the profile is held as the saved type gives it, as the offsets and the turn of a profile that
   parameters give already were. A type that gives the parameters the host drives into the profile the numbers the saved type

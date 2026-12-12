@@ -75,6 +75,11 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     /// model holds as saved (<see cref="FamilyModel.HeldPlanes"/>) or is refused; null for a model that holds none.</summary>
     public IReadOnlyDictionary<long, double>? SavedValues { get; init; }
 
+    /// <summary>For each type of the family, by its index, the refusal of a type that gives another text than the saved type to an
+    /// input of a plane held as saved (<see cref="FamilyHeldPlane"/>); null for a type that does not. Empty for a model that holds
+    /// none. The numbers of the inputs are compared by <see cref="MovedPlane"/>.</summary>
+    public IReadOnlyList<RvtFamilyRefusal?> MovedTexts { get; init; } = [];
+
     /// <summary>The plane held as saved (<see cref="FamilyHeldPlane"/>) that the values of a type move, as the refusal of the
     /// type; null when they move none.</summary>
     public RvtFamilyRefusal? MovedPlane(IReadOnlyDictionary<long, double> values)

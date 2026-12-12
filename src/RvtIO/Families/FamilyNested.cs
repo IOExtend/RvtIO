@@ -179,6 +179,15 @@ internal static class FamilyNested
         return texts is [not null] || types.StoredAlike.Contains(parameter) || numbers.All(values => values.ContainsKey(parameter));
     }
 
+    /// <summary>Whether every type gives <paramref name="parameter"/> a text (a missing one is the empty text, as
+    /// <see cref="TellsApart"/> reads it): the types are told apart by comparing those texts.</summary>
+    internal static bool GivesText(RvtFamilyTypes types, long parameter) =>
+        types.Types.All(type => type.Parameters.Any(item => item.Id == parameter && item.StorageType == StorageType.String));
+
+    /// <summary>The text of the type <paramref name="type"/> for <paramref name="parameter"/>; empty when it has none.</summary>
+    internal static string TextOf(RvtFamilyType type, long parameter) =>
+        type.Parameters.FirstOrDefault(item => item.Id == parameter && item.StorageType == StorageType.String)?.Value as string ?? "";
+
     /// <summary>The forms hidden in the type of the loaded family that is named as the symbol <paramref name="symbolId"/> of the
     /// host; null when the loaded family has no one such type, or that type does not say what shows each form.</summary>
     private static HashSet<int>? HiddenInType(FamilyData data, RvtFamilyTypes types, RevitFileInfo info, int symbolId)

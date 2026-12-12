@@ -363,6 +363,55 @@ public class FamilyLoadedProfileTests
         Assert.Equal("formula of the profile of 50", types[1]!["refusal"]!["detail"]!.GetValue<string>());
     }
 
+    // A type that gives a text input of a held profile another text than the saved type does is written refused too, from the
+    // refusal C# has for it (ElementMeshes.MovedTexts), which the page does not compute.
+    [Fact]
+    public void ATypeThatMovesATextInputOfAHeldProfileIsWrittenRefused()
+    {
+        var rectangle = Rectangle();
+        var records = Swept(rectangle with { Records = rectangle.Records with { FormulaParameterIds = new HashSet<long> { Thickness } } });
+        var prepared = new FamilyPreparation(Built(records), new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [Sweep], null)
+        {
+            SavedValues = new Dictionary<long, double> { [Width] = 3, [Height] = 4, [Depth] = 0.2 },
+        };
+        IReadOnlyDictionary<long, double> Type() => new Dictionary<long, double> { [Width] = 3, [Height] = 4, [Depth] = 0.2 };
+        var moved = new RvtFamilyRefusal("unsupported-construct", "formula of the profile of 50");
+
+        var (data, _) = FamilyTypeProgram.Describe(prepared, records, [Type(), Type()], _ => 0, _ => false, 1, 0, [null, moved]);
+
+        var types = JsonNode.Parse(data)!["types"]!.AsArray();
+        Assert.Null(types[0]!["refusal"]);
+        Assert.Equal("formula of the profile of 50", types[1]!["refusal"]!["detail"]!.GetValue<string>());
+    }
+
+    // The shape computed here and the data written for the page give a type that moves two held planes the same refusal: that of the
+    // one whose numbers it moves before that of the one whose text it moves; and a type that moves only a text is refused by both.
+    [Fact]
+    public void ATypeThatMovesTwoHeldPlanesIsRefusedForTheSameOneOnBothPaths()
+    {
+        var rectangle = Rectangle();
+        var records = Swept(rectangle with { Records = rectangle.Records with { FormulaParameterIds = new HashSet<long> { Thickness } } });
+        var model = Built(records) with { HeldPlanes = [new(Sweep, [Depth], "by number"), new(71, [301], "by text")] };
+        var prepared = new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [Sweep], null)
+        {
+            SavedValues = new Dictionary<long, double> { [Width] = 3, [Height] = 4, [Depth] = 0.2 },
+        };
+        var byText = new RvtFamilyRefusal("unsupported-construct", "by text");
+        string Detail(RvtFamilyRefusal? refusal) => refusal?.Detail ?? "none";
+        string Written(IReadOnlyDictionary<long, double> values)
+        {
+            var (data, _) = FamilyTypeProgram.Describe(prepared, records, [values], _ => 0, _ => false, 1, 0, [byText]);
+            return Detail(JsonNode.Parse(data)!["types"]![0]!["refusal"] is { } written
+                ? new RvtFamilyRefusal("", written["detail"]!.GetValue<string>()) : null);
+        }
+        IReadOnlyDictionary<long, double> Given(double depth) => new Dictionary<long, double> { [Width] = 3, [Height] = 4, [Depth] = depth };
+
+        Assert.Equal("by number", Detail(RvtIO.Meshes.ElementMeshes.ComputeShape(prepared, records, Given(0.3), _ => 0, 0, byText).Refusal));
+        Assert.Equal("by number", Written(Given(0.3)));
+        Assert.Equal("by text", Detail(RvtIO.Meshes.ElementMeshes.ComputeShape(prepared, records, Given(0.2), _ => 0, 0, byText).Refusal));
+        Assert.Equal("by text", Written(Given(0.2)));
+    }
+
     // The same sweep, with the offsets of the profile that parameters give: one place held as saved, the inputs of both.
     [Fact]
     public void AFormulaOfTheProfileAndAnOffsetOfItAreHeldTogether()

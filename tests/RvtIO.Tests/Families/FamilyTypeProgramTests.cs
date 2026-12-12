@@ -39,8 +39,8 @@ public class FamilyTypeProgramTests
     // uses it.
     [Theory]
     // The saved values tell a type that moves a plane of an instance or the profile of a sweep (FamilyHeldPlane); C# writes that
-    // refusal for each type.
-    [InlineData(typeof(FamilyPreparation), "Carried Elements Faces Model Nested Refusal SavedValues")]
+    // refusal for each type, as it does for a type that gives another text to one of them (MovedTexts).
+    [InlineData(typeof(FamilyPreparation), "Carried Elements Faces Model MovedTexts Nested Refusal SavedValues")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
     [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Why")]
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of

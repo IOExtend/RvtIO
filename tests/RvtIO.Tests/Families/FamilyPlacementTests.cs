@@ -200,6 +200,42 @@ public class FamilyPlacementTests
             refusal == null ? "" : $"{refusal.Code} {refusal.Detail}");
     }
 
+    // A text that every type gives tells the types apart too: a type that gives the text the saved type does is the saved shape,
+    // any other type is refused (ElementMeshes.MovedTexts), as one that gives another number is. A type that gives the parameter no
+    // text leaves the family refused: it could give the instance another value unseen.
+    [Fact]
+    public void AnInputOfAHeldPlaneThatEveryTypeGivesATextIsToldApartByIt()
+    {
+        var model = Built(Held());
+        RvtFamilyTypes Texts(int saved, params string?[] texts) => new(saved, [.. texts.Select((text, i) => text == null
+            ? Type($"type {i}", (104, StorageType.Double, 1.0))
+            : Type($"type {i}", (103, StorageType.String, text), (104, StorageType.Double, 1.0)))]);
+        static string Show(RvtFamilyRefusal? refusal) => refusal == null ? "" : $"{refusal.Code} {refusal.Detail}";
+
+        Assert.Null(RvtIO.Meshes.ElementMeshes.UntoldHeldPlane(model, Texts(1, "size A", "size A", "size B")));
+        Assert.NotNull(RvtIO.Meshes.ElementMeshes.UntoldHeldPlane(model, Texts(0, "size A", null)));
+        Assert.Equal(["", "", "unsupported-construct plane 2 of instance 60 measured by 62"],
+            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(1, "size A", "size A", "size B")).Select(Show));
+        Assert.Equal(["unsupported-construct plane 2 of instance 60 measured by 62", "", ""],
+            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(2, "size A", "size B", "size B")).Select(Show));
+        Assert.Equal(["", ""], RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(0, "size A", "size A")).Select(Show));
+    }
+
+    // A type that stores no text for the input is the text it was saved with: the same as the empty text of the saved type, where
+    // the numbers are what the plane is held by.
+    [Fact]
+    public void AMissingTextIsTheEmptyTextForTheTypesThatMoveIt()
+    {
+        var model = Built(Held());
+        var types = new RvtFamilyTypes(0, [Type("saved", (103, StorageType.String, null), (104, StorageType.Double, 1.0)),
+            Type("same", (103, StorageType.String, ""), (104, StorageType.Double, 1.0)),
+            Type("other", (103, StorageType.String, "x"), (104, StorageType.Double, 1.0))]);
+
+        var moved = RvtIO.Meshes.ElementMeshes.MovedTexts(model, types);
+
+        Assert.Equal([false, false, true], moved.Select(refusal => refusal != null));
+    }
+
     // A planar face of the shape the file stores for the symbol, or a reference line of the symbol, is where the saved type of the
     // family it is of has it, like a reference plane at a distance from the origin (above): the face of tag 12 and the line of
     // tag 21, across the first axis of the symbol half a foot from the origin, and the face of tag 15 and the line of tag 22,

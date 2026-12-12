@@ -16,10 +16,12 @@ internal static class FamilyTypeProgram
     public static string Script { get; } = ReadScript();
 
     /// <summary>The data of a prepared family for the types with the values <paramref name="types"/>, in their order, and the
-    /// materials a mesh of those types can have.</summary>
+    /// materials a mesh of those types can have. <paramref name="moved"/> is, in the same order, the refusal of a type that gives
+    /// another text than the saved type to an input of a held plane (<see cref="FamilyPreparation.MovedTexts"/>), which a page does
+    /// not compute; null or short for none.</summary>
     public static (string Data, IReadOnlyList<int> MaterialIds) Describe(FamilyPreparation prepared, FamilyRecords? records,
         IReadOnlyList<IReadOnlyDictionary<long, double>> types, Func<GeoFace, int> materialOf, Func<int, bool> isMaterial,
-        double unitsPerFoot, int facetsPerTurn)
+        double unitsPerFoot, int facetsPerTurn, IReadOnlyList<RvtFamilyRefusal?>? moved = null)
     {
         var model = prepared.Model!;
         var nested = prepared.Nested ?? new Dictionary<int, NestedPlacementState>();
@@ -110,11 +112,12 @@ internal static class FamilyTypeProgram
             }
             json.WriteEndObject();
             json.WriteStartArray("types");
-            foreach (var values in types)
+            foreach (var (values, index) in types.Select((values, index) => (values, index)))
             {
                 json.WriteStartObject();
                 Values("values", read.Where(values.ContainsKey).Select(id => KeyValuePair.Create(id, values[id])));
-                if ((prepared.MovedPlane(values) ?? prepared.UnstoredCount(values) ?? prepared.UnmadeTurn(values)) is { } untaken)
+                if ((prepared.MovedPlane(values) ?? moved?.ElementAtOrDefault(index) ?? prepared.UnstoredCount(values)
+                        ?? prepared.UnmadeTurn(values)) is { } untaken)
                     Refusal(untaken);
                 json.WriteStartObject("nested");
                 foreach (var placement in model.Placements)
