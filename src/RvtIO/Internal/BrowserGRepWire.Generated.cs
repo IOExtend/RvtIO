@@ -107,10 +107,10 @@ internal sealed partial class BrowserGRepWire
         WriteNullable(value.RenderStyleId, value => { Writer.Write(value); });
         WriteDoubles(value.Envelope);
         Writer.Write(value.Orient);
-        WriteDoubles(value.Origin);
-        WriteDoubles(value.XVector);
-        WriteDoubles(value.YVector);
-        WriteList(value.InnerLoops, item0 => { WriteDoubles(item0); });
+        WriteDoubles(value.OriginIfSet);
+        WriteDoubles(value.XVectorIfSet);
+        WriteDoubles(value.YVectorIfSet);
+        WriteList(value.InnerLoopsIfSet, item0 => { WriteDoubles(item0); });
         WriteList(value.Vertices, item0 => { WriteDoubles(item0); });
         WriteList(value.InnerVertices, item1 => { WriteList(item1, item0 => { WriteDoubles(item0); }); });
         WriteList(value.FirstSourceLoop, item0 => { WriteDoubles(item0); });

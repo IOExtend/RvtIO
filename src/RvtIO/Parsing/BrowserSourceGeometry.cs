@@ -47,6 +47,18 @@ internal static class BrowserSourceGeometry
 
         // A rank and the placements suffice to merge candidates. If the body exceeds the slot,
         // leave the original record in scratch for the first consumer of the winning geometry.
+        // Profile evaluators cannot cross the worker boundary. Detect them before serializing
+        // the tessellated faces, which precede their mesh nodes in the record.
+        if (geometry.MeshNodes != null)
+            foreach (var node in geometry.MeshNodes)
+                foreach (var face in node.Faces)
+                    if (face.Revolved?.ProfileAt != null)
+                    {
+                        output.Write(SourceOnly);
+                        codec.WriteSceneHeader(geometry);
+                        return true;
+                    }
+
         var stream = output.BaseStream;
         long marker = stream.Position;
         output.Write(false);

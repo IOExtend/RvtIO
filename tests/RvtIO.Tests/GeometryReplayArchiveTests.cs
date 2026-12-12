@@ -27,6 +27,113 @@ public class GeometryReplayArchiveTests
         Assert.Equal(2.75, vertex[2]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FaceTransportKeepsDefaultsLazyAndPreservesExplicitSharing(bool stream)
+    {
+        var untouched = new GRepFace();
+        double[] explicitZero = [0, -0.0, 0];
+        double[] empty = new double[0];
+        var loops = new List<double[]>();
+        var explicitFace = new GRepFace
+        {
+            Origin = explicitZero, XVector = explicitZero, YVector = explicitZero, InnerLoops = loops,
+            Envelope = empty, Vertices = [explicitZero, empty, Array.Empty<double>()],
+        };
+        var source = new GRepData { Faces = [untouched, explicitFace, explicitFace with { }] };
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes, System.Text.Encoding.UTF8, leaveOpen: true);
+        Assert.True(new BrowserGRepWire(writer: writer).TryWrite(source));
+        AssertLazy(untouched);
+        bytes.Position = 0;
+        using var reader = new BinaryReader(bytes);
+        var result = stream
+            ? new BrowserGRepWire(reader: reader).Read()
+            : new BrowserGRepWire(bytes.ToArray()).ReadRecord(0, (int)bytes.Length);
+        var face = result.Faces[0];
+        AssertLazy(face);
+        Assert.Same(Array.Empty<double>(), face.Envelope);
+        Assert.Equal(new double[3], face.YVector);
+        Assert.Same(face.YVector, face.YVectorIfSet);
+        Assert.Empty(face.InnerLoops);
+        Assert.Same(face.InnerLoops, face.InnerLoopsIfSet);
+
+        var first = result.Faces[1];
+        var second = result.Faces[2];
+        Assert.NotSame(first, second);
+        Assert.Same(first.Origin, first.XVector);
+        Assert.Same(first.YVector, first.Origin);
+        Assert.Same(first.YVector, second.YVector);
+        Assert.Same(first.InnerLoops, second.InnerLoops);
+        Assert.NotSame(face.InnerLoops, first.InnerLoops);
+        Assert.Same(first.Envelope, first.Vertices![1]);
+        Assert.NotSame(first.Envelope, face.Envelope);
+        Assert.Same(first.Vertices[2], face.Envelope);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0), BitConverter.DoubleToInt64Bits(first.YVector[1]));
+
+        static void AssertLazy(GRepFace value)
+        {
+            Assert.Null(value.OriginIfSet);
+            Assert.Null(value.XVectorIfSet);
+            Assert.Null(value.YVectorIfSet);
+            Assert.Null(value.InnerLoopsIfSet);
+        }
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(int.MinValue + 1)]
+    public void InvalidCoordinateLengthsAreNotSharedEmptyArrays(int length)
+    {
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet);
+        writer.Write(1);  // geometry reference
+        writer.Write(0);  // style
+        writer.Write(0u); // flags
+        writer.Write(2);  // bounding box reference
+        writer.Write(length);
+        var bytes = packet.ToArray();
+        Assert.Throws<InvalidDataException>(() => new BrowserGRepWire(bytes).ReadRecord(0, bytes.Length));
+        packet.Position = 0;
+        using var reader = new BinaryReader(packet);
+        Assert.Throws<InvalidDataException>(() => new BrowserGRepWire(reader: reader).Read());
+    }
+
+    [Fact]
+    public void OnlyReplayableSourceRecordsCanOmitBodiesWithLocalEvaluators()
+    {
+        var surface = new BrFace
+        {
+            SurfaceKind = SurfaceKind.Revolved, Loops = [],
+            Revolved = new()
+            {
+                Origin = [0, 0, 0], Axis = [0, 0, 1], U0 = 0, V0 = 0,
+                ProfileAt = u => [u, 1, 0], GeEnvelope = [0, 1, 0, Math.PI],
+            },
+        };
+        var geometry = new GRepData
+        {
+            Faces = [new GRepFace { Vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]] }],
+            MeshNodes = [new(1, 1, [surface], 1)],
+            BoundingBox = [0, 0, 0, 1, 1, 0],
+        };
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet);
+        var codec = new BrowserGRepWire(writer: writer);
+        Assert.True(BrowserSourceGeometry.WriteGeometryReply(writer, codec, geometry, allowSourceReplay: true));
+        var bytes = packet.ToArray();
+        Assert.Equal(2, bytes[0]);
+        var (header, rank, end) = new BrowserGRepWire(bytes).ReadSceneHeader(1, bytes.Length - 1, headerOnly: true);
+        Assert.Equal(bytes.Length, end);
+        Assert.Equal(GRepBlockStore.Rank.From(geometry), rank);
+        Assert.Equal(geometry.BoundingBox, header.BoundingBox);
+        Assert.Empty(header.Faces);
+        Assert.False(BrowserSourceGeometry.WriteGeometryReply(writer, codec, geometry));
+        geometry.Coarse = new GRepData();
+        Assert.False(BrowserSourceGeometry.WriteGeometryReply(writer, codec, geometry, allowSourceReplay: true));
+    }
+
     [Fact]
     public void LocalArchivePreservesExactFamilySurfaceByFace()
     {

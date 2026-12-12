@@ -191,10 +191,19 @@ internal sealed partial class BrowserGRepWire
         return value;
     }
 
+    // The shared empty envelope means that a face has no envelope storage. A separately
+    // allocated zero-length array still needs its own identity in the decoded graph.
+    private const int SharedEmptyArray = int.MinValue;
+
     private void WriteDoubles(double[]? values)
     {
         if (!BeginReference(values)) return;
-        Writer.Write(values!.Length);
+        if (values!.Length == 0 && ReferenceEquals(values, Array.Empty<double>()))
+        {
+            Writer.Write(SharedEmptyArray);
+            return;
+        }
+        Writer.Write(values.Length);
         Writer.Write(MemoryMarshal.AsBytes(values.AsSpan()));
     }
 
@@ -253,13 +262,15 @@ internal sealed partial class BrowserGRepWire
         internal double[] ReadDoubles()
         {
             int count = ReadInt32();
+            if (count == SharedEmptyArray) return Array.Empty<double>();
+            if (count < 0) throw new InvalidDataException("Invalid geometry coordinate count.");
             if (_stream != null)
             {
                 var streamed = new double[count];
                 _stream.BaseStream.ReadExactly(MemoryMarshal.AsBytes(streamed.AsSpan()));
                 return streamed;
             }
-            if (count < 0 || count > (_end - _position) / sizeof(double))
+            if (count > (_end - _position) / sizeof(double))
                 throw new EndOfStreamException("Incomplete geometry coordinates.");
             var bytes = Take(count * sizeof(double));
             var values = new double[count];
