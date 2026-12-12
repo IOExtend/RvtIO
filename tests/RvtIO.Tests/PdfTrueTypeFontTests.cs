@@ -185,6 +185,36 @@ public class PdfTrueTypeFontTests
         Assert.Equal(31.5, sizeMm / PtToMm, 6);
     }
 
+    [Theory]
+    [InlineData("Courier New", true, true, "LiberationMono-BoldItalic.ttf")]
+    [InlineData("courier new", false, false, "LiberationMono-Regular.ttf")]
+    [InlineData("Arial", false, true, "LiberationSans-Italic.ttf")]
+    [InlineData("Arial Narrow", true, false, "LiberationSansNarrow-Bold.ttf")]
+    public void MetricSubstitutes_NameTheCloneInTheSameStyle(string name, bool bold, bool italic, string file) =>
+        Assert.Contains(PdfFonts.MetricSubstitutes(name, bold, italic), path => Path.GetFileName(path) == file);
+
+    [Theory]
+    [InlineData("Arial Black")]
+    [InlineData("Times New Roman")]
+    public void MetricSubstitutes_NameNoneForFontsWithoutAClone(string name) =>
+        Assert.Empty(PdfFonts.MetricSubstitutes(name, false, false));
+
+    [SkippableFact]
+    public void LiberationMono_StandsInForCourierNewAtItsPrintedSize()
+    {
+        // rst_advanced S-2.x: Revit prints the Courier New Bold Italic schedule titles of 2.4 mm caps at 12 pt.
+        string path = new[]
+        {
+            "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/TTF/LiberationMono-Regular.ttf",
+        }.FirstOrDefault(File.Exists) ?? throw new SkipException("Liberation Mono is not installed on this machine.");
+        var font = new PdfTrueTypeFont(path);
+
+        Assert.Equal(PdfTrueTypeFont.CourierNewCapHeight, font.CapHeight);
+        Assert.Equal(12 * 25.4 / 72, SheetComposer.NamedFontSize(2.4, font.UnitsPerEm, font.CapHeight), 9);
+    }
+
     [SkippableFact]
     public void OtherFonts_KeepTheirOwnCapHeight()
     {

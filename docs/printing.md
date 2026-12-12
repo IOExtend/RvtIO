@@ -418,6 +418,12 @@ properties. A saved solid pattern also replaces an inherited dashed pattern.
 An analytic round body owned by the column also prints its two vertical tangents with model pen 2 and grey ink.
 The tangents use individual column overrides independently of the category outline.
 The title, levels, and location labels use their saved font family and emphasis when the face is available.
+Where Arial, Arial Narrow or Courier New is missing (most Linux machines), a named face falls back to the free font
+that keeps its advance widths and vertical metrics, in the same style: Liberation Sans or Arimo for Arial, Liberation
+Sans Narrow for Arial Narrow, Liberation Mono or Cousine for Courier New. Liberation Mono and Cousine take the cap
+height of Courier New (1170 of 2048 units against their own 1349), so the 2.4 mm titles still print at 12 pt. With
+Liberation Mono this raised line-ink recall of the seven rst_advanced schedules against Revit's PDFs by 0.006 to 0.017
+on Linux. Arial Black has no such substitute.
 A named font is sized from the cap height of the regular face of its family and rounded to half a point: the
 saved 2.4 mm caps of a Courier New Bold Italic title print at 12 pt, as the reference does, where the caps of
 the bold italic face alone would give 11.5 pt. The reference also sets the title 1.9 mm to the right of the
