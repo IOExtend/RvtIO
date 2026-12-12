@@ -729,6 +729,152 @@ public class FamilyArcTests
         Assert.Equal(facets - 1, points.Count());
     }
 
+    // The area of the outline of the one loop of the extrusion, by the corners the page and the file cut it at.
+    private static double Area(FamilyModel model, double[] positions)
+    {
+        var points = Assert.Single(FamilyContourChecks.Outlines(model.Extrusions[0], positions)).Points;
+        return Math.Abs(Enumerable.Range(0, points.Length).Sum(i =>
+            points[i].U * points[(i + 1) % points.Length].V - points[(i + 1) % points.Length].U * points[i].V)) / 2;
+    }
+
+    // The right side of the box is half of an ellipse: its semi-axis along X is the parameter that labels it, its ends are held
+    // by the front and the back, and it is cut into equal steps of its angle.
+    [Theory]
+    [InlineData(0.6)]
+    [InlineData(0.9)]
+    public void AnExtrusionWithHalfAnEllipseInItsProfileFollowsItsSemiAxes(double across)
+    {
+        var (model, positions) = Solve(SyntheticArcs.EllipsedLeaf(), (Radius, across));
+
+        var arc = model.Extrusions[0].Arcs![0][1]!.Value;
+        Assert.Equal((2, 4), (arc.Quarters, arc.Facets));
+        Assert.Equal(across, positions[arc.Radius], 1e-9);
+        Assert.Equal(0.5, positions[arc.RadiusV!.Value], 1e-9);
+        // The box from the left to the middle of the ellipse, and the half of it cut in four: 4 / 2 times sin 45° of a b.
+        Assert.Equal(3 - across + across * Math.Sin(Math.PI / 4), Area(model, positions), 1e-9);
+    }
+
+    [Fact]
+    public void TheStoredStateOfAnExtrusionWithHalfAnEllipseMatches()
+    {
+        var model = Model(SyntheticArcs.EllipsedLeaf());
+        var stored = FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)], _ => 40);
+
+        var refusal = FamilySavedState.Check(model, new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = 0.6 },
+            (_, _) => 40, new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = stored });
+
+        Assert.Null(refusal);
+    }
+
+    // A file that stores no facets for the side leaves the ellipse the cut a circle has: three to the quarter.
+    [Fact]
+    public void AnEllipseOfAnExtrusionWhoseFacetsTheFileDoesNotStoreIsCutInThreeToTheQuarter()
+    {
+        var leaf = SyntheticArcs.EllipsedLeaf();
+        var records = leaf with
+        {
+            Extrusions = [.. leaf.Extrusions.Select(extrusion => extrusion with { FaceFacets = new Dictionary<int, int>() })],
+        };
+
+        var (model, _) = Solve(records, (Radius, 0.6));
+
+        var arc = model.Extrusions[0].Arcs![0].OfType<FamilyArcSegment>().Single(segment => segment.RadiusV != null);
+        Assert.Equal((2, 6), (arc.Quarters, arc.Facets));
+    }
+
+    // A loop that runs the ellipse from its end cuts it from there, and so the same shape.
+    [Fact]
+    public void AnEllipseRunFromItsEndIsCutAsTheOneRunFromItsStart()
+    {
+        var (model, positions) = Solve(SyntheticArcs.ReversedEllipsedLeaf(), (Radius, 0.9));
+
+        var arc = model.Extrusions[0].Arcs![0].OfType<FamilyArcSegment>().Single(segment => segment.RadiusV != null);
+        Assert.Equal((-1, 1, 2, 4), (arc.Way, arc.StartQuarter, arc.Quarters, arc.Facets));
+        Assert.Equal(3 - 0.9 + 0.9 * Math.Sin(Math.PI / 4), Area(model, positions), 1e-9);
+        var stored = FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)], _ => 40);
+        Assert.Null(FamilySavedState.Check(model, new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = 0.6 },
+            (_, _) => 40, new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = stored }));
+    }
+
+    // Without the turn of an ellipse or the angle of an end the solver of Revit may turn it or slide an end along it once
+    // something moves: it stays as the file draws it, and a type that would move it is refused.
+    [Theory]
+    [InlineData(new[] { 2, 5 })]
+    [InlineData(new[] { 5, 6 })]
+    public void AnEllipseOfAnExtrusionTheSketchDoesNotWhollyHoldRefusesATypeThatMovesIt(int[] held)
+    {
+        var model = Model(SyntheticArcs.EllipsedLeaf(held));
+
+        var codes = new[] { 0.6, 0.9 }.Select(across => FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = across }).Refusal?.Code);
+
+        Assert.Equal([null, "inconsistent"], codes);
+    }
+
+    // So does a semi-axis that ties an end only to the centre, which nothing else places: without the dimension of the semi-axis
+    // along X, the end on the side and the centre may part.
+    [Fact]
+    public void AnEllipseOfAnExtrusionWhoseEndAndCentreNothingElseTiesRefusesATypeThatMovesIt()
+    {
+        var records = SyntheticArcs.EllipsedLeaf();
+        var model = Model(records with { Dimensions = [.. records.Dimensions.Where(dimension => dimension.Id != 36)] });
+
+        var codes = new[] { 3.0, 4.0 }.Select(width => FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = width, [Height] = 2, [Radius] = 0.6 }).Refusal?.Code);
+
+        Assert.Equal([null, "inconsistent"], codes);
+    }
+
+    // A type whose semi-axis is no length has no ellipse: the contour checks refuse it as they refuse a circle of no radius.
+    [Fact]
+    public void AnEllipseOfAnExtrusionWithASemiAxisOfNoLengthIsRefused()
+    {
+        var model = Model(SyntheticArcs.EllipsedLeaf());
+        var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = 0 };
+
+        var solution = FamilySolver.Solve(model, values);
+
+        Assert.Equal("degenerate-geometry", solution.Refusal?.Code ?? FamilyContourChecks.Check(model, solution.Positions!, values)?.Code);
+    }
+
+    // A quarter of an ellipse whose semi-axis along V is no length is refused though its corners stay where they were and the
+    // flat row of points it leaves still runs the way the saved ones do: only the check of the semi-axes says so.
+    [Fact]
+    public void AnEllipseOfAnExtrusionWhoseSecondSemiAxisIsNoLengthIsRefusedWhereItsCornersHold()
+    {
+        FamilyVariable[] variables =
+        [
+            new(0, true), new(0, true), new(2, true), new(1, true), new(0, true), new(1, true),
+            new(2, true), new(0, true), new(0, true), new(1, true),
+        ];
+        // The arc from (2, 0) to (0, 1) about the origin, and the chord back; the semi-axes are the variables 2 and 3.
+        var extrusion = new FamilyExtrusion(50, [[new(6, 7, -1), new(8, 9, -1)]], 2, 4, 5, new Dictionary<FamilyFaceKey, int>(),
+            null, null, [[new FamilyArcSegment(0, 1, 2, 1, 0, 1, 4) { RadiusV = 3 }, null]]);
+        var model = new FamilyModel(variables, [], [extrusion]);
+        double[] positions = [.. variables.Select(variable => variable.Stored)];
+        var values = new Dictionary<long, double>();
+
+        Assert.Null(FamilyContourChecks.Check(model, positions, values));
+        positions[3] = 0;
+        Assert.Equal("degenerate-geometry", FamilyContourChecks.Check(model, positions, values)?.Code);
+    }
+
+    // What the model does not know of an ellipse is refused: ends off its axes, and an ellipse in a profile that a blend joins to
+    // another.
+    [Fact]
+    public void AnEllipseOfAnExtrusionWithEndsOffItsAxesOrInABlendIsRefused()
+    {
+        var turned = SyntheticArcs.EllipsedLeaf();
+        turned = turned with
+        {
+            Lines = [.. turned.Lines.Select(line => line.Ellipse is { } ellipse
+                ? line with { Ellipse = ellipse with { EndAngle = Math.PI / 3 } } : line)],
+        };
+
+        AssertRefused(turned, "unsupported-construct", "curve 42");
+        AssertRefused(SyntheticArcs.Ellipsed(SyntheticFamily.Blend()), "unsupported-construct", "curve 42");
+    }
+
     [Fact]
     public void TheStoredFacetedStateMatches()
     {
@@ -919,6 +1065,63 @@ internal static class SyntheticArcs
             Extrusions = [leaf.Extrusions[0] with { FaceFacets = new Dictionary<int, int> { [3] = 4 } }],
             Referrers = [.. leaf.Referrers, new FamilyReferrer(radial.Id, "RadialDim", "ArcRef.GeomRef.m_elemId", 42)],
             RadialDimensions = [radial],
+        };
+    }
+
+    /// <summary>The box of <see cref="SyntheticFamily.Leaf"/> whose right side 42 is half of an ellipse about (0.9, 0), from the
+    /// front to the back: its semi-axis of 0.6 along X is labelled by the parameter 103 between its end on the X axis (tag 6) and
+    /// the line through its centre (tag 5), that end is on the right plane, and the front and the back hold its semi-axis of 0.5
+    /// along Y. The sketch holds the ellipse at the parameters of its curve in <paramref name="held"/>: its turn (2) and the angles
+    /// of its ends (5 and 6). The file stores its side as 4 facets.</summary>
+    public static FamilyRecords EllipsedLeaf(int[]? held = null) => Ellipsed(SyntheticFamily.Leaf(), held);
+
+    /// <summary><see cref="EllipsedLeaf"/> whose loop runs the other way round, so that every curve of it, the ellipse too, is run
+    /// from its end.</summary>
+    public static FamilyRecords ReversedEllipsedLeaf()
+    {
+        var leaf = EllipsedLeaf();
+        return leaf with
+        {
+            Extrusions = [.. leaf.Extrusions.Select(extrusion => extrusion with
+            {
+                Loops = [[3, 2, 1, 0]],
+                ProfileCurves = extrusion.ProfileCurves.ToDictionary(curve => curve.Key, curve => curve.Value with { Reversed = true }),
+            })],
+        };
+    }
+
+    /// <summary>The records of <paramref name="leaf"/> with their right side, the line 42, drawn as <see cref="EllipsedLeaf"/> does.</summary>
+    public static FamilyRecords Ellipsed(FamilyRecords leaf, int[]? held = null)
+    {
+        const double across = 0.6, along = 0.5, right = 1.5;
+        int[] angles = held ?? [2, 5, 6];
+        var ellipse = new FamilyEllipse([right - across, 0, 0], [1, 0, 0], [0, 1, 0], across, along, -Math.PI / 2, Math.PI / 2);
+        return leaf with
+        {
+            Lines = [.. leaf.Lines.Select(line => line.Id switch
+            {
+                41 => line with { End = [right - across, -along, 0] },
+                42 => line with { Start = [right - across, -along, 0], End = [right - across, along, 0], Ellipse = ellipse },
+                43 => line with { Start = [right - across, along, 0] },
+                _ => line,
+            })],
+            Constraints = [.. leaf.Constraints, .. angles.Select(_ => new FamilySketchConstraint(40, "VarSketchAngleConstrObj"))],
+            Dimensions =
+            [
+                .. leaf.Dimensions.Where(dimension => dimension.Id != 31),
+                SyntheticFamily.Alignment(31, 0, (3, 0, -1), (42, 6, -1)),
+                SyntheticFamily.Linear(36, 0, 8, [(42, 6, -1), (42, 5, -1)], [0], [Radius], [across]),
+            ],
+            Extrusions = [.. leaf.Extrusions.Select(extrusion => extrusion with { FaceFacets = new Dictionary<int, int> { [3] = 4 } })],
+            EllipseAngles =
+            [
+                .. angles.Select(parameter => new FamilyEllipseAngle(40, 42, parameter, parameter switch
+                {
+                    5 => -Math.PI / 2,
+                    6 => Math.PI / 2,
+                    _ => 0,
+                })),
+            ],
         };
     }
 

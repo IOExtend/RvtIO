@@ -377,6 +377,34 @@ public class FamilyLoadedProfileTests
         AssertRefused(Swept(chamfered), "unsupported-construct", "curve 45");
     }
 
+    // Laying a profile turns it, which would swap the semi-axes of a part of an ellipse: one in a loaded profile is refused.
+    [Fact]
+    public void AnEllipseInALoadedProfileIsRefused()
+    {
+        var rounded = RoundedRectangle();
+        var ellipse = new FamilyEllipse([0.1, 0.15, 0], [1, 0, 0], [0, 1, 0], 0.1, 0.1, 0, Math.PI / 2);
+        var elliptic = rounded with
+        {
+            Records = rounded.Records with
+            {
+                Lines = [.. rounded.Records.Lines.Select(line => line.Id == 45 ? line with { Arc = null, Ellipse = ellipse } : line)],
+                Constraints = [.. rounded.Records.Constraints.Where(constraint => constraint.ClassName != "VarSketchArcEndAngleConstrObj"),
+                    .. new[] { 2, 5, 6 }.Select(_ => new FamilySketchConstraint(40, "VarSketchAngleConstrObj"))],
+                Dimensions =
+                [
+                    .. rounded.Records.Dimensions,
+                    SyntheticFamily.Linear(38, 0, 12, [(45, 6, -1), (45, 5, -1)], [1], [-1], [0.1]),
+                    SyntheticFamily.Linear(39, 1, 12, [(45, 7, -1), (45, 4, -1)], [1], [-1], [0.1]),
+                ],
+                RadialDimensions = [],
+                ArcEndAngles = [],
+                EllipseAngles = [new(40, 45, 2, Math.PI / 2), new(40, 45, 5, 0), new(40, 45, 6, Math.PI / 2)],
+            },
+        };
+
+        AssertRefused(Swept(elliptic), "unsupported-construct", "ellipse in the profile of 50");
+    }
+
     private static void AssertSameFaces(IReadOnlyList<GeoFace> expected, IReadOnlyList<GeoFace> actual)
     {
         Assert.Equal(expected.Count, actual.Count);

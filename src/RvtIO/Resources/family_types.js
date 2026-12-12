@@ -70,7 +70,7 @@
       }
     }
     for (const loop of [...(extrusion.arcs ?? []), ...(blend?.arcs ?? [])]) {
-      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2]);
+      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2], ...arc.slice(7));
     }
     used.push(extrusion.start, extrusion.end);
     return used;

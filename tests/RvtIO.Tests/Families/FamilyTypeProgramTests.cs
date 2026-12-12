@@ -250,6 +250,32 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], rounded);
     }
 
+    // Half of an ellipse in the profile of an extrusion has a semi-axis of its own along each axis of the plane: the page cuts
+    // it as C# does, and refuses the type whose semi-axis is no length, or whose ellipse the sketch does not wholly hold moves.
+    [SkippableFact]
+    public void ExtrusionsOfEllipsesAreComputedAsInCSharp()
+    {
+        var ellipsed = AssertSame(Prepared(Model(SyntheticArcs.EllipsedLeaf())),
+            [(Width, 3), (Height, 2), (Radius, 0.6)], [(Width, 4), (Height, 1), (Radius, 0.9)],
+            [(Width, 3), (Height, 2), (Radius, 0)], [(Width, 3), (Height, -1), (Radius, 0.6)]);
+        var kept = AssertSame(Prepared(Model(SyntheticArcs.EllipsedLeaf([2, 5]))),
+            [(Width, 3), (Height, 2), (Radius, 0.6)], [(Width, 3), (Height, 2), (Radius, 0.9)]);
+
+        // A semi-axis that no relation places is no length the page may guess.
+        var model = Model(SyntheticArcs.EllipsedLeaf());
+        var extrusion = model.Extrusions[0];
+        FamilyArcSegment? Unplaced(FamilyArcSegment? arc) => arc is { RadiusV: not null } ? arc.Value with { RadiusV = model.Variables.Count } : arc;
+        var loose = AssertSame(Prepared(model with
+        {
+            Variables = [.. model.Variables, new FamilyVariable(0.5, false)],
+            Extrusions = [extrusion with { Arcs = [[.. extrusion.Arcs![0].Select(Unplaced)]] }],
+        }), [(Width, 3), (Height, 2), (Radius, 0.6)]);
+
+        Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], ellipsed);
+        Assert.Equal(["", "inconsistent"], kept);
+        Assert.Equal(["underdetermined"], loose);
+    }
+
     // A plate whose corner (3, 4) is the end of an arc about (0, 0) of the radius of the parameter, cut by the line the height
     // holds; the point 7 is half a foot along from it. The third type is one whose circle misses the line, the fourth one whose end
     // the sketch holds at its angle.

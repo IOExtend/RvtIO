@@ -1041,11 +1041,16 @@ internal static class FamilyRelationReader
                     tags.Add(tag);
                     if (!numbers.TryGetValue(tag, out long number) || !elementsByNumber.TryGetValue(number, out int lineId)
                         || !lines.TryGetValue(lineId, out var line)) continue;
-                    // A curve that is neither a straight line nor an arc is refused by what builds the model.
+                    // A curve that is none of a straight line, an arc and an ellipse is refused by what builds the model.
                     bool reversed = line.IsStraight && record.SlotClass(curve) == "GLine"
                         && Reversed(Ends(record, curve), line, normal, key)
                         || line.Arc != null && record.SlotClass(curve) == "GArc"
-                        && Reversed(ArcEnds(Arc(record, curve)), line, normal, key);
+                        && Reversed(ArcEnds(Arc(record, curve)), line, normal, key)
+                        // A whole ellipse has no ends to tell its sense by; the builder refuses it.
+                        || line.Ellipse != null && Enumerable.Range(0, 3).Any(i => Math.Abs(line.Start[i] - line.End[i]) > 1e-9)
+                        && (record.SlotClass(curve) == "GEllipse" && Ellipse(record, curve) is { } ellipse
+                            ? Reversed((At(ellipse, ellipse.StartAngle), At(ellipse, ellipse.EndAngle)), line, normal, key)
+                            : throw new Unread($"ellipse of profile {key}"));
                     if (!profile.TryAdd(tag, new(lineId, reversed))) throw new Unread($"profile of {key}");
                 }
                 loops.Add(tags);

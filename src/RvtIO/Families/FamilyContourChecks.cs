@@ -120,7 +120,8 @@ internal static class FamilyContourChecks
         if (!(height > Tolerance && double.IsFinite(height))) return false;
         // A radius that is not above zero is no arc.
         foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).Concat(extrusion.Blend?.Arcs ?? []).OfType<FamilyArcSegment>())
-            if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))) return false;
+            foreach (int radius in arc.RadiusV is int across ? [arc.Radius, across] : new[] { arc.Radius })
+                if (!(positions[radius] > Tolerance && double.IsFinite(positions[radius]))) return false;
         // The profile at the end of a blend holds as the one at the start does, and so keeps the way it turns.
         return OutlinesHold(Profiles(extrusion, positions), Profiles(extrusion, stored))
             && (extrusion.Blend == null || OutlinesHold([EndOutline(extrusion, positions).Points], [EndOutline(extrusion, stored).Points]));

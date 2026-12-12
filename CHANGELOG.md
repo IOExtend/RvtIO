@@ -8,6 +8,13 @@ API between minor releases.
 
 ### Added
 
+- The types of a family whose extrusion has an ellipse in its profile (a half or a quarter of one, with its axes along those of
+  the sketch plane) are read: the shape follows the two semi-axes of the ellipse as the profile of a revolution already did,
+  and the ellipse is cut into facets as the file stores it. The reader also gave a profile curve that is an ellipse the sense of
+  its sketch line without checking it (it checked lines and arcs), so the outline closed with a stray edge and the faces built at
+  the saved type were not the stored ones. An ellipse in a profile family that is swept along a path, or in a blend, and a whole ellipse, are still
+  refused. No type of the files tried changes from refused to computed by this alone: what stops them after the ellipse is
+  elsewhere (an arc of any turn whose centre no relation places). The page computes the same; this was not run against Revit.
 - The types of a family where one void cuts the solids of several joined shapes (a fitting whose bore is cut through two
   bodies) are computed. The void belongs to each shape that lists it and cuts the solid of each, as it does when one shape holds
   it; before, the file was read as if only the first shape held it, and every type was refused. A solid still belongs to one

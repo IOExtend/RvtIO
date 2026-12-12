@@ -349,7 +349,7 @@ internal static class FamilyModelBuilder
                 int sketch = extrusion.Blend != null && index == 1 ? extrusion.Blend.TopSketchId : extrusion.SketchId;
                 // Two arcs make a circle, an arc and a line a segment of one.
                 bool arcs = loop.Any(key => extrusion.ProfileCurves.TryGetValue(key, out var curve)
-                    && _lines.TryGetValue(curve.LineId, out var line) && line.Arc != null);
+                    && _lines.TryGetValue(curve.LineId, out var line) && (line.Arc != null || line.Ellipse != null));
                 if (loop.Count < (arcs ? 2 : 3)) throw Unsupported($"profile of {extrusion.Id}");
                 // Every curve of the loop is a line of the sketch before any is looked at with the others (a circle of two arcs).
                 foreach (int key in loop)
@@ -359,9 +359,15 @@ internal static class FamilyModelBuilder
                 foreach (int key in loop)
                 {
                     var line = _lines[extrusion.ProfileCurves[key].LineId];
+                    // A blend joins the points of its arcs in order, which a part of an ellipse has no way of.
+                    if (line.Ellipse != null)
+                    {
+                        if (extrusion.Blend != null) throw Unsupported($"curve {line.Id}");
+                        CheckEllipse(line, axis);
+                    }
                     // An arc of no whole quarters ends where the relations put its ends on its circle; a blend joins the points of
                     // its arcs in order, which needs arcs of quarters, and a sweep takes a loaded profile without the ends.
-                    if (line.Arc != null && QuarterShape(line, axis) == null && extrusion.Blend == null && !records.LinesAreShape
+                    else if (line.Arc != null && QuarterShape(line, axis) == null && extrusion.Blend == null && !records.LinesAreShape
                         && TurnsAnyWay(line, axis))
                         _anyTurn.Add(line.Id);
                     else if (line.Arc != null)
@@ -624,6 +630,9 @@ internal static class FamilyModelBuilder
             // Only the arcs of a profile are carried round an arc.
             if (bent && (model.Extrusions[0].Arcs is not { } arcs || arcs.Any(loop => loop.Any(arc => arc == null))))
                 throw Unsupported($"profile of {sweep.Id} along an arc");
+            // Turning a profile about its path would swap the semi-axes of a part of an ellipse: no such family is laid.
+            if ((model.Extrusions[0].Arcs ?? []).Any(loop => loop.Any(arc => arc?.RadiusV != null)))
+                throw Unsupported($"ellipse in the profile of {sweep.Id}");
 
             var (cos, sin) = turned switch { 0 => (1, 0), 1 => (0, 1), 2 => (-1, 0), _ => (0, -1) };
             int toFirst = Math.Sign(loaded.PlaneX[first]), toSecond = Math.Sign(loaded.PlaneY[second]);
@@ -992,25 +1001,30 @@ internal static class FamilyModelBuilder
                         if (!TurnsAnyWay(line, normal)) throw Unsupported($"curve {line.Id}");
                         _anyTurn.Add(line.Id);
                     }
-                    if (line.Ellipse is { } ellipse)
-                    {
-                        if (EllipseShape(line, normal) == null) throw Unsupported($"curve {line.Id}");
-                        // The angles the sketch holds the ends at are those the curve stores; what else it holds is not known.
-                        foreach (var held in EllipseAngles(line))
-                            if (held.Parameter switch
-                            {
-                                2 => false,
-                                5 => !SameAngle(held.Angle, ellipse.StartAngle),
-                                6 => !SameAngle(held.Angle, ellipse.EndAngle),
-                                _ => true,
-                            })
-                                throw Unrecognized($"angle {held.Parameter} of curve {line.Id}");
-                        _ellipses.Add(line.Id);
-                    }
+                    if (line.Ellipse != null) CheckEllipse(line, normal);
                 }
                 if (OpenEndOfHalfDisc(loop, normal) is { } open) _unheldEnds.Add(open);
             }
             return (axis, normal);
+        }
+
+        /// <summary>An ellipse of a profile whose plane is square to <paramref name="normal"/> that the model knows (see
+        /// <see cref="EllipseShape"/>), and that the sketch holds at no angle but those it stores.</summary>
+        private void CheckEllipse(FamilySketchLine line, int normal)
+        {
+            var ellipse = line.Ellipse!;
+            if (EllipseShape(line, normal) == null) throw Unsupported($"curve {line.Id}");
+            // The angles the sketch holds the ends at are those the curve stores; what else it holds is not known.
+            foreach (var held in EllipseAngles(line))
+                if (held.Parameter switch
+                {
+                    2 => false,
+                    5 => !SameAngle(held.Angle, ellipse.StartAngle),
+                    6 => !SameAngle(held.Angle, ellipse.EndAngle),
+                    _ => true,
+                })
+                    throw Unrecognized($"angle {held.Parameter} of curve {line.Id}");
+            _ellipses.Add(line.Id);
         }
 
         /// <summary>The arc and its end that the sketch holds at no angle, in a profile that is one arc of half a circle and the
@@ -1594,7 +1608,8 @@ internal static class FamilyModelBuilder
         /// refused. That does not depend on the values.</summary>
         private static FamilyModel KeepLooseEllipses(FamilyModel model)
         {
-            var ellipses = model.Revolutions.SelectMany(revolution => revolution.Arcs ?? []).SelectMany(loop => loop)
+            var ellipses = model.Revolutions.SelectMany(revolution => revolution.Arcs ?? [])
+                .Concat(model.Extrusions.SelectMany(extrusion => extrusion.Arcs ?? [])).SelectMany(loop => loop)
                 .OfType<FamilyArcSegment>().Where(arc => arc.RadiusV != null)
                 .SelectMany(arc => new[] { arc.CenterU, arc.CenterV, arc.Radius, arc.RadiusV!.Value }).ToHashSet();
             if (ellipses.Count == 0) return model;
@@ -2649,14 +2664,26 @@ internal static class FamilyModelBuilder
                 {
                     var curve = extrusion.ProfileCurves[key];
                     var line = _lines[curve.LineId];
-                    if (line.Arc == null) return null;
+                    bool ellipse = _ellipses.Contains(line.Id);
+                    if (line.Arc == null && !ellipse) return null;
                     // The file stores a curved side as a row of flat faces, as many as its face tag has faces; an arc of a blend has
                     // facets of its own, which the faces of its side meet.
-                    int facets = (extrusion.Blend != null ? extrusion.Blend.ArcFacets?.GetValueOrDefault(key)
+                    int? recorded = extrusion.Blend != null ? extrusion.Blend.ArcFacets?.GetValueOrDefault(key)
                         : extrusion.FaceHistory.Where(face => face.Value is [3, var drawn] && drawn == key)
-                            .Select(face => extrusion.FaceFacets?.GetValueOrDefault(face.Key)).FirstOrDefault(count => count > 0))
-                        is > 0 and int stored ? stored : 3 * Quarters(line, axis);
-                    return Segment(line, axis, curve.Reversed, facets);
+                            .Select(face => extrusion.FaceFacets?.GetValueOrDefault(face.Key)).FirstOrDefault(count => count > 0);
+                    if (ellipse)
+                    {
+                        // As for a revolution: cut at equal steps of its angle, from the end that the loop runs it from.
+                        var shape = EllipseShape(line, axis)!;
+                        var (start, way) = curve.Reversed ? (shape.EndDirection, -shape.Way) : (shape.StartDirection, shape.Way);
+                        return new FamilyArcSegment(Variable(Centre(line, (axis + 1) % 3)), Variable(Centre(line, (axis + 2) % 3)),
+                            Variable(SemiAxis(line, (axis + 1) % 3)), way, Quarter(start), shape.Quarters,
+                            recorded is > 0 and int cut ? cut : 3 * shape.Quarters)
+                        {
+                            RadiusV = Variable(SemiAxis(line, (axis + 2) % 3)),
+                        };
+                    }
+                    return Segment(line, axis, curve.Reversed, recorded is > 0 and int stored ? stored : 3 * Quarters(line, axis));
                 }
                 IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs = !extrusion.Loops.Any(loop => loop.Any(key => Arc(key) != null))
                     ? null : [.. extrusion.Loops.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(Arc)])];
