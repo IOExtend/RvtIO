@@ -8,6 +8,12 @@ API between minor releases.
 
 ### Added
 
+- The types of a family whose sweep has a profile of a loaded profile family with a formula that a parameter of the host could
+  change are no longer all refused: the profile is held as the saved type gives it, as the offsets and the turn of a profile that
+  parameters give already were. A type that gives the parameters the host drives into the profile the numbers the saved type
+  gives them is computed, with the profile as stored; any other type is refused (`unsupported-construct`, "formula of the profile
+  of N") whether or not it shows the sweep. The formulas of the profile family are not calculated. The refusal is written for each
+  type by C#, so the page needs no formula. This was not run against Revit.
 - The types of a family whose profile has an arc of any turn with no radius label and no centre placed by a relation, but with
   an end the sketch holds at its angle, are computed where the relations place the ends of the arc: with both ends held the
   circle is the one the ends and their angles make, and with one end held it is the circle through the two ends that has the

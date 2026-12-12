@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using RvtIO.Families;
 using RvtIO.Model;
 using Xunit;
@@ -290,21 +291,41 @@ public class FamilyLoadedProfileTests
         AssertRefused(Swept(profile), "unsupported-construct", "plane 2 of instance 60 measured by 62");
     }
 
+    // A formula that the host could change is not calculated: the profile is what the saved type gives, in every type that gives
+    // the parameters the host drives what the saved one does, and any other type is refused.
     [Theory]
     [InlineData(Inside)]     // the host drives what a formula of the profile gives
     [InlineData(Thickness)] // a formula that may follow what the host drives
-    public void AFormulaOfTheProfileThatTheHostCouldChangeIsNotComputed(long driven)
+    public void AFormulaOfTheProfileThatTheHostCouldChangeHoldsTheProfileAsSaved(long formula)
     {
-        var profile = Rectangle();
-        profile = profile with { Records = profile.Records with { FormulaParameterIds = new HashSet<long> { driven } } };
+        var plain = Swept(Rectangle());
+        var records = Swept(Rectangle() with
+        {
+            Records = Rectangle().Records with { FormulaParameterIds = new HashSet<long> { formula } },
+        });
 
-        AssertRefused(Swept(profile), "unsupported-construct", "formula");
+        var model = Built(records);
+
+        AssertSameFaces(Faces(plain, (Width, 3), (Height, 4), (Depth, 0.2)), Faces(records, (Width, 3), (Height, 4), (Depth, 0.2)));
+        var held = Assert.Single(model.HeldPlanes);
+        Assert.Equal(Sweep, held.ElementId);
+        Assert.Equal([Depth], held.Inputs);
+        Assert.Equal("formula of the profile of 50", held.Detail);
+        var prepared = new FamilyPreparation(model, null, [], null)
+        {
+            SavedValues = new Dictionary<long, double> { [Depth] = 0.2, [Width] = 3 },
+        };
+        Assert.Null(prepared.MovedPlane(new Dictionary<long, double> { [Depth] = 0.2, [Width] = 5 }));
+        var moved = prepared.MovedPlane(new Dictionary<long, double> { [Depth] = 0.3, [Width] = 3 });
+        Assert.Equal(("unsupported-construct", "formula of the profile of 50"), (moved?.Code, moved?.Detail));
+        // A type that gives the parameter no number is no type that gives it the saved one.
+        Assert.NotNull(prepared.MovedPlane(new Dictionary<long, double> { [Width] = 3 }));
     }
 
     // Two parameters of the profile that the host drives, and a formula that gives one of them: which value Revit keeps for
-    // what they share is not known.
+    // what they share is not known, so a type is the saved one when the host gives both what the saved type does.
     [Fact]
-    public void AFormulaForOneOfSeveralParametersTheHostDrivesIsNotComputed()
+    public void AFormulaForOneOfSeveralParametersTheHostDrivesHoldsTheProfileAsSaved()
     {
         var rectangle = Rectangle();
         var both = rectangle with
@@ -313,7 +334,64 @@ public class FamilyLoadedProfileTests
             Records = rectangle.Records with { FormulaParameterIds = new HashSet<long> { Inside } },
         };
 
-        AssertRefused(Swept(both), "unsupported-construct", "formula");
+        var held = Assert.Single(Built(Swept(both)).HeldPlanes);
+
+        Assert.Equal([.. new[] { Depth, Height }.Order()], held.Inputs);
+        Assert.Equal("formula of the profile of 50", held.Detail);
+    }
+
+    // A page is told which types the profile is held for: C# writes the refusal of each type that gives the host's parameters other
+    // numbers than the saved one, and the page needs no formula.
+    [Fact]
+    public void ATypeThatMovesTheInputsOfAHeldProfileIsWrittenRefused()
+    {
+        var rectangle = Rectangle();
+        var records = Swept(rectangle with { Records = rectangle.Records with { FormulaParameterIds = new HashSet<long> { Thickness } } });
+        var model = Built(records);
+        var prepared = new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [Sweep], null)
+        {
+            SavedValues = new Dictionary<long, double> { [Width] = 3, [Height] = 4, [Depth] = 0.2 },
+        };
+        IReadOnlyDictionary<long, double> Type(double depth) =>
+            new Dictionary<long, double> { [Width] = 3, [Height] = 4, [Depth] = depth };
+
+        var (data, _) = FamilyTypeProgram.Describe(prepared, records, [Type(0.2), Type(0.3)], _ => 0, _ => false, 1, 0);
+
+        var types = JsonNode.Parse(data)!["types"]!.AsArray();
+        Assert.Null(types[0]!["refusal"]);
+        Assert.Equal("unsupported-construct", types[1]!["refusal"]!["code"]!.GetValue<string>());
+        Assert.Equal("formula of the profile of 50", types[1]!["refusal"]!["detail"]!.GetValue<string>());
+    }
+
+    // The same sweep, with the offsets of the profile that parameters give: one place held as saved, the inputs of both.
+    [Fact]
+    public void AFormulaOfTheProfileAndAnOffsetOfItAreHeldTogether()
+    {
+        var rectangle = Rectangle();
+        var records = Swept(rectangle with { Records = rectangle.Records with { FormulaParameterIds = new HashSet<long> { Thickness } } });
+        records = records with
+        {
+            Associations = [.. records.Associations, new(Sweep, (long)BuiltIns.BuiltInParameter.PROFILE_OFFSET_X, 301)],
+        };
+
+        var held = Assert.Single(Built(records).HeldPlanes);
+
+        Assert.Equal([.. new long[] { Depth, 301 }.Order()], held.Inputs);
+        // The offset parameter and the formula are one hold, and its refusal names the sweep.
+        Assert.Equal("profile of sweep 50", held.Detail);
+    }
+
+    // A sweep whose profile has no formula that matters holds nothing as saved.
+    [Fact]
+    public void AProfileWithoutAFormulaThatMattersIsHeldNowhere()
+    {
+        Assert.Empty(Built(Swept(Rectangle())).HeldPlanes);
+        var circle = Circle();
+        var round = Swept(circle with { Records = circle.Records with { FormulaParameterIds = new HashSet<long> { Inside } } });
+        Assert.Empty(Built(round).HeldPlanes);
+        var free = Rectangle() with { Parameters = new Dictionary<long, long>() };
+        free = free with { Records = free.Records with { FormulaParameterIds = new HashSet<long> { Thickness } } };
+        Assert.Empty(Built(Swept(free)).HeldPlanes);
     }
 
     [Fact]

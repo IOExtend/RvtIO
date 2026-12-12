@@ -617,13 +617,14 @@ internal static class FamilyModelBuilder
             if (model.HeldPlanes is [var held, ..]) throw Unsupported(held.Detail);
             // A formula of the family is not computed. What the host drives is what the host gives, whatever formula the family has
             // for it (its other parameters follow); a length the host does not drive may follow what it drives, and of several it
-            // drives a formula may tie one to another.
+            // drives a formula may tie one to another. Then the profile is what the saved type gives, as the file stores it, in every
+            // type that gives the parameters the host drives what the saved one does (see FamilyHeldPlane).
             var lengths = model.Equations.Select(e => e.ParameterId).OfType<long>().ToList();
             var formulas = loaded.Records.FormulaParameterIds;
             if (loaded.Parameters.Count > 0
                     && (!lengths.All(loaded.Parameters.ContainsKey) && lengths.Concat(loaded.Parameters.Keys).Any(formulas.Contains)
                         || loaded.Parameters.Count > 1 && loaded.Parameters.Keys.Any(formulas.Contains)))
-                throw Unsupported($"formula of the profile of {sweep.Id}");
+                _heldPlanes[sweep.Id] = new(sweep.Id, [.. loaded.Parameters.Values.Distinct().Order()], $"formula of the profile of {sweep.Id}");
             var solved = FamilySolver.Solve(model, loaded.Values);
             if (solved.Positions is not { } positions) throw Failed(solved.Refusal!);
             if (FamilyContourChecks.Check(model, positions, loaded.Values) is { } broken) throw Failed(broken);

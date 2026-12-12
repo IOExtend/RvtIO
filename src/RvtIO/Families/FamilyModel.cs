@@ -243,8 +243,9 @@ internal sealed record FamilyStay(IReadOnlyList<int> Variables, int ElementId);
 /// <c>Inputs</c>, the parameters of the host that the instance and its symbols follow, the type of the instance among them. A
 /// type that gives one of them another number, or none, is refused with <c>Detail</c>, whether or not it shows the instance.
 /// The offsets, the turn and the mirror of the profile of a sweep that parameters give are held so too: as the file stores them,
-/// in every type that gives those parameters, the <c>Inputs</c> of the sweep, what the saved type does. <c>ElementId</c> is the
-/// instance or the sweep.
+/// in every type that gives those parameters, the <c>Inputs</c> of the sweep, what the saved type does. So is the profile of a
+/// loaded profile family whose formulas the host could change (they are not calculated): its <c>Inputs</c> are the parameters
+/// of the host that drive it. <c>ElementId</c> is the instance or the sweep.
 /// </summary>
 internal sealed record FamilyHeldPlane(int ElementId, IReadOnlyList<long> Inputs, string Detail);
 
