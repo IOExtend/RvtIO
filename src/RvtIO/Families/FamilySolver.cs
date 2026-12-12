@@ -66,14 +66,34 @@ internal static class FamilySolver
             Hold(Reduce(row));
         }
         // Places the ends of arcs whose circle is known and that the relations leave free on one coordinate, or on both when the
-        // sketch holds them at their angle, as long as that places more: what an end places follows it.
-        FamilySolution? PlaceArcEnds()
+        // sketch holds them at their angle, as long as that places more: what an end places follows it. When the relations leave
+        // the radius of an arc free, and place both its ends, one of them held at its angle, the circle is the one through them
+        // that has that direction at the held end: from the centre c = held − r·(cos, sin) and |other − c| = r, so that
+        // r = −|d|² / (2·d·(cos, sin)) for d = other − held. It is looked for only once the weak relations have held what they
+        // can, as they may place the radius themselves.
+        FamilySolution? PlaceArcEnds(bool throughEnds)
         {
             for (bool placed = true; placed;)
             {
                 placed = false;
                 foreach (var end in model.ArcEnds)
                 {
+                    if (throughEnds && end.Angle is double held && !Determined(end.Radius) && Determined(end.U) && Determined(end.V)
+                        && model.ArcEnds.Where(other => other.Angle == null && other.Radius == end.Radius
+                            && other.SourceElementId == end.SourceElementId).Select(other => (FamilyArcEnd?)other).FirstOrDefault() is { } free
+                        && Determined(free.U) && Determined(free.V))
+                    {
+                        double dU = Value(free.U) - Value(end.U), dV = Value(free.V) - Value(end.V);
+                        double along = dU * Math.Cos(held) + dV * Math.Sin(held);
+                        if (Math.Abs(along) > Tolerance)
+                        {
+                            // Below zero where the circle lies behind the held end: the end that is free is then not on it, as the
+                            // check of the ends below finds.
+                            Place(end.Radius, -(dU * dU + dV * dV) / (2 * along));
+                            placed = true;
+                            continue;
+                        }
+                    }
                     if (!Determined(end.CenterU) || !Determined(end.CenterV) || !Determined(end.Radius)) continue;
                     var (knowsU, knowsV) = (Determined(end.U), Determined(end.V));
                     if (knowsU && knowsV || end.Angle == null && !knowsU && !knowsV) continue;
@@ -106,11 +126,11 @@ internal static class FamilySolver
 
         var all = Enumerable.Range(0, model.Equations.Count).ToList();
         foreach (int e in all.Where(e => !model.Equations[e].IsWeak)) Hold(Reduced(e));
-        if (PlaceArcEnds() is { } strongMiss) return strongMiss;
+        if (PlaceArcEnds(false) is { } strongMiss) return strongMiss;
         // A weak equation about nothing the strong ones leave free yields to them. The others must all hold together.
         var yielding = all.Where(e => model.Equations[e].IsWeak && Reduced(e).Coefficients.Count == 0).ToHashSet();
         foreach (int e in all.Where(e => model.Equations[e].IsWeak && !yielding.Contains(e))) Hold(Reduced(e));
-        if (PlaceArcEnds() is { } weakMiss) return weakMiss;
+        if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
         var undetermined = model.Extrusions.Where(extrusion => !UsedBy(extrusion).All(Determined))
             .Select(extrusion => (long)extrusion.ElementId)
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))

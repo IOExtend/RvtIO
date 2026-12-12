@@ -7,7 +7,7 @@ namespace RvtIO.Tests.Families;
 
 public class FamilyArcTests
 {
-    private const long Width = 100, Height = 101, Diameter = 102, Radius = 103;
+    private const long Width = 100, Height = 101, Diameter = 102, Radius = 103, Reach = 104, Front = 105;
 
     private static FamilyModel Model(FamilyRecords records)
     {
@@ -715,6 +715,155 @@ public class FamilyArcTests
 
     private static Dictionary<long, double> BulgedValues(double radius) => new() { [Width] = 3, [Height] = 2, [Radius] = radius };
 
+    // The sketch holds both ends of the arc at their angles, and the front and the back put them 1 apart across the centre plane:
+    // that fixes the radius, and the distance of the back end from the centre plane then fixes the centre, though nothing labels
+    // the radius or places the centre. A circle the ends hold is a circle, whatever relations the arc is given besides.
+    [Fact]
+    public void AnArcOfAnyTurnWhoseEndsAreHeldAtTheirAnglesTakesItsCentreAndRadiusFromThem()
+    {
+        double saved = Math.Sqrt(1.6 * 1.6 - 0.25), half = Math.Asin(0.5 / 1.6);
+        foreach (double reach in new[] { saved, 2 })
+        {
+            var (model, positions) = Solve(SyntheticArcs.HeldBulgedLeaf(), (Reach, reach));
+
+            var arc = model.Extrusions[0].Arcs![0][1]!.Value;
+            Assert.Equal(1.6, positions[arc.Radius], 1e-8);
+            Assert.Equal(reach - 1.6 * Math.Cos(half), positions[arc.CenterU], 1e-8);
+            Assert.Equal(0, positions[arc.CenterV], 1e-8);
+            var (front, back) = (Corner(model, positions, 0, 1), Corner(model, positions, 0, 2));
+            Assert.Equal(reach, front.U, 7);
+            Assert.Equal(-0.5, front.V, 7);
+            Assert.Equal(reach, back.U, 7);
+            Assert.Equal(0.5, back.V, 7);
+        }
+    }
+
+    [Fact]
+    public void AnArcOfAnyTurnHeldAtItsAnglesHasTheShapeTheFileStores()
+    {
+        var model = Model(SyntheticArcs.HeldBulgedLeaf());
+        var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Reach] = Math.Sqrt(1.6 * 1.6 - 0.25) };
+
+        Assert.Null(FamilySavedState.Check(model, values, (_, _) => 40, new Dictionary<int, IReadOnlyList<GeoFace>>
+        {
+            [50] = FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)], _ => 40),
+        }));
+    }
+
+    // The sketch holds only one end of the arc at its angle, and the relations place both ends: the circle is the one through them
+    // whose radius at the held end points the held way, whatever distances the types give the ends.
+    [Theory]
+    [InlineData(1.5712, 1.4386)]
+    [InlineData(2, 1.8)]
+    [InlineData(0.4, 0.3)]
+    public void AnArcOfAnyTurnWithOneEndHeldAtItsAngleIsTheCircleThroughItsEnds(double back, double front)
+    {
+        double saved = Math.Asin((0.5 - 0.2) / 1.6);
+        var (model, positions) = Solve(SyntheticArcs.OneHeldBulgedLeaf(), (Reach, back), (Front, front));
+
+        var arc = model.Extrusions[0].Arcs![0][1]!.Value;
+        double radius = positions[arc.Radius], centreU = positions[arc.CenterU], centreV = positions[arc.CenterV];
+        Assert.True(radius > 0);
+        // The back end is the held one: its direction from the centre is the saved one, and the front end is on the circle.
+        Assert.Equal(back - centreU, radius * Math.Cos(saved), 1e-8);
+        Assert.Equal(0.5 - centreV, radius * Math.Sin(saved), 1e-8);
+        Assert.Equal(radius, Math.Sqrt(Math.Pow(front - centreU, 2) + Math.Pow(-0.5 - centreV, 2)), 1e-8);
+    }
+
+    // A radius that an unlocked, unlabelled dimension holds is placed before the ends are looked at, as it was before the circle
+    // through them was: the ends then have to lie on it, and a type that moves them off it is refused.
+    [Fact]
+    public void AnArcOfAnyTurnWithOneEndHeldAtItsAngleKeepsTheRadiusAnUnlockedDimensionHolds()
+    {
+        var model = Model(SyntheticArcs.OneHeldBulgedLeaf(unlockedRadius: true));
+        Dictionary<long, double> Type(double back, double front) =>
+            new() { [Width] = 3, [Height] = 2, [Reach] = back, [Front] = front };
+        // The ends as saved, on the circle of the radius 1.6 about (0, 0.2), and ends that a type moves off it.
+        double saved = Math.Asin((0.5 - 0.2) / 1.6), savedFront = Math.Asin((-0.5 - 0.2) / 1.6);
+
+        Assert.Null(FamilySolver.Solve(model, Type(1.6 * Math.Cos(saved), 1.6 * Math.Cos(savedFront))).Refusal);
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, Type(2, 1.8)).Refusal?.Code);
+    }
+
+    // With both ends held and one of them placed by nothing, the circle has no radius to be found from the ends: no end of the arc is
+    // left free for the circle to pass through, and none is invented.
+    [Fact]
+    public void AnArcOfAnyTurnWithBothEndsHeldAndOneEndPlacedByNothingStaysUndetermined()
+    {
+        var model = Model(SyntheticArcs.FreeBackEndLeaf());
+        var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Reach] = Math.Sqrt(1.6 * 1.6 - 0.25) };
+
+        Assert.Equal("underdetermined", FamilySolver.Solve(model, values).Refusal?.Code);
+    }
+
+    // The two angles of an arc symmetric about an axis are the same up to the last bit of their cosines, and the two relations
+    // they make for ends on one vertical line are one: the ends and their angles still give the radius, not one of nothing.
+    [Fact]
+    public void AnArcOfAnyTurnWhoseEndAnglesDifferInTheLastBitStillHasTheCircleItsEndsMake()
+    {
+        var (model, positions) = Solve(SyntheticArcs.UnevenAnglesLeaf(), (Reach, 2));
+
+        var arc = model.Extrusions[0].Arcs![0][1]!.Value;
+        Assert.Equal(1.6, positions[arc.Radius], 8);
+        Assert.Equal(2 - Math.Sqrt(1.6 * 1.6 - 0.25), positions[arc.CenterU], 8);
+    }
+
+    // An end held along an axis has no share of the radius across it, not the rounding of a cosine: the centre that another
+    // relation places there leaves the radius to the circle through the ends, which the radius of 2 is when the front end is
+    // 0.2679 from the left plane and the chord is as long as 1 / sin(30°) allows, and follows that distance (dx² + 1) / (2·dx).
+    [Theory]
+    [InlineData(0.2679491924311228, 2)]
+    [InlineData(0.5, 1.25)]
+    [InlineData(1, 1)]
+    public void AnArcOfAnyTurnHeldAlongAnAxisTakesItsRadiusFromTheEndsAlone(double distance, double radius)
+    {
+        var (model, positions) = Solve(SyntheticArcs.LeftArcLeaf(), (Front, distance));
+
+        var arc = model.Extrusions[0].Arcs![0][3]!.Value;
+        Assert.Equal(radius, positions[arc.Radius], 8);
+        Assert.Equal(-1.5 + radius, positions[arc.CenterU], 8);
+        Assert.Equal(0.5, positions[arc.CenterV], 8);
+    }
+
+    // A chord square to the held direction lies along the tangent at the held end: no circle through both ends has that direction
+    // there, and none is guessed.
+    [Fact]
+    public void AnArcOfAnyTurnWithOneEndHeldAtItsAngleHasNoCircleWhenTheChordIsSquareToIt()
+    {
+        var model = Model(SyntheticArcs.OneHeldBulgedLeaf());
+        double angle = Math.Asin((0.5 - 0.2) / 1.6);
+        // The ends are 1 apart along Y; the chord is square to the direction (cos, sin) where it is 1 / tan(angle) along X.
+        var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Reach] = 1, [Front] = 1 + Math.Sin(angle) / Math.Cos(angle) };
+
+        Assert.Equal("underdetermined", FamilySolver.Solve(model, values).Refusal?.Code);
+    }
+
+    // An arc turns the one way from its held end: the ends of a type that put the circle behind it have no circle.
+    [Fact]
+    public void AnArcOfAnyTurnWithOneEndHeldAtItsAngleRefusesEndsWhoseCircleLiesBehindIt()
+    {
+        var model = Model(SyntheticArcs.OneHeldBulgedLeaf());
+        var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Reach] = 0.4, [Front] = 2.5 };
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, values).Refusal?.Code);
+    }
+
+    // A radius the ends do not hold is one the arc cannot have: the circle the held ends make is the only one.
+    [Theory]
+    [InlineData(1.6, null)]
+    [InlineData(1.3, "inconsistent")]
+    public void AnArcOfAnyTurnHeldAtItsAnglesRefusesARadiusItsEndsDoNotHold(double radius, string? code)
+    {
+        var records = SyntheticArcs.BulgedLeaf() with
+        {
+            Constraints = [.. SyntheticArcs.BulgedLeaf().Constraints, new(40, "VarSketchArcEndAngleConstrObj")],
+            ArcEndAngles = [new(40, 42, 0), new(40, 42, 1)],
+        };
+        var model = Model(records);
+
+        Assert.Equal(code, FamilySolver.Solve(model, BulgedValues(radius)).Refusal?.Code);
+    }
+
     // Shown, it is cut as finely as a circle of so many facets would be, never more coarsely than the file cuts it.
     [Theory]
     [InlineData(36, 6)]
@@ -1065,6 +1214,115 @@ internal static class SyntheticArcs
             Extrusions = [leaf.Extrusions[0] with { FaceFacets = new Dictionary<int, int> { [3] = 4 } }],
             Referrers = [.. leaf.Referrers, new FamilyReferrer(radial.Id, "RadialDim", "ArcRef.GeomRef.m_elemId", 42)],
             RadialDimensions = [radial],
+        };
+    }
+
+    /// <summary><see cref="BulgedLeaf"/> whose arc 42 has neither a radius nor a centre on the planes, as it has in a profile drawn
+    /// freehand: the sketch holds both its ends at their angles. The front and the back hold the ends at Y = ±0.5, and the parameter
+    /// 104 holds the back end that far from the centre plane along X (1.5199 as saved).</summary>
+    public static FamilyRecords HeldBulgedLeaf()
+    {
+        var bulged = BulgedLeaf();
+        return bulged with
+        {
+            Dimensions =
+            [
+                .. bulged.Dimensions.Where(dimension => dimension.Id is not (35 or 36)),
+                SyntheticFamily.Linear(37, 0, 8, [(1, 0, -1), (42, 0, 1)], [0], [104], [Math.Sqrt(1.6 * 1.6 - 0.25)]),
+            ],
+            Constraints = [.. bulged.Constraints, new(40, "VarSketchArcEndAngleConstrObj")],
+            Referrers = [.. bulged.Referrers.Where(referrer => referrer.ClassName != "RadialDim")],
+            RadialDimensions = [],
+            ArcEndAngles = EndAngles(42),
+        };
+    }
+
+    /// <summary><see cref="HeldBulgedLeaf"/> whose back end is placed by nothing: the parameter 104 holds the front end, and only the
+    /// arc ties the back end to the circle, which has no radius of its own.</summary>
+    public static FamilyRecords FreeBackEndLeaf()
+    {
+        var held = HeldBulgedLeaf();
+        return held with
+        {
+            Dimensions =
+            [
+                .. held.Dimensions.Where(dimension => dimension.Id is not (32 or 37)),
+                SyntheticFamily.Linear(38, 0, 8, [(1, 0, -1), (41, 0, 1)], [0], [104], [Math.Sqrt(1.6 * 1.6 - 0.25)]),
+            ],
+        };
+    }
+
+    /// <summary><see cref="HeldBulgedLeaf"/> with the arc written from the other side of the turn (2π below its end, as a file may
+    /// store it), so that the cosines of its two end angles, equal in mathematics, differ in the last bit, and with the front end
+    /// held at the same distance as the back one: both ends are on one vertical line.</summary>
+    public static FamilyRecords UnevenAnglesLeaf()
+    {
+        const double radius = 1.6;
+        double half = Math.Asin(0.5 / radius), reach = Math.Sqrt(radius * radius - 0.25);
+        var held = HeldBulgedLeaf();
+        return held with
+        {
+            Lines = [.. held.Lines.Select(line => line.Id == 42 ? Arc(42, 40, [0, 0, 0], radius, 2 * Math.PI - half, 2 * Math.PI + half) : line)],
+            Dimensions = [.. held.Dimensions.Where(dimension => dimension.Id == 37), SyntheticFamily.Linear(38, 0, 8, [(1, 0, -1), (41, 0, 1)], [0], [104], [reach]), .. held.Dimensions.Where(dimension => dimension.Id != 37)],
+        };
+    }
+
+    /// <summary><see cref="HeldBulgedLeaf"/> about (0, 0.2) with the radius 1.6, whose sketch holds only the back end of the arc at
+    /// its angle: the other end is where the front line meets the circle, and the parameter 105 holds the front end that far
+    /// from the centre plane along X, as 104 holds the back end. With <paramref name="unlockedRadius"/> an unlocked, unlabelled
+    /// radial dimension shows the radius, and holds it where the other relations leave it free.</summary>
+    public static FamilyRecords OneHeldBulgedLeaf(bool unlockedRadius = false)
+    {
+        const double radius = 1.6, y = 0.2;
+        double front = Math.Asin((-0.5 - y) / radius), back = Math.Asin((0.5 - y) / radius);
+        double[] frontEnd = [radius * Math.Cos(front), -0.5, 0], backEnd = [radius * Math.Cos(back), 0.5, 0];
+        var held = HeldBulgedLeaf();
+        var radial = new FamilyRadialDimension(62, new(42, 0, -1), -1, radius, 12, 0, false, 0);
+        return held with
+        {
+            Referrers = unlockedRadius
+                ? [.. held.Referrers, new FamilyReferrer(radial.Id, "RadialDim", "ArcRef.GeomRef.m_elemId", 42)] : held.Referrers,
+            RadialDimensions = unlockedRadius ? [radial] : [],
+            Lines =
+            [
+                Line(41, [-1.5, -0.5, 0], frontEnd), Arc(42, 40, [0, y, 0], radius, front, back),
+                Line(43, backEnd, [-1.5, 0.5, 0]), Line(44, [-1.5, 0.5, 0], [-1.5, -0.5, 0]),
+            ],
+            Dimensions =
+            [
+                .. held.Dimensions.Where(dimension => dimension.Id != 37),
+                SyntheticFamily.Linear(37, 0, 8, [(1, 0, -1), (42, 0, 1)], [0], [104], [backEnd[0]]),
+                SyntheticFamily.Linear(38, 0, 8, [(1, 0, -1), (41, 0, 1)], [0], [105], [frontEnd[0]]),
+            ],
+            ArcEndAngles = [new(40, 42, 1)],
+        };
+    }
+
+    /// <summary>The box of <see cref="SyntheticFamily.Leaf"/> whose left side 44 is an arc of the radius 2 about (0.5, 0.5), from the
+    /// back left corner at the leftmost point of its circle (the angle π, which the sketch holds, as the other end it leaves
+    /// free) to the front line, whose start the parameter 105 holds that far from the left plane along X (0.2679 as saved). The
+    /// centre is on the back plane, as the end it holds is: the centre is placed across the held direction by it alone.</summary>
+    public static FamilyRecords LeftArcLeaf()
+    {
+        const double radius = 2;
+        double sweep = Math.Asin(1 / radius), front = 0.5 + radius * Math.Cos(Math.PI + sweep);
+        var leaf = SyntheticFamily.Leaf();
+        return leaf with
+        {
+            Lines =
+            [
+                Line(41, [front, -0.5, 0], [1.5, -0.5, 0]), .. leaf.Lines.Where(line => line.Id is 42 or 43),
+                Arc(44, 40, [0.5, 0.5, 0], radius, Math.PI, Math.PI + sweep),
+            ],
+            Dimensions =
+            [
+                .. leaf.Dimensions.Where(dimension => dimension.Id != 33),
+                SyntheticFamily.Alignment(33, 0, (2, 0, -1), (44, 0, 0)), SyntheticFamily.Alignment(35, 1, (6, 0, -1), (44, 1, -1)),
+                SyntheticFamily.Linear(36, 0, 8, [(2, 0, -1), (41, 0, 0)], [0], [105], [front + 1.5]),
+            ],
+            Constraints = [.. leaf.Constraints, new(40, "VarSketchArcEndAngleConstrObj")],
+            Extrusions = [leaf.Extrusions[0] with { FaceFacets = new Dictionary<int, int> { [5] = 4 } }],
+            ArcEndAngles = [new(40, 44, 0)],
         };
     }
 

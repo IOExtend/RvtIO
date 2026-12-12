@@ -1710,8 +1710,23 @@ internal static class FamilyModelBuilder
                         var (_, start, finish) = AnyTurn(line, axis);
                         var held = HeldEnds(line);
                         foreach (var (end, angle) in new[] { (0, start), (1, finish) })
+                        {
                             _arcEnds.Add((Slot(line, end, (axis + 1) % 3), Slot(line, end, (axis + 2) % 3), Centre(line, (axis + 1) % 3),
                                 Centre(line, (axis + 2) % 3), Radius(line), held[end] ? angle : null, line.Id));
+                            // An end held at its angle is the centre plus the radius along that direction, whichever of the three the
+                            // other relations place first: two held ends, or one with the radius, give the circle from the ends.
+                            if (!held[end]) continue;
+                            foreach (var (component, along) in new[] { ((axis + 1) % 3, Math.Cos(angle)), ((axis + 2) % 3, Math.Sin(angle)) })
+                            {
+                                List<(int Node, double Coefficient)> terms = [(Slot(line, end, component), 1), (Centre(line, component), -1)];
+                                // The share of the radius on the grid of a direction: two ends whose angles are the same up to rounding take
+                                // the same number, which exact elimination would take for two relations a bit apart (the radius nothing),
+                                // and an end on an axis through the centre has none, not one of rounding.
+                                double share = Math.Round(along * DirectionGrid) / DirectionGrid;
+                                if (share != 0) terms.Add((Radius(line), -share));
+                                _equations.Add(new(terms, null, 1, 0, line.Id, false));
+                            }
+                        }
                         continue;
                     }
                     var shape = Shape(line, axis);

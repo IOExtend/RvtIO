@@ -145,11 +145,30 @@
     const place = (variable, value) => hold(reduce({ coefficients: new Map([[variable, fraction(1n, 1n)]]), right: value }));
     const arcEnds = model.arcEnds ?? [];
     // Places the ends of arcs whose circle is known and that the relations leave free on one coordinate, or on both when the
-    // sketch holds them at their angle, as long as that places more: what an end places follows it.
-    const placeArcEnds = () => {
+    // sketch holds them at their angle, as long as that places more: what an end places follows it. When the relations leave
+    // the radius of an arc free, and place both its ends, one of them held at its angle, the circle is the one through them
+    // that has that direction at the held end: from the centre c = held - r*(cos, sin) and |other - c| = r, so that
+    // r = -|d|^2 / (2*d*(cos, sin)) for d = other - held. It is looked for only once the weak relations have held what they
+    // can, as they may place the radius themselves.
+    const placeArcEnds = (throughEnds) => {
       for (let placed = true; placed;) {
         placed = false;
         for (const [u, v, centreU, centreV, radiusOf, angle, source] of arcEnds) {
+          if (throughEnds && angle !== null && !determined(radiusOf) && determined(u) && determined(v)) {
+            const free = arcEnds.find((other) => other[5] === null && other[4] === radiusOf && other[6] === source);
+            if (free !== undefined && determined(free[0]) && determined(free[1])) {
+              const dU = valueOf(free[0]) - valueOf(u);
+              const dV = valueOf(free[1]) - valueOf(v);
+              const along = dU * Math.cos(angle) + dV * Math.sin(angle);
+              if (Math.abs(along) > TOLERANCE) {
+                // Below zero where the circle lies behind the held end: the end that is free is then not on it, as the check of the
+                // ends below finds.
+                place(radiusOf, -(dU * dU + dV * dV) / (2 * along));
+                placed = true;
+                continue;
+              }
+            }
+          }
           if (!determined(centreU) || !determined(centreV) || !determined(radiusOf)) continue;
           const knowsU = determined(u);
           const knowsV = determined(v);
@@ -178,12 +197,12 @@
 
     const all = model.equations.map((_, e) => e);
     for (const e of all) if (!model.equations[e].weak) hold(reduced(e));
-    const strongMiss = placeArcEnds();
+    const strongMiss = placeArcEnds(false);
     if (strongMiss !== null) return strongMiss;
     // A weak equation about nothing the strong ones leave free yields to them. The others must all hold together.
     const yielding = new Set(all.filter((e) => model.equations[e].weak && reduced(e).coefficients.size === 0));
     for (const e of all) if (model.equations[e].weak && !yielding.has(e)) hold(reduced(e));
-    const weakMiss = placeArcEnds();
+    const weakMiss = placeArcEnds(true);
     if (weakMiss !== null) return weakMiss;
     const undetermined = [
       ...model.extrusions.filter((extrusion) => !usedByExtrusion(extrusion).every(determined)),

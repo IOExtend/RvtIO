@@ -311,6 +311,43 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "", "inconsistent", "degenerate-geometry"], turned);
     }
 
+    // An arc of any turn the sketch holds at one end or both, with no radius and no centre of their own: with both ends held the
+    // circle is the one they make, and with one held it is the one through the two ends that has the held direction at it, which
+    // is no circle once the ends lie behind it.
+    [SkippableFact]
+    public void ArcsOfAnyTurnHeldAtTheirAnglesAreComputedAsInCSharp()
+    {
+        const long reach = 104, front = 105;
+        var both = AssertSame(Prepared(Model(SyntheticArcs.HeldBulgedLeaf())), [(reach, 1.5199), (Width, 3), (Height, 2)],
+            [(reach, 2), (Width, 3), (Height, 2)], [(reach, 0.5), (Width, 3), (Height, 2)]);
+        var one = AssertSame(Prepared(Model(SyntheticArcs.OneHeldBulgedLeaf())), [(Width, 3), (Height, 2), (reach, 1.5712), (front, 1.4386)],
+            [(Width, 3), (Height, 2), (reach, 2), (front, 1.8)], [(Width, 3), (Height, 2), (reach, 0.4), (front, 2.5)],
+            [(Width, 3), (Height, 2), (reach, 0.4), (front, 0.3)]);
+        // A radius an unlocked dimension holds is placed before the ends are looked at, and a chord square to the held direction has
+        // no circle.
+        double saved = Math.Asin((0.5 - 0.2) / 1.6);
+        var unlocked = AssertSame(Prepared(Model(SyntheticArcs.OneHeldBulgedLeaf(unlockedRadius: true))),
+            [(Width, 3), (Height, 2), (reach, 1.6 * Math.Cos(saved)), (front, 1.6 * Math.Cos(Math.Asin(-0.7 / 1.6)))],
+            [(Width, 3), (Height, 2), (reach, 2), (front, 1.8)]);
+        var square = AssertSame(Prepared(Model(SyntheticArcs.OneHeldBulgedLeaf())),
+            [(Width, 3), (Height, 2), (reach, 1), (front, 1 + Math.Tan(saved))]);
+        // Both ends held and one placed by nothing: no end is left free for the circle to pass through, and none is invented. Angles
+        // equal up to the last bit, and an end on an axis through the centre, give the same circle.
+        var placedByNothing = AssertSame(Prepared(Model(SyntheticArcs.FreeBackEndLeaf())),
+            [(Width, 3), (Height, 2), (reach, Math.Sqrt(1.6 * 1.6 - 0.25))]);
+        var uneven = AssertSame(Prepared(Model(SyntheticArcs.UnevenAnglesLeaf())), [(Width, 3), (Height, 2), (reach, 2)]);
+        var alongAxis = AssertSame(Prepared(Model(SyntheticArcs.LeftArcLeaf())),
+            [(Width, 3), (Height, 2), (front, 2 - 2 * Math.Cos(Math.PI / 6))]);
+
+        Assert.Equal(["underdetermined"], placedByNothing);
+        Assert.Equal([""], uneven);
+        Assert.Equal([""], alongAxis);
+        Assert.Equal(["", "", ""], both);
+        Assert.Equal(["", "", "inconsistent", ""], one);
+        Assert.Equal(["", "inconsistent"], unlocked);
+        Assert.Equal(["underdetermined"], square);
+    }
+
     [SkippableFact]
     public void RevolutionsAreComputedAsInCSharp()
     {

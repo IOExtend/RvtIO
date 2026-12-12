@@ -8,6 +8,15 @@ API between minor releases.
 
 ### Added
 
+- The types of a family whose profile has an arc of any turn with no radius label and no centre placed by a relation, but with
+  an end the sketch holds at its angle, are computed where the relations place the ends of the arc: with both ends held the
+  circle is the one the ends and their angles make, and with one end held it is the circle through the two ends that has the
+  held direction at that end (the radius is `−|d|² / (2·d·u)` for the chord `d` from the held end to the other one and the
+  direction `u` from the centre to the held end). A type whose ends have no such circle (a chord square to the held direction,
+  or a circle behind the held end) is refused (`underdetermined`, `inconsistent`), and a radius that a dimension holds is still
+  placed first, so a type that moves the ends off it is refused as before. The directions of the held ends are taken on the
+  grid the slanted dimensions already use, so that two ends whose angles are equal up to rounding give the same circle. The
+  page computes the same; this was not run against Revit.
 - The types of a family whose extrusion has an ellipse in its profile (a half or a quarter of one, with its axes along those of
   the sketch plane) are read: the shape follows the two semi-axes of the ellipse as the profile of a revolution already did,
   and the ellipse is cut into facets as the file stores it. The reader also gave a profile curve that is an ellipse the sense of
