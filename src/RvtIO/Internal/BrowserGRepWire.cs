@@ -49,7 +49,7 @@ internal sealed partial class BrowserGRepWire
         foreach (var instance in geometry.Instances) WriteRef(instance, WriteGRepInstance);
     }
 
-    internal (GRepData Geometry, GRepBlockStore.Rank Rank, int BodyOffset) ReadSceneHeader(int offset, int size)
+    internal (GRepData Geometry, GRepBlockStore.Rank Rank, int BodyOffset) ReadSceneHeader(int offset, int size, bool headerOnly = false)
     {
         Reader.BeginRecord(offset, size);
         _read.Clear();
@@ -68,7 +68,8 @@ internal sealed partial class BrowserGRepWire
         geometry.Instances = new List<GRepInstance>(count);
         for (int i = 0; i < count; i++)
             geometry.Instances.Add(ReadRef(ReadGRepInstance) ?? throw new InvalidDataException("Missing scene geometry placement."));
-        if (Reader.Remaining == 0) throw new InvalidDataException("Missing scene geometry body.");
+        if (headerOnly) Reader.EndRecord();
+        else if (Reader.Remaining == 0) throw new InvalidDataException("Missing scene geometry body.");
         _read.Clear();
         return (geometry, new(vertices, faces, transformed, angled, count > 0), Reader.Position);
     }

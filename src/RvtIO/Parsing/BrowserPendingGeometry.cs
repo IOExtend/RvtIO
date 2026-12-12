@@ -14,6 +14,9 @@ internal static class BrowserPendingGeometry
     internal const int MaxSinglePacketBytes = 8 * 1024 * 1024;
     private const int MaxRecordBytes = 8 * 1024 * 1024;
 
+    // A single source record can use the whole existing reply slot, including its frame header.
+    internal const int SingleResultBytes = 2 * MaxRecordBytes - FrameHeaderSize;
+
     internal static Func<byte[], byte[]>? WorkerDecoder { get; set; }
     internal static Func<BrowserSourceGeometry.IQueue?>? QueueFactory { get; set; }
 
@@ -154,7 +157,7 @@ internal static class BrowserPendingGeometry
     }
 
     // A reply consists of four length-prefixed shards; their results can arrive in any order.
-    internal static (int Offset, int Length)[]? ReadReply(ReadOnlySpan<byte> packet, int count)
+    internal static (int Offset, int Length)[]? ReadReply(ReadOnlySpan<byte> packet, int count, bool singleSource = false)
     {
         if (packet.Length == 0) return null;
         var ranges = new (int Offset, int Length)[count];
@@ -173,7 +176,7 @@ internal static class BrowserPendingGeometry
                 int length = BinaryPrimitives.ReadInt32LittleEndian(packet[(position + sizeof(int))..]);
                 position += FrameHeaderSize;
                 if ((uint)index >= (uint)ranges.Length || ranges[index].Offset != 0
-                    || length < -1 || length > MaxRecordBytes || length > end - position) return null;
+                    || length < -1 || length > (singleSource ? SingleResultBytes : MaxRecordBytes) || length > end - position) return null;
                 ranges[index] = (position, length);
                 if (length > 0) position += length;
             }
@@ -207,9 +210,10 @@ internal static class BrowserPendingGeometry
     }
 
     internal static byte[] EncodeWorkerBatch(byte[] packet, Func<int, uint, BinaryWriter, BrowserGRepWire, bool> writeResult,
-        bool boundOutput = false)
+        bool boundOutput = false, bool singleSource = false)
     {
         if (packet.Length > MaxSinglePacketBytes) throw new InvalidDataException("The geometry packet is too large.");
+        int recordLimit = singleSource ? SingleResultBytes : MaxRecordBytes;
         var bounded = boundOutput ? new GeometryResultStream() : null;
         using var output = bounded ?? new MemoryStream();
         using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
@@ -229,7 +233,7 @@ internal static class BrowserPendingGeometry
             writer.Write(index);
             long resultStart = output.Position;
             writer.Write(0);
-            if (bounded != null) bounded.Limit = Math.Min(output.Position + MaxRecordBytes, 2L * MaxRecordBytes);
+            if (bounded != null) bounded.Limit = Math.Min(output.Position + recordLimit, 2L * MaxRecordBytes);
             bool supported;
             try { supported = writeResult(start, size, writer, codec); }
             catch (GeometryResultTooLarge) { supported = false; }
@@ -237,7 +241,7 @@ internal static class BrowserPendingGeometry
             long resultEnd = output.Position;
             int length = checked((int)(resultEnd - resultStart - sizeof(int)));
             output.Position = resultStart;
-            if (supported && length <= MaxRecordBytes)
+            if (supported && length <= recordLimit)
             {
                 writer.Write(length);
                 output.Position = resultEnd;
@@ -251,7 +255,7 @@ internal static class BrowserPendingGeometry
         return output.ToArray();
     }
 
-    private sealed class GeometryResultTooLarge : Exception;
+    internal sealed class GeometryResultTooLarge : Exception;
 
     private sealed class GeometryResultStream : MemoryStream
     {

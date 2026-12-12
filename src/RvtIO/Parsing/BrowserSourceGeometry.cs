@@ -28,19 +28,44 @@ internal static class BrowserSourceGeometry
     internal readonly record struct Result(GRepData? Geometry, ReadOnlyMemory<byte> Encoding,
         GRepBlockStore.Rank? DeferredSceneRank = null);
 
-    internal static bool WriteGeometryReply(BinaryWriter output, BrowserGRepWire codec, GRepData geometry)
+    private const int HeaderBytes = BrowserPendingGeometry.FrameHeaderSize + BrowserPendingGeometry.BlockHeaderSize;
+    private const byte SourceOnly = 2;
+
+    private static bool Oversize(int length) => length > BrowserPendingGeometry.MaxPacketBytes - HeaderBytes;
+
+    internal static bool WriteGeometryReply(BinaryWriter output, BrowserGRepWire codec, GRepData geometry,
+        bool allowSourceReplay = false)
     {
         // Merging placements can change the lists used by detail alternatives.
         bool hasDetailGeometries = geometry.Coarse != null || geometry.Medium != null;
-        output.Write(hasDetailGeometries);
-        if (!hasDetailGeometries) codec.WriteSceneHeader(geometry);
-        return codec.TryWrite(geometry);
+        if (hasDetailGeometries || !allowSourceReplay)
+        {
+            output.Write(hasDetailGeometries);
+            if (!hasDetailGeometries) codec.WriteSceneHeader(geometry);
+            return codec.TryWrite(geometry);
+        }
+
+        // A rank and the placements suffice to merge candidates. If the body exceeds the slot,
+        // leave the original record in scratch for the first consumer of the winning geometry.
+        var stream = output.BaseStream;
+        long marker = stream.Position;
+        output.Write(false);
+        codec.WriteSceneHeader(geometry);
+        long body = stream.Position;
+        try { return codec.TryWrite(geometry); }
+        catch (BrowserPendingGeometry.GeometryResultTooLarge)
+        {
+            stream.Position = marker;
+            output.Write(SourceOnly);
+            stream.SetLength(body);
+            stream.Position = body;
+            return true;
+        }
     }
 
     internal sealed class Batch(Func<byte[], byte[]>? dispatch, ElementIdMap? ids,
         Action<Job, Result?> apply, bool archiveGeometry = false, IQueue? pipeline = null) : IDisposable
     {
-        private const int HeaderBytes = BrowserPendingGeometry.FrameHeaderSize + BrowserPendingGeometry.BlockHeaderSize;
         private const int MaxQueuedLocalBytes = 8 * 1024 * 1024;
         private readonly MemoryStream packet = new();
         private List<Job> pending = [];
@@ -53,7 +78,9 @@ internal static class BrowserSourceGeometry
 
         internal void Add(Job job)
         {
-            if (job.Length > BrowserPendingGeometry.MaxPacketBytes - HeaderBytes)
+            bool single = Oversize(job.Length) && archiveGeometry && pipeline != null
+                && job.Length <= BrowserPendingGeometry.MaxSinglePacketBytes - HeaderBytes;
+            if (Oversize(job.Length) && !single)
             {
                 SubmitPending();
                 if (pipeline == null || (job.Stored == null && job.Data.Length > MaxQueuedLocalBytes))
@@ -79,6 +106,7 @@ internal static class BrowserSourceGeometry
             int inputStart = (int)packet.Length;
             packet.Write(job.Data.AsSpan(job.Start, job.Length));
             pending.Add(pipeline == null ? job : job with { Data = [], Start = inputStart });
+            if (single) SubmitPending();
         }
 
         internal void Flush()
@@ -131,27 +159,34 @@ internal static class BrowserSourceGeometry
                 if (queued.Any(item => item.Ticket >= 0)) LocalWithPendingPackets++;
                 apply(work.Local, null);
             }
-            else ApplyResults(work.Ticket < 0 ? [] : pipeline!.Collect(work.Ticket), work.Jobs);
+            else
+            {
+                // Apply copies each encoded body into scratch before the next collection reuses the reply.
+                ReadOnlyMemory<byte> reply = work.Ticket < 0 ? default
+                    : archiveGeometry ? pipeline!.CollectBuffered(work.Ticket) : pipeline!.Collect(work.Ticket);
+                ApplyResults(reply, work.Jobs);
+            }
         }
 
-        private void ApplyResults(byte[] reply, List<Job> jobs)
+        private void ApplyResults(ReadOnlyMemory<byte> reply, List<Job> jobs)
         {
-            var ranges = BrowserPendingGeometry.ReadReply(reply, jobs.Count);
+            bool single = archiveGeometry && jobs.Count == 1 && Oversize(jobs[0].Length);
+            var ranges = BrowserPendingGeometry.ReadReply(reply.Span, jobs.Count, single);
             var wire = ranges == null ? null : new BrowserGRepWire(reply);
             for (int i = 0; i < jobs.Count; i++)
             {
                 var (offset, length) = ranges?[i] ?? (0, 0);
-                var result = ReadResult(reply, wire, offset, length);
+                var result = ReadResult(reply, wire, offset, length, single);
                 if (result.HasValue) Accepted++;
                 if (result?.DeferredSceneRank != null) Deferred++;
                 apply(jobs[i], result);
             }
         }
 
-        private Result? ReadResult(byte[] reply, BrowserGRepWire? wire, int offset, int length)
+        private Result? ReadResult(ReadOnlyMemory<byte> reply, BrowserGRepWire? wire, int offset, int length, bool single)
         {
             if (offset == 0 || length < sizeof(int)) return null;
-            var record = reply.AsSpan(offset, length);
+            var record = reply.Span.Slice(offset, length);
             int count = BinaryPrimitives.ReadInt32LittleEndian(record);
             if (count <= 0 || count > (length - sizeof(int)) / sizeof(int)) return null;
             int bodyStart = sizeof(int) * (count + 1);
@@ -171,17 +206,17 @@ internal static class BrowserSourceGeometry
                 if (geometryOffset == end) result = default;
                 else
                 {
-                    byte hasDetailGeometries = reply[geometryOffset];
-                    geometryOffset++;
-                    if (hasDetailGeometries == 0)
+                    byte kind = reply.Span[geometryOffset++];
+                    if (kind == 0 || (kind == SourceOnly && single))
                     {
-                        var (header, rank, payloadOffset) = wire!.ReadSceneHeader(geometryOffset, end - geometryOffset);
-                        var encoding = reply.AsMemory(payloadOffset, end - payloadOffset);
+                        var (header, rank, payloadOffset) = wire!.ReadSceneHeader(geometryOffset, end - geometryOffset,
+                            headerOnly: kind == SourceOnly);
+                        var encoding = reply.Slice(payloadOffset, end - payloadOffset);
                         result = archiveGeometry
                             ? new Result(header, encoding, rank)
                             : new Result(wire.ReadRecord(payloadOffset, encoding.Length), default);
                     }
-                    else if (hasDetailGeometries == 1)
+                    else if (kind == 1)
                         result = new Result(wire!.ReadRecord(geometryOffset, end - geometryOffset), default);
                     else return null;
                 }
@@ -207,7 +242,8 @@ internal static class BrowserSourceGeometry
         private readonly HashSet<int> touched = [];
 
         internal byte[] Decode(byte[] packet) => BrowserPendingGeometry.EncodeWorkerBatch(packet,
-            (header, size, output, codec) => WriteResult(packet, header, size, output, codec), boundOutput: true);
+            (header, size, output, codec) => WriteResult(packet, header, size, output, codec), boundOutput: true,
+            singleSource: packet.Length > BrowserPendingGeometry.MaxPacketBytes);
 
         private bool WriteResult(byte[] packet, int header, uint size, BinaryWriter output, BrowserGRepWire codec)
         {
@@ -218,7 +254,7 @@ internal static class BrowserSourceGeometry
                     checked((int)size), owner, ReadId);
                 output.Write(touched.Count);
                 foreach (int id in touched) output.Write(id);
-                return geometry == null || WriteGeometryReply(output, codec, geometry);
+                return geometry == null || WriteGeometryReply(output, codec, geometry, allowSourceReplay: Oversize((int)size));
             }
             catch (NonIdentityId)
             {

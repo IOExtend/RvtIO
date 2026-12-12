@@ -237,6 +237,39 @@ public class NativeGRepReaderTests
             batch.Flush();
             Assert.Equal(acceptsWorker, accepted);
         }
+
+        if (paddingLength != BrowserPendingGeometry.MaxPacketBytes) return;
+        // With a scratch-backed queue the same large input travels alone. A reply that cannot
+        // fit even in an otherwise empty slot must still reproduce the face from its source.
+        var decoder = new BrowserSourceGeometry.Worker(workerSchema, includeDetailLevels: false);
+        foreach (bool overflow in new[] { false, true })
+        {
+            using var queue = new RecordingGeometryQueue(false, overflow ? EncodeOversize : decoder.Decode);
+            var blocks = new GRepBlockStore(new GeometryReplayArchive(backing, largeSourceRecords: true));
+            using var batch = new BrowserSourceGeometry.Batch(null, ids, (job, result) =>
+            {
+                var decoded = Assert.IsType<BrowserSourceGeometry.Result>(result);
+                Assert.NotNull(decoded.DeferredSceneRank);
+                Assert.Equal(overflow, decoded.Encoding.IsEmpty);
+                BlockParser.ApplyGRepBlock(blocks, 19, decoded.Geometry!, job.Stored, (uint)job.Length,
+                    source: new(sceneReader, id => (int)id, 19), encoded: decoded.Encoding, deferredSceneRank: decoded.DeferredSceneRank);
+            }, archiveGeometry: true, pipeline: queue);
+            batch.Add(new(19, stored, 0, stored.Length, raw));
+            batch.Flush();
+            Assert.Equal(1, queue.Submitted);
+            Assert.Equal(1, batch.Deferred);
+            var recovered = Assert.Single(blocks[19].Faces);
+            Assert.Equal((int)materialId, recovered.RenderStyleId);
+            Assert.Equal(rendered.Vertices[2], recovered.Vertices![2]);
+        }
+
+        byte[] EncodeOversize(byte[] packet) => BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, codec) =>
+        {
+            output.Write(1);
+            output.Write(19);
+            var large = new GRepData { Faces = built.Faces, Transform = new double[BrowserPendingGeometry.SingleResultBytes / sizeof(double)] };
+            return BrowserSourceGeometry.WriteGeometryReply(output, codec, large, allowSourceReplay: true);
+        }, boundOutput: true, singleSource: true);
     }
 
     [Fact]
@@ -305,7 +338,62 @@ public class NativeGRepReaderTests
         Assert.Equal(3, batch.MaxQueued);
     }
 
-    private sealed class RecordingGeometryQueue(bool failFirstPacket) : BrowserSourceGeometry.IQueue
+    [Theory]
+    [InlineData(BrowserPendingGeometry.MaxPacketBytes, true)]
+    [InlineData(BrowserPendingGeometry.MaxSinglePacketBytes - BrowserPendingGeometry.FrameHeaderSize - BrowserPendingGeometry.BlockHeaderSize, true)]
+    [InlineData(BrowserPendingGeometry.MaxSinglePacketBytes - BrowserPendingGeometry.FrameHeaderSize - BrowserPendingGeometry.BlockHeaderSize + 1, false)]
+    public void LargeScenePacketsPreserveInputOnFailedReply(int length, bool sent)
+    {
+        byte[] data = new byte[length];
+        data[0] = 17;
+        data[^1] = 23;
+        using var queue = new RecordingGeometryQueue(failFirstPacket: true);
+        var applied = new List<long>();
+        using var batch = new BrowserSourceGeometry.Batch(null, null, (job, result) =>
+        {
+            applied.Add(job.Owner);
+            if (job.Owner != 1) return;
+            Assert.Null(result);
+            var (bytes, offset) = job.OpenInput();
+            Assert.True(bytes.AsSpan(offset, job.Length).SequenceEqual(data));
+        }, archiveGeometry: true, pipeline: queue);
+        batch.Add(new(1, data, 0, data.Length, null));
+        batch.Add(new(2, [42], 0, 1, null));
+        batch.Flush();
+        Assert.Equal(sent ? 2 : 1, queue.Submitted);
+        Assert.Equal(new long[] { 1, 2 }, applied);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public void MalformedSceneHeaderFallsBackToLocalDecode(byte marker, bool extraByte)
+    {
+        using var queue = new RecordingGeometryQueue(false, packet =>
+            BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, codec) =>
+            {
+                output.Write(1);
+                output.Write(19);
+                output.Write(marker);
+                codec.WriteSceneHeader(new GRepData());
+                if (extraByte) output.Write((byte)1);
+                return true;
+            }));
+        int applied = 0;
+        using var batch = new BrowserSourceGeometry.Batch(null, null, (_, result) =>
+        {
+            Assert.Null(result);
+            applied++;
+        }, archiveGeometry: true, pipeline: queue);
+        byte[] data = new byte[BrowserPendingGeometry.MaxPacketBytes];
+        batch.Add(new(19, data, 0, data.Length, null));
+        batch.Flush();
+        Assert.Equal(1, queue.Submitted);
+        Assert.Equal(1, applied);
+    }
+
+    private sealed class RecordingGeometryQueue(bool failFirstPacket, Func<byte[], byte[]>? decode = null) : BrowserSourceGeometry.IQueue
     {
         private readonly List<byte[]> replies = [];
         public int Capacity => 3;
@@ -315,7 +403,7 @@ public class NativeGRepReaderTests
         {
             int ticket = replies.Count;
             replies.Add(failFirstPacket && ticket == 0 ? [] : SourceWorkerReply(
-                BrowserPendingGeometry.EncodeWorkerBatch(packet.ToArray(), (_, _, output, _) =>
+                decode?.Invoke(packet.ToArray()) ?? BrowserPendingGeometry.EncodeWorkerBatch(packet.ToArray(), (_, _, output, _) =>
                 {
                     output.Write(1);
                     output.Write(0);

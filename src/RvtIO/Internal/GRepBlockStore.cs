@@ -58,7 +58,8 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         private double[]? transform = decoded.InstanceTransform;
         private WeakReference<GRepData>? cached;
         // A native wall candidate is decoded with a different validation path.
-        private GeometryReplayArchive.Record? archived = nativeWallBody || archive == null ? null
+        // A deferred header without an encoded body must replay the source, never an archive of the empty header.
+        private GeometryReplayArchive.Record? archived = nativeWallBody || archive == null || (deferredSceneRank != null && encoded.IsEmpty) ? null
             : encoded.IsEmpty ? archive.TryWrite(decoded, allowDeferredRootQuantities: true) : archive.TryWriteEncoded(encoded.Span);
         private bool held;
 
