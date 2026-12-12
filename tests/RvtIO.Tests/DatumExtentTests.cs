@@ -269,4 +269,44 @@ public sealed class DatumExtentTests
             foreach (double value in values) writer.Write(value);
         }
     }
+
+    [Fact]
+    public void ExtractViewDatumExtents_ReadsTheEndSegmentLengthsOfTheView()
+    {
+        const int owner = 100, view = 200, datum = 300;
+        const ushort extentClass = 1471, datumClass = 1054;
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        writer.BaseStream.Position = 0x2e;
+        writer.Write(1); // project document handle
+        writer.Write(owner);
+        foreach (int id in new[] { -1, -1, -1, view, -1, -1, -1 }) writer.Write(id);
+        writer.Write(new byte[3]); // element flags
+        foreach (double value in new double[] { 0, 0, -1 }) writer.Write(value);
+        writer.Write(view);
+        writer.Write(1); // extent map count
+        writer.Write(datum);
+        writer.Write(uint.MaxValue);
+        writer.Write(datumClass);
+        // Free and bubble ends, their 3D copies, then the two end segment lengths that the view keeps.
+        foreach (double value in new double[] { 0, 0, 0, 0, 54.5, 65 }) writer.Write(value);
+        writer.Write(view);
+        writer.Write((byte)1);
+        writer.Write(0); // no bubble leader
+        writer.Write(0); // no free end leader
+        uint size = (uint)buffer.Position - 12;
+        writer.Write(size);
+        writer.BaseStream.Position = 0;
+        writer.Write(owner);
+        writer.Write(0);
+        writer.Write(size);
+        writer.Write(extentClass);
+
+        var result = TfBlockDeserializer.ExtractViewDatumExtents(buffer.ToArray(), 0, size, extentClass);
+
+        Assert.NotNull(result);
+        var extent = Assert.Single(result.Datums).Value;
+        Assert.Equal((54.5, 65d), extent.EndSegmentLengths);
+        Assert.Equal(1, extent.Overrides);
+    }
 }

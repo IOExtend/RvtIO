@@ -181,6 +181,12 @@ API between minor releases.
 
 ### Fixed
 
+- Print only the end segments of a plan grid whose type sets Center Segment to None, each for the length that the
+  view keeps for it, as Revit does. The whole grid printed before, as a dashed line across the plan. On the
+  rac_advanced sheet A1, grids 5 and 6 no longer cross the courtyard. Line-ink precision against Revit's PDF, measured
+  at 400 dpi so that Revit's repeated strokes do not count, rose from 0.994 to 0.998; the 100 dpi score of
+  `tools/parity/score.py` reads these thin dashes as too light and does not change. Grids of a Custom center segment
+  still print continuous.
 - Lay out schedules and revision tables saved in regular Arial the same way under Liberation Sans and Arimo as under
   Arial. Without Arial, a header that does not fit its column overran it on one line, and the rows used the generic
   pitch. Header texts now wrap inside their columns, a word longer than its column breaks between letters

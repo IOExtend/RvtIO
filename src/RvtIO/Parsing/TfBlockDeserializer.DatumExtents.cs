@@ -4,7 +4,8 @@ internal static partial class TfBlockDeserializer
 {
     internal sealed record DatumLeader(double[] End, double[] Elbow, double[] Anchor);
     internal sealed record DatumExtent(double FreeEnd, double BubbleEnd, byte Overrides, DatumLeader? BubbleLeader,
-        double? FreeEnd3d = null, double? BubbleEnd3d = null, DatumLeader? FreeEndLeader = null);
+        double? FreeEnd3d = null, double? BubbleEnd3d = null, DatumLeader? FreeEndLeader = null,
+        (double First, double Second)? EndSegmentLengths = null);
     /// <param name="SectionEnds">In an upright view, the head and tail ends of a straight section line that the view
     /// moved, by section annotation id: feet down from the section's own point, zero for an end left in place.</param>
     internal sealed record ViewDatumExtents(int ViewId, double[] Normal, Dictionary<int, DatumExtent> Datums,
@@ -12,7 +13,7 @@ internal static partial class TfBlockDeserializer
         IReadOnlyDictionary<int, (double Head, double Tail)>? SectionEnds = null);
     internal sealed record SectionTraceExtent(double Start, double End, int SegmentCount);
     internal sealed record DatumHead(int SymbolId, int GridBubblePosition, double? EndSegmentLength = null,
-        bool? BubbleAtEnd1 = null, bool? BubbleAtEnd2 = null, int LevelLineCategory = 0);
+        bool? BubbleAtEnd1 = null, bool? BubbleAtEnd2 = null, int LevelLineCategory = 0, int? CenterSegmentStyle = null);
 
     internal static DatumHead? ExtractDatumHead(byte[] data, int start, uint size, ushort classId)
     {
@@ -27,6 +28,7 @@ internal static partial class TfBlockDeserializer
         var cursor = new Cursor { D = data, Pos = start + 14, End = end, RootClassId = classId };
         var queue = new List<(ushort Cls, uint Id)>();
         int owner = -1, symbol = -1, position = -1, levelLineCategory = 0;
+        int? centerStyle = null;
         double? endLength = null;
         bool? end1 = null, end2 = null;
         try
@@ -47,6 +49,8 @@ internal static partial class TfBlockDeserializer
                     position = ReadI32(cursor);
                 else if (field is { Declaring: 2109, Name: "m_endSegmentsLength", Type: 7, Mods: 0 })
                     endLength = ReadF64(cursor);
+                else if (field is { Declaring: 2109, Name: "m_centerSegmentStyle", Type: 4, Mods: 0 })
+                    centerStyle = ReadI32(cursor);
                 else if (field is { Declaring: 2109, Name: "m_bubbleAtEnd1" or "m_bubbleAtEnd2", Type: 1, Mods: 0 })
                 {
                     if (!TryReadFlag(cursor, field, out bool visible)) throw Fail;
@@ -58,7 +62,7 @@ internal static partial class TfBlockDeserializer
         }
         catch (DecodeFail) { return null; }
         return owner > 0 && (uint)owner == BitConverter.ToUInt32(data, start) && symbol > 0
-            ? new DatumHead(symbol, position, endLength, end1, end2, levelLineCategory) : null;
+            ? new DatumHead(symbol, position, endLength, end1, end2, levelLineCategory, centerStyle) : null;
     }
 
     internal static ViewDatumExtents? ExtractViewDatumExtents(byte[] data, int start, uint size, ushort classId)
@@ -123,6 +127,7 @@ internal static partial class TfBlockDeserializer
                 {
                     double free = double.NaN, bubble = double.NaN;
                     double? free3d = null, bubble3d = null;
+                    (double, double)? endSegments = null;
                     byte overrides = 0;
                     int recordViewId = -1;
                     bool supported = true;
@@ -132,6 +137,8 @@ internal static partial class TfBlockDeserializer
                         else if (field is { Name: "m_bubbleEnd", Type: 7, Mods: 0 }) bubble = ReadF64(cursor);
                         else if (field is { Name: "m_freeEnd3d", Type: 7, Mods: 0 }) free3d = ReadF64(cursor);
                         else if (field is { Name: "m_bubbleEnd3d", Type: 7, Mods: 0 }) bubble3d = ReadF64(cursor);
+                        else if (field is { Name: "m_endSegmentlengths", Type: 7, Mods: 16, Cnt: 2 })
+                            endSegments = (ReadF64(cursor), ReadF64(cursor));
                         else if (field is { Name: "m_dbViewId", Type: 14, Mods: 0, Ref: 20 }) recordViewId = ReadI32(cursor);
                         else if (field is { Name: "m_endBubbleOverrides", Type: 2, Mods: 0 })
                         {
@@ -151,7 +158,8 @@ internal static partial class TfBlockDeserializer
                     }
                     if (supported && id > 0 && (recordViewId == -1 || recordViewId == viewId)
                         && double.IsFinite(free) && double.IsFinite(bubble)
-                        && !records.TryAdd(id, new DatumExtent(free, bubble, overrides, null, free3d, bubble3d))) return null;
+                        && !records.TryAdd(id, new DatumExtent(free, bubble, overrides, null, free3d, bubble3d,
+                            EndSegmentLengths: endSegments))) return null;
                 }
                 else if (leaders.TryGetValue(i, out var ownership))
                 {

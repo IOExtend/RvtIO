@@ -194,6 +194,10 @@ top and bottom limits, so the bubbles stand above the cropped section as they do
 A cropped plan without per-view datum extents, or with annotation crop off, takes the same fixed paper margin for its
 grids; only a view that crops annotations reads the end segment length of the grid type, and it falls back to the model
 grid drawing when that length is not a plausible paper length.
+A plan grid whose type sets Center Segment to None prints only its two end segments. Each one runs from its own end of
+the grid for the length that the view keeps for that grid, in model units, or for the end segment length of the type,
+on paper, when the view keeps none. The crop then trims both, as it trims a continuous grid. Grids whose type sets
+Center Segment to Custom still print continuous with the center segment's pattern.
 
 Hidden Line mechanical and electrical sections print the supported architectural and structural
 outlines in the default Revit PDF halftone. Walls, floors, structural columns and curtain system

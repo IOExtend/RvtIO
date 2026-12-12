@@ -5761,6 +5761,51 @@ public class PlanPrinterTests
         Assert.Contains(" l S", page.Content);
     }
 
+    [Theory]
+    // A 10 m grid with 3 m end segments at its start and 2 m at its end, all of it inside the crop.
+    [InlineData(0, 10000, 3000, 2000, 3000d, 8000d)]
+    // The crop keeps 4 m to 9 m: the start segment lies wholly outside, the end segment starts at 8 m.
+    [InlineData(4000, 9000, 3000, 2000, null, 8000d)]
+    // The crop keeps 1 m to 6 m: only the start segment shows.
+    [InlineData(1000, 6000, 3000, 2000, 3000d, null)]
+    public void GapBetweenEndSegments_KeepsTheEndSegmentsThatTheCropShows(double first, double last,
+        double fromStart, double fromEnd, double? startPieceEnd, double? endPieceStart)
+    {
+        var gap = PlanPrinter.GapBetweenEndSegments((0, 0), (0, 10000), (0, first), (0, last), fromStart, fromEnd);
+
+        Assert.NotNull(gap);
+        Assert.Equal(startPieceEnd, gap.StartPieceEnd?.Y);
+        Assert.Equal(endPieceStart, gap.EndPieceStart?.Y);
+    }
+
+    [Fact]
+    public void GapBetweenEndSegments_LeavesTheWholeLineWhenTheEndSegmentsMeet()
+    {
+        Assert.Null(PlanPrinter.GapBetweenEndSegments((0, 0), (0, 10000), (0, 0), (0, 10000), 6000, 4000));
+        Assert.Null(PlanPrinter.GapBetweenEndSegments((0, 0), (0, 0), (0, 0), (0, 0), 1, 1));
+    }
+
+    [Fact]
+    public void DrawPlanGrids_DrawsOnlyTheEndSegmentsOfAGridWithoutACenterSegment()
+    {
+        var document = Document(Level(1, "First", 0), Wall(100, 1, 0, 0, 10, 0));
+        var content = PlanPrinter.CollectLevel(document, 1)!;
+        var whole = new PlanPrinter.PlanGrid(0, "A", 5, (0, 0), (0, 10000), false, false, null, null);
+        var gapped = whole with { Gap = new PlanPrinter.PlanGridGap((0, 3000), (0, 8000)) };
+
+        string Draw(PlanPrinter.PlanGrid grid)
+        {
+            var page = new PdfDocument().AddPage(PdfPageSize.A3);
+            PlanPrinter.DrawPlanGrids(page, document, [grid], content, 100, 20, 20);
+            return page.Content;
+        }
+
+        // With no dash pattern each piece is one stroke: the whole grid takes one, the gapped grid two.
+        Assert.Equal(1, Count(Draw(whole), " l S"));
+        Assert.Equal(2, Count(Draw(gapped), " l S"));
+        Assert.Equal(1, Count(Draw(whole with { Gap = new PlanPrinter.PlanGridGap(null, (0, 8000)) }), " l S"));
+    }
+
     [Fact]
     public void DrawContent_WhiteWallFootprintsPreserveTheWallOutline()
     {
