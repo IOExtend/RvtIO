@@ -5234,16 +5234,24 @@ public partial class RvtFileReader
             placeName, timeZoneHours);
     }
 
-    private static void FinalizeParameterValues(RevitFileInfo rvtInfo, ParsingState state)
+    internal static void FinalizeParameterValues(RevitFileInfo rvtInfo, ParsingState state)
     {
-        var bySource = new System.Collections.Concurrent.ConcurrentDictionary<
-            (string? ForgeId, string? Name), Parameter.Metadata?>();
+        var unitChange = DisplayUnitChanges(state.ForgeParamSpecs);
         var (hasZeroPhase, hasZeroDimStyle) = Parameter.ResolveZeroElementIdDomains(rvtInfo, state);
         var archive = state.ArchiveSceneParameters;
         if (archive != null)
         {
+            var relevant = Parameter.ZeroReferenceKinds.Resolved;
+            if (hasZeroPhase) relevant |= Parameter.ZeroReferenceKinds.Phase;
+            if (hasZeroDimStyle) relevant |= Parameter.ZeroReferenceKinds.DimensionStyle;
             foreach (var element in rvtInfo.Elements)
-                if (!element.CanSkipArchivedValueFinalization) Finalize(element);
+            {
+                if (element.CanSkipArchivedValueFinalization) continue;
+                // Zero-id resolution depends on the owner. Only unit metadata can be
+                // reconstructed from the parameter alone when a consumer reads it.
+                if (!ElementParameterArchive.TryDeferDisplayUnits(element, relevant, unitChange))
+                    Finalize(element);
+            }
         }
         else Parallel.For(0, rvtInfo.Elements.Count, index => Finalize(rvtInfo.Elements[index]));
 
@@ -5257,18 +5265,26 @@ public partial class RvtFileReader
                     && Parameter.IsValidZeroElementIdTarget(elem, param.Id, hasZeroPhase, hasZeroDimStyle);
                 if (param.HasResolvedZeroElementId != resolves)
                     elem.Parameters[index].HasResolvedZeroElementId = resolves;
-                if (param.StorageType != StorageType.Double) continue;
-                var key = (param.ForgeId, Name: param.DefinitionName);
-                var units = bySource.GetOrAdd(key, static (source, parsingState) =>
-                {
-                    string? specType = source.ForgeId == null ? null : parsingState.ForgeParamSpecs.GetValueOrDefault(source.ForgeId);
-                    return DisplayUnits(specType, source.Name);
-                }, state);
-                if (units != null && (units.SpecType != param.SpecType || units.Symbol != param.UnitSymbol || units.Factor != param.ConversionFactor))
+                if (param.StorageType == StorageType.Double && unitChange(param) is { } units)
                     elem.Parameters[index].SetDisplayUnits(units);
             }
             archive?.Invoke(elem);
         }
+    }
+
+    // Archived lists outlive the parser. Retain only the finished spec map and the
+    // shared per-definition cache, never the reader state or the model.
+    private static Func<Parameter, Parameter.Metadata?> DisplayUnitChanges(Dictionary<string, string> specs)
+    {
+        var bySource = new System.Collections.Concurrent.ConcurrentDictionary<
+            (string? ForgeId, string? Name), Parameter.Metadata?>();
+        return param =>
+        {
+            var units = bySource.GetOrAdd((param.ForgeId, param.DefinitionName), static (source, map) =>
+                DisplayUnits(source.ForgeId == null ? null : map.GetValueOrDefault(source.ForgeId), source.Name), specs);
+            return units != null && (units.SpecType != param.SpecType || units.Symbol != param.UnitSymbol
+                || units.Factor != param.ConversionFactor) ? units : null;
+        };
     }
 
     /// <summary>The display unit of a number: by its spec, else by the words of its built-in name; null when neither gives

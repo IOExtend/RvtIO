@@ -85,6 +85,89 @@ public class ElementParameterArchiveTests
     }
 
     [Fact]
+    public void FinalizingUnitsDoesNotReadOrRewriteArchivedListsAndMatchesResidentValues()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        state.ForgeParamSpecs["custom"] = "autodesk.spec.aec:area-2.0.0";
+        var first = Numbers();
+        var second = Numbers();
+        var resident = Numbers();
+        archive.Archive(first);
+        archive.Archive(second);
+        Assert.Null(first.ReadParameters[0].UnitSymbol); // already in the decode cache
+        var before = (scratch.Reads, scratch.Writes);
+
+        RvtFileReader.FinalizeParameterValues(new RevitFileInfo { Elements = [first, second] }, state);
+        Assert.Equal(before, (scratch.Reads, scratch.Writes));
+        RvtFileReader.FinalizeParameterValues(new RevitFileInfo { Elements = [resident] },
+            new ParsingState { ForgeParamSpecs = state.ForgeParamSpecs });
+
+        Assert.Equal("mm", first.ReadParameters[0].UnitSymbol);
+        Assert.Equal("autodesk.spec.aec:area-2.0.0", first.ReadParameters[1].SpecType);
+        Assert.Equal(Guid.Empty, first.ReadParameters[1].Guid);
+        foreach (var element in new[] { second, first })
+            Assert.Equal(resident.ReadParameters.Select(p => (p.Value, p.SupplementalMetadata)),
+                element.ReadParameters.Select(p => (p.Value, p.SupplementalMetadata)));
+
+        static Element Numbers() => new()
+        {
+            Id = 1,
+            Parameters =
+            [
+                new() { Id = 1, StorageType = StorageType.Double, Value = 1.5, Definition = new Definition { Name = "WIDTH" } },
+                new() { Id = 2, StorageType = StorageType.Double, Value = 2.5, Definition = new Definition { Name = "WIDTH" },
+                    ForgeId = "custom", Guid = Guid.Empty, UnitSymbol = "old" },
+                new() { Id = 3, StorageType = StorageType.Integer, Value = 4, Definition = new Definition { Name = "WIDTH" } },
+                new() { Id = 4, StorageType = StorageType.Double, Value = null, UnitSymbol = "keep" },
+            ],
+        };
+    }
+
+    [Fact]
+    public void EditingUnitsBackToTheOriginalBytesClearsTheDeferredChange()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var parameter = new Parameter { StorageType = StorageType.Double, Value = 1.5, UnitSymbol = "ft",
+            Definition = new Definition { Name = "WIDTH" } };
+        var original = parameter.SupplementalMetadata!;
+        var element = new Element { Parameters = [parameter] };
+        archive.Archive(element);
+        RvtFileReader.FinalizeParameterValues(new RevitFileInfo { Elements = [element] },
+            new ParsingState { ArchiveSceneParameters = archive.Archive });
+        Assert.Equal("mm", element.ReadParameters[0].UnitSymbol);
+        element.Parameters[0].RestoreSupplementalMetadata(original);
+        archive.Archive(element);
+        Assert.Equal(original, element.ReadParameters[0].SupplementalMetadata);
+    }
+
+    [Fact]
+    public void UnitsAndOwnerDependentZeroReferencesAreFinalizedTogether()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        state.NativeRootClassNames[0] = "ProjectPhase";
+        var element = new Element
+        {
+            Id = 1,
+            Parameters =
+            [
+                new() { Id = (int)BuiltIns.BuiltInParameter.PHASE_CREATED, StorageType = StorageType.ElementId, Value = 0 },
+                new() { Id = 99, StorageType = StorageType.ElementId, Value = 0, HasResolvedZeroElementId = true },
+                new() { Id = 1, StorageType = StorageType.Double, Value = 1.5, Definition = new Definition { Name = "WIDTH" } },
+            ],
+        };
+        archive.Archive(element);
+        RvtFileReader.FinalizeParameterValues(new RevitFileInfo { Elements = [element] }, state);
+        Assert.True(element.ReadParameters[0].HasResolvedZeroElementId);
+        Assert.False(element.ReadParameters[1].HasResolvedZeroElementId);
+        Assert.Equal("mm", element.ReadParameters[2].UnitSymbol);
+    }
+
+    [Fact]
     public void ArchivedIdScanSkipsValuesDefinitionsAndMetadataInRecordOrder()
     {
         using var scratch = new CountedScratch();

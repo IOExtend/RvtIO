@@ -401,6 +401,14 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         && !(parameter.StorageType == StorageType.ElementId && parameter.Value is 0)
         && parameter.DefinitionName is not ("ELEM_TYPE_PARAM" or "ELEM_FAMILY_AND_TYPE_PARAM");
 
+    internal static bool TryDeferDisplayUnits(Element element, Parameter.ZeroReferenceKinds relevant,
+        Func<Parameter, Parameter.Metadata?> unitChange)
+    {
+        if (element.ReadParameters is not ParameterList list || (list.ZeroReferences & relevant) != 0) return false;
+        list.DeferDisplayUnits(unitChange);
+        return true;
+    }
+
     private Parameter[] Read(PartitionChunks.Chunk block, ParameterList list)
     {
         lock (readLock)
@@ -424,9 +432,11 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 parameter.HasResolvedZeroElementId = (flags & ParameterFlags.ResolvedZero) != 0;
                 parameter.FromNativeFields = (flags & ParameterFlags.Native) != 0;
                 parameters[i] = parameter;
-                if ((flags & ParameterFlags.Metadata) == 0) continue;
-                parameter.RestoreSupplementalMetadata((flags & ParameterFlags.SharedMetadata) != 0
-                    ? sharedMetadata[reader.Read7BitEncodedInt()] : ReadMetadata(ref reader));
+                if ((flags & ParameterFlags.Metadata) != 0)
+                    parameter.RestoreSupplementalMetadata((flags & ParameterFlags.SharedMetadata) != 0
+                        ? sharedMetadata[reader.Read7BitEncodedInt()] : ReadMetadata(ref reader));
+                if (storageType == StorageType.Double && list.UnitChange?.Invoke(parameter) is { } units)
+                    parameter.SetDisplayUnits(units);
             }
             list.ApplyPhaseEdits(parameters);
             cached = block;
@@ -547,6 +557,19 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         private PartitionChunks.Chunk? block;
         private int capacity;
         private SharedFacts facts = SharedFacts.Empty;
+        internal Func<Parameter, Parameter.Metadata?>? UnitChange { get; private set; }
+
+        internal void DeferDisplayUnits(Func<Parameter, Parameter.Metadata?> unitChange)
+        {
+            lock (store.readLock)
+            {
+                UnitChange = unitChange;
+                if (!ReferenceEquals(store.cached, block)) return;
+                store.cached = null;
+                store.cachedParameters = null;
+            }
+        }
+
         internal ElementParameterArchive Owner => store;
         public int Count { get; private set; }
         public int FamilyNameReferenceId => facts.Values.CategoryFamily.FamilyNameReferenceId;
@@ -729,9 +752,10 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             ElementBuilder.CategoryFamilyParameterState categoryFamily, Element.ParameterNameFacts nameFacts)
         {
             // An unchanged edit keeps its previous block and decoded cache entry.
-            if (facts.Values.PhaseEdits == PhaseFields.None && block != null && Count == parameters.Count && data.Length == block.Length
-                && data.SequenceEqual(store.backing.ReadTemporarily(block))) return;
+            if (UnitChange == null && facts.Values.PhaseEdits == PhaseFields.None && block != null
+                && Count == parameters.Count && data.Length == block.Length && data.SequenceEqual(store.backing.ReadTemporarily(block))) return;
             ReplaceBlock(data);
+            UnitChange = null;
             Count = parameters.Count;
             facts = store.Share(facts, new FactValues
             {
