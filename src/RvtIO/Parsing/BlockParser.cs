@@ -425,7 +425,7 @@ internal static class BlockParser
             {
                 state.CurveBlockOwners.Add(eid);
                 if (!state.SketchCurves.ContainsKey(eid))
-                    ExtractSketchCurve(chunk, dataStart, dataEnd, eid, state.SketchCurves, state.DetailCurveStyles);
+                    ExtractSketchCurve(chunk, dataStart, dataEnd, eid, state.SketchCurves, state.DetailCurveStyles, state.Directions);
             }
 
             // Native parameter stores are extracted by the continuous-stream walker
@@ -1771,7 +1771,7 @@ internal static class BlockParser
     /// </summary>
     internal static void ExtractSketchCurve(byte[] d, int start, int end, uint eid,
         Dictionary<uint, Model.LocationCurve> sketchCurves,
-        Dictionary<uint, int>? detailStyles = null)
+        Dictionary<uint, int>? detailStyles = null, DirectionVector.Pool? directions = null)
     {
         for (int i = start; i + 16 <= end; i++)
         {
@@ -1808,7 +1808,7 @@ internal static class BlockParser
                     CurveType = "Line",
                     StartPoint = [ox + dx * ep0, oy + dy * ep0, oz + dz * ep0],
                     EndPoint = [ox + dx * ep1, oy + dy * ep1, oz + dz * ep1],
-                    Direction = [dx, dy, dz],
+                    Direction = directions?.Share(dx, dy, dz) ?? new DirectionVector(dx, dy, dz),
                     Length = Math.Abs(ep1 - ep0),
                 };
                 if (gStyle > 0 && detailStyles != null) detailStyles[eid] = gStyle;

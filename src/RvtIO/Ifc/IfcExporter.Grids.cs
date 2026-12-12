@@ -45,7 +45,7 @@ public partial class IfcExporter
             // The stored plane direction, with the sign of its zero components, when it runs along the line.
             double[] direction = curve.Direction is { Length: 3 } stored && stored.All(double.IsFinite)
                 && stored[0] * dx + stored[1] * dy + stored[2] * dz > 0
-                ? stored : [dx / length, dy / length, dz / length];
+                ? stored.ToArray() : [dx / length, dy / length, dz / length];
             lines.Add(new GridLine(element, curve, direction, label));
         }
         return lines;

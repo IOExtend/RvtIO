@@ -669,8 +669,9 @@ namespace RvtIO.Model
         /// <summary>End point [x, y, z] in feet (world coordinates).</summary>
         public double[] EndPoint { get; set; } = new double[3];
 
-        /// <summary>Direction vector [x, y, z] (unit, world coordinates). For lines only.</summary>
-        public double[]? Direction { get; set; }
+        /// <summary>Direction vector [x, y, z] (unit, world coordinates). For lines only. The object never changes and can be shared
+        /// by many curves; <see cref="DirectionVector.ToArray"/> gives a copy to change.</summary>
+        public DirectionVector? Direction { get; set; }
 
         /// <summary>Curve length in feet.</summary>
         public double Length { get; set; }

@@ -131,7 +131,7 @@ internal static partial class ElementBuilder
     {
         // A block that replaced the one the geometry was made from (the native body of a wall) has a geometry of its own.
         if (state.UndrawnFaces is not { } undrawn || !undrawn.Prebuilt.TryRemove(elemId, out var prebuilt) || !ReferenceEquals(prebuilt.Block, block))
-            return BuildGeometryData(block, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: true, state.Placements);
+            return BuildGeometryData(block, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: true, state.Placements, state.Vectors);
         Interlocked.Increment(ref undrawn.Left.Value);
         Interlocked.Add(ref undrawn.LeftFaces.Value, prebuilt.Geometry.FacesOnDemand?.Count ?? 0);
         return prebuilt.Geometry;

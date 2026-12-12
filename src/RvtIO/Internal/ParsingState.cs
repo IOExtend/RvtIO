@@ -31,6 +31,14 @@ internal class ParsingState : JsonReadFacts
     /// <see cref="Model.PlacementMatrix"/> (a model places very many symbols and most of them repeat a few hundred turns).</summary>
     internal Model.PlacementMatrix.Pool Placements { get; } = new();
 
+    /// <summary>The directions of the straight curves of the read: curves that run the same way hold one
+    /// <see cref="Model.DirectionVector"/>.</summary>
+    internal Model.DirectionVector.Pool Directions { get; } = new();
+
+    /// <summary>The small arrays of numbers of the read that are only read after they are made (the normals of the faces that only
+    /// classify a solid): equal arrays are one.</summary>
+    internal SharedArrays Vectors { get; } = new();
+
     /// <summary>Set with <see cref="RvtReaderOptions.ShareEqualVertices"/>: the equal vertices of a decoded block are one array.</summary>
     internal bool ShareEqualVertices { get; init; }
 

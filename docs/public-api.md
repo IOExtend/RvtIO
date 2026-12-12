@@ -59,7 +59,8 @@ coordinates. Parameters can share immutable definition metadata internally and m
 `InstanceTransform`) are the data a read returns. `GeoBrepSolid.FaceIndices` is a `FaceIndexList` (read and change it like a
 `List<int>`; a run of faces is kept as its first index and length) and `GeoInstance.Transform` is a `PlacementMatrix` (the 12
 numbers of the placement, never changed, shared by instances at the same place; `ToArray()` gives a copy to change, `With`
-gives the placement with one number replaced). `ParameterListConverter` is the `System.Text.Json` converter that writes
+gives the placement with one number replaced); `LocationCurve.Direction` is a `DirectionVector` (the three numbers of the direction, never
+changed, shared by curves that run the same way, with the same `ToArray()` and `With`). `ParameterListConverter` is the `System.Text.Json` converter that writes
 the parameter lists of a `RevitFileInfo`: full JSON keeps every `Parameter` entry (`Parameter.HasValue` is `Value != null`),
 including default slots synthesized for API parity, while `CompactJsonExporter`, `IfcExporter` and `RvtSceneReader` leave out
 parameters that carry no value in Revit (`Parameter.HasRevitValue` is `false` for `Double` with `|v| >= 1e29` or non-finite,

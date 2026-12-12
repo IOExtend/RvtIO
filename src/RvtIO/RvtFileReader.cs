@@ -3979,7 +3979,7 @@ public partial class RvtFileReader
             // Sketch/detail curves at full coverage (safe: extraction has strict filters).
             if (cls == 0x0346 && !state.SketchCurves.ContainsKey(eid))
                 BlockParser.ExtractSketchCurve(seg, bs + 14, bs + 16 + (int)ds, eid,
-                    state.SketchCurves, state.DetailCurveStyles);
+                    state.SketchCurves, state.DetailCurveStyles, state.Directions);
             // Full schema walk of the curve: recovers detail-arc style+length (the pattern
             // scan above only handles lines).
             if (cls == 0x0346 && !state.CurveGeometry.ContainsKey(eid))
@@ -4216,7 +4216,7 @@ public partial class RvtFileReader
                     {
                         int before = state.SketchCurves.Count;
                         BlockParser.ExtractSketchCurve(seg, bs + 14, bs + 16 + (int)ds, eid,
-                            state.SketchCurves, state.DetailCurveStyles);
+                            state.SketchCurves, state.DetailCurveStyles, state.Directions);
                         if (state.SketchCurves.Count > before) foundSketch++;
                     }
                     if (!state.CurveGeometry.ContainsKey(eid))

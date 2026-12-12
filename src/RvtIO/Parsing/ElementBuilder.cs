@@ -12,10 +12,10 @@ internal static partial class ElementBuilder
 {
     internal enum GeometryDetail { Fine, Coarse, Medium, CoarseQuantities }
 
-    private static void AttachGRepGeometry(Element element, GRepData source, ParsingState state)
+    internal static void AttachGRepGeometry(Element element, GRepData source, ParsingState state)
     {
         // ApplyHeaderBoundingBoxes uses the element header outline. The tight box stays on the geometry.
-        element.Geometry = BuildGeometryData(source, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: true, state.Placements);
+        element.Geometry = BuildGeometryData(source, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: true, state.Placements, state.Vectors);
         ExpandInstanceGeometry(element, source, state);
     }
 
@@ -1157,7 +1157,7 @@ internal static partial class ElementBuilder
 
     internal static GeometryData? BuildGeometryData(
         GRepData grep, bool separateFacesWithDistinctOpenings, bool includeEdgesAndInstances,
-        PlacementMatrix.Pool? placements = null)
+        PlacementMatrix.Pool? placements = null, SharedArrays? vectors = null)
     {
         // Skip empty GRep records - no faces and no bounding box = no actual geometry to report.
         var faces = grep.Faces;
@@ -1169,8 +1169,9 @@ internal static partial class ElementBuilder
             Flags = grep.Flags,
             BoundingBox = grep.BoundingBox,
             RootBoundingBox = grep.RootBoundingBox,
-            // The origin and the plane axes of a classifier-only face are zero: they are made when someone reads them.
-            InactiveFaces = grep.InactiveFaces?.Select(face => new GeoFace(GeoFace.DeferredAxis, face.XVector)
+            // The origin and the plane axes of a classifier-only face are zero: they are made when someone reads them. Its normal
+            // is only read (the list is internal), so faces with the same normal hold one array when there is a pool.
+            InactiveFaces = grep.InactiveFaces?.Select(face => new GeoFace(GeoFace.DeferredAxis, vectors?.Share(face.XVector) ?? face.XVector)
             {
                 SourceFace = face.SourceFace, GeometryNode = face.GeometryNode, CurvedSurface = face.CurvedSurface,
             }).ToList(),
@@ -1869,7 +1870,7 @@ internal static partial class ElementBuilder
                 {
                     AttachFamilyCutGeometry(elem, elemId, state);
                     if (state.OwnWallLocationLines.TryGetValue(elemId, out var wallLine))
-                        SetLocationCurve(elem, wallLine);
+                        SetLocationCurve(elem, wallLine, state.Directions);
                     if (elem.CategoryId is -2000023 or -2000014 or -2000171)
                         BuildInstanceTransform(elem, elemId, state);
                 }
@@ -10539,10 +10540,10 @@ internal static partial class ElementBuilder
         CurveDriverData cd = candidates is { Count: > 0 }
             ? SelectWallLocationCurveCandidate(candidates, worldDir) : ownLine!;
 
-        SetLocationCurve(elem, cd);
+        SetLocationCurve(elem, cd, state.Directions);
     }
 
-    private static void SetLocationCurve(Element elem, CurveDriverData cd)
+    internal static void SetLocationCurve(Element elem, CurveDriverData cd, DirectionVector.Pool directions)
     {
         var loc = new LocationCurve();
 
@@ -10559,7 +10560,7 @@ internal static partial class ElementBuilder
 
             loc.StartPoint = [sx, sy, sz];
             loc.EndPoint = [ex, ey, ez];
-            loc.Direction = [cd.DirectionVector[0], cd.DirectionVector[1], cd.DirectionVector[2]];
+            loc.Direction = directions.Share(cd.DirectionVector[0], cd.DirectionVector[1], cd.DirectionVector[2]);
             loc.DriverOrigin = cd.OriginPoint; loc.DriverDirection = cd.DirectionVector; loc.DriverEndParams = cd.EndParams;
 
             double dx = ex - sx, dy = ey - sy, dz = ez - sz;

@@ -5940,6 +5940,12 @@ public static partial class ElevationPrinter
     private static double Project(double[] point, double[] basis, double units = FeetToMillimetres) =>
         (point[0] * basis[0] + point[1] * basis[1] + point[2] * basis[2]) * units;
 
+    private static double Project(double[] point, DirectionVector basis, double units = FeetToMillimetres) =>
+        (point[0] * basis.X + point[1] * basis.Y + point[2] * basis.Z) * units;
+
+    private static double Project(DirectionVector point, double[] basis, double units = FeetToMillimetres) =>
+        (point.X * basis[0] + point.Y * basis[1] + point.Z * basis[2]) * units;
+
     private static IEnumerable<CollectedEdge> SiteWireEdges(
         List<(List<double[]> Points, GeoFace Face, double Facing)> faces, double[] horizontal, double[] vertical,
         double[] direction, double planeDepth, bool cutMesh)

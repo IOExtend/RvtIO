@@ -214,8 +214,9 @@ API between minor releases.
 
 ### Breaking changes
 
-- `GeoBrepSolid.FaceIndices` is a `FaceIndexList` and `GeoInstance.Transform` is a `PlacementMatrix`, so that the many solids and
-  instances of a large model hold shared storage instead of an array of their own. A solid nearly always holds a run of
+- `GeoBrepSolid.FaceIndices` is a `FaceIndexList`, `GeoInstance.Transform` is a `PlacementMatrix` and `LocationCurve.Direction` is a
+  `DirectionVector`, so that the many solids, instances and curves of a large model hold shared storage instead of an array of
+  their own. A solid nearly always holds a run of
   faces (start, start + 1, ...): the list keeps the first number and the length, and turns into a list of its own when it
   is changed in a way a run cannot take. `FaceIndexList` reads and changes like a `List<int>` (indexer, `Add`, `AddRange`,
   `Insert`, `Remove`, `RemoveAt`, `Reverse`, `Clear`, enumeration, collection expressions, a `List<int>` converts to it
@@ -223,8 +224,12 @@ API between minor releases.
   `IReadOnlyList<int>` or `.ToList()`. A `PlacementMatrix` holds the 12 numbers of the placement and never changes, so
   instances at the same place share one object: read it with the indexer, `Length`, `AsSpan()` or `ToArray()`, change it
   by assigning another one (`new PlacementMatrix(numbers)`, `With(index, value)`, a `double[]` or a collection expression
-  converts to it). Code that changed `instance.Transform[i]` in place must assign a new placement instead. Both types
-  are written to and read from JSON as arrays of numbers, as before.
+  converts to it). Code that changed `instance.Transform[i]` in place must assign a new placement instead. A
+  `DirectionVector` holds the three numbers of a direction and never changes, so curves that run the same way share one
+  object: read it with `X`, `Y`, `Z`, the indexer or `ToArray()`, change it by assigning another one (`new DirectionVector(x, y, z)`,
+  `With(index, value)`, a `double[]` or a collection expression of three numbers converts to it; any other count throws).
+  Code that changed `curve.Direction[i]` in place must assign a new direction instead. The three types are written to and
+  read from JSON as arrays of numbers through the options of the serializer, as the arrays were.
 
 ### Changed
 
@@ -275,7 +280,8 @@ API between minor releases.
 - Hold one array for all elements that carry the same cell classes, parameter store ids or schema list fields, instead
   of an array of each. A model has hundreds of thousands of such small arrays and a few thousand different contents;
   the values read are the same. The origin and the plane axes of a classifier-only face are made when they are first
-  read, as the plane axes of a placed face already were, instead of three zero arrays for each face.
+  read, as the plane axes of a placed face already were, instead of three zero arrays for each face; classifier-only
+  faces with the same normal hold one array for it.
 
 ### Fixed
 

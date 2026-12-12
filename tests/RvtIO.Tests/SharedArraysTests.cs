@@ -24,6 +24,51 @@ public class SharedArraysTests
     }
 
     [Fact]
+    public void DoublesAreOneArrayWhenTheirBitsAreTheSame()
+    {
+        var shared = new SharedArrays();
+        double[] first = [0, 0, 1];
+
+        Assert.Same(first, shared.Share(first));
+        Assert.Same(first, shared.Share([0.0, 0, 1]));
+        Assert.NotSame(first, shared.Share([0.0, 0, -1]));
+        // 0 and -0 are two contents, a NaN is one.
+        Assert.NotSame(first, shared.Share([-0.0, 0, 1]));
+        Assert.True(double.IsNegative(shared.Share([-0.0, 0, 1])[0]));
+        Assert.False(double.IsNegative(shared.Share([0.0, 0, 1])[0]));
+        Assert.Same(shared.Share([double.NaN, 1]), shared.Share([double.NaN, 1]));
+        double[] empty = [];
+        Assert.Same(empty, shared.Share(empty));
+    }
+
+    [Fact]
+    public void InactiveFacesWithTheSameNormalHoldOneArrayWhenTheReadHasAPool()
+    {
+        GRepData Source()
+        {
+            var source = OwnWallPlanarBodyTests.Cube();
+            source.InactiveFaces =
+            [
+                new() { SourceFace = 1, XVector = [0, 0, 1] },
+                new() { SourceFace = 2, XVector = [0, 0, 1] },
+                new() { SourceFace = 3, XVector = [0, 0, -1] },
+                new() { SourceFace = 4, XVector = [-0.0, 0, 1] },
+            ];
+            return source;
+        }
+
+        var pooled = ElementBuilder.BuildGeometryData(Source(), false, true, vectors: new SharedArrays())!.InactiveFaces!;
+        var alone = ElementBuilder.BuildGeometryData(Source())!.InactiveFaces!;
+
+        Assert.Same(pooled[0].Normal, pooled[1].Normal);
+        Assert.NotSame(pooled[0].Normal, pooled[2].Normal);
+        Assert.NotSame(pooled[0].Normal, pooled[3].Normal);
+        Assert.Equal(new double[] { 0, 0, -1 }, pooled[2].Normal);
+        Assert.NotSame(alone[0].Normal, alone[1].Normal);
+        Assert.Equal(alone.Select(face => face.Normal.ToArray()), pooled.Select(face => face.Normal.ToArray()));
+    }
+
+    [Fact]
     public void AnIntArrayAndALongArrayOfTheSameBytesAreNotMixed()
     {
         var shared = new SharedArrays();
