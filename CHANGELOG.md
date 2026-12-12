@@ -181,6 +181,12 @@ API between minor releases.
 
 ### Fixed
 
+- Lay out schedules and revision tables saved in regular Arial the same way under Liberation Sans and Arimo as under
+  Arial. Without Arial, a header that does not fit its column overran it on one line, and the rows used the generic
+  pitch. Header texts now wrap inside their columns, a word longer than its column breaks between letters
+  ("Manufactur", "er"), and the rows keep Revit's 23-pixel pitch. On rme_advanced M701 line-ink recall against
+  Revit's PDF rose from 0.854 to 0.999 and precision from 0.857 to 0.998 on Linux; no other of the 26 sample sheets
+  lost.
 - Include `THIRD-PARTY-NOTICES.md` in both CLI release archives. In 0.8.0, both shipped Bouncy Castle without
   the notice. The release packer now rejects any binary archive missing it. The notice includes the Bouncy Castle
   2.6.2 license and lists NwcIO 0.18.0.

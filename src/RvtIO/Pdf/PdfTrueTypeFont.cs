@@ -111,6 +111,11 @@ public sealed class PdfTrueTypeFont
         name.StartsWith("LiberationSans", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("Arimo", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Whether the font lays text out as regular Arial does: Arial itself, or Liberation Sans or Arimo,
+    /// which keep its advance widths and vertical metrics.</summary>
+    internal bool HasArialMetrics => string.Equals(Name, "Arial", StringComparison.OrdinalIgnoreCase)
+        || _unitsPerEm == 2048 && IsArialMetricClone(Name);
+
     /// <summary>Requires <c>[offset, offset + length)</c> to lie inside the file.</summary>
     /// <exception cref="NotSupportedException">The font is truncated: the table does not fit.</exception>
     private static void Need(byte[] file, long offset, long length, string what)
