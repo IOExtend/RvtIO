@@ -3374,6 +3374,67 @@ public class SheetComposerTests
         Assert.Null(PlanPrinter.CollectPlanGrids(RvtDocument.FromInfo(info), view, crop, 50));
     }
 
+    // A grid type without a center segment (style 1) prints only its end segments. The view keeps their lengths in
+    // model feet, the end one first, and -1 for the type's own length on paper (0.04 ft at 1:50 is 2 ft). The grid
+    // runs from -12 ft to 12 ft. Any other style, a length that is missing or zero, end segments that meet, and a
+    // crop that trims the grid leave it as one line.
+    [Theory]
+    [InlineData(1, 0.04, 3, 5, false, 50, -7d, 9d)]
+    [InlineData(1, 0.04, -1, -1, false, 50, -10d, 10d)]
+    [InlineData(1, 0.04, -1, 5, false, 50, -7d, 10d)]
+    [InlineData(1, null, 3, 5, false, 50, -7d, 9d)]
+    [InlineData(1, 0.04, -1, -1, true, 125, -7d, 7d)]
+    [InlineData(1, null, -1, -1, false, 50, null, null)]
+    [InlineData(1, 0d, -1, -1, false, 50, null, null)]
+    [InlineData(1, 0.04, 0, 0, false, 50, null, null)]
+    [InlineData(1, 0.04, 13, 12, false, 50, null, null)]
+    [InlineData(1, 0.04, -1, -1, true, 50, null, null)]
+    [InlineData(0, 0.04, 3, 5, false, 50, null, null)]
+    [InlineData(2, 0.04, 3, 5, false, 50, null, null)]
+    [InlineData(null, 0.04, 3, 5, false, 50, null, null)]
+    public void PlanGridsWithoutACenterSegmentPrintTheirEndSegments(int? centerStyle, double? typeFeet,
+        double endFeet, double startFeet, bool modelCrop, int scale, double? startPieceEndFeet, double? endPieceStartFeet)
+    {
+        var view = View(300, "Plan", 0);
+        view.ViewAnnotationCropActive = false;
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -5, -5, 5, 5, modelCrop);
+        var grid = new Element
+        {
+            Id = 400, CategoryId = (int)BuiltInCategory.OST_Grids, TypeId = 401,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [0, -12, 0], EndPoint = [0, 12, 0] },
+        };
+        var symbol = new Element
+        {
+            Id = 402, FamilyName = "M_Grid Head - Circle", BoundingBox = [-0.02, -0.02, 0, 0.02, 0.02, 0],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements = [view, grid, symbol],
+            DatumExtents = new Dictionary<int, TfBlockDeserializer.ViewDatumExtents>
+            {
+                [view.Id] = new(view.Id, [0, 0, -1],
+                    new() { [grid.Id] = new(0, 0, 0, null, EndSegmentLengths: (endFeet, startFeet)) }),
+            },
+            DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead>
+            {
+                [grid.TypeId] = new(symbol.Id, 2, typeFeet, false, true, 0, centerStyle),
+            },
+        };
+
+        var result = Assert.Single(PlanPrinter.CollectPlanGrids(RvtDocument.FromInfo(info), view, crop, scale)!);
+
+        if (startPieceEndFeet is null || endPieceStartFeet is null)
+        {
+            Assert.Null(result.Gap);
+            return;
+        }
+        Assert.NotNull(result.Gap);
+        Assert.Equal(0, result.Gap.StartPieceEnd.X, 8);
+        Assert.Equal(startPieceEndFeet.Value * FeetToMillimetres, result.Gap.StartPieceEnd.Y, 8);
+        Assert.Equal(0, result.Gap.EndPieceStart.X, 8);
+        Assert.Equal(endPieceStartFeet.Value * FeetToMillimetres, result.Gap.EndPieceStart.Y, 8);
+    }
+
     [Theory]
     [InlineData(true, 64, 128, 128)]
     [InlineData(false, 192, 192, 192)]

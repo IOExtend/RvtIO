@@ -5761,28 +5761,45 @@ public class PlanPrinterTests
         Assert.Contains(" l S", page.Content);
     }
 
-    [Theory]
-    // A 10 m grid with 3 m end segments at its start and 2 m at its end, all of it inside the crop.
-    [InlineData(0, 10000, 3000, 2000, 3000d, 8000d)]
-    // The crop keeps 4 m to 9 m: the start segment lies wholly outside, the end segment starts at 8 m.
-    [InlineData(4000, 9000, 3000, 2000, null, 8000d)]
-    // The crop keeps 1 m to 6 m: only the start segment shows.
-    [InlineData(1000, 6000, 3000, 2000, 3000d, null)]
-    public void GapBetweenEndSegments_KeepsTheEndSegmentsThatTheCropShows(double first, double last,
-        double fromStart, double fromEnd, double? startPieceEnd, double? endPieceStart)
+    [Fact]
+    public void GapBetweenEndSegments_StopsEachEndSegmentAtItsLengthFromItsOwnEnd()
     {
-        var gap = PlanPrinter.GapBetweenEndSegments((0, 0), (0, 10000), (0, first), (0, last), fromStart, fromEnd);
+        // A 10 m grid with 3 m end segments at its start and 2 m at its end.
+        var gap = PlanPrinter.GapBetweenEndSegments((0, 0), (0, 10000), 3000, 2000);
 
         Assert.NotNull(gap);
-        Assert.Equal(startPieceEnd, gap.StartPieceEnd?.Y);
-        Assert.Equal(endPieceStart, gap.EndPieceStart?.Y);
+        Assert.Equal((0d, 3000d), gap.StartPieceEnd);
+        Assert.Equal((0d, 8000d), gap.EndPieceStart);
+
+        var slanted = PlanPrinter.GapBetweenEndSegments((0, 0), (6000, 8000), 3000, 2000);
+
+        Assert.NotNull(slanted);
+        Assert.Equal(1800, slanted.StartPieceEnd.X, 8);
+        Assert.Equal(2400, slanted.StartPieceEnd.Y, 8);
+        Assert.Equal(4800, slanted.EndPieceStart.X, 8);
+        Assert.Equal(6400, slanted.EndPieceStart.Y, 8);
+    }
+
+    [Theory]
+    // The end segments meet or overlap.
+    [InlineData(6000, 4000)]
+    [InlineData(6000, 5000)]
+    // A length that is missing, zero or not a number says nothing about where the segment stops.
+    [InlineData(0, 2000)]
+    [InlineData(3000, 0)]
+    [InlineData(0, 0)]
+    [InlineData(-1, 2000)]
+    [InlineData(double.NaN, 2000)]
+    [InlineData(3000, double.NaN)]
+    public void GapBetweenEndSegments_LeavesTheWholeLineWhenTheLengthsDoNotFit(double fromStart, double fromEnd)
+    {
+        Assert.Null(PlanPrinter.GapBetweenEndSegments((0, 0), (0, 10000), fromStart, fromEnd));
     }
 
     [Fact]
-    public void GapBetweenEndSegments_LeavesTheWholeLineWhenTheEndSegmentsMeet()
+    public void GapBetweenEndSegments_LeavesTheWholeLineOfAGridWithoutLength()
     {
-        Assert.Null(PlanPrinter.GapBetweenEndSegments((0, 0), (0, 10000), (0, 0), (0, 10000), 6000, 4000));
-        Assert.Null(PlanPrinter.GapBetweenEndSegments((0, 0), (0, 0), (0, 0), (0, 0), 1, 1));
+        Assert.Null(PlanPrinter.GapBetweenEndSegments((0, 0), (0, 0), 1, 1));
     }
 
     [Fact]
@@ -5791,7 +5808,7 @@ public class PlanPrinterTests
         var document = Document(Level(1, "First", 0), Wall(100, 1, 0, 0, 10, 0));
         var content = PlanPrinter.CollectLevel(document, 1)!;
         var whole = new PlanPrinter.PlanGrid(0, "A", 5, (0, 0), (0, 10000), false, false, null, null);
-        var gapped = whole with { Gap = new PlanPrinter.PlanGridGap((0, 3000), (0, 8000)) };
+        var gapped = whole with { Gap = PlanPrinter.GapBetweenEndSegments((0, 0), (0, 10000), 3000, 2000) };
 
         string Draw(PlanPrinter.PlanGrid grid)
         {
@@ -5803,7 +5820,6 @@ public class PlanPrinterTests
         // With no dash pattern each piece is one stroke: the whole grid takes one, the gapped grid two.
         Assert.Equal(1, Count(Draw(whole), " l S"));
         Assert.Equal(2, Count(Draw(gapped), " l S"));
-        Assert.Equal(1, Count(Draw(whole with { Gap = new PlanPrinter.PlanGridGap(null, (0, 8000)) }), " l S"));
     }
 
     [Fact]
