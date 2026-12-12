@@ -31,6 +31,7 @@ public partial class RvtFileReader
             && BrowserStartDeferredParams != null && BrowserCollectDecoder != null;
         private readonly Func<byte[], byte[], byte[], byte[], byte[]>? _browserDecoder = BrowserDecodeParameterBatches;
         private bool BrowserBatches => queue != null || _browserDecoder != null;
+        private MemoryStream[]? _packetStreams;
         private long _batchBytes;
         private readonly Dictionary<uint, int> _first = new();
         private int[]? _next;
@@ -177,7 +178,13 @@ public partial class RvtFileReader
             HashSet<uint>? pendingOwners, out Action? decodeBlocked)
         {
             List<int>? blocked = null;
-            var inputs = Enumerable.Range(0, queue == null ? 4 : Math.Min(8, queue.Capacity)).Select(_ => new MemoryStream()).ToArray();
+            // Submit copies synchronously. Only tickets and the original blocks survive until
+            // collection, so the next batch can reuse even a packet with a reply outstanding.
+            int width = queue == null ? 4 : Math.Min(8, queue.Capacity);
+            if (_packetStreams?.Length != width)
+                _packetStreams = Enumerable.Range(0, width).Select(_ => new MemoryStream()).ToArray();
+            var inputs = _packetStreams;
+            foreach (var input in inputs) input.SetLength(0);
             var writers = inputs.Select(stream => new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)).ToArray();
             var heads = new List<int>();
             int skippedOwners = 0;
@@ -251,7 +258,6 @@ public partial class RvtFileReader
             }
             byte[][]? packed = queue != null || heads.Count == 0 ? null : Array.ConvertAll(inputs, stream => stream.ToArray());
             foreach (var writer in writers) writer.Dispose();
-            foreach (var input in inputs) input.Dispose();
             decodeBlocked = blocked == null ? null : DecodeBlocked;
             if (TraceBatches && blocked is { Count: > 0 }) Console.WriteLine($"IOExtend parameter delayed owners {blocked.Count} channel {channel}");
             if (TraceBatches && skippedOwners > 0)

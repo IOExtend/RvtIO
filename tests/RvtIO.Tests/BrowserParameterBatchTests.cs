@@ -48,6 +48,30 @@ public class BrowserParameterBatchTests
     }
 
     [Fact]
+    public void QueuedPacketsDropOldBytesWhenTheNextBatchUsesFewerWorkers()
+    {
+        var state = new ParsingState();
+        using var queue = new Queue("ok");
+        var batches = new RvtFileReader.TfNativeBlocks(state, new TfStreamWalker.SegmentSources(), queue);
+        foreach (uint[] owners in new uint[][] { [1, 2, 3, 4], [5], [6, 7] })
+        {
+            foreach (uint owner in owners)
+            {
+                byte[] block = Block(owner, (byte)(owner % 2));
+                batches.Add(block, 0, BitConverter.ToUInt32(block, 8), 814, owner, true);
+            }
+            batches.Flush(drain: false);
+        }
+        batches.Flush();
+
+        Assert.Equal(5, queue.Sent);
+        Assert.Equal(queue.Sent, queue.Collected);
+        Assert.Equal(7, state.NativeParams.Count);
+        for (uint id = 1; id <= 7; id++)
+            Assert.Equal((int)(id % 2), state.NativeParams[id].Fields["308:m_enableAnalyticalModel"]);
+    }
+
+    [Fact]
     public void CompactFormatRejectsUnrepresentedMetadataIncludingExplicitDefaults()
     {
         Assert.False(RvtFileReader.RequiresLocalParameterDecode(new NativeParams { CellClasses = [2, 5] }));
