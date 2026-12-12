@@ -122,6 +122,10 @@ internal static class FamilyModelBuilder
         // Those of the profiles of loaded families, laid into the model (see Lay); the sweep holds each.
         private readonly List<FamilyStay> _laidStays = [];
         private readonly Dictionary<int, FamilyHeldPlane> _heldPlanes = [];
+        private readonly List<FamilyProfileFormulas> _profileFormulas = [];
+        private readonly Dictionary<(int Sweep, long Own), long> _calculated = [];
+        // The parameters that give the offsets, the turn or the flip of the profile of a sweep, by sweep.
+        private readonly Dictionary<int, SortedSet<long>> _offsetInputs = [];
 
         /// <summary>The normal of the plane of the path of a sweep, the leg its profile is drawn on, and the way each leg runs.
         /// A leg is a line of the path (<c>Legs</c> is the index of its curve) or, where an arc starts or ends the path or follows
@@ -615,16 +619,31 @@ internal static class FamilyModelBuilder
             if (model == null) throw Failed(refusal!);
             // The host does not tell the instances of the family what its types give them.
             if (model.HeldPlanes is [var held, ..]) throw Unsupported(held.Detail);
-            // A formula of the family is not computed. What the host drives is what the host gives, whatever formula the family has
-            // for it (its other parameters follow); a length the host does not drive may follow what it drives, and of several it
-            // drives a formula may tie one to another. Then the profile is what the saved type gives, as the file stores it, in every
-            // type that gives the parameters the host drives what the saved one does (see FamilyHeldPlane).
+            // What the host drives is what the host gives, whatever formula the family has for it (its other parameters follow); a
+            // length the host does not drive may follow what it drives, and of several it drives a formula may tie one to another.
+            // Then the profile is what the saved type gives, as the file stores it, in every type that gives the parameters the host
+            // drives what the saved one does (see FamilyHeldPlane).
             var lengths = model.Equations.Select(e => e.ParameterId).OfType<long>().ToList();
             var formulas = loaded.Records.FormulaParameterIds;
             if (loaded.Parameters.Count > 0
                     && (!lengths.All(loaded.Parameters.ContainsKey) && lengths.Concat(loaded.Parameters.Keys).Any(formulas.Contains)
                         || loaded.Parameters.Count > 1 && loaded.Parameters.Keys.Any(formulas.Contains)))
-                _heldPlanes[sweep.Id] = new(sweep.Id, [.. loaded.Parameters.Values.Distinct().Order()], $"formula of the profile of {sweep.Id}");
+            {
+                string detail = $"formula of the profile of {sweep.Id}" + (loaded.FormulasNotRead is { } why ? $", not read: {why}" : "");
+                _heldPlanes[sweep.Id] = new(sweep.Id, [.. loaded.Parameters.Values.Distinct().Order()], detail);
+                // Where the formulas are read and give nothing the host drives, they are calculated for each type (see
+                // FamilyProfileValues), and each length they give is a parameter of its own that a type is given.
+                if (loaded.Formulas is { } calculated && !loaded.Parameters.Keys.Any(formulas.Contains))
+                {
+                    var given = new Dictionary<long, long>();
+                    foreach (long length in lengths.Where(length => !loaded.Parameters.ContainsKey(length) && formulas.Contains(length)).Distinct().Order())
+                    {
+                        given[length] = FamilyProfileFormulas.FirstSyntheticId + _calculated.Count;
+                        _calculated[(sweep.Id, length)] = given[length];
+                    }
+                    _profileFormulas.Add(new(sweep.Id, calculated, loaded.Parameters, loaded.Values, given, detail));
+                }
+            }
             var solved = FamilySolver.Solve(model, loaded.Values);
             if (solved.Positions is not { } positions) throw Failed(solved.Refusal!);
             if (FamilyContourChecks.Check(model, positions, loaded.Values) is { } broken) throw Failed(broken);
@@ -645,6 +664,11 @@ internal static class FamilyModelBuilder
             _laid.Add(sweep.Id, new(model, positions, x, y));
         }
 
+        /// <summary>The parameter of the host that gives the length <paramref name="own"/> of the profile: the one the host drives it with,
+        /// or the one of its own that stands for what the formulas of the family give; null for a length that nothing gives.</summary>
+        private long? Driver(FamilySweepRecord sweep, FamilyLoadedProfile loaded, long own) =>
+            loaded.Parameters.TryGetValue(own, out long host) ? host : _calculated.TryGetValue((sweep.Id, own), out long given) ? given : null;
+
         /// <summary>The loops of the profile of a family where they stand across the path. The relations of the family go with
         /// them, under the parameters of the host that drive its own (the others keep the values the host holds for them), and each
         /// place of a loop is the place of the path plus the one the family gives.</summary>
@@ -664,7 +688,7 @@ internal static class FamilyModelBuilder
                 if (equation.IsWeak
                     && !(Math.Abs(equation.Terms.Sum(term => term.Coefficient * positions[term.Variable]) - target) <= Tolerance))
                     continue;
-                long? driven = equation.ParameterId is long id && loaded.Parameters.TryGetValue(id, out long host) ? host : null;
+                long? driven = equation.ParameterId is long id ? Driver(sweep, loaded, id) : null;
                 equations.Add(equation with
                 {
                     Terms = [.. equation.Terms.Select(term => term with { Variable = term.Variable + offset })],
@@ -2308,6 +2332,8 @@ internal static class FamilyModelBuilder
                     var held = _heldPlanes.GetValueOrDefault(association.ElementId);
                     _heldPlanes[association.ElementId] = new(association.ElementId,
                         [.. (held?.Inputs ?? []).Append(association.FamilyParameterId).Distinct().Order()], $"profile of sweep {association.ElementId}");
+                    if (!_offsetInputs.TryGetValue(association.ElementId, out var inputs)) _offsetInputs[association.ElementId] = inputs = [];
+                    inputs.Add(association.FamilyParameterId);
                     continue;
                 }
                 bool blend = onExtrusion && _extrusions[association.ElementId].Blend != null;
@@ -2832,6 +2858,10 @@ internal static class FamilyModelBuilder
                 Stays = [.. _stays.Select(stay => new FamilyStay([.. stay.Nodes.Concat(Shaping(stay.Nodes)).Select(Variable).Distinct().Order()],
                     stay.Oldest)), .. _laidStays],
                 HeldPlanes = [.. _heldPlanes.Values.OrderBy(plane => plane.ElementId)],
+                ProfileFormulas = [.. _profileFormulas.Select(formula => formula with
+                {
+                    Associated = [.. _offsetInputs.GetValueOrDefault(formula.SweepId) ?? []],
+                })],
             };
 
             // The arc a path turns through and the arcs at its corners are placed from the corners: what else they reach in the

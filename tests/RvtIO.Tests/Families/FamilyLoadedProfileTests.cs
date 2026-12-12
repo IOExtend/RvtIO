@@ -443,6 +443,69 @@ public class FamilyLoadedProfileTests
         Assert.Empty(Built(Swept(free)).HeldPlanes);
     }
 
+    // The formulas of the profile family are read, and one gives the thickness from what the host drives: the length is then a
+    // parameter of its own, which the types of the host are given by calculating those formulas (FamilyProfileValues). Until they
+    // are, the profile stays held as saved.
+    [Fact]
+    public void ALengthThatAFormulaOfTheProfileGivesIsAParameterOfItsOwn()
+    {
+        var records = Swept(Formulated());
+
+        var model = Built(records);
+
+        var formula = Assert.Single(model.ProfileFormulas);
+        var (own, id) = Assert.Single(formula.Synthetic);
+        Assert.Equal((Sweep, Thickness, "formula of the profile of 50"), (formula.SweepId, own, formula.HoldDetail));
+        Assert.True(id >= FamilyProfileFormulas.FirstSyntheticId);
+        Assert.Contains(model.Equations, equation => equation.ParameterId == id);
+        Assert.DoesNotContain(model.Equations, equation => equation.ParameterId == Thickness);
+        Assert.Equal("formula of the profile of 50", Assert.Single(model.HeldPlanes).Detail);
+        var saved = Faces(records, (Width, 3), (Height, 4), (Depth, 0.2), (id, 0.25));
+        AssertSameFaces(Faces(Swept(Rectangle()), (Width, 3), (Height, 4), (Depth, 0.2)), saved);
+        var thicker = Faces(records, (Width, 3), (Height, 4), (Depth, 0.2), (id, 0.3));
+        Assert.False(saved.All(face => thicker.Any(other => FamilySavedState.SameShape(face, other))));
+    }
+
+    // Where the formulas of the profile family could not be read, the reason is told by the refusal of the types that move it.
+    [Fact]
+    public void FormulasThatAreNotReadAreToldByTheDetailOfTheHold()
+    {
+        var unread = Rectangle();
+        unread = unread with
+        {
+            Records = unread.Records with { FormulaParameterIds = new HashSet<long> { Thickness } },
+            FormulasNotRead = "a size table column is in a unit that is not known",
+        };
+
+        var model = Built(Swept(unread));
+
+        Assert.Empty(model.ProfileFormulas);
+        Assert.Equal("formula of the profile of 50, not read: a size table column is in a unit that is not known",
+            Assert.Single(model.HeldPlanes).Detail);
+    }
+
+    // A formula for a parameter the host drives is not calculated: what Revit keeps for it is not known. And formulas that are not
+    // read are none: the length is the value the host holds.
+    [Fact]
+    public void AFormulaOfAParameterTheHostDrivesIsNotCalculated()
+    {
+        var rectangle = Formulated();
+        var driven = rectangle with
+        {
+            Parameters = new Dictionary<long, long> { [Inside] = Depth, [Thickness] = Height },
+            Records = rectangle.Records with { FormulaParameterIds = new HashSet<long> { Inside } },
+        };
+        var unread = Rectangle();
+        unread = unread with { Records = unread.Records with { FormulaParameterIds = new HashSet<long> { Thickness } } };
+
+        var held = Built(Swept(driven));
+        Assert.Empty(held.ProfileFormulas);
+        Assert.Single(held.HeldPlanes);
+        var model = Built(Swept(unread));
+        Assert.Empty(model.ProfileFormulas);
+        Assert.Single(model.HeldPlanes);
+    }
+
     [Fact]
     public void AProfileThatIsNotReadOrNotPlacedOnThePathIsRefused()
     {
@@ -592,6 +655,27 @@ internal static class SyntheticLoadedProfile
         ],
         [(41, false), (42, false), (43, false), (44, false)],
         new() { [Inside] = 0.2, [Thickness] = 0.25 });
+
+    /// <summary>Formulas that give <see cref="Thickness"/> as five fourths of <see cref="Inside"/>: 0.25 where the drawing reaches
+    /// 0.2, as it was saved. What they are given is <paramref name="seen"/>, by parameter.</summary>
+    public static FamilyLoadedFormulas Fourths(Action<Func<long, double?>, Func<long, string?>>? seen = null,
+        IReadOnlySet<long>? reporting = null) => new((given, text) =>
+    {
+        seen?.Invoke(given, text);
+        if (given(Inside) is not double inside) return (null, new RvtFamilyRefusal("underdetermined", Inside.ToString()));
+        return (new Dictionary<long, double> { [Inside] = inside, [Thickness] = inside * 1.25 }, null);
+    }, reporting ?? new HashSet<long>());
+
+    /// <summary>The rectangle with a formula for its thickness, which the host does not drive, and the formulas that calculate it.</summary>
+    public static FamilyLoadedProfile Formulated(FamilyLoadedFormulas? formulas = null)
+    {
+        var rectangle = Rectangle();
+        return rectangle with
+        {
+            Records = rectangle.Records with { FormulaParameterIds = new HashSet<long> { Thickness } },
+            Formulas = formulas ?? Fourths(),
+        };
+    }
 
     /// <summary>The rectangle 0.25 thick and reaching 0.2, with its upper inner corner rounded by a quarter of radius 0.1.</summary>
     public static FamilyLoadedProfile RoundedRectangle()

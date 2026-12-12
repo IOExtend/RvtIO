@@ -162,4 +162,85 @@ public class FamilyFormulaTests
     {
         Assert.Equal((int)count, FamilyFormulas.Count(count, available));
     }
+
+    // A table of sizes named by a text: the first column names the row, the others are what size_lookup matches its keys with, in
+    // order, a text by a text and a number by a number.
+    private static FamilyFormulas.SizeTable Sizes() => new("sizes", ["", "type", "outer", "wall"],
+    [
+        ["a", "20x2", 0.07, 0.007], ["b", "20x3", 0.07, 0.01], ["c", "32x2", 0.1, 0.007], ["d", "32x2", 0.1, 0.01],
+    ]);
+
+    [Fact]
+    public void ATextKeyPicksTheRowsWhoseColumnIsThatText()
+    {
+        var table = Sizes();
+
+        var rows = FamilyFormulas.RowsOf(table, [new(Text: "20x3")]);
+
+        Assert.Equal("b", Assert.Single(rows!)[0]);
+        Assert.Empty(FamilyFormulas.RowsOf(table, [new(Text: "20x4")])!);
+        // A number is no text: no row is a key by its looks.
+        Assert.Empty(FamilyFormulas.RowsOf(table, [new(20)])!);
+    }
+
+    [Fact]
+    public void ATextKeyAndANumberKeyPickTheRowThatHasBoth()
+    {
+        var table = Sizes();
+
+        var rows = FamilyFormulas.RowsOf(table, [new(Text: "32x2"), new(0.1)]);
+
+        Assert.Equal(["c", "d"], rows!.Select(row => row[0]));
+        Assert.Equal("c", Assert.Single(FamilyFormulas.RowsOf(table, [new(Text: "32x2"), new(0.1), new(0.007)])!)[0]);
+    }
+
+    // Whether Revit tells the case of a text apart is not known: a key that a row of another case would match too is not read.
+    [Fact]
+    public void ATextKeyThatARowOfAnotherCaseWouldMatchTooIsNotRead()
+    {
+        var table = new FamilyFormulas.SizeTable("sizes", ["", "type", "outer"], [["a", "x", 1.0], ["b", "X", 2.0]]);
+
+        Assert.Null(FamilyFormulas.RowsOf(table, [new(Text: "x")]));
+        Assert.Null(FamilyFormulas.RowsOf(table, [new(Text: "X")]));
+        Assert.Equal("a", Assert.Single(FamilyFormulas.RowsOf(table, [new(Text: "x"), new(1)])!)[0]);
+    }
+
+    // The unit of a column nobody asks for need not be known: a kilogram per metre is no length, but a table with such a column
+    // still gives the sizes. Its numbers are none; a column in a unit that is known is read as ever.
+    [Fact]
+    public void AColumnInAUnitThatIsNotKnownIsReadAndHasNoNumbers()
+    {
+        var walk = new WideBlockWalker.Walk();
+        walk.Queue.Add(1);
+        var cells = new List<WideBlockWalker.Capture>();
+        void Field(string key, long integer = 0, string? text = null) => walk.Captures.Add(new(key,
+            text == null ? WideBlockWalker.CaptureKind.Integer : WideBlockWalker.CaptureKind.Text, integer, 0, text, false, 0, "x", key));
+        Field("size-tables#", 1);
+        Field("size-table-name", text: "sizes");
+        Field("size-table-rows#", 1);
+        Field("all:size-table-row#", 2);
+        for (int column = 0; column < 2; column++)
+        {
+            int cell = walk.Queue.Count;
+            walk.Queue.Add(2);
+            walk.Captures.Add(new("all:size-table-row@" + column, WideBlockWalker.CaptureKind.PointerClass, 2, 0, null, false, 0,
+                "x", "cell", QueuePosition: cell));
+            cells.Add(new("DoubleParameterValue.m_value", WideBlockWalker.CaptureKind.Real, 0, 12 + column, null, false,
+                cell, "DoubleParameterValue", "m_value"));
+        }
+        Field("size-table-columns#", 2);
+        foreach (string unit in new[] { "autodesk.unit.unit:millimeters-1.0.1", "autodesk.unit.unit:kilogramsPerMeter-1.0.1" })
+        {
+            Field("size-table-column-name", text: unit.Contains("milli") ? "length" : "mass");
+            Field("size-table-column-unit", text: "");
+            Field("size-table-column-unit", text: unit);
+        }
+        walk.Captures.AddRange(cells);
+
+        var table = Assert.Single(FamilyFormulas.ReadTables(walk));
+
+        Assert.Equal(["length", "mass"], table.Columns);
+        Assert.Equal(12 / 304.8, (double)table.Rows[0][0], 12);
+        Assert.True(double.IsNaN((double)table.Rows[0][1]));
+    }
 }

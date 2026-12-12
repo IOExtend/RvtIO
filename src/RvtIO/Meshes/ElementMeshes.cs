@@ -241,7 +241,7 @@ public static class ElementMeshes
             throw new ArgumentOutOfRangeException(nameof(typeIndex), typeIndex, "The document has no family type of this index.");
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
         if (prepared.Refusal is { } refused) return new(null, refused);
-        return ComputeShape(prepared, family.Records, ValuesOf(types.Types[typeIndex]), face => MaterialOf(document, face),
+        return ComputeShape(prepared, family.Records, ValuesIn(prepared, types, typeIndex), face => MaterialOf(document, face),
             facetsPerTurn, prepared.MovedTexts.ElementAtOrDefault(typeIndex));
     }
 
@@ -264,7 +264,7 @@ public static class ElementMeshes
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
         if (prepared.Refusal is { } refused) return new(null, [], [], refused);
         var (data, materials) = FamilyTypeProgram.Describe(prepared, family.Records,
-            [.. typeIndexes.Select(index => ValuesOf(types.Types[index]))], face => MaterialOf(document, face),
+            [.. typeIndexes.Select(index => ValuesIn(prepared, types, index))], face => MaterialOf(document, face),
             id => IsMaterial(document, id), unitsPerFoot, SmoothFacets,
             [.. typeIndexes.Select(index => prepared.MovedTexts.ElementAtOrDefault(index))]);
         return new(data, prepared.Elements, materials, null);
@@ -491,7 +491,7 @@ public static class ElementMeshes
         var modelled = Modelled(document, family, types);
         // Types alike in shape are the shape the file stores where the model refuses it, or the saved type.
         if (modelled.Refusal == null && !(ShapeAlike(types, family.Records!) && ComputeShape(modelled, family.Records,
-                ValuesOf(types.Types[types.CurrentIndex]), face => MaterialOf(document, face), 0).Refusal != null))
+                ValuesIn(modelled, types, types.CurrentIndex), face => MaterialOf(document, face), 0).Refusal != null))
             return modelled;
         return AsSaved(document, family, types) ?? modelled;
     }
@@ -570,11 +570,15 @@ public static class ElementMeshes
         if (family.Records is not { } records) return No("unrecognized-reference", "the records of the family");
         var (model, refusal) = FamilyModelBuilder.Build(records);
         if (model == null) return No(refusal!.Code, refusal.Detail);
+        // The formulas of loaded profile families that are calculated for each type replace the hold of those profiles as saved.
+        var profile = FamilyProfileValues.Of(model, types);
+        model = profile.Release(model);
         if (UntoldHeldPlane(model, types) is { } untold) return No(untold.Code, untold.Detail);
 
         // The forms of the model are those the saved type lists, and its values show and hide them as the file does. The members
         // of a combination are not listed: the combination is.
         var saved = ValuesOf(types.Types[types.CurrentIndex]);
+        foreach (var (id, length) in profile.Values[types.CurrentIndex]) saved[id] = length;
         var joined = CombinationOf(model);
         bool Differs(int id, long? visibility) => IsShown(visibility, saved) == hidden.Contains(joined.GetValueOrDefault(id, id));
         if (!listed.Select(item => item.Element.Id).Order()
@@ -593,10 +597,14 @@ public static class ElementMeshes
         var (cut, matched, mismatch) = FamilySavedState.Reproduce(model, saved, MaterialIn(saved), storedFaces);
         if (cut == null) return No(mismatch!.Code, mismatch.Detail);
         model = cut;
+        IReadOnlyList<RvtFamilyRefusal?> texts = model.HeldPlanes.Count == 0 ? [] : MovedTexts(model, types);
         var preparation = new FamilyPreparation(model, matched!, listed.Select(item => item.Element.Id).ToArray(), null)
         {
             SavedValues = saved,
-            MovedTexts = model.HeldPlanes.Count == 0 ? [] : MovedTexts(model, types),
+            // A type whose profile formulas are refused is refused as one whose text moves a held plane is: by C#, not by a page.
+            MovedTexts = model.ProfileFormulas.Count == 0 ? texts
+                : [.. profile.Refusals.Select((refusal, index) => texts.ElementAtOrDefault(index) ?? refusal)],
+            ProfileValues = model.ProfileFormulas.Count == 0 ? [] : profile.Values,
         };
         return model.Placements.Count == 0 ? preparation : PrepareInstances(document, family, types, preparation, storedFaces);
     }
@@ -695,6 +703,16 @@ public static class ElementMeshes
                      .Where(element => !element.IsBlockOnly && unlisted.Contains(element.Id)).Select(Held)))
             if (WholeFaces(body) is { } whole) faces[element.Id] = whole;
         return faces;
+    }
+
+    /// <summary>The numbers of the type <paramref name="index"/> that a prepared family computes it from: its own
+    /// (<see cref="ValuesOf"/>) and the lengths the formulas of loaded profile families give it (<see cref="FamilyProfileValues"/>).</summary>
+    internal static Dictionary<long, double> ValuesIn(FamilyPreparation prepared, RvtFamilyTypes types, int index)
+    {
+        var values = ValuesOf(types.Types[index]);
+        if (prepared.ProfileValues.ElementAtOrDefault(index) is { } calculated)
+            foreach (var (id, length) in calculated) values[id] = length;
+        return values;
     }
 
     /// <summary>The numbers of a type by parameter: lengths and other measures, yes/no as 1 or 0, and element keys.</summary>

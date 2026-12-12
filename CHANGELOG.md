@@ -18,8 +18,18 @@ API between minor releases.
   change are no longer all refused: the profile is held as the saved type gives it, as the offsets and the turn of a profile that
   parameters give already were. A type that gives the parameters the host drives into the profile the numbers the saved type
   gives them is computed, with the profile as stored; any other type is refused (`unsupported-construct`, "formula of the profile
-  of N") whether or not it shows the sweep. The formulas of the profile family are not calculated. The refusal is written for each
-  type by C#, so the page needs no formula. This was not run against Revit.
+  of N") whether or not it shows the sweep. The formulas of the profile family are calculated only where the next entry says.
+  The refusal is written for each type by C#, so the page needs no formula. This was not run against Revit.
+- The formulas and size tables of a loaded profile family are now calculated for each type of the host, where a length of the
+  sweep's profile follows a formula and none of the parameters the host drives into the profile has one. Such a length is a
+  parameter of its own in the relations of the family, and each type is given what the formulas calculate from what that type
+  gives (a number, or a text for a text parameter such as a key of a size table; every other parameter is what the saved type holds
+  for it, unless the geometry of the profile measures it). A type whose formulas refuse it, or find no row (or several) for its
+  key, is refused with that reason, whether or not it shows the sweep. The calculation is used only where it gives the saved type
+  the values the file stores for it; otherwise nothing is calculated and the profile stays held as saved, as before. A text key of
+  a `size_lookup` is matched as written, and refused where a row of another case would match it too. A size table column in a unit
+  that is not known is read as a column with no numbers, which a lookup that touches it refuses (it threw before). C# gives the
+  page the lengths among the values of each type, so the page needs no formula. This was not run against Revit.
 - The types of a family whose profile has an arc of any turn with no radius label and no centre placed by a relation, but with
   an end the sketch holds at its angle, are computed where the relations place the ends of the arc: with both ends held the
   circle is the one the ends and their angles make, and with one end held it is the circle through the two ends that has the

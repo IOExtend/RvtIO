@@ -220,6 +220,7 @@ internal static class FamilyRelationReader
         long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, int block, bool profile = false)
     {
         private IReadOnlyList<LoadedFamily>? _links;
+        private readonly Dictionary<(int Block, long OwnerId), (FamilyLoadedFormulas? Formulas, string? NotRead)> _profileFormulas = [];
         private readonly Dictionary<(int Block, long OwnerId),
             (FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops)> _profiles = [];
         private readonly Dictionary<int, Record> _own = [];
@@ -1398,6 +1399,7 @@ internal static class FamilyRelationReader
 
             var symbol = Symbol(_symbols.GetValueOrDefault(symbolKey) ?? throw new Unread($"profile symbol of sweep {key}"));
             var (family, link) = ProfileFamily(symbol.FamilyId, key);
+            var (formulas, notRead) = ProfileFormulas(link, family.Records);
             var parameters = new Dictionary<long, long>();
             foreach (var association in symbol.Associations)
                 if (!link.HostToNested.TryGetValue(association.ElementPropertyId, out long driven)
@@ -1414,7 +1416,7 @@ internal static class FamilyRelationReader
             return new(key, path.Sketch.Key, path.Origin, path.Normal, Host(path.Sketch), path.Curves, path.Closed, 0, at, normal, [], on,
                 [Plane(plane)], new Dictionary<int, FamilySideFace>(), ends, Facets(elements[key]))
             {
-                Loaded = new(family.Records, family.SketchId, family.Loops, at, x, y, flipped, angle, parameters, values),
+                Loaded = new(family.Records, family.SketchId, family.Loops, at, x, y, flipped, angle, parameters, values) { Formulas = formulas, FormulasNotRead = notRead },
             };
         }
 
@@ -1437,6 +1439,29 @@ internal static class FamilyRelationReader
             {
                 throw new Unread($"profile family of sweep {sweep}: {ex.Message}");
             }
+        }
+
+        /// <summary>The formulas and size tables of a profile family that has formulas, as they calculate, or why they are not read
+        /// exactly (its profile is then held as saved, whatever the host drives, and the reason is told by the refusal); both null
+        /// for one that has none. A parameter the host does not give is never taken from the document, which may hold another type
+        /// than the symbol the sweep uses.</summary>
+        private (FamilyLoadedFormulas? Formulas, string? NotRead) ProfileFormulas(LoadedFamily link, FamilyRecords records)
+        {
+            if (records.FormulaParameterIds.Count == 0) return (null, null);
+            if (_profileFormulas.TryGetValue((link.Block, link.OwnerId), out var known)) return known;
+            (FamilyLoadedFormulas?, string?) result;
+            try
+            {
+                var (formulas, error) = FamilyFormulas.Read(root, link.OwnerId, ids, currentCopies, link.Block);
+                result = formulas == null ? (null, error ?? "no formulas") : (new FamilyLoadedFormulas(
+                    (given, text) => formulas.Evaluate(given, text: text, givenOnly: true), formulas.Reporting), null);
+            }
+            catch (Exception ex) when (ex is RvtWriteRefusedException or Unread || MalformedInput.Is(ex))
+            {
+                result = (null, ex.Message);
+            }
+            _profileFormulas.Add((link.Block, link.OwnerId), result);
+            return result;
         }
 
         /// <summary>The records of the document of a profile family and the closed loops of the one sketch it draws.</summary>

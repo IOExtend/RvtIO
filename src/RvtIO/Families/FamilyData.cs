@@ -76,9 +76,15 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     public IReadOnlyDictionary<long, double>? SavedValues { get; init; }
 
     /// <summary>For each type of the family, by its index, the refusal of a type that gives another text than the saved type to an
-    /// input of a plane held as saved (<see cref="FamilyHeldPlane"/>); null for a type that does not. Empty for a model that holds
-    /// none. The numbers of the inputs are compared by <see cref="MovedPlane"/>.</summary>
+    /// input of a plane held as saved (<see cref="FamilyHeldPlane"/>), and of a type whose profile formulas are refused
+    /// (<see cref="FamilyProfileValues"/>); null for a type that is neither. Empty for a model with neither. The numbers of the
+    /// inputs are compared by <see cref="MovedPlane"/>.</summary>
     public IReadOnlyList<RvtFamilyRefusal?> MovedTexts { get; init; } = [];
+
+    /// <summary>For each type of the family, by its index, what its calculated profile lengths are: the number of each parameter of
+    /// the model that stands for a length the formulas of a loaded profile family give (<see cref="FamilyProfileFormulas"/>). Empty
+    /// for a model with none. A type is given them in addition to its own numbers (<c>ElementMeshes.ValuesIn</c>).</summary>
+    public IReadOnlyList<IReadOnlyDictionary<long, double>> ProfileValues { get; init; } = [];
 
     /// <summary>The plane held as saved (<see cref="FamilyHeldPlane"/>) that the values of a type move, as the refusal of the
     /// type; null when they move none.</summary>

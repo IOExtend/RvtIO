@@ -178,7 +178,23 @@ internal sealed record FamilySweepRecord(int Id, int PathSketchId, double[] Path
 /// the profile in the type it was saved at.</summary>
 internal sealed record FamilyLoadedProfile(FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops,
     double[] Origin, double[] PlaneX, double[] PlaneY, bool Flipped, double Angle, IReadOnlyDictionary<long, long> Parameters,
-    IReadOnlyDictionary<long, double> Values);
+    IReadOnlyDictionary<long, double> Values)
+{
+    /// <summary>What calculates the parameters of the profile family from the ones it is given; null when its formulas and tables are
+    /// not read.</summary>
+    public FamilyLoadedFormulas? Formulas { get; init; }
+
+    /// <summary>Why the formulas of a profile family that has some are not read; null where they are, or it has none.</summary>
+    public string? FormulasNotRead { get; init; }
+}
+
+/// <summary>The formulas and size tables of a loaded profile family, calculated: <c>Evaluate</c> gives the number of each numeric
+/// parameter of the family for the numbers (and, for a text parameter, the texts) its inputs give, or why it cannot (see
+/// <see cref="FamilyFormulas.Evaluate"/>); <c>Reporting</c> are the parameters the geometry of the family measures, which no
+/// type gives.</summary>
+internal sealed record FamilyLoadedFormulas(
+    Func<Func<long, double?>, Func<long, string?>, (IReadOnlyDictionary<long, double>? Values, RvtFamilyRefusal? Refusal)> Evaluate,
+    IReadOnlySet<long> Reporting);
 
 /// <summary>The face of a member of a combination that a face of the combination is: the member, and the tag its face has in it.</summary>
 internal readonly record struct FamilyFaceOrigin(int Member, int Tag);

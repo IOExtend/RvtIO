@@ -40,13 +40,14 @@ public class FamilyTypeProgramTests
     [Theory]
     // The saved values tell a type that moves a plane of an instance or the profile of a sweep (FamilyHeldPlane); C# writes that
     // refusal for each type, as it does for a type that gives another text to one of them (MovedTexts).
-    [InlineData(typeof(FamilyPreparation), "Carried Elements Faces Model MovedTexts Nested Refusal SavedValues")]
+    [InlineData(typeof(FamilyPreparation), "Carried Elements Faces Model MovedTexts Nested ProfileValues Refusal SavedValues")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
     [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Why")]
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
-    // instances and the profiles of sweeps held as saved are checked in C#, which writes the refusal of each type that moves one.
+    // instances and the profiles of sweeps held as saved are checked in C#, which writes the refusal of each type that moves one;
+    // the formulas of loaded profile families are calculated in C#, which gives each type the lengths they give it (ProfileValues).
     [InlineData(typeof(FamilyModel),
-        "ArcEnds Combinations Equations Extrusions HeldPlanes Placements Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
+        "ArcEnds Combinations Equations Extrusions HeldPlanes Placements ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]
     [InlineData(typeof(FamilyStay), "ElementId Variables")]
     [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingSteps Steps Turn VisibilityParameterId")]
@@ -453,6 +454,33 @@ public class FamilyTypeProgramTests
 
         Assert.Equal(["", "", "degenerate-geometry"], turned);
         Assert.Equal(["", "", "degenerate-geometry"], round);
+    }
+
+    // The lengths that the formulas of the profile family give each type are parameters of the model that the page is given among the
+    // values of the type, as the numbers of the host are; it computes the profile of each type from them.
+    [SkippableFact]
+    public void ASweepWhoseProfileLengthComesFromCalculatedFormulasIsComputedAsInCSharp()
+    {
+        var plain = SyntheticSweep.Built(SyntheticLoadedProfile.Swept(SyntheticLoadedProfile.Formulated()));
+        RvtFamilyType Deep(double depth) => new($"depth {depth}",
+        [
+            new Parameter { Id = (int)Width, StorageType = StorageType.Double, Value = 2.0 },
+            new Parameter { Id = (int)Height, StorageType = StorageType.Double, Value = 2.0 },
+            new Parameter { Id = (int)Depth, StorageType = StorageType.Double, Value = depth },
+        ]);
+        var types = new RvtFamilyTypes(0, [Deep(0.2), Deep(0.4), Deep(0.8)]);
+        var profile = FamilyProfileValues.Of(plain, types);
+        var model = profile.Release(plain);
+        long own = Assert.Single(Assert.Single(plain.ProfileFormulas).Synthetic).Value;
+
+        var kept = AssertSame(Prepared(model),
+            [(Width, 2), (Height, 2), (Depth, 0.2), (own, profile.Values[0][own])],
+            [(Width, 2), (Height, 2), (Depth, 0.4), (own, profile.Values[1][own])],
+            [(Width, 2), (Height, 2), (Depth, 0.8), (own, profile.Values[2][own])]);
+
+        Assert.Empty(model.HeldPlanes);
+        Assert.Equal([0.25, 0.5, 1.0], profile.Values.Select(values => values[own]));
+        Assert.Equal(["", "", ""], kept);
     }
 
     [SkippableFact]

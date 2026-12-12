@@ -178,6 +178,44 @@ public sealed class ParameterFormulaEvaluatorTests
         Assert.Equal(10, InFamily(Call(If, Call(Not, False), new Num(10), new Num(20))));
     }
 
+    // Revit rounds a whole-number parameter, and how is not known here: a formula that gives one a fraction is refused, not guessed at.
+    [Fact]
+    public void TheFamilyEvaluatorRefusesAFractionForAWholeNumberParameter()
+    {
+        static (Dictionary<long, double>? Values, RvtFamilyRefusal? Refusal) InFamily(StorageType storage, Node formula)
+        {
+            var (walk, root) = Tree(formula);
+            var rows = new Dictionary<long, FamilyFormulas.Row> { [1] = new(1, storage, root, false, default) };
+            return new FamilyFormulas(Walker, walk, rows, []).Evaluate(_ => null);
+        }
+
+        Assert.Equal(4, InFamily(StorageType.Integer, new Binary(Divide, new Num(8), new Num(2))).Values![1]);
+        var (values, refusal) = InFamily(StorageType.Integer, new Binary(Divide, new Num(7), new Num(2)));
+        Assert.Null(values);
+        Assert.Equal("unsupported-construct", refusal!.Code);
+        Assert.Equal(3.5, InFamily(StorageType.Double, new Binary(Divide, new Num(7), new Num(2))).Values![1]);
+    }
+
+    // The profile family of a sweep is read from the document, whose own type may not be the one the sweep uses: what it stores is
+    // not taken for a parameter the host gives no value.
+    [Fact]
+    public void TheFamilyEvaluatorTakesNoStoredValueForAParameterGivenNoneWhenToldNotTo()
+    {
+        var (walk, root) = Tree(new Binary(Add, new Ref(2), new Num(1)));
+        var rows = new Dictionary<long, FamilyFormulas.Row>
+        {
+            [1] = new(1, StorageType.Double, root, false, default),
+            [2] = new(2, StorageType.Double, null, false, new(5)),
+        };
+        var formulas = new FamilyFormulas(Walker, walk, rows, []);
+
+        Assert.Equal(6, formulas.Evaluate(_ => null).Values![1]);
+        Assert.Equal(8, formulas.Evaluate(id => id == 2 ? 7 : null, givenOnly: true).Values![1]);
+        var (values, refusal) = formulas.Evaluate(_ => null, givenOnly: true);
+        Assert.Null(values);
+        Assert.Equal(("underdetermined", "parameter 2 is given no value"), (refusal!.Code, refusal.Detail));
+    }
+
     // A record with large size tables has hundreds of thousands of fields. The parts of a formula are found without searching
     // all of them: searching would take this formula about half a minute.
     [Fact]

@@ -249,6 +249,25 @@ internal sealed record FamilyStay(IReadOnlyList<int> Variables, int ElementId);
 /// </summary>
 internal sealed record FamilyHeldPlane(int ElementId, IReadOnlyList<long> Inputs, string Detail);
 
+/// <summary>
+/// The formulas of a loaded profile family that give lengths of the profile of the sweep <c>SweepId</c> from what the host
+/// drives (<c>Parameters</c>, by the parameter of the profile) and what the saved type holds for the rest (<c>Values</c>). Each of
+/// <c>Synthetic</c>, a length of the profile that a formula gives and the host does not drive, is a parameter of its own in the
+/// relations of the model, under a number that no parameter of a file has (<see cref="FirstSyntheticId"/> and above): what a type
+/// gives it is what the formulas give for the type (<see cref="FamilyProfileValues"/>), or what the saved type holds where they do
+/// not reproduce it. <c>HoldDetail</c> is the detail of the hold of the profile as saved (<see cref="FamilyHeldPlane"/>) that the
+/// formulas make, which calculating them replaces: of its inputs only <c>Associated</c> stay, the host parameters that give the
+/// offsets, the turn or the flip of the profile (the sweep's own properties), which are held as saved whatever the formulas give.
+/// </summary>
+internal sealed record FamilyProfileFormulas(int SweepId, FamilyLoadedFormulas Formulas, IReadOnlyDictionary<long, long> Parameters,
+    IReadOnlyDictionary<long, double> Values, IReadOnlyDictionary<long, long> Synthetic, string HoldDetail)
+{
+    /// <summary>Above the parameters of a file (their keys are 32-bit), and exact in a page, where a number is a double.</summary>
+    public const long FirstSyntheticId = 1L << 40;
+
+    public IReadOnlyList<long> Associated { get; init; } = [];
+}
+
 /// <summary>The forms of a family and the relations that place them.</summary>
 internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IReadOnlyList<FamilyEquation> Equations,
     IReadOnlyList<FamilyExtrusion> Extrusions)
@@ -270,6 +289,9 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     /// <summary>The planes, faces and lines of instances, and the profiles of sweeps, that stand where the saved type has them
     /// (see <see cref="FamilyHeldPlane"/>).</summary>
     public IReadOnlyList<FamilyHeldPlane> HeldPlanes { get; init; } = [];
+
+    /// <summary>The loaded profile families whose formulas give lengths of a profile (see <see cref="FamilyProfileFormulas"/>).</summary>
+    public IReadOnlyList<FamilyProfileFormulas> ProfileFormulas { get; init; } = [];
 
     /// <summary>The forms no type draws that relations name (voids, forms not shown at the Fine detail level): their variables
     /// take part in the relations, and nothing but the saved state looks at them.</summary>
