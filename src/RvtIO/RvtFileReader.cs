@@ -358,7 +358,10 @@ public partial class RvtFileReader
             ShowIndexedPreview(partitionStreams, framedStreams, savedSchema, state,
                 id => id is >= 0 and <= int.MaxValue && state.ElemTable.ContainsKey((uint)id),
                 includeDetailLevels: !_options.SceneOnly, preview);
+        RecordScan? earlyRecords = null;
+        bool AdvanceRecords() => (earlyRecords ??= new RecordScan(chunks, state, progress)).Advance();
         ReadWideElementIndex(root, state, partitionStreams, framedStreams, wideSchema, diag,
+            advanceRecords: archiveSourceGeometry ? AdvanceRecords : null,
             readSceneGeometry: state.ReadSourceSceneGeometry, sceneOnly: _options.SceneOnly,
             captureCurveLengths: _options.ReadSourceCurveLengths && !r22View,
             trace: sourceRecordTimer == null ? null : TraceSourceRecords, previewOwnGeometry: _options.PreviewOwnGeometry);
@@ -376,7 +379,9 @@ public partial class RvtFileReader
             fileStreamsReleased = state.FileStreamsReleasedBeforeBlocks = true;
             ReleaseStreams(partitionStreams, framedStreams);
         }
-        var (nonRecordChunks, isNonRecordChunk, scannedBlocks) = ClassifyAndParseRecords(chunks, state, diag, progress);
+        var (nonRecordChunks, isNonRecordChunk, scannedBlocks) =
+            (earlyRecords ?? new RecordScan(chunks, state, progress)).Finish(diag);
+        earlyRecords = null;
         TraceSourceRecords("record classification and rebar");
         LogPhase("Records parsed");
 
@@ -1705,7 +1710,8 @@ public partial class RvtFileReader
         IReadOnlyList<IReadOnlyList<byte[]>> partitionStreams, IReadOnlyList<PartitionFraming.Framed?> framedStreams,
         FileSchema? schema, TextWriter? diag, bool readSceneGeometry = false, bool sceneOnly = false,
         bool captureCurveLengths = false,
-        Action<string>? trace = null, Func<int, int, GRepData, bool>? previewOwnGeometry = null)
+        Action<string>? trace = null, Func<int, int, GRepData, bool>? previewOwnGeometry = null,
+        Func<bool>? advanceRecords = null)
     {
         if (schema == null) return;
         state.WideSchema = schema;
@@ -1977,7 +1983,8 @@ public partial class RvtFileReader
         if (readSceneGeometry)
         {
             // Scene consumers use the visible body. Detached detail levels supply IFC quantities.
-            ReadSourceSceneGeometry(state, schemaDocument, framedStreams, diag, includeDetailLevels: !sceneOnly, previewOwnGeometry);
+            ReadSourceSceneGeometry(state, schemaDocument, framedStreams, diag, includeDetailLevels: !sceneOnly,
+                previewOwnGeometry, advanceRecords);
             trace?.Invoke("geometry from source schema");
         }
         if (gridBlocks.Count > 0) state.GridAxes = gridReader!.Build();
@@ -1987,7 +1994,7 @@ public partial class RvtFileReader
 
     internal static void ReadSourceSceneGeometry(ParsingState state, SchemaDocument schema,
         IReadOnlyList<PartitionFraming.Framed?> partitions, TextWriter? diag, bool includeDetailLevels = true,
-        Func<int, int, GRepData, bool>? previewOwnGeometry = null)
+        Func<int, int, GRepData, bool>? previewOwnGeometry = null, Func<bool>? advanceRecords = null)
     {
         var reader = new NativeGRepReader(schema, captureSceneGraph: true, includeDetailLevels,
             fineCircularEdges: state.FineCircularEdges, keepSurfaces: state.KeepSurfaces);
@@ -2004,7 +2011,7 @@ public partial class RvtFileReader
         using var pipeline = useWorkers ? BrowserSourceGeometry.QueueFactory?.Invoke(schema, includeDetailLevels) : null;
         var dispatch = useWorkers && pipeline == null ? BrowserSourceGeometry.WorkerFactory?.Invoke(schema, includeDetailLevels) : null;
         using var batches = dispatch == null && pipeline == null ? null : new BrowserSourceGeometry.Batch(dispatch, ids, Apply,
-            archiveGeometry: state.PartitionScratch != null, pipeline: pipeline);
+            archiveGeometry: state.PartitionScratch != null, pipeline: pipeline, advanceRecords: advanceRecords);
         foreach (var frame in partitions)
         {
             if (frame == null) continue;
@@ -2028,7 +2035,7 @@ public partial class RvtFileReader
         {
             Console.WriteLine($"IOExtend source geometry workers: {batches.Accepted} of {eligible} records applied, {batches.Deferred} deferred");
             if (pipeline != null)
-                Console.WriteLine($"IOExtend geometry queue: {batches.MaxQueued} queued, {batches.LocalWithPendingPackets} local records with packets pending");
+                Console.WriteLine($"IOExtend geometry queue: {batches.MaxQueued} queued, {batches.LocalWithPendingPackets} local records with packets pending, {batches.OverlappedChunks} chunks classified while waiting");
         }
         diag?.WriteLine($"Source scene geometry: {built} of {eligible} GRep records produced geometry");
 
@@ -2699,36 +2706,62 @@ public partial class RvtFileReader
 
     internal static (PartitionChunks NonRecords, bool[] IsNonRecordChunk, bool ScannedBlocks) ClassifyAndParseRecords(
         PartitionChunks chunks, ParsingState state, TextWriter? diag,
-        IProgress<RvtReadProgress>? progress = null)
+        IProgress<RvtReadProgress>? progress = null) => new RecordScan(chunks, state, progress).Finish(diag);
+
+    // The source geometry reader only updates GRep blocks and the runtime ID map.
+    // After the wide header walk, record parsing uses a fixed set of known IDs and
+    // independent fields. Publish the combined scan results after both reads finish.
+    internal sealed class RecordScan
     {
-        var records = new PartitionChunks(chunks.Store);
-        var other = new PartitionChunks(chunks.Store);
-        var isNonRecordChunk = new bool[chunks.Count];
-        var fields = chunks.Store is { } backing ? new ElementRecordFieldStore(backing) : null;
-        var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
-        if (chunks.Count > 0) progress?.Report(new("element-records", 0, chunks.Count));
-        (int Offset, bool IsR25) FindAnchor(ReadOnlySpan<byte> chunk)
+        private readonly PartitionChunks chunks, records, other;
+        private readonly ParsingState state;
+        private readonly IProgress<RvtReadProgress>? progress;
+        private readonly Stopwatch? clock;
+        private readonly bool[] isNonRecordChunk;
+        private readonly ElementRecordFieldStore? fields;
+        private readonly (int Offset, bool IsR25)[]? anchors;
+        private readonly bool reuseReadBuffer, scanBlocks;
+        private readonly ParsingState? recordScans, otherScans;
+        private readonly PartitionChunks.ChunkMemoryScan scan;
+        private int next;
+
+        internal RecordScan(PartitionChunks chunks, ParsingState state, IProgress<RvtReadProgress>? progress)
+        {
+            this.chunks = chunks;
+            this.state = state;
+            this.progress = progress;
+            records = new PartitionChunks(chunks.Store);
+            other = new PartitionChunks(chunks.Store);
+            isNonRecordChunk = new bool[chunks.Count];
+            fields = chunks.Store is { } backing ? new ElementRecordFieldStore(backing) : null;
+            clock = progress == null ? null : Stopwatch.StartNew();
+            if (chunks.Count > 0) progress?.Report(new("element-records", 0, chunks.Count));
+            if (chunks.Store == null)
+            {
+                anchors = new (int Offset, bool IsR25)[chunks.Count];
+                Parallel.For(0, chunks.Count, i => anchors[i] = FindAnchor(chunks[i]));
+            }
+            reuseReadBuffer = fields != null && Environment.GetEnvironmentVariable("RVTIO_REUSE_RECORD_READ_BUFFER") == "1";
+            // Preserve non-record chunk priority even when interleaved on disk.
+            scanBlocks = fields != null && !reuseReadBuffer && !state.CollectPrintGraphics;
+            if (scanBlocks)
+            {
+                recordScans = new ParsingState();
+                otherScans = new ParsingState();
+            }
+            scan = ParseRecordChunk;
+        }
+
+        private (int Offset, bool IsR25) FindAnchor(ReadOnlySpan<byte> chunk)
         {
             int offset = RecordParser.FindAnchoredR22Record(chunk, state.AllKnownIds);
             return offset >= 0 ? (offset, false) : (RecordParser.FindAnchoredR25Record(chunk, state.AllKnownIds), true);
         }
 
-        (int Offset, bool IsR25)[]? anchors = null;
-        if (chunks.Store == null)
+        internal bool Advance()
         {
-            var residentAnchors = new (int Offset, bool IsR25)[chunks.Count];
-            Parallel.For(0, chunks.Count, i => residentAnchors[i] = FindAnchor(chunks[i]));
-            anchors = residentAnchors;
-        }
-        bool reuseReadBuffer = fields != null && Environment.GetEnvironmentVariable("RVTIO_REUSE_RECORD_READ_BUFFER") == "1";
-        // The common scene scans need the same bytes. Stage their independent results by
-        // chunk kind so non-record chunks still take precedence even when interleaved on disk.
-        bool scanBlocks = fields != null && !reuseReadBuffer && !state.CollectPrintGraphics;
-        var recordScans = scanBlocks ? new ParsingState() : null;
-        var otherScans = scanBlocks ? new ParsingState() : null;
-        PartitionChunks.ChunkMemoryScan scan = ParseRecordChunk;
-        for (int i = 0; i < chunks.Count; i++)
-        {
+            if (next == chunks.Count) return false;
+            int i = next++;
             if (reuseReadBuffer) chunks.ScanChunk(i, scan);
             else
             {
@@ -2742,9 +2775,10 @@ public partial class RvtFileReader
                 progress!.Report(new("element-records", i + 1, chunks.Count));
                 clock.Restart();
             }
+            return true;
         }
 
-        void ParseRecordChunk(int index, ReadOnlyMemory<byte> chunk)
+        private void ParseRecordChunk(int index, ReadOnlyMemory<byte> chunk)
         {
             var (offset, isR25) = anchors == null ? FindAnchor(chunk.Span) : anchors[index];
             if (offset >= 0)
@@ -2762,17 +2796,21 @@ public partial class RvtFileReader
             }
         }
 
-        fields?.Seal();
-        if (scanBlocks)
+        internal (PartitionChunks NonRecords, bool[] IsNonRecordChunk, bool ScannedBlocks) Finish(TextWriter? diag)
         {
-            MergeSceneScans(state, otherScans!);
-            MergeSceneScans(state, recordScans!);
+            while (next < chunks.Count) Advance();
+            fields?.Seal();
+            if (scanBlocks)
+            {
+                MergeSceneScans(state, otherScans!);
+                MergeSceneScans(state, recordScans!);
+            }
+            state.RecordChunks = records;
+            state.NonRecordChunks = other;
+            var extraCount = state.Records.Keys.Count(k => !state.ElemTable.ContainsKey(k));
+            diag?.WriteLine($"Records: {state.Records.Count} ({state.Records.Count - extraCount} in ElemTable + {extraCount} discovered)");
+            return (other, isNonRecordChunk, scanBlocks);
         }
-        state.RecordChunks = records;
-        state.NonRecordChunks = other;
-        var extraCount = state.Records.Keys.Count(k => !state.ElemTable.ContainsKey(k));
-        diag?.WriteLine($"Records: {state.Records.Count} ({state.Records.Count - extraCount} in ElemTable + {extraCount} discovered)");
-        return (other, isNonRecordChunk, scanBlocks);
     }
 
     /// <summary>Records exact terminal-name provenance only for the three type-side

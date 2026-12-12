@@ -393,7 +393,35 @@ public class NativeGRepReaderTests
         Assert.Equal(1, applied);
     }
 
-    private sealed class RecordingGeometryQueue(bool failFirstPacket, Func<byte[], byte[]>? decode = null) : BrowserSourceGeometry.IQueue
+    [Theory]
+    [InlineData(0, 3, 0)]
+    [InlineData(2, 5, 2)]
+    [InlineData(4, 1, 1)]
+    [InlineData(4, 0, 0)]
+    public void GeometryWaitAdvancesOnlyAvailableRecordChunks(int pendingPolls, int available, int expected)
+    {
+        int polls = 0, attempts = 0;
+        using var queue = new RecordingGeometryQueue(failFirstPacket: true,
+            pending: ticket => ticket == 0 && polls++ < pendingPolls);
+        var applied = new List<long>();
+        using var batch = new BrowserSourceGeometry.Batch(null, null, (job, result) =>
+        {
+            Assert.Equal(job.Owner == 1, !result.HasValue);
+            applied.Add(job.Owner);
+        }, archiveGeometry: true, pipeline: queue, advanceRecords: () => ++attempts <= available);
+
+        var data = new byte[BrowserPendingGeometry.MaxPacketBytes];
+        batch.Add(new(1, data, 0, data.Length, null));
+        batch.Add(new(2, [3], 0, 1, null));
+        batch.Flush();
+
+        Assert.Equal(new long[] { 1, 2 }, applied);
+        Assert.Equal(expected, batch.OverlappedChunks);
+        Assert.Equal(Math.Min(available + 1, pendingPolls), attempts);
+    }
+
+    private sealed class RecordingGeometryQueue(bool failFirstPacket, Func<byte[], byte[]>? decode = null,
+        Func<int, bool>? pending = null) : BrowserSourceGeometry.IQueue
     {
         private readonly List<byte[]> replies = [];
         public int Capacity => 3;
@@ -412,6 +440,7 @@ public class NativeGRepReaderTests
             return ticket;
         }
 
+        public bool IsPending(int ticket) => pending?.Invoke(ticket) ?? false;
         public byte[] Collect(int ticket) => replies[ticket];
         public void Dispose() { }
     }

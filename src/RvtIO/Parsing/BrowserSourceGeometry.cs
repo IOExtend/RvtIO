@@ -15,6 +15,8 @@ internal static class BrowserSourceGeometry
         // Copy the packet during this call, before the producer reuses its buffer.
         int Submit(Span<byte> packet);
         byte[] Collect(int ticket);
+        // A queue without polling support goes straight to the blocking collection.
+        bool IsPending(int ticket) => false;
 
         // Consume the reply before collecting another packet from this queue.
         ReadOnlyMemory<byte> CollectBuffered(int ticket) => Collect(ticket);
@@ -76,7 +78,8 @@ internal static class BrowserSourceGeometry
     }
 
     internal sealed class Batch(Func<byte[], byte[]>? dispatch, ElementIdMap? ids,
-        Action<Job, Result?> apply, bool archiveGeometry = false, IQueue? pipeline = null) : IDisposable
+        Action<Job, Result?> apply, bool archiveGeometry = false, IQueue? pipeline = null,
+        Func<bool>? advanceRecords = null) : IDisposable
     {
         private const int MaxQueuedLocalBytes = 8 * 1024 * 1024;
         private readonly MemoryStream packet = new();
@@ -87,6 +90,7 @@ internal static class BrowserSourceGeometry
         internal int Deferred { get; private set; }
         internal int LocalWithPendingPackets { get; private set; }
         internal int MaxQueued { get; private set; }
+        internal int OverlappedChunks { get; private set; }
 
         internal void Add(Job job)
         {
@@ -173,6 +177,13 @@ internal static class BrowserSourceGeometry
             }
             else
             {
+                // Process one independent chunk at a time. Polling also frees finished
+                // slots for waiting packets. Never change the order in which we apply replies.
+                while (work.Ticket >= 0 && advanceRecords != null && pipeline!.IsPending(work.Ticket))
+                {
+                    if (advanceRecords()) OverlappedChunks++;
+                    else advanceRecords = null;
+                }
                 // Apply copies each encoded body into scratch before the next collection reuses the reply.
                 ReadOnlyMemory<byte> reply = work.Ticket < 0 ? default
                     : archiveGeometry ? pipeline!.CollectBuffered(work.Ticket) : pipeline!.Collect(work.Ticket);

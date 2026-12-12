@@ -43,8 +43,11 @@ public class ReaderScanTests
         }
     }
 
-    [Fact]
-    public void ScratchSceneScansKeepChunkPriorityAndWaitForAllRecordOwners()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void ScratchSceneScansKeepChunkPriorityAndWaitForAllRecordOwners(int earlyChunks)
     {
         using var storage = new MemoryStream();
         var chunks = new PartitionChunks(new PartitionChunks.Backing(storage));
@@ -56,7 +59,12 @@ public class ReaderScanTests
         chunks.Add(owner);
         var state = new ParsingState { Chunks = chunks, CollectPrintGraphics = false, AllKnownIds = [101] };
 
-        var (_, isOther, scanned) = RvtFileReader.ClassifyAndParseRecords(chunks, state, null);
+        var scan = new RvtFileReader.RecordScan(chunks, state, null);
+        for (int i = 0; i < earlyChunks; i++) Assert.True(scan.Advance());
+        if (earlyChunks == chunks.Count) Assert.False(scan.Advance());
+        Assert.Empty(state.HvacScheduleRefs);
+        var (_, isOther, scanned) = scan.Finish(null);
+        Assert.False(scan.Advance());
         Assert.Equal(new[] { false, true, true, false }, isOther);
         Assert.DoesNotContain(102u, state.AllKnownIds);
         Assert.Contains(102u, state.Records.Keys);
