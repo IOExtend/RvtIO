@@ -35,9 +35,22 @@ public static partial class PlanPrinter
         }
     }
 
+    /// <summary>Whether the curves close into loops, as the sketch of a footprint does: there is at least one, and each
+    /// end of each meets exactly one other end. A sketch with a line that is not read does not.</summary>
+    private static bool ClosesIntoLoops(List<LocationCurve> curves)
+    {
+        // The distance within which Revit takes two points for one.
+        const double vertexTolerance = 0.0005233832795;
+        if (curves.Count == 0 || curves.Any(curve => curve.StartPoint is not { Length: 3 } || curve.EndPoint is not { Length: 3 }))
+            return false;
+        var ends = curves.SelectMany(curve => new[] { curve.StartPoint, curve.EndPoint }).ToList();
+        return ends.All(end => ends.Count(other => Math.Abs(other[0] - end[0]) <= vertexTolerance
+            && Math.Abs(other[1] - end[1]) <= vertexTolerance && Math.Abs(other[2] - end[2]) <= vertexTolerance) == 2);
+    }
+
     /// <summary>
     /// The footprint roofs that a floor plan draws with the overhead line style although they stand wholly above its view
-    /// range: the roofs of a basic roof type whose sketch has a slope arrow and no line that defines the slope. A sketch
+    /// range: the roofs of a basic roof type whose sketch has a slope arrow, closed loops and no line that defines the slope. A sketch
     /// line of such a roof keeps the flags of the slope (<c>SlopeOffsetCurveData</c>) clear; the slope arrow is the line
     /// with the data of a <c>SlopeCurveData</c>. A roof with a line that defines the slope, and a roof of the curtain
     /// (sloped glazing) type, draw nothing there.
@@ -64,22 +77,30 @@ public static partial class PlanPrinter
             var curves = new List<LocationCurve>();
             foreach (int reference in references.Distinct())
             {
-                if (document.GetElement(reference) is not { RootClassName: "CurveElem", NativeListFields: { } fields } line
-                    || !fields.TryGetValue(dataKey, out int data)) continue;
-                if (data == arrowData) arrow = true;
-                else if (data == boundaryData)
+                if (document.GetElement(reference) is not { RootClassName: "CurveElem" } line) continue;
+                // A line of the sketch whose data is not read could be one that defines the slope.
+                if (line.NativeListFields?.TryGetValue(dataKey, out int data) != true
+                    || data != arrowData && data != boundaryData)
                 {
-                    // A flag that is missing is not a flag that is clear.
-                    if (!fields.TryGetValue(definingKey, out int defining) || !fields.TryGetValue(heightKey, out int height)
-                        || defining != 0 || height != 0 || (line.Location ?? line.NativeModelArc) is not { } curve)
-                    {
-                        rejected = true;
-                        break;
-                    }
-                    curves.Add(curve);
+                    rejected = true;
+                    break;
                 }
+                if (data == arrowData)
+                {
+                    arrow = true;
+                    continue;
+                }
+                // A flag that is missing is not a flag that is clear. The whole arc of a line is its model arc.
+                var fields = line.NativeListFields!;
+                if (!fields.TryGetValue(definingKey, out int defining) || !fields.TryGetValue(heightKey, out int height)
+                    || defining != 0 || height != 0 || (line.NativeModelArc ?? line.Location) is not { } curve)
+                {
+                    rejected = true;
+                    break;
+                }
+                curves.Add(curve);
             }
-            if (!arrow || rejected || curves.Count < 3) continue;
+            if (!arrow || rejected || !ClosesIntoLoops(curves)) continue;
 
             var lines = new List<(double X1, double Y1, double X2, double Y2)>();
             var arcs = new List<OutlineArc>();

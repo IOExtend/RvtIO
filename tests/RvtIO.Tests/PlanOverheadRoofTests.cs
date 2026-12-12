@@ -70,7 +70,28 @@ public class PlanOverheadRoofTests
             NativeListFields = new Dictionary<string, int> { [DataKey] = BoundaryData, [DefiningKey] = 0, [HeightKey] = 0 },
         };
         var arrow = Line(64, ArrowData, [2, 5, 20], [8, 5, 20]);
-        var lineIds = variant == "noArrow" ? new[] { 60, 61, 62, 63 } : [60, 61, 62, 63, 64];
+        // A sketch scan can give a line an arc without its axes beside the whole model arc.
+        if (variant == "sketchArc")
+            arc.Location = new LocationCurve { CurveType = "Arc", StartPoint = [0, 10, 20], EndPoint = [0, 0, 20], ArcCenter = [0, 5, 20], ArcRadius = 5 };
+        // The straight side that closes the arc alone, and the arc turned into a whole circle.
+        var chord = Line(65, BoundaryData, [0, 0, 20], [0, 10, 20], clear);
+        if (variant == "disc")
+        {
+            arc.NativeModelArc!.ArcEndParameter = arc.NativeModelArc.ArcStartParameter + 2 * Math.PI;
+            arc.NativeModelArc.EndPoint = [0, 10, 20];
+        }
+        // A line of the sketch whose data is not read, or is of another kind, beside loops that close without it.
+        var stray = Line(66, variant == "otherData" ? TfClassNames.IdOf("CurveElem") : ArrowData, [2, 2, 20], [8, 2, 20]);
+        if (variant == "unreadLine") stray.NativeListFields = [];
+        var lineIds = variant switch
+        {
+            "noArrow" => new[] { 60, 61, 62, 63 },
+            "open" => [60, 62, 63, 64],
+            "halfDisc" => [63, 64, 65],
+            "disc" => [63, 64],
+            "unreadLine" or "otherData" => [60, 61, 62, 63, 64, 66],
+            _ => [60, 61, 62, 63, 64],
+        };
         var sketch = new Element { Id = SketchId, References = [.. lineIds, 99] };
         // A wall south of the roof: a level with nothing of its own to draw has no plan.
         var wall = new Element
@@ -80,7 +101,8 @@ public class PlanOverheadRoofTests
         };
         wall.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_PARAM, "Base Constraint", StorageType.ElementId, LevelId));
         wall.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.WALL_ATTR_WIDTH_PARAM, "Width", StorageType.Double, 0.5));
-        var elements = new List<Element> { level, view, type, roof, sketch, south, east, north, arc, wall };
+        var elements = new List<Element> { level, view, type, roof, sketch, south, east, north, arc, chord, stray };
+        if (variant != "noWall") elements.Add(wall);
         if (variant != "noArrow") elements.Add(arrow);
         var document = RvtDocument.FromInfo(new RevitFileInfo
         {
@@ -116,6 +138,32 @@ public class PlanOverheadRoofTests
             (Math.Round(arc.X, 6), Math.Round(arc.Y, 6), Math.Round(arc.Radius, 6), Math.Round(arc.From, 6), Math.Round(arc.To, 6)));
     }
 
+    [Theory]
+    // A roof of one straight side and one arc, and a round one of a single arc: both close.
+    [InlineData("halfDisc", 1, 180)]
+    [InlineData("disc", 0, 360)]
+    // The arc is read from the whole model arc, not from the one without axes that a sketch scan gives.
+    [InlineData("sketchArc", 3, 180)]
+    public void CollectsTheRoofOfAnyClosedSketch(string variant, int lines, double sweep)
+    {
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(Build(variant), LevelId, ViewId));
+
+        var outline = Assert.Single(content.OverheadRoofOutlines!);
+        Assert.Equal(lines, outline.Lines.Count);
+        var arc = Assert.Single(outline.Arcs);
+        Assert.Equal(sweep, arc.To - arc.From, 6);
+    }
+
+    [Fact]
+    public void CollectsTheRoofOfAPlanThatHoldsNothingElse()
+    {
+        var content = Assert.IsType<PlanPrinter.PlanContent>(PlanPrinter.CollectLevel(Build("noWall"), LevelId, ViewId));
+
+        Assert.Single(content.OverheadRoofOutlines!);
+        Assert.Equal(-5 * 304.8 - 1000, content.MinX, 3);
+        Assert.Equal(10 * 304.8 + 1000, content.MaxX, 3);
+    }
+
     [Fact]
     public void ExtendsThePlanToTheOutline()
     {
@@ -133,8 +181,12 @@ public class PlanOverheadRoofTests
     [InlineData("defining")]
     [InlineData("definingFlagOnly")]
     [InlineData("heightFlagOnly")]
-    // A flag that was not read is not a flag that is clear.
+    // A flag that was not read is not a flag that is clear, and a line whose data is not read, or is of another kind,
+    // could define the slope. A sketch with a side that is not there does not close.
     [InlineData("missingFlag")]
+    [InlineData("unreadLine")]
+    [InlineData("otherData")]
+    [InlineData("open")]
     // Without a slope arrow, the sloped glazing type, a roof that reaches into the view range, a ceiling plan, a hidden
     // category or a hidden roof, the plan keeps to what it drew before.
     [InlineData("noArrow")]

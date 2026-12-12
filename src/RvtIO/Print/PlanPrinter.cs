@@ -1569,7 +1569,8 @@ public static partial class PlanPrinter
             && wireframeWalls is not { Count: > 0 } && otherLevelWallCuts is not { Count: > 0 }
             && legacyStairLines is not { Count: > 0 } && genericModelLines is not { Count: > 0 }
             && otherLevelWalls?.WallEdges is not { Count: > 0 } && padEdges is not { Count: > 0 }
-            && otherLevelFloorJoints is not { Count: > 0 } && lowerFoundations is not { Count: > 0 }) return null;
+            && otherLevelFloorJoints is not { Count: > 0 } && lowerFoundations is not { Count: > 0 }
+            && overheadRoofOutlines == null) return null;
 
         // The grid lines the plan keeps run to the extent of what it draws, so they come after every element
         // that grows it.
