@@ -19,6 +19,11 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
     private const int TextLengthLimit = 512;
     private const int MetadataLimit = 2048;
 
+    // The high bit of the first byte selects a two-byte reference. A slot is assigned once:
+    // older lists can still refer to it after a collision or a later edit of the same built-in.
+    private const int TemplateFlag = 0x80;
+    private readonly Parameter.ArchiveTemplate?[] templates = new Parameter.ArchiveTemplate[1 << 15];
+
     private enum ValueKind : byte { None, Integer, Double, Text, Boolean, SharedText }
 
     [Flags]
@@ -328,8 +333,18 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
     private void WriteParameter(ParameterArchiveWriter writer, Parameter parameter)
     {
-        writer.Write(parameter.Id);
-        writer.Write7BitEncodedInt((int)parameter.StorageType);
+        if (parameter.Id < 0)
+        {
+            int slot = parameter.Id & (templates.Length - 1);
+            var template = templates[slot] ??= Parameter.ArchiveTemplate.Capture(parameter);
+            if (template != null && template.Matches(parameter))
+            {
+                writer.Write((byte)(TemplateFlag | (slot >> 8)));
+                writer.Write((byte)slot);
+                return;
+            }
+        }
+
         var metadata = parameter.SupplementalMetadata;
         int metadataIndex = metadata == null ? -1 : SharedMetadataIndex(metadata);
         ParameterFlags flags = 0;
@@ -341,6 +356,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         if (metadata != null) flags |= ParameterFlags.Metadata;
         if (metadataIndex >= 0) flags |= ParameterFlags.SharedMetadata;
         writer.Write((byte)flags);
+        writer.Write(parameter.Id);
+        writer.Write7BitEncodedInt((int)parameter.StorageType);
         WriteValue(writer, parameter.Value);
         WriteDefinition(writer, parameter.DefinitionFields);
         if (metadata == null) return;
@@ -409,6 +426,12 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         return true;
     }
 
+    private Parameter.ArchiveTemplate ReadTemplate(byte header, ref ParameterArchiveReader reader)
+    {
+        int slot = ((header & (TemplateFlag - 1)) << 8) | reader.ReadByte();
+        return templates[slot] ?? throw new InvalidDataException("Unknown archived parameter template.");
+    }
+
     private Parameter[] Read(PartitionChunks.Chunk block, ParameterList list)
     {
         lock (readLock)
@@ -418,9 +441,18 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             var parameters = new Parameter[list.Count];
             for (int i = 0; i < parameters.Length; i++)
             {
+                byte header = reader.ReadByte();
+                if ((header & TemplateFlag) != 0)
+                {
+                    var restored = ReadTemplate(header, ref reader).Create();
+                    if (restored.StorageType == StorageType.Double && list.UnitChange?.Invoke(restored) is { } display)
+                        restored.SetDisplayUnits(display);
+                    parameters[i] = restored;
+                    continue;
+                }
+                var flags = (ParameterFlags)header;
                 int id = reader.ReadInt32();
                 StorageType storageType = (StorageType)reader.Read7BitEncodedInt();
-                var flags = (ParameterFlags)reader.ReadByte();
                 object? value = ReadValue(ref reader);
                 var parameter = ReadParameter(ref reader);
                 parameter.Id = id;
@@ -460,10 +492,17 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         var reader = new ParameterArchiveReader(backing.ReadTemporarily(block));
         for (int index = 0; index < count; index++)
         {
+            byte header = reader.ReadByte();
+            if ((header & TemplateFlag) != 0)
+            {
+                // Templates only hold built-ins, which have negative IDs.
+                ReadTemplate(header, ref reader);
+                continue;
+            }
+            var flags = (ParameterFlags)header;
             int id = reader.ReadInt32();
             if (id > 0 && ids.Remove(id) && ids.Count == 0) return;
             reader.Read7BitEncodedInt();
-            var flags = (ParameterFlags)reader.ReadByte();
             SkipValue(ref reader);
             if (reader.Read7BitEncodedInt() == 1)
             {

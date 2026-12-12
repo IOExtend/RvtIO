@@ -39,6 +39,46 @@ namespace RvtIO.Model
             _metadata = definition?.External;
         }
 
+        // A scratch reference may share the immutable definition and scalar, never the editable parameter.
+        internal sealed class ArchiveTemplate
+        {
+            private readonly DefinitionData definition;
+            private readonly int bits;
+            private readonly object? value;
+
+            private ArchiveTemplate(DefinitionData definition, int bits, object? value)
+            {
+                this.definition = definition;
+                this.bits = bits;
+                this.value = value;
+            }
+
+            internal static ArchiveTemplate? Capture(Parameter parameter)
+            {
+                if (parameter.Id >= 0 || parameter._definition is not DefinitionData definition
+                    || definition.Id != parameter.Id || definition.External != null || parameter._metadata != null
+                    || (definition.Name?.Length ?? 0) + (definition.BuiltInParameter?.Length ?? 0) > 512
+                    || parameter._value is not (null or int or double or bool or "")) return null;
+                return new(definition, parameter._bits, parameter._value);
+            }
+
+            internal bool Matches(Parameter parameter)
+            {
+                if (parameter.Id != definition.Id || parameter._bits != bits || parameter._metadata != null
+                    || !ReferenceEquals(parameter._definition, definition)) return false;
+                if (ReferenceEquals(parameter._value, value)) return true;
+                return value switch
+                {
+                    int i => parameter._value is int n && i == n,
+                    double d => parameter._value is double n && BitConverter.DoubleToInt64Bits(d) == BitConverter.DoubleToInt64Bits(n),
+                    bool b => parameter._value is bool flag && b == flag,
+                    _ => false,
+                };
+            }
+
+            internal Parameter Create() => new(definition) { Id = definition.Id, _bits = bits, _value = value };
+        }
+
         internal void SetDefinitionData(DefinitionData definition) => Volatile.Write(ref _definition, definition);
 
         internal void FillMissingExternalIds(DefinitionData definition)

@@ -47,6 +47,99 @@ public class ElementParameterArchiveTests
     }
 
     [Fact]
+    public void RepeatedBuiltInsUseShortReferencesAndRestoreIndependentParameters()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var definition = new Parameter.DefinitionData(-1, "Label", "LABEL");
+        Parameter Make() => new(definition)
+        {
+            Id = -1, StorageType = StorageType.String, Value = "", IsReadOnly = true, HasNoRevitValue = true,
+        };
+        var first = new Element { Parameters = Enumerable.Range(0, 100).Select(_ => Make()).ToList() };
+        var second = new Element { Parameters = [Make()] };
+        var original = first.Parameters[0];
+        archive.Archive(first);
+        Assert.Equal(256, scratch.Length);
+        archive.Archive(second);
+        original.Definition.Name = "Changed after archiving";
+        original.Value = "changed";
+
+        var edit = first.Parameters[0];
+        Assert.Equal("Label", edit.Definition.Name);
+        Assert.Equal("", edit.Value);
+        Assert.True(edit.IsReadOnly);
+        Assert.True(edit.HasNoRevitValue);
+        edit.Definition.Name = "Local";
+        edit.Value = "edited";
+        Assert.Equal("Label", first.Parameters[1].Definition.Name);
+        Assert.Equal("", first.Parameters[1].Value);
+        archive.Archive(first);
+        Assert.Equal("Label", second.ReadParameters[0].DefinitionName);
+        Assert.Equal("", second.ReadParameters[0].Value);
+        Assert.Equal("Local", first.ReadParameters[0].DefinitionName);
+        Assert.Equal("edited", first.ReadParameters[0].Value);
+        Assert.False(first.ReadParameters[0].HasNoRevitValue);
+    }
+
+    [Fact]
+    public void BuiltInReferencesRespectExactValuesFlagsDefinitionsAndSlotCollisions()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var definition = new Parameter.DefinitionData(-32768, "A");
+        Parameter Number(object value) => new(definition) { Id = definition.Id, StorageType = StorageType.Double, Value = value };
+        var flagged = Number(0.0);
+        flagged.FromNativeFields = flagged.HasNoRevitValue = flagged.IsApproximate = true;
+        var units = Number(0.0);
+        units.UnitSymbol = "mm";
+        var collision = new Parameter.DefinitionData(-65536, "B");
+        var other = new Parameter.DefinitionData(definition.Id, "Other");
+        var element = new Element
+        {
+            Parameters =
+            [
+                Number(0.0), Number(-0.0), Number(0), flagged, units,
+                new(collision) { Id = collision.Id, Value = false },
+                new(other) { Id = definition.Id, StorageType = StorageType.Double, Value = 0.0 },
+                Number(0.0), new() { Id = 9, Value = "tail" },
+            ],
+        };
+        archive.Archive(element);
+        var missing = new HashSet<int> { 9, 10 };
+        element.RemovePresentPositiveParameterIds(missing);
+        Assert.Equal(new[] { 10 }, missing);
+        var restored = element.ReadParameters;
+        Assert.Equal(0L, BitConverter.DoubleToInt64Bits((double)restored[0].Value!));
+        Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits((double)restored[1].Value!));
+        Assert.IsType<int>(restored[2].Value);
+        Assert.True(restored[3].IsApproximate && restored[3].HasNoRevitValue && restored[3].FromNativeFields);
+        Assert.Equal("mm", restored[4].UnitSymbol);
+        Assert.Equal(collision.Id, restored[5].Id);
+        Assert.Equal(false, restored[5].Value);
+        Assert.Equal("Other", restored[6].DefinitionName);
+        Assert.Equal("A", restored[7].DefinitionName);
+        Assert.Equal("tail", restored[8].Value);
+        Assert.True(ElementParameterArchive.TryDeferDisplayUnits(element, Parameter.ZeroReferenceKinds.None,
+            _ => new Parameter.Metadata(Symbol: "cm")));
+        Assert.Equal("cm", element.ReadParameters[0].UnitSymbol);
+        Assert.Equal("cm", element.ReadParameters[7].UnitSymbol);
+    }
+
+    [Fact]
+    public void AnUnassignedBuiltInReferenceFailsBothArchiveReaders()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var definition = new Parameter.DefinitionData(-1, "A");
+        var element = new Element { Parameters = [new(definition) { Id = -1, Value = true }] };
+        archive.Archive(element);
+        scratch.GetBuffer()[1] ^= 1;
+        Assert.Throws<InvalidDataException>(() => element.ReadParameters[0]);
+        Assert.Throws<InvalidDataException>(() => element.RemovePresentPositiveParameterIds([1]));
+    }
+
+    [Fact]
     public void ArchiveSharesImmutableMetadataAndPreservesInlineMetadataAndEdits()
     {
         using var scratch = new CountedScratch();
@@ -615,14 +708,16 @@ public class ElementParameterArchiveTests
                 (parameter.Id, parameter.Value, parameter.StorageType, parameter.HasNoRevitValue, parameter.DefinitionName)).ToArray();
     }
 
-    [Fact]
-    public void CategoryAndFamilyDefaultsPreserveTheOriginalRecordsWhenTheSlotGrows()
+    [Theory]
+    [InlineData(20, false)]
+    [InlineData(21, true)]
+    public void CategoryAndFamilyDefaultsPreserveTheOriginalRecordsAcrossTheSlotBoundary(int count, bool grows)
     {
         using var scratch = new CountedScratch();
         var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
         var element = new Element
         {
-            Parameters = Enumerable.Range(1, 20)
+            Parameters = Enumerable.Range(1, count)
                 .Select(id => new Parameter { Id = id, StorageType = StorageType.Integer, Value = id }).ToList(),
         };
         archive.Archive(element);
@@ -630,9 +725,9 @@ public class ElementParameterArchiveTests
 
         ElementBuilder.AddCategoryAndFamilyParams(new RevitFileInfo { Elements = [element] }, archive.Archive);
 
-        Assert.Equal(1, scratch.Reads);
-        Assert.True(scratch.Length > 256);
-        Assert.Equal(Enumerable.Range(1, 20).Concat([-1002108, -1001370, -1013201, -1012101, -1140362, -1140363]),
+        Assert.Equal(grows ? 1 : 0, scratch.Reads);
+        Assert.Equal(grows, scratch.Length > 256);
+        Assert.Equal(Enumerable.Range(1, count).Concat([-1002108, -1001370, -1013201, -1012101, -1140362, -1140363]),
             element.ReadParameters.Select(parameter => parameter.Id));
     }
 
