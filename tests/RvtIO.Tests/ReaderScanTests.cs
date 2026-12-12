@@ -201,6 +201,161 @@ public class ReaderScanTests
     }
 
     [Fact]
+    public void RecordClassificationCollectsTheFirstCaptionAndDefersOwnerLookup()
+    {
+        using var scratch = new CountingScratch();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var guid = new Guid("08070605-0a09-0c0b-0d0e-0f1011121314");
+        chunks.Add(Caption("&First"));
+        chunks.Add(new byte[64]);
+        chunks.Add(Caption("&Other"));
+        chunks.Add(Caption("&     "));
+        var state = new ParsingState { Chunks = chunks, CollectPrintGraphics = false };
+        var early = new RvtFileReader.EarlyCaptions(chunks.Count);
+        var scan = new RvtFileReader.RecordScan(chunks, state, null, early);
+        Assert.True(scan.Advance());
+        scan.Finish(null);
+
+        Assert.Equal("First", early.Captions[guid]);
+        Assert.Equal(new[] { true, false, true, true }, early.HasLayout);
+        Assert.Empty(state.ParamDefGuids);
+
+        byte[] Caption(string name)
+        {
+            var bytes = new byte[64];
+            bytes.AsSpan(0, 4).Fill(0xff);
+            guid.TryWriteBytes(bytes.AsSpan(4));
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(22), name.Length);
+            System.Text.Encoding.Unicode.GetBytes(name).CopyTo(bytes, 26);
+            return bytes;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NameWorkerMapsKnownRecordGuidsInChunkOrderAndHandlesLocalFallback(bool namesOnly)
+    {
+        var key = new Guid("12345678-2222-3333-4444-555555555555");
+        var other = new Guid("43215678-2222-3333-4444-555555555555");
+        var captions = new Dictionary<Guid, string> { [key] = "Name" };
+        HashSet<uint> ids = [99, 101, 102, 103, uint.MaxValue - 1];
+        var worker = BrowserNameScan.Worker.FromIndex(BrowserNameScan.PackIndex(ids, captions), namesOnly);
+        var matches = new BrowserNameScan.CaptionMatches(captions, new(ids), [false, false, true, false, false]);
+        var chunk = new byte[144];
+        Write(0, key, 101);
+        Write(22, key, 102);
+        Write(44, other, 103);
+        Write(66, key, 104);
+        Write(88, key, 99);
+        Write(111, key, 103);
+
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        chunks.Add(Array.Empty<byte>());
+        chunks.Add(chunk);
+        chunks.Add(chunk);
+        var oversized = new byte[BrowserNameScan.InputLimit + 1];
+        chunk.CopyTo(oversized, 0);
+        chunks.Add(oversized);
+        Write(0, key, uint.MaxValue - 1);
+        chunks.Add(chunk[..20]);
+        using var queue = new CaptionQueue(worker);
+        var results = new Dictionary<uint, List<string>>?[4];
+        var pipeline = new BrowserNameScan.Pipeline(chunks, 1, queue, captions: matches);
+        Assert.True(pipeline.TryScan(2, results, matches.ScanLocally));
+        Assert.True(pipeline.TryScan(2, results, matches.ScanLocally));
+        Assert.Null(matches.ByChunk[0]);
+        Assert.Equal(102u, Assert.Single(matches.ByChunk[1]!).Value);
+        Assert.Null(matches.ByChunk[2]);
+        Assert.Equal(102u, Assert.Single(matches.ByChunk[3]!).Value);
+        Assert.Equal(uint.MaxValue - 1, Assert.Single(matches.ByChunk[4]!).Value);
+        matches.ScanLocally(1, []);
+        Assert.Null(matches.ByChunk[1]);
+
+        void Write(int offset, Guid guid, uint owner)
+        {
+            guid.TryWriteBytes(chunk.AsSpan(offset, 16));
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(offset + 16), owner);
+        }
+    }
+
+    [Fact]
+    public void AFailedNameReplyLeavesThePreviousBatchIntactAndAllowsLocalReplay()
+    {
+        Guid key = new("12345678-2222-3333-4444-555555555555");
+        var captions = new Dictionary<Guid, string> { [key] = "Name" };
+        HashSet<uint> ids = [101, 102, 103, 104];
+        var worker = BrowserNameScan.Worker.FromIndex(BrowserNameScan.PackIndex(ids, captions), true);
+        using var queue = new CaptionQueue(worker, corruptTicket: 2);
+        var chunks = new PartitionChunks();
+        for (uint id = 101; id <= 104; id++)
+        {
+            var chunk = new byte[20];
+            key.TryWriteBytes(chunk);
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(16), id);
+            chunks.Add(chunk);
+        }
+        var matches = new BrowserNameScan.CaptionMatches(captions, new(ids), new bool[chunks.Count]);
+        var pipeline = new BrowserNameScan.Pipeline(chunks, 0, queue, captions: matches);
+        var results = new Dictionary<uint, List<string>>?[2];
+
+        Assert.True(pipeline.TryScan(1, results, matches.ScanLocally));
+        Assert.False(pipeline.TryScan(2, results, matches.ScanLocally));
+        Assert.Equal(101u, matches.ByChunk[0]![key]);
+        Assert.Equal(102u, matches.ByChunk[1]![key]);
+        Assert.Null(matches.ByChunk[2]);
+        PartitionChunks.ScanReadOnly(chunks, 1, chunks.Count, matches.ScanLocally);
+        Assert.Equal(new uint[] { 101, 102, 103, 104 }, matches.ByChunk.Select(hit => hit![key]));
+    }
+
+    private sealed class CaptionQueue(BrowserNameScan.Worker worker, int corruptTicket = -1) : BrowserNameScan.IQueue
+    {
+        private readonly List<byte[]> replies = [];
+        public int Capacity => 2;
+        public int Submit(ReadOnlySpan<byte> chunk)
+        {
+            replies.Add(worker.Scan(chunk));
+            return replies.Count - 1;
+        }
+        public byte[] Collect(int ticket) => ticket == corruptTicket ? replies[ticket][..^1] : replies[ticket];
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public void IndexedNamePacketsRejectTruncatedOrUnknownGuidMappings()
+    {
+        var guid = new Guid("12345678-2222-3333-4444-555555555555");
+        var captions = new Dictionary<Guid, string> { [guid] = "Name" };
+        HashSet<uint> ids = [101];
+        byte[] packed = BrowserNameScan.PackIndex(ids, captions);
+        Assert.Throws<InvalidDataException>(() => BrowserNameScan.Worker.FromIndex(packed[..^1], true));
+        Assert.Throws<InvalidDataException>(() => BrowserNameScan.Worker.FromIndex([], true));
+        byte[] badCount = (byte[])packed.Clone();
+        BinaryPrimitives.WriteInt32LittleEndian(badCount, int.MaxValue);
+        Assert.Throws<InvalidDataException>(() => BrowserNameScan.Worker.FromIndex(badCount, true));
+        byte[] duplicates = [.. packed, .. packed[^16..]];
+        BinaryPrimitives.WriteInt32LittleEndian(duplicates.AsSpan(4), 2);
+        Assert.Throws<InvalidDataException>(() => BrowserNameScan.Worker.FromIndex(duplicates, true));
+        var worker = BrowserNameScan.Worker.FromIndex(packed, true);
+        var matches = new BrowserNameScan.CaptionMatches(captions, new(ids), [false]);
+        var chunk = new byte[20];
+        guid.TryWriteBytes(chunk);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(16), 101);
+        var packet = worker.Scan(chunk);
+        Assert.False(BrowserNameScan.TryRead(packet[..^1], out _, matches));
+        Assert.False(BrowserNameScan.TryRead(packet[..^24], out _, matches));
+        packet[^5] ^= 1;
+        Assert.False(BrowserNameScan.TryRead(packet, out _, matches));
+        packet[^5] ^= 1;
+        packet[^1] ^= 1;
+        Assert.False(BrowserNameScan.TryRead(packet, out _, matches));
+        Assert.Null(matches.ByChunk[0]);
+        var plain = BrowserNameScan.Worker.FromIndex(BrowserNameScan.PackIndex(ids, null), true);
+        Assert.True(BrowserNameScan.TryRead(plain.Scan(chunk), out _));
+    }
+
+    [Fact]
     public void BrowserNameScanSharesChunksWithTheCoordinatorAndKeepsOversizeChunksLocal()
     {
         using var scratch = new MemoryStream();
@@ -212,16 +367,17 @@ public class ReaderScanTests
         using var queue = new EmptyNameQueue();
         var shared = new List<(int Index, byte Value)>();
 
-        Assert.True(BrowserNameScan.TryScan(chunks, 0, chunks.Count, queue, results, (index, bytes) =>
-        {
-            Assert.Equal(1, index);
-            Assert.Equal(BrowserNameScan.InputLimit + 1, bytes.Length);
-            results[index] = new() { [42] = ["Local name"] };
-        }, (index, bytes) =>
+        var pipeline = new BrowserNameScan.Pipeline(chunks, 0, queue, (index, bytes) =>
         {
             Assert.True(queue.Submitted.Count > queue.Collected);
             Assert.Equal(queue.Submitted[^1], bytes[0]);
             shared.Add((index, bytes[0]));
+        });
+        Assert.True(pipeline.TryScan(chunks.Count, results, (index, bytes) =>
+        {
+            Assert.Equal(1, index);
+            Assert.Equal(BrowserNameScan.InputLimit + 1, bytes.Length);
+            results[index] = new() { [42] = ["Local name"] };
         }));
 
         Assert.Equal(new byte[] { 21, 23 }, queue.Submitted);
@@ -240,8 +396,10 @@ public class ReaderScanTests
         var results = new Dictionary<uint, List<string>>?[5];
         using var queue = new EmptyNameQueue();
 
-        Assert.True(BrowserNameScan.TryScan(chunks, 1, results.Length, queue, results,
-            (_, _) => Assert.Fail("Expected the worker to accept the chunk")));
+        var pipeline = new BrowserNameScan.Pipeline(chunks, 1, queue);
+        Assert.True(pipeline.TryScan(2, results, (_, _) => Assert.Fail("Expected the worker to accept the chunk")));
+        Assert.Equal([12, 13, -12, 14, -13], queue.Events);
+        Assert.True(pipeline.TryScan(3, results, (_, _) => Assert.Fail("Expected the worker to accept the chunk")));
         Assert.Equal([12, 13, -12, 14, -13, 15, -14, 16, -15, -16], queue.Events);
         Assert.All(results, result => Assert.Null(result));
     }

@@ -358,8 +358,13 @@ public partial class RvtFileReader
             ShowIndexedPreview(partitionStreams, framedStreams, savedSchema, state,
                 id => id is >= 0 and <= int.MaxValue && state.ElemTable.ContainsKey((uint)id),
                 includeDetailLevels: !_options.SceneOnly, preview);
+        // The GUIDs depend only on the original bytes. Collect them in chunk order so the name
+        // workers can resolve them while those chunks are already in their input slots.
+        var earlyCaptions = chunks.Store != null && BrowserNameScan.IndexedQueueFactory != null
+            && Environment.GetEnvironmentVariable("RVTIO_COMBINED_PROPERTY_SCAN") != "0"
+            ? new EarlyCaptions(chunks.Count) : null;
         RecordScan? earlyRecords = null;
-        bool AdvanceRecords() => (earlyRecords ??= new RecordScan(chunks, state, progress)).Advance();
+        bool AdvanceRecords() => (earlyRecords ??= new RecordScan(chunks, state, progress, earlyCaptions)).Advance();
         ReadWideElementIndex(root, state, partitionStreams, framedStreams, wideSchema, diag,
             advanceRecords: archiveSourceGeometry ? AdvanceRecords : null,
             readSceneGeometry: state.ReadSourceSceneGeometry, sceneOnly: _options.SceneOnly,
@@ -380,7 +385,7 @@ public partial class RvtFileReader
             ReleaseStreams(partitionStreams, framedStreams);
         }
         var (nonRecordChunks, isNonRecordChunk, scannedBlocks) =
-            (earlyRecords ?? new RecordScan(chunks, state, progress)).Finish(diag);
+            (earlyRecords ?? new RecordScan(chunks, state, progress, earlyCaptions)).Finish(diag);
         earlyRecords = null;
         TraceSourceRecords("record classification and rebar");
         LogPhase("Records parsed");
@@ -398,6 +403,7 @@ public partial class RvtFileReader
         // Snapshot the ID set: the background geometry decode still runs while the scan reads it.
         bool releasePartitions = ReleasesPartitionsOf(wideSchema, r22View);
         var scanIndex = new StringScanner.ElementIdIndex(state.AllKnownIds);
+        BrowserNameScan.CaptionMatches? captionMatches = null;
         PartitionChunks.ChunkScan? scanAlongsideNames = null;
         var stringScan = blockGeometry != null ? Task.Run(ScanElementStrings) : null;
         // The anchored walk reaches blocks spanning chunks and decodes the native parameter stores.
@@ -464,10 +470,21 @@ public partial class RvtFileReader
             int batchSize = state.PartitionScratch == null ? chunks.Count : Math.Min(16, chunks.Count);
             var partialResults = new Dictionary<uint, List<string>>?[batchSize];
             var seen = new Dictionary<uint, HashSet<string>>();
-            using var browserQueue = chunks.Store != null && state.PartitionScratch != null
-                ? BrowserNameScan.QueueFactory?.Invoke(state.AllKnownIds, namesAndCaptionsOnly)
-                : null;
-            var activeQueue = browserQueue;
+            BrowserNameScan.IQueue? OpenNameQueue()
+            {
+                if (chunks.Store == null || state.PartitionScratch == null) return null;
+                if (BrowserNameScan.IndexedQueueFactory is not { } open)
+                    return BrowserNameScan.QueueFactory?.Invoke(state.AllKnownIds, namesAndCaptionsOnly);
+                var captions = earlyCaptions?.Captions is { Count: > 0 and <= BrowserNameScan.MaxCaptionGuids } known
+                    ? known : null;
+                var queue = open(BrowserNameScan.PackIndex(state.AllKnownIds, captions), namesAndCaptionsOnly);
+                if (queue != null && captions != null)
+                    captionMatches = new(captions, scanIndex, isNonRecordChunk);
+                return queue;
+            }
+            using var browserQueue = OpenNameQueue();
+            var pipeline = browserQueue == null ? null
+                : new BrowserNameScan.Pipeline(chunks, 0, browserQueue, scanAlongsideNames, captionMatches);
             var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
             progress?.Report(new("element-properties", 0, chunks.Count));
             for (int first = 0; first < chunks.Count;)
@@ -478,15 +495,16 @@ public partial class RvtFileReader
                     var localStrings = new Dictionary<uint, List<string>>();
                     StringScanner.ScanChunkWithIndex(chunk, scanIndex, localStrings, namesAndCaptionsOnly);
                     partialResults[index - first] = localStrings.Count > 0 ? localStrings : null;
+                    captionMatches?.ScanLocally(index, chunk);
                     scanAlongsideNames?.Invoke(index, chunk);
                 }
-                if (activeQueue == null || !BrowserNameScan.TryScan(chunks, first, count,
-                        activeQueue, partialResults, ScanLocally, scanAlongsideNames))
+                if (pipeline != null && !pipeline.TryScan(count, partialResults, ScanLocally))
                 {
-                    activeQueue?.Dispose();
-                    activeQueue = null;
-                    PartitionChunks.ScanReadOnly(chunks, first, first + count, ScanLocally);
+                    browserQueue!.Dispose();
+                    pipeline = null;
                 }
+                if (pipeline == null)
+                    PartitionChunks.ScanReadOnly(chunks, first, first + count, ScanLocally);
                 MergeElemScanStringsInChunkOrder(partialResults, state.ElemScanStrings, namesAndCaptionsOnly, seen);
                 Array.Clear(partialResults);
                 first += count;
@@ -497,7 +515,12 @@ public partial class RvtFileReader
                 }
             }
             if (OperatingSystem.IsBrowser())
+            {
                 Console.WriteLine($"IOExtend string scan: {chunks.Count} chunks in {Environment.TickCount64 - scanStarted} ms; {scanIndex.Count} IDs, {scanIndex.PackedCount} packed IDs in {scanIndex.PackedBytes} bytes");
+                if (earlyCaptions != null)
+                    Console.WriteLine($"IOExtend string scan: {earlyCaptions.Captions.Count} caption GUIDs, "
+                        + (captionMatches == null ? "separate lookup" : $"{captionMatches.ByChunk.Count(matches => matches != null)} matching chunks in name pass"));
+            }
         }
         LogPhase("Strings scanned");
         LogPropertyStep(scanAlongsideNames == null ? "names and catalog" : "names, raw properties and catalog");
@@ -532,7 +555,12 @@ public partial class RvtFileReader
         {
             // Reuse this chunk for the search passes that only need its own bytes.
             var ownerLookup = nonRecordReferences.Contains(chunks.Reference(ci)) ? state : null;
-            rawCaptionsByChunk[ci] = ScanRawParameterCaptions(chunk, ownerLookup, out ownedCaptionsByChunk[ci]);
+            if (earlyCaptions == null)
+                rawCaptionsByChunk[ci] = ScanRawParameterCaptions(chunk, ownerLookup, out ownedCaptionsByChunk[ci]);
+            else if (ownerLookup != null && earlyCaptions.HasLayout[ci])
+                ScanRawParameterCaptions(chunk, ownerLookup, out ownedCaptionsByChunk[ci]);
+            // After a failed worker reply, this chunk may already have been scanned on submission.
+            forgeHitsByChunk[ci] = null;
             wallFunctionsByChunk[ci] = ScanWallFunctions(chunk);
             if (isNonRecordChunk[ci] && state.Records.Count != 0)
                 familyForgeIdsByChunk[ci] = ScanFamilyForgeIds(chunk, state.AllKnownIds);
@@ -729,7 +757,14 @@ public partial class RvtFileReader
         }
         if (crossRefApplied > 0) diag?.WriteLine($"  ForgeId cross-ref: {crossRefApplied} additional names");
 
-        ApplyRawParameterCaptions(state, rawCaptionsByChunk, scanIndex, ref rawCaptionApplied, diag);
+        var guidToCaption = earlyCaptions?.Captions ?? new Dictionary<Guid, string>();
+        if (earlyCaptions == null)
+            foreach (var captions in rawCaptionsByChunk)
+                if (captions != null)
+                    foreach (var (guid, caption) in captions) guidToCaption.TryAdd(guid, caption);
+        ApplyRawParameterCaptions(state, guidToCaption, scanIndex, captionMatches?.ByChunk, ref rawCaptionApplied, diag);
+        earlyCaptions = null;
+        captionMatches = null;
         LogPropertyStep("local and shared parameter captions");
 
         // Method 3: Tf ParamDef structure parsing - find m_paramElemId after ForgeId+GroupTypeId
@@ -2708,6 +2743,21 @@ public partial class RvtFileReader
         PartitionChunks chunks, ParsingState state, TextWriter? diag,
         IProgress<RvtReadProgress>? progress = null) => new RecordScan(chunks, state, progress).Finish(diag);
 
+    internal sealed class EarlyCaptions(int count)
+    {
+        internal Dictionary<Guid, string> Captions { get; } = [];
+        internal bool[] HasLayout { get; } = new bool[count];
+
+        internal void Scan(int index, ReadOnlySpan<byte> bytes)
+        {
+            // Owner lookup needs the finished element index. A valid layout, even one with an
+            // empty caption, may precede a marked layout at the same sentinel.
+            var found = ScanRawParameterCaptions(bytes, null, out _, out HasLayout[index]);
+            if (found != null)
+                foreach (var (guid, caption) in found) Captions.TryAdd(guid, caption);
+        }
+    }
+
     // The source geometry reader only updates GRep blocks and the runtime ID map.
     // After the wide header walk, record parsing uses a fixed set of known IDs and
     // independent fields. Publish the combined scan results after both reads finish.
@@ -2725,8 +2775,12 @@ public partial class RvtFileReader
         private readonly PartitionChunks.ChunkMemoryScan scan;
         private int next;
 
-        internal RecordScan(PartitionChunks chunks, ParsingState state, IProgress<RvtReadProgress>? progress)
+        private readonly EarlyCaptions? captions;
+
+        internal RecordScan(PartitionChunks chunks, ParsingState state, IProgress<RvtReadProgress>? progress,
+            EarlyCaptions? captions = null)
         {
+            this.captions = captions;
             this.chunks = chunks;
             this.state = state;
             this.progress = progress;
@@ -2780,6 +2834,7 @@ public partial class RvtFileReader
 
         private void ParseRecordChunk(int index, ReadOnlyMemory<byte> chunk)
         {
+            captions?.Scan(index, chunk.Span);
             var (offset, isR25) = anchors == null ? FindAnchor(chunk.Span) : anchors[index];
             if (offset >= 0)
             {
@@ -4793,8 +4848,13 @@ public partial class RvtFileReader
 
     /// <summary>Collects captions from the raw [FFFFFFFF][header][GUID][name] pattern in one inflated chunk.</summary>
     internal static Dictionary<Guid, string>? ScanRawParameterCaptions(ReadOnlySpan<byte> chunk, ParsingState? ownerLookup,
-        out Dictionary<uint, (Guid Guid, string Caption)>? ownedCaptions)
+        out Dictionary<uint, (Guid Guid, string Caption)>? ownedCaptions) =>
+        ScanRawParameterCaptions(chunk, ownerLookup, out ownedCaptions, out _);
+
+    private static Dictionary<Guid, string>? ScanRawParameterCaptions(ReadOnlySpan<byte> chunk, ParsingState? ownerLookup,
+        out Dictionary<uint, (Guid Guid, string Caption)>? ownedCaptions, out bool hasLayout)
     {
+        hasLayout = false;
         ownedCaptions = null;
         Dictionary<Guid, string>? captions = null;
         Span<char> decodedName = stackalloc char[200];
@@ -4837,7 +4897,7 @@ public partial class RvtFileReader
                 {
                     // The general caption scan uses the first valid layout at this sentinel.
                     if (caption != null) (captions ??= new()).TryAdd(guid, caption);
-                    tookCaption = true;
+                    hasLayout = tookCaption = true;
                 }
                 if (ownerLookup == null) break;
                 // The first marked layout supplies the same first GUID and name as the owner scan.
@@ -4898,14 +4958,10 @@ public partial class RvtFileReader
     }
 
     /// <summary>Resolves raw caption GUIDs to parameter elements after the ForgeId captions have been applied.</summary>
-    private static void ApplyRawParameterCaptions(ParsingState state, Dictionary<Guid, string>?[] captionsByChunk,
-        StringScanner.ElementIdIndex knownIds,
+    private static void ApplyRawParameterCaptions(ParsingState state, Dictionary<Guid, string> guidToCaption,
+        StringScanner.ElementIdIndex knownIds, Dictionary<Guid, uint>?[]? idsByChunk,
         ref int applied, TextWriter? diag)
     {
-        var guidToCaption = new Dictionary<Guid, string>();
-        foreach (var captions in captionsByChunk)
-            if (captions != null)
-                foreach (var (guid, caption) in captions) guidToCaption.TryAdd(guid, caption);
         if (guidToCaption.Count == 0)
         {
             diag?.WriteLine("  GUID+Caption scan: no captions found");
@@ -4921,14 +4977,17 @@ public partial class RvtFileReader
             var g = BipHelpers.ParseGuidFromForgeId(def.ForgeId);
             if (g.HasValue) guidToElemId.TryAdd(g.Value, eid);
         }
-        var captionPrefixes = BuildGuidPrefixSet(guidToCaption.Keys);
-        var idsByChunk = new Dictionary<Guid, uint>?[state.RecordChunks.Count];
-        PartitionChunks.ScanReadOnly(state.RecordChunks, 0, idsByChunk.Length, (index, chunk) =>
+        if (idsByChunk == null)
         {
-            var ids = new Dictionary<Guid, uint>();
-            MapRecordChunkGuids(chunk, guidToCaption, captionPrefixes, knownIds, ids);
-            if (ids.Count > 0) idsByChunk[index] = ids;
-        });
+            var captionPrefixes = BuildGuidPrefixSet(guidToCaption.Keys);
+            idsByChunk = new Dictionary<Guid, uint>?[state.RecordChunks.Count];
+            PartitionChunks.ScanReadOnly(state.RecordChunks, 0, idsByChunk.Length, (index, chunk) =>
+            {
+                var ids = new Dictionary<Guid, uint>();
+                MapRecordChunkGuids(chunk, guidToCaption, captionPrefixes, knownIds, ids);
+                if (ids.Count > 0) idsByChunk[index] = ids;
+            });
+        }
         foreach (var ids in idsByChunk)
             if (ids != null)
                 foreach (var (guid, eid) in ids) guidToElemId[guid] = eid;

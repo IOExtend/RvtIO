@@ -1,9 +1,71 @@
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+
 namespace RvtIO.Parsing;
 
 internal static class BrowserNameScan
 {
     internal const int InputLimit = 1024 * 1024;
     internal static Func<HashSet<uint>, bool, IQueue?>? QueueFactory { get; set; }
+    internal static Func<byte[], bool, IQueue?>? IndexedQueueFactory { get; set; }
+
+    // Bound the extra index sent to each worker. Larger catalogs use the ordinary record scan.
+    internal const int MaxCaptionGuids = BrowserPendingGeometry.MaxSinglePacketBytes / 16;
+
+    internal static byte[] PackIndex(HashSet<uint> ids, Dictionary<Guid, string>? captions)
+    {
+        int count = captions?.Count ?? 0;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(count, MaxCaptionGuids);
+        int offset = checked(8 + ids.Count * sizeof(uint));
+        var bytes = new byte[checked(offset + count * 16)];
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, ids.Count);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(4), count);
+        var packed = MemoryMarshal.Cast<byte, uint>(bytes.AsSpan(8, ids.Count * sizeof(uint)));
+        int next = 0;
+        foreach (uint id in ids) packed[next++] = id;
+        if (captions != null)
+            foreach (var key in captions.Keys)
+            {
+                key.TryWriteBytes(bytes.AsSpan(offset, 16));
+                offset += 16;
+            }
+        return bytes;
+    }
+
+    internal sealed class CaptionMatches(Dictionary<Guid, string> captions, StringScanner.ElementIdIndex knownIds,
+        bool[] nonRecords)
+    {
+        private readonly bool[] prefixes = RvtFileReader.BuildGuidPrefixSet(captions.Keys);
+        internal Dictionary<Guid, uint>?[] ByChunk { get; } = new Dictionary<Guid, uint>?[nonRecords.Length];
+
+        internal void ScanLocally(int index, ReadOnlySpan<byte> chunk)
+        {
+            if (nonRecords[index]) return;
+            var ids = new Dictionary<Guid, uint>();
+            RvtFileReader.MapRecordChunkGuids(chunk, captions, prefixes, knownIds, ids);
+            // A failed batch can replace earlier worker results with empty local results.
+            ByChunk[index] = ids.Count == 0 ? null : ids;
+        }
+
+        internal bool TryRead(int index, BinaryReader reader)
+        {
+            int count = reader.ReadInt32();
+            if (count < 0 || count > captions.Count || count * 20L != reader.BaseStream.Length - reader.BaseStream.Position)
+                return false;
+            Dictionary<Guid, uint>? ids = null;
+            Span<byte> bytes = stackalloc byte[16];
+            for (int i = 0; i < count; i++)
+            {
+                reader.BaseStream.ReadExactly(bytes);
+                var key = new Guid(bytes);
+                uint id = reader.ReadUInt32();
+                if (id < 100 || !knownIds.Contains(id) || !captions.ContainsKey(key)
+                    || !(ids ??= new()).TryAdd(key, id)) return false;
+            }
+            if (!nonRecords[index]) ByChunk[index] = ids;
+            return true;
+        }
+    }
 
     internal interface IQueue : IDisposable
     {
@@ -12,39 +74,66 @@ internal static class BrowserNameScan
         byte[] Collect(int ticket);
     }
 
-    internal static bool TryScan(PartitionChunks chunks, int first, int count, IQueue queue,
-        Dictionary<uint, List<string>>?[] results, PartitionChunks.ChunkScan scanLocally,
-        PartitionChunks.ChunkScan? scanAlongsideWorker = null)
+    // Keep the next chunks in flight across merge batches. Only tickets cross a batch
+    // boundary. Local chunks are scanned when their result is due in the current batch.
+    internal sealed class Pipeline(PartitionChunks chunks, int first, IQueue queue,
+        PartitionChunks.ChunkScan? scanAlongsideWorker = null, CaptionMatches? captions = null)
     {
-        Span<int> tickets = stackalloc int[queue.Capacity];
-        for (int i = 0; i < count; i++)
-        {
-            int slot = i % tickets.Length;
-            int previous = i - tickets.Length;
-            // Refill the freed slot before waiting on any of the other workers.
-            if (previous >= 0 && tickets[slot] >= 0 && !TryRead(queue.Collect(tickets[slot]), out results[previous]))
-                return false;
+        private readonly int[] tickets = new int[queue.Capacity];
+        private int submitted = first, consumed = first;
 
-            int ticket = -1;
-            chunks.ScanChunk(first + i, (index, data) =>
-            {
-                if (data.Length <= InputLimit) ticket = queue.Submit(data.Span);
-                if (ticket < 0) scanLocally(index, data.Span);
-                else scanAlongsideWorker?.Invoke(index, data.Span);
-            });
-            tickets[slot] = ticket;
-        }
-        for (int i = Math.Max(0, count - tickets.Length); i < count; i++)
+        internal bool TryScan(int count, Dictionary<uint, List<string>>?[] results, PartitionChunks.ChunkScan scanLocally)
         {
-            int ticket = tickets[i % tickets.Length];
-            if (ticket >= 0 && !TryRead(queue.Collect(ticket), out results[i])) return false;
+            for (int i = 0; i < count; i++)
+            {
+                while (submitted < chunks.Count && submitted - consumed < tickets.Length)
+                {
+                    int slot = submitted % tickets.Length;
+                    tickets[slot] = -1;
+                    if (chunks.Reference(submitted).Length <= InputLimit)
+                        chunks.ScanChunk(submitted, Submit);
+                    submitted++;
+                }
+
+                int ticket = tickets[consumed % tickets.Length];
+                if (ticket < 0)
+                    chunks.ScanChunk(consumed, (index, data) => scanLocally(index, data.Span));
+                else if (!TryRead(queue.Collect(ticket), out results[i], captions, consumed))
+                    return false;
+                consumed++;
+            }
+            return true;
         }
-        return true;
+
+        private void Submit(int index, ReadOnlyMemory<byte> data)
+        {
+            int ticket = queue.Submit(data.Span);
+            tickets[index % tickets.Length] = ticket;
+            if (ticket >= 0) scanAlongsideWorker?.Invoke(index, data.Span);
+        }
     }
 
-    internal sealed class Worker(HashSet<uint> ids, bool namesAndCaptionsOnly)
+    internal sealed class Worker(HashSet<uint> ids, bool namesAndCaptionsOnly, Dictionary<Guid, string>? captions = null)
     {
         private readonly StringScanner.ElementIdIndex index = new(ids);
+        private readonly bool[]? prefixes = captions == null ? null : RvtFileReader.BuildGuidPrefixSet(captions.Keys);
+
+        internal static Worker FromIndex(ReadOnlySpan<byte> bytes, bool namesAndCaptionsOnly)
+        {
+            if (bytes.Length < 8) throw new InvalidDataException("Truncated Revit name scan index.");
+            int count = BinaryPrimitives.ReadInt32LittleEndian(bytes);
+            int guids = BinaryPrimitives.ReadInt32LittleEndian(bytes[4..]);
+            if (count < 0 || guids is < 0 or > MaxCaptionGuids || bytes.Length != 8L + 4L * count + 16L * guids)
+                throw new InvalidDataException("Invalid Revit name scan index length.");
+            var ids = new HashSet<uint>(count);
+            foreach (uint id in MemoryMarshal.Cast<byte, uint>(bytes.Slice(8, count * 4)))
+                if (!ids.Add(id)) throw new InvalidDataException("Duplicate Revit element ID.");
+            Dictionary<Guid, string>? keys = guids == 0 ? null : new(guids);
+            for (int offset = 8 + count * 4; offset < bytes.Length; offset += 16)
+                if (!keys!.TryAdd(new Guid(bytes.Slice(offset, 16)), string.Empty))
+                    throw new InvalidDataException("Duplicate Revit caption GUID.");
+            return new Worker(ids, namesAndCaptionsOnly, keys);
+        }
 
         internal byte[] Scan(ReadOnlySpan<byte> chunk)
         {
@@ -59,11 +148,25 @@ internal static class BrowserNameScan
                 writer.Write(names.Count);
                 foreach (string name in names) writer.Write(name);
             }
+            if (captions != null)
+            {
+                var matches = new Dictionary<Guid, uint>();
+                RvtFileReader.MapRecordChunkGuids(chunk, captions, prefixes!, index, matches);
+                writer.Write(matches.Count);
+                Span<byte> bytes = stackalloc byte[16];
+                foreach (var (guid, owner) in matches)
+                {
+                    guid.TryWriteBytes(bytes);
+                    writer.Write(bytes);
+                    writer.Write(owner);
+                }
+            }
             return output.ToArray();
         }
     }
 
-    internal static bool TryRead(byte[] bytes, out Dictionary<uint, List<string>>? result)
+    internal static bool TryRead(byte[] bytes, out Dictionary<uint, List<string>>? result,
+        CaptionMatches? captions = null, int index = 0)
     {
         result = null;
         if (bytes.Length < sizeof(int)) return false;
@@ -83,6 +186,7 @@ internal static class BrowserNameScan
                 for (int j = 0; j < length; j++) names.Add(reader.ReadString());
                 if (!strings!.TryAdd(id, names)) return false;
             }
+            if (captions != null && !captions.TryRead(index, reader)) return false;
         }
         catch (Exception error) when (error is IOException or FormatException)
         {
