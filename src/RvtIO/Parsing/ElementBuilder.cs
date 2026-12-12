@@ -92,7 +92,7 @@ internal static partial class ElementBuilder
             long held = 0;
             void Count(uint owner)
             {
-                if (!state.GrepBlocks.TryGetValue(owner, out var block) || !read.Add(owner)) return;
+                if (!read.Add(owner) || state.GrepBlocks.PlacementOf(owner) is not { } block) return;
                 held += block.FaceCount;
                 foreach (var instance in block.Instances)
                     if (instance.SymbolElemId > 0) Count((uint)instance.SymbolElemId);

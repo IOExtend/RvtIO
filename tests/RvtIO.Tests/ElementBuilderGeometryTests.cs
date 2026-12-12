@@ -666,6 +666,35 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void UndrawnFaceSelectionUsesArchivedPlacementsWithoutRestoringTheirGeometry()
+    {
+        using var scratch = new PlacementReadStream();
+        var blocks = new GRepBlockStore(new GeometryReplayArchive(new PartitionChunks.Backing(scratch)));
+        var state = new ParsingState { GrepBlocks = blocks, ElemTable = new() { [1] = 0, [2] = 0 } };
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        var stored = new PartitionChunks.Block([], 0, 0, null);
+        blocks.Set(1, new GRepData { SymbolElemId = 3, InstanceTransform = identity }, stored);
+        blocks.Set(2, TriangleAt(1), stored);
+        blocks.MergeInstances(2, [new GRepInstance { SymbolElemId = 4, Transform = identity }]);
+        blocks.Set(6, TriangleAt(6), stored);
+        Assert.Empty(ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact: true).Blocks);
+
+        var bytes = Convert.FromBase64String(WallFaceLoopTests.Fixture);
+        uint size = BitConverter.ToUInt32(bytes, 8);
+        for (uint id = 3; id <= 5; id++)
+            blocks[id] = GRepParserV2.Parse(bytes, 0, size, keepSource: true)!;
+
+        var chosen = ElementBuilder.ChooseUndrawnFaces(state, elemTableIsExact: true, bytesPerFace: int.MaxValue);
+
+        Assert.Equal(new uint[] { 5 }, chosen.Blocks.Keys);
+        Assert.All(blocks.ResidentBlocks(), pair => Assert.Null(pair.Value.Source));
+        Assert.Equal(new HashSet<int> { 4 }, ElementBuilder.SymbolsReadByPlacements(state));
+        Assert.Equal(0, scratch.BytesRead);
+        Assert.Single(blocks[6].Faces);
+        Assert.True(scratch.BytesRead > 0);
+    }
+
+    [Fact]
     public void ScratchPlacementOfFaceFreeSymbolUsesRetainedLinksAndStillReadsOtherDetail()
     {
         using var scratch = new PlacementReadStream();

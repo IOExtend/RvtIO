@@ -44,13 +44,13 @@ internal static partial class ElementBuilder
         void Place(int symbolId, double[] transform)
         {
             if (symbolId <= 0) return;
-            bool box = state.GrepBlocks.TryGetValue((uint)symbolId, out var symbol)
-                && symbol.FaceCount > ScaledComponentFaceBudget && IsRescaledPlacement(transform);
+            bool box = state.GrepBlocks.PlacementOf((uint)symbolId) is { FaceCount: > ScaledComponentFaceBudget }
+                && IsRescaledPlacement(transform);
             if (!box) placed.Add(symbolId);
         }
-        foreach (var (owner, block) in state.GrepBlocks)
+        foreach (uint owner in state.GrepBlocks.Keys)
         {
-            if (neverDrawn.Contains(owner)) continue;
+            if (neverDrawn.Contains(owner) || state.GrepBlocks.PlacementOf(owner) is not { } block) continue;
             if (block.SymbolElemId > 0) Place(block.SymbolElemId, block.InstanceTransform ?? []);
             foreach (var instance in block.Instances) Place(instance.SymbolElemId, instance.Transform);
         }
@@ -77,16 +77,17 @@ internal static partial class ElementBuilder
         void Walk(int symbolId, double[] transform)
         {
             if (symbolId <= 0 || transform.Length < 12 || !path.Add(symbolId)) return;
-            var symbol = decoded is { } one && one.Owner == symbolId ? one.Block : state.GrepBlocks.TryGetValue((uint)symbolId, out var block) ? block : null;
-            if (symbol != null && !(symbol.FaceCount > ScaledComponentFaceBudget && IsRescaledPlacement(transform)))
+            var placement = decoded is { } one && one.Owner == symbolId
+                ? new GRepBlockStore.PlacementInfo(one.Block) : state.GrepBlocks.PlacementOf((uint)symbolId);
+            if (placement is { } symbol && !(symbol.FaceCount > ScaledComponentFaceBudget && IsRescaledPlacement(transform)))
             {
                 read.Add(symbolId);
                 foreach (var child in symbol.Instances) Walk(child.SymbolElemId, ComposeTransforms(transform, child.Transform));
             }
             path.Remove(symbolId);
         }
-        foreach (var block in state.GrepBlocks.Values)
-            foreach (var instance in block.Instances) Walk(instance.SymbolElemId, instance.Transform);
+        foreach (uint owner in state.GrepBlocks.Keys)
+            foreach (var instance in state.GrepBlocks.Instances(owner)) Walk(instance.SymbolElemId, instance.Transform);
         foreach (var placement in state.FamilyInstanceTransforms.Values) Walk(placement.SymbolId, placement.Trf);
         foreach (var computed in state.ComputedFamilySymbols.Values)
             if (computed.Symbol is { SymbolId: > 0 } symbol)
@@ -163,14 +164,16 @@ internal static partial class ElementBuilder
         var neverDrawn = OwnersNeverDrawn(state, elemTableIsExact);
         // Only the placed faces ask for it while the elements are built.
         chosen.NeverDrawn = state.PlacedFaces != null ? neverDrawn : null;
-        var placedWhole = neverDrawn.Count == 0 ? null : SymbolsPlacedWhole(state, neverDrawn);
-        foreach (var (owner, block) in state.GrepBlocks)
+        HashSet<int>? placedWhole = null;
+        foreach (var (owner, block) in state.GrepBlocks.ResidentBlocks())
         {
             if (block.Source is not { } source) continue;
             block.Source = null;
             if (block.Faces.Count == 0 || block.Instances.Count > 0 || block.SymbolElemId != 0
-                || !neverDrawn.Contains(owner) || owner > int.MaxValue || placedWhole!.Contains((int)owner))
+                || !neverDrawn.Contains(owner) || owner > int.MaxValue)
                 continue;
+            placedWhole ??= SymbolsPlacedWhole(state, neverDrawn);
+            if (placedWhole.Contains((int)owner)) continue;
             if (GRepParserV2.BlockLength(source.Data, source.Start, source.Size) >= (long)bytesPerFace * block.Faces.Count) continue;
             chosen.Blocks[owner] = (GRepParserV2.BlockBytes(source.Data, source.Start, source.Size), source.Size, block);
         }

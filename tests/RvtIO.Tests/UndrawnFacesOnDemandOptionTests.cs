@@ -264,6 +264,23 @@ public class UndrawnFacesOnDemandOptionTests
         Assert.Contains(ofTheNeverDrawn, ElementBuilder.SymbolsPlacedWhole(state, []));
     }
 
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void StoredPlacementLinksRespectTheFaceBudgetAndTheBlockBeingDecoded(int extra, bool whole)
+    {
+        var state = new ParsingState();
+        var stored = new PartitionChunks.Block([], 0, 0, null);
+        state.GrepBlocks.Set(1, new GRepData(), stored);
+        state.GrepBlocks.MergeInstances(1, [new GRepInstance { SymbolElemId = 2, Transform = Rescaled }]);
+        state.GrepBlocks.Set(2, Faces(ElementBuilder.ScaledComponentFaceBudget + extra), stored);
+
+        Assert.Equal(whole, ElementBuilder.SymbolsPlacedWhole(state, []).Contains(2));
+        Assert.Equal(whole, ElementBuilder.SymbolsReadByPlacements(state).Contains(2));
+        Assert.Contains(2, ElementBuilder.SymbolsReadByPlacements(state, (2, Faces(1))));
+        Assert.DoesNotContain(2, ElementBuilder.SymbolsPlacedWhole(state, [1]));
+    }
+
     private static GRepData Faces(int count) => new() { Faces = Enumerable.Repeat(new GRepFace(), count).ToList() };
 
     /// <summary>The choice takes the block of an owner that is never drawn when the block is faces alone, was decoded from

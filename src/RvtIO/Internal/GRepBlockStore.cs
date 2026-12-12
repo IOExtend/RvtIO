@@ -55,7 +55,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         private readonly WeakReference<GRepData>? quantitySource = decoded.CoarseQuantityAvailability == null ? new(decoded) : null;
         internal readonly ProjectReferences? References = recordProjectReferences ? CaptureProjectReferences(decoded) : null;
         internal int Symbol { get; private set; } = decoded.SymbolElemId;
-        private double[]? transform = decoded.InstanceTransform;
+        internal double[]? Transform { get; private set; } = decoded.InstanceTransform;
         private WeakReference<GRepData>? cached;
         // A native wall candidate is decoded with a different validation path.
         // A deferred header without an encoded body must replay the source, never an archive of the empty header.
@@ -97,7 +97,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             BlockParser.MergeGRepInstances(Instances, source);
             if (Instances.Count == 0) return;
             Symbol = Instances[0].SymbolElemId;
-            transform = Instances[0].Transform;
+            Transform = Instances[0].Transform;
             Volatile.Write(ref cached, null);
         }
 
@@ -127,7 +127,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
                 geometry.SetCoarseQuantityFactory(ReadDeferredQuantities);
             geometry.Instances = Instances;
             geometry.SymbolElemId = Symbol;
-            geometry.InstanceTransform = transform;
+            geometry.InstanceTransform = Transform;
             // Repeated lookups can reuse the decoded graph while it remains reachable.
             Volatile.Write(ref cached, new WeakReference<GRepData>(geometry));
             return geometry;
@@ -198,6 +198,28 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             ? new(null, new Replay(stored, size, value, nativeWallBody: false, RecordProjectReferences, archive, fineCircularEdges, keepSurfaces))
             : new(value, null));
         return true;
+    }
+
+    // Replay restores faces from the archive or the original record without retaining Source.
+    // Only a resident block can own source bytes that an undrawn element needs to detach.
+    internal IEnumerable<KeyValuePair<uint, GRepData>> ResidentBlocks()
+    {
+        foreach (var (id, entry) in entries)
+            if (entry.Resident != null) yield return new(id, entry.Resident);
+    }
+
+    internal readonly record struct PlacementInfo(int FaceCount, int SymbolElemId, double[]? InstanceTransform,
+        IReadOnlyList<GRepInstance> Instances)
+    {
+        internal PlacementInfo(GRepData block) : this(block.FaceCount, block.SymbolElemId, block.InstanceTransform, block.Instances) { }
+    }
+
+    // Use the current links, including any merged after the geometry was archived.
+    internal PlacementInfo? PlacementOf(uint id)
+    {
+        if (!entries.TryGetValue(id, out var entry)) return null;
+        if (entry.Stored is { } replay) return new(replay.FaceCount, replay.Symbol, replay.Transform, replay.Instances);
+        return new(entry.Resident!);
     }
 
     internal void ReportArchive() => archive?.Report();
