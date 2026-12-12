@@ -26737,7 +26737,7 @@ public class IfcExporterWallGeometryTests
             data.Cutter.Geometry.ExactMappedInstances!.Add(new GeoInstance
             {
                 SymbolId = instance.SymbolId,
-                Transform = (double[])instance.Transform.Clone(),
+                Transform = instance.Transform,
             });
         });
         Reject("mapped instance transform has trailing payload", data =>
@@ -27202,8 +27202,10 @@ public class IfcExporterWallGeometryTests
             data.SecondCutter.References!.Add(
                 data.SecondCutter.Transform!.SymbolId));
         Reject("mapped instance transform", data =>
-            data.FirstCutter.Geometry!.Instances![0]
-                .Transform![9] += 0.05);
+        {
+            var moved = data.FirstCutter.Geometry!.Instances![0];
+            moved.Transform = moved.Transform.With(9, moved.Transform[9] + 0.05);
+        });
         Reject("instance transform basis", data =>
             data.SecondCutter.Transform!.BasisX[0] += 0.05);
         Reject("seven-host desired XY versus serialized bounding box", data =>
@@ -27225,7 +27227,7 @@ public class IfcExporterWallGeometryTests
                 new GeoInstance
                 {
                     SymbolId = mapped.SymbolId,
-                    Transform = (double[])mapped.Transform.Clone(),
+                    Transform = mapped.Transform,
                 });
         });
         Reject("exact-only mapped roster is forbidden", data =>
@@ -27238,7 +27240,7 @@ public class IfcExporterWallGeometryTests
                 new GeoInstance
                 {
                     SymbolId = mapped.SymbolId,
-                    Transform = (double[])mapped.Transform.Clone(),
+                    Transform = mapped.Transform,
                 },
             ];
         });
@@ -27251,7 +27253,7 @@ public class IfcExporterWallGeometryTests
                 new GeoInstance
                 {
                     SymbolId = data.SecondMappedSymbol.Id,
-                    Transform = (double[])mapped.Transform.Clone(),
+                    Transform = mapped.Transform,
                 },
             ];
         });

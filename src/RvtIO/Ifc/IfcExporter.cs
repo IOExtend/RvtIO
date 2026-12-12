@@ -8852,7 +8852,7 @@ public partial class IfcExporter
             $"{R(subCtxId)},{S("Body")},{S("SweptSolid")},{StepWriter.List(R(solidId))}");
     }
 
-    private static bool TryCreateMappingTarget(StepWriter w, double[] transform, out int targetId)
+    private static bool TryCreateMappingTarget(StepWriter w, PlacementMatrix transform, out int targetId)
     {
         targetId = 0;
         if (transform.Length < 12 || transform.Any(value => !double.IsFinite(value)))

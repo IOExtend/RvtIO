@@ -311,7 +311,7 @@ namespace RvtIO.Model
         /// <summary>The 12 values of the placement transform: the 3x3 matrix row by row, then the translation, so a point p of the
         /// symbol maps to (t[9] + p.X t[0] + p.Y t[1] + p.Z t[2], t[10] + p.X t[3] + ..., t[11] + p.X t[6] + ...) and the basis vectors are the
         /// columns (see <see cref="RvtIO.Meshes.MeshTransform.FromRowMajor"/>).</summary>
-        public double[] Transform { get; set; } = new double[12];
+        public PlacementMatrix Transform { get; set; } = PlacementMatrix.Zero;
 
         /// <summary>Where the GInstance stands among the nodes of its GRep in the depth-first walk (internal order key).</summary>
         internal long NodeOrder { get; set; }
@@ -633,7 +633,7 @@ namespace RvtIO.Model
     public class GeoBrepSolid
     {
         /// <summary>The indices of the faces of the solid.</summary>
-        public List<int> FaceIndices { get; set; } = new();
+        public FaceIndexList FaceIndices { get; set; } = new();
         /// <summary>Whether the faces close the solid.</summary>
         public bool IsClosed { get; set; }
     }

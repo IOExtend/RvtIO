@@ -27,6 +27,10 @@ internal class ParsingState : JsonReadFacts
     /// <summary>The key layouts that the named fields of the stored records share (see <see cref="Parsing.NativeFieldMap{TValue}"/>).</summary>
     internal Parsing.NativeFieldLayouts NativeFieldLayouts { get; } = new();
 
+    /// <summary>The placements of the instances of the read: instances that stand at the same place hold one
+    /// <see cref="Model.PlacementMatrix"/> (a model places very many symbols and most of them repeat a few hundred turns).</summary>
+    internal Model.PlacementMatrix.Pool Placements { get; } = new();
+
     /// <summary>Set with <see cref="RvtReaderOptions.ShareEqualVertices"/>: the equal vertices of a decoded block are one array.</summary>
     internal bool ShareEqualVertices { get; init; }
 

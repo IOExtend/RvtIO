@@ -15,7 +15,7 @@ internal static partial class ElementBuilder
     private static void AttachGRepGeometry(Element element, GRepData source, ParsingState state)
     {
         // ApplyHeaderBoundingBoxes uses the element header outline. The tight box stays on the geometry.
-        element.Geometry = BuildGeometryData(source, state.SeparateFacesWithDistinctOpenings);
+        element.Geometry = BuildGeometryData(source, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: true, state.Placements);
         ExpandInstanceGeometry(element, source, state);
     }
 
@@ -55,7 +55,7 @@ internal static partial class ElementBuilder
             expandedTopLevel.Add(new GeoInstance
             {
                 SymbolId = instance.SymbolElemId,
-                Transform = (double[])instance.Transform.Clone(),
+                Transform = state.Placements.Share(instance.Transform),
             });
         }
         DeduplicateExactFaces(elem.Geometry);
@@ -158,14 +158,15 @@ internal static partial class ElementBuilder
         if (placedBox.Value) elem.Geometry.PlacedSymbolBox = true;
         if (unresolvedNested.Value) elem.Geometry.UnresolvedSymbol = true;
         elem.Geometry.Instances ??= new List<GeoInstance>();
+        var placement = state.Placements.Share(fi.Trf);
         elem.Geometry.Instances.Add(new GeoInstance
         {
             SymbolId = fi.SymbolId,
-            Transform = (double[])fi.Trf.Clone(),
+            Transform = placement,
         });
         if (!hadOwnFaces)
             elem.Geometry.ExactMappedInstances =
-            [new GeoInstance { SymbolId = fi.SymbolId, Transform = (double[])fi.Trf.Clone() }];
+            [new GeoInstance { SymbolId = fi.SymbolId, Transform = placement }];
         // The tight box of the placed symbol, or the one the element's own GRep stores (a
         // transform-only instance of a symbol-less family keeps its record's own box).
         elem.Geometry.BoundingBox = state.GrepBlocks.TryGetBoundingBox(elemId, out var ownBox) && ownBox != null
@@ -196,7 +197,7 @@ internal static partial class ElementBuilder
             unresolvedNested: unresolvedNested);
         if (placed?.Faces is not { Count: > 0 }) return;
         placed.UnresolvedSymbol = unresolvedNested.Value;
-        placed.ExactMappedInstances = [new GeoInstance { SymbolId = symbol.SymbolId, Transform = (double[])transform.Clone() }];
+        placed.ExactMappedInstances = [new GeoInstance { SymbolId = symbol.SymbolId, Transform = state.Placements.Share(transform) }];
         // The placed symbol carries the tight box of the instance's decoded geometry; the header
         // outline on Element.BoundingBox is the API envelope.
         if (GeometryBox(elem) is { Length: >= 6 } tightBox) placed.BoundingBox = (double[])tightBox.Clone();
@@ -296,7 +297,7 @@ internal static partial class ElementBuilder
         return geometry;
     }
 
-    internal static double[] TransformGeometryPoint(double[] point, double[] t) =>
+    internal static double[] TransformGeometryPoint(double[] point, ReadOnlySpan<double> t) =>
     [
         t[9] + point[0] * t[0] + point[1] * t[1] + point[2] * t[2],
         t[10] + point[0] * t[3] + point[1] * t[4] + point[2] * t[5],
@@ -529,11 +530,8 @@ internal static partial class ElementBuilder
 
     /// <summary>The list without the room it was given for the numbers that were then left out: a model keeps one such
     /// list for every solid.</summary>
-    private static List<int> Exact(List<int> list)
-    {
-        list.Capacity = list.Count;
-        return list;
-    }
+    // Nearly every solid holds a run of faces: a run is kept as its first index and its length, anything else as a list with no spare room.
+    private static FaceIndexList Exact(List<int> list) => FaceIndexList.Compact(list);
 
     private sealed class ExactFaceComparer : IEqualityComparer<GeoFace>
     {
@@ -662,7 +660,7 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>Compose two GInstance placements: outer o inner (apply inner first).</summary>
-    internal static double[] ComposeTransforms(double[] o, double[] i)
+    internal static double[] ComposeTransforms(ReadOnlySpan<double> o, ReadOnlySpan<double> i)
     {
         // rows: basisX(0..2), basisY(3..5), basisZ(6..8), origin(9..11); world = O + x*bX + y*bY +
         // z*bZ
@@ -683,9 +681,11 @@ internal static partial class ElementBuilder
     /// A placement that keeps lengths and angles: orthonormal rows (a rotation, or a mirror image
     /// when the determinant is negative).
     /// </summary>
-    internal static bool IsRigidPlacement(double[] t)
+    internal static bool IsRigidPlacement(ReadOnlySpan<double> t)
     {
-        if (t.Length < 12 || t.Any(v => !double.IsFinite(v))) return false;
+        if (t.Length < 12) return false;
+        foreach (double v in t)
+            if (!double.IsFinite(v)) return false;
         for (int a = 0; a < 3; a++)
             for (int b = a; b < 3; b++)
             {
@@ -699,6 +699,10 @@ internal static partial class ElementBuilder
     /// Apply a GInstance placement (rows: basisX, basisY, basisZ, origin - 12 doubles) to a
     /// symbol's geometry, producing world-space faces for the instance.
     /// </summary>
+    internal static GeometryData? TransformGeometry(GeometryData sym, PlacementMatrix t, bool areaOnly = false,
+        bool omitUnassignedNodes = false) => TransformGeometry(sym, t.ToArray(), areaOnly, omitUnassignedNodes);
+
+    /// <inheritdoc cref="TransformGeometry(GeometryData, PlacementMatrix, bool, bool)"/>
     internal static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly = false,
         bool omitUnassignedNodes = false)
     {
@@ -1151,8 +1155,9 @@ internal static partial class ElementBuilder
     public static GeometryData? BuildGeometryData(GRepData grep, bool separateFacesWithDistinctOpenings = false) =>
         BuildGeometryData(grep, separateFacesWithDistinctOpenings, includeEdgesAndInstances: true);
 
-    private static GeometryData? BuildGeometryData(
-        GRepData grep, bool separateFacesWithDistinctOpenings, bool includeEdgesAndInstances)
+    internal static GeometryData? BuildGeometryData(
+        GRepData grep, bool separateFacesWithDistinctOpenings, bool includeEdgesAndInstances,
+        PlacementMatrix.Pool? placements = null)
     {
         // Skip empty GRep records - no faces and no bounding box = no actual geometry to report.
         var faces = grep.Faces;
@@ -1179,7 +1184,8 @@ internal static partial class ElementBuilder
                 ? grep.Instances.Select(instance => new GeoInstance
                 {
                     SymbolId = instance.SymbolElemId,
-                    Transform = (double[])instance.Transform.Clone(),
+                    // Copies of the numbers (the block is read by others as decoded): one object for the same numbers when there is a pool.
+                    Transform = placements?.Share(instance.Transform) ?? new PlacementMatrix(instance.Transform),
                     NodeOrder = instance.NodeOrder,
                 }).ToList()
                 : null,
@@ -8209,8 +8215,7 @@ internal static partial class ElementBuilder
             target.BrepSolids ??= new List<GeoBrepSolid>();
             if (faceOffset != 0)
                 foreach (var solid in source.BrepSolids)
-                    for (int index = 0; index < solid.FaceIndices.Count; index++)
-                        solid.FaceIndices[index] += faceOffset;
+                    solid.FaceIndices.Offset(faceOffset);
             target.BrepSolids.AddRange(source.BrepSolids);
         }
     }

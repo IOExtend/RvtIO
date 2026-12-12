@@ -41,7 +41,7 @@ internal static class SolidQuantities
         return OfClosedShell(geometry.ReadFaces, solids[0].FaceIndices, planarOnly: false);
     }
 
-    private static Shell? OfClosedShell(IReadOnlyList<GeoFace> source, List<int> indices, bool planarOnly)
+    private static Shell? OfClosedShell(IReadOnlyList<GeoFace> source, IReadOnlyList<int> indices, bool planarOnly)
     {
         var faces = new List<List<List<double[]>>>(); // face -> loops (outer first) -> points
         foreach (int index in indices)

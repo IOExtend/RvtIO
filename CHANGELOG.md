@@ -212,6 +212,20 @@ API between minor releases.
 - Sheets draw the fixed texts and labels of their title block family symbol with the linework: TextNoteData through its RtfData at the text anchor, TagNoteData labels resolved from the sheet (number, name, drawn/checked by, scale) and the project (number, name, client, issue date) with the print time for the Date/Time Stamp. Measured against the Revit export, the text score jumps on every sheet (A001 1.0% -> 7.5%, A101 8.9% -> 34.9%, A102 18.5% -> 35.7%, A103 8.0% -> 46.4%, A104 2.6% -> 24.9%, A105 0.7% -> 34.3%) with line geometry unchanged.
 - A site viewport whose view decoded a crop box draws the crop at its own scale like a plan viewport (axis-aligned basis only; the rotated site of the sample keeps the whole-model frame); the building origin inside the crop comes from the crop mapping, not from the site origin. Measured against the Revit export: A101 recall 5.5% -> 6.9%.
 
+### Breaking changes
+
+- `GeoBrepSolid.FaceIndices` is a `FaceIndexList` and `GeoInstance.Transform` is a `PlacementMatrix`, so that the many solids and
+  instances of a large model hold shared storage instead of an array of their own. A solid nearly always holds a run of
+  faces (start, start + 1, ...): the list keeps the first number and the length, and turns into a list of its own when it
+  is changed in a way a run cannot take. `FaceIndexList` reads and changes like a `List<int>` (indexer, `Add`, `AddRange`,
+  `Insert`, `Remove`, `RemoveAt`, `Reverse`, `Clear`, enumeration, collection expressions, a `List<int>` converts to it
+  and is adopted as it is); it is not a `List<int>`, so a member that takes `List<int>` takes the property through
+  `IReadOnlyList<int>` or `.ToList()`. A `PlacementMatrix` holds the 12 numbers of the placement and never changes, so
+  instances at the same place share one object: read it with the indexer, `Length`, `AsSpan()` or `ToArray()`, change it
+  by assigning another one (`new PlacementMatrix(numbers)`, `With(index, value)`, a `double[]` or a collection expression
+  converts to it). Code that changed `instance.Transform[i]` in place must assign a new placement instead. Both types
+  are written to and read from JSON as arrays of numbers, as before.
+
 ### Changed
 
 - Note the rare facts of a parameter record kept in scratch (view display style, section type, plan annotations, family
