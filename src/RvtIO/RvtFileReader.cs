@@ -376,7 +376,7 @@ public partial class RvtFileReader
             fileStreamsReleased = state.FileStreamsReleasedBeforeBlocks = true;
             ReleaseStreams(partitionStreams, framedStreams);
         }
-        var (nonRecordChunks, isNonRecordChunk) = ClassifyAndParseRecords(chunks, state, diag, progress);
+        var (nonRecordChunks, isNonRecordChunk, scannedBlocks) = ClassifyAndParseRecords(chunks, state, diag, progress);
         TraceSourceRecords("record classification and rebar");
         LogPhase("Records parsed");
 
@@ -386,7 +386,8 @@ public partial class RvtFileReader
         var unreadableGReps = GRepParserV2.IsDecodeTracingEnabled() ? null : new HashSet<BlockParser.GRepRange>();
         var blockGeometry = ParseBlocks(state, diag, progress, unreadableGReps,
             overlapGeometry: state.PartitionScratch == null && progress == null && unreadableGReps != null
-                && !OperatingSystem.IsBrowser() && (state.WideSchema == null || state.R22View));
+                && !OperatingSystem.IsBrowser() && (state.WideSchema == null || state.R22View),
+            scannedBlocks: scannedBlocks);
         // ParseBlocks has finished adding record/block-only IDs. The scalar walk and
         // geometry recovery only read that set; neither consumes the scanned strings.
         // Snapshot the ID set: the background geometry decode still runs while the scan reads it.
@@ -2699,7 +2700,7 @@ public partial class RvtFileReader
         return new EpisodeTableParseResult { Guids = result, X = x, DetachGuid = detachGuid };
     }
 
-    private static (PartitionChunks NonRecords, bool[] IsNonRecordChunk) ClassifyAndParseRecords(
+    internal static (PartitionChunks NonRecords, bool[] IsNonRecordChunk, bool ScannedBlocks) ClassifyAndParseRecords(
         PartitionChunks chunks, ParsingState state, TextWriter? diag,
         IProgress<RvtReadProgress>? progress = null)
     {
@@ -2723,11 +2724,22 @@ public partial class RvtFileReader
             anchors = residentAnchors;
         }
         bool reuseReadBuffer = fields != null && Environment.GetEnvironmentVariable("RVTIO_REUSE_RECORD_READ_BUFFER") == "1";
+        // The common scene scans need the same bytes. Stage their independent results by
+        // chunk kind so non-record chunks still take precedence even when interleaved on disk.
+        bool scanBlocks = fields != null && !reuseReadBuffer && !state.CollectPrintGraphics;
+        var recordScans = scanBlocks ? new ParsingState() : null;
+        var otherScans = scanBlocks ? new ParsingState() : null;
         PartitionChunks.ChunkMemoryScan scan = ParseRecordChunk;
         for (int i = 0; i < chunks.Count; i++)
         {
             if (reuseReadBuffer) chunks.ScanChunk(i, scan);
-            else ParseRecordChunk(i, chunks[i]);
+            else
+            {
+                byte[] chunk = chunks[i];
+                ParseRecordChunk(i, chunk);
+                if (scanBlocks)
+                    ScanScratchChunk(chunk, isNonRecordChunk[i] ? otherScans! : recordScans!, knownIds: null);
+            }
             if (clock != null && (i + 1 == chunks.Count || clock.ElapsedMilliseconds >= 500))
             {
                 progress!.Report(new("element-records", i + 1, chunks.Count));
@@ -2754,11 +2766,16 @@ public partial class RvtFileReader
         }
 
         fields?.Seal();
+        if (scanBlocks)
+        {
+            MergeSceneScans(state, otherScans!);
+            MergeSceneScans(state, recordScans!);
+        }
         state.RecordChunks = records;
         state.NonRecordChunks = other;
         var extraCount = state.Records.Keys.Count(k => !state.ElemTable.ContainsKey(k));
         diag?.WriteLine($"Records: {state.Records.Count} ({state.Records.Count - extraCount} in ElemTable + {extraCount} discovered)");
-        return (other, isNonRecordChunk);
+        return (other, isNonRecordChunk, scanBlocks);
     }
 
     /// <summary>Records exact terminal-name provenance only for the three type-side
@@ -4404,8 +4421,56 @@ public partial class RvtFileReader
         PartitionChunks.Block? block = null, uint size = 0) =>
         geometry != null && state.GrepBlocks.TryAdd(eid, geometry, state.PartitionScratch != null ? block : null, size);
 
+    private static void ScanScratchChunk(byte[] chunk, ParsingState state, HashSet<uint>? knownIds)
+    {
+        NameTableScanner.Scan(chunk, state);
+        BlockParser.CollectShadingEntries(chunk, state.ShadingEntries);
+        BlockParser.CollectHvacTables(chunk, knownIds, state.HvacSpaceTypeParams, state.HvacScheduleRefs);
+        BlockParser.CollectLevelElevationsAndBipStrings(chunk, state);
+        BlockParser.CollectTextNotes(chunk, state);
+    }
+
+    private static void MergeSceneScans(ParsingState state, ParsingState scans)
+    {
+        foreach (var (id, name) in scans.ElementNameTable)
+        {
+            if (!state.ElementNameTable.TryAdd(id, name)) continue;
+            state.NameEntryCategory[id] = scans.NameEntryCategory[id];
+            if (scans.NameEntryParentHolder.TryGetValue(id, out uint parent))
+                state.NameEntryParentHolder[id] = parent;
+        }
+        foreach (var (holder, id) in scans.NameHolderTarget)
+            state.NameHolderTarget.TryAdd(holder, id);
+        foreach (var (id, entries) in scans.ShadingEntries)
+        {
+            if (state.ShadingEntries.TryAdd(id, entries)) continue;
+            var votes = state.ShadingEntries[id];
+            foreach (var (key, count) in entries)
+                votes[key] = votes.GetValueOrDefault(key) + count;
+        }
+        // A table may precede the record that authenticates its owner. Do not expand
+        // AllKnownIds during classification: that would change later record anchors.
+        foreach (var (id, values) in scans.HvacSpaceTypeParams)
+        {
+            if (!state.AllKnownIds.Contains(id) && !state.Records.ContainsKey(id)) continue;
+            if (state.HvacSpaceTypeParams.TryAdd(id, values) && scans.HvacScheduleRefs.TryGetValue(id, out var refs))
+                state.HvacScheduleRefs[id] = refs;
+        }
+        foreach (var (id, elevation) in scans.LevelElevCandidates)
+            state.LevelElevCandidates.TryAdd(id, elevation);
+        foreach (var (id, strings) in scans.BipKeyedStrings)
+        {
+            if (state.BipKeyedStrings.TryAdd(id, strings)) continue;
+            var target = state.BipKeyedStrings[id];
+            foreach (var (bip, value) in strings)
+                target.TryAdd(bip, value);
+        }
+        foreach (var (id, note) in scans.TextNotes)
+            state.TextNotes.TryAdd(id, note);
+    }
+
     internal static Task? ParseBlocks(ParsingState state, TextWriter? diag, IProgress<RvtReadProgress>? progress = null,
-        HashSet<BlockParser.GRepRange>? unreadable = null, bool overlapGeometry = false)
+        HashSet<BlockParser.GRepRange>? unreadable = null, bool overlapGeometry = false, bool scannedBlocks = false)
     {
         const int passCount = 8;
         int completedPasses = 0;
@@ -4434,14 +4499,15 @@ public partial class RvtFileReader
         if (state.PartitionScratch != null)
         {
             // A scratch chunk is expensive to restore. Run independent scans while its bytes are in hand.
-            ScanChunks(chunk =>
+            if (!scannedBlocks)
             {
-                foreach (var (_, scan) in commonScans) scan(chunk);
-                BlockParser.CollectLevelElevationsAndBipStrings(chunk, state);
-                BlockParser.CollectTextNotes(chunk, state);
-                if (state.CollectPrintGraphics)
-                    BlockParser.CollectViewPlanes(chunk, state, includeImages: true);
-            });
+                ScanChunks(chunk =>
+                {
+                    ScanScratchChunk(chunk, state, state.AllKnownIds);
+                    if (state.CollectPrintGraphics)
+                        BlockParser.CollectViewPlanes(chunk, state, includeImages: true);
+                });
+            }
             diag?.WriteLine($"Timing: scratch block scans {lap.Elapsed.TotalSeconds:F1}s");
             completedPasses += commonScans.Length + 3; // elevations, strings, and view planes
             progress?.Report(new("element-blocks", completedPasses, passCount));

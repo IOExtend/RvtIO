@@ -9,10 +9,13 @@ namespace RvtIO.Parsing;
 
 internal static class RecordParser
 {
-    internal static int FindAnchoredR22Record(ReadOnlySpan<byte> chunk, IReadOnlySet<uint> knownIds)
+    // Search only when entering a chunk or after losing alignment. Keep offsets relative to
+    // the whole chunk: an isolated unknown record that ends at the boundary must start at zero.
+    internal static int FindAnchoredR22Record(ReadOnlySpan<byte> chunk, IReadOnlySet<uint> knownIds, int start = 0)
     {
+        if (start < 0) return -1;
         int limit = chunk.Length - 11;
-        for (int position = 0; position < limit; position++)
+        for (int position = start; position < limit; position++)
         {
             int nextMagic = chunk.Slice(position + 8, limit - position).IndexOfAny((byte)0x3C, (byte)0xF8);
             if (nextMagic < 0) break;
@@ -29,9 +32,10 @@ internal static class RecordParser
         return -1;
     }
 
-    internal static int FindAnchoredR25Record(ReadOnlySpan<byte> chunk, IReadOnlySet<uint> knownIds)
+    internal static int FindAnchoredR25Record(ReadOnlySpan<byte> chunk, IReadOnlySet<uint> knownIds, int start = 0)
     {
-        int position = 0;
+        if (start < 0) return -1;
+        int position = start;
         int limit = chunk.Length - 19;
         if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
         {
@@ -76,24 +80,12 @@ internal static class RecordParser
         ElementRecordFieldStore? fieldStore = null, int firstRecord = 0)
     {
         ReadOnlySpan<byte> chunk = data.Span;
-        int pos = firstRecord;
-        bool aligned = false;
-        while (pos + 12 <= chunk.Length)
+        int pos = FindAnchoredR22Record(chunk, state.AllKnownIds, firstRecord);
+        while (pos >= 0 && pos + 12 <= chunk.Length)
         {
             if (TryReadR22Header(chunk, pos, out uint elemId, out int recordSize))
             {
                 int next = pos + recordSize;
-                // When resynchronizing, a record is anchored either by an element id
-                // authenticated by ElemTable/a well-formed block, or by the next complete
-                // record at the exact byte following this one. Once aligned, records are
-                // consumed only at their declared boundaries, never by scanning bodies.
-                if (!aligned && !state.AllKnownIds.Contains(elemId)
-                    && !(next == chunk.Length ? pos == 0
-                        : TryReadR22Header(chunk, next, out _, out _)))
-                {
-                    pos++;
-                    continue;
-                }
                 uint bodySize = BitConverter.ToUInt32(chunk[(pos + 4)..]);
                 if (!state.Records.ContainsKey(elemId))
                 {
@@ -112,11 +104,9 @@ internal static class RecordParser
                     if (fieldStore != null) rec.ArchiveFields(fieldStore);
                 }
                 pos = next;
-                aligned = true;
                 continue;
             }
-            aligned = false;
-            pos++;
+            pos = FindAnchoredR22Record(chunk, state.AllKnownIds, pos + 1);
         }
     }
 
@@ -125,20 +115,12 @@ internal static class RecordParser
         ElementRecordFieldStore? fieldStore = null, int firstRecord = 0)
     {
         ReadOnlySpan<byte> chunk = data.Span;
-        int pos = firstRecord;
-        bool aligned = false;
-        while (pos + 20 <= chunk.Length)
+        int pos = FindAnchoredR25Record(chunk, state.AllKnownIds, firstRecord);
+        while (pos >= 0 && pos + 20 <= chunk.Length)
         {
             if (TryReadR25Header(chunk, pos, out uint elemId, out int recordSize))
             {
                 int next = pos + recordSize;
-                if (!aligned && !state.AllKnownIds.Contains(elemId)
-                    && !(next == chunk.Length ? pos == 0
-                        : TryReadR25Header(chunk, next, out _, out _)))
-                {
-                    pos++;
-                    continue;
-                }
                 uint bodySize = BitConverter.ToUInt32(chunk[(pos + 12)..]);
                 if (!state.Records.ContainsKey(elemId))
                 {
@@ -155,11 +137,9 @@ internal static class RecordParser
                     if (fieldStore != null) rec.ArchiveFields(fieldStore);
                 }
                 pos = next;
-                aligned = true;
                 continue;
             }
-            aligned = false;
-            pos++;
+            pos = FindAnchoredR25Record(chunk, state.AllKnownIds, pos + 1);
         }
     }
 

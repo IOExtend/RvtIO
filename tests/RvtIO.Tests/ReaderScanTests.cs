@@ -9,6 +9,109 @@ namespace RvtIO.Tests;
 
 public class ReaderScanTests
 {
+    [Fact]
+    public void FramedSceneScansReadEachStoredChunkOnceDuringClassification()
+    {
+        using var storage = new CountingScratch();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(storage));
+        // More chunks than fit in the backing cache, with no framed blocks to visit later.
+        for (int i = 0; i < 32; i++) chunks.Add(new byte[256]);
+        var state = new ParsingState
+        {
+            Chunks = chunks,
+            CollectPrintGraphics = false,
+            PartitionChunkCount = chunks.Count,
+            FramedPartitions = [new PartitionFraming.Framed(chunks, [], 4)],
+        };
+
+        var (_, _, scanned) = RvtFileReader.ClassifyAndParseRecords(chunks, state, null);
+        RvtFileReader.ParseBlocks(state, null, scannedBlocks: scanned);
+
+        bool reuse = Environment.GetEnvironmentVariable("RVTIO_REUSE_RECORD_READ_BUFFER") == "1";
+        Assert.Equal(!reuse, scanned);
+        Assert.Equal(chunks.Count * (reuse ? 2 : 1), storage.Reads);
+    }
+
+    private sealed class CountingScratch : MemoryStream
+    {
+        internal int Reads { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            Reads++;
+            return base.Read(buffer);
+        }
+    }
+
+    [Fact]
+    public void ScratchSceneScansKeepChunkPriorityAndWaitForAllRecordOwners()
+    {
+        using var storage = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(storage));
+        chunks.Add(Table(102, 31, withRecord: true));
+        chunks.Add(Table(102, 42, withRecord: false));
+        chunks.Add(Table(103, 53, withRecord: false));
+        byte[] owner = new byte[16];
+        WriteRecord(owner, 102);
+        chunks.Add(owner);
+        var state = new ParsingState { Chunks = chunks, CollectPrintGraphics = false, AllKnownIds = [101] };
+
+        var (_, isOther, scanned) = RvtFileReader.ClassifyAndParseRecords(chunks, state, null);
+        Assert.Equal(new[] { false, true, true, false }, isOther);
+        Assert.DoesNotContain(102u, state.AllKnownIds);
+        Assert.Contains(102u, state.Records.Keys);
+        RvtFileReader.ParseBlocks(state, null, scannedBlocks: scanned);
+
+        // The earlier record chunk loses to a non-record chunk. A late owner is
+        // accepted, an absent one rejected, and repeated shading votes count once each.
+        Assert.Equal(102u, Assert.Single(state.HvacSpaceTypeParams).Key);
+        Assert.Equal((42, 2, 3), Assert.Single(state.HvacScheduleRefs).Value);
+        Assert.Equal(2, Assert.Single(state.ShadingEntries[102]).Value);
+        Assert.Equal("B", state.ElementNameTable[102]);
+        Assert.Equal(-2_000_042, state.NameEntryCategory[102]);
+        Assert.False(state.NameEntryParentHolder.ContainsKey(102));
+        Assert.Equal(102u, state.NameHolderTarget[31]);
+        Assert.Equal(102u, state.NameHolderTarget[42]);
+
+        static byte[] Table(uint id, int schedule, bool withRecord)
+        {
+            byte[] chunk = new byte[352];
+            if (withRecord) WriteRecord(chunk, 101);
+            var table = chunk.AsSpan(16);
+            BinaryPrimitives.WriteUInt32LittleEndian(table[0x24..], id);
+            BinaryPrimitives.WriteDoubleLittleEndian(table[0x57..], 298);
+            BinaryPrimitives.WriteDoubleLittleEndian(table[0xAF..], 290);
+            BinaryPrimitives.WriteInt32LittleEndian(table[0xC3..], schedule);
+            BinaryPrimitives.WriteInt32LittleEndian(table[0xC7..], 2);
+            BinaryPrimitives.WriteInt32LittleEndian(table[0xCB..], 3);
+
+            var shade = chunk.AsSpan(224);
+            shade[..4].Fill(0xFF);
+            shade[8] = 10;
+            BinaryPrimitives.WriteUInt32LittleEndian(shade[16..], id);
+            shade[20..24].Fill(0xFF);
+
+            var name = chunk.AsSpan(256);
+            name[0] = 1;
+            BinaryPrimitives.WriteInt32LittleEndian(name[4..], schedule);
+            name[8..36].Fill(0xFF);
+            name[40] = 1;
+            BinaryPrimitives.WriteUInt32LittleEndian(name[44..], id);
+            name[48] = 1;
+            name[52] = withRecord ? (byte)'A' : (byte)'B';
+            BinaryPrimitives.WriteInt32LittleEndian(name[54..], -2_000_000 - schedule);
+            if (withRecord) name[58] = 7;
+            return chunk;
+        }
+
+        static void WriteRecord(byte[] chunk, uint id)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk, id);
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(4), 4);
+            BinaryPrimitives.WriteUInt16LittleEndian(chunk.AsSpan(8), 0x053C);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -563,6 +666,17 @@ public class ReaderScanTests
             BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(offset), (uint)name.Length);
             System.Text.Encoding.Unicode.GetBytes(name, chunk.AsSpan(offset + 4));
         }
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(int.MaxValue)]
+    public void RecordSearchRejectsOffsetsOutsideTheChunk(int offset)
+    {
+        var chunk = new byte[64];
+        var known = new HashSet<uint>();
+        Assert.Equal(-1, RecordParser.FindAnchoredR22Record(chunk, known, offset));
+        Assert.Equal(-1, RecordParser.FindAnchoredR25Record(chunk, known, offset));
     }
 
     [Theory]

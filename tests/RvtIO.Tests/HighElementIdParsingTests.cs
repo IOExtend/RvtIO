@@ -93,6 +93,44 @@ public class HighElementIdParsingTests
         Assert.True(state.Records.ContainsKey(ElementId + 1));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecordParser_ResynchronizesAcrossGapsWithoutAcceptingAnIsolatedTail(bool r25)
+    {
+        int size = r25 ? 24 : 16;
+        int pair = size + 29;
+        int isolated = pair + 2 * size + 11;
+        int known = isolated + size + 19;
+        int tail = known + size + 1;
+        byte[] chunk = new byte[tail + size];
+        Array.Fill(chunk, (byte)0xFF);
+        Write(0, ElementId);
+        Write(pair, ElementId + 1);
+        Write(pair + size, ElementId + 2);
+        Write(isolated, ElementId + 3);
+        Write(known, ElementId + 4);
+        Write(tail, ElementId + 5);
+
+        var state = new ParsingState { AllKnownIds = [ElementId, ElementId + 4] };
+        if (r25) RecordParser.ParseChunkR25(chunk, state);
+        else RecordParser.ParseChunk(chunk, state);
+
+        Assert.Equal(new[] { ElementId, ElementId + 1, ElementId + 2, ElementId + 4 }, state.Records.Keys);
+
+        void Write(int start, uint id)
+        {
+            Array.Clear(chunk, start, size);
+            if (!r25) WriteRecord(chunk, start, id);
+            else
+            {
+                BitConverter.GetBytes(id).CopyTo(chunk, start);
+                BitConverter.GetBytes(4u).CopyTo(chunk, start + 12);
+                BitConverter.GetBytes(4u).CopyTo(chunk, start + 20);
+            }
+        }
+    }
+
     [Fact]
     public void RecordParser_RejectsUnanchoredMagicInsideArbitraryBytes()
     {

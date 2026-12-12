@@ -2688,7 +2688,8 @@ internal static class BlockParser
     /// is a KNOWN element, cooling/heating set points in Kelvin range at o+0x57 / o+0xAF,
     /// lighting load at o+0x47 in [0, 1e4), dehumidification set point at o+0xA7 in [0, 1].
     /// </summary>
-    internal static void CollectHvacTables(byte[] d, HashSet<uint> knownIds,
+    // A null set defers owner validation until record classification has finished.
+    internal static void CollectHvacTables(byte[] d, HashSet<uint>? knownIds,
         Dictionary<uint, Dictionary<int, double>> hvac,
         Dictionary<uint, (int Power, int Occupancy, int Lighting)> schedules)
     {
@@ -2705,7 +2706,7 @@ internal static class BlockParser
             double heat = BitConverter.ToDouble(d, o + 0xAF);
             if (!(cool > 250 && cool < 330 && heat > 250 && heat < 330)) continue;
             uint eid = BitConverter.ToUInt32(d, o + 0x24);
-            if (eid == 0 || !knownIds.Contains(eid) || hvac.ContainsKey(eid)) continue;
+            if (eid == 0 || knownIds?.Contains(eid) == false || hvac.ContainsKey(eid)) continue;
             double ll = BitConverter.ToDouble(d, o + 0x47);
             double dh = BitConverter.ToDouble(d, o + 0xA7);
             if (double.IsNaN(ll) || ll < 0 || ll >= 1e4 || double.IsNaN(dh) || dh < 0 || dh > 1) continue;
