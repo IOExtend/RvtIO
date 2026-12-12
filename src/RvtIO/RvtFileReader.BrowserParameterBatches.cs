@@ -9,6 +9,8 @@ public partial class RvtFileReader
 {
     private static readonly bool ParameterStringTable = Environment.GetEnvironmentVariable("IOEXTEND_PROBE_PARAM_STRING_CONTROL") != "1";
 
+    internal static Func<BrowserSourceGeometry.IQueue?>? BrowserParameterQueueFactory { get; set; }
+
     /// <summary>Dispatches local browser parameter work.</summary>
     public static Func<byte[], byte[], byte[], byte[], byte[]>? BrowserDecodeParameterBatches { get; set; }
 
@@ -44,7 +46,7 @@ public partial class RvtFileReader
                 var values = ExtractParams(input, start, size, cls);
                 if (values == null || (!mergeDrive && values.Count == 0)) continue;
                 // Complex entities are replayed through the regular decoder for this owner.
-                if (values.ExtensibleStorage != null)
+                if (RequiresLocalParameterDecode(values))
                 {
                     writer.Write(~group);
                     continue;
@@ -62,6 +64,19 @@ public partial class RvtFileReader
         }
         return output.ToArray();
     }
+
+    // These fields are not in the compact worker format. Replay the entire owner in
+    // stream order, including any earlier blocks that affected root precedence.
+    internal static bool RequiresLocalParameterDecode(NativeParams p) =>
+        p.ExtensibleStorage != null || p.DetailBreak != null || p.SitePropertyCurve != null
+        || p.SitePropertyArcCenter != null || p.RoomColors != null || p.DimensionReferences != null
+        || p.DimensionValues != null || p.DimensionLabels != null || p.DimensionWitnessGaps != null
+        || p.DimensionLine != null || p.DimensionAlternateFormat != null || p.PlanNoteText != null
+        || p.PlanNoteUnderlined || p.PlanNoteLeaders != null || p.ViewHiddenElements != null
+        || p.ViewHiddenCategories != null || p.ViewFilters != null || p.ParameterFilter != null
+        || p.ViewDesignOptions != null || p.PhaseStatusPresentation != null || p.ModelClipBox != null
+        || p.ModelClipBoxEnabled != null || p.SunStudyOutline != null || p.SiteContours != null
+        || p.SiteContourLabels != null || p.PlanViewRangeOffsets != null || p.PlanViewRangeLevelIds != null;
 
     private static void WriteBrowserString(BinaryWriter writer, string value,
         Dictionary<string, int>? table = null)
@@ -91,6 +106,8 @@ public partial class RvtFileReader
                 throw new InvalidDataException("Unknown parameter string reference.");
             return table[index];
         }
+        if (token > (reader.BaseStream.Length - reader.BaseStream.Position) / sizeof(char))
+            throw new InvalidDataException("Incomplete parameter string.");
         string value = string.Create(token, reader.BaseStream,
             static (chars, stream) => stream.ReadExactly(MemoryMarshal.AsBytes(chars)));
         table?.Add(value);
@@ -146,41 +163,50 @@ public partial class RvtFileReader
             RootParameterStoresComplete = reader.ReadBoolean(),
             TailWalkComplete = reader.ReadBoolean(),
         };
-        int length = reader.ReadInt32();
+        int length = ReadCount(4, optional: true);
         if (length >= 0)
         {
             values.CellClasses = new int[length];
             for (int i = 0; i < length; i++) values.CellClasses[i] = reader.ReadInt32();
         }
-        length = reader.ReadInt32();
+        length = ReadCount(4, optional: true);
         if (length >= 0)
         {
             values.RoofExtrusionFaceTags = new(length);
             for (int i = 0; i < length; i++) values.RoofExtrusionFaceTags.Add(reader.ReadInt32());
         }
-        length = reader.ReadInt32();
+        length = ReadCount(12);
         values.Doubles.EnsureAdditionalCapacity(length);
         for (int i = 0; i < length; i++) values.Doubles.Add((reader.ReadInt32(), reader.ReadDouble()));
-        length = reader.ReadInt32();
+        length = ReadCount(8);
         values.Ints.EnsureAdditionalCapacity(length);
         for (int i = 0; i < length; i++) values.Ints.Add((reader.ReadInt32(), reader.ReadInt32()));
-        length = reader.ReadInt32();
+        length = ReadCount(8);
         values.Strings.EnsureAdditionalCapacity(length);
         for (int i = 0; i < length; i++) values.Strings.Add((reader.ReadInt32(), ReadBrowserString(reader, strings)));
-        length = reader.ReadInt32();
+        length = ReadCount(8);
         values.ElementIds.EnsureAdditionalCapacity(length);
         for (int i = 0; i < length; i++) values.ElementIds.Add((reader.ReadInt32(), reader.ReadInt32()));
-        length = reader.ReadInt32();
+        length = ReadCount(23);
         values.NamedParams.EnsureAdditionalCapacity(length);
         for (int i = 0; i < length; i++)
             values.NamedParams.Add(new(reader.ReadInt32(), reader.ReadBoolean() ? ReadBrowserString(reader, strings) : null,
                 reader.ReadDouble(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean()));
-        length = reader.ReadInt32();
+        length = ReadCount(8);
         for (int i = 0; i < length; i++) values.Fields.Add(ReadBrowserString(reader, strings), reader.ReadInt32());
-        length = reader.ReadInt32();
+        length = ReadCount(12);
         for (int i = 0; i < length; i++) values.DoubleFields.Add(ReadBrowserString(reader, strings), reader.ReadDouble());
-        length = reader.ReadInt32();
+        length = ReadCount(8);
         for (int i = 0; i < length; i++) values.StringFields.Add(ReadBrowserString(reader, strings), ReadBrowserString(reader, strings));
         return values;
+
+        // Bound allocations by the remaining reply bytes even for a damaged count.
+        int ReadCount(int minimumBytes, bool optional = false)
+        {
+            int count = reader.ReadInt32();
+            if (count < (optional ? -1 : 0) || count > (reader.BaseStream.Length - reader.BaseStream.Position) / minimumBytes)
+                throw new InvalidDataException("Invalid parameter row count.");
+            return count;
+        }
     }
 }

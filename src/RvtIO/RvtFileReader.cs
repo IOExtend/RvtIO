@@ -3791,12 +3791,14 @@ public partial class RvtFileReader
         if (paged) unreadable = null;
         var wallGReps = new List<OwnWallGRep>();
         var segmentSources = new TfStreamWalker.SegmentSources();
-        var nativeBlocks = new TfNativeBlocks(state, segmentSources);
+        using var parameterQueue = paged && !TfBlockDeserializer.CaptureAllFields
+            ? BrowserParameterQueueFactory?.Invoke() : null;
+        var nativeBlocks = new TfNativeBlocks(state, segmentSources, parameterQueue);
         // the roots the class and stair sources count: the records of the project's block when every stream is read by its framing
         bool framedRoots = state.ReadsFramedRecords;
         List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>? unanchoredTypeRoots =
             framedRoots ? [] : null;
-        bool traceParameters = OperatingSystem.IsBrowser() && BrowserDecodeParameterBatches != null;
+        bool traceParameters = OperatingSystem.IsBrowser() && (parameterQueue != null || BrowserDecodeParameterBatches != null);
         long framedStart = traceParameters ? Environment.TickCount64 : 0;
         if (framedRoots) RecordFramedRoots(state, unanchoredTypeRoots);
         long walkStart = traceParameters ? Environment.TickCount64 : 0;
@@ -3909,6 +3911,9 @@ public partial class RvtFileReader
             if (cls is 2109 or 2301)
                 state.DatumHeads[(int)eid] = state.DatumHeads.ContainsKey((int)eid)
                     ? null : TfBlockDeserializer.ExtractDatumHead(seg, bs, ds, cls);
+            // A standalone range updates the same owner entry as a view's deferred
+            // parameter block. Commit earlier views before applying this record.
+            if (cls == 2974 && parameterQueue != null) nativeBlocks.Flush();
             RecordPlanViewRange(state, seg, bs, ds, cls, eid);
             RecordGraphicsStyle(state, seg, bs, ds, cls, eid);
             RecordPenWidthTable(state, seg, bs, ds, cls, eid);

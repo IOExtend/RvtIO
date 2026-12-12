@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using RvtIO.Internal;
 using RvtIO.Parsing;
@@ -8,7 +9,8 @@ namespace RvtIO;
 public partial class RvtFileReader
 {
     /// <summary>Native parameter decoding is independent across owners; replay results in stream order.</summary>
-    private sealed class TfNativeBlocks(ParsingState state, TfStreamWalker.SegmentSources sources)
+    internal sealed class TfNativeBlocks(ParsingState state, TfStreamWalker.SegmentSources sources,
+        BrowserSourceGeometry.IQueue? queue = null)
     {
         private const int Capacity = 32_768;
         private static readonly int BrowserBatchBytes =
@@ -24,10 +26,11 @@ public partial class RvtFileReader
         private static readonly bool Pipeline = Environment.GetEnvironmentVariable("IOEXTEND_PROBE_PARAMETER_PIPELINE") == "1";
         private static readonly bool SkipResolved = Environment.GetEnvironmentVariable("IOEXTEND_PROBE_SKIP_RESOLVED_PARAMETERS") == "1";
         private static readonly bool DynamicPackets = Environment.GetEnvironmentVariable("IOEXTEND_PROBE_PARAMETER_PACKETS") == "1";
-        private readonly bool _defer = (OperatingSystem.IsBrowser()
+        private readonly bool _defer = queue != null || (OperatingSystem.IsBrowser()
             || Environment.GetEnvironmentVariable("IOEXTEND_PROBE_PARAMETER_NATIVE_DEFER") == "1")
             && BrowserStartDeferredParams != null && BrowserCollectDecoder != null;
         private readonly Func<byte[], byte[], byte[], byte[], byte[]>? _browserDecoder = BrowserDecodeParameterBatches;
+        private bool BrowserBatches => queue != null || _browserDecoder != null;
         private long _batchBytes;
         private readonly Dictionary<uint, int> _first = new();
         private int[]? _next;
@@ -62,7 +65,7 @@ public partial class RvtFileReader
                 return;
 
             var block = new Block(data, start, size, cls, owner, root);
-            if (TfBlockDeserializer.CaptureAllFields || (OperatingSystem.IsBrowser() && _browserDecoder == null))
+            if (TfBlockDeserializer.CaptureAllFields || (OperatingSystem.IsBrowser() && !BrowserBatches))
             {
                 bool hasNative = state.NativeParams.ContainsKey(owner);
                 bool hasRoot = state.NativeParamsFromRootClass.Contains(owner);
@@ -74,13 +77,13 @@ public partial class RvtFileReader
             var (kept, keptStart) = sources.Retain(data, start, (int)size + 16);
             _blocks.Add(block with { Data = kept, Start = keptStart });
             _batchBytes += size + 16;
-            if (_blocks.Count == Capacity || (_browserDecoder != null && _batchBytes >= BrowserBatchBytes))
+            if (_blocks.Count == Capacity || (BrowserBatches && _batchBytes >= BrowserBatchBytes))
                 Flush(drain: false);
         }
 
         internal void Flush(bool drain = true)
         {
-            long start = _browserDecoder != null ? Stopwatch.GetTimestamp() : 0;
+            long start = BrowserBatches ? Stopwatch.GetTimestamp() : 0;
             var pending = _pending;
             var pendingOwners = _pendingOwners;
             _pending = null;
@@ -118,7 +121,7 @@ public partial class RvtFileReader
 
             Action? receive = null;
             Action? decodeBlocked = null;
-            if (_browserDecoder != null)
+            if (BrowserBatches)
             {
                 if (TraceBatches)
                 {
@@ -126,7 +129,7 @@ public partial class RvtFileReader
                     Console.WriteLine($"IOExtend parameter packet blocks {blocks.Count} owners {_first.Count} raw {_batchBytes} adjacentOwners {overlaps}");
                     _previousOwners = new HashSet<uint>(_first.Keys);
                 }
-                receive = StartBrowserGroups(blocks, next, updates, _browserDecoder, _defer, channel, pendingOwners, out decodeBlocked);
+                receive = StartBrowserGroups(blocks, next, updates, channel, pendingOwners, out decodeBlocked);
             }
             else
                 Parallel.ForEach(_first, group => DecodeGroup(blocks, group.Value, next, updates));
@@ -140,7 +143,7 @@ public partial class RvtFileReader
             void ApplyBatch()
             {
                 receive?.Invoke();
-                long applyStart = _browserDecoder != null ? Stopwatch.GetTimestamp() : 0;
+                long applyStart = BrowserBatches ? Stopwatch.GetTimestamp() : 0;
                 for (int i = 0; i < blocks.Count; i++)
                     Apply(blocks[i].Owner, updates[i]);
                 Array.Clear(updates, 0, blocks.Count);
@@ -170,11 +173,11 @@ public partial class RvtFileReader
                 updates[i] = Decode(blocks[i], ref hasNative, ref hasRoot);
         }
         private Action? StartBrowserGroups(List<Block> blocks, int[] next, Update[] updates,
-            Func<byte[], byte[], byte[], byte[], byte[]> decode, bool defer, int channel,
+            int channel,
             HashSet<uint>? pendingOwners, out Action? decodeBlocked)
         {
             List<int>? blocked = null;
-            var inputs = Enumerable.Range(0, 4).Select(_ => new MemoryStream()).ToArray();
+            var inputs = Enumerable.Range(0, queue == null ? 4 : Math.Min(8, queue.Capacity)).Select(_ => new MemoryStream()).ToArray();
             var writers = inputs.Select(stream => new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)).ToArray();
             var heads = new List<int>();
             int skippedOwners = 0;
@@ -195,7 +198,7 @@ public partial class RvtFileReader
                 for (int i = head; i >= 0; i = next[i])
                 {
                     var block = blocks[i];
-                    ordinary &= block.Class is not (2299 or 0x083C);
+                    ordinary &= block.Class is not (2299 or 0x083C) && !IsPlanViewBlock(block.Class);
                     if (!needsDecode && block.Root)
                         needsDecode = !hasRoot || (state.R22View && TfBlockDeserializer.IsSubclassOf(block.Class, 1794));
                     count++;
@@ -234,15 +237,28 @@ public partial class RvtFileReader
                 heads.Add(head);
             }
 
-            byte[][]? packed = heads.Count == 0 ? null : Array.ConvertAll(inputs, stream => stream.ToArray());
+            // The queue copies the packet during Submit. Keep only the tickets while the
+            // next batch is collected from the reusable stream window.
+            List<int>? tickets = null;
+            if (queue != null && heads.Count != 0)
+            {
+                long start = Stopwatch.GetTimestamp();
+                tickets = new(inputs.Length);
+                foreach (var input in inputs)
+                    if (input.Length != 0)
+                        tickets.Add(queue.Submit(input.GetBuffer().AsSpan(0, (int)input.Length)));
+                _workerTicks += Stopwatch.GetTimestamp() - start;
+            }
+            byte[][]? packed = queue != null || heads.Count == 0 ? null : Array.ConvertAll(inputs, stream => stream.ToArray());
             foreach (var writer in writers) writer.Dispose();
             foreach (var input in inputs) input.Dispose();
             decodeBlocked = blocked == null ? null : DecodeBlocked;
             if (TraceBatches && blocked is { Count: > 0 }) Console.WriteLine($"IOExtend parameter delayed owners {blocked.Count} channel {channel}");
             if (TraceBatches && skippedOwners > 0)
                 Console.WriteLine($"IOExtend parameter skipped owners {skippedOwners} bytes {skippedBytes}");
+            if (tickets != null) return CollectQueued;
             if (packed == null) return null;
-            if (defer)
+            if (_defer)
             {
                 long start = Stopwatch.GetTimestamp();
                 BrowserStartDeferredParams!(channel, packed[0], packed[1], packed[2], packed[3]);
@@ -251,10 +267,31 @@ public partial class RvtFileReader
             }
 
             long decodeStart = Stopwatch.GetTimestamp();
-            byte[] decoded = decode(packed[0], packed[1], packed[2], packed[3]);
+            byte[] decoded = _browserDecoder!(packed[0], packed[1], packed[2], packed[3]);
             _workerTicks += Stopwatch.GetTimestamp() - decodeStart;
             ReadResults(decoded);
             return null;
+
+            void CollectQueued()
+            {
+                bool failed = false;
+                foreach (int ticket in tickets!)
+                {
+                    long start = Stopwatch.GetTimestamp();
+                    var reply = ticket < 0 ? default : queue!.CollectBuffered(ticket);
+                    _workerTicks += Stopwatch.GetTimestamp() - start;
+                    if (reply.IsEmpty) failed = true;
+                    if (failed) continue;
+                    try { ReadResults(reply); }
+                    catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+                    {
+                        DiagnosticSink.WriteLine($"Replaying parameter batch: {ex.Message}");
+                        failed = true;
+                    }
+                }
+                if (failed)
+                    foreach (int head in heads) DecodeGroup(blocks, head, next, updates);
+            }
 
             void Collect()
             {
@@ -270,23 +307,27 @@ public partial class RvtFileReader
                 foreach (int head in blocked) DecodeGroup(blocks, head, next, updates);
             }
 
-            void ReadResults(byte[] results)
+            void ReadResults(ReadOnlyMemory<byte> results)
             {
                 long start = Stopwatch.GetTimestamp();
-                using var source = new MemoryStream(results, writable: false);
+                if (!MemoryMarshal.TryGetArray(results, out var segment))
+                    segment = results.ToArray();
+                using var source = new MemoryStream(segment.Array!, segment.Offset, segment.Count, writable: false);
                 using var reader = new BinaryReader(source);
                 var fallback = new HashSet<int>();
-                for (int shard = 0; shard < inputs.Length; shard++)
+                // Both transports use four length-prefixed slots. A queued reply occupies the first.
+                for (int shard = 0; shard < 4; shard++)
                 {
                     int length = reader.ReadInt32();
                     if (length < 0)
                     {
+                        if (queue != null) throw new InvalidDataException("Invalid parameter reply.");
                         foreach (int head in heads) DecodeGroup(blocks, head, next, updates);
                         break;
                     }
                     long end = source.Position + length;
                     if (end > source.Length) throw new InvalidDataException("Incomplete parameter batch.");
-                    if (!DynamicPackets)
+                    if (queue != null || !DynamicPackets)
                     {
                         ReadPacket(end);
                         continue;
@@ -300,6 +341,8 @@ public partial class RvtFileReader
                         ReadPacket(source.Position + packetLength);
                     }
                 }
+                if (queue != null && source.Position != source.Length)
+                    throw new InvalidDataException("Unexpected parameter reply data.");
                 foreach (int head in fallback) DecodeGroup(blocks, head, next, updates);
                 _readResultsTicks += Stopwatch.GetTimestamp() - start;
 
@@ -309,6 +352,8 @@ public partial class RvtFileReader
                     while (source.Position < end)
                     {
                         int index = reader.ReadInt32();
+                        if ((uint)(index < 0 ? ~index : index) >= (uint)blocks.Count)
+                            throw new InvalidDataException("Invalid parameter block index.");
                         if (index < 0)
                         {
                             fallback.Add(~index);
@@ -316,7 +361,9 @@ public partial class RvtFileReader
                         }
                         bool root = reader.ReadBoolean();
                         bool mergeDrive = reader.ReadBoolean();
-                        updates[index] = new Update(ReadBrowserParameters(reader, strings), null, root, mergeDrive);
+                        var values = ReadBrowserParameters(reader, strings);
+                        if (!mergeDrive) values.Stored(state.NativeFieldLayouts);
+                        updates[index] = new Update(values, null, root, mergeDrive);
                     }
                     if (source.Position != end) throw new InvalidDataException("Parameter packet length differs.");
                 }
