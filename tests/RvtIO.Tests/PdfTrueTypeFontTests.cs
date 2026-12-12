@@ -216,6 +216,13 @@ public class PdfTrueTypeFontTests
     }
 
     [SkippableFact]
+    public void LiberationSans_LaysTextOutAsArial()
+    {
+        // rme_advanced M701: the schedule's Arial header cells wrap only under fonts with the layout of Arial.
+        Assert.True(LiberationSans().HasArialMetrics);
+    }
+
+    [SkippableFact]
     public void OtherFonts_KeepTheirOwnCapHeight()
     {
         const string path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
@@ -223,6 +230,7 @@ public class PdfTrueTypeFontTests
         var font = new PdfTrueTypeFont(path);
 
         Assert.NotEqual(PdfTrueTypeFont.ArialCapHeight, font.CapHeight);
+        Assert.False(font.HasArialMetrics);
     }
 
     [Fact]

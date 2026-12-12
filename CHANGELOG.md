@@ -181,6 +181,12 @@ API between minor releases.
 
 ### Fixed
 
+- Lay out schedules and revision tables saved in regular Arial the same way under Liberation Sans and Arimo as under
+  Arial. Without Arial, a header that does not fit its column overran it on one line, and the rows used the generic
+  pitch. Header texts now wrap inside their columns, a word longer than its column breaks between letters
+  ("Manufactur", "er"), and the rows keep Revit's 23-pixel pitch. On rme_advanced M701 line-ink recall against
+  Revit's PDF rose from 0.854 to 0.999 and precision from 0.857 to 0.998 on Linux; no other of the 26 sample sheets
+  lost.
 - Print texts saved in Courier New, Arial Narrow or in an italic or bold Arial face with a free font of the same
   widths when the named font is missing, as on most Linux machines: Liberation Mono or Cousine for Courier New,
   Liberation Sans Narrow for Arial Narrow, Liberation Sans or Arimo for Arial. These texts fell back to the regular
@@ -188,7 +194,6 @@ API between minor releases.
   Revit's size. On the seven rst_advanced graphical column schedules, whose titles are Courier New Bold Italic,
   line-ink recall against Revit's PDFs rose by 0.006 to 0.017 on Linux; no other of the 26 sample sheets changed.
   Arial Black has no free substitute and still prints in the sheet font.
-
 - Include `THIRD-PARTY-NOTICES.md` in both CLI release archives. In 0.8.0, both shipped Bouncy Castle without
   the notice. The release packer now rejects any binary archive missing it. The notice includes the Bouncy Castle
   2.6.2 license and lists NwcIO 0.18.0.

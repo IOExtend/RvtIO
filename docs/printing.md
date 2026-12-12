@@ -2368,7 +2368,9 @@ saved paper offsets. This covers the sample's 41 help symbols, including the fou
   Every per-sheet schedule instance prints at its instance origin with its decoded columns, show flags, grid and outline
   pens (the negative category ids they name, resolved against the Object Styles), title bands and body grid; revision
   rows come from the model revisions explicitly present on that sheet and pad to the fixed height stored in
-  ScheduleSegmentRec. For supported regular Arial revision styles, the saved header and body text cap heights
+  ScheduleSegmentRec. Liberation Sans and Arimo keep the advance widths and vertical metrics of Arial, so tables saved
+  in regular Arial take the Arial cell layout under them too: header texts wrap inside their columns (a word longer
+  than its column breaks between letters) and rows keep the 23-pixel pitch. For supported regular Arial revision styles, the saved header and body text cap heights
   determine the row heights using the measured Revit ratio of 23/12. Left-aligned and centered headings use
   their saved cell style, including when the title section is hidden. A 3 mm body cap height gives a 16.299 pt
   row pitch, and a 4 mm cap height gives a 21.732 pt pitch. On Windows, centered single-line revision headings

@@ -1085,8 +1085,7 @@ public static partial class SheetComposer
         IReadOnlyList<TfBlockDeserializer.ScheduleTextStyle>? revisionHeaderStyles = null;
         double revisionHeaderCapMm = 0;
         if (revision && schedule.RevisionCapHeightsFt is { } cap
-            && page.Owner.Font is { CapHeight: > 0 } revisionFont
-            && string.Equals(revisionFont.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            && page.Owner.Font is { CapHeight: > 0, HasArialMetrics: true } revisionFont
             && schedule.BodySections is [{ HeaderStyles: { } savedRevisionStyles }]
             && savedRevisionStyles.Count == schedule.Columns.Count
             && savedRevisionStyles.All(style => style is { HorizontalAlignment: 0 or 1, VerticalAlignment: 8, Flags: 1 }
@@ -1343,7 +1342,7 @@ public static partial class SheetComposer
                 && layout?.UniformBodyStyle is
                 { CapHeightPixels: 12, HorizontalAlignment: 0, VerticalAlignment: 0, Flags: 1 } bodyStyle
                 && string.Equals(bodyStyle.FontName, "Arial", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(page.Owner.Font?.Name, bodyStyle.FontName, StringComparison.OrdinalIgnoreCase);
+                && page.Owner.Font?.HasArialMetrics == true;
             // Plain Arial at 12 cap-height pixels uses the print layout's 23-pixel row and 16.8-pixel baseline.
             double rowHeight = styledBody ? 23 * pixelMm : bodyH;
             double styledBaseline = 16.8 * pixelMm;
