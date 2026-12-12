@@ -9,6 +9,44 @@ namespace RvtIO.Tests;
 public class ElementParameterArchiveTests
 {
     [Fact]
+    public void ScratchWriterMatchesBinaryWriterAcrossBufferAndIntegerBoundaries()
+    {
+        var actual = new ParameterArchiveWriter();
+        using var stream = new MemoryStream();
+        using var expected = new BinaryWriter(stream);
+        var prefix = new byte[actual.Capacity - 1];
+        expected.Write(prefix);
+        actual.Write(prefix);
+        foreach (int value in new[] { 0, 127, 128, 16383, 16384, 1 << 21, 1 << 28, int.MaxValue, -1, int.MinValue })
+        {
+            expected.Write7BitEncodedInt(value);
+            actual.Write7BitEncodedInt(value);
+            expected.Write(value);
+            actual.Write(value);
+        }
+        expected.Write(true);
+        actual.Write(true);
+        expected.Write(false);
+        actual.Write(false);
+        expected.Write(long.MinValue);
+        actual.Write(long.MinValue);
+        expected.Write(-0.0);
+        actual.Write(-0.0);
+        var tail = new byte[actual.Capacity + 1];
+        tail[^1] = 42;
+        expected.Write(tail);
+        actual.Write(tail);
+        Assert.Equal(stream.ToArray(), actual.Written.ToArray());
+
+        actual.Reset();
+        Assert.Equal(prefix.Length + 1, actual.Capacity);
+        actual.Write((byte)77);
+        Assert.Throws<ArgumentOutOfRangeException>(() => actual.Reserve(-1));
+        Assert.Throws<OverflowException>(() => actual.Reserve(int.MaxValue));
+        Assert.Equal(new byte[] { 77 }, actual.Written.ToArray());
+    }
+
+    [Fact]
     public void ArchiveSharesImmutableMetadataAndPreservesInlineMetadataAndEdits()
     {
         using var scratch = new CountedScratch();

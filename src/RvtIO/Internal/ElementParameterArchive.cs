@@ -1,7 +1,6 @@
 using System.Collections;
 using System.Numerics;
 using System.Runtime.InteropServices;
-using System.Text;
 using RvtIO.BuiltIns;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -131,8 +130,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         }
     }
 
-    private readonly MemoryStream output = new(64 * 1024);
-    private BinaryWriter? outputWriter;
+    private readonly ParameterArchiveWriter output = new();
     private readonly PartitionChunks.Backing backing = storage;
     private readonly object readLock = new();
     private readonly Dictionary<int, Stack<long>> freeSlots = new();
@@ -158,7 +156,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             if (padding > 0 && padding <= PartitionChunks.Backing.SmallPaddingBytes
                 && capacity <= output.Capacity)
             {
-                var slot = output.GetBuffer().AsSpan(0, capacity);
+                var slot = output.Buffer[..capacity];
                 // The encoded data already occupies the start of this buffer.
                 slot[data.Length..].Clear();
                 return backing.AddPadded(slot, data.Length);
@@ -181,7 +179,6 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         if (parameters.Any(parameter => parameter.Value is not (null or int or double or string or bool)))
             return null;
 
-        var writer = outputWriter ??= new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
         var zeroReferences = Parameter.ZeroReferenceKinds.None;
         int firstPhase = -1;
         Element.ArchivedPhaseParameter createdPhase = new(-1, null), demolishedPhase = new(-1, null);
@@ -311,9 +308,9 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             hasFreeHost |= parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM;
             needsFinalization |= parameter.StorageType == StorageType.Double || parameter.HasResolvedZeroElementId
                 || (parameter.StorageType == StorageType.ElementId && parameter.Value is 0);
-            WriteParameter(writer, parameter);
+            WriteParameter(output, parameter);
         }
-        var encoded = output.GetBuffer().AsSpan(0, checked((int)output.Length));
+        var encoded = output.Written;
         var archived = previous is ParameterList prior && ReferenceEquals(prior.Owner, this)
             ? prior : new ParameterList(this);
         if (hasWallStructuralSignal && hasWallStructuralUsage) localRules |= Element.LocalParameterRules.WallStructuralUsage;
@@ -325,17 +322,11 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue,
             typeParameters, firstTypeVote, familyTypeId, familyAndTypeReferenceId,
             new(productPhase, exportToIfc, exportTypeToIfc), isMainModel && !hasDesignOptionName, categoryFamily, nameFacts);
-        ClearOutput();
+        output.Reset();
         return archived;
     }
 
-    private void ClearOutput()
-    {
-        output.SetLength(0);
-        if (output.Capacity > 128 * 1024) output.Capacity = 64 * 1024;
-    }
-
-    private void WriteParameter(BinaryWriter writer, Parameter parameter)
+    private void WriteParameter(ParameterArchiveWriter writer, Parameter parameter)
     {
         writer.Write(parameter.Id);
         writer.Write7BitEncodedInt((int)parameter.StorageType);
@@ -499,7 +490,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         }
     }
 
-    private void WriteDefinition(BinaryWriter writer, (int Id, string? Name, string? BuiltIn)? fields)
+    private void WriteDefinition(ParameterArchiveWriter writer, (int Id, string? Name, string? BuiltIn)? fields)
     {
         if (fields is not { } definition)
         {
@@ -659,8 +650,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         {
             try
             {
-                var writer = store.outputWriter ??= new BinaryWriter(store.output, Encoding.UTF8, leaveOpen: true);
-                store.WriteParameter(writer, parameter);
+                store.WriteParameter(store.output, parameter);
                 AppendEncoded();
                 var values = facts.Values;
                 values.CategoryFamily.Observe(parameter);
@@ -671,7 +661,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             }
             finally
             {
-                store.ClearOutput();
+                store.output.Reset();
             }
         }
 
@@ -682,8 +672,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
             try
             {
-                var writer = store.outputWriter ??= new BinaryWriter(store.output, Encoding.UTF8, leaveOpen: true);
-                foreach (var parameter in additions) store.WriteParameter(writer, parameter);
+                foreach (var parameter in additions) store.WriteParameter(store.output, parameter);
                 AppendEncoded();
 
                 // These defaults leave the other summaries alone. Only a new option ID
@@ -708,24 +697,24 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             }
             finally
             {
-                store.ClearOutput();
+                store.output.Reset();
             }
         }
 
         private void AppendEncoded()
         {
             var previous = block!;
-            int suffixLength = checked((int)store.output.Length);
+            int suffixLength = store.output.Length;
             int length = checked(previous.Length + suffixLength);
             if (length <= capacity)
             {
-                block = store.backing.Extend(previous, store.output.GetBuffer().AsSpan(0, suffixLength), capacity);
+                block = store.backing.Extend(previous, store.output.Written, capacity);
                 return;
             }
 
             // A growing slot copies the original encoded prefix without decoding its parameters.
-            store.output.SetLength(length);
-            var combined = store.output.GetBuffer().AsSpan(0, length);
+            store.output.Reserve(previous.Length);
+            var combined = store.output.Written;
             combined[..suffixLength].CopyTo(combined[previous.Length..]);
             store.backing.ReadTemporarily(previous).CopyTo(combined);
             ReplaceBlock(combined);
@@ -786,7 +775,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         }
     }
 
-    private void WriteValue(BinaryWriter writer, object? value)
+    private void WriteValue(ParameterArchiveWriter writer, object? value)
     {
         switch (value)
         {
@@ -799,7 +788,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         }
     }
 
-    private void WriteParameterText(BinaryWriter writer, string value)
+    private void WriteParameterText(ParameterArchiveWriter writer, string value)
     {
         if (!textIds.TryGetValue(value, out int index))
         {
@@ -831,7 +820,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         _ => throw new InvalidDataException("Unknown archived parameter value."),
     };
 
-    private static void WriteText(BinaryWriter writer, string? value)
+    private static void WriteText(ParameterArchiveWriter writer, string? value)
     {
         writer.Write(value?.Length ?? -1);
         if (value != null) writer.Write(MemoryMarshal.AsBytes(value.AsSpan()));
