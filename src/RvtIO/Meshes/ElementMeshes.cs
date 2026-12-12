@@ -557,8 +557,7 @@ public static class ElementMeshes
         // The forms of the model are those the saved type lists, and its values show and hide them as the file does. The members
         // of a combination are not listed: the combination is.
         var saved = ValuesOf(types.Types[types.CurrentIndex]);
-        var joined = model.Combinations.SelectMany(combination => combination.Members.Select(member => (member, combination.ElementId)))
-            .ToDictionary(pair => pair.member, pair => pair.ElementId);
+        var joined = CombinationOf(model);
         bool Differs(int id, long? visibility) => IsShown(visibility, saved) == hidden.Contains(joined.GetValueOrDefault(id, id));
         if (!listed.Select(item => item.Element.Id).Order()
                 .SequenceEqual(model.Extrusions.Select(e => e.ElementId).Concat(model.Revolutions.Select(r => r.ElementId))
@@ -655,6 +654,12 @@ public static class ElementMeshes
 
     private static (Element Element, GeometryData? Body) Held(Element element) =>
         (element, element.SerializedComputedSymbolGeometry ?? element.Geometry);
+
+    /// <summary>The combination each form is joined into: the first of those that hold it, for a void that cuts the solids of
+    /// several.</summary>
+    internal static Dictionary<int, int> CombinationOf(FamilyModel model) => model.Combinations
+        .SelectMany(combination => combination.Members.Select(member => (member, combination.ElementId)))
+        .GroupBy(pair => pair.member).ToDictionary(group => group.Key, group => group.First().ElementId);
 
     /// <summary>The faces the saved state of a model is compared with, by element: those of the listed elements, and those of
     /// the members of its combinations and of its forms no type draws, which the saved type does not list. Faces the file holds

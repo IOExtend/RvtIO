@@ -744,6 +744,31 @@ public class FamilyTypeProgramTests
         Assert.Equal([""], codes);
     }
 
+    // One void that two combinations hold: a pocket in the top of the plate of each.
+    [SkippableFact]
+    public void AVoidThatTwoCombinationsHoldCutsTheSolidOfEachAsInCSharp()
+    {
+        FamilyModel Plates(bool cut) => new(
+            [new(0, true), new(4, true), new(0, true), new(4, true), new(0, true), new(1, true), new(6, true), new(10, true),
+                new(2, true), new(8, true), new(1, true), new(3, true), new(0.5, true), new(1.5, true)],
+            [],
+            [Box(50, 0, 1, 2, 3, 4, 5), Box(51, 6, 7, 2, 3, 4, 5), Box(52, 8, 9, 10, 11, 12, 13)])
+        {
+            Combinations = cut
+                ? [new(60, [50, 52]) { Voids = [52] }, new(61, [51, 52]) { Voids = [52] }]
+                : [new(60, [50, 52]), new(61, [51, 52])],
+        };
+        FamilyPreparation Whole(bool cut) => Cut(Plates(cut), _ => 7) with { Elements = [60, 61] };
+        int Triangles(bool cut) => ElementMeshes.ComputeShape(Whole(cut), null, new Dictionary<long, double>(), MaterialOf, 0).Elements!
+            .Sum(element => element.Meshes.Sum(mesh => mesh.Indices.Length)) / 3;
+
+        var codes = AssertSame(Whole(true), new (long Id, double Value)[0]);
+
+        Assert.Equal([""], codes);
+        // The pocket takes the top of each plate and puts its four walls and its floor in its place.
+        Assert.True(Triangles(true) > Triangles(false), $"{Triangles(true)} against {Triangles(false)}");
+    }
+
     // A thin round hole that touches a side from inside is not closed as cut, and is refused; a wide one is computed.
     [SkippableFact]
     public void AHoleThatTouchesASideIsComputedOrRefusedAsInCSharp()

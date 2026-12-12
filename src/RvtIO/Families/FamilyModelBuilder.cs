@@ -2207,11 +2207,12 @@ internal static class FamilyModelBuilder
             }
         }
 
-        /// <summary>A combination joins forms of the model that no other combination holds. They are shown and hidden only with
-        /// it: a parameter that shows one of them shows the combination too.</summary>
+        /// <summary>A combination joins forms of the model that no other combination holds, but for the voids: one void can cut
+        /// the solid of several. They are shown and hidden only with it: a parameter that shows one of them shows the
+        /// combination too.</summary>
         private void CheckCombinations()
         {
-            var held = new HashSet<int>();
+            HashSet<int> solids = [], voids = [];
             foreach (var combination in _combinations.Values)
             {
                 if (combination.Members.Count == 0) throw Unsupported($"combination {combination.Id}");
@@ -2219,7 +2220,11 @@ internal static class FamilyModelBuilder
                 {
                     if (!_extrusions.ContainsKey(member) && !_revolutions.ContainsKey(member) && !_sweeps.ContainsKey(member))
                         throw Unrecognized($"member {member} of {combination.Id}");
-                    if (!held.Add(member)) throw Unsupported($"member {member} of {combination.Id}");
+                    // A form cuts in every combination that holds it or in none.
+                    bool cuts = combination.Voids?.Contains(member) == true;
+                    if (cuts ? solids.Contains(member) : voids.Contains(member) || !solids.Add(member))
+                        throw Unsupported($"member {member} of {combination.Id}");
+                    if (cuts) voids.Add(member);
                     // What Revit shows of the joined shape while a member alone is hidden is not recorded.
                     if (records.Associations.Any(a => a.ElementId == member
                             && a.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM

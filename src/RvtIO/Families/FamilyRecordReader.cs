@@ -39,7 +39,8 @@ internal static class FamilyRecordReader
         var own = records.Where(pair => pair.Value is { Exact: true } record && record.FamilyId == ownerId)
             .ToDictionary(pair => pair.Key, pair => pair.Value!);
         var memberships = Memberships(own, ids);
-        var membersOf = memberships.ToLookup(pair => pair.Value, pair => pair.Key);
+        var combined = memberships.Select(pair => pair.Member).ToHashSet();
+        var membersOf = memberships.ToLookup(pair => pair.Combination, pair => pair.Member);
 
         var facts = new List<FamilyElementFacts>();
         foreach (var element in elements.Values)
@@ -53,13 +54,13 @@ internal static class FamilyRecordReader
                 var (shown, hidden) = record.IsCombination
                     ? Combined(element.Id, own, membersOf, elements, [])
                     : Settings(element, record);
-                bool combined = memberships.ContainsKey(element.Id);
+                bool member = combined.Contains(element.Id);
                 // A member whose combination was not read would be left out without the shape that replaces it.
-                if (record.IsMember && !combined) shown = null;
+                if (record.IsMember && !member) shown = null;
                 // A combination that lists a member this file has no element for joins more than its members say.
                 if (record.IsCombination && record.Members.Any(id => Key(ids, id) is null)) shown = null;
                 facts.Add(new(element.Id, record.ClassName, record.IsForm, hasGeometry, record.Cutting, shown, hidden,
-                    combined, combined && record.MemberShownAlways, record.CutByOwnStep,
+                    member, member && record.MemberShownAlways, record.CutByOwnStep,
                     FamilyRules.IsDrawnInViewsOnly(record.ClassName, element.Category, element.OwnerViewId),
                     FamilyRules.PlacesOnlyForms(element.Id, Body(element),
                         id => own.TryGetValue(id, out var placed) && placed.IsForm),
@@ -325,18 +326,24 @@ internal static class FamilyRecordReader
     }
 
     /// <summary>The combination of every member, by the lists of the combinations and by the records of the members.</summary>
-    private static Dictionary<int, int> Memberships(Dictionary<int, ElementRecord> own, ElementIdMap? ids)
+    internal static List<(int Member, int Combination)> Memberships(Dictionary<int, ElementRecord> own, ElementIdMap? ids)
     {
-        var memberships = new Dictionary<int, int>();
+        var memberships = new List<(int Member, int Combination, bool Listed)>();
         foreach (var (key, record) in own)
         {
             foreach (long id in record.Members)
-                if (Key(ids, id) is int member) memberships.TryAdd(member, key);
+                if (Key(ids, id) is int member) memberships.Add((member, key, true));
             if (record.IsMember && record.GroupId is long group && Key(ids, group) is int combination
                 && own.TryGetValue(combination, out var holder) && holder.IsCombination)
-                memberships.TryAdd(key, combination);
+                memberships.Add((key, combination, false));
         }
-        return memberships;
+        // A solid belongs to the first combination that names it. A void cuts the solid of each combination that lists it, or
+        // of the one it names as its own when none lists it.
+        bool Cuts(int member) => own.TryGetValue(member, out var form) && form.Cutting;
+        var listed = memberships.Where(pair => pair.Listed && Cuts(pair.Member)).Select(pair => pair.Member).ToHashSet();
+        var held = new HashSet<int>();
+        return [.. memberships.Where(pair => Cuts(pair.Member) ? pair.Listed || !listed.Contains(pair.Member) : held.Add(pair.Member))
+            .Select(pair => (pair.Member, pair.Combination)).Distinct()];
     }
 
     private const int MaxCombinationDepth = 64;

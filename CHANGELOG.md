@@ -8,6 +8,11 @@ API between minor releases.
 
 ### Added
 
+- The types of a family where one void cuts the solids of several joined shapes (a fitting whose bore is cut through two
+  bodies) are computed. The void belongs to each shape that lists it and cuts the solid of each, as it does when one shape holds
+  it; before, the file was read as if only the first shape held it, and every type was refused. A solid still belongs to one
+  shape, and a form that cuts in one shape and joins in another is refused. The page computes the same; this was not run
+  against Revit.
 - The types of a family whose sketch of a sweep path has a line that starts on another line (a branch on a run, as a tee has)
   are computed. The constraint that puts the start on the line holds nothing a type could move apart from the coordinates the
   join of the two lines already ties together, so it is read when both lines run along an axis; a slanted line, or a start on

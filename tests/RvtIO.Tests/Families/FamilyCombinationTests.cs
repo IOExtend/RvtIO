@@ -52,6 +52,125 @@ public class FamilyCombinationTests
     public void AFormThatTwoCombinationsHoldIsRefused() =>
         AssertRefused(Leaf(Of(Extrusion), new(61, [Extrusion])), "unsupported-construct", "member 50 of 61");
 
+    private const int SecondSolid = 53, SharedVoid = 52;
+
+    // A second solid and a void, each on the sketch of the first form.
+    private static FamilyRecords WithAVoid(params FamilyCombinationRecord[] combinations)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        return leaf with
+        {
+            Extrusions = [.. leaf.Extrusions, leaf.Extrusions[0] with { Id = SecondSolid }, leaf.Extrusions[0] with { Id = SharedVoid }],
+            Referrers = [.. leaf.Referrers,
+                new(SecondSolid, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", 40),
+                new(SharedVoid, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", 40)],
+            Combinations = combinations,
+        };
+    }
+
+    private static FamilyCombinationRecord[] TwoCuts() =>
+        [new(Combination, [Extrusion, SharedVoid], Voids: [SharedVoid]), new(61, [SecondSolid, SharedVoid], Voids: [SharedVoid])];
+
+    // One void can cut the solid of each of several combinations: it belongs to each of them, a solid to one.
+    [Fact]
+    public void AVoidThatTwoCombinationsHoldCutsTheSolidOfEach()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(WithAVoid(TwoCuts()));
+
+        Assert.Null(refusal?.Detail);
+        Assert.Equal([[Extrusion, SharedVoid], [SecondSolid, SharedVoid]], model!.Combinations.Select(combination => combination.Members));
+        Assert.Equal([[SharedVoid], [SharedVoid]], model.Combinations.Select(combination => combination.Voids));
+    }
+
+    [Fact]
+    public void AVoidThatTwoCombinationsHoldIsJoinedIntoTheFirstOfThem()
+    {
+        var model = FamilyModelBuilder.Build(WithAVoid(TwoCuts())).Model!;
+
+        Assert.Equal(new Dictionary<int, int> { [Extrusion] = Combination, [SharedVoid] = Combination, [SecondSolid] = 61 },
+            ElementMeshes.CombinationOf(model));
+    }
+
+    // Whether a form cuts is the same wherever it is held.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFormThatCutsInOneCombinationAndJoinsInAnotherIsRefused(bool cutsInTheFirst) => AssertRefused(WithAVoid(
+        new(Combination, [Extrusion, SharedVoid], Voids: cutsInTheFirst ? [SharedVoid] : null),
+        new(61, [SecondSolid, SharedVoid], Voids: cutsInTheFirst ? null : [SharedVoid])), "unsupported-construct", "member 52 of 61");
+
+    private static FamilyRecordReader.ElementRecord Piece(bool cutting, params long[] members) => new(
+        members.Length > 0 ? "FamilyGeomCombination" : "ExtrusionElem", true, members.Length > 0, true, 1, cutting, null, false, null,
+        false, false, false, members);
+
+    // A form whose own record names the combination it belongs to.
+    private static FamilyRecordReader.ElementRecord Named(bool cutting, long group) => new("ExtrusionElem", true, false, true, 1, cutting,
+        null, false, group, true, false, false, []);
+
+    private static List<(int Member, int Combination)> Memberships(Dictionary<int, FamilyRecordReader.ElementRecord> own) =>
+        [.. FamilyRecordReader.Memberships(own, null).Order()];
+
+    // The void names the first of them too, which says nothing more than the list; a list that holds it twice holds it once.
+    [Fact]
+    public void AVoidThatTwoCombinationsListBelongsToBothAndASolidToTheFirstOnly()
+    {
+        var own = new Dictionary<int, FamilyRecordReader.ElementRecord>
+        {
+            [1] = Piece(false, 10, 12, 12), [2] = Piece(false, 11, 12, 10),
+            [10] = Piece(false), [11] = Piece(false), [12] = Named(true, 1),
+        };
+
+        Assert.Equal<(int, int)>([(10, 1), (11, 2), (12, 1), (12, 2)], Memberships(own));
+    }
+
+    // A combination that does not list a void is not cut by it, whatever the void says it belongs to.
+    [Fact]
+    public void AVoidBelongsToTheCombinationsThatListItAndNotToOneItOnlyNames()
+    {
+        var own = new Dictionary<int, FamilyRecordReader.ElementRecord>
+        {
+            [1] = Piece(false, 10, 12), [2] = Piece(false, 11), [10] = Piece(false), [11] = Piece(false), [12] = Named(true, 2),
+        };
+
+        Assert.Equal<(int, int)>([(10, 1), (11, 2), (12, 1)], Memberships(own));
+    }
+
+    // A record that names its combination while the combination lists none of the voids that name it is read as before.
+    [Fact]
+    public void AVoidThatNoCombinationListsBelongsToTheOneItNames()
+    {
+        var own = new Dictionary<int, FamilyRecordReader.ElementRecord>
+        {
+            [1] = Piece(false, 10), [10] = Piece(false), [12] = Named(true, 1),
+        };
+
+        Assert.Equal<(int, int)>([(10, 1), (12, 1)], Memberships(own));
+    }
+
+    [Fact]
+    public void AnotherCombinationMayReferToTheVoidItHoldsAndToNoOtherFormOfTheModel()
+    {
+        static FamilyReferrer Lists(int combination, int form) => new(combination, "GeomCombination", "ElementIdSetWrapper.m_set", form);
+
+        // Both list the void they cut with.
+        Assert.Null(FamilyModelBuilder.Build(WithAVoid(TwoCuts()).Add(Lists(Combination, SharedVoid)).Add(Lists(61, SharedVoid))).Refusal);
+        // The second holds no void: its reference to one is a reference to a form that takes no part in it.
+        AssertRefused(WithAVoid(new(Combination, [Extrusion, SharedVoid], Voids: [SharedVoid]), new(61, [SecondSolid]))
+            .Add(Lists(61, SharedVoid)), "unrecognized-reference", "GeomCombination 61");
+    }
+
+    [Fact]
+    public void AParameterThatShowsBothCombinationsAndTheirSharedVoidIsCarriedByEveryForm()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(WithAVoid(TwoCuts()) with
+        {
+            Associations = [.. new[] { Extrusion, SecondSolid, SharedVoid, Combination, 61 }.Select(id => new FamilyAssociation(id, -1006205, 201))],
+        });
+
+        Assert.Null(refusal?.Detail);
+        Assert.All(model!.Extrusions, extrusion => Assert.Equal(201, extrusion.VisibilityParameterId));
+    }
+
     // Whether a form that a parameter can hide is part of the joined shape is not recorded: the shape of another type is not
     // known.
     [Fact]
