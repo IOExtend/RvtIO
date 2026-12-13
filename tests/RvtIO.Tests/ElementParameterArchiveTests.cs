@@ -455,6 +455,36 @@ public class ElementParameterArchiveTests
         Assert.Equal(0, scratch.Reads);
     }
 
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData(0, null)]
+    [InlineData(int.MinValue, int.MaxValue)]
+    public void ArchiveKeysCompareEveryFieldIncludingMissingIntegers(int? value, int? other)
+    {
+        static void CheckEqual<T>(T first, T second) where T : struct
+        {
+            Assert.Equal(first, second);
+            Assert.Equal(first.GetHashCode(), second.GetHashCode());
+        }
+
+        var product = new Element.ProductParameterValues(value, value, value);
+        CheckEqual(product, new Element.ProductParameterValues(value, value, value));
+        Assert.NotEqual(product, product with { PhaseCreated = other });
+        Assert.NotEqual(product, product with { ExportToIfc = other });
+        Assert.NotEqual(product, product with { ExportTypeToIfc = other });
+
+        var phase = new Element.ArchivedPhaseParameter(2, value);
+        CheckEqual(phase, new Element.ArchivedPhaseParameter(2, value));
+        Assert.NotEqual(phase, phase with { Index = 3 });
+        Assert.NotEqual(phase, phase with { ElementId = other });
+
+        var workset = new Element.WorksetParameter(4, value, true);
+        CheckEqual(workset, new Element.WorksetParameter(4, value, true));
+        Assert.NotEqual(workset, workset with { Index = 5 });
+        Assert.NotEqual(workset, workset with { Value = other });
+        Assert.NotEqual(workset, workset with { HasStoredInteger = false });
+    }
+
     [Fact]
     public void LevelElevationsOfDifferentSignKeepTheirOwnSummaries()
     {

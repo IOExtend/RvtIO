@@ -3044,7 +3044,17 @@ namespace RvtIO.Model
             ExportTypeToIfc = (int)BuiltIns.BuiltInParameter.IFC_EXPORT_ELEMENT_TYPE,
         }
 
-        internal readonly record struct ProductParameterValues(int? PhaseCreated, int? ExportToIfc, int? ExportTypeToIfc);
+        // Compare nullable integers directly in archive keys to avoid interpreted comparer calls in browser AOT.
+        internal readonly record struct ProductParameterValues(int? PhaseCreated, int? ExportToIfc, int? ExportTypeToIfc)
+        {
+            public bool Equals(ProductParameterValues other) => PhaseCreated == other.PhaseCreated
+                && ExportToIfc == other.ExportToIfc && ExportTypeToIfc == other.ExportTypeToIfc;
+
+            public override int GetHashCode() => HashCode.Combine(
+                PhaseCreated.HasValue, PhaseCreated.GetValueOrDefault(),
+                ExportToIfc.HasValue, ExportToIfc.GetValueOrDefault(),
+                ExportTypeToIfc.HasValue, ExportTypeToIfc.GetValueOrDefault());
+        }
 
         internal int? FirstProductParameterInteger(ProductParameter parameter)
         {
@@ -3067,6 +3077,10 @@ namespace RvtIO.Model
         internal readonly record struct ArchivedPhaseParameter(int Index, int? ElementId)
         {
             internal bool IsPresent => Index >= 0;
+
+            public bool Equals(ArchivedPhaseParameter other) => Index == other.Index && ElementId == other.ElementId;
+
+            public override int GetHashCode() => HashCode.Combine(Index, ElementId.HasValue, ElementId.GetValueOrDefault());
         }
 
         internal readonly record struct TypeParameterReference(int IndexPlusOne, int TargetId)
@@ -3094,6 +3108,12 @@ namespace RvtIO.Model
         internal readonly record struct WorksetParameter(int Index, int? Value, bool HasStoredInteger)
         {
             internal static WorksetParameter Absent => new(-1, null, false);
+
+            public bool Equals(WorksetParameter other) => Index == other.Index && Value == other.Value
+                && HasStoredInteger == other.HasStoredInteger;
+
+            public override int GetHashCode() =>
+                HashCode.Combine(Index, Value.HasValue, Value.GetValueOrDefault(), HasStoredInteger);
 
             internal static WorksetParameter Read(Parameter parameter, int index)
                 => new(index, parameter.Value is int value ? value : null, parameter.StorageType == StorageType.Integer

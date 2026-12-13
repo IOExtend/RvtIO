@@ -12,11 +12,11 @@ internal static partial class ElementBuilder
 {
     internal enum GeometryDetail { Fine, Coarse, Medium, CoarseQuantities }
 
-    internal static void AttachGRepGeometry(Element element, GRepData source, ParsingState state)
+    internal static void AttachGRepGeometry(Element element, GRepData source, ParsingState state, GeometryData? directSymbol = null)
     {
         // ApplyHeaderBoundingBoxes uses the element header outline. The tight box stays on the geometry.
         element.Geometry = BuildGeometryData(source, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: true, state.Placements, state.Vectors);
-        ExpandInstanceGeometry(element, source, state);
+        ExpandInstanceGeometry(element, source, state, directSymbol: directSymbol);
     }
 
     /// <summary>
@@ -25,7 +25,7 @@ internal static partial class ElementBuilder
     /// nest (compose transforms up to 4 levels).
     /// </summary>
     private static void ExpandInstanceGeometry(Element elem, GRepData grep, ParsingState state,
-        GeometryDetail detail = GeometryDetail.Fine)
+        GeometryDetail detail = GeometryDetail.Fine, GeometryData? directSymbol = null)
     {
         if (grep.Instances.Count == 0) return;
         elem.Geometry ??= new GeometryData();
@@ -36,9 +36,14 @@ internal static partial class ElementBuilder
         var unresolvedNested = new StrongBox<bool>();
         foreach (var instance in grep.Instances)
         {
-            var placed = BuildPlacedSymbolGeometry(
-                instance.SymbolElemId, instance.Transform, state, new HashSet<int>(), placedBox: placedBox,
-                unresolvedNested: unresolvedNested, detail: detail, computeBounds: false);
+            // A direct scene symbol has no children. Its edges and instance links
+            // are not read by the transform, so the local face list is sufficient.
+            var placed = directSymbol is { Faces.Count: > 0 } local
+                ? TransformGeometry(local, instance.Transform, areaOnly: false, omitUnassignedNodes: true,
+                    corners: state.ScratchPlacementCorners?.Get(local))
+                : BuildPlacedSymbolGeometry(
+                    instance.SymbolElemId, instance.Transform, state, new HashSet<int>(), placedBox: placedBox,
+                    unresolvedNested: unresolvedNested, detail: detail, computeBounds: false);
             if (placed == null)
             {
                 elem.Geometry.UnresolvedSymbol = true;
@@ -1910,7 +1915,8 @@ internal static partial class ElementBuilder
     }
 
     internal static Element CreateElemTableElement(
-        uint elemId, uint typeId, ParsingState state, HashSet<int> parameterIds, TableElementTiming? timing = null)
+        uint elemId, uint typeId, ParsingState state, HashSet<int> parameterIds, TableElementTiming? timing = null,
+        GeometryData? directSymbol = null)
     {
         long started = timing == null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         var elem = new Element { Id = (int)elemId, TypeId = -1 };
@@ -1965,7 +1971,7 @@ internal static partial class ElementBuilder
                 if (timing != null) timing.GeometryRead += TableElementTiming.Advance(ref started);
                 if (hasSourceGeometry && sourceGeometry != null)
                 {
-                    AttachGRepGeometry(elem, sourceGeometry, state);
+                    AttachGRepGeometry(elem, sourceGeometry, state, directSymbol);
                     if (timing != null) timing.GeometryCount++;
                 }
                 if (timing != null) timing.GeometryPlacement += TableElementTiming.Advance(ref started);

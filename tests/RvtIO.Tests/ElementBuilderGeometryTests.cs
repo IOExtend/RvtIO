@@ -929,6 +929,106 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void WideScenePlacesFromOneLocalSymbolAndArchivesEachElementOnceInTableSlots()
+    {
+        using var scratch = new MemoryStream();
+        var backing = new PartitionChunks.Backing(scratch);
+        var blocks = new GRepBlockStore(new GeometryReplayArchive(backing, sceneMeshFactsOnly: true));
+        var state = new ParsingState
+        {
+            GrepBlocks = blocks, WideSchema = new FileSchema(new SchemaDocument()),
+            ReadSourceSceneGeometry = true, KeepExportProvenance = false,
+        };
+        var stored = new PartitionChunks.Block([], 0, 0, null);
+        var symbol = MeasuredTriangleAt(2, volume: 5);
+        symbol.MeshNodes = [new GeometryNode(1, 0, [], 1) { SourceMeasures = (12, 5) }];
+        blocks.Set(3, symbol, stored);
+        blocks.BeginFinePlacementCache(_ => throw new InvalidOperationException("The symbol was decoded for placement again."));
+        blocks[1] = Placement(3, -2);
+        blocks[4] = Placement(3, 10);
+        blocks[4].BoundingBox = [12, 0, 0, 12.5, 1, 1];
+        blocks[5] = Placement(3, 20);
+        blocks[5].BoundingBox = [0, 0, 0, 1, 1, 1];
+        var store = new GeometryFaceStore(backing);
+        List<int> archived = [];
+        var result = RvtFileReader.BuildSourceSceneTable(
+            [new(1, 0), new(2, 0), new(3, 0), new(4, 0), new(5, 0)], state, null, element =>
+            {
+                archived.Add(element.Id);
+                store.Archive(element);
+            });
+
+        Assert.Equal([1, 2, 3, 4, 5], result.Select(e => e.Id));
+        Assert.Equal(result.Select(e => e.Id), archived.Order());
+        Assert.Null(result[1].Geometry);
+        var first = result[0].Geometry!;
+        Assert.Equal(3, Assert.Single(first.ExactMappedInstances!).SymbolId);
+        Assert.Equal(1, first.MeshNodeCount);
+        Assert.True(first.TryGetMeshNodeMeasures(1, [], out var measures));
+        Assert.Equal((12d, 5d), measures);
+        Assert.Equal(5, Assert.Single(first.NodeMeasures!).Volume);
+        var face = Assert.Single(first.ReadFaces);
+        Assert.Equal(0, face.OuterVertices![0][0]);
+        Assert.Equal(42, face.NestedRenderStyleId);
+        Assert.Equal(2, Assert.Single(result[2].Geometry!.ReadFaces).OuterVertices![0][0]);
+        Assert.True(result[3].Geometry!.PlacedSymbolClipped);
+        Assert.Equal(12.5, Assert.Single(result[3].Geometry!.ReadFaces).OuterVertices!.Max(p => p[0]));
+        Assert.Empty(result[4].Geometry!.ReadFaces);
+        Assert.Null(result[4].Geometry!.ExactMappedInstances);
+    }
+
+    [Fact]
+    public void WideSceneUsesNormalExpansionForNestedMixedRescaledAndOutOfTableSymbols()
+    {
+        var state = new ParsingState
+        {
+            WideSchema = new FileSchema(new SchemaDocument()),
+            ReadSourceSceneGeometry = true, KeepExportProvenance = false,
+        };
+        var blocks = state.GrepBlocks;
+        List<GRepData> expanded = [];
+        state.ScratchSymbolPlacementGeometry = block =>
+        {
+            expanded.Add(block);
+            return ElementBuilder.BuildGeometryData(block, false, includeEdgesAndInstances: false);
+        };
+        blocks[8] = TriangleAt(2);
+        blocks[9] = TriangleAt(5);
+        blocks[1] = Placement(8, 1);
+        blocks[2] = Placement(1, 10);
+        blocks[3] = Placement(8, 20);
+        blocks[3].Faces.AddRange(TriangleAt(0).Faces);
+        blocks[4] = Placement(8, 30);
+        blocks[4].Instances[0].Transform[0] = 2;
+        blocks[5] = Placement(9, 40);
+        blocks[6] = Placement(10, 0);
+        blocks[7] = Placement(8, 50);
+        blocks[7].Instances.Add(Placement(9, 60).Instances[0]);
+        var result = RvtFileReader.BuildSourceSceneTable(
+            [new(1, 0), new(2, 0), new(3, 0), new(4, 0), new(5, 0), new(6, 0), new(7, 0), new(8, 0)],
+            state, null, _ => { });
+
+        static IEnumerable<double> Starts(Element element) => element.Geometry!.Faces.Select(f => f.OuterVertices![0][0]);
+        Assert.Equal([3d], Starts(result[0]));
+        Assert.Equal([13d], Starts(result[1]));
+        Assert.Equal([0d, 22d], Starts(result[2]));
+        Assert.Equal([34d], Starts(result[3]));
+        Assert.Equal([45d], Starts(result[4]));
+        Assert.True(result[5].Geometry!.UnresolvedSymbol);
+        Assert.Equal([52d, 65d], Starts(result[6]));
+        Assert.Equal([2d], Starts(result[7]));
+        // The direct placement bypasses decoding. Nested, mixed, scaled and
+        // multiple placements still resolve their own sources.
+        Assert.Equal(4, expanded.Count(block => ReferenceEquals(block, blocks[8])));
+        Assert.Equal(2, expanded.Count(block => ReferenceEquals(block, blocks[9])));
+    }
+
+    private static GRepData Placement(int symbol, double x) => new()
+    {
+        Instances = [new() { SymbolElemId = symbol, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, x, 0, 0] }],
+    };
+
+    [Fact]
     public void ArchivedFinePlacementCacheReusesLocalFacesAndKeepsLinksAndBoxRules()
     {
         using var scratch = new PlacementReadStream();

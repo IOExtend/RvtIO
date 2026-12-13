@@ -42,6 +42,86 @@ public class ElementRecordFieldStoreTests
         Assert.Equal(beforeSmallRead + smallRead, scratch.BytesRead);
     }
 
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    public void OnlyWideScenesReadR25ReferencesOnDemand(bool keepProvenance, bool rewritten, bool deferred)
+    {
+        using var scratch = new MeasuredScratch();
+        var backing = new PartitionChunks.Backing(scratch);
+        var chunks = new PartitionChunks(backing);
+        var fields = new ElementRecordFieldStore(backing);
+        var state = new ParsingState
+        {
+            AllKnownIds = [100002, 100009],
+            WideSchema = new FileSchema(new SchemaDocument()),
+            ReadSourceSceneGeometry = true,
+            KeepExportProvenance = keepProvenance,
+            R22View = rewritten,
+        };
+
+        byte[] first = new byte[108];
+        BitConverter.GetBytes((ushort)0x1043).CopyTo(first, 0);
+        BitConverter.GetBytes(100001L).CopyTo(first, 2);
+        BitConverter.GetBytes((ushort)0x02EF).CopyTo(first, 10);
+        BitConverter.GetBytes(1).CopyTo(first, 12);
+        BitConverter.GetBytes(100002L).CopyTo(first, 16);
+        Array.Fill(first, byte.MaxValue, 24, 12);
+        // Eight preferred slots, including a duplicate, self and invalid IDs, then a final pair.
+        long[] ids = [100003, 100004, 100003, 100002, 0x80000001, uint.MaxValue, 100005, 100006, 100007];
+        Buffer.BlockCopy(ids, 0, first, 36, ids.Length * sizeof(long));
+        byte[] second = new byte[14];
+        BitConverter.GetBytes(-2000111).CopyTo(second, 2);
+        BitConverter.GetBytes(100008L).CopyTo(second, 6);
+        Parse(100002, first);
+        Parse(100009, second);
+        fields.Seal();
+        var a = state.Records[100002];
+        var b = state.Records[100009];
+        Assert.Equal((ushort)0x1043, a.Subclass);
+        Assert.Equal(-2000011, a.CategoryId);
+        Assert.Equal(-2000111, b.CategoryId);
+        Assert.Throws<InvalidOperationException>(() => a.EditFields());
+        Assert.Empty(a.BipParams);
+        Assert.Empty(a.EntryValues);
+        Assert.False(a.IsWritable(1));
+        long bodyBytes = first.Length + second.Length + 2 * 20;
+        if (deferred)
+        {
+            Assert.Equal(0, scratch.BytesRead);
+            Assert.Equal(bodyBytes, scratch.Length);
+        }
+        else
+        {
+            Assert.True(scratch.Length > bodyBytes);
+            // Rewritten partitions may be released before model build.
+            a.Body = b.Body = default;
+        }
+
+        uint[] expected = [100003, 100004, 100005, 100006, 100001, 100007];
+        Assert.Equal(expected, a.References);
+        int read = scratch.BytesRead;
+        if (deferred) Assert.Equal(first.Length, read);
+        Assert.Equal(expected, a.References);
+        Assert.Equal(read, scratch.BytesRead);
+        Assert.Equal(100008u, Assert.Single(b.References));
+        Assert.Equal(expected, a.References);
+        if (deferred) Assert.Equal(2 * first.Length + second.Length, scratch.BytesRead);
+
+        void Parse(uint id, byte[] body)
+        {
+            byte[] chunk = new byte[body.Length + 20];
+            BitConverter.GetBytes(id).CopyTo(chunk, 0);
+            BitConverter.GetBytes(body.Length).CopyTo(chunk, 12);
+            body.CopyTo(chunk, 16);
+            BitConverter.GetBytes(body.Length).CopyTo(chunk, 16 + body.Length);
+            chunks.Add(chunk);
+            RecordParser.ParseChunkR25(chunk, state, chunks, chunks.Count - 1, fields);
+            Array.Fill(chunk, byte.MaxValue);
+        }
+    }
+
     private sealed class MeasuredScratch : MemoryStream
     {
         internal int BytesRead { get; private set; }

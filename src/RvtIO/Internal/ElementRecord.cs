@@ -11,6 +11,7 @@ internal record ElementRecord
     private ParsedFields? _fields;
     private ElementRecordFieldStore? _fieldStore;
     private ElementRecordFieldStore.Slice _storedFields;
+    private int? _deferredR25Base;
 
     internal sealed class ParsedFields
     {
@@ -20,7 +21,14 @@ internal record ElementRecord
         internal List<int> EntryValues = new();
     }
 
-    private ParsedFields? Fields => _fieldStore?.Read(_storedFields) ?? _fields;
+    // R25 bodies supply references only. Inspecting other fields must not fetch the body.
+    private ParsedFields? Fields => _deferredR25Base.HasValue ? null : _fieldStore?.Read(_storedFields) ?? _fields;
+
+    internal void DeferR25References(ElementRecordFieldStore store, int elemBasePos)
+    {
+        _fieldStore = store;
+        _deferredR25Base = elemBasePos;
+    }
 
     internal ParsedFields EditFields() => _fieldStore == null
         ? _fields ??= new()
@@ -48,7 +56,8 @@ internal record ElementRecord
     }
     public IReadOnlyList<uint> References
     {
-        get => Fields?.References ?? (IReadOnlyList<uint>)Array.Empty<uint>();
+        get => _deferredR25Base is int pos ? _fieldStore!.ReadR25References(this, pos)
+            : Fields?.References ?? (IReadOnlyList<uint>)Array.Empty<uint>();
         init => EditFields().References = value.ToList();
     }
     public IReadOnlyList<BipEntry> BipParams

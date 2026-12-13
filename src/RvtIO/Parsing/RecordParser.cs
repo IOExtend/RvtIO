@@ -128,13 +128,22 @@ internal static class RecordParser
                     int bodyEnd = next - sizeof(uint);
                     var body = data.Slice(bodyStart, (int)bodySize);
                     var rec = new ElementRecord { ElemId = elemId, Body = body, Subclass = 0 };
-                    ExtractR25Body(rec);
+                    int elemBasePos = ExtractR25Header(rec);
 
                     BlockParser.ExtractBlockStrings(chunk, bodyStart, bodyEnd, elemId, state.ElemStrings);
+                    var stored = source?.StoredBlock(segment, bodyStart, body.Length);
+                    if (stored is { } block) rec.RetainBodyInScratch(block);
+                    // Wide scene elements use the schema walk. Only occasional lookups (e.g. family
+                    // captions) need the legacy references. This layout keeps its partition bodies.
+                    if (stored != null && fieldStore != null && !state.KeepExportProvenance
+                        && state.ReadSourceSceneGeometry && state.WideSchema != null && !state.R22View)
+                        rec.DeferR25References(fieldStore, elemBasePos);
+                    else if (ReadR25References(body.Span, elemId, elemBasePos) is { } references)
+                    {
+                        rec.EditFields().References = references;
+                        if (fieldStore != null) rec.ArchiveFields(fieldStore);
+                    }
                     state.Records[elemId] = rec;
-                    if (source?.StoredBlock(segment, pos + 16, body.Length) is { } stored)
-                        rec.RetainBodyInScratch(stored);
-                    if (fieldStore != null) rec.ArchiveFields(fieldStore);
                 }
                 pos = next;
                 continue;
@@ -197,10 +206,10 @@ internal static class RecordParser
     /// Body format: series of [TfClassId:u16][version:u32][fields...] sections.
     /// 0x02EF = Element base class marker: [0x02EF][ver=1][selfId:4][0:4][FFFFFFFF FFFFFFFF FFFFFFFF]
     /// then [assocLevelId:4][0:4][famId:4][0:4] etc. (8-byte element refs)</summary>
-    private static void ExtractR25Body(ElementRecord rec)
+    private static int ExtractR25Header(ElementRecord rec)
     {
         var body = rec.Body.Span;
-        if (body.Length < 4) return;
+        if (body.Length < 4) return -1;
 
         ushort topClassId = BitConverter.ToUInt16(body.Slice(0));
         rec.Subclass = topClassId; // Store top-level Tf classId as subclass for classification
@@ -221,45 +230,6 @@ internal static class RecordParser
                     if (selfId == rec.ElemId || ElementIdEncoding.IsSupported(selfId))
                     { elemBasePos = i; break; }
                 }
-            }
-        }
-
-        if (elemBasePos >= 0)
-        {
-            // [0x02EF:2][ver:4][selfId:4][pad:4] = 14 bytes header
-            // Then: [FFFFFFFF:4][FFFFFFFF:4][FFFFFFFF:4] (3 null refs) = 12 bytes
-            // Then: element references as [id:4][pad:4] pairs
-            int off = elemBasePos + 14; // past marker + ver + selfId + pad
-
-            if (off + 12 <= body.Length)
-            {
-                off += 12;
-
-                // Next fields are 8-byte element references
-                // [assocLevelId:4][0:4] [famId:4][0:4] ...
-                for (int r = 0; r < 8 && off + 8 <= body.Length; r++)
-                {
-                    uint refId = BitConverter.ToUInt32(body.Slice(off));
-                    uint pad = BitConverter.ToUInt32(body.Slice(off + 4));
-                    if (ElementIdEncoding.IsSupported(refId) && refId != 0xFFFFFFFF && pad == 0 && refId != rec.ElemId)
-                    {
-                        if (!rec.References.Contains(refId))
-                            rec.EditFields().References.Add(refId);
-                    }
-                    off += 8;
-                }
-            }
-        }
-
-        // R25 uses [elemId:u32][zero:u32], with FFFFFFFF FFFFFFFF for null
-        for (int i = 0; i + 8 <= body.Length; i += 2)
-        {
-            uint refId = BitConverter.ToUInt32(body.Slice(i));
-            uint pad = BitConverter.ToUInt32(body.Slice(i + 4));
-            if (ElementIdEncoding.IsSupported(refId) && pad == 0 && refId != rec.ElemId && refId != 0xFFFFFFFF)
-            {
-                if (!rec.References.Contains(refId))
-                    rec.EditFields().References.Add(refId);
             }
         }
 
@@ -292,6 +262,31 @@ internal static class RecordParser
         // A record body has no anonymous bounding-box field that can be identified by
         // scanning for six doubles. Geometry bounds are decoded from the named
         // GRep.m_bBox / GRep.m_tightbBox schema fields instead.
+        return elemBasePos;
+    }
+
+    internal static List<uint>? ReadR25References(ReadOnlySpan<byte> body, uint elemId, int elemBasePos)
+    {
+        List<uint>? references = null;
+        // The eight leading references after the element header and three null IDs take
+        // precedence over earlier matches in the full, two-byte-aligned scan.
+        if (elemBasePos >= 0)
+        {
+            int start = elemBasePos + 14 + 12;
+            for (int i = start; i < start + 8 * 8 && i + 8 <= body.Length; i += 8)
+                AddReference(body[i..], elemId, ref references);
+        }
+        for (int i = 0; i + 8 <= body.Length; i += 2)
+            AddReference(body[i..], elemId, ref references);
+        return references;
+
+        static void AddReference(ReadOnlySpan<byte> pair, uint owner, ref List<uint>? result)
+        {
+            uint id = BitConverter.ToUInt32(pair);
+            if (!ElementIdEncoding.IsSupported(id) || id == owner || BitConverter.ToUInt32(pair[4..]) != 0) return;
+            result ??= [];
+            if (!result.Contains(id)) result.Add(id);
+        }
     }
 
     public static void ExtractReferences(ElementRecord rec)

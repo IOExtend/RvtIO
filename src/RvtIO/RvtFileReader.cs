@@ -1155,24 +1155,26 @@ public partial class RvtFileReader
         var buildClock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
         if (elementJobs > 0) progress?.Report(new("build-model", 0, elementJobs));
 
+        void ArchiveBuiltElement(Element element)
+        {
+            long geometryStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
+            archiveGeometry?.Invoke(element);
+            long parameterStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
+            if (archivedParameterReferences != null)
+                CollectParameterReferences(state, element, archivedParameterReferences);
+            archiveParameters?.Invoke(element);
+            if (traceBuild)
+            {
+                geometryArchiveTicks += parameterStart - geometryStart;
+                parameterArchiveTicks += Stopwatch.GetTimestamp() - parameterStart;
+            }
+        }
+
         void ArchiveBuiltElements(List<Element> elements, ref int archived)
         {
             if (archiveGeometry != null || archiveParameters != null)
                 while (archived < elements.Count)
-                {
-                    var element = elements[archived++];
-                    long geometryStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
-                    archiveGeometry?.Invoke(element);
-                    long parameterStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
-                    if (archivedParameterReferences != null)
-                        CollectParameterReferences(state, element, archivedParameterReferences);
-                    archiveParameters?.Invoke(element);
-                    if (traceBuild)
-                    {
-                        geometryArchiveTicks += parameterStart - geometryStart;
-                        parameterArchiveTicks += Stopwatch.GetTimestamp() - parameterStart;
-                    }
-                }
+                    ArchiveBuiltElement(elements[archived++]);
         }
 
         void ReportElementBuilt()
@@ -1203,11 +1205,22 @@ public partial class RvtFileReader
         var tableTiming = traceBuild && onElementBuilt != null ? new ElementBuilder.TableElementTiming() : null;
         long tableStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
         var tableEntries = state.ElemTable.Where(x => familyContent?.ContainsKey(x.Key) != true).OrderBy(x => x.Key).ToArray();
-        BuildOrderedElements(tableEntries.Length, rvtInfo.Elements, (index, parameterIds) =>
+        if (state.ReadSourceSceneGeometry && state.WideSchema != null && state.GrepBlocks.SceneMeshFactsOnly)
         {
-            var entry = tableEntries[index];
-            return ElementBuilder.CreateElemTableElement(entry.Key, entry.Value, state, parameterIds, tableTiming);
-        }, onElementBuilt);
+            var elements = BuildSourceSceneTable(tableEntries, state, tableTiming, element =>
+            {
+                ArchiveBuiltElement(element);
+                ReportElementBuilt();
+            });
+            rvtInfo.Elements.AddRange(elements);
+            archivedElements = rvtInfo.Elements.Count;
+        }
+        else
+            BuildOrderedElements(tableEntries.Length, rvtInfo.Elements, (index, parameterIds) =>
+            {
+                var entry = tableEntries[index];
+                return ElementBuilder.CreateElemTableElement(entry.Key, entry.Value, state, parameterIds, tableTiming);
+            }, onElementBuilt);
         LogPhase("Elements built");
         long discoveredStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
         if (tableTiming is { Count: > 0 } timing)
@@ -1495,6 +1508,50 @@ public partial class RvtFileReader
     }
 
     // Indexes keep the hot loop non-generic for browser AOT.
+    // A source block can be too large for the replay archive. Build direct placements
+    // while the symbol's local faces are still available, then release those faces
+    // before starting another symbol. The document keeps its original table order.
+    internal static Element[] BuildSourceSceneTable(KeyValuePair<uint, uint>[] entries, ParsingState state,
+        ElementBuilder.TableElementTiming? timing, Action<Element> archive)
+    {
+        var placements = new Dictionary<uint, List<int>>();
+        for (int index = 0; index < entries.Length; index++)
+        {
+            if (state.GrepBlocks.PlacementOf(entries[index].Key) is not { FaceCount: 0, Instances.Count: 1 } block)
+                continue;
+            var instance = block.Instances[0];
+            if (instance.SymbolElemId <= 0 || instance.Transform.Length < 12 || ElementBuilder.IsRescaledPlacement(instance.Transform))
+                continue;
+            uint id = (uint)instance.SymbolElemId;
+            if (state.GrepBlocks.PlacementOf(id) is not { FaceCount: > 0, Instances.Count: 0 }) continue;
+            if (!placements.TryGetValue(id, out var group)) placements.Add(id, group = []);
+            group.Add(index);
+        }
+
+        var result = new Element[entries.Length];
+        var parameterIds = new HashSet<int>();
+        Element Build(int index, GeometryData? local = null)
+        {
+            var entry = entries[index];
+            return result[index] = ElementBuilder.CreateElemTableElement(entry.Key, entry.Value, state, parameterIds, timing, local);
+        }
+
+        for (int index = 0; index < entries.Length; index++)
+        {
+            if (!placements.TryGetValue(entries[index].Key, out var group)) continue;
+            var symbol = Build(index);
+            // Archiving replaces the face and mesh-node lists. Keep the originals
+            // only for this group, including any shared-corner lookup on the copy.
+            var local = symbol.Geometry?.ShallowCopy();
+            archive(symbol);
+            foreach (int placement in group) archive(Build(placement, local));
+        }
+        // Includes placements whose symbols were not in this table.
+        for (int index = 0; index < entries.Length; index++)
+            if (result[index] == null) archive(Build(index));
+        return result;
+    }
+
     private static void BuildOrderedElements(int count, List<Element> output,
         Func<int, HashSet<int>, Element> build, Action? onElementBuilt = null)
     {

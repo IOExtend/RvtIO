@@ -13,6 +13,8 @@ internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
     private Page current = new();
     private Slice last;
     private ElementRecord.ParsedFields? lastFields;
+    private ElementRecord? lastR25Record;
+    private IReadOnlyList<uint> lastR25References = [];
 
     internal sealed class Page
     {
@@ -54,6 +56,18 @@ internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
         current = new Page();
         output.SetLength(0);
         if (output.Capacity > 2 * PageBytes) output.Capacity = PageBytes;
+    }
+
+    // Keep just the last result for consecutive Count and enumeration on the same record.
+    internal IReadOnlyList<uint> ReadR25References(ElementRecord record, int elemBasePos)
+    {
+        lock (readLock)
+        {
+            if (ReferenceEquals(record, lastR25Record)) return lastR25References;
+            lastR25References = RecordParser.ReadR25References(record.Body.Span, record.ElemId, elemBasePos) ?? [];
+            lastR25Record = record;
+            return lastR25References;
+        }
     }
 
     internal ElementRecord.ParsedFields Read(Slice slice)
