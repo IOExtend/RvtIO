@@ -338,7 +338,9 @@ public partial class RvtFileReader
         {
             bool archive = state.ReadSourceSceneGeometry || Environment.GetEnvironmentVariable("RVTIO_GEOMETRY_REPLAY_ARCHIVE") == "1";
             if (archive || state.FineCircularEdges || state.KeepSurfaces)
-                state.GrepBlocks = new(archive ? new GeometryReplayArchive(geometryBacking, largeSourceRecords: state.ReadSourceSceneGeometry) : null,
+                state.GrepBlocks = new(archive ? new GeometryReplayArchive(geometryBacking,
+                    largeSourceRecords: state.ReadSourceSceneGeometry,
+                    sceneMeshFactsOnly: _options.SceneOnly && _options.ArchiveSceneGeometry != null) : null,
                     state.FineCircularEdges, state.KeepSurfaces);
         }
         state.GrepBlocks.RecordProjectReferences = projectElementsOnly && elemTableIsExact && wideSchema is null;

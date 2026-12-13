@@ -2,7 +2,8 @@ using RvtIO.Parsing;
 
 namespace RvtIO.Internal;
 
-internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, bool largeSourceRecords = false)
+internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, bool largeSourceRecords = false,
+    bool sceneMeshFactsOnly = false)
 {
     private const int RecordLimit = 4 * 1024 * 1024;
     private const int LargeRecordLimit = 16 * 1024 * 1024;
@@ -22,7 +23,7 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
             if (bytes == ArchiveLimit) return null;
             buffer.Clear();
             buffer.Limit = (int)Math.Min(largeSourceRecords ? LargeRecordLimit : RecordLimit, ArchiveLimit - bytes);
-            codec ??= new BrowserGRepWire(writer: new BinaryWriter(buffer));
+            codec ??= new BrowserGRepWire(writer: new BinaryWriter(buffer), sceneMeshFactsOnly: sceneMeshFactsOnly);
             try
             {
                 if (!codec.TryWriteArchive(geometry, allowDeferredRootQuantities, out var profiles, out var surfaces))

@@ -101,6 +101,70 @@ public class GeometryReplayArchiveTests
     }
 
     [Fact]
+    public void SceneReplayKeepsMeshNodeFactsAndPolygonsWithoutHoldingAnalyticSurfaces()
+    {
+        var curved = new BrFace
+        {
+            Marker = 7, SurfaceKind = SurfaceKind.Revolved, Loops = [],
+            Revolved = new()
+            {
+                Origin = [0, 0, 0], Axis = [0, 0, 1], U0 = 0, V0 = 0,
+                ProfileAt = u => [u, 1, 0], GeEnvelope = [0, 1, 0, Math.PI],
+            },
+        };
+        var flat = new BrFace { Marker = 8, SurfaceKind = SurfaceKind.Plane, Loops = [] };
+        var polygon = new GRepFace { Vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]] };
+        var source = new GRepData
+        {
+            Faces = [polygon, polygon],
+            InactiveFaces = [polygon],
+            NodeMeasures = [new MeshNodeMeasure(10, 12, -5)],
+            MeshNodes =
+            [
+                new(10, 2, [curved, flat], 1, [1, 2, 3]) { SourceMeasures = (12, 5), Style = 13, RenderStyleId = 17 },
+                new(11, 3, [flat], 2) { Ghost = true },
+            ],
+        };
+
+        GeometryReplayArchive.Record held;
+        using (var scratch = new MemoryStream())
+        {
+            var backing = new PartitionChunks.Backing(scratch);
+            var scene = new GeometryReplayArchive(backing, sceneMeshFactsOnly: true);
+            var record = Assert.IsType<GeometryReplayArchive.Record>(scene.TryWrite(source));
+            Assert.Null(record.Profiles);
+            held = scene.Hold(record);
+            // The full archive still has the original evaluator, even after the scene write.
+            var full = new GeometryReplayArchive(backing);
+            var original = Assert.IsType<GeometryReplayArchive.Record>(full.TryWrite(source));
+            Assert.True(record.Chunk.Length < original.Chunk.Length);
+            Assert.Same(curved, source.MeshNodes[0].Faces[0]);
+            Assert.Same(curved.Revolved.ProfileAt, full.Read(original).MeshNodes![0].Faces[0].Revolved!.ProfileAt);
+        }
+
+        var replay = GeometryReplayArchive.ReadHeld(held);
+        Assert.Equal(2, replay.Faces.Count);
+        Assert.Same(replay.Faces[0], replay.Faces[1]);
+        Assert.Equal(polygon.Vertices, replay.Faces[0].Vertices);
+        Assert.Same(replay.Faces[0], Assert.Single(replay.InactiveFaces!));
+        Assert.Equal(new MeshNodeMeasure(10, 12, -5), Assert.Single(replay.NodeMeasures!));
+        var node = replay.MeshNodes![0];
+        Assert.Same(node.Faces[1], replay.MeshNodes[1].Faces[0]);
+        Assert.Equal((2L, 13, 17), (node.NodeOrder, node.Style, node.RenderStyleId));
+        Assert.Equal(source.MeshNodes[0].Placement, node.Placement);
+        Assert.True(replay.MeshNodes[1].Ghost);
+        var body = new Model.GeometryData { MeshNodes = replay.MeshNodes };
+        body.KeepSceneMeshNodeFacts();
+        Assert.Equal(2, body.MeshNodeCount);
+        Assert.True(body.HasCurvedFace([10]));
+        Assert.False(body.HasCurvedFace([11]));
+        Assert.True(body.TryGetMeshNodeMeasures(10, [8, 7], out var measures));
+        Assert.Equal((12.0, 5.0), measures);
+        Assert.False(body.TryGetMeshNodeMeasures(10, [7], out _));
+        Assert.False(body.TryGetMeshNodeMeasures(11, [8], out _));
+    }
+
+    [Fact]
     public void OnlyReplayableSourceRecordsCanOmitBodiesWithLocalEvaluators()
     {
         var surface = new BrFace

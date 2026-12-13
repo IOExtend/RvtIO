@@ -565,6 +565,10 @@ internal sealed partial class BrowserGRepWire
     {
         Writer.Write(value.Marker);
         Writer.Write((int)value.SurfaceKind);
+        // GeometryData.KeepSceneMeshNodeFacts uses only the marker and curvature.
+        // Write the remaining fields as empty after WriteRef has tracked the original
+        // face. The scene renders the separate GRepFace polygons.
+        if (_sceneMeshFactsOnly) value = EmptyMeshDetails;
         Writer.Write(value.OrientToSurface);
         Writer.Write(value.Flipped);
         WriteDoubles(value.Envelope);
