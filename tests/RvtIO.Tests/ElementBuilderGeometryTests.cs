@@ -319,6 +319,50 @@ public class ElementBuilderGeometryTests
         Assert.Single(source.ViewFacingLines!);
     }
 
+    [Theory]
+    [InlineData(0x00008204u, 0x00088204u, false)]
+    [InlineData(0x00088204u, 0x00008204u, false)]
+    [InlineData(0x00008204u, 0x00088204u, true)]
+    [InlineData(0x00088204u, 0x00008204u, true)]
+    public void OfTwoFacesWithOneOutline_TheFaceTheSolidStillHasIsKept(uint firstFlags, uint secondFlags, bool envelopeOnly)
+    {
+        List<double[]> outline = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
+        GRepFace Face(uint flags) => envelopeOnly
+            ? new() { XVector = [1, 0, 0], YVector = [0, 1, 0], Envelope = [0, 0, 1, 1], GInfoFlags = flags }
+            : new() { XVector = [0, 0, 1], Vertices = outline, GInfoFlags = flags };
+        var grep = new GRepData { BoundingBox = [0, 0, 0, 1, 1, 0], Faces = [Face(firstFlags), Face(secondFlags)] };
+
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(grep)!.Faces);
+
+        Assert.False(face.Retired);
+    }
+
+    // A curtain wall keeps an unfilled box where its body was, which no view draws.
+    [Fact]
+    public void AnUnfilledCopyDoesNotTakeThePlaceOfAnEarlierFace()
+    {
+        List<double[]> outline = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
+        GRepFace Face(uint flags) => new() { XVector = [0, 0, 1], Vertices = outline, GInfoFlags = flags };
+        var grep = new GRepData { BoundingBox = [0, 0, 0, 1, 1, 0], Faces = [Face(0x00008204), Face(0x000880E4)] };
+
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(grep)!.Faces);
+
+        Assert.True(face.Retired);
+    }
+
+    [Fact]
+    public void ACutCopyOfAnEarlierFaceIsStillAnEarlierFace()
+    {
+        var source = new GeometryData
+        {
+            Faces = [new GeoFace { OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], GInfoFlags = 0x00008204 }],
+        };
+
+        var clipped = ElementBuilder.ClipGeometryToBounds(source, [-5, -5, -5, 5, 5, 5])!;
+
+        Assert.True(Assert.Single(clipped.Faces).PlacedFromRetired);
+    }
+
     [Fact]
     public void BuildGeometryData_GivesTheResultItsOwnViewFacingLines()
     {

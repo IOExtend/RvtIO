@@ -346,6 +346,15 @@ API between minor releases.
 
 ### Fixed
 
+- Stop drawing faces of an earlier state of a solid, which a file keeps beside the current ones, also where an instance
+  places them. Where a filled current face has the outline of an earlier one, the current one takes its place.
+- Draw a thin ring face with its hole when a chord of the outer circle leaves a point of the inner one outside: it was
+  drawn as two full discs. A loop the file walks as a hole is one, and that point is moved onto the outline; the loop as
+  read stays as it was.
+- Cut curved faces whose trim loops did not triangulate, which were drawn as their whole surface without its holes and
+  notches. Such loops are cut again with their points rounded, which only chooses the triangles, so two reads of one
+  loop give the same ones. The families whose type shapes changed were compared with their types exported from
+  Revit 2022.
 - Keep a section, elevation or 3D view of a sheet from erasing the view it reaches onto, such as a column detail over
   an uncropped plan. The white with which it hides its own lines removed parts of the earlier view. Such a view is now
   written as a transparency group that darkens the page, while its cut regions, solid fills and text backgrounds still

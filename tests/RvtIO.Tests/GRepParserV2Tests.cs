@@ -678,6 +678,100 @@ public class GRepParserV2Tests
                 candidate[0] == point[0] && candidate[1] == point[1]);
     }
 
+    // A straight side of a trim loop comes with the rounding noise of its points. Once everything else is cut off, only
+    // slivers along it are left, and their centroid in double arithmetic can round to outside them.
+    [Fact]
+    public void ASideReadWithRoundingNoiseStillTriangulates()
+    {
+        const double top = 0.5342079604919, noise = 1e-15;
+        List<double[]> ring = [[0, 0], [1, 0], [1, top], [0.9, top + 6 * noise], [0.8, top + 6 * noise], [0.7, top + 5 * noise], [0, top]];
+
+        var triangles = GRepParserV2.TriangulateTrimRings([ring]);
+
+        Assert.NotNull(triangles);
+        Assert.Equal(top, triangles.Sum(triangle => Math.Abs(triangle.Select((point, index) =>
+        {
+            var next = triangle[(index + 1) % triangle.Count];
+            return point[0] * next[1] - next[0] * point[1];
+        }).Sum()) / 2), 9);
+        // rounding only chooses the triangles: their corners are the points as read
+        Assert.All(triangles.SelectMany(triangle => triangle),
+            corner => Assert.Contains(ring, read => read[0] == corner[0] && read[1] == corner[1]));
+    }
+
+    [Fact]
+    public void ALoopThinnerThanTheRoundingDoesNotFailTheOthers()
+    {
+        const double top = 0.5342079604919, noise = 1e-15;
+        // the first loop does not cut as it is read, so both are rounded, and the second has no area left then
+        var triangles = GRepParserV2.TriangulateTrimRegions(
+        [
+            [[0, 0], [1, 0], [1, top], [0.9, top], [0.8, top], [0.7, top + noise], [0, top]],
+            [[2, 0], [3, 0], [2.5, 1e-12]],
+        ]);
+
+        Assert.NotNull(triangles);
+    }
+
+    // Two reads of one loop, a loaded family's and its instance's, differ by rounding noise: their triangles must not, or
+    // the faces of the instance are not found among those of the family.
+    [Fact]
+    public void TwoReadsOfALoopThatDifferByRoundingNoiseAreCutAlike()
+    {
+        const double top = 0.5342079604919, noise = 1e-15;
+        static string Cut(params double[] lifts)
+        {
+            List<double[]> ring = [[0, 0], [1, 0], [1, top], [0.9, top + lifts[0] * noise], [0.8, top + lifts[1] * noise],
+                [0.7, top + lifts[2] * noise], [0, top]];
+            return Written(GRepParserV2.TriangulateTrimRings([ring]));
+        }
+
+        // none of these cuts as it is read
+        Assert.Equal(Cut(0, 0, 1), Cut(0, 1, 0));
+        Assert.Equal(Cut(0, 0, 1), Cut(4, 0, 3));
+    }
+
+    // One loop of a face that does not cut as it is read sends the whole face onto the lattice: its other loops cut as they
+    // are read, but into triangles that the rounding noise chooses.
+    [Fact]
+    public void TheOtherLoopsOfSuchAFaceAreCutAlikeToo()
+    {
+        const double top = 0.5342079604919, noise = 1e-15;
+        static List<double[]> Loop(double x, params double[] lifts) => [[x, 0], [x + 1, 0], [x + 1, top],
+            [x + 0.9, top + lifts[0] * noise], [x + 0.8, top + lifts[1] * noise], [x + 0.7, top + lifts[2] * noise], [x, top]];
+
+        Assert.Equal(
+            Written(GRepParserV2.TriangulateTrimRegions([Loop(2, 0, 0, 1), Loop(0, 0, 0, 0)])),
+            Written(GRepParserV2.TriangulateTrimRegions([Loop(2, 0, 1, 0), Loop(0, -2, -2, -2)])));
+    }
+
+    private static string Written(List<List<double[]>>? triangles)
+    {
+        Assert.NotNull(triangles);
+        return string.Join(" | ", triangles.Select(triangle => string.Join(" ", triangle.Select(point =>
+            FormattableString.Invariant($"{point[0]:0.######},{point[1]:0.######}")))).Order(StringComparer.Ordinal));
+    }
+
+    // A square with a triangular hole whose points line up with its corners once the hole is joined to it. With the
+    // first hole an ear gets a far vertex on its edge; with the second, what is left at the end lies on one line.
+    [Theory]
+    [InlineData(4, 35)]
+    [InlineData(5, 34.5)]
+    public void ALoopWithPointsOnOneLineStillTriangulates(double holeRight, double area)
+    {
+        List<double[]> outer = [[0, 0], [6, 0], [6, 6], [0, 6]];
+        List<double[]> hole = [[2, 4], [2, 5], [holeRight, 4]];
+
+        var triangles = GRepParserV2.TriangulateTrimRings([outer, hole]);
+
+        Assert.NotNull(triangles);
+        Assert.Equal(area, triangles.Sum(triangle => Math.Abs(triangle.Select((point, index) =>
+        {
+            var next = triangle[(index + 1) % triangle.Count];
+            return point[0] * next[1] - next[0] * point[1];
+        }).Sum()) / 2), 9);
+    }
+
     [Fact]
     public void TrimTriangulation_KeepsTheTrianglesAndOrderOfTheExhaustiveSearch()
     {
@@ -858,6 +952,137 @@ public class GRepParserV2Tests
         Assert.Contains(regions, region => ReferenceEquals(region.Outer, disjoint)
             && region.Holes.Count == 0);
     }
+
+    [Fact]
+    public void ARingWalkedAsAHoleIsOneThroughRoundingNoiseAndKeepsItsOwnPoints()
+    {
+        List<double[]> outer = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]];
+        List<double[]> inner = [[1, 1, 1e-15], [1, 9, 1e-15], [10.01, 5, 1e-15]];
+
+        var region = Assert.Single(GRepParserV2.ClassifyCoplanarRings([outer, inner],
+            againstFileWalk: new HashSet<List<double[]>>(ReferenceEqualityComparer.Instance)));
+
+        Assert.Contains(Assert.Single(region.Holes), point => point[0] == 10 && point[1] == 5);
+        // the loop as read is also the face's source loop
+        Assert.Contains(inner, point => point[0] == 10.01);
+    }
+
+    // One planar face in the plane z = 0 with two loops: a square walked as the file walks an outer boundary, and a triangle
+    // whose corner (1.01, 0) lies outside the square, as a chord of a circle nearly touching it can leave a point of the other
+    // circle. The first edge of the inner loop names the face on its second side, so it is stored against the walk.
+    private static GRepData ParseFaceWithNearlyTouchingLoop(bool innerWalkedAsHole)
+    {
+        var parser = typeof(GRepParserV2);
+        var curType = parser.GetNestedType("Cur", BindingFlags.NonPublic)!;
+        var edgeType = parser.GetNestedType("EdgeRec", BindingFlags.NonPublic)!;
+        var uvType = parser.GetNestedType("EdgeUV", BindingFlags.NonPublic)!;
+        var surfType = parser.GetNestedType("SurfaceRec", BindingFlags.NonPublic)!;
+        var surfKindType = parser.GetNestedType("SurfKind", BindingFlags.NonPublic)!;
+        var loopType = parser.GetNestedType("SpaceEdgeLoopRec", BindingFlags.NonPublic)!;
+
+        object cur = Activator.CreateInstance(curType, nonPublic: true)!;
+        void Set(object target, string field, object? value) =>
+            target.GetType().GetField(field, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(target, value);
+        T Get<T>(string field) => (T)curType.GetField(field, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(cur)!;
+
+        var surface = Activator.CreateInstance(surfType)!;
+        Set(surface, "Kind", Enum.Parse(surfKindType, "Plane"));
+        Set(surface, "O", new[] { 0.0, 0, 0 });
+        Set(surface, "X", new[] { 1.0, 0, 0 });
+        Set(surface, "Y", new[] { 0.0, 1, 0 });
+        Set(surface, "Z", new[] { 0.0, 0, 1 });
+        Set(surface, "Env", new[] { -1.0, -1.0, 1.0, 1.0 });
+
+        var edges = (System.Collections.IList)curType.GetField("Edges")!.GetValue(cur)!;
+        // An edge of face 10 takes its points in the order it stores them, on the side that names the face.
+        void AddEdge(uint handle, bool secondSide, uint next, uint prev, params (double U, double V)[] points)
+        {
+            object Uv((double U, double V) point)
+            {
+                object uv = Activator.CreateInstance(uvType)!;
+                Set(uv, secondSide ? "UB" : "UA", point.U);
+                Set(uv, secondSide ? "VB" : "VA", point.V);
+                return uv;
+            }
+
+            object edge = Activator.CreateInstance(edgeType)!;
+            Set(edge, "Handle", handle);
+            Set(edge, secondSide ? "FaceB" : "FaceA", 10u);
+            Set(edge, secondSide ? "FaceA" : "FaceB", 20u);
+            Set(edge, secondSide ? "NextB" : "NextA", next);
+            Set(edge, secondSide ? "PrevB" : "PrevA", prev);
+            Set(edge, "Flags", (byte)6);
+            Set(edge, "HasEndpoints", true);
+            Set(edge, "Start", Uv(points[0]));
+            Set(edge, "EndP", Uv(points[^1]));
+            var interior = (System.Collections.IList)edgeType.GetField("Interior")!.GetValue(edge)!;
+            foreach (var point in points[1..^1]) interior.Add(Uv(point));
+            edges.Add(edge);
+        }
+
+        AddEdge(201, false, 202, 101, (-1, -1), (1, -1), (1, 1));
+        AddEdge(202, false, 101, 201, (1, 1), (-1, 1), (-1, -1));
+        (double, double) right = (1.01, 0), low = (-0.9, -0.9), high = (-0.9, 0.9);
+        if (innerWalkedAsHole)
+        {
+            AddEdge(203, true, 204, 102, low, right);
+            AddEdge(204, false, 102, 203, low, high, right);
+        }
+        else
+        {
+            AddEdge(203, true, 204, 102, low, high, right);
+            AddEdge(204, false, 102, 203, low, right);
+        }
+
+        Set(cur, "RootTightBoundingBox", new[] { -1.02, -1.02, 0.0, 1.02, 1.02, 0.0 });
+        Get<List<(ushort Cls, int V)>>("Queue").AddRange([(1976, 3), (2092, 7), (1589, 10), (1254, 101), (1254, 102)]);
+        Get<List<(int ParentQueueIndex, string Field)>>("QueueLinks").AddRange(
+            [(-1, "m_subNodes"), (-1, "m_subNodes"), (1, "m_pFaces"), (2, "m_pFirstLoop"), (3, "m_nextLoop")]);
+        var ginfo = Get<Dictionary<int, (int, int, int, uint)>>("ObjectGInfo");
+        ginfo[3] = (0, 0, -1, 0x00088004u);
+        ginfo[7] = (0, 0, -1, 0x0008C004u);
+        ginfo[10] = (0, 0, -1, 0x00088204u);
+        Get<List<uint>>("FaceOrder").Add(10u);
+        ((System.Collections.IDictionary)curType.GetField("DirectSurfaceByFace")!.GetValue(cur)!).Add(10u, surface);
+        Get<Dictionary<uint, bool>>("FaceHasFirstLoop")[10] = true;
+        Get<HashSet<int>>("LastLoops").Add(4);
+        var loops = (System.Collections.IDictionary)curType.GetField("SpaceEdgeLoops")!.GetValue(cur)!;
+        foreach (var (index, next, prev) in new (int, uint, uint)[] { (3, 201, 202), (4, 203, 204) })
+        {
+            object loop = Activator.CreateInstance(loopType, nonPublic: true)!;
+            Set(loop, "Face", 10u);
+            Set(loop, "Next", next);
+            Set(loop, "Prev", prev);
+            loops.Add(index, loop);
+        }
+
+        var build = parser.GetMethod("BuildGeometry", BindingFlags.Static | BindingFlags.NonPublic)!;
+        return Assert.IsType<GRepData>(build.Invoke(null, [cur, false, false, false, false, Enum.ToObject(parser.GetNestedType("BodyMeasure", BindingFlags.NonPublic)!, 0)]));
+    }
+
+    [Fact]
+    public void ALoopTheFileWalksAsAHoleIsOneEvenWithAPointOutsideTheOuterPolygon()
+    {
+        var face = Assert.Single(ParseFaceWithNearlyTouchingLoop(innerWalkedAsHole: true).Faces);
+
+        Assert.Equal(4, face.Vertices.Count);
+        Assert.Equal(3, Assert.Single(face.InnerVertices!).Count);
+    }
+
+    // A hole that reaches over the boundary leaves the triangulation more area than the face has, and the face is refused.
+    [Fact]
+    public void AHoleWithAPointOutsideTheOuterPolygonIsKeptWithinItAndTheFaceIsDrawn()
+    {
+        var grep = ParseFaceWithNearlyTouchingLoop(innerWalkedAsHole: true);
+
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(grep)!.Faces);
+
+        Assert.True(RvtIO.Meshes.ElementMeshes.AppendFace(face, new RvtIO.Meshes.ElementMeshes.MeshBuilder(0)));
+    }
+
+    [Fact]
+    public void ALoopWalkedAsTheOuterOneWithAPointOutsideItStaysASeparateRegion() =>
+        Assert.Equal(2, ParseFaceWithNearlyTouchingLoop(innerWalkedAsHole: false).Faces.Count);
 
     [Fact]
     public void ExactClosedShell_RequiresEveryPolygonEdgeTwice()

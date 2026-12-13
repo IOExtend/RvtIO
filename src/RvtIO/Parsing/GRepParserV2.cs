@@ -749,7 +749,7 @@ internal static partial class GRepParserV2
     /// </summary>
     private static List<List<double[]>>? TryOrderLoopRings(Cur c, uint face, List<int> loopIndices,
         Dictionary<uint, EdgeRec?> edges, PlaneRec plane, List<(double[] A, double[] B)> allSegments,
-        HashSet<uint> loopEdges, List<StyledModelLine>? outline = null)
+        HashSet<uint> loopEdges, List<StyledModelLine>? outline = null, HashSet<List<double[]>>? againstFileWalk = null)
     {
         const double Tol = 1e-5 / 0.3048; // the OrderRingsW lattice
         static (long X, long Y, long Z) Key(double[] p) =>
@@ -763,12 +763,14 @@ internal static partial class GRepParserV2
             uint sentinel = (uint)c.Queue[index].V;
             uint previous = sentinel, current = loop.Next;
             int loopStart = allSegments.Count;
+            bool? firstForward = null;
             edgeEnds.Clear();
             while (current != sentinel)
             {
                 if (!edges.TryGetValue(current, out var edge) || edge == null || !used.Add(current)
                     || edge.FaceA == edge.FaceB || edge.FaceA != face && edge.FaceB != face) return null;
                 bool sideA = edge.FaceA == face;
+                firstForward ??= MeshCoedgeForward(edge, sideA);
                 if ((sideA ? edge.PrevA : edge.PrevB) != previous) return null;
                 int pointCount = edge.Interior.Count + 2;
                 int styleId = outline != null && c.ObjectGInfo.TryGetValue((int)current, out var info)
@@ -799,8 +801,10 @@ internal static partial class GRepParserV2
                 current = sideA ? edge.NextA : edge.NextB;
             }
             if (previous != loop.Prev) return null;
-            var ring = JoinLoopEdges(allSegments, loopStart, edgeEnds);
+            var ring = JoinLoopEdges(allSegments, loopStart, edgeEnds, out bool firstReversed);
             if (ring == null) return null;
+            // The ring is joined from its points alone, so it may run against the walk the file stores for the loop.
+            if (firstForward == firstReversed) againstFileWalk?.Add(ring);
             // Consecutive lattice vertices already differ, including across the closing side.
             // A triangle therefore has three distinct sides. A quad repeats a side only at a folded corner.
             if (ring.Count == 4 && (Key(ring[0]) == Key(ring[2]) || Key(ring[1]) == Key(ring[3]))) return null;
@@ -822,10 +826,11 @@ internal static partial class GRepParserV2
 
         // Points of one OrderRingsW lattice bin that follow each other collapse into one vertex; a
         // ring needs three.
-        static List<double[]>? JoinLoopEdges(List<(double[] A, double[] B)> segments, int start, List<int> ends)
+        static List<double[]>? JoinLoopEdges(List<(double[] A, double[] B)> segments, int start, List<int> ends, out bool firstReversed)
         {
             static double Distance(double[] a, double[] b) => Math.Sqrt((a[0] - b[0]) * (a[0] - b[0])
                 + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+            firstReversed = false;
             if (ends.Count == 0) return null;
             bool reverse = false;
             if (ends.Count > 1)
@@ -835,6 +840,7 @@ internal static partial class GRepParserV2
                 double Reach(double[] point) => Math.Min(Distance(point, nextStart), Distance(point, nextEnd));
                 reverse = Reach(segments[start].A) < Reach(segments[ends[0] - 1].B);
             }
+            firstReversed = reverse;
             var first = reverse ? segments[ends[0] - 1].B : segments[start].A;
             var ring = new List<double[]>(ends[^1] - start) { first };
             var lastKey = Key(first);
@@ -4116,9 +4122,12 @@ internal static partial class GRepParserV2
             // Planar face: map UVs -> world, order into a ring.
             var segs = new List<(double[] A, double[] B)>();
             List<List<double[]>>? loopRings = null;
+            HashSet<List<double[]>>? againstFileWalk = null;
             if (loopsByFace.TryGetValue(kv.Key, out var faceLoops))
             {
-                loopRings = TryOrderLoopRings(c, kv.Key, faceLoops, sourceEdgesByHandle, ToPlane(surf), segs, chainEdges);
+                againstFileWalk = new(ReferenceEqualityComparer.Instance);
+                loopRings = TryOrderLoopRings(c, kv.Key, faceLoops, sourceEdgesByHandle, ToPlane(surf), segs, chainEdges,
+                    againstFileWalk: againstFileWalk);
                 if (loopRings == null) segs.Clear(); else chainFaces.Add(kv.Key);
             }
             // The loop walk above records shared edges even for a filtered face. Its polygons
@@ -4160,7 +4169,8 @@ internal static partial class GRepParserV2
             // bound drops valid caps and merges otherwise independent solids.
             foreach (var region in ClassifyCoplanarRings(
                          rings.Select(candidate => candidate.Ring).ToList(),
-                         exactPredicates: c.ExactPlanarSpaceBoundary))
+                         exactPredicates: c.ExactPlanarSpaceBoundary,
+                         againstFileWalk: loopRings == null ? null : againstFileWalk))
                 AddFace(kv.Key, new GRepFace
                 {
                     Vertices = region.Outer,
@@ -6011,19 +6021,55 @@ internal static partial class GRepParserV2
         IReadOnlyList<List<double[]>> sourceRings, TrimWorkBudget? budget = null)
     {
         if (sourceRings.Count == 0) return null;
+        return CutTrimRegions([sourceRings], budget ?? TrimWorkBudget.ForVertices(sourceRings.Sum(ring => ring.Count)));
+    }
+
+    // The regions of one face. When one of them does not cut as it is read, all are cut again with their points on a lattice:
+    // two reads of one face (a loaded family's and its instance's) differ by rounding noise, which must not choose the
+    // triangles of any of them.
+    private static List<List<double[]>>? CutTrimRegions(
+        IReadOnlyList<IReadOnlyList<List<double[]>>> regions, TrimWorkBudget budget)
+    {
         try
         {
-            return TriangulateTrimRingsWithin(sourceRings,
-                budget ?? TrimWorkBudget.ForVertices(sourceRings.Sum(ring => ring.Count)));
+            if (CutEach(regions, region => TriangulateTrimRingsWithin(region, budget)) is { } asRead) return asRead;
+            // The lattice only chooses the triangles: their corners are the points as read.
+            var read = new Dictionary<(double, double), double[]>();
+            foreach (var point in regions.SelectMany(region => region).SelectMany(ring => ring))
+                read.TryAdd((Step(point[0]), Step(point[1])), point);
+            return CutEach(regions.Select(OnLattice).ToList(), region =>
+                    TriangulateTrimRingsWithin(region, Fresh(region), recover: true)
+                    // An ear whose edge carries a far vertex of the loop pinches the rest into no polygon.
+                    ?? TriangulateTrimRingsWithin(region, Fresh(region), recover: true, vertexOnEdgeBlocks: true))
+                ?.Select(triangle => triangle.Select(point => (double[])read[(point[0], point[1])].Clone()).ToList())
+                .ToList();
         }
         catch (TrimWorkExceeded)
         {
             return null;
         }
+
+        static List<List<double[]>>? CutEach(IReadOnlyList<IReadOnlyList<List<double[]>>> loops,
+            Func<IReadOnlyList<List<double[]>>, List<List<double[]>>?> cut)
+        {
+            var result = new List<List<double[]>>();
+            foreach (var region in loops)
+            {
+                if (cut(region) is not { } triangles) return null;
+                result.AddRange(triangles);
+            }
+            return result;
+        }
+        static TrimWorkBudget Fresh(IReadOnlyList<List<double[]>> region) =>
+            TrimWorkBudget.ForVertices(region.Sum(ring => ring.Count));
+        static IReadOnlyList<List<double[]>> OnLattice(IReadOnlyList<List<double[]>> region) => region
+            .Select(ring => ring.Select(point => new[] { Step(point[0]), Step(point[1]) }).ToList()).ToList();
+        static double Step(double value) => Math.Round(value * (1 << 30)) / (1 << 30);
     }
 
+    // With recover, slivers that the double arithmetic refuses are cut off, and what is left on one line ends the loop.
     private static List<List<double[]>>? TriangulateTrimRingsWithin(
-        IReadOnlyList<List<double[]>> sourceRings, TrimWorkBudget budget)
+        IReadOnlyList<List<double[]>> sourceRings, TrimWorkBudget budget, bool recover = false, bool vertexOnEdgeBlocks = false)
     {
         static bool Same(double[] first, double[] second) =>
             first[0] == second[0] && first[1] == second[1];
@@ -6111,7 +6157,8 @@ internal static partial class GRepParserV2
             .Where(ring => ring.Simplified.Count >= 3
                 && SignedArea(ring.Simplified) != 0)
             .OrderByDescending(ring => decimal.Abs(SignedArea(ring.Simplified))).ToList();
-        if (ringData.Count == 0) return null;
+        // on the lattice a loop can be left without area: it has no triangles, and the other loops still have theirs
+        if (ringData.Count == 0) return recover ? [] : null;
         var outerData = ringData[0];
         var outer = outerData.Simplified;
         if (SignedArea(outer) < 0)
@@ -6239,33 +6286,68 @@ internal static partial class GRepParserV2
             queued[lowest] = false;
             return lowest;
         }
-        bool IsEar(int index)
+        // The centroid times three against the boundary times three, in decimal: exact where (a + b + c) / 3 in double rounds
+        // out of a sliver.
+        bool CentroidInsideExactly(double[] a, double[] b, double[] c)
         {
-            tests[index]++;
+            decimal x = (decimal)a[0] + (decimal)b[0] + (decimal)c[0], y = (decimal)a[1] + (decimal)b[1] + (decimal)c[1];
+            bool inside = false;
+            foreach (var ring in allBoundaryRings)
+                for (int index = 0; index < ring.Count; index++)
+                {
+                    budget.Spend();
+                    double[] from = ring[index], to = ring[(index + 1) % ring.Count];
+                    decimal x1 = 3 * (decimal)from[0], y1 = 3 * (decimal)from[1], x2 = 3 * (decimal)to[0], y2 = 3 * (decimal)to[1];
+                    decimal side = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1);
+                    if (side == 0 && x >= Math.Min(x1, x2) && x <= Math.Max(x1, x2) && y >= Math.Min(y1, y2) && y <= Math.Max(y1, y2))
+                        return false;
+                    if (y1 > y != y2 > y && side > 0 == y2 > y1) inside = !inside;
+                }
+            return inside;
+        }
+        bool IsEar(int index, bool exact = false)
+        {
+            if (!exact) tests[index]++;
             int previousIndex = previousOf[index], nextIndex = nextOf[index];
             var previous = polygon[previousIndex];
             var current = polygon[index];
             var next = polygon[nextIndex];
             if (Orientation(previous, current, next) <= 0) return false;
+            bool Within(double[] first, double[] second, double[] point) =>
+                Orientation(first, second, point) is var side && (side > 0 || vertexOnEdgeBlocks && side == 0);
             int blocker = remaining.FirstInTriangle(previous, current, next,
                 pointIndex => pointIndex != index && pointIndex != previousIndex && pointIndex != nextIndex
-                    && Orientation(previous, current, polygon[pointIndex]) > 0
-                    && Orientation(current, next, polygon[pointIndex]) > 0
-                    && Orientation(next, previous, polygon[pointIndex]) > 0);
+                    && !(vertexOnEdgeBlocks && (Same(polygon[pointIndex], previous) || Same(polygon[pointIndex], current)
+                        || Same(polygon[pointIndex], next)))
+                    && Within(previous, current, polygon[pointIndex])
+                    && Within(current, next, polygon[pointIndex])
+                    && Within(next, previous, polygon[pointIndex]));
             if (blocker >= 0)
             {
-                (waiting[blocker] ??= new List<(int, int)>()).Add((index, tests[index]));
+                if (!exact) (waiting[blocker] ??= new List<(int, int)>()).Add((index, tests[index]));
                 return false;
             }
+            if (exact) return CentroidInsideExactly(previous, current, next);
             var centroid = new[] { (previous[0] + current[0] + next[0]) / 3,
                 (previous[1] + current[1] + next[1]) / 3 };
             return InsideRegion(centroid);
         }
-        // Each iteration removes one vertex or returns; the trim budget limits the search for ears.
+        // What is left on one line has no area: the loop is cut up, and there is no triangle to make of it.
+        bool NothingLeft()
+        {
+            for (int vertex = start, step = 0; step < count; vertex = nextOf[vertex], step++)
+                if (Orientation(polygon[previousOf[vertex]], polygon[vertex], polygon[nextOf[vertex]]) != 0) return false;
+            return true;
+        }
+        // Each iteration removes one vertex, stops or returns; the trim budget limits the search for ears.
         while (count > 3)
         {
             int ear;
             while ((ear = NextCandidate()) >= 0 && !IsEar(ear)) { }
+            // A straight side of a loop read with rounding noise leaves only slivers, which the test in double arithmetic refuses.
+            for (int vertex = start, step = 0; recover && ear < 0 && step < count; vertex = nextOf[vertex], step++)
+                if (IsEar(vertex, exact: true)) ear = vertex;
+            if (recover && ear < 0 && NothingLeft()) break;
             if (ear < 0) return null;
             int previousIndex = previousOf[ear], nextIndex = nextOf[ear];
             triangles.Add([(double[])polygon[previousIndex].Clone(), (double[])polygon[ear].Clone(),
@@ -6282,10 +6364,13 @@ internal static partial class GRepParserV2
                 foreach (var (vertex, test) in blocked)
                     if (!gone[vertex] && tests[vertex] == test) Retest(vertex);
         }
-        if (count != 3 || Orientation(polygon[start], polygon[nextOf[start]], polygon[nextOf[nextOf[start]]]) <= 0)
-            return null;
-        triangles.Add([(double[])polygon[start].Clone(), (double[])polygon[nextOf[start]].Clone(),
-            (double[])polygon[nextOf[nextOf[start]]].Clone()]);
+        if (!(recover && NothingLeft()))
+        {
+            if (count != 3 || Orientation(polygon[start], polygon[nextOf[start]], polygon[nextOf[nextOf[start]]]) <= 0)
+                return null;
+            triangles.Add([(double[])polygon[start].Clone(), (double[])polygon[nextOf[start]].Clone(),
+                (double[])polygon[nextOf[nextOf[start]]].Clone()]);
+        }
 
         // Ear clipping operates on the topologically equivalent ring with intermediate collinear UV
         // samples removed. A grid of the original samples finds those on each edge.
@@ -6433,7 +6518,7 @@ internal static partial class GRepParserV2
                 return depth;
             }
 
-            var result = new List<List<double[]>>();
+            var regions = new List<List<List<double[]>>>();
             for (int outer = 0; outer < rings.Count; outer++)
             {
                 int depth = Depth(outer);
@@ -6443,13 +6528,13 @@ internal static partial class GRepParserV2
                 region.AddRange(Enumerable.Range(0, rings.Count)
                     .Where(index => parent[index] == outer)
                     .Select(index => rings[index]));
-                var triangles = TriangulateTrimRings(region, budget);
-                if (triangles == null)
-                {
-                    outOfBudget = budget.Exhausted;
-                    return null;
-                }
-                result.AddRange(triangles);
+                regions.Add(region);
+            }
+            var result = CutTrimRegions(regions, budget);
+            if (result == null)
+            {
+                outOfBudget = budget.Exhausted;
+                return null;
             }
             return result.Count > 0 ? result : null;
         }
@@ -7323,7 +7408,8 @@ internal static partial class GRepParserV2
     }
 
     internal static List<(List<double[]> Outer, List<List<double[]>> Holes, double[] Normal)>
-        ClassifyCoplanarRings(IReadOnlyList<List<double[]>> sourceRings, bool exactPredicates = false)
+        ClassifyCoplanarRings(IReadOnlyList<List<double[]>> sourceRings, bool exactPredicates = false,
+            HashSet<List<double[]>>? againstFileWalk = null)
     {
         var rings = sourceRings.Where(ring => ring.Count >= 3)
             .Select(ring => (Ring: ring, Shape: NewellNormalArea(ring)))
@@ -7403,13 +7489,60 @@ internal static partial class GRepParserV2
             return true;
         }
 
+        // A file walks a hole the other way round than the boundary it is in. Such a ring lies in the outer one even where a
+        // chord of a circle nearly touching it leaves one of its points outside; the point farthest from the outer ring tells.
+        var reaching = new HashSet<(int Outer, int Hole)>();
+        bool WalkedAsHole(int outerAt, int innerAt)
+        {
+            var (outer, inner) = (rings[outerAt], rings[innerAt]);
+            if (againstFileWalk == null) return false;
+            double dot = 0;
+            for (int axis = 0; axis < 3; axis++) dot += outer.Shape.Normal[axis] * inner.Shape.Normal[axis];
+            if (againstFileWalk.Contains(outer.Ring) != againstFileWalk.Contains(inner.Ring)) dot = -dot;
+            if (dot >= 0 || !BoxesMeet(outer.Ring, inner.Ring)) return false;
+            var farthest = inner.Ring.MaxBy(point => Distance(point, NearestOnRing(outer.Ring, point)))!;
+            if (!StrictlyContains(outer.Ring, [farthest], exactPredicates)) return false;
+            reaching.Add((outerAt, innerAt));
+            return true;
+        }
+
+        // the two loops of one plane can differ across it by rounding noise
+        static bool BoxesMeet(List<double[]> first, List<double[]> second) => Enumerable.Range(0, 3).All(axis =>
+            first.Min(point => point[axis]) <= second.Max(point => point[axis]) + 1e-9
+            && second.Min(point => point[axis]) <= first.Max(point => point[axis]) + 1e-9);
+
+        static double Distance(double[] a, double[] b) =>
+            Math.Sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+
+        static double[] NearestOnRing(List<double[]> ring, double[] point)
+        {
+            var nearest = ring[0];
+            double best = double.PositiveInfinity;
+            for (int index = 0; index < ring.Count; index++)
+            {
+                double[] a = ring[index], b = ring[(index + 1) % ring.Count];
+                double along = 0, length = 0;
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    along += (point[axis] - a[axis]) * (b[axis] - a[axis]);
+                    length += (b[axis] - a[axis]) * (b[axis] - a[axis]);
+                }
+                double t = length == 0 ? 0 : Math.Clamp(along / length, 0, 1);
+                double[] candidate = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])];
+                double gap = Distance(point, candidate);
+                if (gap < best) (nearest, best) = (candidate, gap);
+            }
+            return nearest;
+        }
+
         var parent = Enumerable.Repeat(-1, rings.Count).ToArray();
         var depth = new int[rings.Count];
         for (int index = 1; index < rings.Count; index++)
         {
             parent[index] = Enumerable.Range(0, index)
                 .Where(candidate => rings[candidate].Shape.Area > rings[index].Shape.Area
-                    && StrictlyContains(rings[candidate].Ring, rings[index].Ring, exactPredicates))
+                    && (StrictlyContains(rings[candidate].Ring, rings[index].Ring, exactPredicates)
+                        || WalkedAsHole(candidate, index)))
                 .OrderBy(candidate => rings[candidate].Shape.Area)
                 .DefaultIfEmpty(-1).First();
             depth[index] = parent[index] < 0 ? 0 : depth[parent[index]] + 1;
@@ -7431,7 +7564,12 @@ internal static partial class GRepParserV2
                     double dot = holeNormal[0] * normal[0] + holeNormal[1] * normal[1]
                         + holeNormal[2] * normal[2];
                     if (dot > 0) hole.Reverse();
-                    return hole;
+                    // A hole cannot reach past its boundary: the chords of the outer circle do, so such a point lies on
+                    // them. The loop as read, which the face keeps as its source loop, keeps its points.
+                    return reaching.Contains((index, candidate))
+                        ? hole.Select(point => StrictlyContains(outer, [point], exactPredicates)
+                            ? point : NearestOnRing(outer, point)).ToList()
+                        : hole;
                 }).ToList();
             result.Add((outer, holes, normal));
         }
