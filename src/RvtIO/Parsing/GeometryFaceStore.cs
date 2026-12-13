@@ -15,6 +15,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
     private readonly MemoryStream output = new(PageBytes);
     private readonly object pageLock = new();
     private Page? cachedPage;
+    private Placement? cachedPlacement;
     private GeoFace[]? cachedFaces;
 
     internal void Archive(Element element)
@@ -65,11 +66,41 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         return new FaceList(this, pages.ToArray(), faces.Count);
     }
 
-    private GeoFace[] ReadPage(Page page)
+    // A direct placement only removes faces. With no cuts and the same count,
+    // every face still occupies its source slot, even across page boundaries.
+    internal static void ArchivePlacement(GeometryData body, IReadOnlyList<GeoFace> source, GRepInstance instance, double[]? bounds)
+    {
+        if (source is not FaceList { CanPlace: true } pages || pages.Count != body.Faces.Count) return;
+        var placement = new Placement((double[])instance.Transform.Clone(), instance.NodeOrder, (double[]?)bounds?.Clone());
+        body.ArchiveFaces(_ => pages.Place(placement));
+    }
+
+    private sealed record Placement(double[] Transform, long Order, double[]? Bounds)
+    {
+        internal GeoFace[] Apply(GeoFace[] faces)
+        {
+            var local = new GeometryData { Faces = [.. faces] };
+            var placed = ElementBuilder.TransformGeometry(local, Transform, omitUnassignedNodes: true);
+            if (placed != null && Bounds != null)
+            {
+                var original = placed;
+                placed = ElementBuilder.ClipGeometryToBounds(placed, Bounds, out bool clipped, ownsSource: true);
+                if (clipped || ReferenceEquals(original, placed))
+                    throw new InvalidDataException("An archived placement changed its clipping on replay.");
+            }
+            if (placed == null || placed.Faces.Count != faces.Length)
+                throw new InvalidDataException("An archived placement lost faces on replay.");
+            var result = new GeometryData();
+            ElementBuilder.AppendPlacedGeometry(result, placed, Order);
+            return result.Faces.ToArray();
+        }
+    }
+
+    private GeoFace[] ReadPage(Page page, Placement? placement)
     {
         lock (pageLock)
         {
-            if (ReferenceEquals(cachedPage, page)) return cachedFaces!;
+            if (ReferenceEquals(cachedPage, page) && ReferenceEquals(cachedPlacement, placement)) return cachedFaces!;
             using var reader = new BinaryReader(new MemoryStream(storage.Read(page.Block), writable: false));
             var faces = new GeoFace[page.End - page.First];
             for (int i = 0; i < faces.Length; i++) faces[i] = ReadFace(reader);
@@ -82,8 +113,10 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             if (page.Surfaces != null)
                 foreach (var (index, surface) in page.Surfaces)
                     faces[index].Surface = surface;
+            if (placement != null) faces = placement.Apply(faces);
             if (page.Block.Length <= 2 * PageBytes)
             {
+                cachedPlacement = placement;
                 cachedPage = page;
                 cachedFaces = faces;
             }
@@ -98,8 +131,13 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
     private sealed record Page(int First, int End, PartitionChunks.Chunk Block, List<ExportSourceLoops>? SourceLoops,
         List<(int Face, ExactSurface Surface)>? Surfaces);
 
-    private sealed class FaceList(GeometryFaceStore store, Page[] pages, int count) : IReadOnlyList<GeoFace>
+    private sealed class FaceList(GeometryFaceStore store, Page[] pages, int count, Placement? placement = null) : IReadOnlyList<GeoFace>
     {
+        // A single polygon can be larger than a page. Avoid holding two copies
+        // of such a polygon while applying its transform.
+        internal bool CanPlace { get; } = placement == null && Array.TrueForAll(pages, page => page.Block.Length <= 2 * PageBytes);
+        internal FaceList Place(Placement transform) => new(store, pages, count, transform);
+
         public int Count => count;
         public GeoFace this[int index]
         {
@@ -113,14 +151,14 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
                     if (index < pages[mid].End) hi = mid;
                     else lo = mid + 1;
                 }
-                return store.ReadPage(pages[lo])[index - pages[lo].First];
+                return store.ReadPage(pages[lo], placement)[index - pages[lo].First];
             }
         }
 
         public IEnumerator<GeoFace> GetEnumerator()
         {
             foreach (var page in pages)
-                foreach (var face in store.ReadPage(page))
+                foreach (var face in store.ReadPage(page, placement))
                     yield return face;
         }
 

@@ -95,9 +95,16 @@ internal static class PartitionFraming
                 for (int i = 1; i < at.Length; i++) at[i] = at[i - 1] + PartitionChunks.LengthAt(Segments, i - 1);
                 starts = at;
             }
-            int s = Array.BinarySearch(starts, item.Offset);
-            if (s < 0) s = ~s - 1;
-            while (s < starts.Length - 1 && starts[s + 1] <= item.Offset && PartitionChunks.LengthAt(Segments, s) == 0) s++;
+            // The last start at or before the item skips any empty segments
+            // sharing that offset. Use a direct long comparison in browser AOT.
+            int low = 0, high = starts.Length;
+            while (low < high)
+            {
+                int mid = low + ((high - low) >> 1);
+                if (starts[mid] <= item.Offset) low = mid + 1;
+                else high = mid;
+            }
+            int s = low - 1;
             int from = (int)(item.Offset - starts[s]);
             int segmentLength = PartitionChunks.LengthAt(Segments, s);
             if (from + (long)item.Length <= segmentLength)

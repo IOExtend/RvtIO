@@ -1530,7 +1530,7 @@ public partial class RvtFileReader
 
         var result = new Element[entries.Length];
         var parameterIds = new HashSet<int>();
-        Element Build(int index, GeometryData? local = null)
+        Element Build(int index, ElementBuilder.DirectSymbol? local = null)
         {
             var entry = entries[index];
             return result[index] = ElementBuilder.CreateElemTableElement(entry.Key, entry.Value, state, parameterIds, timing, local);
@@ -1544,7 +1544,8 @@ public partial class RvtFileReader
             // only for this group, including any shared-corner lookup on the copy.
             var local = symbol.Geometry?.ShallowCopy();
             archive(symbol);
-            foreach (int placement in group) archive(Build(placement, local));
+            var source = local == null ? null : new ElementBuilder.DirectSymbol(local, symbol.Geometry!.ReadFaces);
+            foreach (int placement in group) archive(Build(placement, source));
         }
         // Includes placements whose symbols were not in this table.
         for (int index = 0; index < entries.Length; index++)
@@ -3770,8 +3771,7 @@ public partial class RvtFileReader
                 uint owner = (uint)record.Owner;
                 if (owner == 0 && !state.AllKnownIds.Contains(0)) continue;
                 // the item [owner:4][checksum:4][size:4][class:2 ...][size:4] is the block layout the walk hands over
-                var (data, start) = frame.ReadItem(record with { Length = 14 });
-                ushort classId = BitConverter.ToUInt16(data, start + 12);
+                ushort classId = frame.ReadBodyClass(record);
                 if (!state.ElemClassIdx.ContainsKey(owner)) state.ElemClassIdx[owner] = classId;
                 if (classId != R22Transcoder.UnknownTag) roots.Add((frame, record, classId, owner));
             }

@@ -977,6 +977,126 @@ public class ElementBuilderGeometryTests
         Assert.Null(result[4].Geometry!.ExactMappedInstances);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DirectScenePlacementsShareOnlyTheStoredSymbolPages(bool compact)
+    {
+        using var scratch = new MemoryStream();
+        var store = new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact);
+        var state = new ParsingState
+        {
+            WideSchema = new FileSchema(new SchemaDocument()),
+            ReadSourceSceneGeometry = true, KeepExportProvenance = false,
+        };
+        var source = TriangleAt(0);
+        source.IsOpenSurface = true;
+        source.Faces[0].Surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 1);
+        source.Faces[0].SourceFace = 7;
+        source.Faces[0].NodeOrder = 3;
+        for (int i = 1; i < 600; i++) source.Faces.Add(TriangleAt(i).Faces[0]);
+        // A hole outside the box prevents the whole instance being clipped,
+        // including the first page which has no holes of its own.
+        source.Faces[^1].InnerVertices = [[[599, 1, 0], [600, 1, 0], [600, 2, 0]]];
+        var blocks = state.GrepBlocks;
+        blocks[1] = Placement(3, 10);
+        blocks[1].Instances[0].NodeOrder = 4;
+        blocks[1].BoundingBox = [10, 0, 0, 610, 1, 0];
+        blocks[2] = Placement(3, 20);
+        blocks[2].BoundingBox = [20, 0, 0, 620, 2, 0];
+        blocks[3] = source;
+        long symbolBytes = 0;
+        var elements = RvtFileReader.BuildSourceSceneTable([new(1, 0), new(2, 0), new(3, 0)], state, null, element =>
+        {
+            store.Archive(element);
+            if (element.Id == 3) symbolBytes = scratch.Length;
+        });
+
+        Assert.True(symbolBytes > 64 * 1024);
+        Assert.Equal(symbolBytes, scratch.Length);
+        blocks[1].Instances[0].Transform[9] = -1;
+        blocks[2].BoundingBox![3] = 20;
+        var first = elements[0].Geometry!.ReadFaces;
+        var second = elements[1].Geometry!.ReadFaces;
+        Assert.Equal(600, first.Count);
+        Assert.Equal(7, first[0].QuadratureArea);
+        Assert.Equal(7u, first[0].MeshMarker);
+        Assert.Equal(GRepParserV2.NestOrderKey(4, 3), first[0].NodeOrder);
+        var normal = source.Faces[0].Surface!.NormalAt([0, 1, 0]);
+        Assert.NotNull(normal);
+        Assert.Equal(normal, first[0].Surface!.NormalAt([10, 1, 0]));
+        Assert.Null(second[0].QuadratureArea);
+        Assert.Equal(20, second[0].OuterVertices![0][0]);
+        Assert.Equal(10, first[0].OuterVertices![0][0]);
+        Assert.Equal(610, first[^1].InnerVertices![0][2][0]);
+        Assert.Equal(620, second[^1].InnerVertices![0][2][0]);
+        elements[2].Geometry!.Faces[0].OuterVertices![0][0] = -5;
+        elements[0].Geometry!.Faces[0].OuterVertices![0][0] = 99;
+        Assert.Equal(20, second[0].OuterVertices![0][0]);
+        Assert.Equal(Enumerable.Range(20, 600).Select(i => (double)i), second.Select(f => f.OuterVertices![0][0]));
+        Assert.Throws<ArgumentOutOfRangeException>(() => second[600]);
+    }
+
+    [Fact]
+    public void ArchivedPlacementRejectsUnexpectedClippingEvenWhenTheFaceCountMatches()
+    {
+        using var scratch = new MemoryStream();
+        var store = new GeometryFaceStore(new PartitionChunks.Backing(scratch));
+        var local = ElementBuilder.BuildGeometryData(TriangleAt(0))!;
+        store.Archive(new Element { Geometry = local });
+        var body = ElementBuilder.BuildGeometryData(TriangleAt(1))!;
+        var instance = Placement(3, 1).Instances[0];
+        GeometryFaceStore.ArchivePlacement(body, local.ReadFaces, instance, [1, 0, 0, 1.5, 1, 1]);
+        Assert.Throws<InvalidDataException>(() => body.ReadFaces[0]);
+    }
+
+    [Fact]
+    public void OversizedSymbolPagesUseSeparateStorageForPlacements()
+    {
+        using var scratch = new MemoryStream();
+        var store = new GeometryFaceStore(new PartitionChunks.Backing(scratch));
+        var local = new GeometryData();
+        local.Faces.Add(new GeoFace
+        {
+            OuterVertices = Enumerable.Range(0, 6000).Select(i => new double[] { i, i % 2, 0 }).ToList(),
+        });
+        var instance = Placement(3, 1).Instances[0];
+        var body = ElementBuilder.TransformGeometry(local, instance.Transform)!;
+        store.Archive(new Element { Geometry = local });
+        long symbolBytes = scratch.Length;
+        GeometryFaceStore.ArchivePlacement(body, local.ReadFaces, instance, null);
+        store.Archive(new Element { Geometry = body });
+        Assert.True(scratch.Length > symbolBytes);
+        Assert.Equal(6000, body.ReadFaces[0].OuterVertices![^1][0]);
+    }
+
+    [Fact]
+    public void APlacementLosingADuplicateFaceStoresItsOwnPages()
+    {
+        using var scratch = new MemoryStream();
+        var store = new GeometryFaceStore(new PartitionChunks.Backing(scratch));
+        var state = new ParsingState
+        {
+            WideSchema = new FileSchema(new SchemaDocument()),
+            ReadSourceSceneGeometry = true, KeepExportProvenance = false,
+        };
+        var symbol = TriangleAt(0);
+        symbol.PreserveSourceFaceIdentity = true;
+        symbol.Faces.Add(TriangleAt(0).Faces[0]);
+        state.GrepBlocks[1] = symbol;
+        state.GrepBlocks[2] = Placement(1, 8);
+        long symbolBytes = 0;
+        var elements = RvtFileReader.BuildSourceSceneTable([new(1, 0), new(2, 0)], state, null, element =>
+        {
+            store.Archive(element);
+            if (element.Id == 1) symbolBytes = scratch.Length;
+        });
+
+        Assert.True(scratch.Length > symbolBytes);
+        Assert.Equal(2, elements[0].Geometry!.ReadFaces.Count);
+        Assert.Equal(8, Assert.Single(elements[1].Geometry!.ReadFaces).OuterVertices![0][0]);
+    }
+
     [Fact]
     public void WideSceneUsesNormalExpansionForNestedMixedRescaledAndOutOfTableSymbols()
     {

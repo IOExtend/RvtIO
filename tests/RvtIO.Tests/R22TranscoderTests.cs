@@ -620,7 +620,28 @@ public class R22TranscoderTests
     }
 
     [Fact]
-    public void UnknownFramedRootKeepsItsClassIndexWithoutReadingItsPayload()
+    public void FramedByteLookupSkipsEmptySegmentsAtEitherEndOfACrossing()
+    {
+        byte[] first = [1, 2, 3], last = [4, 5, 6];
+        var frame = new PartitionFraming.Framed([[], [], first, [], [], [], last, []], [], 4);
+        var start = frame.Bytes(new PartitionFraming.ProjectItem(102, 1, 0, 3));
+        Assert.Same(first, start.Data);
+        Assert.Equal(0, start.Start);
+        var boundary = frame.Bytes(new PartitionFraming.ProjectItem(102, 2, 3, 2));
+        Assert.Same(last, boundary.Data);
+        Assert.Equal(0, boundary.Start);
+        var inside = frame.Bytes(new PartitionFraming.ProjectItem(102, 3, 4, 2));
+        Assert.Same(last, inside.Data);
+        Assert.Equal(1, inside.Start);
+        var crossing = frame.Bytes(new PartitionFraming.ProjectItem(102, 4, 2, 3));
+        Assert.True(crossing.Copied);
+        Assert.Equal(new byte[] { 3, 4, 5 }, crossing.Data);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnknownFramedRootKeepsItsClassIndexWithoutReadingItsPayload(bool savedClass)
     {
         var block = new byte[PartitionChunks.Backing.CacheLimit + 1];
         System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(12), R22Transcoder.UnknownTag);
@@ -628,7 +649,8 @@ public class R22TranscoderTests
         var segments = new PartitionChunks(new PartitionChunks.Backing(stream));
         segments.Add(block);
         const uint owner = 9;
-        var item = new PartitionFraming.ProjectItem(102, owner, 0, block.Length);
+        var item = new PartitionFraming.ProjectItem(102, owner, 0, block.Length,
+            savedClass ? R22Transcoder.UnknownTag : null);
         var frame = new PartitionFraming.Framed(segments, [item], 4);
         var state = new ParsingState { Chunks = segments, FramedPartitions = [frame], AllKnownIds = [owner] };
 
@@ -636,7 +658,7 @@ public class R22TranscoderTests
 
         Assert.Equal(R22Transcoder.UnknownTag, state.ElemClassIdx[owner]);
         Assert.Empty(state.OwnedElementClassRoots);
-        Assert.Equal(14, stream.BytesRead);
+        Assert.Equal(savedClass ? 0 : 14, stream.BytesRead);
     }
 
     private sealed class CountingReadStream : MemoryStream

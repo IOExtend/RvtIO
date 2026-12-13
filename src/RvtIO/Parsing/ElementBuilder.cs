@@ -10,9 +10,11 @@ namespace RvtIO.Parsing;
 
 internal static partial class ElementBuilder
 {
+    internal sealed record DirectSymbol(GeometryData Local, IReadOnlyList<GeoFace> Stored);
+
     internal enum GeometryDetail { Fine, Coarse, Medium, CoarseQuantities }
 
-    internal static void AttachGRepGeometry(Element element, GRepData source, ParsingState state, GeometryData? directSymbol = null)
+    internal static void AttachGRepGeometry(Element element, GRepData source, ParsingState state, DirectSymbol? directSymbol = null)
     {
         // ApplyHeaderBoundingBoxes uses the element header outline. The tight box stays on the geometry.
         element.Geometry = BuildGeometryData(source, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: true, state.Placements, state.Vectors);
@@ -25,20 +27,21 @@ internal static partial class ElementBuilder
     /// nest (compose transforms up to 4 levels).
     /// </summary>
     private static void ExpandInstanceGeometry(Element elem, GRepData grep, ParsingState state,
-        GeometryDetail detail = GeometryDetail.Fine, GeometryData? directSymbol = null)
+        GeometryDetail detail = GeometryDetail.Fine, DirectSymbol? directSymbol = null)
     {
         if (grep.Instances.Count == 0) return;
         elem.Geometry ??= new GeometryData();
         int ownFaceCount = elem.Geometry.Faces.Count;
         int lastNode = LastFaceNode(elem.Geometry.Faces);
         var expandedTopLevel = new List<GeoInstance>();
+        double[]? clipBounds = null;
         var placedBox = new StrongBox<bool>();
         var unresolvedNested = new StrongBox<bool>();
         foreach (var instance in grep.Instances)
         {
             // A direct scene symbol has no children. Its edges and instance links
             // are not read by the transform, so the local face list is sufficient.
-            var placed = directSymbol is { Faces.Count: > 0 } local
+            var placed = directSymbol?.Local is { Faces.Count: > 0 } local
                 ? TransformGeometry(local, instance.Transform, areaOnly: false, omitUnassignedNodes: true,
                     corners: state.ScratchPlacementCorners?.Get(local))
                 : BuildPlacedSymbolGeometry(
@@ -52,8 +55,12 @@ internal static partial class ElementBuilder
             }
             if (detail != GeometryDetail.CoarseQuantities)
             {
+                var uncut = placed;
                 placed = ClipGeometryToBounds(placed, grep.BoundingBox, out bool clipped, ownsSource: true);
                 if (clipped) elem.Geometry.PlacedSymbolClipped = true;
+                // An out-of-bounds hole can bypass clipping for the entire instance.
+                // Remember that decision across all pages of the symbol.
+                else if (!ReferenceEquals(uncut, placed)) clipBounds = grep.BoundingBox;
             }
             if (placed == null) { LogUnresolvedSymbol(elem, instance.SymbolElemId, "clipped-away", state); continue; }
             AppendPlacedGeometry(elem.Geometry, placed, ref lastNode, instance.NodeOrder);
@@ -68,6 +75,8 @@ internal static partial class ElementBuilder
         if (unresolvedNested.Value) elem.Geometry.UnresolvedSymbol = true;
         if (ownFaceCount == 0 && expandedTopLevel.Count > 0)
             elem.Geometry.ExactMappedInstances = expandedTopLevel;
+        if (directSymbol != null && ownFaceCount == 0 && grep.Instances.Count == 1 && !elem.Geometry.PlacedSymbolClipped)
+            GeometryFaceStore.ArchivePlacement(elem.Geometry, directSymbol.Stored, grep.Instances[0], clipBounds);
     }
 
     /// <summary>With <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: an element whose geometry is exactly its symbols placed,
@@ -947,7 +956,7 @@ internal static partial class ElementBuilder
     internal static GeometryData? ClipGeometryToBounds(GeometryData source, double[]? bounds, out bool changed) =>
         ClipGeometryToBounds(source, bounds, out changed, ownsSource: false);
 
-    private static GeometryData? ClipGeometryToBounds(
+    internal static GeometryData? ClipGeometryToBounds(
         GeometryData source, double[]? bounds, out bool changed, bool ownsSource)
     {
         changed = false;
@@ -1916,7 +1925,7 @@ internal static partial class ElementBuilder
 
     internal static Element CreateElemTableElement(
         uint elemId, uint typeId, ParsingState state, HashSet<int> parameterIds, TableElementTiming? timing = null,
-        GeometryData? directSymbol = null)
+        DirectSymbol? directSymbol = null)
     {
         long started = timing == null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         var elem = new Element { Id = (int)elemId, TypeId = -1 };
