@@ -120,7 +120,8 @@ in the file.
 A family is computed only when it is made of extrusions whose profiles are straight sides in the plane of the sketch (the ends
 of a side that runs along no axis of the family must each be held, where an unlabelled angle from the side to a plane across an
 axis of the sketch, or to a line along one, or to another such side that holds its slope, holds its run across that axis at
-the slope the file draws it at; an angle of flags not checked against Revit only has to agree with the shape; no other angular
+the slope the file draws it at; a locked angle between two sides holds only while both keep their slopes, so a type that
+turns one is refused; an angle of flags not checked against Revit only has to agree with the shape; no other angular
 dimension may measure it; a length along a direction that runs along no axis, between the ends of such sides, or a whole side
 that holds its slope in every type (one whose unlocked angle lets it turn is refused), and reference planes across an axis,
 is the difference of their coordinates along that direction, the

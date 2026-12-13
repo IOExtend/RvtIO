@@ -115,6 +115,57 @@ public class FamilySlantedDimensionTests
     internal static FamilyRecords TurnableSide() =>
         With(FamilyModelBuilderTests.SlopedTrapezoid(Depth, FamilyRules.UnlockedSegmentFlag, length: true).Without(35),
             39, [1, 42], Normal, Distance, FamilyRules.UnlockedSegmentFlag, 2.5 / Root5, [[0, 0, 0], [1.5, -0.5, 0]]);
+    // The right side, which an unlocked angle holds, turns with the depth, and a locked angle joins it to the left side. The
+    // two would turn together, which no relation follows: the type that turns one of them is refused.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASideALockedAngleJoinsToAnotherIsRefusedWhereItTurns(bool leftHeldByItsOwnAngle)
+    {
+        var records = TwoSlantedSides(FamilyRules.LockedSegmentFlag, leftHeldByItsOwnAngle);
+
+        Assert.Null(Solve(records, 3, 1, 0).Solution.Refusal);
+        Assert.Equal("inconsistent", Solve(records, 3, 2, 0).Solution.Refusal?.Code);
+    }
+
+    // Unlocked, the angle between the sides yields as any other: the right side turns and the left one keeps its slope.
+    [Fact]
+    public void ASideAnUnlockedAngleJoinsToAnotherTurns() =>
+        Assert.Equal([(-1.5, -1), (1.5, -1), (1, 1), (-0.5, 1)],
+            Corners(TwoSlantedSides(FamilyRules.UnlockedSegmentFlag, true), 3, 2, 0));
+
+    /// <summary>The trapezoid with a left side that leans as the right one does: the right one held at its slope by an unlocked
+    /// angle to the front plane, the left one by a locked angle to it or by none, and an angle between the two sides.</summary>
+    private static FamilyRecords TwoSlantedSides(long between, bool leftHeldByItsOwnAngle)
+    {
+        var records = FamilyModelBuilderTests.SlopedTrapezoid(Depth, FamilyRules.UnlockedSegmentFlag, length: true)
+            .WithLine(43, line => line with { End = [-1.0, 0.5, 0] })
+            .WithLine(44, line => line with { Start = [-1.0, 0.5, 0] })
+            .Without(33)
+            .Add(SyntheticFamily.Alignment(33, 0, (2, 0, -1), (44, 0, 1)));
+        FamilyAngularDimension Angle(int id, int first, int second, double value, long segment) =>
+            new(id, [new(first, 0, -1), new(second, 0, -1)], -1, value, 12, segment, false);
+        return records with
+        {
+            AngularDimensions =
+            [
+                .. records.AngularDimensions!,
+                .. leftHeldByItsOwnAngle
+                    ? new[] { Angle(45, 44, 5, Math.Atan(2), FamilyRules.LockedSegmentFlag) }
+                    : [],
+                Angle(46, 42, 44, 2 * Math.Atan(0.5), between),
+            ],
+            Referrers =
+            [
+                .. records.Referrers,
+                .. leftHeldByItsOwnAngle
+                    ? new[] { new FamilyReferrer(45, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 44) }
+                    : [],
+                new(46, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 42),
+            ],
+        };
+    }
+
     // The end of the side is a place as well, where the side keeps its slope and the dimension places the end from the plane.
     [Theory]
     [InlineData(4, 2, 3, 2.0)]

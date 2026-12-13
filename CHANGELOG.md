@@ -93,7 +93,8 @@ API between minor releases.
   and stays where it is, so that a type that moves the plane is refused (`unverified-anchor`). An unlabelled angle between
   such a side and another side, a line along an axis of the sketch or a plane across one now holds the side at that angle,
   or agrees with the slope it already has; an angle of flags 13, which the Revit API shows no different from flags 12, only
-  has to agree. A whole side a dimension measures to keeps its slope in every type: where its unlocked angle yields to the
+  has to agree. A locked angle holds only while both sides keep their slopes, so a type that turns one of them is refused
+  (`inconsistent`). A whole side a dimension measures to keeps its slope in every type: where its unlocked angle yields to the
   places of its ends and the side turns, the type is refused (`inconsistent`). An alignment along such a direction, a
   dimension without a length, a plane the file keeps no point for, a reference line of a sketch of its own and a whole side
   that holds no slope are refused (`unsupported-construct`). The page computes the same from the same relations.
@@ -401,6 +402,9 @@ API between minor releases.
   notches. Such loops are cut again with their points rounded, which only chooses the triangles, so two reads of one
   loop give the same ones. The families whose type shapes changed were compared with their types exported from
   Revit 2022.
+- Refuse a family type whose loaded family gives one of its whole-number parameters a fraction by a formula
+  (`unsupported-construct`): Revit rounds such a value, and how is not known here. Before, the fraction was used as it
+  was.
 - Ink the seam between coplanar faces of two categories in elevations and sections, as Revit does. The seam was taken
   for a triangulation diagonal and left out. On the rac_advanced sheet A2, the section through the main stair now
   shows the jamb of the upper floor opening against the shaft walls, and on the rst_basic sheet S206 a stair section

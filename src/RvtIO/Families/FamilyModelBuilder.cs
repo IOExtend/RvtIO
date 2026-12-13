@@ -1346,6 +1346,8 @@ internal static class FamilyModelBuilder
                     .Where(r => r is { ClassName: "ElementGroup", Field: FamilyEmptyContent.GroupMemberField } && r.RecordId == group)
                     .Select(r => _instances.GetValueOrDefault(r.TargetId)).ToList()).ToList();
                 if (members.All(held => held.All(instance => instance is { Shown: false }))) continue;
+                // One member spaces nothing, and no array of Revit has so few.
+                if (array.Groups.Count < 2) throw Unsupported($"array {array.Id}");
                 for (int index = 0; index < array.Groups.Count; index++)
                     if (members[index] is not [{ Shown: true } instance]
                         || _arrayGroups.Values.Any(other => other.Instance.Id == instance.Id)
@@ -1941,8 +1943,9 @@ internal static class FamilyModelBuilder
         /// other by the angle, the way the file draws them turned. Where one slanted line holds its direction and the other is slanted
         /// too, the other is held at the angle to it, with one relation to a line, as weak as the weaker of the angle and the line it
         /// comes from. Where both hold theirs (a slanted line held, and a line along an axis or a plane across one, count as held) the
-        /// angle only agrees with them, or it is no angle read. An angle between two lines of which none holds its direction stays
-        /// unread: it turns one from the other and places neither. An angle of flags not checked against Revit may only agree.</summary>
+        /// angle only agrees with them, or it is no angle read. Where the angle is locked, a type that turns either line is
+        /// refused. An angle between two lines of which none holds its direction stays unread: it turns one from the other and
+        /// places neither. An angle of flags not checked against Revit may only agree.</summary>
         private void PropagateSlopes(Dictionary<int, Equation> slopes, Dictionary<int, double[]> directions)
         {
             var pending = Angles.Where(angle => angle.ParameterId == -1 && !angle.Driven && !_slopeAngles.Contains(angle)
@@ -1981,6 +1984,12 @@ internal static class FamilyModelBuilder
                             (Slot(line, 0, across), ratio)], null, 1, 0, angle.Id, weak, IsSlope: true);
                         directions.Add(line.Id, turned);
                     }
+                    // No relation turns one line with another, so a locked angle stays only where each of its lines keeps its
+                    // slope: a slope of a line it joins may yield only where it still holds.
+                    if (angle.SegmentFlags == FamilyRules.LockedSegmentFlag)
+                        foreach (var reference in angle.References)
+                            if (slopes.TryGetValue(reference.ElementId, out var kept))
+                                slopes[reference.ElementId] = kept with { MustHold = true };
                     _slopeAngles.Add(angle);
                     pending.Remove(angle);
                     changed = true;

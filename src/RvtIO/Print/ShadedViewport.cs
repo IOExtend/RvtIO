@@ -426,7 +426,7 @@ internal static partial class ShadedViewport
                     closedOnly: !solarRailing && display!.Surfaces == 8) : null;
             foreach (var face in geometry.Faces)
             {
-                if (face.OuterVertices is not { Count: >= 3 } ring || face.Retired
+                if (face.OuterVertices is not { Count: >= 3 } ring || face.EarlierState
                     || ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories)) continue;
                 bool rpcMesh = rpcType != null && face.PolygonMesh;
                 var normal = face.Normal;
@@ -544,7 +544,7 @@ internal static partial class ShadedViewport
 
             void AddSectionCaps()
             {
-                var solid = geometry.Faces.Where(face => !face.Retired
+                var solid = geometry.Faces.Where(face => !face.EarlierState
                     && !ElevationPrinter.MeshHiddenInView(document, face, hiddenCategories)).ToList();
                 foreach (var (index, outward, offset) in planes)
                 {

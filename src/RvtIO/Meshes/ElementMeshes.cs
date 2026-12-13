@@ -169,7 +169,7 @@ public static class ElementMeshes
             // A face left out of the reader's triangulation of its trim loops (see GeometryData.UntriangulatedFaces).
             failed += body.UntriangulatedFaces;
             // A body with nothing but earlier states (a curtain wall) has nothing to draw: it is not missing geometry.
-            bool nothingToDraw = body.Faces.Count > 0 && body.Faces.All(IsEarlierState);
+            bool nothingToDraw = body.Faces.Count > 0 && body.Faces.All(face => face.EarlierState);
             elements.Add(new ElementMesh
             {
                 ElementId = element.Id,
@@ -966,9 +966,6 @@ public static class ElementMeshes
             ? (new(x0, y0, z0), new(x1, y1, z1)) : null;
     }
 
-    /// <summary>Whether a face is what a cut left of an earlier state of its solid: no view of Revit draws it.</summary>
-    private static bool IsEarlierState(GeoFace face) => face.Retired || face.PlacedFromRetired;
-
     /// <summary>The triangles of <paramref name="faces"/>, one mesh per material in the order the materials first appear, and the
     /// number of faces that could not be triangulated. The faces of untaken Geometry nodes (a negative node id) are left out when
     /// a face of a taken node is there, unless the geometry has ghost nodes (<paramref name="hasGhostNodes"/>). The faces of an
@@ -982,7 +979,7 @@ public static class ElementMeshes
         int failed = 0;
         foreach (var face in faces)
         {
-            if (dropUntakenNodes && face.GeometryNode < 0 || IsEarlierState(face)) continue;
+            if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState) continue;
             int material = materialOf(face);
             if (!builderOfMaterial.TryGetValue(material, out var builder))
             {

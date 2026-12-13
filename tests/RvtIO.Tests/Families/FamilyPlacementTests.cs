@@ -431,6 +431,21 @@ public class FamilyPlacementTests
         Assert.Equal("unverified-anchor", moved.Refusal?.Code);
     }
 
+    // No array of Revit has one member, which spaces nothing: such a record is refused, not read past its members.
+    [Fact]
+    public void AnArrayOfOneGroupIsRefused()
+    {
+        var records = Arrayed([0, 1.5, 3], false);
+        int[] others = [63, 64, Groups[1], Groups[2]];
+        AssertRefused(records with
+        {
+            Instances = [records.Instances![0]],
+            Dimensions = [.. records.Dimensions.Where(dimension => !dimension.SpacesArray)],
+            Referrers = [.. records.Referrers.Where(r => !others.Contains(r.RecordId) && !others.Contains(r.TargetId))],
+            Arrays = [new FamilyArrayRecord(Array, 102, [Groups[0]], [], false)],
+        }, "unsupported-construct", "array 80");
+    }
+
     [Fact]
     public void AGroupOfAnArrayThatIsNotOneShownInstanceIsRefused()
     {

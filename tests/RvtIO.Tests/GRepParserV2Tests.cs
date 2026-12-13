@@ -1065,7 +1065,7 @@ public class GRepParserV2Tests
     {
         var face = Assert.Single(ParseFaceWithNearlyTouchingLoop(innerWalkedAsHole: true).Faces);
 
-        Assert.Equal(4, face.Vertices.Count);
+        Assert.Equal(4, face.Vertices!.Count);
         Assert.Equal(3, Assert.Single(face.InnerVertices!).Count);
     }
 
