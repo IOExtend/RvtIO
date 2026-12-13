@@ -25,6 +25,20 @@ internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValu
     /// <summary>Whether the map holds a shared layout and an array of values instead of a dictionary.</summary>
     internal bool IsCompact => _dictionary == null;
 
+    // Scratch holds the values of a compact map in layout order. The layout itself is shared.
+    internal NativeFieldLayout? Layout => _layout;
+    internal ReadOnlySpan<TValue> CompactValues => _values;
+
+    internal void Restore(NativeFieldLayout layout, ReadOnlySpan<TValue> values)
+    {
+        if (values.Length != layout.Keys.Length)
+            throw new InvalidDataException("The archived field count does not match the layout.");
+        _values = values.ToArray();
+        _layout = layout;
+        _dictionary = null;
+        _freed = 0;
+    }
+
     public TValue this[string key]
     {
         get

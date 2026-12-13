@@ -57,7 +57,8 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     }
 
     private readonly record struct Entry(NativeParams? Resident, PartitionChunks.Chunk? Stored,
-        IReadOnlyList<ExtensibleStorageEntity>? Entities, Features Features = Features.None);
+        IReadOnlyList<ExtensibleStorageEntity>? Entities, Features Features = Features.None,
+        NativeFieldLayout? Layout = null);
 
     private static Features FeaturesOf(NativeParams value)
     {
@@ -162,6 +163,11 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         var reader = new ParameterArchiveReader(backing!.Read(entry.Stored!));
         VisitIntPairs(ref reader);
         VisitIntPairs(ref reader);
+        if (entry.Layout is { } layout)
+        {
+            foreach (int value in ReadCompactFields(ref reader, layout)) visit(value);
+            return;
+        }
         int count = reader.ReadInt32();
         for (int i = 0; i < count; i++)
         {
@@ -202,7 +208,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
                 bytes.SetLength(0);
                 bytes.Capacity = 64 * 1024;
             }
-            return new(null, chunk, value.ExtensibleStorage, FeaturesOf(value));
+            return new(null, chunk, value.ExtensibleStorage, FeaturesOf(value), value.Fields.Layout);
         }
     }
 
@@ -210,7 +216,10 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     {
         WritePairs(writer, value.ElementIds, static (w, v) => w.Write(v));
         WritePairs(writer, value.Ints, static (w, v) => w.Write(v));
-        WriteFields(writer, value.Fields, static (w, v) => w.Write(v));
+        if (value.Fields.IsCompact)
+            writer.Write(MemoryMarshal.AsBytes(value.Fields.CompactValues));
+        else
+            WriteFields(writer, value.Fields, static (w, v) => w.Write(v));
         writer.Write(value.RootParameterStoresComplete);
         writer.Write(value.TailWalkComplete);
         WriteNullableInts(writer, value.CellClasses);
@@ -234,6 +243,10 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         if (value.PhaseStatusPresentation is { } presentation) WriteNullableInts(writer, presentation);
     }
 
+    // Scratch is local to this read. Only the integer field values are stored for a shared layout.
+    private static ReadOnlySpan<int> ReadCompactFields(ref ParameterArchiveReader reader, NativeFieldLayout layout) =>
+        MemoryMarshal.Cast<byte, int>(reader.Take(checked(layout.Keys.Length * sizeof(int))));
+
     private NativeParams Read(Entry entry)
     {
         if (entry.Resident is { } resident) return resident;
@@ -241,8 +254,13 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         var parameters = new NativeParams { ExtensibleStorage = entry.Entities };
         ReadPairs(ref reader, ref parameters.ElementIds, static (ref ParameterArchiveReader r) => r.ReadInt32());
         ReadPairs(ref reader, ref parameters.Ints, static (ref ParameterArchiveReader r) => r.ReadInt32());
-        int integerFields = reader.ReadInt32();
-        for (int i = 0; i < integerFields; i++) parameters.Fields.Add(ReadFieldName(ref reader), reader.ReadInt32());
+        if (entry.Layout is { } layout)
+            parameters.Fields.Restore(layout, ReadCompactFields(ref reader, layout));
+        else
+        {
+            int integerFields = reader.ReadInt32();
+            for (int i = 0; i < integerFields; i++) parameters.Fields.Add(ReadFieldName(ref reader), reader.ReadInt32());
+        }
         parameters.RootParameterStoresComplete = reader.ReadBoolean();
         parameters.TailWalkComplete = reader.ReadBoolean();
         parameters.CellClasses = ReadNullableInts(ref reader);

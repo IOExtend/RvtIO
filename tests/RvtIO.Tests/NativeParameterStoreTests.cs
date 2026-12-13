@@ -8,6 +8,66 @@ namespace RvtIO.Tests;
 public class NativeParameterStoreTests
 {
     [Fact]
+    public void ArchivedCompactFieldsReuseTheLayoutAndRestoreIndependentValues()
+    {
+        using var scratch = new MemoryStream();
+        var store = new NativeParameterStore(new PartitionChunks.Backing(scratch));
+        var layouts = new NativeFieldLayouts();
+        var original = new TfBlockDeserializer.NativeParams
+        {
+            ElementIds = { (1, 11) }, Ints = { (2, 12) },
+            Fields = { ["z"] = int.MinValue, ["m_famId"] = 13, ["a"] = int.MaxValue },
+            DoubleFields = { ["z"] = 4.25 }, StringFields = { ["a"] = "имя" },
+            PhaseStatusPresentation = [2, 3],
+        }.Stored(layouts);
+        store[1] = original;
+        original.Fields["z"] = 55;
+        store[2] = original;
+
+        var first = store[1];
+        Assert.True(first.Fields.IsCompact);
+        Assert.Same(original.Fields.Layout, first.Fields.Layout);
+        Assert.Same(first.Fields.Layout, store[2].Fields.Layout);
+        Assert.Equal(new[] { "z", "m_famId", "a" }, first.Fields.Keys);
+        Assert.Equal(int.MinValue, first.Fields["z"]);
+        Assert.Equal(55, store[2].Fields["z"]);
+        Assert.Equal(4.25, first.DoubleFields["z"]);
+        Assert.Equal("имя", first.StringFields["a"]);
+        Assert.Equal(original.PhaseStatusPresentation, first.PhaseStatusPresentation);
+        first.Fields["m_famId"] = 0;
+        first.Fields.Add("extra", 1);
+        Assert.False(first.Fields.IsCompact);
+        Assert.Equal(13, store[1].Fields["m_famId"]);
+        Assert.False(store[1].Fields.ContainsKey("extra"));
+        var references = new List<long>();
+        store.VisitProjectReferences(1, references.Add);
+        Assert.Equal(new long[] { 11, 12, int.MinValue, 13, int.MaxValue }, references);
+        Assert.Equal(new uint[] { 1, 2 }, store.Having(NativeParameterStore.Features.FamilyMember).Select(pair => pair.Key));
+    }
+
+    [Fact]
+    public void ScratchCanReplaceAnEmptyLayoutWithUncompactedFieldsAndBack()
+    {
+        using var scratch = new MemoryStream();
+        var store = new NativeParameterStore(new PartitionChunks.Backing(scratch));
+        var layouts = new NativeFieldLayouts();
+        var empty = new TfBlockDeserializer.NativeParams { Strings = { (3, "tail") } }.Stored(layouts);
+        store[1] = empty;
+        Assert.Same(NativeFieldLayout.Empty, store[1].Fields.Layout);
+        Assert.Equal("tail", store[1].Strings[0].Value);
+        var sparse = new TfBlockDeserializer.NativeParams { Fields = { ["kept"] = 9, ["removed"] = 8 } };
+        sparse.Fields.Remove("removed");
+        store[1] = sparse.Stored(layouts);
+        Assert.False(store[1].Fields.IsCompact);
+        Assert.Equal(9, store[1].Fields["kept"]);
+        var references = new List<long>();
+        store.VisitProjectReferences(1, references.Add);
+        Assert.Equal(new long[] { 9 }, references);
+        store[1] = empty;
+        Assert.Empty(store[1].Fields);
+        store.VisitProjectReferences(1, _ => throw new InvalidOperationException("Unexpected empty-layout reference."));
+    }
+    [Fact]
     public void TemporaryReadReturnsTheStoredBytesWithoutTakingACachePlace()
     {
         using var scratch = new MemoryStream();
