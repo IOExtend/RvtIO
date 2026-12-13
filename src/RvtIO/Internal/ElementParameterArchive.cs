@@ -104,14 +104,16 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
     private sealed class SharedFacts
     {
         internal static readonly SharedFacts Empty = new();
+        // Only the probe changes its values. Entries keep their hash through insertion and removal.
         internal FactValues Values;
+        internal int Hash;
         internal int Users;
     }
 
     private sealed class SharedFactsComparer : IEqualityComparer<SharedFacts>
     {
         public bool Equals(SharedFacts? x, SharedFacts? y) => x!.Values.Equals(y!.Values);
-        public int GetHashCode(SharedFacts facts) => facts.Values.GetHashCode();
+        public int GetHashCode(SharedFacts facts) => facts.Hash;
     }
 
     private readonly HashSet<SharedFacts> sharedFacts = new(new SharedFactsComparer());
@@ -121,12 +123,14 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
     private SharedFacts Share(SharedFacts previous, FactValues values)
     {
+        int hash = values.GetHashCode();
         lock (factsLock)
         {
             factsProbe.Values = values;
+            factsProbe.Hash = hash;
             if (!sharedFacts.TryGetValue(factsProbe, out var shared))
             {
-                shared = new SharedFacts { Values = values };
+                shared = new SharedFacts { Values = values, Hash = hash };
                 sharedFacts.Add(shared);
             }
             shared.Users++;
@@ -718,11 +722,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
         public void ApplyMainModelDesignOptionName()
         {
-            if (!facts.Values.NeedsMainModelName) return;
-            AppendParameter(ElementBuilder.MainModelDesignOptionName());
-            var values = facts.Values;
-            values.NeedsMainModelName = false;
-            facts = store.Share(facts, values);
+            if (facts.Values.NeedsMainModelName)
+                AppendParameter(ElementBuilder.MainModelDesignOptionName());
         }
 
         public void ApplyEditedByDefault(string user)
@@ -731,14 +732,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 AppendParameter(BipHelpers.MakeBipParam(-1002067, "EDITED_BY", StorageType.String, value));
         }
 
-        public void AppendWorkset(int value)
-        {
-            var parameter = ElementBuilder.WorksetParameter(value);
-            AppendParameter(parameter);
-            var values = facts.Values;
-            values.Workset = Element.WorksetParameter.Read(parameter, Count - 1);
-            facts = store.Share(facts, values);
-        }
+        public void AppendWorkset(int value) => AppendParameter(ElementBuilder.WorksetParameter(value));
 
         private void AppendParameter(Parameter parameter)
         {
@@ -760,6 +754,10 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 values.CategoryFamily.Observe(parameter);
                 values.NameFacts.Observe(parameter);
                 values.LocalRules |= ForgeRule(parameter);
+                if (parameter.Id == (int)BuiltInParameter.DESIGN_OPTION_PARAM)
+                    values.NeedsMainModelName = false;
+                else if (parameter.Id == (int)BuiltInParameter.ELEM_PARTITION_PARAM)
+                    values.Workset = Element.WorksetParameter.Read(parameter, Count);
                 facts = store.Share(facts, values);
                 Count++;
             }

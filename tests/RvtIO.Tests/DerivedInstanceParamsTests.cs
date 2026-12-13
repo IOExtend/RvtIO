@@ -209,6 +209,85 @@ public class DerivedInstanceParamsTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void FamilySymbolRulesReadArchivedReferencesOnceOnlyWhenThereAreCandidates(bool withMaps)
+    {
+        var placeholder = P(100003, StorageType.Integer, -1);
+        placeholder.HasNoRevitValue = true;
+        var stored = P(100005, StorageType.String, "Stored");
+        stored.HasNoRevitValue = true;
+        var instance = new Element
+        {
+            Id = 10, TypeId = 20,
+            Parameters = [placeholder, P(100003, StorageType.Integer, 9), P(100004, StorageType.ElementId, -1),
+                stored, P(100006, StorageType.Double, 13.0), P(100007, StorageType.ElementId, 700)],
+        };
+        instance.SetReferences([0, -1, 10, 20, 30, 40, 30, 50, 20, 10, .. new int[32]], editable: false);
+        instance.ArchiveReferences(values => new CountingReferences(values));
+        var references = Assert.IsType<CountingReferences>(instance.ReadReferences);
+        var unrelated = new Element { Id = 11, TypeId = -1 };
+        var type = new Element { Id = 20, TypeId = 20 };
+        var info = new RevitFileInfo
+        {
+            Elements = [instance, unrelated, type, new Element { Id = 700, Category = "OST_Materials" },
+                new Element { Id = 701, Category = "OST_Materials" }],
+        };
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        archive.Archive(instance);
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        if (withMaps)
+        {
+            foreach (uint excluded in new uint[] { 0, uint.MaxValue, 10 })
+                state.FamilySymbolBlockDoubles[excluded] = new() { [100001] = 99.0 };
+            state.FamilySymbolBlockDoubles[20] = new() { [100001] = 2.0 };
+            state.FamilySymbolBlockDoubles[30] = new() { [100001] = 3.0, [100006] = 99.0 };
+            state.FamilySymbolBlockDoubles[40] = new() { [100001] = 4.0 };
+            state.FamilySymbolBlockStrings[20] = new() { [100002] = "Type", [100005] = "Default" };
+            state.FamilySymbolBlockStrings[30] = new() { [100002] = "First" };
+            state.FamilySymbolBlockStrings[40] = new() { [100002] = "Second" };
+            state.FamilySymbolBlockStrings[50] = new() { [100008] = "Only text" };
+            state.FamilySymbolBlockInts[20] = new() { [100003] = 2 };
+            state.FamilySymbolBlockInts[30] = new() { [100003] = 3 };
+            state.FamilySymbolBlockInts[40] = new() { [100003] = 0 };
+            state.FamilySymbolBlockElemIds[20] = new() { [100004] = 700 };
+            state.FamilySymbolBlockElemIds[30] = new() { [100004] = 701, [100007] = 701 };
+            state.FamilySymbolBlockElemIds[40] = new() { [100004] = 700 };
+        }
+
+        ElementBuilder.PropagateFamilySymbolParameters(info, state, new(), info.Elements.ToDictionary(e => e.Id));
+
+        Assert.Same(references, instance.ReadReferences);
+        Assert.Equal(withMaps ? 1 : 0, references.Reads);
+        Assert.Empty(unrelated.ReadParameters);
+        var parameters = instance.ReadParameters.ToArray();
+        Assert.Equal(!withMaps, parameters[0].HasNoRevitValue);
+        Assert.True(parameters[3].HasNoRevitValue);
+        if (!withMaps)
+        {
+            Assert.Equal(new object?[] { -1, 9, -1, "Stored", 13.0, 700 }, parameters.Select(p => p.Value));
+            return;
+        }
+        Assert.Equal([100003, 100003, 100004, 100005, 100006, 100007, 100001, 100002, 100008], parameters.Select(p => p.Id));
+        Assert.Equal(new object?[] { 0, 9, 701, "Stored", 13.0, 700, 3.0, "Second", "Only text" }, parameters.Select(p => p.Value));
+        Assert.Equal(new object?[] { 2.0, "Type", "Default" }, type.ReadParameters.Select(p => p.Value));
+    }
+
+    private sealed class CountingReferences(int[] values) : IReadOnlyList<int>
+    {
+        internal int Reads { get; private set; }
+        public int Count => values.Length;
+        public int this[int index] { get { Reads++; return values[index]; } }
+        public IEnumerator<int> GetEnumerator()
+        {
+            Reads++;
+            return ((IEnumerable<int>)values).GetEnumerator();
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void FamilySymbolRulesKeepValuePrecedenceAndArchiveEachElementOnce(bool useArchive)
     {
         var instance = new Element

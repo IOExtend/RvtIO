@@ -783,6 +783,47 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void ScratchPlacementIndexSkipsOneRepeatedCornerAmongDistinctOnes()
+    {
+        double[] same = [0, 0, 0];
+        var local = new GeometryData
+        {
+            Faces =
+            [
+                new() { OuterVertices = [same, [1, 0, 0], [1, 1, 0]] },
+                new() { OuterVertices = [same, [-1, 0, 0], [-1, 1, 0]] },
+            ],
+        };
+        var cache = new ElementBuilder.PlacementCornerCache();
+        Assert.Null(cache.Get(local));
+        Assert.Null(cache.Get(local));
+    }
+
+    [Fact]
+    public void ConcurrentCornerIndexesKeepSeparateKeysAndDenseSlots()
+    {
+        var cache = new ElementBuilder.PlacementCornerCache();
+        double[] a = [0, 0, 0], b = [1, 1, 1], c = [2, 2, 2];
+        Parallel.For(0, 128, i =>
+        {
+            var local = new GeometryData
+            {
+                Faces =
+                [
+                    new() { OuterVertices = [a, b, c] },
+                    new() { OuterVertices = [c, b, a] },
+                    new() { OuterVertices = [a, c, b] },
+                ],
+            };
+            Assert.Null(cache.Get(local));
+            var index = Assert.IsType<ElementBuilder.PlacementCornerCache.Index>(cache.Get(local));
+            Assert.Equal(3, index.Count);
+            Assert.Equal([0, 1, 2, 2, 1, 0, 0, 2, 1], index.Slots);
+            Assert.Same(index, cache.Get(local));
+        });
+    }
+
+    [Fact]
     public void ScratchPlacementCacheReusesEachRepresentationWithoutChangingPlacedFaces()
     {
         double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];

@@ -329,23 +329,30 @@ internal static partial class ElementBuilder
         {
             if (local.Faces.Count < 2) return null;
             if (entries.TryGetValue(local, out var entry)) return entry.Value;
-            entries.GetValue(local, static source => new Lazy<Index?>(() => Build(source.Faces)));
+            entries.GetValue(local, source => new Lazy<Index?>(() => Build(source.Faces)));
             return null;
         }
 
-        private static Index? Build(List<GeoFace> faces)
+        // Reuse the lookup across symbols, keeping sizes separate so a very large
+        // representation cannot make clearing every subsequent small lookup expensive.
+        // One table per size class below 65536 corners. Larger tables are temporary.
+        private readonly Dictionary<double[], int>?[] lookups = new Dictionary<double[], int>?[16];
+
+        private Index? Build(List<GeoFace> faces)
         {
             int corners = 0;
             int limit = PartitionChunks.Backing.CacheLimit / (sizeof(int) + IntPtr.Size);
             foreach (var face in faces)
             {
                 if (face.OuterVertices is not { Count: >= 3 } ring) continue;
-                // Bound the index and the per-placement array even if every corner is distinct.
                 if (ring.Count > limit - corners) return null;
                 corners += ring.Count;
             }
+            if (corners == 0) return null;
 
-            var points = new Dictionary<double[], int>(ReferenceEqualityComparer.Instance);
+            int bucket = System.Numerics.BitOperations.Log2((uint)corners);
+            var points = bucket < lookups.Length ? Interlocked.Exchange(ref lookups[bucket], null) : null;
+            points ??= new(ReferenceEqualityComparer.Instance);
             var slots = new int[corners];
             int next = 0;
             foreach (var face in faces)
@@ -358,7 +365,16 @@ internal static partial class ElementBuilder
                     slots[next++] = slot;
                 }
             }
-            return points.Count == corners ? null : new Index(slots, points.Count);
+            int count = points.Count;
+            if (bucket < lookups.Length)
+            {
+                points.Clear();
+                Interlocked.Exchange(ref lookups[bucket], points);
+            }
+            // Store an index only when the repeated coordinate payload alone pays
+            // for both the index and the new array of transformed points.
+            return (corners - count) * 3 * sizeof(double) > corners * sizeof(int) + count * IntPtr.Size
+                ? new Index(slots, count) : null;
         }
     }
 
@@ -9056,24 +9072,6 @@ internal static partial class ElementBuilder
         return symToVals;
     }
 
-    private static uint CollectFamilySymbolCandidates<T>(Element element, Dictionary<uint, T> valuesBySymbol,
-        List<uint> candidates, HashSet<uint> seen, bool typeFirst)
-    {
-        candidates.Clear();
-        if (valuesBySymbol.Count == 0) return 0;
-        seen.Clear();
-        uint type = element.TypeId > 0 ? (uint)element.TypeId : 0;
-        bool hasType = type != 0 && valuesBySymbol.ContainsKey(type);
-        if (typeFirst && hasType) candidates.Add(type);
-        if (element.ReadReferences is { } references)
-            foreach (int id in references)
-                if (id > 0 && id != element.Id && (uint)id != type
-                    && valuesBySymbol.ContainsKey((uint)id) && seen.Add((uint)id))
-                    candidates.Add((uint)id);
-        if (!typeFirst && hasType) candidates.Add(type);
-        return type;
-    }
-
     private static Parameter? FindParameterById(List<Parameter> parameters, int id)
     {
         foreach (var parameter in parameters)
@@ -9191,18 +9189,55 @@ internal static partial class ElementBuilder
         var elementIds = CollectFamilyElementIdValues(state, elementsById);
         if (state.FamilySymbolBlockDoubles.Count == 0 && state.FamilySymbolBlockStrings.Count == 0
             && state.FamilySymbolBlockInts.Count == 0 && elementIds.Count == 0) return;
-        var candidates = new List<uint>();
+        var doubleSymbols = new List<uint>();
+        var stringSymbols = new List<uint>();
+        var integerSymbols = new List<uint>();
+        var elementIdSymbols = new List<uint>();
         var seen = new HashSet<uint>();
         var valuesBySymbol = new Dictionary<uint, (uint Id, object Value)[]>();
         if (edits != null) edits.Add(Apply);
         else foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters)) Apply(e);
 
+        uint CollectFamilySymbolCandidates(Element e)
+        {
+            doubleSymbols.Clear();
+            stringSymbols.Clear();
+            integerSymbols.Clear();
+            elementIdSymbols.Clear();
+            seen.Clear();
+
+            // Parameter edits leave the type and references unchanged. Read the archived
+            // references once, preserving their first occurrence in every matching map.
+            uint type = e.TypeId > 0 ? (uint)e.TypeId : 0;
+            if (type != 0 && state.FamilySymbolBlockStrings.ContainsKey(type)) stringSymbols.Add(type);
+            if (type != 0 && state.FamilySymbolBlockInts.ContainsKey(type)) integerSymbols.Add(type);
+            if (e.ReadReferences is { } references)
+            {
+                foreach (int id in references)
+                {
+                    if (id <= 0 || id == e.Id || (uint)id == type) continue;
+                    uint symbol = (uint)id;
+                    bool hasDouble = state.FamilySymbolBlockDoubles.ContainsKey(symbol);
+                    bool hasString = state.FamilySymbolBlockStrings.ContainsKey(symbol);
+                    bool hasInteger = state.FamilySymbolBlockInts.ContainsKey(symbol);
+                    bool hasElementId = elementIds.ContainsKey(symbol);
+                    if (!(hasDouble || hasString || hasInteger || hasElementId) || !seen.Add(symbol)) continue;
+                    if (hasDouble) doubleSymbols.Add(symbol);
+                    if (hasString) stringSymbols.Add(symbol);
+                    if (hasInteger) integerSymbols.Add(symbol);
+                    if (hasElementId) elementIdSymbols.Add(symbol);
+                }
+            }
+            // Doubles and element ids fill placeholders, so instance values go first.
+            if (type != 0 && state.FamilySymbolBlockDoubles.ContainsKey(type)) doubleSymbols.Add(type);
+            if (type != 0 && elementIds.ContainsKey(type)) elementIdSymbols.Add(type);
+            return type;
+        }
+
         void Apply(Element e)
         {
-            // Keep the rule order within the element and archive its parameters once.
-            // A shadow's instance value fills the slot before the type default.
-            CollectFamilySymbolCandidates(e, state.FamilySymbolBlockDoubles, candidates, seen, typeFirst: false);
-            foreach (var symId in candidates)
+            uint typeCandidate = CollectFamilySymbolCandidates(e);
+            foreach (var symId in doubleSymbols)
             {
                 if (!valuesBySymbol.TryGetValue(symId, out var values))
                 {
@@ -9242,12 +9277,10 @@ internal static partial class ElementBuilder
                 }
             }
 
-            uint typeCandidate = CollectFamilySymbolCandidates(e, state.FamilySymbolBlockStrings, candidates, seen, typeFirst: true);
-            foreach (var symId in candidates)
+            foreach (var symId in stringSymbols)
                 ApplyTypeStrings(e, state.FamilySymbolBlockStrings[symId], state, symId != typeCandidate);
 
-            typeCandidate = CollectFamilySymbolCandidates(e, state.FamilySymbolBlockInts, candidates, seen, typeFirst: true);
-            foreach (var symId in candidates)
+            foreach (var symId in integerSymbols)
             {
                 bool isInstanceSpecific = symId != typeCandidate;
                 foreach (var (projKey, value) in state.FamilySymbolBlockInts[symId])
@@ -9264,8 +9297,7 @@ internal static partial class ElementBuilder
                 }
             }
 
-            CollectFamilySymbolCandidates(e, elementIds, candidates, seen, typeFirst: false);
-            foreach (var symId in candidates)
+            foreach (var symId in elementIdSymbols)
             {
                 foreach (var (projKey, elemValue) in elementIds[symId])
                 {

@@ -404,6 +404,58 @@ public class ElementParameterArchiveTests
     }
 
     [Fact]
+    public void AppendingMainModelAndWorksetSharesTheSameFactsAsArchivingTheCompleteList()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        static Parameter MainOption() => new() { Id = -1013201, StorageType = StorageType.ElementId, Value = -1 };
+        var complete = new Element { Parameters =
+            [MainOption(), ElementBuilder.MainModelDesignOptionName(), ElementBuilder.WorksetParameter(0)] };
+        var appended = new Element { Parameters = [MainOption()] };
+        archive.Archive(complete);
+        archive.Archive(appended);
+
+        Assert.True(appended.TryApplyArchivedMainModelDesignOptionName());
+        Assert.True(appended.TryApplyArchivedMainModelDesignOptionName());
+        Assert.True(appended.TryAppendArchivedWorkset(0));
+
+        Assert.Same(FactsOf(complete), FactsOf(appended));
+        Assert.Equal(2, UsersOf(FactsOf(complete)));
+        Assert.Equal(1, SharedFactsCount(archive));
+        Assert.Equal(new Element.WorksetParameter(2, 0, true), appended.ArchivedWorkset!.Value);
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(complete.ReadParameters.Select(p => (p.Id, p.StorageType, p.Value)),
+            appended.ReadParameters.Select(p => (p.Id, p.StorageType, p.Value)));
+    }
+
+    [Fact]
+    public void MissingAndZeroProductValuesKeepSeparateFactsAcrossEdits()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        Element Make(int? value)
+        {
+            var element = new Element { Parameters =
+                [new() { Id = (int)Element.ProductParameter.ExportToIfc, StorageType = StorageType.Integer, Value = value }] };
+            archive.Archive(element);
+            return element;
+        }
+
+        var missing = Make(null);
+        var zero = Make(0);
+        Assert.NotSame(FactsOf(missing), FactsOf(zero));
+        Assert.Equal(2, SharedFactsCount(archive));
+
+        Assert.True(zero.TryAppendArchivedWorkset(5));
+        Assert.Same(FactsOf(missing), FactsOf(Make(null)));
+        Assert.NotSame(FactsOf(zero), FactsOf(Make(0)));
+        Assert.Equal(3, SharedFactsCount(archive));
+        Assert.Null(missing.FirstProductParameterInteger(Element.ProductParameter.ExportToIfc));
+        Assert.Equal(0, zero.FirstProductParameterInteger(Element.ProductParameter.ExportToIfc));
+        Assert.Equal(0, scratch.Reads);
+    }
+
+    [Fact]
     public void LevelElevationsOfDifferentSignKeepTheirOwnSummaries()
     {
         using var scratch = new CountedScratch();
