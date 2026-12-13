@@ -478,6 +478,41 @@ public class ProjectElementsOnlyOptionTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void SceneReadKeepsMaterialStylesWithoutBuildingPrintViews(bool sceneOnly, bool archived)
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState { NativeParams = new(archived ? new PartitionChunks.Backing(scratch) : null) };
+        state.GraphicsStyles[42] = (1, 15, -2000011);
+        state.ElemClassIdx[10] = 3546;
+        state.NativeParams[10] = new TfBlockDeserializer.NativeParams
+        {
+            Fields = { ["3546:m_sectionHeadFamilyTagId"] = 11, ["3546:m_sectionTailFamilyTagId"] = 12 },
+        };
+        var info = new RevitFileInfo();
+        ElementBuilder.PostProcess(info, state, sceneOnly: sceneOnly);
+
+        Assert.Equal((15, -2000011), info.GraphicsStyles![42]);
+        if (sceneOnly)
+        {
+            Assert.Null(info.SectionMarkerSymbols);
+            Assert.Null(info.PlanElevationMarks);
+            Assert.Null(info.PlanDimensions);
+            Assert.Null(info.ViewHiddenElements);
+        }
+        else
+        {
+            Assert.Equal((11, 12), info.SectionMarkerSymbols![10]);
+            Assert.NotNull(info.PlanElevationMarks);
+            Assert.NotNull(info.PlanDimensions);
+            Assert.NotNull(info.ViewHiddenElements);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ArchivedReferencesExcludeOnlyTheOwningFamilyAndSurviveFurtherWaves(bool familyFirst)

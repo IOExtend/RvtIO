@@ -7028,7 +7028,9 @@ internal static partial class ElementBuilder
             .Where(pair => pair.Value is { BlockCount: 1, Labels: not null })
             .ToDictionary(pair => (int)pair.Key,
                 pair => (IReadOnlyList<TfBlockDeserializer.TitleBlockLabel>)pair.Value.Labels!);
-        if (state != null && rvtInfo.TitleBlockLabels is { } titleLabels)
+        // Only print output uses label styles and markers. Looking up the section
+        // markers would otherwise restore every parameter record from scratch.
+        if (!sceneOnly && state != null && rvtInfo.TitleBlockLabels is { } titleLabels)
         {
             var capHeights = new Dictionary<int, double>();
             var opaqueStyles = new HashSet<int>();
@@ -7095,7 +7097,7 @@ internal static partial class ElementBuilder
             .Where(pair => pair.Value is { Name: not null, Grids: not null })
             .ToDictionary(pair => (int)pair.Key,
                 pair => (pair.Value.Name!, (IReadOnlyList<TfBlockDeserializer.PatternGrid>)pair.Value.Grids!));
-        if (state != null)
+        if (!sceneOnly && state != null)
         {
             rvtInfo.ViewRoomColors = BuildViewRoomColors(rvtInfo, state);
             ReadPlanDimensions(rvtInfo, state);

@@ -1447,7 +1447,7 @@ public partial class RvtFileReader
         LogPhase("Export ids applied");
         finalizationProgress?.Invoke();
         FinalizeParameterValues(rvtInfo, state);
-        EvaluateBuiltInScheduleRows(rvtInfo);
+        if (state.CollectPrintGraphics) EvaluateBuiltInScheduleRows(rvtInfo);
 
         // Shared-coordinates / true-north placement: the project may be modelled
         // axis-aligned but exported (by Revit) rotated+offset into shared coords. The exact
