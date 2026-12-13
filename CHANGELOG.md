@@ -187,6 +187,12 @@ API between minor releases.
 
 ### Fixed
 
+- Ink the seam between coplanar faces of two categories in elevations and sections, as Revit does. The seam was taken
+  for a triangulation diagonal and left out. On the rac_advanced sheet A2, the section through the main stair now
+  shows the jamb of the upper floor opening against the shaft walls, and on the rst_basic sheet S206 a stair section
+  shows the seams between the stair and its stringers. A sweep along its host still leaves no seam: a slab edge on its
+  floor, and, not compared with Revit, a slab edge on a foundation slab, a wall sweep on its wall and a fascia, gutter
+  or soffit on its roof.
 - Print a shaded 3D view with the saved Parts Visibility of the view. A view that shows parts only draws the parts in
   place of the elements they divide, and a part divided again gives way to its own parts; a view that shows the
   originals leaves the parts out, and an excluded part never prints. A view that shows parts only but hides the Parts
