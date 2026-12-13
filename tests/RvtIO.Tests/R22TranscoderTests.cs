@@ -638,25 +638,70 @@ public class R22TranscoderTests
         Assert.Equal(new byte[] { 3, 4, 5 }, crossing.Data);
     }
 
+    [Fact]
+    public void FramedScanReusesOnlyItsOwnBufferAndPreservesQueuedRanges()
+    {
+        using var stream = new CountingReadStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(stream));
+        segments.Add(new byte[] { 1, 2, 3, 4 });
+        segments.Add(new byte[] { 5, 6, 7, 8 });
+        segments.Add(new byte[] { 9, 10 });
+        var frame = new PartitionFraming.Framed(segments, [], 4);
+        var buffer = new PartitionFraming.SegmentBuffer();
+        var (bytes, start, _) = frame.Bytes(new(103, 1, 1, 2), out var stored, buffer: buffer);
+        Assert.Equal(1, start);
+        Assert.Equal(2, bytes[start]);
+        Assert.Same(bytes, frame.Bytes(new(103, 2, 3, 1), out _, buffer: buffer).Data);
+        Assert.Equal(4, stream.BytesRead);
+        var cached = segments[0];
+        Assert.NotSame(bytes, cached);
+        Assert.Same(bytes, frame.Bytes(new(103, 3, 4, 4), out _, buffer: buffer).Data);
+        Assert.Equal(5, bytes[0]);
+        Assert.Equal(1, cached[0]);
+        Assert.Equal(new byte[] { 2, 3 }, stored!.Value.Read().Data);
+        var last = frame.Bytes(new(103, 4, 8, 2), out _, buffer: buffer);
+        Assert.Same(bytes, last.Data);
+        Assert.Equal(new byte[] { 9, 10 }, last.Data.AsSpan(last.Start, 2).ToArray());
+        Assert.Equal(new byte[] { 8, 9 }, frame.Bytes(new(103, 5, 7, 2), out _, buffer: buffer).Data);
+    }
+
+    [Fact]
+    public void FailedFramedScanReadInvalidatesThePreviousSegment()
+    {
+        using var stream = new MemoryStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(stream));
+        segments.Add(new byte[] { 1, 2 });
+        segments.Add(new byte[] { 3, 4 });
+        var frame = new PartitionFraming.Framed(segments, [], 4);
+        var buffer = new PartitionFraming.SegmentBuffer();
+        var first = new PartitionFraming.ProjectItem(103, 1, 0, 2);
+        Assert.Equal(1, frame.Bytes(first, out _, buffer: buffer).Data[0]);
+        stream.SetLength(3);
+        Assert.Throws<PartitionChunks.StorageFailure>(() => frame.Bytes(first with { Offset = 2 }, out _, buffer: buffer));
+        Assert.Equal(new byte[] { 1, 2 }, frame.Bytes(first, out _, buffer: buffer).Data);
+    }
+
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void UnknownFramedRootKeepsItsClassIndexWithoutReadingItsPayload(bool savedClass)
+    [InlineData(false, R22Transcoder.UnknownTag)]
+    [InlineData(true, R22Transcoder.UnknownTag)]
+    [InlineData(false, 157)]
+    [InlineData(true, 157)]
+    public void UnusedFramedRootKeepsItsClassIndexWithoutReadingItsPayload(bool savedClass, ushort classId)
     {
         var block = new byte[PartitionChunks.Backing.CacheLimit + 1];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(12), R22Transcoder.UnknownTag);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(12), classId);
         using var stream = new CountingReadStream();
         var segments = new PartitionChunks(new PartitionChunks.Backing(stream));
         segments.Add(block);
         const uint owner = 9;
         var item = new PartitionFraming.ProjectItem(102, owner, 0, block.Length,
-            savedClass ? R22Transcoder.UnknownTag : null);
+            savedClass ? classId : null);
         var frame = new PartitionFraming.Framed(segments, [item], 4);
         var state = new ParsingState { Chunks = segments, FramedPartitions = [frame], AllKnownIds = [owner] };
 
         RvtFileReader.RecordFramedRoots(state);
 
-        Assert.Equal(R22Transcoder.UnknownTag, state.ElemClassIdx[owner]);
+        Assert.Equal(classId, state.ElemClassIdx[owner]);
         Assert.Empty(state.OwnedElementClassRoots);
         Assert.Equal(savedClass ? 0 : 14, stream.BytesRead);
     }

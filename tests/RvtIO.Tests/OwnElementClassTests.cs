@@ -264,8 +264,10 @@ public class OwnElementClassTests
         Assert.Equal("East", state.ViewNames[456]);
     }
 
-    [Fact]
-    public void FramedBlockReplayKeepsFirstFamilyDefaultsAndStillQueuesFamilyCuts()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FramedBlockReplayKeepsFirstFamilyDefaultsAndStillQueuesFamilyCuts(bool storeSegments)
     {
         static byte[] Symbol(uint owner, int value, string name)
         {
@@ -289,10 +291,14 @@ public class OwnElementClassTests
         var later = Symbol(123, 800, "later");
         var added = Symbol(456, 900, "added");
         // The crossing frame contributes defaults, but only contiguous frames can queue cuts.
+        using var scratch = new MemoryStream();
+        var segments = new PartitionChunks(storeSegments ? new PartitionChunks.Backing(scratch) : null);
+        foreach (var bytes in new[] { first[..32], first[32..], later, added }) segments.Add(bytes);
         var state = new ParsingState
         {
             AllKnownIds = [123],
-            FramedPartitions = [new PartitionFraming.Framed([first[..32], first[32..], later, added],
+            Chunks = segments,
+            FramedPartitions = [new PartitionFraming.Framed(segments,
                 [new(102, 123, 0, first.Length), new(102, 123, first.Length, later.Length),
                  new(102, 456, first.Length + later.Length, added.Length)], 4)],
         };
@@ -305,6 +311,17 @@ public class OwnElementClassTests
 
         Assert.Equal([123u, 456u], pending.Select(job => job.Eid));
         Assert.All(pending, job => Assert.True(job.IsFamilyCut));
+        foreach (var job in pending)
+        {
+            var expected = job.Eid == 123 ? later : added;
+            if (storeSegments)
+            {
+                Assert.Empty(job.Chunk);
+                var (bytes, start) = job.Stored!.Value.Read();
+                Assert.Equal(expected, bytes.AsSpan(start, expected.Length).ToArray());
+            }
+            else Assert.Same(expected, job.Chunk);
+        }
         Assert.Equal("first", state.FamilySymbolBlockStrings[123][100001]);
         Assert.Equal("added", state.FamilySymbolBlockStrings[456][100001]);
         foreach (var (owner, value) in new[] { (123u, 700), (456u, 900) })
@@ -434,6 +451,56 @@ public class OwnElementClassTests
         Assert.Equal([456u], state.BlockOnlyIds);
         Assert.Equal(4, state.BlockClassInventory[0x07D7].Count);
         Assert.Equal(storeSegments ? known.Length + discovered.Length : 0, scratch.Length);
+    }
+
+    [Fact]
+    public void PendingGeometryUsesTheExactRecordAfterAShorterSegmentReusesTheBuffer()
+    {
+        var first = Frame(0x07D7);
+        var last = Frame(0x07D6);
+        BitConverter.GetBytes(456u).CopyTo(last, 0);
+        first[16] = 13;
+        last[16] = 27;
+        using var scratch = new MemoryStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        segments.Add([0, 0, 0, 0, .. first]);
+        segments.Add([0, .. last]);
+        var state = new ParsingState
+        {
+            Chunks = segments, AllKnownIds = [123, 456], CollectBlockClassInventory = true,
+            FramedPartitions = [new PartitionFraming.Framed(segments,
+                [new(103, 123, 4, first.Length), new(103, 456, 5 + first.Length, last.Length)], 4)],
+        };
+        var pending = new List<BlockParser.PendingGRep>();
+
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: false, pending);
+
+        Assert.Equal([123u, 456u], pending.Select(p => p.Eid));
+        Assert.Equal(13, state.BlockClassInventory[0x07D7].SampleData![0]);
+        Assert.Equal(27, state.BlockClassInventory[0x07D6].SampleData![0]);
+        Assert.All(pending, p => Assert.Empty(p.Chunk));
+        Assert.Equal(first, pending[0].Stored!.Value.Read().Data);
+        Assert.Equal(last, pending[1].Stored!.Value.Read().Data);
+    }
+
+    [Fact]
+    public void FramedClassCountIncludesAnOwnedRootWithAMismatchedHeader()
+    {
+        var first = Frame(3708);
+        var second = Frame(157);
+        BitConverter.GetBytes(456u).CopyTo(second, 0);
+        var state = new ParsingState
+        {
+            ElemRecOwningElementIds = new() { [123] = -1 },
+            FramedPartitions = [new PartitionFraming.Framed([first, second],
+                [new(102, 123, 0, first.Length, 3708), new(102, 123, first.Length, second.Length, 157)], 4)],
+        };
+
+        RvtFileReader.RecordFramedRoots(state);
+
+        Assert.Equal(new StairComponentSource.ElementClassRoot(2, null), state.OwnedElementClassRoots[123]);
+        Assert.Equal(state.OwnedElementClassRoots[123], state.WalkedElementClassRoots[123]);
+        Assert.Equal(3708, state.ElemClassIdx[123]);
     }
 
     [Fact]

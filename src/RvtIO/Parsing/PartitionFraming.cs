@@ -50,6 +50,24 @@ internal static class PartitionFraming
     /// <summary>The inflated segment is borrowed for the duration of the callback.</summary>
     internal delegate void StreamSegmentSink(ReadOnlySpan<byte> segment);
 
+    /// <summary>Borrowed for the current record of a synchronous scan. Only the declared
+    /// record bytes may be used. The next segment can overwrite them.</summary>
+    internal sealed class SegmentBuffer
+    {
+        private PartitionChunks.Chunk? current;
+        private byte[] bytes = [];
+
+        internal byte[] Read(PartitionChunks.Backing backing, PartitionChunks.Chunk segment)
+        {
+            if (ReferenceEquals(current, segment)) return bytes;
+            current = null;
+            if (bytes.Length < segment.Length) bytes = new byte[segment.Length];
+            backing.ReadSlice(segment, 0, bytes.AsSpan(0, segment.Length));
+            current = segment;
+            return bytes;
+        }
+    }
+
     /// <summary>A partition stream read by its framing: the output of every segment in file order, and the records of the project's own block
     /// (the null-key map) in file order, without the chain terminators. The records of the keyed blocks (loaded family documents) are not listed.
     /// <see cref="IdWidth"/> is the byte width of the owner the walk read; <see cref="Partition"/> is the partition stream number when known.</summary>
@@ -86,7 +104,7 @@ internal static class PartitionFraming
 
         // A synchronous consumer can lend storage for a crossing record. Only item.Length bytes belong to it.
         internal (byte[] Data, int Start, bool Copied) Bytes(ProjectItem item, out PartitionChunks.Block? stored,
-            CrossingRecordBuffer? borrow = null, bool boundUncachedRead = false)
+            CrossingRecordBuffer? borrow = null, bool boundUncachedRead = false, SegmentBuffer? buffer = null)
         {
             stored = null;
             if (starts == null)
@@ -117,6 +135,9 @@ internal static class PartitionFraming
                     // The item still lies inside one segment even though its bytes were read separately.
                     return (data, start, false);
                 }
+                if (buffer != null && stored != null && PartitionChunks.Backing.IsCacheable(segmentLength)
+                    && Segments is PartitionChunks { Store: { } store } chunks)
+                    return (buffer.Read(store, chunks.Reference(s)), from, false);
                 return (Segments[s], from, false);
             }
             var copy = borrow?.Invoke(Segments[s].AsSpan(from), item.Length) ?? new byte[item.Length];

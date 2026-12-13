@@ -2186,10 +2186,14 @@ public partial class RvtFileReader
             diag?.WriteLine("Grid paths: Formats/Latest does not parse for the datum field walk");
             return;
         }
+        ReadNarrowGridAxes(state, reader);
+    }
+
+    internal static void ReadNarrowGridAxes(ParsingState state, GridAxisReader reader)
+    {
         var blocks = new Dictionary<uint, (byte[] Data, int Offset, int Size, ushort Class)?>();
         void Collect(byte[] data, int start, uint size, ushort classId, uint owner)
         {
-            if (size < 4 || !state.AllKnownIds.Contains(owner) || !reader.IsGrid(classId)) return;
             if (!blocks.TryAdd(owner, (data, start + 12, (int)size, classId))) blocks[owner] = null;
         }
         if (state.ReadsFramedRecords)
@@ -2198,13 +2202,20 @@ public partial class RvtFileReader
                 foreach (var record in frame!.Items)
                 {
                     if (record.Channel != 102 || record.Length < 20 || record.Owner > int.MaxValue) continue;
-                    var (data, start, _) = frame.Bytes(record);
-                    Collect(data, start, (uint)(record.Length - 16), BitConverter.ToUInt16(data, start + 12), (uint)record.Owner);
+                    uint owner = (uint)record.Owner;
+                    if (!state.AllKnownIds.Contains(owner)) continue;
+                    ushort classId = frame.ReadBodyClass(record);
+                    if (!reader.IsGrid(classId)) continue;
+                    var (data, start) = frame.ReadItem(record);
+                    Collect(data, start, (uint)(record.Length - 16), classId, owner);
                 }
         }
         else
             TfStreamWalker.Walk(state.Chunks, state.AllKnownIds, (data, start, size, cls, owner) =>
-                Collect(data, start, (uint)size, cls, owner));
+            {
+                if (size >= 4 && state.AllKnownIds.Contains(owner) && reader.IsGrid(cls))
+                    Collect(data, start, (uint)size, cls, owner);
+            });
         foreach (var (id, block) in blocks)
             if (block is { } b)
                 reader.Read(id, b.Data, b.Offset, b.Size, b.Class);
@@ -3782,16 +3793,19 @@ public partial class RvtFileReader
                 if (StairComponentSource.CountsClassRoot(state, classId, owner)) state.OwnedElementClassRoots.Remove(owner);
         foreach (var (frame, record, classId, owner) in roots)
         {
-            var (data, start) = frame.ReadItem(record);
-            uint size = (uint)(record.Length - 16);
             int? partition = frame.Partition;
-            StairComponentSource.Record(state, data, start, size, classId, owner);
             if (classId == 1012 && state.WideSchema == null
                 || state.StaleCopiesRemoved && (classId is 2335 or 3971
                 || classId is 1005 or 3524 && partition is int partWithType
                     && (state.IncrementRoutedPartitions?.TryGetValue(owner, out int currentTypePartition) != true
                         || partWithType == currentTypePartition)))
                 unanchoredTypeRoots?.Add((frame, record, classId, owner));
+
+            // The later wall and category passes use the original frame locations.
+            if (classId is not (3471 or 187) && !StairComponentSource.NeedsRecord(state, classId, owner)) continue;
+            var (data, start) = frame.ReadItem(record);
+            uint size = (uint)(record.Length - 16);
+            StairComponentSource.Record(state, data, start, size, classId, owner);
             if (classId == 3471)
             {
                 RecordRoomNameSource(state, data, start, size, classId, owner);
@@ -3867,6 +3881,11 @@ public partial class RvtFileReader
             return geometryBuffer;
         }
         PartitionFraming.CrossingRecordBuffer borrow = BorrowGeometryBuffer;
+        // On scratch, queued jobs retain a stored range before the next segment
+        // can overwrite this buffer. Resident jobs still need their original arrays.
+        // Field diagnostics inspect bytes beyond the record for context.
+        var buffer = state.PartitionScratch == null || TfBlockDeserializer.CaptureAllFields
+            ? null : new PartitionFraming.SegmentBuffer();
         foreach (var frame in state.FramedPartitions!)
             foreach (var record in frame!.Items)
             {
@@ -3886,7 +3905,7 @@ public partial class RvtFileReader
                         && (ushort)classIndex is 0x0890 or R22Transcoder.UnknownTag) continue;
                 }
 
-                var (data, start, copied) = frame.Bytes(record, out var storedRecord, borrow, boundUncachedRead: true);
+                var (data, start, copied) = frame.Bytes(record, out var storedRecord, borrow, boundUncachedRead: true, buffer: buffer);
                 int queued = pending.Count;
                 BlockParser.ParseBlock(data, start, eid, (uint)(record.Length - 16), state.AllKnownIds.Contains(eid),
                     state, collectBlockOnlyIds, pending, repeatForKnownOwner);
