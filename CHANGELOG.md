@@ -8,6 +8,11 @@ API between minor releases.
 
 ### Added
 
+- The types of a family that stores the end faces of a circle looking out of the solid, instead of into it as most do, can now
+  be computed: the way is read from the faces of the saved type, circle by circle, and every type keeps it. Such a family was
+  refused (`saved-state-mismatch`) before. The page takes the direction from C# (`outwardCircles`); a family whose two ends of
+  one circle look different ways is still refused. This was not run against Revit.
+
 - The types of a family with a labelled dimension to a circle of a revolution, with an unlocked alignment, or with an arc of a
   profile that nothing places can now be computed. A dimension to the circle that an end of a profile curve turns about the axis
   drives that end; only a whole turn, a dimension in the plane of the sketch and a point the file keeps at an end of the curve

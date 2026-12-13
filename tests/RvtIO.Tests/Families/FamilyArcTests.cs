@@ -683,6 +683,96 @@ public class FamilyArcTests
         }
     }
 
+    // Some files store the caps of a circle looking out instead: which way is read from the faces of the saved type, one loop
+    // at a time, and every type is computed that way.
+    [Fact]
+    public void ACircleStoredWithItsCapsLookingOutKeepsThemSo()
+    {
+        var (model, positions) = Solve(SyntheticArcs.Disc(), (Diameter, 3));
+        var values = new Dictionary<long, double> { [Height] = 2, [Diameter] = 2 };
+        var stored = new Dictionary<int, IReadOnlyList<GeoFace>>
+        {
+            [50] = FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)], _ => 0, allOut: true),
+        };
+
+        var (read, _, refusal) = FamilySavedState.Reproduce(model, values, (_, _) => 0, stored);
+
+        Assert.Null(refusal);
+        var computed = FamilyExtrusionBuilder.Faces(read!.Extrusions[0], positions, _ => 0);
+        var caps = computed.Where(face => face.OuterVertices!.Count == 12).ToList();
+        Assert.Equal(2, caps.Count);
+        var middle = computed.SelectMany(face => face.OuterVertices!).Aggregate(new double[3],
+            (sum, point) => [sum[0] + point[0], sum[1] + point[1], sum[2] + point[2]]);
+        int count = computed.Sum(face => face.OuterVertices!.Count);
+        Assert.All(caps, cap => Assert.True(Enumerable.Range(0, 3)
+            .Sum(i => cap.Normal[i] * (cap.OuterVertices![0][i] - middle[i] / count)) > 0));
+    }
+
+    [Fact]
+    public void EachCircleOfAProfileKeepsItsOwnWay()
+    {
+        // 0, 1 centre of the first circle; 2 centre of the second; 3 radius; 4, 5 ends; 6..9 the corners of the two.
+        double[] positions = [0, 0, 5, 1, 0, 1, 1, -1, 6, 4];
+        FamilyVertex Corner(int u) => new(u, 0, 0);
+        FamilyArcSegment Half(int centre, int quarter) => new(centre, 1, 3, 1, quarter, 2, 6);
+        var two = new FamilyExtrusion(50, [[Corner(6), Corner(7)], [Corner(8), Corner(9)]], 2, 4, 5,
+            new Dictionary<FamilyFaceKey, int>(), null, null,
+            [[Half(0, 0), Half(0, 2)], [Half(2, 0), Half(2, 2)]]);
+        var stored = FamilyExtrusionBuilder.Faces(two with { OutwardCircles = [1] }, positions, _ => 0);
+
+        var read = FamilyExtrusionBuilder.WithCaps(two, positions, stored);
+
+        Assert.Equal([1], read.OutwardCircles!.Order());
+        Assert.Same(two, FamilyExtrusionBuilder.WithCaps(two, positions, FamilyExtrusionBuilder.Faces(two, positions, _ => 0)));
+    }
+
+    // A circle whose two end faces the file stores looking different ways is of neither way: the family is refused.
+    [Fact]
+    public void ACircleWhoseEndsLookDifferentWaysIsRefused()
+    {
+        var model = Model(SyntheticArcs.Disc());
+        var faces = FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)], _ => 0);
+        FamilySavedState.TurnedOver(faces[0]);
+
+        var refusal = FamilySavedState.Check(model, new Dictionary<long, double> { [Height] = 2, [Diameter] = 2 }, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = faces });
+
+        Assert.Equal("element 50", refusal?.Detail);
+    }
+
+    // A loaded family takes the way of its circles from the faces of its own saved type.
+    [Fact]
+    public void ALoadedFamilyKeepsTheWayItStoresTheCapsOfItsCircles()
+    {
+        var records = SyntheticArcs.Disc();
+        var model = Model(records);
+        var geometry = new GeometryData();
+        geometry.Faces.AddRange(FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)],
+            _ => 0, allOut: true));
+        var info = new RevitFileInfo { IsStandaloneFamily = true };
+        info.Elements.Add(new Element { Id = 50, UniqueId = "x50", Geometry = geometry });
+        info.Family = new FamilyData
+        {
+            Elements = [new(50, "ExtrusionElem", true, true, false, true, false)],
+            Types = new(0,
+            [
+                new("saved",
+                [
+                    new Parameter { Id = (int)Height, StorageType = StorageType.Double, Value = 2.0 },
+                    new Parameter { Id = (int)Diameter, StorageType = StorageType.Double, Value = 2.0 },
+                ]),
+            ]),
+            Records = records,
+        };
+        var nested = new NestedFamilyData(new LoadedFamily(999, 1, 5, new Dictionary<long, long>()), info.Family,
+            new FamilyFormulas(null!, null!, new Dictionary<long, FamilyFormulas.Row>(), []));
+
+        var (shape, refusal) = FamilyNested.Prepare(nested, info);
+
+        Assert.True(refusal == null, refusal?.Detail);
+        Assert.Equal([0], shape!.Model.Extrusions[0].OutwardCircles);
+    }
+
     // The right side of the leaf bulges out as an arc about the origin of no whole quarters, whose ends the sketch holds at no
     // angle: they are where the front and the back meet its circle, and its side keeps the facets the file stores for it.
     [Fact]

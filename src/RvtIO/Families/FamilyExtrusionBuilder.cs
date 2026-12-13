@@ -6,6 +6,30 @@ namespace RvtIO.Families;
 /// <see cref="FamilyContourChecks"/>.</summary>
 internal static class FamilyExtrusionBuilder
 {
+    /// <summary>The extrusion with the circles whose caps the file stores looking out (<see cref="FamilyExtrusion.OutwardCircles"/>):
+    /// those whose two end faces are among the stored ones as built looking out, and not as built looking into the solid. How it
+    /// comes to is not known, so it is read from the faces, loop by loop; a loop whose faces are neither way is as it was, and the
+    /// comparison with the stored state refuses it.</summary>
+    // shortcut: the way read at the saved type is the way of every type; upgrade when a family is met whose types store the caps of
+    // one circle both ways.
+    internal static FamilyExtrusion WithCaps(FamilyExtrusion extrusion, IReadOnlyList<double> positions, IReadOnlyList<GeoFace> stored)
+    {
+        // A blend is told which way its ends look by the file, and only a loop of arcs alone looks into the solid.
+        if (extrusion.Blend != null || extrusion.Arcs == null) return extrusion;
+        List<(FamilyFaceKey Key, GeoFace Face)> Caps(bool allOut)
+        {
+            var keys = new List<FamilyFaceKey>();
+            var faces = Faces(extrusion, positions, key => { keys.Add(key); return 0; }, allOut: allOut);
+            return [.. keys.Zip(faces).Where(pair => pair.First.Segment < 0)];
+        }
+        bool Stored(GeoFace face) => stored.Any(other => FamilySavedState.SameShape(face, other));
+        var outward = Caps(allOut: false).Zip(Caps(allOut: true))
+            .GroupBy(pair => pair.First.Key.Loop)
+            .Where(loop => loop.All(pair => !Stored(pair.First.Face) && Stored(pair.Second.Face)))
+            .Select(loop => loop.Key).ToList();
+        return outward.Count == 0 ? extrusion : extrusion with { OutwardCircles = outward };
+    }
+
     /// <summary>A side face per segment (per flat piece of an arc) and, for every loop that is not a hole, a face at each end with its holes. A loop
     /// inside an odd number of others is a hole. Normals point out of the solid, but those of the ends of a circle, which are as
     /// the file stores them unless <paramref name="allOut"/> asks for them to point out too; <paramref name="material"/> gives the
@@ -56,13 +80,12 @@ internal static class FamilyExtrusionBuilder
             if (depth[loop] % 2 != 0) continue;
             var holes = Enumerable.Range(0, loops.Count)
                 .Where(hole => inside[loop, hole] && depth[hole] == depth[loop] + 1).ToList();
-            // The file stores the caps of a loop of arcs alone, a circle, facing inward (every one of the 17 such extrusions of
-            // the corpus, whichever way the circle is drawn; and the ring of the sample valve, a circle with a circle for its
-            // hole), and the caps of the other loops facing outward. A loop of arcs with a hole of lines, or a loop of arcs and
-            // lines, is not measured: it takes the outward way, and a family whose stored caps differ is refused by the
-            // saved-state check.
+            // The file stores the caps of a loop of arcs alone, a circle, facing inward or, loop by loop, outward: inward unless
+            // the faces of the saved type show outward (see WithCaps). It stores the caps of the other loops facing outward. A
+            // loop of arcs with a hole of lines, or a loop of arcs and lines, is not measured: it takes the outward way, and a
+            // family whose stored caps differ is refused by the saved-state check.
             bool OfArcs(int of) => extrusion.Arcs?[of].All(arc => arc != null) == true;
-            bool circle = !allOut && OfArcs(loop) && holes.All(OfArcs);
+            bool circle = !allOut && OfArcs(loop) && holes.All(OfArcs) && !extrusion.OutwardCircles.Contains(loop);
             foreach (var (kind, along, way) in new[]
                 { (FamilyFaceKind.StartCap, start, -1), (FamilyFaceKind.EndCap, end, 1) })
             {

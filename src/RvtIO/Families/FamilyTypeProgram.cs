@@ -324,6 +324,7 @@ internal static class FamilyTypeProgram
                         json.WriteBoolean("endInward", blend.EndInward);
                         json.WriteEndObject();
                     }
+                    if (extrusion.OutwardCircles.Count > 0) Integers("outwardCircles", extrusion.OutwardCircles.Select(loop => (long)loop));
                     Optional("material", extrusion.MaterialParameterId);
                     Optional("visibility", extrusion.VisibilityParameterId);
                     json.WriteEndObject();

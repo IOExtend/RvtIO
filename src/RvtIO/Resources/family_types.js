@@ -737,8 +737,8 @@
     for (let loop = 0; loop < loops.length; loop++) {
       if (depth[loop] % 2 !== 0) continue;
       const holes = loops.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1);
-      // The file stores the caps of a loop of arcs alone, a circle, facing inward, and those of the other loops outward.
-      const circle = !allOut && ofArcs(loop) && holes.every(ofArcs);
+      // The file stores the caps of a loop of arcs alone, a circle, facing inward unless the loop is among outwardCircles, and those of the other loops outward.
+      const circle = !allOut && ofArcs(loop) && holes.every(ofArcs) && !(extrusion.outwardCircles ?? []).includes(loop);
       for (const [kind, along, way] of [[START_CAP, start, -1], [END_CAP, end, 1]]) {
         const inward = blend === null ? circle : !allOut && (kind === START_CAP ? blend.startInward : blend.endInward);
         const facing = inward ? -way : way;

@@ -364,8 +364,8 @@ public class FamilyCombinationTests
     private static Dictionary<int, IReadOnlyList<GeoFace>> Stored(IReadOnlyList<GeoFace> member, IReadOnlyList<GeoFace>? joined) =>
         joined == null ? new() { [Extrusion] = member } : new() { [Extrusion] = member, [Combination] = joined };
 
-    private static (Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal) Match(
-        FamilyModel model, IReadOnlyList<GeoFace> member, IReadOnlyList<GeoFace>? joined) =>
+    private static (Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal, FamilyModel Model)
+        Match(FamilyModel model, IReadOnlyList<GeoFace> member, IReadOnlyList<GeoFace>? joined) =>
         FamilySavedState.Match(model, new Dictionary<long, double> { [100] = 3, [101] = 2 }, (_, _) => Material,
             Stored(member, joined));
 

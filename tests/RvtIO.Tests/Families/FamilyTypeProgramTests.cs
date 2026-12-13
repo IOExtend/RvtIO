@@ -58,7 +58,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SourceElementId Terms")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
-    [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
+    [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials OutwardCircles Paint Start VisibilityParameterId")]
     [InlineData(typeof(FamilyBlend), "Arcs EndInward Loop StartInward")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
     // A whole turn is one whose angles the page is not given.
@@ -918,6 +918,17 @@ public class FamilyTypeProgramTests
         };
 
         var codes = AssertSame(Cut(model, _ => 7), [(Width, 2), (Height, 2)], [(Width, 2.5), (Height, 1.75)]);
+
+        Assert.Equal(["", ""], codes);
+    }
+
+    [SkippableFact]
+    public void CircleCapsLookingOutAreComputedAsInCSharp()
+    {
+        var disc = Model(SyntheticArcs.Disc());
+        var model = disc with { Extrusions = [disc.Extrusions[0] with { OutwardCircles = [0] }] };
+
+        var codes = AssertSame(Prepared(model), [(Height, 2), (Diameter, 2)], [(Height, 3), (Diameter, 3)]);
 
         Assert.Equal(["", ""], codes);
     }

@@ -54,9 +54,10 @@ internal static class FamilyNested
             return No("saved-state-mismatch", "the forms of its type");
 
         var saved = ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]);
-        var (matched, mismatch) = FamilySavedState.Match(model, saved,
+        var (matched, mismatch, read) = FamilySavedState.Match(model, saved,
             (extrusion, key) => extrusion.Materials.GetValueOrDefault(key), ElementMeshes.StoredFaces(info, listed, model));
         if (matched == null) return No(mismatch!.Code, mismatch.Detail);
+        model = read;
         if (nested.Formulas.CheckStored() is { } wrong) return No("unsupported-construct", "formulas: " + wrong);
         return (new NestedShape { Link = nested.Link, Model = model, Formulas = nested.Formulas, TypeValues = saved }, null);
     }
