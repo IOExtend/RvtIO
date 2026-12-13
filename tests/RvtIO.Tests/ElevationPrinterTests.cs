@@ -13982,15 +13982,16 @@ public class ElevationPrinterTests
     }
 
     [Theory]
-    [InlineData((int)BuiltInCategory.OST_Walls, true)]
-    [InlineData((int)BuiltInCategory.OST_EdgeSlab, false)]
-    public void Collect_InksTheSeamOfCoplanarFacesOfTwoCategories(int upperCategory, bool seam)
+    [InlineData((int)BuiltInCategory.OST_Floors, (int)BuiltInCategory.OST_Walls, true)]
+    [InlineData((int)BuiltInCategory.OST_Floors, (int)BuiltInCategory.OST_EdgeSlab, false)]
+    [InlineData((int)BuiltInCategory.OST_StructuralFoundation, (int)BuiltInCategory.OST_EdgeSlab, false)]
+    public void Collect_InksTheSeamOfCoplanarFacesOfTwoCategories(int lowerCategory, int upperCategory, bool seam)
     {
         // A slab side flush with the wall above it, as the jamb of a floor opening along a shaft wall: two surfaces in
-        // one plane, so the seam between them is inked. A slab edge along its floor joins the floor and leaves none.
+        // one plane, so the seam between them is inked. A slab edge along its floor or foundation slab joins it and
+        // leaves none.
         var document = Document(
-            QuadWall(602, [[0, 0, 0], [4, 0, 0], [4, 0, 1], [0, 0, 1]], [0, 1, 0],
-                category: (int)BuiltInCategory.OST_Floors),
+            QuadWall(602, [[0, 0, 0], [4, 0, 0], [4, 0, 1], [0, 0, 1]], [0, 1, 0], category: lowerCategory),
             QuadWall(603, [[0, 0, 1], [4, 0, 1], [4, 0, 4], [0, 0, 4]], [0, 1, 0], category: upperCategory));
 
         var content = ElevationPrinter.Collect(document, "south")!;

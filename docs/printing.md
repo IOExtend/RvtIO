@@ -731,8 +731,8 @@ farther one, and with it the only stroke. A joint between two flat facets of one
 model (the two halves of a cylinder are one surface), so it inks only where the surface turns away from the viewer.
 Coplanar faces of two categories are two surfaces, and the seam between them is inked, as Revit inks the jamb of a
 floor opening that runs flush with the walls of a shaft. A sweep joins the host it runs along and leaves no seam: a slab
-edge on a floor, a wall sweep on a wall, and a fascia, gutter or soffit on a roof. Only the slab edge was compared with
-Revit.
+edge on a floor or a foundation slab, a wall sweep on a wall, and a fascia, gutter or soffit on a roof. Only the slab
+edge on a floor was compared with Revit.
 The curved patches of an element's own cylinders are not projected, except those of piles and columns, and those of
 pipes, pipe fittings and flexible ducts in a Fine shaded electrical section or a Fine Hidden Line mechanical or
 electrical section: the face a patch was cut from marks the surface it belongs to, as the mesh marker of a placed

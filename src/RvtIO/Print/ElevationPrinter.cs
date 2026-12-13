@@ -4266,18 +4266,20 @@ public static partial class ElevationPrinter
     }
 
     /// <summary>Whether coplanar faces of these two categories meet in a seam that Revit inks. A sweep along the edge of
-    /// its host (a slab edge on its floor, a wall sweep on its wall, a fascia, gutter or soffit on its roof) joins the
-    /// host and leaves no seam; faces of one category leave none either, as the facets of one surface.</summary>
+    /// its host (a slab edge on its floor or foundation slab, a wall sweep on its wall, a fascia, gutter or soffit on
+    /// its roof) joins the host and leaves no seam; faces of one category leave none either, as the facets of one
+    /// surface.</summary>
     internal static bool SeparateSurfaces(int category, int other) =>
-        category != other && SweepHost(category) != other && SweepHost(other) != category;
+        category != other && !SweepJoins(category, other) && !SweepJoins(other, category);
 
-    private static int? SweepHost(int category) => category switch
+    private static bool SweepJoins(int sweep, int host) => sweep switch
     {
-        (int)BuiltInCategory.OST_EdgeSlab => (int)BuiltInCategory.OST_Floors,
-        (int)BuiltInCategory.OST_Cornices => (int)BuiltInCategory.OST_Walls,
+        (int)BuiltInCategory.OST_EdgeSlab =>
+            host is (int)BuiltInCategory.OST_Floors or (int)BuiltInCategory.OST_StructuralFoundation,
+        (int)BuiltInCategory.OST_Cornices => host == (int)BuiltInCategory.OST_Walls,
         (int)BuiltInCategory.OST_Fascia or (int)BuiltInCategory.OST_Gutter or (int)BuiltInCategory.OST_RoofSoffit
-            => (int)BuiltInCategory.OST_Roofs,
-        _ => null,
+            => host == (int)BuiltInCategory.OST_Roofs,
+        _ => false,
     };
 
     internal static (long Ax, long Ay, long Bx, long By) ProjectedEdgeKey(double x1, double y1, double x2, double y2)
