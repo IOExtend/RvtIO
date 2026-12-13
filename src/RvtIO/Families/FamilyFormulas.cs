@@ -27,8 +27,8 @@ internal sealed class FamilyFormulas
     }
 
     /// <summary>A size table: its columns by name and its rows of numbers and texts, in the order of the file; a number is in
-    /// feet, or whatever internal unit its column measures. The first column names the row; the lookup keys of a formula are
-    /// matched against the columns after it.</summary>
+    /// feet, or whatever internal unit its column measures, and not a number where the unit is not known. The first column names
+    /// the row; the lookup keys of a formula are matched against the columns after it.</summary>
     internal sealed record SizeTable(string Name, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<object>> Rows);
 
     internal sealed record Row(long Id, StorageType Storage, int? Formula, bool Reporting, Val Stored);
@@ -162,8 +162,8 @@ internal sealed class FamilyFormulas
                 // The specification of the column, then its unit: a column of texts has neither.
                 _ = Next(ColumnUnit);
                 string unit = Next(ColumnUnit).Text ?? throw Bad();
-                factors[c] = unit.Length == 0 ? 1 : ParameterMeasurement.InternalPerUnit(unit)
-                    ?? throw ParameterWriter.Unverified("A size table column has the unit " + unit + ", which is not known.");
+                // A column in a unit that is not known has no numbers; a lookup that asks for one of them is refused.
+                factors[c] = unit.Length == 0 ? 1 : ParameterMeasurement.InternalPerUnit(unit) ?? double.NaN;
             }
             if (rows.Any(row => row.Count != columns.Length)) throw Bad();
             rows = [.. rows.Select(row => (IReadOnlyList<object>)[.. row.Select((cell, c) => cell is double number ? number * factors[c] : cell)])];
@@ -194,8 +194,12 @@ internal sealed class FamilyFormulas
     }
 
     /// <summary>The number of every numeric parameter for the inputs of a type: <paramref name="input"/> gives the value of a
-    /// parameter no formula calculates (null: the stored one); the formulas are calculated from them. Or why it cannot be done.</summary>
-    internal (Dictionary<long, double>? Values, RvtFamilyRefusal? Refusal) Evaluate(Func<long, double?> input, int maxDepth = MaxDepth)
+    /// parameter no formula calculates (null: the stored one) and <paramref name="text"/> that of a text parameter; the formulas
+    /// are calculated from them. With <paramref name="givenOnly"/> the stored value of the document is never taken for a parameter
+    /// that is given no value: it is refused, as the document may hold another type than the one the values are of. Or why it cannot
+    /// be done.</summary>
+    internal (Dictionary<long, double>? Values, RvtFamilyRefusal? Refusal) Evaluate(Func<long, double?> input, int maxDepth = MaxDepth,
+        Func<long, string?>? text = null, bool givenOnly = false)
     {
         var memo = new Dictionary<long, Val>();
         var active = new HashSet<long>();
@@ -216,9 +220,19 @@ internal sealed class FamilyFormulas
             if (!_rows.TryGetValue(id, out var row)) throw new Refused("unrecognized-reference", "formula parameter " + Text(id));
             if (!active.Add(id)) throw new Refused("unsupported-construct", "formulas of parameter " + Text(id) + " depend on each other");
             Val value;
-            if (row.Formula is int slot) value = Visit(slot);
-            else if (input(id) is double given) value = new(given);
+            if (row.Formula is int slot)
+            {
+                value = Visit(slot);
+                // A whole-number parameter is rounded by Revit, how is not known here: a fraction is not guessed at.
+                if (row.Storage == StorageType.Integer && value.Text == null && !Close(value.Number, Math.Round(value.Number)))
+                    throw Unsupported($"the whole-number parameter {Text(id)} is given a fraction ({value.Number:R}) by its formula");
+            }
+            else if (text?.Invoke(id) is string givenText)
+                value = row.Storage == StorageType.String ? new(Text: givenText) : throw Unsupported("a text where a number is");
+            else if (input(id) is double given)
+                value = row.Storage != StorageType.String ? new(given) : throw Unsupported("a number where a text is");
             else if (row.Reporting) throw new Refused("underdetermined", "measured parameter " + Text(id));
+            else if (givenOnly) throw new Refused("underdetermined", "parameter " + Text(id) + " is given no value");
             else value = row.Stored;
             active.Remove(id);
             memo[id] = value;
@@ -308,12 +322,15 @@ internal sealed class FamilyFormulas
             var table = Tables.SingleOrDefault(candidate => candidate.Name == tableName)
                 ?? throw new Refused("unrecognized-reference", "size table " + tableName);
             int column = IndexOf(table.Columns, columnName);
-            double[] keys = [.. Enumerable.Range(3, count - 3).Select(index => Number(argument(index)))];
+            Val[] keys = [.. Enumerable.Range(3, count - 3).Select(index => argument(index))];
             if (keys.Length >= table.Columns.Count) throw Unsupported("size_lookup keys");
             // Only a row that has every key is the row; no row is no value, as the default Revit gives is not a size of the family.
-            var rows = table.Rows.Where(row => keys.Select((key, index) => row[index + 1] is double cell && Close(cell, key)).All(match => match)).ToArray();
-            return rows is [var found] && found[column] is double result ? new(result)
-                : throw new Refused("underdetermined", $"row of {tableName} for {string.Join(", ", keys.Select(key => key.ToString("R", CultureInfo.InvariantCulture)))}");
+            var rows = RowsOf(table, keys) ?? throw Unsupported("size_lookup text of another case");
+            string Keys() => string.Join(", ", keys.Select(key => key.Text ?? key.Number.ToString("R", CultureInfo.InvariantCulture)));
+            if (rows is not [var found]) throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
+            return found[column] is double result
+                ? double.IsNaN(result) ? throw Unsupported("size table column " + columnName + " in a unit that is not known") : new(result)
+                : throw new Refused("underdetermined", $"row of {tableName} for {Keys()}");
         }
 
         int Child(int parent, string key) => ParameterFormulaEvaluator.ChildSlot(FieldOf(parent, key), _walk);
@@ -323,6 +340,18 @@ internal sealed class FamilyFormulas
         WideBlockWalker.Capture FieldOf(int slot, string key) =>
             (_slots ??= _walk.Captures.ToLookup(c => c.QueueIndex))[slot].Where(c => c.Key == key).ToArray() is [var field] ? field
                 : throw Unsupported("expression field " + key);
+    }
+
+    /// <summary>The rows of <paramref name="table"/> whose columns after the first are <paramref name="keys"/>, in order: a text key
+    /// is the same text, a number key a number that is close. Null when a text key would pick other rows if the case of a text
+    /// did not matter: whether Revit tells it apart is not known.</summary>
+    internal static IReadOnlyList<IReadOnlyList<object>>? RowsOf(SizeTable table, IReadOnlyList<Val> keys)
+    {
+        bool Has(IReadOnlyList<object> row, StringComparison comparison) => keys.Select((key, index) => key.Text != null
+            ? row[index + 1] is string cell && string.Equals(cell, key.Text, comparison)
+            : row[index + 1] is double number && Close(number, key.Number)).All(match => match);
+        var rows = table.Rows.Where(row => Has(row, StringComparison.Ordinal)).ToArray();
+        return table.Rows.Count(row => Has(row, StringComparison.OrdinalIgnoreCase)) == rows.Length ? rows : null;
     }
 
     private static int IndexOf(IReadOnlyList<string> columns, string name)

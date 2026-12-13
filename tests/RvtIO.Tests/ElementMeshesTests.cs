@@ -133,6 +133,66 @@ public class ElementMeshesTests
             Assert.True(Dot(Cross(a, b, c), normal) > 0);
     }
 
+    // ---- faces of an earlier state of a solid ----
+
+    // The GInfo flags of a Face of the solid as it is, and of one a cut left behind: it lacks the bit of a live face.
+    private const uint LiveFlags = 0x00088204, RetiredFlags = 0x00008204;
+
+    [Fact]
+    public void AFaceOfAnEarlierStateOfTheSolidIsNotDrawn()
+    {
+        var live = Face([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 0, 1]);
+        var retired = Face([[0, 0, 1], [3, 0, 1], [3, 3, 1], [0, 3, 1]], [0, 0, 1]);
+        (live.GInfoFlags, retired.GInfoFlags) = (LiveFlags, RetiredFlags);
+
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, new GeometryData { Faces = [live, retired] }))).Elements);
+
+        Assert.Equal(1, Area(element.Meshes), 9);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    // The body of a curtain wall is nothing but such faces: its panels are what is drawn.
+    [Fact]
+    public void ABodyOfNothingButEarlierFacesIsDrawnAsNothingAndIsNotMissing()
+    {
+        var retired = Face([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 0, 1]);
+        retired.GInfoFlags = RetiredFlags;
+
+        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, new GeometryData { Faces = [retired] }))).Elements);
+
+        Assert.Empty(element.Meshes);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnEarlierFaceOfAPlacedSymbolIsNotDrawn(bool useSymbolPlacements)
+    {
+        var state = new ParsingState();
+        var symbol = BoxBlock([0, 0, 0], [1, 2, 3]);
+        foreach (var face in symbol.Faces) face.GInfoFlags = LiveFlags;
+        symbol.Faces.Add(new GRepFace
+        {
+            Vertices = [[0, 0, 3], [1, 0, 3], [1, 1, 3], [0, 1, 3]], Origin = [0, 0, 3], XVector = [0, 0, 1],
+            GeometryNode = 1, GInfoFlags = RetiredFlags,
+        });
+        state.GrepBlocks[SymbolId] = symbol;
+        state.GrepBlocks[InstanceId] = new GRepData
+        {
+            BoundingBox = [10, 0, 0, 11, 2, 3],
+            Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, 0] }],
+        };
+
+        var document = Built(state, SymbolId);
+        var set = ElementMeshes.Extract(document, new ElementMeshOptions { UseSymbolPlacements = useSymbolPlacements });
+        var element = set.Elements.Single(item => item.ElementId == InstanceId);
+
+        var meshes = element.Placements.Count > 0 ? set.Symbols[SymbolId] : element.Meshes;
+        Assert.Equal(useSymbolPlacements, element.Placements.Count > 0);
+        Assert.Equal(22, Area(meshes), 9);
+    }
+
     // ---- triangulation ----
 
     [Fact]

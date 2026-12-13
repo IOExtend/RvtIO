@@ -1,19 +1,22 @@
+using System.Globalization;
+
 namespace RvtIO.Families;
 
 /// <summary>A coordinate of the family along one axis, in feet; an anchored one keeps its stored value.</summary>
 internal readonly record struct FamilyVariable(double Stored, bool Anchored);
 
-internal readonly record struct FamilyTerm(int Variable, int Coefficient);
+/// <summary>A variable and how many of it a relation counts: a whole number, or the slope at which an angle holds a slanted line.</summary>
+internal readonly record struct FamilyTerm(int Variable, double Coefficient);
 
 /// <summary>
 /// Σ Coefficient·variable = <c>Sign</c>·the value of <c>ParameterId</c> when it is set, otherwise <c>Constant</c>.
 /// <c>SourceElementId</c> is the record of the family the relation comes from. A weak relation, from an unlocked dimension,
-/// holds only what the others leave free. An offset relation places an end of an extrusion from its sketch plane: its
-/// parameter may be zero or below, where a labelled dimension has to be above zero; so does an angle that its label holds.
-/// A segment the family is saved without a length of may have none in a type, but not less.
+/// holds only what the others leave free, and yields to them; a weak relation that must hold yields only where it holds, or the
+/// type is refused (inconsistent). An offset relation places an end of an extrusion from its sketch plane: its parameter may be
+/// below zero, where a labelled dimension may have no length but not less; so may an angle that its label holds.
 /// </summary>
 internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
-    int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MayBeEmpty = false);
+    int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MustHold = false);
 
 /// <summary>The variables of a profile vertex; the component along the axis of its extrusion is not used.</summary>
 internal readonly record struct FamilyVertex(int X, int Y, int Z);
@@ -31,7 +34,13 @@ internal readonly record struct FamilyFaceKey(FamilyFaceKind Kind, int Loop = -1
 /// clockwise. A face of its side, like the outline of an end, is made of <c>Facets</c> equal turns.
 /// </summary>
 internal readonly record struct FamilyArcSegment(int CenterU, int CenterV, int Radius, int Way, int StartQuarter, int Quarters,
-    int Facets);
+    int Facets)
+{
+    /// <summary>For a part of an ellipse, the variable of its semi-axis along V, <c>Radius</c> being that along U: a point of it
+    /// at the angle a from U towards V is the centre plus the one times the cosine of a along U and this times the sine along V.
+    /// Null for an arc of a circle. Only a part of whole quarters is one.</summary>
+    public int? RadiusV { get; init; }
+}
 
 /// <summary>
 /// An end (<c>U</c>, <c>V</c>) of an arc that is no quarter turn on the axes through its centre, in the two axes that follow the
@@ -58,6 +67,10 @@ internal sealed record FamilyExtrusion(int ElementId, IReadOnlyList<IReadOnlyLis
     /// <summary>The profile at <c>End</c> of a blend, whose one loop is then the profile at <c>Start</c>; null for an
     /// extrusion, which has the same profile at both ends.</summary>
     public FamilyBlend? Blend { get; init; }
+
+    /// <summary>The loops of arcs alone whose two end faces look out of the solid, as the file stores them, instead of into it
+    /// as those of a circle otherwise do (see <see cref="FamilyExtrusionBuilder.WithCaps"/>).</summary>
+    public IReadOnlyList<int> OutwardCircles { get; init; } = [];
 }
 
 /// <summary>
@@ -69,7 +82,7 @@ internal sealed record FamilyBlend(IReadOnlyList<FamilyVertex> Loop, IReadOnlyLi
     bool EndInward);
 
 /// <summary>
-/// A whole turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
+/// A turn of closed loops of straight lines and arcs about a line along <c>Axis</c> (0, 1 or 2 for X, Y or Z) that
 /// lies in the plane of the sketch, whose normal runs along <c>Normal</c>. <c>AxisPosition</c> is the coordinate of the axis
 /// along the third axis and <c>PlanePosition</c> that of the plane along <c>Normal</c>, which is the coordinate along it of
 /// every corner. <c>Materials</c> is keyed by the curve of a loop (<see cref="FamilyFaceKind.Side"/>, loop, curve).
@@ -77,7 +90,48 @@ internal sealed record FamilyBlend(IReadOnlyList<FamilyVertex> Loop, IReadOnlyLi
 /// </summary>
 internal sealed record FamilyRevolution(int ElementId, IReadOnlyList<IReadOnlyList<FamilyVertex>> Loops, int Axis, int Normal,
     int AxisPosition, int PlanePosition, IReadOnlyDictionary<FamilyFaceKey, int> Materials, long? MaterialParameterId,
-    long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null);
+    long? VisibilityParameterId, IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? Arcs = null)
+{
+    /// <summary>The angle, in radians, the turn starts at, from where the sketch draws the profile, positive towards the
+    /// positive end of the axis <c>Normal</c>: 0 for a whole turn no parameter gives an angle of.</summary>
+    public double StartAngle { get; init; }
+
+    /// <summary>The angle the turn ends at, as <see cref="StartAngle"/>: 2π for a whole turn no parameter gives an angle of. The
+    /// turn runs between the two, whichever is the larger.</summary>
+    public double EndAngle { get; init; } = 2 * Math.PI;
+
+    /// <summary>Whether the profile turns a whole turn, closing on itself.</summary>
+    public bool IsWholeTurn => Math.Abs(Math.Abs(EndAngle - StartAngle) - 2 * Math.PI) <= 1e-9;
+
+    /// <summary>The parameter that gives the angle the turn starts at, in radians as the file stores the angle; null where the
+    /// file fixes it. <see cref="Sense"/> makes its value <see cref="StartAngle"/>.</summary>
+    public long? StartAngleParameterId { get; init; }
+
+    /// <summary>The parameter that gives the angle the turn ends at, as <see cref="StartAngleParameterId"/>.</summary>
+    public long? EndAngleParameterId { get; init; }
+
+    /// <summary>1 or -1: the angles of the model are those of the file times this, as Revit turns a profile away from the side the
+    /// normal of its sketch plane points to.</summary>
+    public int Sense { get; init; } = 1;
+
+    /// <summary>The revolution with the angles the values of a type give it where parameters give them, or why the type has no
+    /// turn of it: a parameter it gives no value, or a turn through nothing or more than a whole turn, as the builder refuses one
+    /// of the saved type.</summary>
+    public (FamilyRevolution? Turned, RvtFamilyRefusal? Refusal) TurnedBy(IReadOnlyDictionary<long, double> values)
+    {
+        const double Tolerance = 1e-6;
+        if (StartAngleParameterId == null && EndAngleParameterId == null) return (this, null);
+        foreach (long parameter in new[] { StartAngleParameterId, EndAngleParameterId }.OfType<long>())
+            if (!values.ContainsKey(parameter)) return (null, new("underdetermined", parameter.ToString(CultureInfo.InvariantCulture)));
+        double start = StartAngleParameterId is long first ? Sense * values[first] : StartAngle;
+        double end = EndAngleParameterId is long last ? Sense * values[last] : EndAngle;
+        double turn = Math.Abs(end - start);
+        if (!(turn > Tolerance && turn <= 2 * Math.PI + Tolerance)) return (null, new("unsupported-construct", $"sweep of {ElementId}"));
+        // A whole turn within the tolerance is the whole turn.
+        if (2 * Math.PI - turn <= Tolerance) end = start + Math.Sign(end - start) * 2 * Math.PI;
+        return (this with { StartAngle = start, EndAngle = end }, null);
+    }
+}
 
 /// <summary>The way a segment of the path of a sweep runs: along the axis <c>Axis</c>, with it (1) or against it (-1).</summary>
 internal readonly record struct FamilyStep(int Axis, int Way);
@@ -121,9 +175,19 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
     /// the step (see <see cref="FamilySweepBuilder"/>), and an arc that has none is cut in divisions of 22.5 degrees.</summary>
     public IReadOnlyList<double> RingSteps { get; init; } = [];
 
-    /// <summary>Set when the file stores the end faces of an open path looking into the solid, both of them (see
+    /// <summary>The end faces of an open path that the file stores looking into the solid (see
     /// <see cref="FamilySweepBuilder"/>); they are then built so, in every type.</summary>
-    public bool CapsTurned { get; init; }
+    public FamilyEnds CapsTurned { get; init; }
+}
+
+/// <summary>The ends of the path of a sweep.</summary>
+[Flags]
+internal enum FamilyEnds
+{
+    None = 0,
+    Start = 1,
+    End = 2,
+    Both = Start | End,
 }
 
 /// <summary>
@@ -144,7 +208,79 @@ internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Membe
 /// parameters are associated with. The shape of the family includes the shape of the instance, placed.
 /// </summary>
 internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSymbolId, IReadOnlyList<int> Origin,
-    double[][] Basis, long? VisibilityParameterId);
+    double[][] Basis, long? VisibilityParameterId)
+{
+    /// <summary>Its place in an array of the family; null for an instance of none.</summary>
+    public FamilyArrayPlace? Array { get; init; }
+}
+
+/// <summary>
+/// The place of an instance in a linear array of the family (a Pattern), whose members are groups of one instance each, equally
+/// spaced: <c>Index</c> along the array, 0 for the original. A type gives the array as many members as its count parameter,
+/// <c>CountParameterId</c>, holds, or <c>Stored</c>, the count of the saved type, when it has none. The file stores the members
+/// of that count only. An array that holds its second member places the others at its spacing, so a type of fewer members has
+/// none beyond its count. One that holds its last member (<c>LastHeld</c>) spreads them between the first and the last, which
+/// puts them where the file has them only at the stored count. Any other count is refused, as one below two, which Revit has no
+/// array of.
+/// </summary>
+internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int Index, int Stored, bool LastHeld)
+{
+    // The count a type gives the array; null when it gives none, or one that is no whole number.
+    private int? Count(IReadOnlyDictionary<long, double> values) =>
+        CountParameterId is not long parameter ? Stored
+        : values.TryGetValue(parameter, out double count) && count == Math.Floor(count) && count is >= 0 and <= int.MaxValue ? (int)count
+        : null;
+
+    /// <summary>Whether the type has this member: its count is more than the index.</summary>
+    public bool Shows(IReadOnlyDictionary<long, double> values) => Count(values) is int count && Index < count;
+
+    /// <summary>The refusal of a type whose count the file does not store the members for; null for one it does.</summary>
+    public RvtFamilyRefusal? Refusal(IReadOnlyDictionary<long, double> values) =>
+        Count(values) is int count && count >= 2 && count <= Stored && (!LastHeld || count == Stored) ? null
+        : new("unsupported-construct", $"count of array {ArrayId}");
+}
+
+/// <summary>
+/// A group of related coordinates without a level, a pinned plane or an oldest element of a kind that was seen to hold its group.
+/// Which element Revit holds then was not established, but it holds one where it is stored. The relations of a group measure
+/// only distances within it, so a type whose relations the stored places of the group already meet leaves it where it is,
+/// whichever element holds it. The model holds the oldest, <c>ElementId</c>, and a type that moves any of <c>Variables</c> from
+/// its stored value is refused.
+/// </summary>
+internal sealed record FamilyStay(IReadOnlyList<int> Variables, int ElementId);
+
+/// <summary>
+/// A plane of a placed instance of a loaded family that misses the point the instance stands at, or a planar face of the shape
+/// the file stores for its symbol or a reference line of it wherever it is, that a dimension measures.
+/// Where it stands depends on what the loaded family is given; the model holds it as far from that point as the saved type has
+/// it, which is where it is in every type that gives the instance what the saved type does: the same number for each of
+/// <c>Inputs</c>, the parameters of the host that the instance and its symbols follow, the type of the instance among them. A
+/// type that gives one of them another number, or none, is refused with <c>Detail</c>, whether or not it shows the instance.
+/// The offsets, the turn and the mirror of the profile of a sweep that parameters give are held so too: as the file stores them,
+/// in every type that gives those parameters, the <c>Inputs</c> of the sweep, what the saved type does. So is the profile of a
+/// loaded profile family whose formulas the host could change (they are not calculated): its <c>Inputs</c> are the parameters
+/// of the host that drive it. <c>ElementId</c> is the instance or the sweep.
+/// </summary>
+internal sealed record FamilyHeldPlane(int ElementId, IReadOnlyList<long> Inputs, string Detail);
+
+/// <summary>
+/// The formulas of a loaded profile family that give lengths of the profile of the sweep <c>SweepId</c> from what the host
+/// drives (<c>Parameters</c>, by the parameter of the profile) and what the saved type holds for the rest (<c>Values</c>). Each of
+/// <c>Synthetic</c>, a length of the profile that a formula gives and the host does not drive, is a parameter of its own in the
+/// relations of the model, under a number that no parameter of a file has (<see cref="FirstSyntheticId"/> and above): what a type
+/// gives it is what the formulas give for the type (<see cref="FamilyProfileValues"/>), or what the saved type holds where they do
+/// not reproduce it. <c>HoldDetail</c> is the detail of the hold of the profile as saved (<see cref="FamilyHeldPlane"/>) that the
+/// formulas make, which calculating them replaces: of its inputs only <c>Associated</c> stay, the host parameters that give the
+/// offsets, the turn or the flip of the profile (the sweep's own properties), which are held as saved whatever the formulas give.
+/// </summary>
+internal sealed record FamilyProfileFormulas(int SweepId, FamilyLoadedFormulas Formulas, IReadOnlyDictionary<long, long> Parameters,
+    IReadOnlyDictionary<long, double> Values, IReadOnlyDictionary<long, long> Synthetic, string HoldDetail)
+{
+    /// <summary>Above the parameters of a file (their keys are 32-bit), and exact in a page, where a number is a double.</summary>
+    public const long FirstSyntheticId = 1L << 40;
+
+    public IReadOnlyList<long> Associated { get; init; } = [];
+}
 
 /// <summary>The forms of a family and the relations that place them.</summary>
 internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IReadOnlyList<FamilyEquation> Equations,
@@ -160,6 +296,16 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 
     /// <summary>The ends of arcs that lie on their circles where the relations alone do not put them (see <see cref="FamilyArcEnd"/>).</summary>
     public IReadOnlyList<FamilyArcEnd> ArcEnds { get; init; } = [];
+
+    /// <summary>The groups of related coordinates that no element of a checked kind holds (see <see cref="FamilyStay"/>).</summary>
+    public IReadOnlyList<FamilyStay> Stays { get; init; } = [];
+
+    /// <summary>The planes, faces and lines of instances, and the profiles of sweeps, that stand where the saved type has them
+    /// (see <see cref="FamilyHeldPlane"/>).</summary>
+    public IReadOnlyList<FamilyHeldPlane> HeldPlanes { get; init; } = [];
+
+    /// <summary>The loaded profile families whose formulas give lengths of a profile (see <see cref="FamilyProfileFormulas"/>).</summary>
+    public IReadOnlyList<FamilyProfileFormulas> ProfileFormulas { get; init; } = [];
 
     /// <summary>The forms no type draws that relations name (voids, forms not shown at the Fine detail level): their variables
     /// take part in the relations, and nothing but the saved state looks at them.</summary>

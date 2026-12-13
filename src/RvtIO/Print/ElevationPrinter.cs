@@ -1528,7 +1528,7 @@ public static partial class ElevationPrinter
                 maxElevationTubeDiameter, elevationTubes, farClipDepth, paintDetailCuts))
             {
                 bool roundShaft = projectRoundShafts && projectedSilhouette;
-                if (face.OuterVertices is not { Count: >= 3 } vertices || face.Retired
+                if (face.OuterVertices is not { Count: >= 3 } vertices || face.EarlierState
                     || MeshHiddenInView(document, face, hiddenCategories)) continue;
                 // Cylinder patches share the smooth surface identified by their source face and the mesh node.
                 // Retain the other saved curved patches on the round services in Fine electrical sections.

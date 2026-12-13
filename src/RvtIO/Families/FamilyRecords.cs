@@ -16,24 +16,61 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
         && (Flags & FamilyRules.EqualityDimensionFlag) == 0 && ParameterIds.All(parameter => parameter == -1)
         && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag);
 
-    // Revit 2022 writes the equality bit on some labelled lengths of one segment and drives them as any other length:
-    // 136 and 137 on locked ones, 140 on unlocked ones that the dimension manager does not compute from others.
-    private bool IsLengthWithEqualityBit => !IsAlignment && ParameterIds is [not -1]
-        && (Flags is 136 or 137 && SegmentFlags is [FamilyRules.LockedSegmentFlag]
+    // Revit 2022 writes the equality bit on some lengths of one segment and drives them as any other length: 136 and 137 on
+    // locked labelled ones, 140 on unlocked ones that the dimension manager does not compute from others, labelled or not.
+    // One segment has nothing to be equal to.
+    private bool IsLengthWithEqualityBit => !IsAlignment
+        && (Flags is 136 or 137 && ParameterIds is [not -1] && SegmentFlags is [FamilyRules.LockedSegmentFlag]
             || Flags is 140 && SegmentFlags is [FamilyRules.UnlockedSegmentFlag] && DrivenSegments.Count == 0);
 
+    /// <summary>An equality of two or more segments that are all locked, unlabelled, at one length. Whether the padlock locks the
+    /// chain or each segment, every segment keeps that length in every type, which is how it is held; the equality adds nothing.</summary>
+    public bool IsLockedEquality => IsEquality && !SpacesArray && SegmentFlags.Count > 1 && SegmentValues.Count == SegmentFlags.Count
+        && SegmentFlags.All(flags => flags == FamilyRules.EqualLockedSegmentFlag) && ParameterIds.All(parameter => parameter == -1)
+        && SegmentValues.All(value => Math.Abs(Math.Abs(value) - Math.Abs(SegmentValues[0])) <= 1e-9);
+
+    /// <summary>A length of one segment labelled with the built-in length of the instance, whose flags carry the bit Revit adds
+    /// for it. It is a label as any other: each type stores a value for that parameter.</summary>
+    public bool IsInstanceLength => !IsAlignment && FamilyRules.IsInstanceLengthFlags(Flags)
+        && ParameterIds is [var parameter] && FamilyRules.IsInstanceLength(parameter);
+
     /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
-    public bool HasKnownFlags => IsLengthWithEqualityBit || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+    public bool HasKnownFlags => SpacesArray || IsLengthWithEqualityBit || IsInstanceLength || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
 
     /// <summary>A dimension whose segments keep equal lengths.</summary>
-    public bool IsEquality => !IsAlignment && !IsLengthWithEqualityBit && (Flags & FamilyRules.EqualityDimensionFlag) != 0;
+    public bool IsEquality => SpacesArray || !IsAlignment && !IsLengthWithEqualityBit && (Flags & FamilyRules.EqualityDimensionFlag) != 0;
+
+    /// <summary>A dimension an array lists as one that keeps its members equally spaced (<see cref="FamilyArrayRecord"/>), which
+    /// it is: unlabelled, every segment an equality, with the flags <see cref="FamilyRules.ArraySpacingFlags"/>.</summary>
+    public bool SpacesArray { get; init; }
+
+    /// <summary>The point the file keeps for each reference (<c>Dimension.m_refPnts</c>), null where it has none. A dimension
+    /// along no axis is measured from it for a reference plane that does not cross the dimension: it is the point of the plane
+    /// that the dimension line leaves from, the centre of a hexagon for a plane through its centre.</summary>
+    public IReadOnlyList<double[]>? RefPoints { get; init; }
 }
+
+/// <summary>A linear array of the family (a Pattern): the parameter its count is labelled with (null for none), its members,
+/// each a group, the original first and then the copies in the order the array places them, the dimensions that keep them
+/// equally spaced, one along each axis, and whether it holds its last member rather than its second.</summary>
+internal sealed record FamilyArrayRecord(int Id, long? CountParameterId, IReadOnlyList<int> Groups, IReadOnlyList<int> DimensionIds,
+    bool LastHeld);
 
 /// <summary>The circle or arc a curve is: its centre, the unit axes of its plane, its radius, and the angles of its ends
 /// (a point of it is the centre plus the radius times the cosine of the angle along <c>XAxis</c> and the sine along
 /// <c>YAxis</c>).</summary>
 internal sealed record FamilyArc(double[] Center, double[] XAxis, double[] YAxis, double Radius, double StartAngle,
     double EndAngle);
+
+/// <summary>The ellipse or the part of one a curve is (GEllipse): its centre, the unit axes of its plane, its semi-axes along
+/// them, and the angles of its ends (a point of it is the centre plus <c>XRadius</c> times the cosine of the angle along
+/// <c>XAxis</c> and <c>YRadius</c> times the sine along <c>YAxis</c>).</summary>
+internal sealed record FamilyEllipse(double[] Center, double[] XAxis, double[] YAxis, double XRadius, double YRadius,
+    double StartAngle, double EndAngle);
+
+/// <summary>A constraint of a sketch (VarSketchAngleConstrObj) that holds the parameter <c>Parameter</c> of the curve of the
+/// ellipse <c>LineId</c> at <c>Angle</c>: 2 its turn in the sketch, 5 and 6 the angles of its start and of its end.</summary>
+internal sealed record FamilyEllipseAngle(int SketchId, int LineId, int Parameter, double Angle);
 
 /// <summary>A radius or diameter dimension of an arc: the arc it measures, its label (-1 for none), the value it holds,
 /// its flags and the kind of its dimension style (<c>DimensionStyle.m_dimensionStyleType</c>; -1 when not read).</summary>
@@ -54,9 +91,10 @@ internal sealed record FamilyArcEndAngle(int SketchId, int ArcLineId, int End);
 /// ends are in <c>Start</c> and <c>End</c> as for a line. A circle that is one closed arc of the sketch is two half arcs in
 /// the profile of an extrusion; each half is a line of its own, with an id no element has, and <c>CircleId</c> names the
 /// closed arc whose centre and radius it shares. <c>IsRevolutionAxis</c> marks the line a revolution turns about
-/// (<c>RevolutionCurveData.m_axis</c>), which is no part of its profile.</summary>
+/// (<c>RevolutionCurveData.m_axis</c>), which is no part of its profile. <c>Ellipse</c> is set for an ellipse, whose ends are
+/// in <c>Start</c> and <c>End</c> too; it is no arc.</summary>
 internal sealed record FamilySketchLine(int Id, int SketchId, bool IsStraight, double[] Start, double[] End,
-    FamilyArc? Arc = null, int? CircleId = null, bool IsRevolutionAxis = false);
+    FamilyArc? Arc = null, int? CircleId = null, bool IsRevolutionAxis = false, FamilyEllipse? Ellipse = null);
 
 /// <summary>End <c>End</c> of a curve joins end <c>OtherEnd</c> of another; <c>OtherEnd</c> -1: it lies on that curve.</summary>
 internal sealed record FamilySketchJoint(int LineId, int End, int OtherLineId, int OtherEnd);
@@ -111,7 +149,11 @@ internal sealed record FamilyBlendRecord(int TopSketchId, bool BottomInward, boo
 /// (null when nothing), the closed loops of lines and arcs that are its profile (each curve a sketch line, with the way it is
 /// run) and the sketch line it turns about.</summary>
 internal sealed record FamilyRevolutionRecord(int Id, int SketchId, double StartAngle, double EndAngle, double[] PlaneOrigin,
-    double[] PlaneNormal, FamilyReference? PlaneHost, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, int AxisLineId);
+    double[] PlaneNormal, FamilyReference? PlaneHost, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, int AxisLineId)
+{
+    /// <summary>The edges that are circles about the axis, by their tags: each is turned by an end of the sketch line named.</summary>
+    public IReadOnlyDictionary<int, int>? CircleEdges { get; init; }
+}
 
 /// <summary>The side face of a sweep that a profile curve makes along a curve of the path: the sketch lines of the two.</summary>
 internal readonly record struct FamilySideFace(int ProfileLine, int PathLine);
@@ -140,7 +182,23 @@ internal sealed record FamilySweepRecord(int Id, int PathSketchId, double[] Path
 /// the profile in the type it was saved at.</summary>
 internal sealed record FamilyLoadedProfile(FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops,
     double[] Origin, double[] PlaneX, double[] PlaneY, bool Flipped, double Angle, IReadOnlyDictionary<long, long> Parameters,
-    IReadOnlyDictionary<long, double> Values);
+    IReadOnlyDictionary<long, double> Values)
+{
+    /// <summary>What calculates the parameters of the profile family from the ones it is given; null when its formulas and tables are
+    /// not read.</summary>
+    public FamilyLoadedFormulas? Formulas { get; init; }
+
+    /// <summary>Why the formulas of a profile family that has some are not read; null where they are, or it has none.</summary>
+    public string? FormulasNotRead { get; init; }
+}
+
+/// <summary>The formulas and size tables of a loaded profile family, calculated: <c>Evaluate</c> gives the number of each numeric
+/// parameter of the family for the numbers (and, for a text parameter, the texts) its inputs give, or why it cannot (see
+/// <see cref="FamilyFormulas.Evaluate"/>); <c>Reporting</c> are the parameters the geometry of the family measures, which no
+/// type gives.</summary>
+internal sealed record FamilyLoadedFormulas(
+    Func<Func<long, double?>, Func<long, string?>, (IReadOnlyDictionary<long, double>? Values, RvtFamilyRefusal? Refusal)> Evaluate,
+    IReadOnlySet<long> Reporting);
 
 /// <summary>The face of a member of a combination that a face of the combination is: the member, and the tag its face has in it.</summary>
 internal readonly record struct FamilyFaceOrigin(int Member, int Tag);
@@ -164,6 +222,9 @@ internal sealed record FamilyHostFace(int Tag, double[] Origin, double[] Normal)
 /// <summary>A plane of a symbol in the frame of the symbol: a point on it and its unit normal.</summary>
 internal sealed record FamilyLocalPlane(double[] Origin, double[] Normal);
 
+/// <summary>A reference line of a symbol in the frame of the symbol: a point on it and its direction.</summary>
+internal sealed record FamilyLocalLine(double[] Origin, double[] Direction);
+
 /// <summary>A family loaded into the family and placed in it: its element and symbol (keys), and where it stands in the frame of
 /// the family: the image of the origin, and of each of the three axes of the symbol. <c>HostId</c> is the element the instance
 /// stands on (-1 for none); when it is a work plane, <c>Host</c> is what that plane follows (null when nothing) and
@@ -179,7 +240,22 @@ internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<F
 {
     /// <summary>The numbers the symbol holds for its parameters, by the id of each parameter in the file.</summary>
     public IReadOnlyDictionary<long, double> Values { get; init; } = new Dictionary<long, double>();
+
+    /// <summary>The planar faces of the shape the file stores for the symbol, by geometry tag, each tag on one plane: where the
+    /// saved type of the loaded family has them.</summary>
+    public IReadOnlyDictionary<int, FamilyLocalPlane> Faces { get; init; } = new Dictionary<int, FamilyLocalPlane>();
+
+    /// <summary>The straight reference lines of the symbol by geometry tag, where the saved type of the loaded family has
+    /// them.</summary>
+    public IReadOnlyDictionary<int, FamilyLocalLine> Lines { get; init; } = new Dictionary<int, FamilyLocalLine>();
 }
+
+/// <summary>A model text: the normal of the work plane it stands on, and whether it is pinned (Element.m_locked).</summary>
+internal sealed record FamilyTextRecord(double[] Normal, bool Pinned);
+
+/// <summary>A connector on a reference plane, bound to no loop of edges: the plane, the normals of its own planes through its
+/// centre by geometry tag (ConnectorElem faces), and whether it is pinned (Element.m_locked).</summary>
+internal sealed record FamilyConnectorRecord(int Host, IReadOnlyDictionary<int, double[]> CentrePlanes, bool Pinned);
 
 /// <summary>What the records of a family say about the placing of its forms, as plain values.
 /// <c>UnsupportedContent</c> names what is shown and cannot be recomputed. <c>FormulaParameterIds</c> are the parameters a
@@ -202,10 +278,20 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     public bool LinesAreShape { get; init; }
 
     /// <summary>The parameters the records of the family read: every one a record of it names, but for what a record keeps of
-    /// its own and for what is given to an element that has no shape. What a loaded family follows is in <c>Symbols</c>.
+    /// its own, for the lists of the parameters that families loaded into it count as trivial and for what is given to an
+    /// element that has no shape. What a loaded family follows is in <c>Symbols</c>.
     /// Null when that is not known, for a record or a symbol that is not read.</summary>
     public IReadOnlySet<long>? UsedParameters { get; init; }
 
-    /// <summary>Whether the family has an array of elements.</summary>
-    public bool HasArrays { get; init; }
+    /// <summary>The model texts no type shows that a dimension names. Null when that is not read.</summary>
+    public IReadOnlyDictionary<int, FamilyTextRecord>? HiddenTexts { get; init; }
+
+    /// <summary>The connectors on reference planes that a dimension names. Null when that is not read.</summary>
+    public IReadOnlyDictionary<int, FamilyConnectorRecord>? Connectors { get; init; }
+
+    /// <summary>The linear arrays of the family.</summary>
+    public IReadOnlyList<FamilyArrayRecord> Arrays { get; init; } = [];
+
+    /// <summary>The parameters of ellipses that their sketches hold at an angle, in sketches without points.</summary>
+    public IReadOnlyList<FamilyEllipseAngle> EllipseAngles { get; init; } = [];
 }

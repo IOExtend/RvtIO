@@ -70,6 +70,40 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
 
     /// <summary>The placed instances of loaded families that are taken as the file stores them, by element.</summary>
     public IReadOnlyDictionary<int, CarriedInstance>? Carried { get; init; }
+
+    /// <summary>The values of the saved type, which a type gives the instances whose planes, and the sweeps whose profiles, the
+    /// model holds as saved (<see cref="FamilyModel.HeldPlanes"/>) or is refused; null for a model that holds none.</summary>
+    public IReadOnlyDictionary<long, double>? SavedValues { get; init; }
+
+    /// <summary>For each type of the family, by its index, the refusal of a type that gives another text than the saved type to an
+    /// input of a plane held as saved (<see cref="FamilyHeldPlane"/>), and of a type whose profile formulas are refused
+    /// (<see cref="FamilyProfileValues"/>); null for a type that is neither. Empty for a model with neither. The numbers of the
+    /// inputs are compared by <see cref="MovedPlane"/>.</summary>
+    public IReadOnlyList<RvtFamilyRefusal?> MovedTexts { get; init; } = [];
+
+    /// <summary>For each type of the family, by its index, what its calculated profile lengths are: the number of each parameter of
+    /// the model that stands for a length the formulas of a loaded profile family give (<see cref="FamilyProfileFormulas"/>). Empty
+    /// for a model with none. A type is given them in addition to its own numbers (<c>ElementMeshes.ValuesIn</c>).</summary>
+    public IReadOnlyList<IReadOnlyDictionary<long, double>> ProfileValues { get; init; } = [];
+
+    /// <summary>The plane held as saved (<see cref="FamilyHeldPlane"/>) that the values of a type move, as the refusal of the
+    /// type; null when they move none.</summary>
+    public RvtFamilyRefusal? MovedPlane(IReadOnlyDictionary<long, double> values)
+    {
+        static double? Of(IReadOnlyDictionary<long, double> numbers, long id) => numbers.TryGetValue(id, out double value) ? value : null;
+        return Model?.HeldPlanes.FirstOrDefault(plane => plane.Inputs.Any(input => Of(values, input) != Of(SavedValues!, input)))
+            is { } moved ? new("unsupported-construct", moved.Detail) : null;
+    }
+
+    /// <summary>The refusal of a type that gives an array a count the file does not store the members for
+    /// (<see cref="FamilyArrayPlace"/>); null when it gives none such.</summary>
+    public RvtFamilyRefusal? UnstoredCount(IReadOnlyDictionary<long, double> values) =>
+        Model?.Placements.Select(placement => placement.Array?.Refusal(values)).FirstOrDefault(refusal => refusal != null);
+
+    /// <summary>The refusal of a type that gives a revolution no turn (<see cref="FamilyRevolution.TurnedBy"/>), whether it
+    /// shows it or not; null when it gives each one.</summary>
+    public RvtFamilyRefusal? UnmadeTurn(IReadOnlyDictionary<long, double> values) =>
+        Model?.Revolutions.Select(revolution => revolution.TurnedBy(values).Refusal).FirstOrDefault(refusal => refusal != null);
 }
 
 /// <summary>What the file records about one element, for the shape of the family at its saved type in a 3D view at the Fine

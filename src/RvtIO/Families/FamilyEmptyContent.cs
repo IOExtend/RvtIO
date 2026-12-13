@@ -14,7 +14,7 @@ internal static class FamilyEmptyContent
     private const int MaxDepth = 32;
 
     // The field of a group that names a member of it.
-    private const string GroupMemberField = "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId";
+    internal const string GroupMemberField = "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId";
 
     /// <summary>Whether nothing of the family can be drawn in any type: every element of it is no part of its shape, or is an
     /// instance without geometry of a family that draws nothing. A void counts as drawn: it can cut what the family is placed

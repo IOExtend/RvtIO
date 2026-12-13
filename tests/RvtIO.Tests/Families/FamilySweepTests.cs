@@ -1156,7 +1156,7 @@ public class FamilySweepTests
         var uncut = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         var plain = SyntheticSweep.CutAs(uncut, [Math.PI / 6], 12);
-        var cut = plain with { CapsTurned = capsTurned };
+        var cut = plain with { CapsTurned = capsTurned ? FamilyEnds.Both : FamilyEnds.None };
         var faces = StoredOnTorus(plain, positions);
         if (capsTurned) foreach (var cap in faces.Take(2)) FamilySavedState.TurnedOver(cap);
         var geometry = new GeometryData();
@@ -1193,7 +1193,7 @@ public class FamilySweepTests
             .SelectMany(mesh => mesh.Normals.Select(value => (double)value))];
         Assert.Equal(Normals(Shape(cut, saved)), Normals(computed));
         Assert.Equal(Normals(Shape(cut, other)), Normals(another));
-        Assert.NotEqual(Normals(Shape(plain with { CapsTurned = !capsTurned }, other)), Normals(another));
+        Assert.NotEqual(Normals(Shape(plain with { CapsTurned = capsTurned ? FamilyEnds.None : FamilyEnds.Both }, other)), Normals(another));
     }
 
     // The file stores the end faces of a sweep of a circle looking into the solid, as it does the caps of an extrusion of one (its
@@ -1215,7 +1215,7 @@ public class FamilySweepTests
         // Built as the file says nothing of, they are as the model has them.
         var (outward, _, none) = FamilySavedState.Reproduce(model, values, (_, _) => 0, held);
         Assert.Null(none);
-        Assert.False(Assert.Single(outward!.Sweeps).CapsTurned);
+        Assert.Equal(FamilyEnds.None, Assert.Single(outward!.Sweeps).CapsTurned);
 
         foreach (var cap in stored.Take(2)) FamilySavedState.TurnedOver(cap);
         Assert.NotNull(FamilySavedState.Match(model, values, (_, _) => 0, held).Refusal);
@@ -1223,7 +1223,7 @@ public class FamilySweepTests
 
         Assert.Null(refusal);
         var read = Assert.Single(cut!.Sweeps);
-        Assert.True(read.CapsTurned);
+        Assert.Equal(FamilyEnds.Both, read.CapsTurned);
         Assert.Contains((Sweep, FamilySweepBuilder.SideKey), faces!.Keys);
         // Every type has them so: the first two faces are the end faces, which the sweep builds before any other.
         (long Id, double Value)[] other = onAnArc ? [(Width, 2), (Height, 2), (Depth, 0.3), (Bend, 0.5), (SweepAngle, Math.PI / 3)]
@@ -1231,7 +1231,7 @@ public class FamilySweepTests
         var solution = FamilySolver.Solve(cut, other.ToDictionary(item => item.Id, item => item.Value));
         Assert.Null(solution.Refusal);
         var turned = FamilySweepBuilder.Faces(read, solution.Positions!).Take(2).ToList();
-        var plain = FamilySweepBuilder.Faces(read with { CapsTurned = false }, solution.Positions!).Take(2).ToList();
+        var plain = FamilySweepBuilder.Faces(read with { CapsTurned = FamilyEnds.None }, solution.Positions!).Take(2).ToList();
         foreach (var (own, theirs) in turned.Zip(plain))
         {
             Assert.Equal(theirs.Normal.Select(value => -value), own.Normal);
@@ -1250,7 +1250,7 @@ public class FamilySweepTests
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         var expected = FamilySweepBuilder.Faces(sweep, positions).Take(2).Select(FamilySavedState.TurnedOver).ToList();
 
-        var turned = FamilySweepBuilder.Faces(sweep with { CapsTurned = true }, positions).Take(2).ToList();
+        var turned = FamilySweepBuilder.Faces(sweep with { CapsTurned = FamilyEnds.Both }, positions).Take(2).ToList();
 
         foreach (var (own, theirs) in turned.Zip(expected))
         {
@@ -1261,24 +1261,141 @@ public class FamilySweepTests
         }
     }
 
-    // The end faces of a sweep are turned over both or neither: one turned and one not is no sweep the file stores.
+    // The two end faces of a sweep need not look the same way: the file may store one of them looking into the solid and the other out
+    // of it, so each is read by itself, and every type has each as the saved one.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void EachEndFaceOfASweepIsReadAsTheFileStoresIt(int end)
+    {
+        var model = Built(Rounded());
+        var sweep = Assert.Single(model.Sweeps);
+        var values = new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 };
+        var stored = Stored(model);
+        FamilySavedState.TurnedOver(stored[end]);
+
+        var (cut, _, refusal) = FamilySavedState.Reproduce(model, values, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = stored });
+
+        Assert.Null(refusal);
+        var solution = FamilySolver.Solve(cut!, new Dictionary<long, double> { [Width] = 3, [Height] = 4, [Depth] = 0.2 });
+        var read = FamilySweepBuilder.Faces(Assert.Single(cut!.Sweeps), solution.Positions!);
+        var plain = FamilySweepBuilder.Faces(sweep, solution.Positions!);
+        Assert.Equal(plain[end].Normal.Select(value => -value), read[end].Normal);
+        Assert.Equal(plain[end].OuterVertices!.AsEnumerable().Reverse(), read[end].OuterVertices!);
+        Assert.Equal(plain[1 - end].Normal, read[1 - end].Normal);
+        Assert.Equal(plain[1 - end].OuterVertices!, read[1 - end].OuterVertices!);
+    }
+
+    // The file may cut the end faces of an arc coarser than its sides. They are the ends of the sweep all the same, and the sides are
+    // as fine as the file has them, whether the model has them so from the face tags or they are read from the faces along the path.
+    [Theory]
+    [InlineData(5)]
+    [InlineData(12)]
+    public void EndFacesCutCoarserThanTheSidesAreTheStoredOnes(int modelled)
+    {
+        var model = Built(Rounded());
+        var finer = Cut(Assert.Single(model.Sweeps), modelled);
+        var values = new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 };
+
+        var stored = Stored(model);
+
+        var (cut, _, refusal) = FamilySavedState.Reproduce(model with { Sweeps = [finer] }, values, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = stored });
+
+        Assert.Null(refusal);
+        Assert.All(Assert.Single(cut!.Sweeps).Arcs!.SelectMany(loop => loop).OfType<FamilyArcSegment>(), arc => Assert.Equal(12, arc.Facets));
+        // Such end faces say nothing of the sides, so a row of faces that lacks one does not pass with them.
+        var inside = stored.Where(face => face.Surface != null).ElementAt(1);
+        Assert.Equal("saved-state-mismatch", FamilySavedState.Reproduce(model with { Sweeps = [finer] }, values, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = [.. stored.Where(face => face != inside)] }).Refusal?.Code);
+    }
+
+    // End faces with corners where equal facets of the arc do not put them are no cut of it: both ends lack the first of the two
+    // corners inside the arc, so they agree on the number of facets and not on where they are.
     [Fact]
-    public void EndFacesTurnedOverOnlyInPartAreNoSweepTheFileStores()
+    public void EndFacesCutUnevenlyAreNoCutOfTheArc()
     {
         var model = Built(Rounded());
         var sweep = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         var values = new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 };
         var stored = Stored(model);
-        FamilySavedState.TurnedOver(stored[0]);
+        foreach (int end in new[] { 0, 1 })
+        {
+            var corners = FamilySweepBuilder.Faces(Cut(sweep, 1), positions)[end].OuterVertices!;
+            var points = stored[end].OuterVertices!;
+            points.RemoveAt(points.FindIndex(point => !corners.Any(corner => Distance(corner, point) < 1e-9)));
+        }
+
+        var (cut, _, refusal) = FamilySavedState.Reproduce(model with { Sweeps = [Cut(sweep, 12)] }, values, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = stored });
+
+        Assert.Null(cut);
+        Assert.Equal("saved-state-mismatch", refusal!.Code);
+    }
+
+    // Only coarser end faces than the sides have been met in a file: finer ones are refused.
+    [Fact]
+    public void EndFacesCutFinerThanTheSidesAreNotTheStoredOnes()
+    {
+        var model = Built(Rounded());
+        var sweep = Assert.Single(model.Sweeps);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var values = new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 };
+        var stored = FamilySweepBuilder.Faces(Cut(sweep, 12), positions).Where(face => !Curved(face))
+            .Concat(FamilySweepBuilder.Faces(sweep, positions).Where(Curved)).ToList();
+        foreach (var face in stored)
+        {
+            if (Curved(face)) face.Surface = CylinderOf(face, 0.1);
+            face.RenderStyleId = 7;
+        }
 
         var (cut, _, refusal) = FamilySavedState.Reproduce(model, values, (_, _) => 0,
             new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = stored });
 
-        Assert.Same(sweep, FamilySweepBuilder.WithCaps(sweep, positions, stored));
         Assert.Null(cut);
         Assert.Equal("saved-state-mismatch", refusal!.Code);
     }
+
+    // The end faces of a ring on a path that is one arc, coarser than the sides: the end that the arc turns to is read where it is.
+    [Fact]
+    public void CoarserEndFacesOfARingOnAnArcAreTheStoredOnes()
+    {
+        var model = SyntheticSweep.Oriented(1, new FamilyStep(2, 1), -1, offset: 0.15, hollow: true);
+        var sweep = Assert.Single(model.Sweeps);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var values = new Dictionary<long, double> { [Bend] = 0.6, [SweepAngle] = 1 };
+        var sides = SyntheticSweep.CutAs(sweep, [0.25], 24);
+        // The torus of the outside and that of the hole, about the circle the middle of the profile goes round.
+        double[] n = Unit(1, 1), t = Unit(2, 1), c = Unit(0, -1), middle = Combine(SyntheticSweep.Start, 0.6, c);
+        double core = 0.6 - CentreSide(1, 2, 1, -1) * 0.15;
+        RvtIO.Internal.ExactSurface Torus(double tube) =>
+            RvtIO.Internal.ExactSurface.RevolvedCircle(middle, Combine([0, 0, 0], -1, c), t, n, core, 0, tube)!;
+        var facets = FamilySweepBuilder.Faces(sides, positions).Skip(2).ToList();
+        foreach (var face in facets)
+        {
+            var d = Combine(face.OuterVertices![0], -1, middle);
+            var flat = Combine(d, -Dot(d, n), n);
+            double tube = Math.Sqrt(Math.Pow(Math.Sqrt(Dot(flat, flat)) - core, 2) + Dot(d, n) * Dot(d, n));
+            face.Surface = Torus(tube > 0.075 ? 0.1 : 0.05);
+        }
+        List<GeoFace> stored = [.. FamilySweepBuilder.Faces(SyntheticSweep.CutAs(sweep, [0.25], 12), positions).Take(2), .. facets];
+        foreach (var face in stored) face.RenderStyleId = 7;
+
+        var (cut, _, refusal) = FamilySavedState.Reproduce(model with { Sweeps = [sides] }, values, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = stored });
+
+        Assert.Null(refusal);
+        Assert.All(Assert.Single(cut!.Sweeps).Arcs!.SelectMany(loop => loop).OfType<FamilyArcSegment>(), arc => Assert.Equal(24, arc.Facets));
+    }
+
+    // The sweep with every arc of its profile cut into as many facets.
+    private static FamilySweep Cut(FamilySweep sweep, int facets) => sweep with
+    {
+        Arcs = [.. sweep.Arcs!.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(arc =>
+            arc is { } own ? own with { Facets = facets } : arc)])],
+    };
 
     // A path that closes has no end faces: nothing of them is read, and the sweep is the one it was.
     [Fact]
@@ -1459,9 +1576,28 @@ public class FamilySweepTests
         {
             Dimensions = [.. turned.Dimensions.Where(dimension => dimension.Id is not (30 or 33))],
         };
-        var (heldLoose, refusedLoose) = FamilyModelBuilder.Build(loose);
-        Assert.Null(heldLoose);
-        Assert.Equal("unverified-anchor", refusedLoose!.Code);
+        // Nothing of a checked kind holds the arc then: it stays where it is stored, in a type that leaves it so. Another angle
+        // moves its far end, which an element held there would keep.
+        Assert.Null(Compute(loose, TurnedBy(Math.PI / 4)).Refusal);
+        Assert.Equal("unverified-anchor", Compute(loose, TurnedBy(Math.PI / 3)).Refusal?.Code);
+
+        // The radius and the angle place the rest of the arc from where the sketch holds it, so the group keeps them as well; so
+        // does it the radius of an arc at a corner of the path.
+        var model = Built(loose);
+        var turn = Assert.Single(model.Sweeps).Turn!.Value;
+        Assert.Contains(model.Stays, stay => stay.Variables.Contains(turn.Radius) && stay.Variables.Contains(turn.Angle));
+        var elbow = Elbow();
+        var bent = Built(elbow with { Dimensions = [.. elbow.Dimensions.Where(dimension => dimension.Id is not (30 or 33))] });
+        int bend = Assert.Single(Assert.Single(bent.Sweeps).Bends, radius => radius >= 0);
+        Assert.Contains(bent.Stays, stay => stay.Variables.Contains(bend));
+        // Across the plane of the path the arc moves nothing: a plane of the path that nothing of a checked kind holds stays, and
+        // another angle leaves it so.
+        var across = turned with
+        {
+            Planes = [.. turned.Planes.Select(plane => plane.ElementId == 4 ? plane with { ReferenceName = 12 } : plane)],
+        };
+        Assert.NotEmpty(Built(across).Stays);
+        Assert.Null(Compute(across, TurnedBy(Math.PI / 3)).Refusal);
 
         // No dimension gives the radius: the type says nothing of where the sweep is, and the refusal names the sweep.
         var free = Compute(turned with { RadialDimensions = [] }, TurnedBy(Math.PI / 4)).Refusal;

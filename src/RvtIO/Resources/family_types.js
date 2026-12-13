@@ -19,8 +19,12 @@
   const keyOf = (kind, loop, segment) => `${kind} ${loop} ${segment}`;
   const SWEEP_KEY = keyOf(SIDE, -1, -1); // every face of a sweep is of one style
   const isShown = (parameter, values) => parameter === null || (values.has(parameter) && values.get(parameter) !== 0);
+  // A placed instance: its visibility parameter, and the count of the array it is a member of (data written before there were
+  // arrays has none). A count the file does not store the members for is refused in C#.
+  const placementShown = (placement, values) => isShown(placement.visibility, values)
+    && (placement.array === undefined || values.get(placement.array.count) > placement.array.index);
 
-  // ---- The relations (FamilySolver): the coefficients are eliminated as fractions of whole numbers.
+  // ---- The relations (FamilySolver): the coefficients are eliminated as fractions of whole numbers; a double is one exactly.
 
   const gcd = (a, b) => {
     if (a < 0n) a = -a;
@@ -38,6 +42,13 @@
   const multiply = (a, b) => fraction(a.n * b.n, a.d * b.d);
   const divide = (a, b) => fraction(a.n * b.d, a.d * b.n);
   const numberOf = (a) => Number(a.n) / Number(a.d);
+  // Doubling a double is exact, and a finite one is whole after at most 1074 doublings.
+  const fractionOf = (value) => {
+    if (!Number.isFinite(value)) throw new RangeError(`A coefficient must be finite: ${value}`);
+    let d = 1n;
+    for (; !Number.isInteger(value); value *= 2) d *= 2n;
+    return fraction(BigInt(value), d);
+  };
 
   const addTo = (row, variable, value) => {
     const present = row.coefficients.get(variable);
@@ -59,7 +70,7 @@
       }
     }
     for (const loop of [...(extrusion.arcs ?? []), ...(blend?.arcs ?? [])]) {
-      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2]);
+      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2], ...arc.slice(7));
     }
     used.push(extrusion.start, extrusion.end);
     return used;
@@ -72,7 +83,7 @@
       }
     }
     for (const loop of revolution.arcs ?? []) {
-      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2]);
+      for (const arc of loop) if (arc !== null) used.push(arc[0], arc[1], arc[2], ...arc.slice(7));
     }
     used.push(revolution.planePosition, revolution.axisPosition);
     return used;
@@ -110,7 +121,7 @@
       const row = { coefficients: new Map(), right: targets[e] };
       for (const [variable, coefficient] of model.equations[e].terms) {
         if (model.anchored[variable]) row.right -= coefficient * model.stored[variable];
-        else addTo(row, variable, fraction(BigInt(coefficient), 1n));
+        else addTo(row, variable, fractionOf(coefficient));
       }
       return reduce(row);
     };
@@ -134,11 +145,30 @@
     const place = (variable, value) => hold(reduce({ coefficients: new Map([[variable, fraction(1n, 1n)]]), right: value }));
     const arcEnds = model.arcEnds ?? [];
     // Places the ends of arcs whose circle is known and that the relations leave free on one coordinate, or on both when the
-    // sketch holds them at their angle, as long as that places more: what an end places follows it.
-    const placeArcEnds = () => {
+    // sketch holds them at their angle, as long as that places more: what an end places follows it. When the relations leave
+    // the radius of an arc free, and place both its ends, one of them held at its angle, the circle is the one through them
+    // that has that direction at the held end: from the centre c = held - r*(cos, sin) and |other - c| = r, so that
+    // r = -|d|^2 / (2*d*(cos, sin)) for d = other - held. It is looked for only once the weak relations have held what they
+    // can, as they may place the radius themselves.
+    const placeArcEnds = (throughEnds) => {
       for (let placed = true; placed;) {
         placed = false;
         for (const [u, v, centreU, centreV, radiusOf, angle, source] of arcEnds) {
+          if (throughEnds && angle !== null && !determined(radiusOf) && determined(u) && determined(v)) {
+            const free = arcEnds.find((other) => other[5] === null && other[4] === radiusOf && other[6] === source);
+            if (free !== undefined && determined(free[0]) && determined(free[1])) {
+              const dU = valueOf(free[0]) - valueOf(u);
+              const dV = valueOf(free[1]) - valueOf(v);
+              const along = dU * Math.cos(angle) + dV * Math.sin(angle);
+              if (Math.abs(along) > TOLERANCE) {
+                // Below zero where the circle lies behind the held end: the end that is free is then not on it, as the check of the
+                // ends below finds.
+                place(radiusOf, -(dU * dU + dV * dV) / (2 * along));
+                placed = true;
+                continue;
+              }
+            }
+          }
           if (!determined(centreU) || !determined(centreV) || !determined(radiusOf)) continue;
           const knowsU = determined(u);
           const knowsV = determined(v);
@@ -167,12 +197,12 @@
 
     const all = model.equations.map((_, e) => e);
     for (const e of all) if (!model.equations[e].weak) hold(reduced(e));
-    const strongMiss = placeArcEnds();
+    const strongMiss = placeArcEnds(false);
     if (strongMiss !== null) return strongMiss;
     // A weak equation about nothing the strong ones leave free yields to them. The others must all hold together.
     const yielding = new Set(all.filter((e) => model.equations[e].weak && reduced(e).coefficients.size === 0));
     for (const e of all) if (model.equations[e].weak && !yielding.has(e)) hold(reduced(e));
-    const weakMiss = placeArcEnds();
+    const weakMiss = placeArcEnds(true);
     if (weakMiss !== null) return weakMiss;
     const undetermined = [
       ...model.extrusions.filter((extrusion) => !usedByExtrusion(extrusion).every(determined)),
@@ -189,7 +219,7 @@
       positions[pivot] = row.right - sum;
     }
     const broken = all.filter((e) => {
-      if (yielding.has(e)) return false;
+      if (yielding.has(e) && !model.equations[e].mustHold) return false;
       let sum = 0;
       for (const [variable, coefficient] of model.equations[e].terms) sum += coefficient * positions[variable];
       return !(Math.abs(sum - targets[e]) <= TOLERANCE);
@@ -205,18 +235,27 @@
         : Math.abs(Math.sqrt(du * du + dv * dv) - radius) <= TOLERANCE;
       if (!on) broken.push(source);
     }
-    return broken.length > 0 ? refusalOfIds('inconsistent', broken) : { positions };
+    if (broken.length > 0) return refusalOfIds('inconsistent', broken);
+    // A group no element of a checked kind holds may not move: where it goes would depend on which element Revit holds.
+    for (const [variables, element] of model.stays ?? []) {
+      if (variables.some((variable) => !(Math.abs(positions[variable] - model.stored[variable]) <= TOLERANCE))) {
+        return refusalOfIds('unverified-anchor', [element]);
+      }
+    }
+    return { positions };
   };
 
   // ---- The profiles (FamilyContourChecks). A point of a profile is [u, v].
 
   // The points between the ends of an arc, in the order it is run, where it is cut into its facets. An arc of no whole quarters
   // (quarters 0) runs from the corner `start` to the corner `end`.
+  // A part of an ellipse has an eighth item, its semi-axis along v, the radius being that along u; it is of whole quarters.
   const between = (arc, positions, facetsPerTurn, start, end) => {
     const [centreU, centreV, radius, way, startQuarter, quarters, stored] = arc;
     const cu = positions[centreU];
     const cv = positions[centreV];
     const r = positions[radius];
+    const rv = arc.length > 7 ? positions[arc[7]] : r;
     const points = [];
     if (quarters === 0) {
       const first = Math.atan2(start[1] - cv, start[0] - cu);
@@ -233,7 +272,7 @@
     for (let facet = 1; facet < facets; facet++) {
       // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
       const angle = Math.PI / 2 * (startQuarter + way * quarters * facet / facets);
-      points.push([cu + r * Math.cos(angle), cv + r * Math.sin(angle)]);
+      points.push([cu + r * Math.cos(angle), cv + rv * Math.sin(angle)]);
     }
     return points;
   };
@@ -329,7 +368,8 @@
 
   // A radius that is not above zero is no arc.
   const radiiHold = (arcs, positions) => (arcs ?? []).every((loop) =>
-    loop.every((arc) => arc === null || (positions[arc[2]] > TOLERANCE && Number.isFinite(positions[arc[2]]))));
+    loop.every((arc) => arc === null || [arc[2], ...arc.slice(7)].every((radius) =>
+      positions[radius] > TOLERANCE && Number.isFinite(positions[radius]))));
 
   // Whether the outlines of a profile keep what those of its stored positions have.
   const outlinesHold = (loops, saved) => loops.every((loop) => loop.length >= 3)
@@ -640,8 +680,7 @@
   const check = (model, positions, values) => {
     for (const equation of model.equations) {
       if (!equation.offset && equation.parameter !== null && values.has(equation.parameter)
-        && !(values.get(equation.parameter) > TOLERANCE
-          || equation.mayBeEmpty && values.get(equation.parameter) >= -TOLERANCE)) {
+        && !(values.get(equation.parameter) >= -TOLERANCE)) {
         return refusal('degenerate-geometry', equation.parameter);
       }
     }
@@ -698,8 +737,8 @@
     for (let loop = 0; loop < loops.length; loop++) {
       if (depth[loop] % 2 !== 0) continue;
       const holes = loops.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1);
-      // The file stores the caps of a loop of arcs alone, a circle, facing inward, and those of the other loops outward.
-      const circle = !allOut && ofArcs(loop) && holes.every(ofArcs);
+      // The file stores the caps of a loop of arcs alone, a circle, facing inward unless the loop is among outwardCircles, and those of the other loops outward.
+      const circle = !allOut && ofArcs(loop) && holes.every(ofArcs) && !(extrusion.outwardCircles ?? []).includes(loop);
       for (const [kind, along, way] of [[START_CAP, start, -1], [END_CAP, end, 1]]) {
         const inward = blend === null ? circle : !allOut && (kind === START_CAP ? blend.startInward : blend.endInward);
         const facing = inward ? -way : way;
@@ -827,14 +866,37 @@
     return sides;
   };
 
+  // The angles a turn runs from and to, from where the profile is drawn, positive from the axis across towards the positive end
+  // of the normal: a profile on the negative side of the axis turns the other way round for the same angle (Turn).
+  const turnOfRevolution = (revolution, positions) => {
+    if (revolution.startAngle === undefined) return [0, 2 * Math.PI];
+    const side = sideOfAxis(profileOutlines(revolution, positions, 0).map((outline) => outline.points));
+    return [side * revolution.startAngle, side * revolution.endAngle];
+  };
+  // The angles a type turns a revolution to where parameters give them (FamilyRevolution.TurnedBy), C# having refused a type that
+  // gives no turn: a whole turn is one whose angles the page is not given.
+  const turnedBy = (revolution, values) => {
+    if (revolution.startParameter === undefined) return revolution;
+    const angleOf = (parameter, stored) => (parameter === null ? stored : revolution.sense * values.get(parameter));
+    const start = angleOf(revolution.startParameter, revolution.startAngle);
+    const end = angleOf(revolution.endParameter, revolution.endAngle);
+    const whole = 2 * Math.PI - Math.abs(end - start) <= 1e-6;
+    return { ...revolution, startAngle: whole ? undefined : start, endAngle: whole ? undefined : end };
+  };
+  // The equal steps a part turn is cut into: as many as it takes of at most those of a whole turn cut into facets.
+  const turnSteps = (turn, facets) => Math.max(1, Math.ceil(Math.abs(turn) / (2 * Math.PI) * facets - 1e-9));
+
   const revolutionFaces = (revolution, positions, facetsPerTurn) => {
     const { axis, normal } = revolution;
     const across = 3 - axis - normal;
     const centre = positions[revolution.axisPosition];
     const plane = positions[revolution.planePosition];
     const facets = Math.max(FACETS, facetsPerTurn);
-    const pointAt = (d, v, facet) => {
-      const angle = 2 * Math.PI * facet / facets;
+    const whole = revolution.startAngle === undefined;
+    const [from, to] = turnOfRevolution(revolution, positions);
+    const steps = whole ? facets : turnSteps(to - from, facets);
+    const at = (step) => from + (to - from) * step / steps;
+    const pointAt = (d, v, angle) => {
       const point = [0, 0, 0];
       point[axis] = v;
       point[across] = centre + d * Math.cos(angle);
@@ -855,7 +917,7 @@
       const way = side < 0 ? -1 : 1;
       const up = [0, 0, 0];
       up[axis] = Math.sign(outV);
-      const circle = (radius) => Array.from({ length: facets }, (_, facet) => pointAt(way * radius, v, facet));
+      const circle = (radius) => Array.from({ length: facets }, (_, facet) => pointAt(way * radius, v, at(facet)));
       const face = wound(circle(outer), up, key);
       if (inner > TOLERANCE) {
         const hole = circle(inner);
@@ -865,20 +927,62 @@
       }
       return face;
     };
+    // What a line across the axis turns into in a part turn: the sector between the arc of its end further from the axis and
+    // that of the nearer one, or the axis.
+    const sector = (d1, d2, v, outV, key) => {
+      const [outer, inner] = Math.abs(d1) >= Math.abs(d2) ? [d1, d2] : [d2, d1];
+      const ring = Array.from({ length: steps + 1 }, (_, step) => pointAt(outer, v, at(step)));
+      if (Math.abs(inner) > TOLERANCE) {
+        for (let step = steps; step >= 0; step--) ring.push(pointAt(inner, v, at(step)));
+      } else {
+        ring.push(pointAt(0, v, 0));
+      }
+      const up = [0, 0, 0];
+      up[axis] = Math.sign(outV);
+      return wound(ring, up, key);
+    };
+    // The profile at each end of a part turn: a face for each loop that is no hole, with the holes in it, facing away from the
+    // turn.
+    const ends = () => {
+      const loops = profileOutlines(revolution, positions, Math.min(facetsPerTurn, PROFILE_FACETS)).map((outline) => outline.points);
+      const side = sideOfAxis(loops);
+      const inside = nesting(oneSide(loops, side));
+      const depth = loops.map((_, loop) => inside.filter((row) => row[loop]).length);
+      const placed = (loop, angle) => loops[loop].map(([d, v]) => pointAt(d, v, angle));
+      const result = [];
+      for (const [kind, angle, away] of [[START_CAP, from, -1], [END_CAP, to, 1]]) {
+        // A point of the profile moves along side (-sin, cos) of the angle as the angle grows.
+        const sense = away * Math.sign(to - from) * side;
+        const outward = [0, 0, 0];
+        outward[across] = -sense * Math.sin(angle);
+        outward[normal] = sense * Math.cos(angle);
+        for (let loop = 0; loop < loops.length; loop++) {
+          if (depth[loop] % 2 !== 0) continue;
+          const face = wound(placed(loop, angle), outward, keyOf(kind, loop, -1));
+          const holes = loops.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1)
+            .map((hole) => placed(hole, angle));
+          // A hole runs the other way round from the outline.
+          for (const hole of holes) if (winding(face.outer, outward) * winding(hole, outward) > 0) hole.reverse();
+          if (holes.length > 0) face.inner = holes;
+          result.push(face);
+        }
+      }
+      return result;
+    };
 
     const faces = [];
     for (const { key, d1, v1, d2, v2, outD, outV } of sidesOf(revolution, positions, Math.min(facetsPerTurn, PROFILE_FACETS))) {
       if (Math.abs(v2 - v1) <= TOLERANCE) {
-        faces.push(flat(Math.abs(d1), Math.abs(d2), v1, Math.sign(d1 + d2), outV, key));
+        faces.push(whole ? flat(Math.abs(d1), Math.abs(d2), v1, Math.sign(d1 + d2), outV, key) : sector(d1, d2, v1, outV, key));
         continue;
       }
-      for (let facet = 0; facet < facets; facet++) {
-        const ring = [pointAt(d1, v1, facet), pointAt(d1, v1, facet + 1), pointAt(d2, v2, facet + 1), pointAt(d2, v2, facet)];
+      for (let step = 0; step < steps; step++) {
+        const ring = [pointAt(d1, v1, at(step)), pointAt(d1, v1, at(step + 1)), pointAt(d2, v2, at(step + 1)), pointAt(d2, v2, at(step))];
         // The end on the axis is one point.
         if (Math.abs(d1) <= TOLERANCE) ring.splice(1, 1);
         else if (Math.abs(d2) <= TOLERANCE) ring.splice(3, 1);
         // A facet is wound to face along the outward direction of the profile turned to the middle of the facet.
-        const middle = 2 * Math.PI * (facet + 0.5) / facets;
+        const middle = at(step + 0.5);
         const outward = [0, 0, 0];
         outward[axis] = outV;
         outward[across] = outD * Math.cos(middle);
@@ -886,6 +990,7 @@
         faces.push(wound(ring, outward, key));
       }
     }
+    if (!whole) faces.push(...ends());
     return faces;
   };
 
@@ -966,8 +1071,9 @@
           const holes = shapes.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1);
           const outer = ring(loop);
           const inner = holes.length > 0 ? holes.map(ring) : null;
-          // As the file stores them when capsTurned, looking into the solid: the normal and the way the rings run are the other way round.
-          if (sweep.capsTurned) {
+          // As the file stores the ends capsTurned names (1 the start, 2 the end; true, of data written before the ends were told
+          // apart, both), looking into the solid: the normal and the way the rings run are the other way round.
+          if ((sweep.capsTurned === true ? 3 : sweep.capsTurned) & (way < 0 ? 1 : 2)) {
             flat.push({
               key: SWEEP_KEY, outer: outer.reverse(), inner: inner === null ? null : inner.map((hole) => hole.reverse()),
               normal: normal.map((component) => -component),
@@ -2481,7 +2587,6 @@
     const shapes = data.shapes.map(withSweeps);
     const materials = new Set(data.materials);
     const extrusions = new Map(model.extrusions.map((extrusion) => [extrusion.id, extrusion]));
-    const revolutions = new Map(model.revolutions.map((revolution) => [revolution.id, revolution]));
     const sweeps = new Map(model.sweeps.map((sweep) => [sweep.id, sweep]));
     const combinations = new Map(model.combinations.map((combination) => [combination.id, combination]));
     const placements = new Map(model.placements.map((placement) => [placement.id, placement]));
@@ -2493,6 +2598,9 @@
     const compute = (index) => {
       const type = data.types[index];
       if (type === undefined) throw new RangeError(`The family has no type ${index}.`);
+      // A type that moves a plane of an instance or the profile of a sweep the model holds where the saved type has it, as C#
+      // finds.
+      if (type.refusal) return { refusal: type.refusal };
       const values = mapOf(type.values);
       for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.sweeps, ...model.placements]) {
         if (visibility !== null && !values.has(visibility)) return refusal('underdetermined', visibility);
@@ -2500,9 +2608,11 @@
       const shown = {
         ...model,
         extrusions: model.extrusions.filter((extrusion) => isShown(extrusion.visibility, values)),
-        revolutions: model.revolutions.filter((revolution) => isShown(revolution.visibility, values)),
+        revolutions: model.revolutions.filter((revolution) => isShown(revolution.visibility, values))
+          .map((revolution) => turnedBy(revolution, values)),
         sweeps: model.sweeps.filter((sweep) => isShown(sweep.visibility, values)),
       };
+      const revolutions = new Map(shown.revolutions.map((revolution) => [revolution.id, revolution]));
       for (const { material } of [...shown.extrusions, ...shown.revolutions, ...shown.sweeps]) {
         if (material !== null && !values.has(material)) return refusal('underdetermined', material);
       }
@@ -2519,7 +2629,7 @@
         if (instance !== undefined) {
           // An instance of a family loaded into this one: the faces of that family, solved for what this type gives it.
           const placement = placements.get(id);
-          if (!isShown(placement.visibility, values)) {
+          if (!placementShown(placement, values)) {
             elements.push({ id, meshes: [] });
             continue;
           }
@@ -2565,7 +2675,7 @@
           const extrusion = extrusions.get(part);
           if (extrusion !== undefined) return [extrusion, extrusionFaces(extrusion, positions, facets, cutting)];
           const sweep = sweeps.get(part);
-          if (sweep !== undefined) return [sweep, sweepFaces(cutting ? { ...sweep, capsTurned: false } : sweep, positions, facets)];
+          if (sweep !== undefined) return [sweep, sweepFaces(cutting ? { ...sweep, capsTurned: 0 } : sweep, positions, facets)];
           const revolution = revolutions.get(part);
           return [revolution, revolutionFaces(revolution, positions, facets)];
         };

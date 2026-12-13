@@ -8,6 +8,209 @@ API between minor releases.
 
 ### Added
 
+- The types of a family with a sweep of a circle whose end faces the file cuts coarser than its sides, or stores looking
+  different ways (one into the solid, one out of it), can now be computed. The direction of each end face is read by itself from the
+  faces of the saved type, and every type keeps it. Coarser end faces are compared with the file at their own cut, where the rows of
+  faces along the path are whole, but are drawn with the facets of the sides, as before, so that the mesh closes. Such a family was
+  refused (`saved-state-mismatch`). The page takes the direction per end from C# (`capsTurned`). This was not run against Revit.
+- The types of a family that stores the end faces of a circle looking out of the solid, instead of into it as most do, can now
+  be computed: the way is read from the faces of the saved type, circle by circle, and every type keeps it. Such a family was
+  refused (`saved-state-mismatch`) before. The page takes the direction from C# (`outwardCircles`); a family whose two ends of
+  one circle look different ways is still refused. This was not run against Revit.
+
+- The types of a family with a labelled dimension to a circle of a revolution, with an unlocked alignment, or with an arc of a
+  profile that nothing places can now be computed. A dimension to the circle that an end of a profile curve turns about the axis
+  drives that end; only a whole turn, a dimension in the plane of the sketch and a point the file keeps at an end of the curve
+  are read, anything else is refused. An unlocked alignment relates nothing: both its sides stay where they are stored, and a
+  type that would move one is refused (`unverified-anchor`). An arc of any turn neither end of which the sketch holds at its
+  angle keeps its radius, and its centre keeps its place from both ends, only where the family is not determined without that;
+  elsewhere its ends slide along its circle as before. A type that moves the ends of such a kept arc apart is refused. The page
+  needs no change. The circle dimensions and the kept arcs were compared with types exported from Revit 2022; the rest was not
+  run against Revit.
+- A parameter of the host that every type gives a text (a key of a size table, say) now tells the types apart where it is an
+  input of a plane or a profile held as saved: a type that gives the text the saved type does is computed as the saved type,
+  any other type is refused with the detail of the held plane, whether or not it shows the form, as one that gives another number
+  is. Before, such a family was refused as a whole, because the numbers of the types did not tell the texts apart. A type that
+  stores no text for the parameter is read as the empty text; a family where some types give the parameter no text is still
+  refused as a whole. C# writes the refusal for each type, so the page needs no change. This was not run against Revit.
+- The types of a family whose sweep has a profile of a loaded profile family with a formula that a parameter of the host could
+  change are no longer all refused: the profile is held as the saved type gives it, as the offsets and the turn of a profile that
+  parameters give already were. A type that gives the parameters the host drives into the profile the numbers the saved type
+  gives them is computed, with the profile as stored; any other type is refused (`unsupported-construct`, "formula of the profile
+  of N") whether or not it shows the sweep. The formulas of the profile family are calculated only where the next entry says.
+  The refusal is written for each type by C#, so the page needs no formula. This was not run against Revit.
+- The formulas and size tables of a loaded profile family are now calculated for each type of the host, where a length of the
+  sweep's profile follows a formula and none of the parameters the host drives into the profile has one. Such a length is a
+  parameter of its own in the relations of the family, and each type is given what the formulas calculate from what that type
+  gives (a number, or a text for a text parameter such as a key of a size table; every other parameter is what the saved type holds
+  for it, unless the geometry of the profile measures it). A type whose formulas refuse it, or find no row (or several) for its
+  key, is refused with that reason, whether or not it shows the sweep. The calculation is used only where it gives the saved type
+  the values the file stores for it; otherwise nothing is calculated and the profile stays held as saved, as before. A text key of
+  a `size_lookup` is matched as written, and refused where a row of another case would match it too. A size table column in a unit
+  that is not known is read as a column with no numbers, which a lookup that touches it refuses (it threw before). C# gives the
+  page the lengths among the values of each type, so the page needs no formula. This was not run against Revit.
+- The types of a family whose profile has an arc of any turn with no radius label and no centre placed by a relation, but with
+  an end the sketch holds at its angle, are computed where the relations place the ends of the arc: with both ends held the
+  circle is the one the ends and their angles make, and with one end held it is the circle through the two ends that has the
+  held direction at that end (the radius is `−|d|² / (2·d·u)` for the chord `d` from the held end to the other one and the
+  direction `u` from the centre to the held end). A type whose ends have no such circle (a chord square to the held direction,
+  or a circle behind the held end) is refused (`underdetermined`, `inconsistent`), and a radius that a dimension holds is still
+  placed first, so a type that moves the ends off it is refused as before. The directions of the held ends are taken on the
+  grid the slanted dimensions already use, so that two ends whose angles are equal up to rounding give the same circle. The
+  page computes the same; this was not run against Revit.
+- The types of a family whose extrusion has an ellipse in its profile (a half or a quarter of one, with its axes along those of
+  the sketch plane) are read: the shape follows the two semi-axes of the ellipse as the profile of a revolution already did,
+  and the ellipse is cut into facets as the file stores it. The reader also gave a profile curve that is an ellipse the sense of
+  its sketch line without checking it (it checked lines and arcs), so the outline closed with a stray edge and the faces built at
+  the saved type were not the stored ones. An ellipse in a profile family that is swept along a path, or in a blend, and a whole ellipse, are still
+  refused. No type of the files tried changes from refused to computed by this alone: what stops them after the ellipse is
+  elsewhere (an arc of any turn whose centre no relation places). The page computes the same; this was not run against Revit.
+- The types of a family where one void cuts the solids of several joined shapes (a fitting whose bore is cut through two
+  bodies) are computed. The void belongs to each shape that lists it and cuts the solid of each, as it does when one shape holds
+  it; before, the file was read as if only the first shape held it, and every type was refused. A solid still belongs to one
+  shape, and a form that cuts in one shape and joins in another is refused. The page computes the same; this was not run
+  against Revit.
+- The types of a family whose sketch of a sweep path has a line that starts on another line (a branch on a run, as a tee has)
+  are computed. The constraint that puts the start on the line holds nothing a type could move apart from the coordinates the
+  join of the two lines already ties together, so it is read when both lines run along an axis; a slanted line, or a start on
+  the line that no join records, is still refused. The types of such a family were refused in every size before. Nothing of the
+  equations changes, so the page computes the same; this was not run against Revit.
+- The types of a family with a dimension that keeps its segments equal and whose every segment is locked at one length are
+  computed. Whether the padlock locks the chain or each segment, no type moves a segment, so each stays at the length the file
+  stores for it and a label that asks for another length is `inconsistent`. Before, the dimension was refused and so was
+  every type of the family. The flags are read from the file; this was not run against Revit. An equality locked in only some
+  segments, or at different lengths, is still refused. The page computes the same.
+- The types of a family with a revolution whose profile is half of a circle closed by the line that joins its ends (a ball)
+  are computed in every size, when the sketch holds one end of the arc at its angle. The line lies on a diameter, so the
+  free end is the one opposite the held end, whatever radius a type gives the circle: the arc keeps its centre and its ends
+  follow its radius, as a native Revit session shows for every type of the families it was run on (the boxes of every
+  element agree to 0.001 mm). Before, such an arc stayed as the file draws it and a type that moved it was refused
+  (`inconsistent`); an arc whose ends the sketch holds at no angle still does. The page computes the same.
+- The types of a family whose sketch has a side that runs along no axis, and whose dimensions measure along the normal of
+  that side, are computed. A length between the ends of such sides, a whole side that holds its slope, and reference planes
+  across an axis is read along the direction the file stores for the dimension, rounded to a grid of 2^-30 so that two
+  dimensions of one side are one relation; the plane is the point the file stores for the dimension (`Dimension.m_refPnts`)
+  and stays where it is, so that a type that moves the plane is refused (`unverified-anchor`). An unlabelled angle between
+  such a side and another side, a line along an axis of the sketch or a plane across one now holds the side at that angle,
+  or agrees with the slope it already has; an angle of flags 13, which the Revit API shows no different from flags 12, only
+  has to agree. A locked angle holds only while both sides keep their slopes, so a type that turns one of them is refused
+  (`inconsistent`). A whole side a dimension measures to keeps its slope in every type: where its unlocked angle yields to the
+  places of its ends and the side turns, the type is refused (`inconsistent`). An alignment along such a direction, a
+  dimension without a length, a plane the file keeps no point for, a reference line of a sketch of its own and a whole side
+  that holds no slope are refused (`unsupported-construct`). The page computes the same from the same relations.
+- The types of a family with a revolution whose start or end angle a family parameter gives are computed. Each type turns
+  the profile from the angle the file stores to the one its parameter gives, which the file stores as it stores the angles
+  of the revolution; an angle that makes a whole turn closes the turn on itself. The saved type must give the angles the
+  file stores the revolution at. A type that gives no value for such a parameter, or angles that turn through nothing or
+  through more than a turn, is refused, and so is a part turn of a type where the file stores a whole turn, which has no
+  stored ends to take the style of its ends from. The page computes the same.
+- The types of a family with a revolution that turns its profile through less than a whole turn are computed. The profile
+  turns between the start and end angles the file stores for the revolution, a positive angle away from the side the normal
+  of the sketch plane points to, whichever way the axis line runs, as the stored faces of every such revolution read show. The
+  shown turn is cut into as many equal steps as it takes of at most those of a whole turn, a line across the axis turns into a sector,
+  and the profile closes the solid at each end. The saved state is compared as for a whole turn, and the stored faces must
+  also stay between the angles, reach both of them, and hold the profile at each end. A revolution that turns through
+  nothing or through more than a turn and a profile on both sides of the axis are refused as before. The page computes the
+  same.
+- The types of a family with a revolution whose profile has a part of an ellipse (`GEllipse`) are computed. The part must
+  turn one to three whole quarters of the ellipse's angle, with its own axes along those of the sketch plane, so its ends
+  lie on the axes through its centre. Its ends follow the centre and both semi-axes, which dimensions to the ends of the
+  axes (references 6 to 9), to the halves of the axes across them (4, 5) and to the line through the centre (1) place. An
+  ellipse whose turn and end angles the sketch does not all hold stays as the file draws it, and a type that would move it
+  is refused (`inconsistent`). So do the ellipses of a family whose shape the relations would otherwise leave undetermined,
+  where holding the ellipses determines it: a semi-axis that nothing measures and that the ends tie to nothing else, as the
+  other semi-axis of a half ellipse whose ends lie on one axis. Any other ellipse, an ellipse in another kind of form, and a dimension to a focus or along
+  a half of an axis are refused as before. The page computes the same.
+- The types of a family with a linear array of instances of a loaded family are computed. The array (`Pattern`) is read
+  when each of its members is a group of one instance the family shows and its dimensions keep the members equally spaced:
+  the members are placed as those dimensions relate them, and a type whose count parameter gives the array fewer members
+  shows only the first ones, as an array that holds its second member places them. The file stores the members of the
+  saved count only: a type that gives more, fewer than two, or, for an array that holds its last member and spreads the
+  others up to it, any other count than the saved one is refused (`unsupported-construct`). Two members that other
+  relations place along an axis space the array between them there. Where fewer do, the first member and the one the array
+  holds make up the two and stand where the file left them; a type that moves the members along that axis is refused
+  (`unverified-anchor`), as Revit could keep either that place or the spacing. Any other array is refused as before. The
+  page computes the same.
+
+- The meshes and the scene of a family file show and hide model text (`Text3dElem`) as its settings say, as they do an
+  imported drawing: text shown at the Fine detail level is drawn, text that is not is left out. Model text made the shape
+  incomplete before (`unknown-geometry`), which refused every computed type of the family. A family that shows model text in
+  some type still refuses its computed types. An unlabelled dimension or alignment from a plane to unpinned model text no
+  type shows, the only one that places the text along that axis and along an axis of the text's work plane, no longer
+  refuses the types: the text moves nothing else. Any other dimension to model text is refused as before.
+- The types of a family no longer refuse an unlabelled dimension or alignment from a plane to one of the two planes of a
+  connector (`ConnectorElem`) through its centre, when the connector stands on a reference plane, is bound to no loop of
+  edges, is not pinned, and the dimension measures along the way that plane of the connector faces, in the reference plane,
+  and is the only one that places the connector along that axis: the connector follows the plane and moves nothing else.
+  Any other dimension to a connector, including one to a connector on a face or on an edge loop, is refused as before. A
+  connector or hidden model text placed this way that is older than the centre or origin plane holding the plane it is
+  placed on would hold that plane instead: a type that moves that plane is refused as `unverified-anchor`.
+- The types of a family no longer refuse a dimension or alignment to a reference plane of an instance of a loaded family
+  that misses the point the instance stands at. The plane stays as far from that point as the saved type has it, which is
+  where it is while the instance is given what the saved type gives it. A type that gives the instance another value
+  through its associations or those of its symbols, its type among them, is refused as before
+  (`unsupported-construct`), whether or not it shows the instance. Where some type gives one of those a value that is
+  neither a number nor the same text in every type, and the types do not store it alike, which types give the instance
+  the same is not known: every type is refused as before. The page computes the same.
+- The same holds for a dimension or alignment to a flat face of the shape the file stores for the symbol of such an
+  instance, or to a straight reference line of the symbol that runs across the dimension, even through the point the
+  instance stands at: either stays where the saved type has it. A face that does not face the way the dimension measures, a
+  line along it, and a tag that a face and a line of the symbol share are refused as before.
+- The types of a beam or of a line-based family are no longer refused for the dimension that sets the length of the
+  instance (`unrecognized-reference`, "flags 40" or "flags 44"): Revit labels it with the built-in length of the instance
+  (`INSTANCE_LENGTH_PARAM` or `FAMILY_LINE_LENGTH_PARAM`) and adds the bit 0x20 to its flags. Each type stores a value
+  for that length; it is now read as a number, so the types of the family list it, and the dimension takes it as it takes
+  any label. Only one segment with the flags 40 or 44, the ones found in files, is taken so; any other dimension with that
+  bit is refused as before.
+- The types of a family no longer refuse an unlabelled angular dimension between a slanted straight line of the profile of
+  an extrusion or a revolution and a reference plane across an axis of the line's sketch, or a line of the sketch along
+  such an axis (`unrecognized-reference`, "AngularDim"): the line keeps the slope the file draws it at, so its run across
+  that axis follows its run along the other. An unlocked angle holds only what the other dimensions leave free. The angle
+  must be the one the file draws the line at, measured from either side. A labelled or driven angle, an angle to the plane
+  the sketch is drawn on, and any other angle to a slanted line are refused as before. The page computes the same: a
+  relation may now count a variable by a slope that is no whole number, which the page and C# both eliminate exactly.
+- The types of a family no longer refuse a sweep whose profile offsets, angle or horizontal mirror a family parameter gives
+  (`PROFILE_OFFSET_X`, `PROFILE_OFFSET_Y`, `PROFILE_ANGLE`, `PROFILE_FLIPPED_HOR`; `unrecognized-reference`,
+  "association"), where the profile is one the types are computed for in the saved type: no offset, and no turn or mirror
+  for a profile sketched in place, or whole quarter turns or a mirror for a profile family. The profile stays placed as the
+  file stores it for the saved type, which is where it is in every type that gives those parameters what the saved type
+  does; a type that gives one of them another value is refused (`unsupported-construct`, "profile of sweep"), whether or
+  not it shows the sweep. Where some type gives one of them no number and the types do not store it alike, every type is
+  refused. Any other property of a sweep that a parameter gives, such as the type of its profile family
+  (`PROFILE_FAM_TYPE`), is refused as before.
+- A family with an array (of groups, linear or radial) whose types differ in no parameter the family reads gives every type
+  the shape the file stores, as a family without one does. Any parameter that differed between its types refused it
+  before. An array takes its count from the parameter it is labelled with (`BaseArray.m_labelId`), which the family reads
+  as it reads any other; an array no parameter labels has the same count in every type. Such a family whose types give an
+  array another count, or differ in anything else the family reads, does not take the saved shape: only a linear array
+  computed as the entry above describes can give its types another count.
+- The list of the parameters that a family loaded into another counts as trivial (`FamilyBase.m_trivialParamIds`) no
+  longer counts as the host reading them. They are the loaded family's parameters, which the host gives values only
+  through its associations, read as before; a built-in one on the list, such as the type comments, was taken for the
+  host's parameter of the same number. Types of the host that differ only in such a parameter are now alike in shape.
+- A reference plane drawn in the sketch of an extrusion, blend or revolution, or of the path of a sweep, no longer refuses
+  every type of the family (`unrecognized-reference`) when it stands across the plane of that sketch: the sketch plane moves
+  along its normal, which leaves such a plane where it is, and the dimensions to it place it as any other plane. One that
+  lies along the sketch plane, and one drawn in the sketch of the profile of a sweep, whose frame also slides along the
+  path, are refused as before.
+- An instance of a loaded family on a work plane whose frame has a third row that differs from its third column is no longer
+  refused (`unsupported-construct`, "frame of work plane"): the plane faces the way its third column says, as it does for
+  extrusions, and the instance stands with its third axis that way. Hidden model text on such a plane is read the same way.
+- The types of a family no longer refuse an unlabelled, unlocked dimension of one segment with the flags 140 that the
+  family's dimension manager does not compute from others: as a labelled one, it is a length, since one segment has nothing
+  to be equal to, and it holds what any unlocked length holds.
+- A group of related positions that no level, pinned plane, centre or origin plane or host holds no longer refuses every
+  type of the family as `unverified-anchor`. Which element Revit then holds is not established, but it holds one where the
+  file stores it, so a type that leaves every position of the group where it is stored is computed alike whichever it holds.
+  A type that moves one of them, or changes the radius or angle of an arc of a sweep path that starts in the group, is
+  refused as `unverified-anchor` as before; one whose values contradict each other is refused as `inconsistent` first. Such
+  a group of a profile family a sweep is drawn with stays where the host's saved type has it. The page computes the same.
+  A family whose types differ in nothing that shapes it takes the shape the file stores also where its relations, which
+  no longer refuse, do not compute the saved type.
+- Such a dimension from a connector or from hidden model text may also end at a whole straight line across the axis it
+  measures along, when the line is older than the connector or text, not only at a plane: what is younger than the line
+  cannot hold the place of the line. A dimension to the end of a line, along a line, or to a line younger than what it
+  places is refused as before, and so is one to a plane that does not face along the dimension or to a face of a host.
 - Print the title block labels that show several parameters, such as a project name over its address, with each
   parameter in its saved order, prefix, suffix, spaces and line break. Only the first parameter printed before. A
   parameter without a value is left out with its prefix and suffix. The line break saved with a parameter starts a new
@@ -184,9 +387,24 @@ API between minor releases.
   visibility is still taken only when every member takes it too.
 - The types of a family read the structural material (`STRUCTURAL_MATERIAL_PARAM`) of each type as an element id; it was
   read without a value, and the types whose forms take it were refused as `underdetermined`.
+- A type may give a labelled dimension no length also where the family is saved with one: Revit saves labelled dimensions
+  of no length. Such a type was refused as `degenerate-geometry`; a form it collapses or turns inside out still is, and
+  so is a labelled length below zero. The page computes the same.
 
 ### Fixed
 
+- Stop drawing faces of an earlier state of a solid, which a file keeps beside the current ones, also where an instance
+  places them. Where a filled current face has the outline of an earlier one, the current one takes its place.
+- Draw a thin ring face with its hole when a chord of the outer circle leaves a point of the inner one outside: it was
+  drawn as two full discs. A loop the file walks as a hole is one, and that point is moved onto the outline; the loop as
+  read stays as it was.
+- Cut curved faces whose trim loops did not triangulate, which were drawn as their whole surface without its holes and
+  notches. Such loops are cut again with their points rounded, which only chooses the triangles, so two reads of one
+  loop give the same ones. The families whose type shapes changed were compared with their types exported from
+  Revit 2022.
+- Refuse a family type whose loaded family gives one of its whole-number parameters a fraction by a formula
+  (`unsupported-construct`): Revit rounds such a value, and how is not known here. Before, the fraction was used as it
+  was.
 - Ink the seam between coplanar faces of two categories in elevations and sections, as Revit does. The seam was taken
   for a triangulation diagonal and left out. On the rac_advanced sheet A2, the section through the main stair now
   shows the jamb of the upper floor opening against the shaft walls, and on the rst_basic sheet S206 a stair section

@@ -45,7 +45,8 @@ internal static class FamilyNested
         if (hidden.Count > 0) return No("unsupported-construct", "forms that a parameter hides");
         var (model, refusal) = FamilyModelBuilder.Build(records);
         if (model == null) return No(refusal!.Code, refusal.Detail);
-        if (model.Revolutions.Count > 0 || model.Sweeps.Count > 0 || model.Combinations.Count > 0 || model.Placements.Count > 0)
+        if (model.Revolutions.Count > 0 || model.Sweeps.Count > 0 || model.Combinations.Count > 0 || model.Placements.Count > 0
+            || model.HeldPlanes.Count > 0)
             return No("unsupported-construct", "revolutions, sweeps, combinations or instances of its own");
         if (model.Extrusions.Any(extrusion => extrusion.VisibilityParameterId != null || extrusion.MaterialParameterId != null))
             return No("unsupported-construct", "forms with a visibility or a material parameter");
@@ -53,9 +54,10 @@ internal static class FamilyNested
             return No("saved-state-mismatch", "the forms of its type");
 
         var saved = ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]);
-        var (matched, mismatch) = FamilySavedState.Match(model, saved,
+        var (matched, mismatch, read) = FamilySavedState.Match(model, saved,
             (extrusion, key) => extrusion.Materials.GetValueOrDefault(key), ElementMeshes.StoredFaces(info, listed, model));
         if (matched == null) return No(mismatch!.Code, mismatch.Detail);
+        model = read;
         if (nested.Formulas.CheckStored() is { } wrong) return No("unsupported-construct", "formulas: " + wrong);
         return (new NestedShape { Link = nested.Link, Model = model, Formulas = nested.Formulas, TypeValues = saved }, null);
     }
@@ -161,16 +163,31 @@ internal static class FamilyNested
         foreach (var association in AssociationsOf(placement, host))
         {
             long parameter = association.FamilyParameterId;
-            // The types are compared by their numbers. A text that is the same in all of them, or any value they store alike,
-            // gives each the same; any other parameter without a number in some type could differ between them unseen.
-            var texts = types.Types.Select(type => type.Parameters.FirstOrDefault(item => item.Id == parameter)
-                is { StorageType: StorageType.String } text ? text.Value as string ?? "" : null).Distinct().ToList();
-            if (texts is not [not null] && !types.StoredAlike.Contains(parameter)
-                && !numbers.All(values => values.ContainsKey(parameter))) return null;
+            if (!TellsApart(types, numbers, parameter)) return null;
             inputs[parameter] = saved.TryGetValue(parameter, out double value) ? value : null;
         }
         return new CarriedInstance(held, inputs, why);
     }
+
+    /// <summary>Whether the numbers of the types (<paramref name="numbers"/>, as <see cref="ElementMeshes.ValuesOf"/> gives them)
+    /// tell which of them give <paramref name="parameter"/> the same value. A text that is the same in all of them, or any value
+    /// they store alike, gives each the same; any other parameter without a number in some type could differ between them
+    /// unseen.</summary>
+    internal static bool TellsApart(RvtFamilyTypes types, IReadOnlyList<IReadOnlyDictionary<long, double>> numbers, long parameter)
+    {
+        var texts = types.Types.Select(type => type.Parameters.FirstOrDefault(item => item.Id == parameter)
+            is { StorageType: StorageType.String } text ? text.Value as string ?? "" : null).Distinct().ToList();
+        return texts is [not null] || types.StoredAlike.Contains(parameter) || numbers.All(values => values.ContainsKey(parameter));
+    }
+
+    /// <summary>Whether every type gives <paramref name="parameter"/> a text (a missing one is the empty text, as
+    /// <see cref="TellsApart"/> reads it): the types are told apart by comparing those texts.</summary>
+    internal static bool GivesText(RvtFamilyTypes types, long parameter) =>
+        types.Types.All(type => type.Parameters.Any(item => item.Id == parameter && item.StorageType == StorageType.String));
+
+    /// <summary>The text of the type <paramref name="type"/> for <paramref name="parameter"/>; empty when it has none.</summary>
+    internal static string TextOf(RvtFamilyType type, long parameter) =>
+        type.Parameters.FirstOrDefault(item => item.Id == parameter && item.StorageType == StorageType.String)?.Value as string ?? "";
 
     /// <summary>The forms hidden in the type of the loaded family that is named as the symbol <paramref name="symbolId"/> of the
     /// host; null when the loaded family has no one such type, or that type does not say what shows each form.</summary>

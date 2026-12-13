@@ -16,10 +16,12 @@ internal static class FamilyTypeProgram
     public static string Script { get; } = ReadScript();
 
     /// <summary>The data of a prepared family for the types with the values <paramref name="types"/>, in their order, and the
-    /// materials a mesh of those types can have.</summary>
+    /// materials a mesh of those types can have. <paramref name="moved"/> is, in the same order, the refusal of a type that gives
+    /// another text than the saved type to an input of a held plane (<see cref="FamilyPreparation.MovedTexts"/>), which a page does
+    /// not compute; null or short for none.</summary>
     public static (string Data, IReadOnlyList<int> MaterialIds) Describe(FamilyPreparation prepared, FamilyRecords? records,
         IReadOnlyList<IReadOnlyDictionary<long, double>> types, Func<GeoFace, int> materialOf, Func<int, bool> isMaterial,
-        double unitsPerFoot, int facetsPerTurn)
+        double unitsPerFoot, int facetsPerTurn, IReadOnlyList<RvtFamilyRefusal?>? moved = null)
     {
         var model = prepared.Model!;
         var nested = prepared.Nested ?? new Dictionary<int, NestedPlacementState>();
@@ -31,7 +33,8 @@ internal static class FamilyTypeProgram
         // The parameters of the host a page reads.
         var read = model.Equations.Select(equation => equation.ParameterId)
             .Concat(forms.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
-            .Concat(model.Placements.Select(placement => placement.VisibilityParameterId))
+            .Concat(model.Placements.SelectMany(placement => new[] { placement.VisibilityParameterId, placement.Array?.CountParameterId }))
+            .Concat(model.Revolutions.SelectMany(revolution => new[] { revolution.StartAngleParameterId, revolution.EndAngleParameterId }))
             .OfType<long>().Distinct().Order().ToList();
 
         // The stored face of each face of a form: the material it has without a parameter or the paint no parameter changes, and
@@ -109,14 +112,17 @@ internal static class FamilyTypeProgram
             }
             json.WriteEndObject();
             json.WriteStartArray("types");
-            foreach (var values in types)
+            foreach (var (values, index) in types.Select((values, index) => (values, index)))
             {
                 json.WriteStartObject();
                 Values("values", read.Where(values.ContainsKey).Select(id => KeyValuePair.Create(id, values[id])));
+                if ((prepared.MovedPlane(values) ?? moved?.ElementAtOrDefault(index) ?? prepared.UnstoredCount(values)
+                        ?? prepared.UnmadeTurn(values)) is { } untaken)
+                    Refusal(untaken);
                 json.WriteStartObject("nested");
                 foreach (var placement in model.Placements)
                 {
-                    if (!ElementMeshes.IsShown(placement.VisibilityParameterId, values)) continue;
+                    if (!ElementMeshes.IsShown(placement, values)) continue;
                     json.WriteStartObject(Id(placement.ElementId));
                     if (nested.TryGetValue(placement.ElementId, out var state))
                     {
@@ -233,6 +239,8 @@ internal static class FamilyTypeProgram
                             json.WriteStartArray();
                             foreach (int item in new[] { arc.CenterU, arc.CenterV, arc.Radius, arc.Way, arc.StartQuarter, arc.Quarters, arc.Facets })
                                 json.WriteNumberValue(item);
+                            // The semi-axis along V of a part of an ellipse.
+                            if (arc.RadiusV is int across) json.WriteNumberValue(across);
                             json.WriteEndArray();
                         }
                     }
@@ -268,7 +276,7 @@ internal static class FamilyTypeProgram
                     json.WriteNumber("source", equation.SourceElementId);
                     json.WriteBoolean("weak", equation.IsWeak);
                     json.WriteBoolean("offset", equation.IsOffset);
-                    json.WriteBoolean("mayBeEmpty", equation.MayBeEmpty);
+                    json.WriteBoolean("mustHold", equation.MustHold);
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
@@ -281,6 +289,18 @@ internal static class FamilyTypeProgram
                     if (end.Angle is double angle) Number(null, angle);
                     else json.WriteNullValue();
                     json.WriteNumberValue(end.SourceElementId);
+                    json.WriteEndArray();
+                }
+                json.WriteEndArray();
+                // [[variables], element]
+                json.WriteStartArray("stays");
+                foreach (var stay in written.Stays)
+                {
+                    json.WriteStartArray();
+                    json.WriteStartArray();
+                    foreach (int variable in stay.Variables) json.WriteNumberValue(variable);
+                    json.WriteEndArray();
+                    json.WriteNumberValue(stay.ElementId);
                     json.WriteEndArray();
                 }
                 json.WriteEndArray();
@@ -304,6 +324,7 @@ internal static class FamilyTypeProgram
                         json.WriteBoolean("endInward", blend.EndInward);
                         json.WriteEndObject();
                     }
+                    if (extrusion.OutwardCircles.Count > 0) Integers("outwardCircles", extrusion.OutwardCircles.Select(loop => (long)loop));
                     Optional("material", extrusion.MaterialParameterId);
                     Optional("visibility", extrusion.VisibilityParameterId);
                     json.WriteEndObject();
@@ -319,6 +340,19 @@ internal static class FamilyTypeProgram
                     json.WriteNumber("normal", revolution.Normal);
                     json.WriteNumber("axisPosition", revolution.AxisPosition);
                     json.WriteNumber("planePosition", revolution.PlanePosition);
+                    bool driven = revolution.StartAngleParameterId != null || revolution.EndAngleParameterId != null;
+                    if (!revolution.IsWholeTurn || driven)
+                    {
+                        json.WriteNumber("startAngle", revolution.StartAngle);
+                        json.WriteNumber("endAngle", revolution.EndAngle);
+                    }
+                    // A type turns to the angles these give (FamilyRevolution.TurnedBy); C# refuses one that gives no turn.
+                    if (driven)
+                    {
+                        Optional("startParameter", revolution.StartAngleParameterId);
+                        Optional("endParameter", revolution.EndAngleParameterId);
+                        json.WriteNumber("sense", revolution.Sense);
+                    }
                     Arcs(revolution.Arcs);
                     Optional("material", revolution.MaterialParameterId);
                     Optional("visibility", revolution.VisibilityParameterId);
@@ -353,7 +387,7 @@ internal static class FamilyTypeProgram
                     json.WriteStartArray("ringSteps");
                     foreach (double step in sweep.RingSteps) Number(null, step);
                     json.WriteEndArray();
-                    json.WriteBoolean("capsTurned", sweep.CapsTurned);
+                    json.WriteNumber("capsTurned", (int)sweep.CapsTurned);
                     if (sweep.Turn is { } turn)
                     {
                         json.WriteStartObject("turn");
@@ -395,6 +429,15 @@ internal static class FamilyTypeProgram
                     }
                     json.WriteEndArray();
                     Optional("visibility", placement.VisibilityParameterId);
+                    // A member of an array is shown while the count is more than its index; the count of a type the file does not
+                    // store the members for refuses the type, as C# writes.
+                    if (placement.Array is { CountParameterId: long count } member)
+                    {
+                        json.WriteStartObject("array");
+                        json.WriteNumber("count", count);
+                        json.WriteNumber("index", member.Index);
+                        json.WriteEndObject();
+                    }
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();

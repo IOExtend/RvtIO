@@ -4,9 +4,9 @@ using System.Numerics;
 namespace RvtIO.Families;
 
 /// <summary>
-/// Solves the relations of a family for the values of one type. The coefficients are whole numbers, so which variables
-/// the relations determine is found exactly: the coefficients are eliminated as fractions, and the right sides go through
-/// the same operations in double. A weak relation holds only what the others leave free; weak ones that disagree are a
+/// Solves the relations of a family for the values of one type. Each coefficient is a double, which is a whole number times
+/// a power of two, so which variables the relations determine is found exactly: the coefficients are eliminated as
+/// fractions, and the right sides go through the same operations in double. A weak relation holds only what the others leave free; weak ones that disagree are a
 /// contradiction. A variable the relations leave free keeps its stored value. The end of an arc that lies on its circle where
 /// the relations leave it a coordinate (<see cref="FamilyArcEnd"/>) takes it from the circle once its centre and radius are
 /// known, and the relations go on from there.
@@ -41,7 +41,7 @@ internal static class FamilySolver
             foreach (var (variable, coefficient) in model.Equations[e].Terms)
             {
                 if (model.Variables[variable].Anchored) row.Right -= coefficient * model.Variables[variable].Stored;
-                else row.Add(variable, new Fraction(coefficient));
+                else row.Add(variable, Fraction.Of(coefficient));
             }
             return Reduce(row);
         }
@@ -66,14 +66,34 @@ internal static class FamilySolver
             Hold(Reduce(row));
         }
         // Places the ends of arcs whose circle is known and that the relations leave free on one coordinate, or on both when the
-        // sketch holds them at their angle, as long as that places more: what an end places follows it.
-        FamilySolution? PlaceArcEnds()
+        // sketch holds them at their angle, as long as that places more: what an end places follows it. When the relations leave
+        // the radius of an arc free, and place both its ends, one of them held at its angle, the circle is the one through them
+        // that has that direction at the held end: from the centre c = held − r·(cos, sin) and |other − c| = r, so that
+        // r = −|d|² / (2·d·(cos, sin)) for d = other − held. It is looked for only once the weak relations have held what they
+        // can, as they may place the radius themselves.
+        FamilySolution? PlaceArcEnds(bool throughEnds)
         {
             for (bool placed = true; placed;)
             {
                 placed = false;
                 foreach (var end in model.ArcEnds)
                 {
+                    if (throughEnds && end.Angle is double held && !Determined(end.Radius) && Determined(end.U) && Determined(end.V)
+                        && model.ArcEnds.Where(other => other.Angle == null && other.Radius == end.Radius
+                            && other.SourceElementId == end.SourceElementId).Select(other => (FamilyArcEnd?)other).FirstOrDefault() is { } free
+                        && Determined(free.U) && Determined(free.V))
+                    {
+                        double dU = Value(free.U) - Value(end.U), dV = Value(free.V) - Value(end.V);
+                        double along = dU * Math.Cos(held) + dV * Math.Sin(held);
+                        if (Math.Abs(along) > Tolerance)
+                        {
+                            // Below zero where the circle lies behind the held end: the end that is free is then not on it, as the
+                            // check of the ends below finds.
+                            Place(end.Radius, -(dU * dU + dV * dV) / (2 * along));
+                            placed = true;
+                            continue;
+                        }
+                    }
                     if (!Determined(end.CenterU) || !Determined(end.CenterV) || !Determined(end.Radius)) continue;
                     var (knowsU, knowsV) = (Determined(end.U), Determined(end.V));
                     if (knowsU && knowsV || end.Angle == null && !knowsU && !knowsV) continue;
@@ -106,11 +126,11 @@ internal static class FamilySolver
 
         var all = Enumerable.Range(0, model.Equations.Count).ToList();
         foreach (int e in all.Where(e => !model.Equations[e].IsWeak)) Hold(Reduced(e));
-        if (PlaceArcEnds() is { } strongMiss) return strongMiss;
+        if (PlaceArcEnds(false) is { } strongMiss) return strongMiss;
         // A weak equation about nothing the strong ones leave free yields to them. The others must all hold together.
         var yielding = all.Where(e => model.Equations[e].IsWeak && Reduced(e).Coefficients.Count == 0).ToHashSet();
         foreach (int e in all.Where(e => model.Equations[e].IsWeak && !yielding.Contains(e))) Hold(Reduced(e));
-        if (PlaceArcEnds() is { } weakMiss) return weakMiss;
+        if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
         var undetermined = model.Extrusions.Where(extrusion => !UsedBy(extrusion).All(Determined))
             .Select(extrusion => (long)extrusion.ElementId)
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
@@ -124,14 +144,19 @@ internal static class FamilySolver
             positions[pivot] = row.Right - row.Coefficients.Where(term => term.Key != pivot)
                 .Sum(term => term.Value.Value * model.Variables[term.Key].Stored);
 
-        var broken = all.Where(e => !yielding.Contains(e) && !(Math.Abs(
+        var broken = all.Where(e => (!yielding.Contains(e) || model.Equations[e].MustHold) && !(Math.Abs(
                 model.Equations[e].Terms.Sum(term => term.Coefficient * positions[term.Variable]) - targets[e]) <= Tolerance))
             .Select(e => (long)model.Equations[e].SourceElementId)
             // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
             .Concat(model.ArcEnds.Where(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }.All(Determined)
                     && !OnCircle(end, positions))
                 .Select(end => (long)end.SourceElementId)).ToList();
-        return broken.Count > 0 ? Refused("inconsistent", broken) : new(positions, null);
+        if (broken.Count > 0) return Refused("inconsistent", broken);
+        // A group no element of a checked kind holds may not move: where it goes would depend on which element Revit holds.
+        if (!structureOnly && model.Stays.FirstOrDefault(stay => stay.Variables.Any(variable =>
+                !(Math.Abs(positions[variable] - model.Variables[variable].Stored) <= Tolerance))) is { } moved)
+            return Refused("unverified-anchor", [moved.ElementId]);
+        return new(positions, null);
     }
 
     private static bool OnCircle(FamilyArcEnd end, double[] positions)
@@ -157,6 +182,7 @@ internal static class FamilySolver
             yield return arc.CenterU;
             yield return arc.CenterV;
             yield return arc.Radius;
+            if (arc.RadiusV is int across) yield return across;
         }
         yield return extrusion.Start;
         yield return extrusion.End;
@@ -176,6 +202,7 @@ internal static class FamilySolver
             yield return arc.CenterU;
             yield return arc.CenterV;
             yield return arc.Radius;
+            if (arc.RadiusV is int across) yield return across;
         }
         yield return revolution.PlanePosition;
         yield return revolution.AxisPosition;
@@ -213,6 +240,20 @@ internal static class FamilySolver
 
     private static FamilySolution Refused(string code, IEnumerable<long> ids) => new(null, new(code,
         string.Join(", ", ids.Distinct().Order().Select(id => id.ToString(CultureInfo.InvariantCulture)))));
+
+    /// <summary>The double nearest a whole number, and of two as near the one whose last bit is 0, as the page's
+    /// <c>Number</c> of a BigInt gives it: .NET 10 converts a BigInteger past 2^53 towards zero instead.</summary>
+    internal static double Nearest(BigInteger value)
+    {
+        var magnitude = BigInteger.Abs(value);
+        int shift = (int)magnitude.GetBitLength() - 53;
+        if (shift <= 0) return (double)value;
+        var kept = magnitude >> shift;
+        var rest = magnitude - (kept << shift);
+        var half = BigInteger.One << (shift - 1);
+        if (rest > half || rest == half && !kept.IsEven) kept += 1;
+        return value.Sign * Math.ScaleB((double)kept, shift);
+    }
 
     private sealed class Row
     {
@@ -254,8 +295,17 @@ internal static class FamilySolver
 
         public Fraction(int whole) : this(whole, BigInteger.One) { }
 
+        /// <summary>The fraction a double is: doubling it is exact, and a finite one is whole after at most 1074 doublings.</summary>
+        public static Fraction Of(double value)
+        {
+            if (!double.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(value), value, "A coefficient must be finite.");
+            var denominator = BigInteger.One;
+            for (; value != Math.Floor(value); value *= 2) denominator *= 2;
+            return new(new BigInteger(value), denominator);
+        }
+
         public bool IsZero => _numerator.IsZero;
-        public double Value => (double)_numerator / (double)_denominator;
+        public double Value => Nearest(_numerator) / Nearest(_denominator);
 
         public static Fraction operator +(Fraction a, Fraction b) =>
             new(a._numerator * b._denominator + b._numerator * a._denominator, a._denominator * b._denominator);

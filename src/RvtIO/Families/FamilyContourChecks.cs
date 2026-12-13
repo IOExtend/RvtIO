@@ -5,8 +5,8 @@ namespace RvtIO.Families;
 /// <summary>
 /// Whether the profiles of solved variable values still describe the forms of the family: every segment keeps a length
 /// and its direction, segments meet only where consecutive ones of a loop share a corner, every loop stays inside the
-/// loops it was inside, an extrusion ends above its start, and a labelled dimension is more than zero, or not less
-/// where the family itself is saved with none.
+/// loops it was inside, an extrusion ends above its start, and a labelled dimension is not below zero: Revit saves labelled
+/// dimensions of no length, and what one collapses is refused by these checks of the forms.
 /// </summary>
 internal static class FamilyContourChecks
 {
@@ -17,7 +17,7 @@ internal static class FamilyContourChecks
     {
         foreach (var equation in model.Equations)
             if (!equation.IsOffset && equation.ParameterId is long parameter && values.TryGetValue(parameter, out double value)
-                && !(value > Tolerance || equation.MayBeEmpty && value >= -Tolerance))
+                && !(value >= -Tolerance))
                 return Refused(parameter);
         var stored = model.Variables.Select(variable => variable.Stored).ToArray();
         foreach (var extrusion in model.Extrusions)
@@ -31,11 +31,13 @@ internal static class FamilyContourChecks
 
     /// <summary>The points between the ends of an arc, in the order it is run, where it is cut into its facets. With
     /// <paramref name="facetsPerTurn"/> above 0 it is cut into as many as a circle of that many has for it, never fewer. An arc of
-    /// no whole quarters (<c>Quarters</c> 0) runs from the corner <paramref name="start"/> to the corner <paramref name="end"/>.</summary>
+    /// no whole quarters (<c>Quarters</c> 0) runs from the corner <paramref name="start"/> to the corner <paramref name="end"/>;
+    /// a part of an ellipse is of whole quarters, cut at equal steps of its angle.</summary>
     internal static IEnumerable<(double U, double V)> Between(FamilyArcSegment arc, IReadOnlyList<double> positions, int facetsPerTurn,
         (double U, double V) start, (double U, double V) end)
     {
         double centreU = positions[arc.CenterU], centreV = positions[arc.CenterV], radius = positions[arc.Radius];
+        double radiusV = arc.RadiusV is int across ? positions[across] : radius;
         if (arc.Quarters == 0)
         {
             double first = Math.Atan2(start.V - centreV, start.U - centreU);
@@ -54,7 +56,7 @@ internal static class FamilyContourChecks
         {
             // The ends lie on the axes through the centre, so the direction of the start is a multiple of a quarter turn.
             double angle = Math.PI / 2 * (arc.StartQuarter + (double)arc.Way * arc.Quarters * facet / facets);
-            yield return (centreU + radius * Math.Cos(angle), centreV + radius * Math.Sin(angle));
+            yield return (centreU + radius * Math.Cos(angle), centreV + radiusV * Math.Sin(angle));
         }
     }
 
@@ -118,7 +120,8 @@ internal static class FamilyContourChecks
         if (!(height > Tolerance && double.IsFinite(height))) return false;
         // A radius that is not above zero is no arc.
         foreach (var arc in (extrusion.Arcs ?? []).SelectMany(loop => loop).Concat(extrusion.Blend?.Arcs ?? []).OfType<FamilyArcSegment>())
-            if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))) return false;
+            foreach (int radius in arc.RadiusV is int across ? [arc.Radius, across] : new[] { arc.Radius })
+                if (!(positions[radius] > Tolerance && double.IsFinite(positions[radius]))) return false;
         // The profile at the end of a blend holds as the one at the start does, and so keeps the way it turns.
         return OutlinesHold(Profiles(extrusion, positions), Profiles(extrusion, stored))
             && (extrusion.Blend == null || OutlinesHold([EndOutline(extrusion, positions).Points], [EndOutline(extrusion, stored).Points]));

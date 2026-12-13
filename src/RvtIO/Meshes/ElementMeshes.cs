@@ -168,11 +168,13 @@ public static class ElementMeshes
             var (meshes, failed) = Draw(body.Faces, body.GhostNodes is { Count: > 0 }, element.RootClassName != FamilyRules.ImportClass);
             // A face left out of the reader's triangulation of its trim loops (see GeometryData.UntriangulatedFaces).
             failed += body.UntriangulatedFaces;
+            // A body with nothing but earlier states (a curtain wall) has nothing to draw: it is not missing geometry.
+            bool nothingToDraw = body.Faces.Count > 0 && body.Faces.All(face => face.EarlierState);
             elements.Add(new ElementMesh
             {
                 ElementId = element.Id,
                 Meshes = meshes,
-                Coverage = CoverageOf(meshes.Count > 0, body, failed, false),
+                Coverage = CoverageOf(meshes.Count > 0 || nothingToDraw, body, failed, false),
                 UntriangulatedFaces = failed,
             });
         }
@@ -241,8 +243,8 @@ public static class ElementMeshes
             throw new ArgumentOutOfRangeException(nameof(typeIndex), typeIndex, "The document has no family type of this index.");
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
         if (prepared.Refusal is { } refused) return new(null, refused);
-        return ComputeShape(prepared, family.Records, ValuesOf(types.Types[typeIndex]), face => MaterialOf(document, face),
-            facetsPerTurn);
+        return ComputeShape(prepared, family.Records, ValuesIn(prepared, types, typeIndex), face => MaterialOf(document, face),
+            facetsPerTurn, prepared.MovedTexts.ElementAtOrDefault(typeIndex));
     }
 
     /// <summary>What a page needs to compute the types <paramref name="typeIndexes"/> of <see cref="RvtDocument.FamilyTypes"/>
@@ -264,18 +266,23 @@ public static class ElementMeshes
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
         if (prepared.Refusal is { } refused) return new(null, [], [], refused);
         var (data, materials) = FamilyTypeProgram.Describe(prepared, family.Records,
-            [.. typeIndexes.Select(index => ValuesOf(types.Types[index]))], face => MaterialOf(document, face),
-            id => IsMaterial(document, id), unitsPerFoot, SmoothFacets);
+            [.. typeIndexes.Select(index => ValuesIn(prepared, types, index))], face => MaterialOf(document, face),
+            id => IsMaterial(document, id), unitsPerFoot, SmoothFacets,
+            [.. typeIndexes.Select(index => prepared.MovedTexts.ElementAtOrDefault(index))]);
         return new(data, prepared.Elements, materials, null);
     }
 
     /// <summary>The shape of a prepared family for the values of one type. Its twin in a page is <c>family_types.js</c>:
-    /// a change here is made there too (FamilyTypeProgramTests compares them).</summary>
+    /// a change here is made there too (FamilyTypeProgramTests compares them). <paramref name="movedText"/> is the refusal of a
+    /// type that gives another text than the saved type to an input of a held plane (<see cref="FamilyPreparation.MovedTexts"/>);
+    /// it is given after that of the numbers, as the data written for a page gives it.</summary>
     internal static RvtFamilyTypeMeshes ComputeShape(FamilyPreparation prepared, FamilyRecords? records,
-        IReadOnlyDictionary<long, double> values, Func<GeoFace, int> materialOf, int facetsPerTurn)
+        IReadOnlyDictionary<long, double> values, Func<GeoFace, int> materialOf, int facetsPerTurn, RvtFamilyRefusal? movedText = null)
     {
         var model = prepared.Model!;
         RvtFamilyTypeMeshes Refused(string code, long id) => new(null, new(code, id.ToString(CultureInfo.InvariantCulture)));
+        if ((prepared.MovedPlane(values) ?? movedText ?? prepared.UnstoredCount(values) ?? prepared.UnmadeTurn(values)) is { } untaken)
+            return new(null, untaken);
         foreach (long visibility in model.Extrusions.Select(extrusion => extrusion.VisibilityParameterId)
             .Concat(model.Revolutions.Select(revolution => revolution.VisibilityParameterId))
             .Concat(model.Sweeps.Select(sweep => sweep.VisibilityParameterId))
@@ -284,7 +291,8 @@ public static class ElementMeshes
         var shown = model with
         {
             Extrusions = [.. model.Extrusions.Where(extrusion => IsShown(extrusion.VisibilityParameterId, values))],
-            Revolutions = [.. model.Revolutions.Where(revolution => IsShown(revolution.VisibilityParameterId, values))],
+            Revolutions = [.. model.Revolutions.Where(revolution => IsShown(revolution.VisibilityParameterId, values))
+                .Select(revolution => revolution.TurnedBy(values).Turned!)],
             Sweeps = [.. model.Sweeps.Where(sweep => IsShown(sweep.VisibilityParameterId, values))],
         };
         foreach (long finish in shown.Extrusions.Select(extrusion => extrusion.MaterialParameterId)
@@ -310,7 +318,7 @@ public static class ElementMeshes
             if (prepared.Carried?.TryGetValue(id, out var carried) == true)
             {
                 var placement = model.Placements.Single(item => item.ElementId == id);
-                if (!IsShown(placement.VisibilityParameterId, values))
+                if (!IsShown(placement, values))
                 {
                     elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                     continue;
@@ -334,12 +342,12 @@ public static class ElementMeshes
             if (prepared.Nested?.TryGetValue(id, out var instance) == true)
             {
                 var placement = model.Placements.Single(item => item.ElementId == id);
-                if (!IsShown(placement.VisibilityParameterId, values))
+                if (!IsShown(placement, values))
                 {
                     elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                     continue;
                 }
-                var (placed, why) = FamilyNested.Solve(instance.Shape, placement, records!, values, positions);
+                var (placed, why) =FamilyNested.Solve(instance.Shape, placement, records!, values, positions);
                 if (placed == null) return new(null, why);
                 var nestedFaces = new List<GeoFace>();
                 foreach (var (elementId, key, face) in FamilyNested.Faces(placed, placement, facetsPerTurn))
@@ -373,7 +381,7 @@ public static class ElementMeshes
                     if (!prepared.Faces!.TryGetValue((part, FamilySweepBuilder.SideKey), out var style)) return null;
                     int finish = sweep.MaterialParameterId is long chosenBy ? values.TryGetValue(chosenBy, out double chosen) ? (int)chosen : 0
                         : Math.Max(style.RenderStyleId ?? 0, 0);
-                    var sides = FamilySweepBuilder.Faces(cutting ? sweep with { CapsTurned = false } : sweep, positions, facetsPerTurn);
+                    var sides = FamilySweepBuilder.Faces(cutting ? sweep with { CapsTurned = FamilyEnds.None } : sweep, positions, facetsPerTurn);
                     foreach (var face in sides)
                     {
                         face.RenderStyleId = finish;
@@ -483,19 +491,24 @@ public static class ElementMeshes
     private static FamilyPreparation PrepareFamily(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
         var modelled = Modelled(document, family, types);
-        return modelled.Refusal == null ? modelled : AsSaved(document, family, types) ?? modelled;
+        // Types alike in shape are the shape the file stores where the model refuses it, or the saved type.
+        if (modelled.Refusal == null && !(ShapeAlike(types, family.Records!) && ComputeShape(modelled, family.Records,
+                ValuesIn(modelled, types, types.CurrentIndex), face => MaterialOf(document, face), 0).Refusal != null))
+            return modelled;
+        return AsSaved(document, family, types) ?? modelled;
     }
 
     /// <summary>Whether there are types to switch between that differ in nothing the family reads: each parameter that its
-    /// records name or that a loaded family follows is stored alike in all of them. With an array every parameter has to be:
-    /// where an array takes its count is not established.</summary>
+    /// records name or that a loaded family follows is stored alike in all of them. An array takes its count from the
+    /// parameter it is labelled with (BaseArray.m_labelId), which its record names; an array no parameter labels has the
+    /// same count in every type.</summary>
     internal static bool ShapeAlike(RvtFamilyTypes types, FamilyRecords records)
     {
         if (types.Types.Count < 2 || records.UsedParameters is not { } used) return false;
         var followed = (records.Symbols ?? []).SelectMany(symbol => symbol.Associations)
             .Select(association => association.FamilyParameterId).ToHashSet();
         return types.Types.SelectMany(type => type.Parameters).All(parameter => types.StoredAlike.Contains(parameter.Id)
-            || !records.HasArrays && !used.Contains(parameter.Id) && !followed.Contains(parameter.Id));
+            || !used.Contains(parameter.Id) && !followed.Contains(parameter.Id));
     }
 
     /// <summary>A family whose types differ in nothing that shapes it, without a model of its relations: every type is the shape
@@ -525,6 +538,30 @@ public static class ElementMeshes
         return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null) { Carried = carried };
     }
 
+    /// <summary>The first plane held as saved (<see cref="FamilyHeldPlane"/>) one of whose inputs the numbers of the types do not
+    /// tell apart, as the refusal of the family; or null.</summary>
+    internal static RvtFamilyRefusal? UntoldHeldPlane(FamilyModel model, RvtFamilyTypes types)
+    {
+        var numbers = types.Types.Select(ValuesOf).ToList();
+        return model.HeldPlanes.FirstOrDefault(plane => plane.Inputs.Any(input =>
+                !FamilyNested.TellsApart(types, numbers, input) && !FamilyNested.GivesText(types, input)))
+            is { } held ? new("unsupported-construct", held.Detail) : null;
+    }
+
+    /// <summary>For each type of <paramref name="types"/>, the refusal of the type that gives a text input of a plane held as
+    /// saved (<see cref="FamilyHeldPlane"/>) another text than the saved type does; null for a type that gives each the same.
+    /// The numbers are compared by <see cref="FamilyPreparation.MovedPlane"/>. Only the inputs that every type gives a text are
+    /// compared here; the others are told apart or refuse the family (<see cref="UntoldHeldPlane"/>).</summary>
+    internal static IReadOnlyList<RvtFamilyRefusal?> MovedTexts(FamilyModel model, RvtFamilyTypes types)
+    {
+        var saved = types.Types[types.CurrentIndex];
+        var texts = model.HeldPlanes.Select(plane => (Plane: plane, Inputs: plane.Inputs.Where(input => FamilyNested.GivesText(types, input)).ToList()))
+            .Where(held => held.Inputs.Count > 0).ToList();
+        return [.. types.Types.Select(type => texts.FirstOrDefault(held => held.Inputs.Any(input =>
+                FamilyNested.TextOf(type, input) != FamilyNested.TextOf(saved, input))) is { Plane: { } moved }
+            ? new RvtFamilyRefusal("unsupported-construct", moved.Detail) : null)];
+    }
+
     /// <summary>The model of a family, once its saved state is reproduced, or why it has none.</summary>
     private static FamilyPreparation Modelled(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
@@ -535,12 +572,16 @@ public static class ElementMeshes
         if (family.Records is not { } records) return No("unrecognized-reference", "the records of the family");
         var (model, refusal) = FamilyModelBuilder.Build(records);
         if (model == null) return No(refusal!.Code, refusal.Detail);
+        // The formulas of loaded profile families that are calculated for each type replace the hold of those profiles as saved.
+        var profile = FamilyProfileValues.Of(model, types);
+        model = profile.Release(model);
+        if (UntoldHeldPlane(model, types) is { } untold) return No(untold.Code, untold.Detail);
 
         // The forms of the model are those the saved type lists, and its values show and hide them as the file does. The members
         // of a combination are not listed: the combination is.
         var saved = ValuesOf(types.Types[types.CurrentIndex]);
-        var joined = model.Combinations.SelectMany(combination => combination.Members.Select(member => (member, combination.ElementId)))
-            .ToDictionary(pair => pair.member, pair => pair.ElementId);
+        foreach (var (id, length) in profile.Values[types.CurrentIndex]) saved[id] = length;
+        var joined = CombinationOf(model);
         bool Differs(int id, long? visibility) => IsShown(visibility, saved) == hidden.Contains(joined.GetValueOrDefault(id, id));
         if (!listed.Select(item => item.Element.Id).Order()
                 .SequenceEqual(model.Extrusions.Select(e => e.ElementId).Concat(model.Revolutions.Select(r => r.ElementId))
@@ -558,7 +599,15 @@ public static class ElementMeshes
         var (cut, matched, mismatch) = FamilySavedState.Reproduce(model, saved, MaterialIn(saved), storedFaces);
         if (cut == null) return No(mismatch!.Code, mismatch.Detail);
         model = cut;
-        var preparation = new FamilyPreparation(model, matched!, listed.Select(item => item.Element.Id).ToArray(), null);
+        IReadOnlyList<RvtFamilyRefusal?> texts = model.HeldPlanes.Count == 0 ? [] : MovedTexts(model, types);
+        var preparation = new FamilyPreparation(model, matched!, listed.Select(item => item.Element.Id).ToArray(), null)
+        {
+            SavedValues = saved,
+            // A type whose profile formulas are refused is refused as one whose text moves a held plane is: by C#, not by a page.
+            MovedTexts = model.ProfileFormulas.Count == 0 ? texts
+                : [.. profile.Refusals.Select((refusal, index) => texts.ElementAtOrDefault(index) ?? refusal)],
+            ProfileValues = model.ProfileFormulas.Count == 0 ? [] : profile.Values,
+        };
         return model.Placements.Count == 0 ? preparation : PrepareInstances(document, family, types, preparation, storedFaces);
     }
 
@@ -635,6 +684,12 @@ public static class ElementMeshes
     private static (Element Element, GeometryData? Body) Held(Element element) =>
         (element, element.SerializedComputedSymbolGeometry ?? element.Geometry);
 
+    /// <summary>The combination each form is joined into: the first of those that hold it, for a void that cuts the solids of
+    /// several.</summary>
+    internal static Dictionary<int, int> CombinationOf(FamilyModel model) => model.Combinations
+        .SelectMany(combination => combination.Members.Select(member => (member, combination.ElementId)))
+        .GroupBy(pair => pair.member).ToDictionary(group => group.Key, group => group.First().ElementId);
+
     /// <summary>The faces the saved state of a model is compared with, by element: those of the listed elements, and those of
     /// the members of its combinations and of its forms no type draws, which the saved type does not list. Faces the file holds
     /// only in part cannot be compared.</summary>
@@ -652,6 +707,16 @@ public static class ElementMeshes
         return faces;
     }
 
+    /// <summary>The numbers of the type <paramref name="index"/> that a prepared family computes it from: its own
+    /// (<see cref="ValuesOf"/>) and the lengths the formulas of loaded profile families give it (<see cref="FamilyProfileValues"/>).</summary>
+    internal static Dictionary<long, double> ValuesIn(FamilyPreparation prepared, RvtFamilyTypes types, int index)
+    {
+        var values = ValuesOf(types.Types[index]);
+        if (prepared.ProfileValues.ElementAtOrDefault(index) is { } calculated)
+            foreach (var (id, length) in calculated) values[id] = length;
+        return values;
+    }
+
     /// <summary>The numbers of a type by parameter: lengths and other measures, yes/no as 1 or 0, and element keys.</summary>
     internal static Dictionary<long, double> ValuesOf(RvtFamilyType type)
     {
@@ -667,6 +732,10 @@ public static class ElementMeshes
 
     internal static bool IsShown(long? visibilityParameterId, IReadOnlyDictionary<long, double> values) =>
         visibilityParameterId is not long parameter || values.TryGetValue(parameter, out double value) && value != 0;
+
+    /// <summary>Whether a type shows a placed instance: its visibility parameter, and the count of the array it is a member of.</summary>
+    internal static bool IsShown(FamilyPlacement placement, IReadOnlyDictionary<long, double> values) =>
+        IsShown(placement.VisibilityParameterId, values) && placement.Array?.Shows(values) != false;
 
     /// <summary>The material of each face in a type: that of the parameter that gives it, unless the face is painted, else
     /// the stored one.</summary>
@@ -899,7 +968,8 @@ public static class ElementMeshes
 
     /// <summary>The triangles of <paramref name="faces"/>, one mesh per material in the order the materials first appear, and the
     /// number of faces that could not be triangulated. The faces of untaken Geometry nodes (a negative node id) are left out when
-    /// a face of a taken node is there, unless the geometry has ghost nodes (<paramref name="hasGhostNodes"/>).</summary>
+    /// a face of a taken node is there, unless the geometry has ghost nodes (<paramref name="hasGhostNodes"/>). The faces of an
+    /// earlier state of a solid are left out always.</summary>
     internal static (List<TriangleMesh> Meshes, int Failed) Triangulate(IReadOnlyList<GeoFace> faces, Func<GeoFace, int> materialOf,
         bool hasGhostNodes = false, bool smoothNormals = false)
     {
@@ -909,7 +979,7 @@ public static class ElementMeshes
         int failed = 0;
         foreach (var face in faces)
         {
-            if (dropUntakenNodes && face.GeometryNode < 0) continue;
+            if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState) continue;
             int material = materialOf(face);
             if (!builderOfMaterial.TryGetValue(material, out var builder))
             {

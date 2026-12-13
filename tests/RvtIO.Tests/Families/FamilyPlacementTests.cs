@@ -1,4 +1,5 @@
 using RvtIO.Families;
+using RvtIO.Model;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -11,11 +12,36 @@ public class FamilyPlacementTests
     private const int Instance = 60, Symbol = 61, Host = 52;
     private static readonly double[][] Identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 
+    // The reference planes of the symbol, the planar faces of the shape the file stores for it (tags 11 to 16) and its reference
+    // lines (16 and 21 to 23).
     private static FamilySymbolRecord Planes() => new(Symbol, 999, [], new Dictionary<int, FamilyLocalPlane>
     {
         [1] = new([0, 0, 0], [1, 0, 0]), [2] = new([0.5, 0, 0], [1, 0, 0]), [3] = new([0, 0, 0], [0, 1, 0]),
-        [4] = new([0, 0, 0], [0, 0, 1]),
-    });
+        [4] = new([0, 0, 0], [0, 0, 1]), [5] = new([0, 0.5, 0], [0, 1, 0]),
+    })
+    {
+        Faces = new Dictionary<int, FamilyLocalPlane>
+        {
+            [11] = new([0, 0.2, 0.3], [1, 0, 0]), [12] = new([0.5, 0.2, 0.3], [1, 0, 0]), [13] = new([0, 0, 0], [0, 1, 0]),
+            [15] = new([0.1, 0.5, 0.3], [0, 1, 0]), [16] = new([0.5, 0, 0], [1, 0, 0]),
+        },
+        Lines = new Dictionary<int, FamilyLocalLine>
+        {
+            [16] = new([0.2, 0, 0], [0, 1, 0]), [21] = new([0.5, 0.2, 0], [0, 1, 0]), [22] = new([0.3, 0.5, 0], [0, 0, 1]),
+            [23] = new([0, 0, 0], [1, 0, 0]),
+        },
+    };
+
+    // The stands an instance may have, each row the image of an axis of its symbol.
+    private static double[][] Stand(string name) => name switch
+    {
+        "identity" => Identity,
+        "half turn" => [[-1, 0, 0], [0, -1, 0], [0, 0, 1]],
+        "quarter turn" => [[0, 1, 0], [-1, 0, 0], [0, 0, 1]],
+        "quarter turn back" => [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+        "quarter turn mirrored" => [[0, 1, 0], [-1, 0, 0], [0, 0, -1]],
+        _ => throw new ArgumentException(name),
+    };
 
     // The box of SyntheticFamily with an instance of a symbol at (1.5, 0.25, 2), where its right side and top stand.
     private static FamilyRecords WithInstance(FamilyRecords records, FamilyDimensionRecord? alignment = null,
@@ -108,12 +134,171 @@ public class FamilyPlacementTests
             "unrecognized-reference", "62");
     }
 
-    // A plane at a distance from the origin stands where the family it is of puts it, and that depends on its parameters.
-    [Fact]
-    public void APlaneAtADistanceFromTheOriginIsRefused()
+    // A plane at a distance from the origin stands where the family it is of puts it, which is where the saved type has it as
+    // long as the instance is given what the saved type gives it: the parameters of the host its own follow (here 103 through
+    // the instance and 104 through the symbol), not what shows it (105). The plane of tag 2 is half a foot from the origin, so
+    // the origin stands that much inside the right side it is aligned to; turned half round, that much outside. The plane of tag
+    // 5 is half a foot from the origin along the second axis of the symbol, which a quarter turn lays along the first of the
+    // family, the way it turns; a mirror across the level does not change that.
+    [Theory]
+    [InlineData("identity", 2, 1.0, 3.5)]
+    [InlineData("half turn", 2, 2.0, 4.5)]
+    [InlineData("quarter turn", 5, 2.0, 4.5)]
+    [InlineData("quarter turn back", 5, 1.0, 3.5)]
+    [InlineData("quarter turn mirrored", 5, 2.0, 4.5)]
+    public void APlaneAtADistanceFromTheOriginStandsAsFarFromItAsSaved(string stand, int tag, double stored, double wide)
     {
-        AssertRefused(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 2, -1))),
-            "unsupported-construct", "62");
+        var model = Built(Held(stand, tag, stored));
+
+        var placement = Assert.Single(model.Placements);
+        Assert.Equal(stored, Solved(model, width: 3)[placement.Origin[0]], 1e-9);
+        Assert.Equal(wide, Solved(model, width: 8)[placement.Origin[0]], 1e-9);
+        var held = Assert.Single(model.HeldPlanes);
+        Assert.Equal(Instance, held.ElementId);
+        Assert.Equal([103L, 104L], held.Inputs);
+        Assert.Equal($"plane {tag} of instance 60 measured by 62", held.Detail);
+    }
+
+    // The box with the instance standing so that its plane of tag <paramref name="tag"/> is on the right side, and parameters
+    // of the host its own follow: 103 through the instance and 104 through the symbol, and 105 that shows it.
+    private static FamilyRecords Held(string stand = "identity", int tag = 2, double stored = 1)
+    {
+        var records = WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, tag, -1)),
+            new FamilyInstanceRecord(Instance, Symbol, Symbol, [stored, 0.25, 2], Stand(stand), -1, Shown: true));
+        return records with
+        {
+            Associations = [.. records.Associations, new(Instance, 555, 103),
+                new(Instance, (long)RvtIO.BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 105)],
+            Symbols = [Planes() with { Associations = [new(Symbol, 556, 104)] }],
+        };
+    }
+
+    private static RvtFamilyType Type(string name, params (long Id, StorageType Storage, object? Value)[] values) =>
+        new(name, [.. values.Select(value => new Parameter { Id = (int)value.Id, StorageType = value.Storage, Value = value.Value })]);
+
+    // The types are told apart by their numbers. An input of a held plane that a type gives no number, such as one whose
+    // definition is not read, could give the instance another value unseen: the family is refused, unless every type stores
+    // the same for it or gives it the same text.
+    [Theory]
+    [InlineData(StorageType.Double, false, true)]
+    [InlineData(StorageType.None, false, false)]
+    [InlineData(StorageType.None, true, true)]
+    [InlineData(StorageType.String, false, true)]
+    public void AnInputOfAHeldPlaneThatNoNumberTellsApartRefusesTheFamily(StorageType storage, bool alike, bool computed)
+    {
+        var model = Built(Held());
+        object? Given(int type) => storage switch { StorageType.Double => (double)type, StorageType.String => "the same", _ => null };
+        var types = new RvtFamilyTypes(0, [.. Enumerable.Range(1, 2)
+            .Select(i => Type($"type {i}", (103, storage, Given(i)), (104, StorageType.Double, 1.0)))])
+        {
+            StoredAlike = alike ? new HashSet<long> { 103 } : new HashSet<long>(),
+        };
+
+        var refusal = RvtIO.Meshes.ElementMeshes.UntoldHeldPlane(model, types);
+
+        Assert.Equal(computed ? "" : "unsupported-construct plane 2 of instance 60 measured by 62",
+            refusal == null ? "" : $"{refusal.Code} {refusal.Detail}");
+    }
+
+    // A text that every type gives tells the types apart too: a type that gives the text the saved type does is the saved shape,
+    // any other type is refused (ElementMeshes.MovedTexts), as one that gives another number is. A type that gives the parameter no
+    // text leaves the family refused: it could give the instance another value unseen.
+    [Fact]
+    public void AnInputOfAHeldPlaneThatEveryTypeGivesATextIsToldApartByIt()
+    {
+        var model = Built(Held());
+        RvtFamilyTypes Texts(int saved, params string?[] texts) => new(saved, [.. texts.Select((text, i) => text == null
+            ? Type($"type {i}", (104, StorageType.Double, 1.0))
+            : Type($"type {i}", (103, StorageType.String, text), (104, StorageType.Double, 1.0)))]);
+        static string Show(RvtFamilyRefusal? refusal) => refusal == null ? "" : $"{refusal.Code} {refusal.Detail}";
+
+        Assert.Null(RvtIO.Meshes.ElementMeshes.UntoldHeldPlane(model, Texts(1, "size A", "size A", "size B")));
+        Assert.NotNull(RvtIO.Meshes.ElementMeshes.UntoldHeldPlane(model, Texts(0, "size A", null)));
+        Assert.Equal(["", "", "unsupported-construct plane 2 of instance 60 measured by 62"],
+            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(1, "size A", "size A", "size B")).Select(Show));
+        Assert.Equal(["unsupported-construct plane 2 of instance 60 measured by 62", "", ""],
+            RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(2, "size A", "size B", "size B")).Select(Show));
+        Assert.Equal(["", ""], RvtIO.Meshes.ElementMeshes.MovedTexts(model, Texts(0, "size A", "size A")).Select(Show));
+    }
+
+    // A type that stores no text for the input is the text it was saved with: the same as the empty text of the saved type, where
+    // the numbers are what the plane is held by.
+    [Fact]
+    public void AMissingTextIsTheEmptyTextForTheTypesThatMoveIt()
+    {
+        var model = Built(Held());
+        var types = new RvtFamilyTypes(0, [Type("saved", (103, StorageType.String, null), (104, StorageType.Double, 1.0)),
+            Type("same", (103, StorageType.String, ""), (104, StorageType.Double, 1.0)),
+            Type("other", (103, StorageType.String, "x"), (104, StorageType.Double, 1.0))]);
+
+        var moved = RvtIO.Meshes.ElementMeshes.MovedTexts(model, types);
+
+        Assert.Equal([false, false, true], moved.Select(refusal => refusal != null));
+    }
+
+    // A planar face of the shape the file stores for the symbol, or a reference line of the symbol, is where the saved type of the
+    // family it is of has it, like a reference plane at a distance from the origin (above): the face of tag 12 and the line of
+    // tag 21, across the first axis of the symbol half a foot from the origin, and the face of tag 15 and the line of tag 22,
+    // across the first axis of the family once a quarter turn lays the second axis of the symbol along it.
+    [Theory]
+    [InlineData("identity", 12, 1.0, 3.5, "face")]
+    [InlineData("half turn", 12, 2.0, 4.5, "face")]
+    [InlineData("quarter turn", 15, 2.0, 4.5, "face")]
+    [InlineData("quarter turn mirrored", 15, 2.0, 4.5, "face")]
+    [InlineData("identity", 21, 1.0, 3.5, "line")]
+    [InlineData("half turn", 21, 2.0, 4.5, "line")]
+    [InlineData("quarter turn", 22, 2.0, 4.5, "line")]
+    [InlineData("quarter turn back", 22, 1.0, 3.5, "line")]
+    public void AFaceOrAReferenceLineOfTheSymbolStandsAsFarFromTheOriginAsSaved(string stand, int tag, double stored, double wide,
+        string kind)
+    {
+        var model = Built(Held(stand, tag, stored));
+
+        var placement = Assert.Single(model.Placements);
+        Assert.Equal(stored, Solved(model, width: 3)[placement.Origin[0]], 1e-9);
+        Assert.Equal(wide, Solved(model, width: 8)[placement.Origin[0]], 1e-9);
+        var held = Assert.Single(model.HeldPlanes);
+        Assert.Equal([103L, 104L], held.Inputs);
+        Assert.Equal($"{kind} {tag} of instance 60 measured by 62", held.Detail);
+    }
+
+    // Unlike a reference plane through the origin, which is the origin in any type, a face through it is where the shape of the
+    // saved type has it: another type of the family it is of can move it.
+    [Fact]
+    public void AFaceThroughTheOriginIsHeldToo()
+    {
+        var model = Built(Held("identity", 11, 1.5));
+
+        var placement = Assert.Single(model.Placements);
+        Assert.Equal(4, Solved(model, width: 8)[placement.Origin[0]], 1e-9);
+        Assert.Equal("face 11 of instance 60 measured by 62", Assert.Single(model.HeldPlanes).Detail);
+    }
+
+    // A face that does not face the axis of the dimension, or a line that runs along it, gives no place along that axis.
+    [Theory]
+    [InlineData(13, "face 13 of instance 60 measured by 62")]
+    [InlineData(23, "line 23 of instance 60 measured by 62")]
+    public void AFaceOrALineThatDoesNotStandAcrossTheAxisOfTheDimensionIsRefused(int tag, string detail)
+    {
+        AssertRefused(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, tag, -1))),
+            "unsupported-construct", detail);
+    }
+
+    // A tag that a face and a line of the symbol both have does not say which of them is measured.
+    [Fact]
+    public void ATagAFaceAndALineOfTheSymbolShareIsRefused()
+    {
+        AssertRefused(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 16, -1))),
+            "unrecognized-reference", "reference of 62 to tag 16 of element 60");
+    }
+
+    // A plane through the origin is the origin in any type: it holds nothing.
+    [Fact]
+    public void APlaneThroughTheOriginHoldsNothing()
+    {
+        var model = Built(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 1, -1))));
+
+        Assert.Empty(model.HeldPlanes);
     }
 
     [Fact]
@@ -170,5 +355,123 @@ public class FamilyPlacementTests
             referrers: new FamilyReferrer(Instance, "FamilyInstance", "FamilyInstance.m_scheduleOnlyLevelId", 7)));
 
         Assert.Single(model.Placements);
+    }
+
+    private const int Array = 80;
+    private static readonly int[] Members = [Instance, 63, 64], Groups = [70, 71, 72];
+
+    // An array (80) of three groups, each of one instance of the symbol, at x 0, 1.5 and 3 (or as given), whose dimensions
+    // 81 to 83 keep them equally spaced along each axis; the alignments are added to the box.
+    private static FamilyRecords Arrayed(double[] xs, bool lastHeld, params FamilyDimensionRecord[] alignments)
+    {
+        FamilyDimensionRecord Spacing(int id, int axis) => SyntheticFamily.Linear(id, axis, FamilyRules.ArraySpacingFlags,
+            [.. Groups.Select(group => (group, axis, -1))], [2, 2], [-1, -1], [axis == 0 ? xs[1] - xs[0] : 0, axis == 0 ? xs[2] - xs[1] : 0])
+            with { SpacesArray = true };
+        var records = SyntheticFamily.Leaf();
+        return records with
+        {
+            Instances = [.. Members.Select((id, index) => new FamilyInstanceRecord(id, Symbol, Symbol, [xs[index], 0.25, 2], Identity, -1,
+                Shown: true))],
+            Symbols = [Planes()],
+            Dimensions = [.. records.Dimensions, .. alignments, Spacing(81, 0), Spacing(82, 1), Spacing(83, 2)],
+            Referrers =
+            [
+                .. records.Referrers,
+                .. Groups.Zip(Members, (group, member) => new FamilyReferrer(group, "ElementGroup", FamilyEmptyContent.GroupMemberField, member)),
+                .. Groups.Zip(Members, (group, member) =>
+                    new FamilyReferrer(member, "FamilyInstance", "ElementGroupMembership.GroupMembership.m_groupId", group)),
+                new FamilyReferrer(90, "ElementGroupType", "ElementGroupType.m_definingGroupInstId", Groups[0]),
+                new FamilyReferrer(Array, "Pattern", "Pattern.m_origIds", Groups[0]),
+            ],
+            Arrays = [new FamilyArrayRecord(Array, 102, Groups, [81, 82, 83], lastHeld)],
+        };
+    }
+
+    // The first member stands on the centre plane and the second on the right side: the third goes as far beyond the second as
+    // the second is from the first, and each placement knows its place in the array.
+    [Fact]
+    public void TheMembersOfAnArrayStandAsItsDimensionsSpaceThem()
+    {
+        var model = Built(Arrayed([0, 1.5, 3], false, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)),
+            SyntheticFamily.Alignment(65, 0, (3, 0, -1), (63, 1, -1))));
+
+        var positions = Solved(model, width: 8);
+        var placements = Members.Select(id => model.Placements.Single(placement => placement.ElementId == id)).ToList();
+        Assert.Equal(new double[] { 0, 4, 8 }, placements.Select(placement => Math.Round(positions[placement.Origin[0]], 9)));
+        Assert.All(placements, placement => Assert.Equal((0.25, 2.0),
+            (Math.Round(positions[placement.Origin[1]], 9), Math.Round(positions[placement.Origin[2]], 9))));
+        Assert.Equal(new FamilyArrayPlace?[] { new(Array, 102, 0, 3, false), new(Array, 102, 1, 3, false), new(Array, 102, 2, 3, false) },
+            placements.Select(placement => placement.Array));
+    }
+
+    // The first and the last member are aligned: they space the array between them, which holds nothing else.
+    [Fact]
+    public void TwoAlignedMembersSpaceTheArrayAlone()
+    {
+        var model = Built(Arrayed([0, 0.75, 1.5], false, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)),
+            SyntheticFamily.Alignment(65, 0, (3, 0, -1), (64, 1, -1))));
+
+        var positions = Solved(model, width: 8);
+        Assert.Equal(new double[] { 0, 2, 4 },
+            Members.Select(id => Math.Round(positions[model.Placements.Single(placement => placement.ElementId == id).Origin[0]], 9)));
+    }
+
+    // Only the first member is aligned: the second, which the array holds, stands where the file left it. Which of its place and
+    // the spacing Revit keeps when the first moves is not known, so a type that moves the members along that axis is refused.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WhatOnlyTheSpacingHoldsOfTheHeldMemberStaysWhereTheFileLeftIt(bool lastHeld)
+    {
+        var model = Built(Arrayed([1.5, 2, 2.5], lastHeld, SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 1, -1))));
+
+        var placements = Members.Select(id => model.Placements.Single(placement => placement.ElementId == id)).ToList();
+        Assert.Equal(new[] { 1.5, 2, 2.5 }, placements.Select(placement => Math.Round(Solved(model, width: 3)[placement.Origin[0]], 9)));
+        var moved = FamilySolver.Solve(model, new Dictionary<long, double> { [100] = 8, [101] = 2 });
+        Assert.Equal("unverified-anchor", moved.Refusal?.Code);
+    }
+
+    // No array of Revit has one member, which spaces nothing: such a record is refused, not read past its members.
+    [Fact]
+    public void AnArrayOfOneGroupIsRefused()
+    {
+        var records = Arrayed([0, 1.5, 3], false);
+        int[] others = [63, 64, Groups[1], Groups[2]];
+        AssertRefused(records with
+        {
+            Instances = [records.Instances![0]],
+            Dimensions = [.. records.Dimensions.Where(dimension => !dimension.SpacesArray)],
+            Referrers = [.. records.Referrers.Where(r => !others.Contains(r.RecordId) && !others.Contains(r.TargetId))],
+            Arrays = [new FamilyArrayRecord(Array, 102, [Groups[0]], [], false)],
+        }, "unsupported-construct", "array 80");
+    }
+
+    [Fact]
+    public void AGroupOfAnArrayThatIsNotOneShownInstanceIsRefused()
+    {
+        var records = Arrayed([0, 1.5, 3], false, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)));
+        AssertRefused(records with
+        {
+            Referrers = [.. records.Referrers, new FamilyReferrer(Groups[1], "ElementGroup", FamilyEmptyContent.GroupMemberField, Instance)],
+        }, "unsupported-construct", "group 71 of array 80");
+    }
+
+    [Fact]
+    public void ADimensionOfAnArrayThatDoesNotSpaceItsGroupsInOrderIsRefused()
+    {
+        var records = Arrayed([0, 1.5, 3], false, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)));
+        AssertRefused(records with
+        {
+            Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == 82
+                ? dimension with { References = [.. dimension.References.Reverse()] } : dimension)],
+        }, "unrecognized-reference", "dimensions of array 80");
+    }
+
+    [Fact]
+    public void ARecordThatRefersToAGroupOfAnArrayInAnUnknownWayIsRefused()
+    {
+        var records = Arrayed([0, 1.5, 3], false, SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)));
+        AssertRefused(records with { Referrers = [.. records.Referrers, new FamilyReferrer(91, "ElementGroup", "Unknown.m_elemId", Groups[2])] },
+            "unrecognized-reference", "ElementGroup 91");
     }
 }

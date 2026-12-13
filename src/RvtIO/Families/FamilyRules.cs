@@ -45,12 +45,19 @@ internal static class FamilyRules
 
     /// <summary>The other classes whose elements have a shape of their own: imported drawings, model text, free forms and
     /// direct shapes. A record of one that no element is listed for keeps its document from being taken to draw nothing.</summary>
-    internal static readonly string[] OtherShapeClasses = [ImportClass, "Text3dElem", "FreeFormElement", "DirectShape"];
+    internal static readonly string[] OtherShapeClasses = [ImportClass, TextClass, "FreeFormElement", "DirectShape"];
+
+    /// <summary>The class of model text: letters cut from a solid, standing on a work plane.</summary>
+    internal const string TextClass = "Text3dElem";
 
     /// <summary>The values of Dimension.m_flags, of a linear dimension or of an alignment, that occur in families whose
     /// relations were checked against Revit 2022; any other value is not recognised.</summary>
     internal static bool IsKnownDimensionFlags(bool isAlignment, long flags) =>
         isAlignment ? flags is 10 or 14 or 26 or 30 : flags is 0 or 8 or 12 or 24 or 28 or 136 or 140;
+
+    /// <summary>The flags of an angle between two lines that agrees with the shape of the others in files, the dimension flags of
+    /// an angle less the one bit that Revit 2022 shows no difference for: it only checks a shape, it places nothing.</summary>
+    internal static bool IsCheckedAngleFlags(long flags) => flags == 13;
 
     /// <summary>How many radii the number of a radial dimension measures, by the kind of its dimension style
     /// (DimensionStyle.m_dimensionStyleType): 1 for a radius (kinds 0 and 2), 2 for a diameter (kind 9), null for another
@@ -60,14 +67,25 @@ internal static class FamilyRules
     /// <summary>The bit of Dimension.m_flags of an equality dimension, whose segments keep equal lengths.</summary>
     internal const long EqualityDimensionFlag = 0x80;
 
+    /// <summary>Dimension.m_flags of the dimensions that keep the members of an array equally spaced (Pattern.m_dimIds): those of
+    /// a length (12) with the bit 0x40. A dimension no array lists may have the bit too: it is not read as such.</summary>
+    internal const long ArraySpacingFlags = 76;
+
+    /// <summary>The flags of the length of a beam or of a line-based family, labelled with the built-in length of the instance:
+    /// those of a length (8 or 12) with the bit 0x20. Only these were found in files.</summary>
+    internal static bool IsInstanceLengthFlags(long flags) => flags is 40 or 44;
+
+    /// <summary>Whether a parameter is the built-in length of an instance (INSTANCE_LENGTH_PARAM, FAMILY_LINE_LENGTH_PARAM).</summary>
+    internal static bool IsInstanceLength(long parameter) => parameter is -1001375 or -1001306;
+
     /// <summary>The field of the record of a shared part of an instance that names the instance it is part of.</summary>
     internal const string SuperInstanceField = "FamilyInstance.m_superInstanceId";
 
     /// <summary>The values of DimSegInfo.m_flags. A segment holds when it is locked, an equality or labelled with a family
     /// parameter. An unlocked one holds only what those leave free, unless the family's dimension manager lists it as driven
     /// (FamDimConstrMgrImpl.m_drivenDimSegs): then its value follows from others and it holds nothing. It never moves an end
-    /// of an extrusion.</summary>
-    internal const long UnlockedSegmentFlag = 0, LockedSegmentFlag = 1, EqualSegmentFlag = 2;
+    /// of an extrusion. 3 is both bits: read only on an equality whose every segment has it (<see cref="FamilyDimensionRecord.IsLockedEquality"/>).</summary>
+    internal const long UnlockedSegmentFlag = 0, LockedSegmentFlag = 1, EqualSegmentFlag = 2, EqualLockedSegmentFlag = 3;
 
     /// <summary>RefPlaneBase.m_refName of Center (Left/Right), Center (Front/Back) and Center (Elevation), the numbers of the
     /// "Is Reference" setting. A level or a pinned reference plane (Element.m_locked) stays where it is. This setting, or

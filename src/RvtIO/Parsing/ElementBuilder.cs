@@ -743,6 +743,7 @@ internal static partial class ElementBuilder
                 NodeOrder = f.NodeOrder,
                 GeometryStyle = f.GeometryStyle,
                 MeshMarker = f.SourceFace != 0 ? f.SourceFace : f.MeshMarker,
+                PlacedFromRetired = f.Retired || f.PlacedFromRetired,
                 MeshArcs = rigid ? f.MeshArcs?.Select(arc => arc.Transformed(Map, MapAxis, 1) with { Edge = arc.Edge }).ToArray() : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
             });
@@ -944,6 +945,7 @@ internal static partial class ElementBuilder
                     NodeOrder = face.NodeOrder,
                     GeometryStyle = face.GeometryStyle,
                     MeshMarker = face.SourceFace != 0 ? face.SourceFace : face.MeshMarker,
+                    PlacedFromRetired = face.Retired || face.PlacedFromRetired,
                 });
             }
             oldToNew[oldIndex] = newIndex;
@@ -1149,6 +1151,11 @@ internal static partial class ElementBuilder
         var grepFaceToGeoFace = new int[grep.Faces.Count];
         bool indexSourcePolygons = !grep.PreserveSourceFaceIdentity
             || grep.Faces.Any(face => face.Vertices is not { Count: >= 3 } && face.Envelope is { Length: 4 });
+        // An earlier state of a face, which is not drawn, can have the outline of the face the solid has now, and that one
+        // takes its place when it is a filled face of the body (not the unfilled box a curtain wall keeps of its body).
+        const uint DrawnBodyFace = ProductRules.FaceActiveFlag | ProductRules.FaceFillFlag;
+        bool Supersedes(GRepFace face, int existing) => geo.Faces[existing].Retired
+            && (face.GInfoFlags is not uint flags || (flags & DrawnBodyFace) == DrawnBodyFace);
 
         for (int grepFaceIndex = 0; grepFaceIndex < grep.Faces.Count; grepFaceIndex++)
         {
@@ -1160,16 +1167,21 @@ internal static partial class ElementBuilder
                 // Two faces that share their outline but not their holes are two faces (the cap of
                 // a window frame and the cap of the glazing bar behind it are the same rectangle
                 // with different openings).
+                int replaced = -1;
                 if (indexSourcePolygons)
                 {
                     var key = FaceCornerKey(poly) + (separateFacesWithDistinctOpenings && fp.InnerVertices is { Count: > 0 } innerRings
                         ? "#" + string.Join("|", innerRings.Select(FaceCornerKey).Order(StringComparer.Ordinal)) : "");
                     if (!grep.PreserveSourceFaceIdentity && seenFaces.TryGetValue(key, out int existing))
                     {
-                        grepFaceToGeoFace[grepFaceIndex] = existing;
-                        continue;
+                        if (!Supersedes(fp, existing))
+                        {
+                            grepFaceToGeoFace[grepFaceIndex] = existing;
+                            continue;
+                        }
+                        replaced = existing;
                     }
-                    seenFaces[key] = geo.Faces.Count;
+                    else seenFaces[key] = geo.Faces.Count;
                 }
                 var gf = new GeoFace(fp.Origin, fp.XVector) // V2 stores the polygon normal in XVector.
                 {
@@ -1205,23 +1217,29 @@ internal static partial class ElementBuilder
                     GInfoFlags = fp.GInfoFlags,
                     GInfoTag = fp.GInfoTag ?? 0,
                 };
-                int added = geo.Faces.Count;
-                geo.Faces.Add(gf);
+                int added = replaced >= 0 ? replaced : geo.Faces.Count;
+                if (replaced >= 0) geo.Faces[replaced] = gf;
+                else geo.Faces.Add(gf);
                 grepFaceToGeoFace[grepFaceIndex] = added;
                 continue;
             }
 
             List<double[]>? corners = null;
+            int replacedByCorners = -1;
             if (fp.Envelope is { Length: 4 } envK)
             {
                 corners = EnvelopeToCorners(envK, fp.Origin, fp.XVector, fp.YVector);
                 var ck = FaceCornerKey(corners);
                 if (seenFaces.TryGetValue(ck, out int existing))
                 {
-                    grepFaceToGeoFace[grepFaceIndex] = existing;
-                    continue;
+                    if (!Supersedes(fp, existing))
+                    {
+                        grepFaceToGeoFace[grepFaceIndex] = existing;
+                        continue;
+                    }
+                    replacedByCorners = existing;
                 }
-                seenFaces[ck] = geo.Faces.Count;
+                else seenFaces[ck] = geo.Faces.Count;
             }
 
             var normal = new[]
@@ -1279,6 +1297,12 @@ internal static partial class ElementBuilder
                 geoFace.InnerLoops = fp.InnerLoops;
             }
 
+            if (replacedByCorners >= 0)
+            {
+                grepFaceToGeoFace[grepFaceIndex] = replacedByCorners;
+                geo.Faces[replacedByCorners] = geoFace;
+                continue;
+            }
             grepFaceToGeoFace[grepFaceIndex] = geo.Faces.Count;
             geo.Faces.Add(geoFace);
         }

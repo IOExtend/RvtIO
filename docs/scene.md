@@ -118,19 +118,33 @@ The members of a combination keep the 18 facets Revit itself draws them with. Fa
 in the file.
 
 A family is computed only when it is made of extrusions whose profiles are straight sides in the plane of the sketch (the ends
-of a side that runs along no axis of the family must each be held, and no angular dimension may measure it) and
+of a side that runs along no axis of the family must each be held, where an unlabelled angle from the side to a plane across an
+axis of the sketch, or to a line along one, or to another such side that holds its slope, holds its run across that axis at
+the slope the file draws it at; a locked angle between two sides holds only while both keep their slopes, so a type that
+turns one is refused; an angle of flags not checked against Revit only has to agree with the shape; no other angular
+dimension may measure it; a length along a direction that runs along no axis, between the ends of such sides, or a whole side
+that holds its slope in every type (one whose unlocked angle lets it turn is refused), and reference planes across an axis,
+is the difference of their coordinates along that direction, the
+plane taken as the point the file stores for the dimension, held where the plane is, so that a type that moves the plane is
+refused) and
 arcs whose centre and radius the family fixes and whose ends lie on the axes through their centre, a whole number of quarter
 turns apart, or, in the profile of an extrusion that is not a blend and of a revolution, anywhere on their circle: at the
 angle the sketch holds an end at, else where the line that meets the end cuts the circle, on the side of the centre where
 the file has it (a circle is two such arcs, or one closed arc),
-and of revolutions of a whole turn whose profile is closed loops of straight lines and such arcs about a line of the sketch
-along an axis of its plane (each surface is cut into 18 facets; a revolution of an arc or a part of a turn is not computed),
+and of revolutions whose profile is closed loops of straight lines and such arcs about a line of the sketch along an axis of
+its plane (each surface is cut into 18 facets; a part of a turn turns between the angles the file stores, or those family
+parameters give a type),
 and of combinations of such forms (without voids, drawn as the faces of their members, whole, and the trimmed faces the file
 stores for the joined shape compared by their box only; with voids, drawn as the solid members joined less the void members,
 and their flat faces and openings compared with the stored ones), and of instances of a family loaded into it (each solved from the document of the loaded
-family with the values its associations take from the type, and placed by the origin and basis of the instance),
-placed by reference planes, dimensions, radius and diameter dimensions, alignments and joined sketch lines the reader
-recognizes, with no cuts but those of a combination, and no formula on a parameter that moves the shape, and only when what
+family with the values its associations take from the type, and placed by the origin and basis of the instance; a reference
+plane of an instance that a dimension measures and that misses its origin, and a flat face of the shape the file stores for its
+symbol or a reference line of it across the dimension that a dimension measures, stays as far from it as in the saved type, so
+a type that gives the instance other values is not computed),
+placed by reference planes (one drawn in the sketch of a form among them when it stands across the plane of that sketch, which
+is not the sketch of the profile of a sweep), dimensions (the one labelled with the built-in length of the instance of a beam or
+a line-based family among them, which takes the value each type stores), radius and diameter dimensions, alignments and joined sketch lines the
+reader recognizes, with no cuts but those of a combination, and no formula on a parameter that moves the shape, and only when what
 is computed for the saved type is what the file stores for it. A control icon (the arrow that flips a form) of the family
 is not a relation; a dimension to it that no parameter labels is ignored. The code of a refusal says what stands in the way:
 
@@ -138,7 +152,7 @@ is not a relation; a dimension to it that no parameter labels is ignored. The co
 |---|---|
 | `unsupported-construct` | The family has a construct that is not computed, or its saved shape is incomplete. |
 | `unrecognized-reference` | An element or a record refers to the forms or their relations in a way that is not recognized, or the records were not read. |
-| `unverified-anchor` | Nothing recognized holds the family in place. |
+| `unverified-anchor` | Nothing recognized holds a part of the family in place, and the type moves that part. |
 | `underdetermined` | The relations and the values of the type leave a part of the shape free. No nearest shape is chosen. |
 | `inconsistent` | The values of the type contradict each other in the relations. |
 | `saved-state-mismatch` | What is computed for the saved type is not what the file stores: no type of the family is computed. |
@@ -146,7 +160,8 @@ is not a relation; a dimension to it that no parameter labels is ignored. The co
 | `not-computed` | The meshes the scene was made from leave out an element of the type. |
 
 The text of a value is, in order: the name of a referenced material; the property text below; for a length without a
-property text (a parameter whose spec is length, and the family width, height and default elevation) its millimetres,
+property text (a parameter whose spec is length, and the family width, height and default elevation, and the length of
+the instance of a beam or of a line-based family) its millimetres,
 the conversion from feet being exact; otherwise none, and the parameter is still listed.
 
 ### Property text

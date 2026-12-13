@@ -14,27 +14,29 @@ internal static class FamilySavedState
         Match(model, values, material, stored).Refusal;
 
     /// <summary>The model with the arcs of the paths of its sweeps cut as the stored faces cut them (see
-    /// <see cref="FamilySweepBuilder.Cut(FamilyModel, IReadOnlyDictionary{int, IReadOnlyList{GeoFace}})"/>), and the stored face
-    /// that each face it builds at the stored positions is (see <see cref="Match"/>); or why the stored state is not reproduced.</summary>
+    /// <see cref="FamilySweepBuilder.Cut(FamilyModel, IReadOnlyDictionary{int, IReadOnlyList{GeoFace}})"/>) and with the caps of
+    /// its circles looking as they do (see <see cref="Match"/>), and the stored face that each face it builds at the stored
+    /// positions is; or why the stored state is not reproduced.</summary>
     internal static (FamilyModel? Model, Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal) Reproduce(
         FamilyModel model, IReadOnlyDictionary<long, double> values, Func<FamilyExtrusion, FamilyFaceKey, int> material,
         IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored)
     {
         var (cut, refusal) = FamilySweepBuilder.Cut(model, stored);
         if (cut == null) return (null, null, refusal);
-        var (faces, mismatch) = Match(cut, values, material, stored);
-        return faces == null ? (null, null, mismatch) : (cut, faces, null);
+        var (faces, mismatch, read) = Match(cut, values, material, stored);
+        return faces == null ? (null, null, mismatch) : (read, faces, null);
     }
 
-    /// <summary>The stored face that each face built at the stored positions is, by the element and the face of the model;
-    /// or why the stored state is not reproduced. <paramref name="values"/> are those of the saved type, and
-    /// <paramref name="material"/> gives the material of a face in it.</summary>
-    internal static (Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal) Match(
+    /// <summary>The stored face that each face built at the stored positions is, by the element and the face of the model, and
+    /// the model with the caps of the circles of its extrusions looking as the stored faces do (see
+    /// <see cref="FamilyExtrusionBuilder.WithCaps"/>); or why the stored state is not reproduced. <paramref name="values"/> are
+    /// those of the saved type, and <paramref name="material"/> gives the material of a face in it.</summary>
+    internal static (Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal, FamilyModel Model) Match(
         FamilyModel model, IReadOnlyDictionary<long, double> values, Func<FamilyExtrusion, FamilyFaceKey, int> material,
         IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored)
     {
-        static (Dictionary<(int, FamilyFaceKey), GeoFace>?, RvtFamilyRefusal?) Mismatch(string detail) =>
-            (null, new("saved-state-mismatch", detail));
+        (Dictionary<(int, FamilyFaceKey), GeoFace>?, RvtFamilyRefusal?, FamilyModel) Mismatch(string detail) =>
+            (null, new("saved-state-mismatch", detail), model);
 
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         foreach (var equation in model.Equations)
@@ -44,11 +46,19 @@ internal static class FamilySavedState
             if (!(Math.Abs(equation.Terms.Sum(term => term.Coefficient * positions[term.Variable]) - target) <= Tolerance))
                 return Mismatch($"relation of {equation.SourceElementId}");
         }
+        // The saved type gives a revolution the angles the file stores it at.
+        foreach (var revolution in model.Revolutions.Concat(model.UnseenRevolutions))
+            if (revolution.TurnedBy(values).Turned is not { } turned || !(Math.Abs(turned.StartAngle - revolution.StartAngle) <= Tolerance
+                    && Math.Abs(turned.EndAngle - revolution.EndAngle) <= Tolerance))
+                return Mismatch($"relation of {revolution.ElementId}");
         if (FamilyContourChecks.Check(model, positions, values) is { } contour) return Mismatch($"profile of {contour.Detail}");
 
         var matched = new Dictionary<(int, FamilyFaceKey), GeoFace>();
         // The voids of a combination are compared as the forms no type draws are, below.
         var cuts = model.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
+        var capped = model.Extrusions.Select(form => !cuts.Contains(form.ElementId) && stored.TryGetValue(form.ElementId, out var held)
+            ? FamilyExtrusionBuilder.WithCaps(form, positions, held) : form).ToList();
+        if (!capped.Zip(model.Extrusions).All(pair => ReferenceEquals(pair.First, pair.Second))) model = model with { Extrusions = capped };
         foreach (var extrusion in model.Extrusions.Where(form => !cuts.Contains(form.ElementId)))
         {
             if (!stored.TryGetValue(extrusion.ElementId, out var faces)) return Mismatch($"element {extrusion.ElementId}");
@@ -130,7 +140,7 @@ internal static class FamilySavedState
                         [.. combination.Voids.Select(Member)], _ => 0) is not { } cut || !SameCut(cut, joined))
                 return Mismatch($"element {combination.ElementId}");
         }
-        return (matched, null);
+        return (matched, null, model);
     }
 
     /// <summary>Whether the shape computed for a combination with voids is the one the file stores. Revit may cut the curved faces

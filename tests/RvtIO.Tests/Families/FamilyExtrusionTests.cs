@@ -253,7 +253,6 @@ public class FamilyExtrusionTests
     [InlineData("hole moved outside")]
     [InlineData("extrusion end not above start")]
     [InlineData("a position that is not a number")]
-    [InlineData("labelled dimension of zero")]
     [InlineData("negative labelled dimension")]
     [InlineData("loop flattened to a line")]
     public void Degenerate(string change)
@@ -271,7 +270,6 @@ public class FamilyExtrusionTests
             case "hole moved outside": Move(prism, 1, 0, 3, 7); Move(prism, 1, 0, 1, 5); break;
             case "extrusion end not above start": prism.Positions[^1] = prism.Positions[^2]; break;
             case "a position that is not a number": prism.Positions[0] = double.NaN; break;
-            case "labelled dimension of zero": values[Width] = 0; break;
             case "loop flattened to a line": Move(prism, 0, 1, 1, 0); break;
             default: values[Width] = -1; break;
         }
