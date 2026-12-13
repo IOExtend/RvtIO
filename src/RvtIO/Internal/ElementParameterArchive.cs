@@ -135,6 +135,27 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         }
     }
 
+    // The design option, editor and workset passes add the same few built-ins to many lists.
+    // Keep short, identical tails once instead of extending a scratch slot for each addition.
+    private sealed class DefaultTail(int count, byte[] bytes)
+    {
+        internal readonly int Count = count;
+        internal readonly byte[] Bytes = bytes;
+    }
+    private readonly Dictionary<(DefaultTail? Previous, int Id, object? Value), DefaultTail> defaultTails = new();
+
+    private DefaultTail? ShareDefaults(DefaultTail? previous, Parameter parameter, ReadOnlySpan<byte> bytes)
+    {
+        if (parameter.Id >= 0 || bytes.Length > 64) return null;
+        var key = (previous, parameter.Id, parameter.Value);
+        if (defaultTails.TryGetValue(key, out var tail))
+            return bytes.SequenceEqual(tail.Bytes) ? tail : null;
+        if (defaultTails.Count >= 4096) return null;
+        tail = new DefaultTail((previous?.Count ?? 0) + 1, bytes.ToArray());
+        defaultTails.Add(key, tail);
+        return tail;
+    }
+
     private readonly ParameterArchiveWriter output = new();
     private readonly PartitionChunks.Backing backing = storage;
     private readonly object readLock = new();
@@ -439,8 +460,10 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             if (ReferenceEquals(cached, block)) return cachedParameters!;
             var reader = new ParameterArchiveReader(backing.ReadTemporarily(block));
             var parameters = new Parameter[list.Count];
+            int storedCount = list.StoredCount;
             for (int i = 0; i < parameters.Length; i++)
             {
+                if (i == storedCount) reader = new ParameterArchiveReader(list.Tail!.Bytes);
                 byte header = reader.ReadByte();
                 if ((header & TemplateFlag) != 0)
                 {
@@ -595,6 +618,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
     {
         private PartitionChunks.Chunk? block;
         private int capacity;
+        internal DefaultTail? Tail { get; private set; }
+        internal int StoredCount => Count - (Tail?.Count ?? 0);
         private SharedFacts facts = SharedFacts.Empty;
         internal Func<Parameter, Parameter.Metadata?>? UnitChange { get; private set; }
 
@@ -603,10 +628,15 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             lock (store.readLock)
             {
                 UnitChange = unitChange;
-                if (!ReferenceEquals(store.cached, block)) return;
-                store.cached = null;
-                store.cachedParameters = null;
+                InvalidateCache();
             }
+        }
+
+        private void InvalidateCache()
+        {
+            if (!ReferenceEquals(store.cached, block)) return;
+            store.cached = null;
+            store.cachedParameters = null;
         }
 
         internal ElementParameterArchive Owner => store;
@@ -629,7 +659,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public bool NeedsValueFinalization => facts.Values.NeedsValueFinalization;
         public Element.LocalParameterRules LocalRules => facts.Values.LocalRules;
         public Element.ProductParameterValues ProductParameters => facts.Values.ProductParameters;
-        public void RemovePresentPositiveParameterIds(HashSet<int> ids) => store.RemovePresentPositiveParameterIds(block!, Count, ids);
+        // Only negative built-ins can be kept in the shared tail.
+        public void RemovePresentPositiveParameterIds(HashSet<int> ids) => store.RemovePresentPositiveParameterIds(block!, StoredCount, ids);
         public Parameter this[int index] => store.Read(block!, this)[index];
         public IEnumerator<Parameter> GetEnumerator() => ((IEnumerable<Parameter>)store.Read(block!, this)).GetEnumerator();
         public List<Parameter> CopyToList() => new(store.Read(block!, this));
@@ -713,8 +744,18 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         {
             try
             {
+                if (Tail != null) store.output.Write(Tail.Bytes);
                 store.WriteParameter(store.output, parameter);
-                AppendEncoded();
+                if (store.ShareDefaults(Tail, parameter, store.output.Written) is { } tail)
+                {
+                    Tail = tail;
+                    InvalidateCache();
+                }
+                else
+                {
+                    AppendEncoded();
+                    Tail = null;
+                }
                 var values = facts.Values;
                 values.CategoryFamily.Observe(parameter);
                 values.NameFacts.Observe(parameter);
@@ -742,8 +783,10 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
             try
             {
+                if (Tail != null) store.output.Write(Tail.Bytes);
                 foreach (var parameter in additions) store.WriteParameter(store.output, parameter);
                 AppendEncoded();
+                Tail = null;
 
                 // Both passes append only missing IDs. Named references may already
                 // exist under a different ID and retain their original precedence.
@@ -811,8 +854,11 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         {
             // An unchanged edit keeps its previous block and decoded cache entry.
             if (UnitChange == null && facts.Values.PhaseEdits == PhaseFields.None && block != null
-                && Count == parameters.Count && data.Length == block.Length && data.SequenceEqual(store.backing.ReadTemporarily(block))) return;
+                && Count == parameters.Count && data.Length - (Tail?.Bytes.Length ?? 0) == block.Length
+                && (Tail == null || data[block.Length..].SequenceEqual(Tail.Bytes))
+                && data[..block.Length].SequenceEqual(store.backing.ReadTemporarily(block))) return;
             ReplaceBlock(data);
+            Tail = null;
             UnitChange = null;
             Count = parameters.Count;
             facts = store.Share(facts, new FactValues

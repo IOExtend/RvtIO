@@ -555,7 +555,7 @@ public class ElementParameterArchiveTests
         ElementBuilder.ApplyDerivedDesignOptionName(info, archive.Archive);
 
         Assert.Equal(0, scratch.Reads);
-        Assert.Equal(addsName ? 1 : 0, scratch.Writes - before);
+        Assert.Equal(before, scratch.Writes);
         Assert.True(element.TryGetArchivedPhases(out var phase, out _));
         Assert.Equal(12, phase.ElementId);
         Assert.Equal(new object?[] { first, second, 12 }
@@ -756,7 +756,7 @@ public class ElementParameterArchiveTests
     }
 
     [Fact]
-    public void MainModelNamePreservesTheEncodedPrefixWhenTheSlotGrows()
+    public void MainModelNameFitsBesideAFullSlotWithoutCopyingThePrefix()
     {
         using var scratch = new CountedScratch();
         var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
@@ -772,8 +772,8 @@ public class ElementParameterArchiveTests
 
         ElementBuilder.ApplyDerivedDesignOptionName(new RevitFileInfo { Elements = [element] }, archive.Archive);
 
-        Assert.True(scratch.Length > 256);
-        Assert.Equal(1, scratch.Reads);
+        Assert.Equal(256, scratch.Length);
+        Assert.Equal(0, scratch.Reads);
         Assert.Equal(Enumerable.Range(1, 20).Select(id => (object)id).Append(-1).Append("Main Model"),
             element.ReadParameters.Select(parameter => parameter.Value));
     }
@@ -836,6 +836,97 @@ public class ElementParameterArchiveTests
         static (int, object?, StorageType, bool, string?)[] Snapshot(Element element) =>
             element.ReadParameters.Select(parameter =>
                 (parameter.Id, parameter.Value, parameter.StorageType, parameter.HasNoRevitValue, parameter.DefinitionName)).ToArray();
+    }
+
+    [Fact]
+    public void SharedDefaultsSurviveCacheHitsEditsAndFurtherAdditionsInOrder()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        Element Make()
+        {
+            var element = new Element { CategoryId = -2000011, Parameters =
+            [
+                new() { Id = 42, Value = 1 },
+                new() { Id = -1140362, Value = -2000011 },
+                new() { Id = -1013201, Value = -1 },
+            ] };
+            archive.Archive(element);
+            return element;
+        }
+
+        var first = Make();
+        var second = Make();
+        int writes = scratch.Writes;
+        foreach (var element in new[] { first, second })
+        {
+            Assert.Equal(1, element.ReadParameters[0].Value);
+            Assert.True(element.TryApplyArchivedMainModelDesignOptionName());
+            Assert.Equal("Main Model", element.ReadParameters[^1].Value);
+            Assert.True(element.TryAppendArchivedWorkset(12));
+            Assert.True(element.TryApplyArchivedEditedBy("Editor"));
+            Assert.Equal(new object?[] { 1, -2000011, -1, "Main Model", 12, "Editor" },
+                element.ReadParameters.Select(p => p.Value));
+            var ids = new HashSet<int> { 42, 43 };
+            element.RemovePresentPositiveParameterIds(ids);
+            Assert.Equal(43, Assert.Single(ids));
+        }
+
+        _ = first.Parameters;
+        archive.Archive(first);
+        Assert.Equal(writes, scratch.Writes);
+        first.Parameters[^1].Value = "Changed";
+        archive.Archive(first);
+        Assert.Equal("Changed", first.ReadParameters[^1].Value);
+        Assert.Equal("Editor", second.ReadParameters[^1].Value);
+        ElementBuilder.AddCategoryAndFamilyParams(new RevitFileInfo { Elements = [second] }, archive.Archive);
+        Assert.Equal("Editor", second.ReadParameters[5].Value);
+        Assert.Contains(second.ReadParameters.Skip(6), p => p.Id == -1012101);
+        Assert.Single(second.ReadParameters, p => p.Id == -1013200);
+    }
+
+    [Fact]
+    public void FullDefaultTableStillReusesExistingTailsAndWritesNewValuesToScratch()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        Element Make(int workset)
+        {
+            var element = new Element { Parameters = [new() { Id = 42, Value = 1 }] };
+            archive.Archive(element);
+            Assert.True(element.TryAppendArchivedWorkset(workset));
+            return element;
+        }
+
+        for (int i = 0; i < 4096; i++) Make(i);
+        int writes = scratch.Writes;
+        var overflow = Make(4096);
+        Assert.Equal(writes + 2, scratch.Writes);
+        var previous = Make(0);
+        Assert.Equal(writes + 3, scratch.Writes);
+        Assert.Equal(4096, overflow.ReadParameters[^1].Value);
+        Assert.Equal(0, previous.ReadParameters[^1].Value);
+    }
+
+    [Fact]
+    public void LongEditorFlushesPreviousDefaultsBeforeTheNextAppend()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element { Parameters =
+        [
+            new() { Id = -1140362, Value = -2000011 },
+            new() { Id = -1013201, Value = -1 },
+        ] };
+        archive.Archive(element);
+        int writes = scratch.Writes;
+        string editor = new('e', 600);
+        Assert.True(element.TryApplyArchivedMainModelDesignOptionName());
+        Assert.True(element.TryApplyArchivedEditedBy(editor));
+        Assert.True(scratch.Writes > writes);
+        Assert.True(element.TryAppendArchivedWorkset(5));
+        Assert.Equal(new object?[] { -2000011, -1, "Main Model", editor, 5 },
+            element.ReadParameters.Select(p => p.Value));
     }
 
     [Theory]
