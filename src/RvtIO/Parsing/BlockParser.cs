@@ -70,7 +70,8 @@ internal static class BlockParser
             && (workerQueue != null || dispatch != null))
         {
             BrowserPendingGeometry.Decode(pending, dispatch, Skip, job => Decode(job).Geometry,
-                (index, geometry) => Apply(index, geometry, null, null), workerQueue, PrepareWorkerGeometry);
+                (index, geometry) => Apply(index, geometry, null, null), workerQueue,
+                (job, geometry) => PrepareWorkerGeometry(state, job, geometry, collected: true));
             return;
         }
         int batchSize = OperatingSystem.IsBrowser() ? 1 : PendingGRepBatchSize;
@@ -107,15 +108,6 @@ internal static class BlockParser
             return (geometry, fixtures, details);
         }
 
-        void PrepareWorkerGeometry(PendingGRep job, GRepData geometry)
-        {
-            if (state.ShareEqualVertices) GRepParserV2.ShareEqualVertices(geometry);
-            if (!state.KeepBlockSources || job.IsFamilyCut) return;
-            var (data, start) = job.Stored?.Read() ?? (job.Chunk, job.Start);
-            geometry.Source = (data, start, job.Size);
-            ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, data, start, job.Size);
-        }
-
         void Apply(int index, GRepData? geometry, PlanFixtureGraphics? fixtures, DetailGraphics? details)
         {
             var job = pending[index];
@@ -132,6 +124,22 @@ internal static class BlockParser
                 clock.Restart();
             }
         }
+    }
+
+    internal static void PrepareWorkerGeometry(ParsingState state, PendingGRep job, GRepData geometry, bool collected)
+    {
+        if (state.ShareEqualVertices) GRepParserV2.ShareEqualVertices(geometry);
+        if (!state.KeepBlockSources || job.IsFamilyCut) return;
+
+        // Only resident blocks use Source in ChooseUndrawnFaces. Scratch-backed blocks
+        // keep their range, unless a collected block gives up its faces right here.
+        bool resident = state.PartitionScratch == null;
+        if (!resident && (!collected || state.UndrawnFaces?.AtDecode is not { } rule
+            || geometry.FaceCount == 0 || geometry.FaceCount < rule.MinFaces)) return;
+
+        var (data, start) = job.Stored?.Read() ?? (job.Chunk, job.Start);
+        if (resident) geometry.Source = (data, start, job.Size);
+        if (collected) ElementBuilder.LeaveBlockAtDecode(state, job.Eid, geometry, data, start, job.Size);
     }
 
     internal static void ApplyPendingGRep(ParsingState state, PendingGRep job, GRepData? geometry,

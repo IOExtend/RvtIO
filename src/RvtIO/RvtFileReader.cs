@@ -4482,13 +4482,7 @@ public partial class RvtFileReader
                         progress!(index + 1, jobs.Count);
                         clock.Restart();
                     }
-                }, workerQueue, (block, geometry) =>
-                {
-                    if (state.ShareEqualVertices) GRepParserV2.ShareEqualVertices(geometry);
-                    if (!state.KeepBlockSources) return;
-                    var (data, start) = block.Stored!.Value.Read();
-                    geometry.Source = (data, start, block.Size);
-                });
+                }, workerQueue, (block, geometry) => BlockParser.PrepareWorkerGeometry(state, block, geometry, collected: false));
             return (stored, skipped);
         }
 

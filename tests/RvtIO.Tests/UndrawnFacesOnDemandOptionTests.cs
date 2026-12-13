@@ -22,6 +22,54 @@ public class UndrawnFacesOnDemandOptionTests
         return (bytes, BitConverter.ToUInt32(bytes, 8));
     }
 
+    [Theory]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 0, false)]
+    [InlineData(true, int.MaxValue, false)]
+    [InlineData(true, 1, true)]
+    public void WorkerReadsScratchOnlyForImmediateFaceDeferral(bool collected, int minimum, bool deferred)
+    {
+        var (bytes, size) = Block();
+        var block = GRepParserV2.Parse(bytes, 0, size)!;
+        int faces = block.FaceCount;
+        using (var scratch = new MemoryStream())
+        {
+            var backing = new PartitionChunks.Backing(scratch);
+            var job = new BlockParser.PendingGRep([], Outside, 0, size, false)
+            {
+                Stored = new PartitionChunks.Block(backing, backing.Add(bytes), 0, bytes.Length),
+            };
+            var state = new ParsingState
+            {
+                Chunks = new PartitionChunks(backing), KeepBlockSources = true,
+                UndrawnFaces = new() { LeaveBlocks = true }, CollectedGReps = [[job]],
+            };
+            state.Records[Outside] = new ElementRecord { ElemId = Outside };
+            if (minimum > 0) ElementBuilder.LeaveBlocksAtDecode(state, minimum, int.MaxValue);
+            scratch.Position = 0;
+
+            BlockParser.PrepareWorkerGeometry(state, job, block, collected);
+
+            Assert.Equal(deferred ? bytes.Length : 0, scratch.Position);
+            Assert.Equal(deferred, block.FacesOnDemand != null);
+            Assert.Null(block.Source);
+        }
+        Assert.Equal(faces, block.Faces.Count);
+    }
+
+    [Fact]
+    public void WorkerKeepsResidentSourceForTheLaterFaceChoice()
+    {
+        var (bytes, size) = Block();
+        var block = GRepParserV2.Parse(bytes, 0, size)!;
+        var job = new BlockParser.PendingGRep(bytes, Outside, 0, size, false);
+
+        BlockParser.PrepareWorkerGeometry(new ParsingState { KeepBlockSources = true }, job, block, collected: true);
+
+        Assert.Same(bytes, block.Source!.Value.Data);
+        Assert.Equal(size, block.Source.Value.Size);
+    }
+
     [Fact]
     public void OffByDefault_AndASceneReadTurnsItOn()
     {
