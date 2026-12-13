@@ -12,7 +12,7 @@ internal static class BrowserPendingGeometry
 
     // A worker echoes the frame index unchanged. Its high bit requests the scene archive
     // representation on every shard. An older worker can still return the full graph.
-    private static int FrameIndex(int index, bool sceneMeshFactsOnly) =>
+    internal static int FrameIndex(int index, bool sceneMeshFactsOnly) =>
         sceneMeshFactsOnly ? index ^ int.MinValue : index;
 
     internal const int MaxPacketBytes = 1024 * 1024;

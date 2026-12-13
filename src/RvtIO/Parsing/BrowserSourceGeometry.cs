@@ -51,7 +51,8 @@ internal static class BrowserSourceGeometry
         // leave the original record in scratch for the first consumer of the winning geometry.
         // Profile evaluators cannot cross the worker boundary. Detect them before serializing
         // the tessellated faces, which precede their mesh nodes in the record.
-        if (geometry.MeshNodes != null)
+        // Scene archives retain only the surface kind and marker of each mesh face.
+        if (!codec.SceneMeshFactsOnly && geometry.MeshNodes != null)
             foreach (var node in geometry.MeshNodes)
                 foreach (var face in node.Faces)
                     if (face.Revolved?.ProfileAt != null)
@@ -79,7 +80,7 @@ internal static class BrowserSourceGeometry
 
     internal sealed class Batch(Func<byte[], byte[]>? dispatch, ElementIdMap? ids,
         Action<Job, Result?> apply, bool archiveGeometry = false, IQueue? pipeline = null,
-        Func<bool>? advanceRecords = null) : IDisposable
+        Func<bool>? advanceRecords = null, bool sceneMeshFactsOnly = false) : IDisposable
     {
         private const int MaxQueuedLocalBytes = 8 * 1024 * 1024;
         private readonly MemoryStream packet = new();
@@ -115,7 +116,8 @@ internal static class BrowserSourceGeometry
 
             Span<byte> header = stackalloc byte[HeaderBytes];
             header.Clear();
-            BinaryPrimitives.WriteInt32LittleEndian(header, pending.Count);
+            BinaryPrimitives.WriteInt32LittleEndian(header,
+                BrowserPendingGeometry.FrameIndex(pending.Count, sceneMeshFactsOnly));
             BinaryPrimitives.WriteInt32LittleEndian(header[4..], job.Length);
             BinaryPrimitives.WriteInt64LittleEndian(header[8..], job.Owner);
             packet.Write(header);
@@ -194,7 +196,7 @@ internal static class BrowserSourceGeometry
         private void ApplyResults(ReadOnlyMemory<byte> reply, List<Job> jobs)
         {
             bool single = archiveGeometry && jobs.Count == 1 && Oversize(jobs[0].Length);
-            var ranges = BrowserPendingGeometry.ReadReply(reply.Span, jobs.Count, single);
+            var ranges = BrowserPendingGeometry.ReadReply(reply.Span, jobs.Count, single, sceneMeshFactsOnly);
             var wire = ranges == null ? null : new BrowserGRepWire(reply);
             for (int i = 0; i < jobs.Count; i++)
             {

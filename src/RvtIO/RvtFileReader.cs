@@ -2110,7 +2110,8 @@ public partial class RvtFileReader
         using var pipeline = useWorkers ? BrowserSourceGeometry.QueueFactory?.Invoke(schema, includeDetailLevels) : null;
         var dispatch = useWorkers && pipeline == null ? BrowserSourceGeometry.WorkerFactory?.Invoke(schema, includeDetailLevels) : null;
         using var batches = dispatch == null && pipeline == null ? null : new BrowserSourceGeometry.Batch(dispatch, ids, Apply,
-            archiveGeometry: state.PartitionScratch != null, pipeline: pipeline, advanceRecords: advanceRecords);
+            archiveGeometry: state.PartitionScratch != null, pipeline: pipeline, advanceRecords: advanceRecords,
+            sceneMeshFactsOnly: !includeDetailLevels && state.GrepBlocks.SceneMeshFactsOnly);
         foreach (var frame in partitions)
         {
             if (frame == null) continue;

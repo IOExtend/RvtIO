@@ -13,6 +13,7 @@ internal sealed partial class BrowserGRepWire
     private readonly List<object?> _read = [];
     private readonly List<BrFace> _solidFaces = [];
     private readonly bool _sceneMeshFactsOnly;
+    internal bool SceneMeshFactsOnly => _sceneMeshFactsOnly;
     private static readonly BrFace EmptyMeshDetails = new() { SurfaceKind = SurfaceKind.Plane, Loops = [] };
     private GRepFace? _previousFace;
     private GRepData? _deferredQuantityRoot;

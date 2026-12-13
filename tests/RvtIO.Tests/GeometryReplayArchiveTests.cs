@@ -337,6 +337,23 @@ public class GeometryReplayArchiveTests
         Assert.Equal(geometry.BoundingBox, header.BoundingBox);
         Assert.Empty(header.Faces);
         Assert.False(BrowserSourceGeometry.WriteGeometryReply(writer, codec, geometry));
+
+        // A scene only needs the rendered triangles and the mesh face's surface kind.
+        using var compact = new MemoryStream();
+        using var compactWriter = new BinaryWriter(compact);
+        var sceneCodec = new BrowserGRepWire(writer: compactWriter, sceneMeshFactsOnly: true);
+        Assert.True(BrowserSourceGeometry.WriteGeometryReply(compactWriter, sceneCodec, geometry, allowSourceReplay: true));
+        var encoded = compact.ToArray();
+        Assert.Equal(0, encoded[0]);
+        var reader = new BrowserGRepWire(encoded);
+        var (_, sceneRank, start) = reader.ReadSceneHeader(1, encoded.Length - 1);
+        Assert.Equal(rank, sceneRank);
+        var restored = reader.ReadRecord(start, encoded.Length - start);
+        var face = Assert.Single(Assert.Single(restored.MeshNodes!).Faces);
+        Assert.Equal(SurfaceKind.Revolved, face.SurfaceKind);
+        Assert.Null(face.Revolved);
+        Assert.Equal(geometry.Faces[0].Vertices![2], Assert.Single(restored.Faces).Vertices![2]);
+
         geometry.Coarse = new GRepData();
         Assert.False(BrowserSourceGeometry.WriteGeometryReply(writer, codec, geometry, allowSourceReplay: true));
     }

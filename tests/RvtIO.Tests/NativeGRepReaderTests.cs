@@ -242,10 +242,16 @@ public class NativeGRepReaderTests
         // With a scratch-backed queue the same large input travels alone. A reply that cannot
         // fit even in an otherwise empty slot must still reproduce the face from its source.
         var decoder = new BrowserSourceGeometry.Worker(workerSchema, includeDetailLevels: false);
+        foreach (bool scene in new[] { false, true })
         foreach (bool overflow in new[] { false, true })
         {
-            using var queue = new RecordingGeometryQueue(false, overflow ? EncodeOversize : decoder.Decode);
-            var blocks = new GRepBlockStore(new GeometryReplayArchive(backing, largeSourceRecords: true));
+            using var queue = new RecordingGeometryQueue(false, packet =>
+            {
+                Assert.Equal(scene, BitConverter.ToInt32(packet) < 0);
+                return overflow ? EncodeOversize(packet) : decoder.Decode(packet);
+            });
+            var blocks = new GRepBlockStore(new GeometryReplayArchive(backing, largeSourceRecords: true,
+                sceneMeshFactsOnly: scene));
             using var batch = new BrowserSourceGeometry.Batch(null, ids, (job, result) =>
             {
                 var decoded = Assert.IsType<BrowserSourceGeometry.Result>(result);
@@ -253,7 +259,7 @@ public class NativeGRepReaderTests
                 Assert.Equal(overflow, decoded.Encoding.IsEmpty);
                 BlockParser.ApplyGRepBlock(blocks, 19, decoded.Geometry!, job.Stored, (uint)job.Length,
                     source: new(sceneReader, id => (int)id, 19), encoded: decoded.Encoding, deferredSceneRank: decoded.DeferredSceneRank);
-            }, archiveGeometry: true, pipeline: queue);
+            }, archiveGeometry: true, pipeline: queue, sceneMeshFactsOnly: scene);
             batch.Add(new(19, stored, 0, stored.Length, raw));
             batch.Flush();
             Assert.Equal(1, queue.Submitted);
@@ -301,9 +307,11 @@ public class NativeGRepReaderTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void QueuedSourceGeometryKeepsCommitOrderAcrossOversizeAndFailedReplies(bool failFirstPacket)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void QueuedSourceGeometryKeepsCommitOrderAcrossOversizeAndFailedReplies(bool failFirstPacket, bool scene)
     {
         using var scratch = new MemoryStream();
         var backing = new PartitionChunks.Backing(scratch);
@@ -324,7 +332,7 @@ public class NativeGRepReaderTests
             if (job.Owner == 102) Assert.Equal(new byte[] { 21, 22 }, bytes.AsSpan(start, job.Length).ToArray());
             if (job.Owner == 202) Assert.Same(large, bytes);
             if (job.Owner == 303) Assert.Equal(new byte[] { 41, 42 }, bytes.AsSpan(start, job.Length).ToArray());
-        }, pipeline: worker);
+        }, pipeline: worker, sceneMeshFactsOnly: scene);
 
         batch.Add(new(101, first, 1, 2, stored));
         batch.Add(new(102, second, 1, 2, null));
