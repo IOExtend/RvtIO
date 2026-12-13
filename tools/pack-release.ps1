@@ -8,6 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $props = [xml](Get-Content -LiteralPath (Join-Path $root 'Directory.Build.props') -Raw)
@@ -32,6 +33,15 @@ function Invoke-DotNet {
 function New-Zip([string]$SourceDir, [string]$ZipPath) {
     if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath }
     Compress-Archive -Path (Join-Path $SourceDir '*') -DestinationPath $ZipPath
+    # Every binary archive distributes third-party assemblies.
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        if (-not $archive.GetEntry('THIRD-PARTY-NOTICES.md')) {
+            throw "$ZipPath has no THIRD-PARTY-NOTICES.md"
+        }
+    } finally {
+        $archive.Dispose()
+    }
 }
 
 # Throws unless the RvtIO.Scene nuspec depends on RvtIO exactly at $Version and on a released IOScene, with bounds nuget.org accepts.
@@ -90,7 +100,7 @@ if (Test-Path (Join-Path $cliStage 'RvtIO.Cli.exe')) {
     Copy-Item (Join-Path $cliStage 'RvtIO.Cli.runtimeconfig.json') (Join-Path $cliStage 'rvtio.runtimeconfig.json')
 }
 Copy-Item (Join-Path $root 'README.md') $cliStage
-Copy-Item (Join-Path $root 'LICENSE') $cliStage
+Copy-Item (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD-PARTY-NOTICES.md') $cliStage
 New-Zip $cliStage (Join-Path $Output "RvtIO-Cli-$version.zip")
 
 # 3. CLI (.NET 10 Runtime)
@@ -102,7 +112,7 @@ if (Test-Path (Join-Path $cli10Stage 'RvtIO.Cli.exe')) {
     Copy-Item (Join-Path $cli10Stage 'RvtIO.Cli.runtimeconfig.json') (Join-Path $cli10Stage 'rvtio.runtimeconfig.json')
 }
 Copy-Item (Join-Path $root 'README.md') $cli10Stage
-Copy-Item (Join-Path $root 'LICENSE') $cli10Stage
+Copy-Item (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD-PARTY-NOTICES.md') $cli10Stage
 New-Zip $cli10Stage (Join-Path $Output "RvtIO-Cli-$version-net10.0.zip")
 
 # 4. Portable RVT-to-NWC tool (.NET 8 and .NET 10 runtimes)
@@ -120,7 +130,6 @@ foreach ($framework in 'net8.0', 'net10.0') {
 Write-Host "Packing NuGet packages..."
 Invoke-DotNet pack (Join-Path $root 'RvtIO.slnx') -c Release --no-build -o $Output
 
-Add-Type -AssemblyName System.IO.Compression.FileSystem
 $scenePackage = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $Output "RvtIO.Scene.$version.nupkg"))
 try {
     $entry = $scenePackage.GetEntry('RvtIO.Scene.nuspec')

@@ -66,6 +66,13 @@ public sealed class PdfTrueTypeFont
             if (tables.TryGetValue("OS/2", out var os2) && os2.Length >= 90
                 && BinaryPrimitives.ReadUInt16BigEndian(file.AsSpan(os2.Offset)) >= 2)
                 CapHeight = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(os2.Offset + 88));
+            // Revit stores text heights as cap heights of Arial. Liberation Sans and Arimo keep the advance widths of
+            // Arial but draw shorter capitals (1409 against 1467 of 2048 units), so their own cap height would set
+            // every em about 4% larger than Revit's and widen each text by as much. They take the cap height of
+            // Arial instead, so a text lands at Revit's size and width; only its capitals stay a little shorter.
+            if (_unitsPerEm == 2048 && IsArialMetricClone(Name)) CapHeight = ArialCapHeight;
+            // Liberation Mono and Cousine stand in for Courier New the same way, with its cap height (1349 against 1170).
+            else if (_unitsPerEm == 2048 && IsCourierNewMetricClone(Name)) CapHeight = CourierNewCapHeight;
             if (tables.TryGetValue("post", out var post) && post.Length >= 12)
             {
                 UnderlinePosition = BinaryPrimitives.ReadInt16BigEndian(file.AsSpan(post.Offset + 8));
@@ -95,6 +102,31 @@ public sealed class PdfTrueTypeFont
             throw new NotSupportedException("Truncated or corrupt TrueType font.", exception);
         }
     }
+
+    /// <summary>The OS/2 cap height of regular Arial in its 2048 units per em (bold and italic store 1466, bold
+    /// italic 1465).</summary>
+    internal const int ArialCapHeight = 1467;
+
+    /// <summary>Whether a font file name is one of the Arial substitutes that keep the advance widths of Arial:
+    /// Liberation Sans or Arimo, in any style.</summary>
+    internal static bool IsArialMetricClone(string name) =>
+        name.StartsWith("LiberationSans", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("Arimo", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The OS/2 cap height of regular Courier New in its 2048 units per em, which sets the size Revit prints a
+    /// Courier New text at.</summary>
+    internal const int CourierNewCapHeight = 1170;
+
+    /// <summary>Whether a font file name is one of the Courier New substitutes that keep its advance widths: Liberation
+    /// Mono or Cousine, in any style.</summary>
+    internal static bool IsCourierNewMetricClone(string name) =>
+        name.StartsWith("LiberationMono", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("Cousine", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether the font lays text out as regular Arial does: Arial itself, or Liberation Sans or Arimo,
+    /// which keep its advance widths and vertical metrics.</summary>
+    internal bool HasArialMetrics => string.Equals(Name, "Arial", StringComparison.OrdinalIgnoreCase)
+        || _unitsPerEm == 2048 && IsArialMetricClone(Name);
 
     /// <summary>Requires <c>[offset, offset + length)</c> to lie inside the file.</summary>
     /// <exception cref="NotSupportedException">The font is truncated: the table does not fit.</exception>

@@ -126,8 +126,11 @@ that holds its slope in every type (one whose unlocked angle lets it turn is ref
 is the difference of their coordinates along that direction, the
 plane taken as the point the file stores for the dimension, held where the plane is, so that a type that moves the plane is
 refused) and
-arcs whose ends lie on the axes through their centre, a whole number of quarter turns, and whose centre and radius the family fixes (a circle is two such arcs, or one closed arc),
-and of revolutions of a whole turn whose profile is closed loops of straight lines about a line of the sketch along an axis of
+arcs whose centre and radius the family fixes and whose ends lie on the axes through their centre, a whole number of quarter
+turns apart, or, in the profile of an extrusion that is not a blend and of a revolution, anywhere on their circle: at the
+angle the sketch holds an end at, else where the line that meets the end cuts the circle, on the side of the centre where
+the file has it (a circle is two such arcs, or one closed arc),
+and of revolutions whose profile is closed loops of straight lines and such arcs about a line of the sketch along an axis of
 its plane (each surface is cut into 18 facets; a part of a turn turns between the angles the file stores, or those family
 parameters give a type),
 and of combinations of such forms (without voids, drawn as the faces of their members, whole, and the trimmed faces the file

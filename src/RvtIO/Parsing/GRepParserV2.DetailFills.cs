@@ -28,17 +28,49 @@ internal static partial class GRepParserV2
                 || !Visible(c, group) || !Visible(c, filter) || !Visible(c, geometry) || !Visible(c, index))
                 continue;
 
-            uint face = (uint)c.Queue[index].V;
-            if (!c.DirectSurfaceByFace.TryGetValue(face, out var surface) || surface.Kind != SurfKind.Plane
-                || Math.Abs(surface.O[2]) > 1e-8 || Math.Abs(surface.X[2]) > 1e-8 || Math.Abs(surface.Y[2]) > 1e-8
-                || !(loopsByFace ??= CompleteFaceLoops(c)).TryGetValue(face, out var loops)
-                || TryOrderLoopRings(c, face, loops, edges ??= EdgesByHandle(c), ToPlane(surface), [], [], outline) is not { Count: > 0 } rings
-                || rings.Any(ring => ring.Any(point => !point.All(double.IsFinite))))
-                continue;
-
+            if (FlatRings(c, index, ref loopsByFace, ref edges, outline) is not { } rings) continue;
             (result ??= []).Add(new(rings, pattern, c.ObjectGInfo[c.Queue[index].V].Category, color, masking, outline));
         }
         return result;
+    }
+
+    /// <summary>The filled faces of an annotation symbol, in its own plane. Each lies in a geometry of a filter that stands
+    /// at the root of the symbol and waits for no condition, as the lines of the symbol do.</summary>
+    internal static List<DetailSymbolFill>? ReadAnnotationSymbolFills(Cur c)
+    {
+        if (c.DetailFillCandidates == null) return null;
+
+        Dictionary<uint, List<int>>? loopsByFace = null;
+        Dictionary<uint, EdgeRec?>? edges = null;
+        List<DetailSymbolFill>? result = null;
+        foreach (var (index, pattern, color, masking) in c.DetailFillCandidates)
+        {
+            if (masking || pattern <= 0 || color > DetailColorFromStyle
+                || c.QueueLinks[index] is not (>= 0 and int geometry, "m_pFaces")
+                || c.Queue[geometry].Cls != SolidClass
+                || c.QueueLinks[geometry] is not (>= 0 and int filter, "m_subNodes")
+                || c.Queue[filter].Cls != 2015 || c.QueueLinks[filter] != (-1, "m_subNodes")
+                || c.QueueChildren.GetValueOrDefault(filter)?.Any(child => c.QueueLinks[child].Field == "m_oConditions") == true
+                || !Visible(c, filter) || !Visible(c, geometry) || !Visible(c, index)
+                || FlatRings(c, index, ref loopsByFace, ref edges, null) is not { } rings)
+                continue;
+            (result ??= []).Add(new(rings, pattern, c.ObjectGInfo[c.Queue[index].V].Category, color));
+        }
+        return result;
+    }
+
+    // The loops of a face on the symbol's own plane (z = 0), in the order of the file.
+    private static List<List<double[]>>? FlatRings(Cur c, int index, ref Dictionary<uint, List<int>>? loopsByFace,
+        ref Dictionary<uint, EdgeRec?>? edges, List<StyledModelLine>? outline)
+    {
+        uint face = (uint)c.Queue[index].V;
+        return !c.DirectSurfaceByFace.TryGetValue(face, out var surface) || surface.Kind != SurfKind.Plane
+            || Math.Abs(surface.O[2]) > 1e-8 || Math.Abs(surface.X[2]) > 1e-8 || Math.Abs(surface.Y[2]) > 1e-8
+            || !(loopsByFace ??= CompleteFaceLoops(c)).TryGetValue(face, out var loops)
+            || TryOrderLoopRings(c, face, loops, edges ??= EdgesByHandle(c), ToPlane(surface), [], [], outline)
+                is not { Count: > 0 } rings
+            || rings.Any(ring => ring.Any(point => !point.All(double.IsFinite)))
+            ? null : rings;
     }
 
     // A detail family keeps its own lines beside its filled faces, each in a filter of the symbol group or of a group

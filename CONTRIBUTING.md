@@ -127,6 +127,9 @@ The workflow builds and tests the solution, attaches packages, symbols, source a
 and publishes the NuGet packages through Trusted Publishing. The release notes are the section of `CHANGELOG.md` for the version, so add that section before the tag.
 A section longer than GitHub accepts is cut at an entry and linked in full.
 The NuGet policy must name this repository, `release.yml`, the configured NuGet profile and the `RvtIO*` package pattern.
+If packing succeeded but publishing failed, rerun the failed jobs rather than the entire workflow.
+The `publish` job downloads the original packages and release notes by artifact ID, without repacking.
+If the failed GitHub upload already left a draft for the tag, a job rerun does not repair that draft.
 
 ## Licensing contributions
 

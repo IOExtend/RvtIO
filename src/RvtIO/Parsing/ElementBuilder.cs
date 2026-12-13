@@ -3811,6 +3811,27 @@ internal static partial class ElementBuilder
     internal static int? StoredGroupMembership(ushort rootClass, TfBlockDeserializer.NativeParams np)
         => rootClass != 1322 && np.Fields.TryGetValue("422:m_groupId", out int groupId) && groupId > 0 ? groupId : null;
 
+    /// <summary>The MEP hidden-line settings of the document, from its one MEPHiddenLineSettingsElem record (class
+    /// 2391). Null when there is no such record or more than one, or when a field is missing or out of range.</summary>
+    internal static RevitFileInfo.MepHiddenLineSettings? MepHiddenLineSettings(
+        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams)
+    {
+        var records = nativeParams.Where(entry => entry.Value.Fields.GetValueOrDefault("m_id") == (int)entry.Key
+                && entry.Value.Fields.ContainsKey("2391:m_drawHiddenLine"))
+            .Select(entry => entry.Value).Take(2).ToArray();
+        return records is [var record]
+            && record.Fields["2391:m_drawHiddenLine"] is (0 or 1) and int draw
+            && record.Fields.TryGetValue("2391:m_lineStyleId", out int lineStyle)
+            && Gap("2391:m_insideGap") is double insideGap
+            && Gap("2391:m_outsideGap") is double outsideGap
+            && Gap("2391:m_singleLineGap") is double singleLineGap
+            ? new(draw == 1, lineStyle, insideGap, outsideGap, singleLineGap)
+            : null;
+
+        double? Gap(string key) => records[0].CapturedDoubleFields?.TryGetValue(key, out double gap) == true
+            && double.IsFinite(gap) && gap >= 0 ? gap : null;
+    }
+
     /// <summary>
     /// Apply the native parameter stores (schema-deserialized Element m_pParamValueSet* containers)
     /// - the file's authoritative stored params.
@@ -3957,6 +3978,7 @@ internal static partial class ElementBuilder
             e.NativeCellClasses = np.CellClasses;
             e.NativeTailWalkComplete = np.TailWalkComplete;
             e.ExtensibleStorage = np.ExtensibleStorage;
+            if (np.PartDividedElementIds is { } dividedByMaker) e.PartDividedElementIds = dividedByMaker.ToArray();
             if (np.NamedParams.Count > 0)
                 e.NativeNamedParameters = np.NamedParams.Where(named => named.ParamId < 0).Select(named => (named.ParamId, named.Instance)).ToArray();
             // the two element-base keys are only kept for family instances (they exist in every
@@ -6682,6 +6704,18 @@ internal static partial class ElementBuilder
                     && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
                         ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
                 .Select(entry => (int)entry.Key).ToHashSet();
+            rvtInfo.AmbientShadedPlans = state.NativeParams.Where(entry =>
+                    entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4107:m_lighting") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_edges") == 1
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 30
+                    && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) == 0
+                    && entry.Value.Fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2
+                    && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
+                        ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
+                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_showHiddenLinesVal"]);
             var shadedVerticalViews = state.NativeParams.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("1016:m_sectionViewType", -1) is 0 or 2
                     && entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
@@ -6705,6 +6739,7 @@ internal static partial class ElementBuilder
             if (halftoneSettings is [var settings] && settings.GetValueOrDefault("2140:m_bApplyHalftone") == 1
                 && settings.GetValueOrDefault("2140:m_halftoneBrightness", -1) is >= 0 and <= 100 and int brightness)
                 rvtInfo.HalftoneUnderlay = (brightness, settings.GetValueOrDefault("2140:m_penNumber", -1));
+            rvtInfo.MepHiddenLines = MepHiddenLineSettings(state.NativeParams);
             var opaqueViews = state.NativeParams.Where(entry =>
                     entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
                     && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 2
@@ -6786,7 +6821,8 @@ internal static partial class ElementBuilder
                     entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows", -1) == 0
                     && entry.Value.Fields.GetValueOrDefault("4110:m_castShadows", -1) == 0)
                 .Select(entry => (int)entry.Key).ToHashSet();
-            rvtInfo.ViewHiddenLineModes = opaqueViews
+            // Shaded sections and elevations keep the same Show Hidden Lines setting.
+            rvtInfo.ViewHiddenLineModes = opaqueViews.Concat(shadedVerticalViews)
                 .Where(entry => entry.Value.Fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2)
                 .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_showHiddenLinesVal"]);
         }

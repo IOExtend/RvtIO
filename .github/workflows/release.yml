@@ -5,12 +5,14 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
-  publish:
+  pack:
     runs-on: windows-latest
+    outputs:
+      packages-id: ${{ steps.packages.outputs.artifact-id }}
+      notes-id: ${{ steps.notes.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -53,9 +55,46 @@ jobs:
         shell: pwsh
         run: ./tools/pack-release.ps1
       - uses: actions/upload-artifact@v7
+        id: packages
         with:
           name: packages
           path: artifacts/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        id: notes
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  publish:
+    # Rerunning this failed job must reuse the artifact IDs from the successful pack job.
+    needs: pack
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Require both pack outputs
+        shell: pwsh
+        env:
+          PACKAGES_ID: ${{ needs.pack.outputs.packages-id }}
+          NOTES_ID: ${{ needs.pack.outputs.notes-id }}
+        run: |
+          foreach ($id in $env:PACKAGES_ID, $env:NOTES_ID) {
+            if ($id -notmatch '^[1-9][0-9]*$') { throw 'Missing release artifact ID from the pack job.' }
+          }
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.pack.outputs.packages-id }}
+          path: artifacts
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.pack.outputs.notes-id }}
+          path: release-metadata
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
       # The push comes before the GitHub release: a refused first publication of a package id can be fixed and the
       # job run again, because --skip-duplicate makes the push repeatable and no release exists yet.
       # Trusted publishing: the NuGet policy for this repository and workflow file exchanges the GitHub OIDC token for a short-lived key.
@@ -74,11 +113,12 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           $version = $env:GITHUB_REF_NAME.Substring(1)
           $files = @(Get-ChildItem artifacts -File | ForEach-Object { $_.FullName })
           # A version with a hyphen is a prerelease.
           $flags = @()
           if ($version.Contains('-')) { $flags += '--prerelease' }
-          gh release create $env:GITHUB_REF_NAME --title $env:GITHUB_REF_NAME --notes-file release-notes.md @flags @files
+          gh release create $env:GITHUB_REF_NAME --verify-tag --title $env:GITHUB_REF_NAME --notes-file release-metadata/release-notes.md @flags @files
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }

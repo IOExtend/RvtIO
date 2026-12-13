@@ -132,6 +132,10 @@ internal class ParsingState : JsonReadFacts
     /// named AppInfoManager and its unique owned UnitsTracking. Not a first UnitsElem.</summary>
     public uint? OwnDocumentUnitsElemId { get; set; }
 
+    /// <summary>The units element the wide read recorded in <see cref="OwnUnitOptions"/> from the file's own block, until the
+    /// continuous walk of the rewritten streams meets the Revit 2022 copy of that block (see RecordOwnUnitOptions); null otherwise.</summary>
+    public uint? WideUnitsElemAwaitingCopy { get; set; }
+
     /// <summary>The unit id of the Length format option of a file with 64-bit ids (see ReadWideDocumentUnits); null when not read.</summary>
     public string? WideLengthUnit { get; set; }
 
@@ -275,16 +279,23 @@ internal class ParsingState : JsonReadFacts
     internal Dictionary<uint, DetailGraphics> LegendHolderGraphics { get; } = new();
 
     /// <summary>Keeps the first detail graphics read for an element, except that a block of lines alone gives way to
-    /// a later one with filled faces or a repetition. The first annotation symbol curves are kept beside them.</summary>
+    /// a later one with filled faces or a repetition. The first annotation symbol curves are kept beside them, with the
+    /// filled faces of the same block; filled faces alone are kept until a block with curves comes.</summary>
     internal void AddDetailGraphics(uint elementId, DetailGraphics graphics)
     {
         if (!DetailGraphicsByElement.TryGetValue(elementId, out var kept))
+        {
             DetailGraphicsByElement[elementId] = graphics;
-        else if (kept is { Fills: null, Repetition: null }
+            return;
+        }
+        var (lines, fills) = kept.SymbolLines != null ? (kept.SymbolLines, kept.SymbolFills)
+            : graphics.SymbolLines != null ? (graphics.SymbolLines, graphics.SymbolFills)
+            : (null, kept.SymbolFills ?? graphics.SymbolFills);
+        if (kept is { Fills: null, Repetition: null }
             && (graphics.Fills != null || graphics.Repetition != null || kept.Lines == null && graphics.Lines != null))
-            DetailGraphicsByElement[elementId] = graphics with { SymbolLines = kept.SymbolLines ?? graphics.SymbolLines };
-        else if (kept.SymbolLines == null && graphics.SymbolLines != null)
-            DetailGraphicsByElement[elementId] = kept with { SymbolLines = graphics.SymbolLines };
+            DetailGraphicsByElement[elementId] = graphics with { SymbolLines = lines, SymbolFills = fills };
+        else if (!ReferenceEquals(lines, kept.SymbolLines) || !ReferenceEquals(fills, kept.SymbolFills))
+            DetailGraphicsByElement[elementId] = kept with { SymbolLines = lines, SymbolFills = fills };
     }
     public Dictionary<int, IReadOnlyList<ImportedCadGraphic>> ImportedCadGraphics { get; } = new();
     internal Dictionary<uint, (int BlockCount, TfBlockDeserializer.OwnRailingQuantityInput? Input)> RailingQuantityInputs { get; } = new();

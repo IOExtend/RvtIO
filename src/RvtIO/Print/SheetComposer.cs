@@ -463,6 +463,9 @@ public static partial class SheetComposer
                     if (planGrids != null)
                         PlanPrinter.DrawPlanGrids(page2, document, planGrids, content, drawScale, drawOriginX, drawOriginY);
                     PlanPrinter.DrawPlanDimensions(page2, planDimensions, content, drawScale, drawOriginX, drawOriginY);
+                    if (view?.ViewCrop is { } spotFrame && spotFrame.Active == cropped)
+                        PlanPrinter.DrawSpotCoordinates(page2, document, viewId, spotFrame, content, drawScale,
+                            drawOriginX, drawOriginY);
                     if (view?.ViewCrop is { } noteFrame && noteFrame.Active == cropped)
                         PlanPrinter.DrawPlanNotes(page2, document, viewId, noteFrame, content, drawScale, drawOriginX, drawOriginY);
                     if (view?.ViewCrop is { } markFrame && markFrame.Active == cropped
@@ -1082,8 +1085,7 @@ public static partial class SheetComposer
         IReadOnlyList<TfBlockDeserializer.ScheduleTextStyle>? revisionHeaderStyles = null;
         double revisionHeaderCapMm = 0;
         if (revision && schedule.RevisionCapHeightsFt is { } cap
-            && page.Owner.Font is { CapHeight: > 0 } revisionFont
-            && string.Equals(revisionFont.Name, "Arial", StringComparison.OrdinalIgnoreCase)
+            && page.Owner.Font is { CapHeight: > 0, HasArialMetrics: true } revisionFont
             && schedule.BodySections is [{ HeaderStyles: { } savedRevisionStyles }]
             && savedRevisionStyles.Count == schedule.Columns.Count
             && savedRevisionStyles.All(style => style is { HorizontalAlignment: 0 or 1, VerticalAlignment: 8, Flags: 1 }
@@ -1340,7 +1342,7 @@ public static partial class SheetComposer
                 && layout?.UniformBodyStyle is
                 { CapHeightPixels: 12, HorizontalAlignment: 0, VerticalAlignment: 0, Flags: 1 } bodyStyle
                 && string.Equals(bodyStyle.FontName, "Arial", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(page.Owner.Font?.Name, bodyStyle.FontName, StringComparison.OrdinalIgnoreCase);
+                && page.Owner.Font?.HasArialMetrics == true;
             // Plain Arial at 12 cap-height pixels uses the print layout's 23-pixel row and 16.8-pixel baseline.
             double rowHeight = styledBody ? 23 * pixelMm : bodyH;
             double styledBaseline = 16.8 * pixelMm;
@@ -1522,16 +1524,15 @@ public static partial class SheetComposer
         {
             foreach (var label in labels)
             {
-                string value = TitleBlockLabelValue(document, sheet, scaleText, label.ParamId);
+                string value = TitleBlockLabelText(document, sheet, scaleText, label);
                 if (value.Length == 0) continue;
-                value = label.Prefix + value + label.Suffix;
                 double height = label.Height * FeetToMillimetres;
                 double cap = document.RawData.TitleBlockCapHeightsFeet?.GetValueOrDefault(label.AttrId) ?? 0;
                 double sizeMm = SymbolLabelTextSize(font, height, cap);
                 double width = label.Width * FeetToMillimetres;
                 bool useArialLayout = canMeasureArial && label.By == 0 && label.Bx > 0
                     && document.RawData.RegularArialSymbolLabelStyles?.Contains(label.AttrId) == true;
-                bool wrap = label.Wrap && width > 0 && Measure(value) > width;
+                bool wrap = label.Wrap && width > 0 && value.Split('\n').Any(line => Measure(line) > width);
                 var wrapped = wrap && useArialLayout
                     ? PlanPrinter.WrapDraftingNoteText(value, width, Measure)
                     : PlanPrinter.WrapPlanNoteText(page, value, sizeMm, width, wrap);
@@ -1650,9 +1651,49 @@ public static partial class SheetComposer
             _ => russian ? "Как указано" : "As indicated",
         };
 
-    /// <summary>The printed value of a title block label: the sheet number and name, the drawn/checked by, the
-    /// print time, the view scale, or a project information field, as rvt-prt resolves them.</summary>
-    private static string TitleBlockLabelValue(RvtDocument document, Element sheet, string scaleText, int paramId)
+    /// <summary>The printed text of a title block label. A label with one parameter prints its value between its
+    /// prefix and suffix. A label with several parameters prints them in their saved order, each with its own
+    /// prefix and suffix and the spaces saved before it; a parameter without a value is left out with its prefix and
+    /// suffix, as Revit leaves out a blank parameter. The line break saved with a parameter starts a new line only
+    /// when both that parameter and the one before it print (not compared with Revit). Empty when nothing
+    /// prints.</summary>
+    internal static string TitleBlockLabelText(RvtDocument document, Element sheet, string scaleText,
+        TfBlockDeserializer.TitleBlockLabel label)
+    {
+        if (label.Parameters is not { } parts)
+        {
+            string single = TitleBlockLabelValue(document, sheet, scaleText, label.ParamId);
+            return single.Length == 0 ? "" : label.Prefix + single + label.Suffix;
+        }
+        var text = new System.Text.StringBuilder();
+        bool previousPrinted = false;
+        foreach (var part in parts)
+        {
+            // A part read from another source than the sheet (SecondarySource) has no value here yet.
+            string value = part.ParamId == 0 || part.SecondarySource || part.LeadingSpaces is < 0 or > 100
+                ? ""
+                : TitleBlockLabelValue(document, sheet, scaleText, part.ParamId);
+            if (value.Length == 0)
+            {
+                previousPrinted = false;
+                continue;
+            }
+            if (text.Length > 0)
+            {
+                if (part.LeadingLineBreak && previousPrinted) text.Append('\n');
+                text.Append(' ', part.LeadingSpaces);
+            }
+            text.Append(part.Prefix).Append(value).Append(part.Suffix);
+            previousPrinted = true;
+        }
+        return text.ToString();
+    }
+
+    /// <summary>The printed value of one title block label parameter: the sheet number and name, the drawn/checked by,
+    /// the print time, the view scale, a project information field, or the text the sheet or the project information
+    /// element stores for that parameter (Designed By, Approved By, Sheet Issue Date, a project or shared text
+    /// parameter). Empty when the value is unknown.</summary>
+    internal static string TitleBlockLabelValue(RvtDocument document, Element sheet, string scaleText, int paramId)
     {
         static string Text(Element element, BuiltInParameter id) =>
             element.LookupParameter(id)?.Value as string ?? "";
@@ -1669,8 +1710,43 @@ public static partial class SheetComposer
             -1006317 => project?.Name ?? "",
             -1006319 => project?.Client ?? "",
             -1006321 => project?.IssueDate ?? "",
-            _ => "",
+            -1006318 => Or(project?.Address, document, sheet, paramId),
+            -1006320 => Or(project?.Status, document, sheet, paramId),
+            -1019005 => Or(project?.Author, document, sheet, paramId),
+            -1019006 => Or(project?.BuildingName, document, sheet, paramId),
+            -1019008 => Or(project?.OrganizationName, document, sheet, paramId),
+            // The current revision fields depend on every revision the sheet shows, its clouds included, which are
+            // not read yet: print nothing rather than a revision that may be out of date.
+            >= -1007418 and <= -1007412 => "",
+            _ => StoredText(document, sheet, paramId),
         };
+    }
+
+    private static string Or(string? known, RvtDocument document, Element sheet, int paramId) =>
+        known is { Length: > 0 } ? known : StoredText(document, sheet, paramId);
+
+    /// <summary>The text a sheet stores for a parameter, or else the text the project information element stores for
+    /// it, matched by the built-in id or by the definition element id of a project or shared parameter. Only text
+    /// parameters are used: numbers, lengths and yes/no values need the formatting Revit applies, which is not done
+    /// here.</summary>
+    private static string StoredText(RvtDocument document, Element sheet, int paramId)
+    {
+        if (paramId == 0) return "";
+        if (Find(sheet) is { } own) return own;
+        foreach (var element in document.Elements)
+            if (element.CategoryId == (int)BuiltInCategory.OST_ProjectInformation)
+                return Find(element) ?? "";
+        return "";
+
+        string? Find(Element element)
+        {
+            foreach (var parameter in element.Parameters)
+            {
+                int id = parameter.DefinitionId is int definitionId && definitionId != 0 ? definitionId : parameter.Id;
+                if (id == paramId && parameter.Value is string text && text.Length > 0) return text;
+            }
+            return null;
+        }
     }
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, PdfRasterImage?> Logos = new();

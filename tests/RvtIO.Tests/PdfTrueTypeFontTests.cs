@@ -1,5 +1,6 @@
 using System.Text;
 using RvtIO.Pdf;
+using RvtIO.Print;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -135,6 +136,101 @@ public class PdfTrueTypeFontTests
             foreach (char character in characters)
                 Assert.Contains($"<{font.GlyphOf(character):X4}> <{(int)character:X4}>", toUnicode);
         }
+    }
+
+    [Theory]
+    [InlineData("LiberationSans-Regular", true)]
+    [InlineData("LiberationSans-Bold", true)]
+    [InlineData("LiberationSans-Italic", true)]
+    [InlineData("Arimo-Regular", true)]
+    [InlineData("arial", false)]
+    [InlineData("DejaVuSans", false)]
+    [InlineData("LiberationSerif-Regular", false)]
+    [InlineData("LiberationMono-Regular", false)]
+    public void IsArialMetricClone_KnowsTheArialSubstitutes(string name, bool clone) =>
+        Assert.Equal(clone, PdfTrueTypeFont.IsArialMetricClone(name));
+
+    private static readonly string[] LiberationSansFiles =
+    [
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/TTF/LiberationSans-Regular.ttf",
+    ];
+
+    private static PdfTrueTypeFont LiberationSans() =>
+        LiberationSansFiles.FirstOrDefault(File.Exists) is { } path
+            ? new PdfTrueTypeFont(path)
+            : throw new SkipException("Liberation Sans is not installed on this machine.");
+
+    [SkippableFact]
+    public void LiberationSans_TakesTheCapHeightOfArial()
+    {
+        PdfTrueTypeFont font = LiberationSans();
+
+        Assert.Equal(2048, font.UnitsPerEm);
+        Assert.Equal(PdfTrueTypeFont.ArialCapHeight, font.CapHeight);
+    }
+
+    [SkippableFact]
+    public void LiberationSans_SetsALabelAtTheHalfPointSizeRevitWritesWithArial()
+    {
+        // rst_basic S202: Revit exports the sheet name label in ArialMT at 31.5 pt. Its stored cap height is the cap
+        // of Arial at that size; Liberation Sans's own cap height (1409) would round it up to 33 pt.
+        PdfTrueTypeFont font = LiberationSans();
+        const double PtToMm = 25.4 / 72;
+        double capFeet = 31.5 * PtToMm * 1467 / 2048 / 304.8;
+
+        double sizeMm = SheetComposer.SymbolLabelTextSize(font, frameHeight: 0, capHeightFeet: capFeet);
+
+        Assert.Equal(31.5, sizeMm / PtToMm, 6);
+    }
+
+    [Theory]
+    [InlineData("Courier New", true, true, "LiberationMono-BoldItalic.ttf")]
+    [InlineData("courier new", false, false, "LiberationMono-Regular.ttf")]
+    [InlineData("Arial", false, true, "LiberationSans-Italic.ttf")]
+    [InlineData("Arial Narrow", true, false, "LiberationSansNarrow-Bold.ttf")]
+    public void MetricSubstitutes_NameTheCloneInTheSameStyle(string name, bool bold, bool italic, string file) =>
+        Assert.Contains(PdfFonts.MetricSubstitutes(name, bold, italic), path => Path.GetFileName(path) == file);
+
+    [Theory]
+    [InlineData("Arial Black")]
+    [InlineData("Times New Roman")]
+    public void MetricSubstitutes_NameNoneForFontsWithoutAClone(string name) =>
+        Assert.Empty(PdfFonts.MetricSubstitutes(name, false, false));
+
+    [SkippableFact]
+    public void LiberationMono_StandsInForCourierNewAtItsPrintedSize()
+    {
+        // rst_advanced S-2.x: Revit prints the Courier New Bold Italic schedule titles of 2.4 mm caps at 12 pt.
+        string path = new[]
+        {
+            "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/TTF/LiberationMono-Regular.ttf",
+        }.FirstOrDefault(File.Exists) ?? throw new SkipException("Liberation Mono is not installed on this machine.");
+        var font = new PdfTrueTypeFont(path);
+
+        Assert.Equal(PdfTrueTypeFont.CourierNewCapHeight, font.CapHeight);
+        Assert.Equal(12 * 25.4 / 72, SheetComposer.NamedFontSize(2.4, font.UnitsPerEm, font.CapHeight), 9);
+    }
+
+    [SkippableFact]
+    public void LiberationSans_LaysTextOutAsArial()
+    {
+        // rme_advanced M701: the schedule's Arial header cells wrap only under fonts with the layout of Arial.
+        Assert.True(LiberationSans().HasArialMetrics);
+    }
+
+    [SkippableFact]
+    public void OtherFonts_KeepTheirOwnCapHeight()
+    {
+        const string path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+        if (!File.Exists(path)) throw new SkipException("DejaVu Sans is not installed on this machine.");
+        var font = new PdfTrueTypeFont(path);
+
+        Assert.NotEqual(PdfTrueTypeFont.ArialCapHeight, font.CapHeight);
+        Assert.False(font.HasArialMetrics);
     }
 
     [Fact]

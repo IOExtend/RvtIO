@@ -943,6 +943,128 @@ public class SheetComposerTests
         Assert.Equal(printed, page.Content.Contains(" Tj", StringComparison.Ordinal));
     }
 
+    [SkippableTheory]
+    [InlineData("nothing", false)]
+    // A type with an opaque text background hides what is under each line of its text.
+    [InlineData("nothing", true)]
+    [InlineData("element", false)]
+    [InlineData("category", false)]
+    public void Render_SpotCoordinateDrawsItsSymbolLeaderAndBothValues(string hidden, bool opaque)
+    {
+        if (PdfFonts.TryFind(out _) is not { } font) throw new SkipException("A PDF font is required.");
+        var page = new PdfDocument { Font = font }.AddPage(PdfPageSize.A4);
+        const int viewId = 5, spotId = 100, lineStyle = 72, solid = 80;
+        const int category = (int)BuiltInCategory.OST_SpotCoordinates;
+        // A symbol with one 0.04 ft arm along its x axis and a filled corner below it; the text 2.4 mm tall.
+        var style = new RevitFileInfo.SpotCoordinateStyle(0.008, 0.005, 0.02, "N", "E", opaque, false, 60, 0.005, 0.35,
+            [new([[0, 0, 0], [0.04, 0, 0]], lineStyle)],
+            [new([[[0, 0, 0], [0, -0.006, 0], [0.006, 0, 0]]], solid, lineStyle, 0)]);
+        var length = new TfBlockDeserializer.UnitFormatOption("autodesk.spec.aec:length-2.0.1", "",
+            "autodesk.unit.unit:millimeters-1.0.1", 1, 0, 0, 0, 0, 0, 0, 0);
+        var info = new RevitFileInfo
+        {
+            // The reader gives a spot coordinate the category of spot elevations.
+            Elements = [new Element { Id = spotId, CategoryId = (int)BuiltInCategory.OST_SpotElevations }],
+            // At 1:100 the point stands at 3.048 mm, the bend at 6.096 mm and the shoulder ends at x 15.24 mm.
+            SpotCoordinates = new Dictionary<int, List<RevitFileInfo.SpotCoordinate>>
+            {
+                [viewId] = [new(spotId, [1, 1, 0], [2, 2, 0], 3, 1250 / 304.8, 31500 / 304.8, style)],
+            },
+            GraphicsStylePens = new Dictionary<int, (int, int, int, int, int, int)>
+                { [lineStyle] = (61, -1, 1, 1, 0, -3000010) },
+            FillPatterns = new Dictionary<int, (string, IReadOnlyList<TfBlockDeserializer.PatternGrid>)>
+                { [solid] = ("Solid fill", []) },
+            SerializedFormatSettings = new Compact.CompactFormatSettings(new([length], 1, 0, 1, 1),
+                UnitSchemaEvaluator.EvaluateDisplay(new(0, 0, []), out _)!, new Dictionary<string, Compact.CompactSymbolLabel>()),
+        };
+        if (hidden == "element") info.ViewHiddenElements = new Dictionary<int, HashSet<int>> { [viewId] = [spotId] };
+        if (hidden == "category") info.ViewHiddenCategories = new Dictionary<int, HashSet<int>> { [viewId] = [category] };
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, 1], 0, 0, 1, 1, true);
+        var content = new PlanPrinter.PlanContent([], [], [], [], [], [], [], [], [], [], [], 0, 0, 304.8, 304.8);
+
+        PlanPrinter.DrawSpotCoordinates(page, RvtDocument.FromInfo(info), viewId, crop, content, 100, 0, 0);
+
+        if (hidden != "nothing")
+        {
+            Assert.DoesNotContain(" Tj", page.Content);
+            Assert.DoesNotContain(" l S", page.Content);
+            return;
+        }
+        // The symbol is turned so that its arm runs back from the end of the shoulder.
+        Assert.Contains("43.2 17.28 m 8.64 17.28 l S", page.Content);
+        Assert.Contains("43.2 17.28 m 43.2 12.096 l 38.016 17.28 l h f*", page.Content);
+        Assert.Contains("8.64 8.64 m 17.28 17.28 l S", page.Content);
+        Assert.Contains("17.28 17.28 m 43.2 17.28 l S", page.Content);
+        string Encoded(string value) => string.Concat(value.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)));
+        double[] Position(string text)
+        {
+            string line = Assert.Single(page.Content.Split('\n'), line => line.Contains($"<{Encoded(text)}> Tj", StringComparison.Ordinal));
+            string[] parts = line.Split(' ');
+            int move = Array.IndexOf(parts, "Td");
+            return [double.Parse(parts[move - 2], CultureInfo.InvariantCulture) * 25.4 / 72,
+                double.Parse(parts[move - 1], CultureInfo.InvariantCulture) * 25.4 / 72];
+        }
+        double size = SheetComposer.SymbolLabelTextSize(font, 0, 0.008);
+        double widest = Math.Max(page.MeasureText("N 1250", size), page.MeasureText("E 31500", size));
+        double pitch = size * (font.Ascent - font.Descent + Math.Max(0, font.LineGap)) / font.UnitsPerEm;
+        double below = -size * font.Descent / font.UnitsPerEm;
+        var north = Position("N 1250");
+        var east = Position("E 31500");
+        // One block left aligned, its middle 0.02 ft back from the end of the shoulder and its bottom 0.005 ft above it.
+        Assert.Equal(15.24 - 0.02 * 304.8 - widest / 2, north[0], 3);
+        Assert.Equal(north[0], east[0], 3);
+        Assert.Equal(6.096 + 0.005 * 304.8 + below, east[1], 3);
+        Assert.Equal(east[1] + pitch, north[1], 3);
+
+        // Each white mask spans its own line, from the descent below its baseline to the ascent above it, before the text.
+        double ascent = size * font.Ascent / font.UnitsPerEm;
+        var masks = new List<(double Left, double Bottom, double Right, double Top)>();
+        string fill = "";
+        foreach (string line in page.Content.Split('\n'))
+        {
+            if (line.EndsWith(" rg", StringComparison.Ordinal)) fill = line;
+            if (fill != "1 1 1 rg" || !line.EndsWith(" h f", StringComparison.Ordinal)) continue;
+            Assert.DoesNotContain(" Tj", page.Content[..page.Content.IndexOf(line, StringComparison.Ordinal)]);
+            var numbers = line.Split(' ').Where(part => part is not ("m" or "l" or "h" or "f"))
+                .Select(part => double.Parse(part, CultureInfo.InvariantCulture) * 25.4 / 72).ToArray();
+            var xs = numbers.Where((_, i) => i % 2 == 0).ToArray();
+            var ys = numbers.Where((_, i) => i % 2 == 1).ToArray();
+            masks.Add((xs.Min(), ys.Min(), xs.Max(), ys.Max()));
+        }
+        if (!opaque)
+        {
+            Assert.Empty(masks);
+            return;
+        }
+        Assert.Equal(2, masks.Count);
+        foreach (var (position, text) in new[] { (north, "N 1250"), (east, "E 31500") })
+        {
+            var mask = Assert.Single(masks, mask => Math.Abs(mask.Bottom - (position[1] - below)) < 1e-3);
+            Assert.Equal(position[0], mask.Left, 3);
+            Assert.Equal(position[0] + page.MeasureText(text, size), mask.Right, 3);
+            Assert.Equal(position[1] + ascent, mask.Top, 3);
+        }
+    }
+
+    /// <summary>Sheet S101 of the structural sample saved by a later release, read in the Revit 2022 layout, prints the spot
+    /// coordinate of its Level 2 plan with the values the Revit 2022 file prints: the values are formatted by the file's own
+    /// units element, as for that file.</summary>
+    [SkippableTheory]
+    [InlineData("2024")]
+    [InlineData("2026")]
+    public void Render_SpotCoordinateOfALaterReleasePrintsItsFormattedValues(string release)
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative(Path.Combine(release, "rstbasicsampleproject.rvt")),
+            new RvtReaderOptions { R22Layout = true });
+        var sheet = Assert.Single(SheetComposer.Sheets(document), sheet => sheet.Number == "S101");
+        var page = Assert.Single(SheetComposer.RenderSheets(document, [sheet.SheetId]).Pages);
+        if (page.Owner.Font is not { } font) throw new SkipException("A PDF font is required.");
+        string Shown(string value) => $"<{string.Concat(value.Select(c => font.GlyphOf(c).ToString("X4", CultureInfo.InvariantCulture)))}> Tj";
+
+        Assert.Contains(Shown("N 2799"), page.Content);
+        Assert.Contains(Shown("E 13062"), page.Content);
+    }
+
     [SkippableFact]
     public void Render_CenteredNoteMaskCoversOnlyTheLaidOutText()
     {
@@ -3250,6 +3372,67 @@ public class SheetComposerTests
         };
 
         Assert.Null(PlanPrinter.CollectPlanGrids(RvtDocument.FromInfo(info), view, crop, 50));
+    }
+
+    // A grid type without a center segment (style 1) prints only its end segments. The view keeps their lengths in
+    // model feet, the end one first, and -1 for the type's own length on paper (0.04 ft at 1:50 is 2 ft). The grid
+    // runs from -12 ft to 12 ft. Any other style, a length that is missing or zero, end segments that meet, and a
+    // crop that trims the grid leave it as one line.
+    [Theory]
+    [InlineData(1, 0.04, 3, 5, false, 50, -7d, 9d)]
+    [InlineData(1, 0.04, -1, -1, false, 50, -10d, 10d)]
+    [InlineData(1, 0.04, -1, 5, false, 50, -7d, 10d)]
+    [InlineData(1, null, 3, 5, false, 50, -7d, 9d)]
+    [InlineData(1, 0.04, -1, -1, true, 125, -7d, 7d)]
+    [InlineData(1, null, -1, -1, false, 50, null, null)]
+    [InlineData(1, 0d, -1, -1, false, 50, null, null)]
+    [InlineData(1, 0.04, 0, 0, false, 50, null, null)]
+    [InlineData(1, 0.04, 13, 12, false, 50, null, null)]
+    [InlineData(1, 0.04, -1, -1, true, 50, null, null)]
+    [InlineData(0, 0.04, 3, 5, false, 50, null, null)]
+    [InlineData(2, 0.04, 3, 5, false, 50, null, null)]
+    [InlineData(null, 0.04, 3, 5, false, 50, null, null)]
+    public void PlanGridsWithoutACenterSegmentPrintTheirEndSegments(int? centerStyle, double? typeFeet,
+        double endFeet, double startFeet, bool modelCrop, int scale, double? startPieceEndFeet, double? endPieceStartFeet)
+    {
+        var view = View(300, "Plan", 0);
+        view.ViewAnnotationCropActive = false;
+        var crop = new ViewCropFrame(0, 0, 0, [1, 0, 0], [0, 1, 0], [0, 0, -1], -5, -5, 5, 5, modelCrop);
+        var grid = new Element
+        {
+            Id = 400, CategoryId = (int)BuiltInCategory.OST_Grids, TypeId = 401,
+            Location = new LocationCurve { CurveType = "Line", StartPoint = [0, -12, 0], EndPoint = [0, 12, 0] },
+        };
+        var symbol = new Element
+        {
+            Id = 402, FamilyName = "M_Grid Head - Circle", BoundingBox = [-0.02, -0.02, 0, 0.02, 0.02, 0],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements = [view, grid, symbol],
+            DatumExtents = new Dictionary<int, TfBlockDeserializer.ViewDatumExtents>
+            {
+                [view.Id] = new(view.Id, [0, 0, -1],
+                    new() { [grid.Id] = new(0, 0, 0, null, EndSegmentLengths: (endFeet, startFeet)) }),
+            },
+            DatumHeads = new Dictionary<int, TfBlockDeserializer.DatumHead>
+            {
+                [grid.TypeId] = new(symbol.Id, 2, typeFeet, false, true, 0, centerStyle),
+            },
+        };
+
+        var result = Assert.Single(PlanPrinter.CollectPlanGrids(RvtDocument.FromInfo(info), view, crop, scale)!);
+
+        if (startPieceEndFeet is null || endPieceStartFeet is null)
+        {
+            Assert.Null(result.Gap);
+            return;
+        }
+        Assert.NotNull(result.Gap);
+        Assert.Equal(0, result.Gap.StartPieceEnd.X, 8);
+        Assert.Equal(startPieceEndFeet.Value * FeetToMillimetres, result.Gap.StartPieceEnd.Y, 8);
+        Assert.Equal(0, result.Gap.EndPieceStart.X, 8);
+        Assert.Equal(endPieceStartFeet.Value * FeetToMillimetres, result.Gap.EndPieceStart.Y, 8);
     }
 
     [Theory]

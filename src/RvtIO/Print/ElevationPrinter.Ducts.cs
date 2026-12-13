@@ -9,6 +9,24 @@ public static partial class ElevationPrinter
     private sealed record ElectricalDuctGraphics(List<CollectedEdge> Edges,
         HashSet<int> ReplacedBodies, Dictionary<int, GeometryData> Caps);
 
+    /// <summary>The diagonals of the rise or drop symbol of a duct or cable tray seen end on: the slash climbs from the
+    /// lower left corner to the upper right one, the backslash crosses it.</summary>
+    internal static (bool Slash, bool Backslash) RiseDropDiagonals(RvtDocument document, Element element, bool tray)
+    {
+        // The system type a duct stores names its symbol, also when the duct belongs to no system. A cable tray
+        // has the full cross. A duct without a readable symbol has the cross when its flow is resolved.
+        int? symbol = tray || element.SerializedCurveSystemTypeId is not int systemType ? null
+            : document.GetElement(systemType)?.LookupParameter(BuiltInParameter.RBS_SYSTEM_RISEDROP_PARAM)?.Value as int?;
+        return symbol switch
+        {
+            0 or 1 or 10 => (false, false), // no symbol, outline, filled outline
+            2 or 3 => (true, true), // cross
+            4 or 5 => (true, false), // slash
+            6 or 7 => (false, true), // backslash
+            _ => (true, tray || element.SerializedConnectorGraph?.Any(port => port.Direction is 1 or 2) == true),
+        };
+    }
+
     private static ElectricalDuctGraphics CollectElectricalDucts(RvtDocument document,
         double[] horizontal, double[] vertical, double[] look, double near, double far, int scale,
         IReadOnlySet<int>? hiddenElements, IReadOnlySet<int>? hiddenCategories, bool endsOnly = false)
@@ -132,24 +150,16 @@ public static partial class ElevationPrinter
             // line pattern.
             int symbolStyle = document.RawData.GraphicsStylePens?.FirstOrDefault(entry => entry.Value is
                 { OwnerId: -1, GStyleType: 1 } && entry.Value.CategoryId == category).Key ?? 0;
-            Edge(p0, p1, category, symbolStyle);
-            Edge(p1, p2, category, symbolStyle);
-            Edge(p2, p3, category, symbolStyle);
-            Edge(p3, p0, category, symbolStyle);
-            // The system type a duct stores names its symbol, also when the duct belongs to no system. A cable tray
-            // has the full cross. A duct without a readable symbol has the cross when its flow is resolved.
-            int? symbol = tray || element.SerializedCurveSystemTypeId is not int systemType ? null
-                : document.GetElement(systemType)?.LookupParameter(BuiltInParameter.RBS_SYSTEM_RISEDROP_PARAM)?.Value as int?;
-            var (slash, backslash) = symbol switch
-            {
-                0 or 1 or 10 => (false, false), // no symbol, outline, filled outline
-                2 or 3 => (true, true), // cross
-                4 or 5 => (true, false), // slash
-                6 or 7 => (false, true), // backslash
-                _ => (true, tray || element.SerializedConnectorGraph?.Any(port => port.Direction is 1 or 2) == true),
-            };
-            if (slash) Edge(p0, p2, category, symbolStyle);
-            if (backslash) Edge(p1, p3, category, symbolStyle);
+            // In a Medium or Fine section the symbol is the duct's: its own faces do not hide it, and where another
+            // duct or pipe does, it is drawn as a hidden line like the duct.
+            int? owner = endsOnly && !tray ? element.Id : null;
+            Edge(p0, p1, category, symbolStyle, owner);
+            Edge(p1, p2, category, symbolStyle, owner);
+            Edge(p2, p3, category, symbolStyle, owner);
+            Edge(p3, p0, category, symbolStyle, owner);
+            var (slash, backslash) = RiseDropDiagonals(document, element, tray);
+            if (slash) Edge(p0, p2, category, symbolStyle, owner);
+            if (backslash) Edge(p1, p3, category, symbolStyle, owner);
 
             double shift = (depth - start.Depth) / FeetToMillimetres;
             var ring = cap.OuterVertices!.Select(point => new[]
@@ -213,7 +223,7 @@ public static partial class ElevationPrinter
         }
 
         void Edge((double X, double Y, double Depth) a, (double X, double Y, double Depth) b, int category,
-            int style = 0)
+            int style = 0, int? owner = null)
         {
             if (a.Depth > b.Depth) (a, b) = (b, a);
             if (a.Depth > far + tolerance || b.Depth < near - tolerance) return;
@@ -225,7 +235,8 @@ public static partial class ElevationPrinter
             if ((Math.Abs(dx) + Math.Abs(dy)) * (t1 - t0) <= tolerance) return;
             double mid = (from + to) / 2;
             edges.Add(new CollectedEdge(a.X + t0 * dx, a.Y + t0 * dy, a.X + t1 * dx, a.Y + t1 * dy,
-                mid, mid, -1, -1, 0, 0, 0, 0, CategoryId: category, NearDepth: from) { ViewLineStyleId = style });
+                mid, mid, -1, -1, 0, 0, 0, 0, CategoryId: category, NearDepth: from)
+            { ViewLineStyleId = style, SilhouetteOwnerId = owner });
         }
     }
 }

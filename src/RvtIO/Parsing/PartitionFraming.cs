@@ -50,6 +50,9 @@ internal static partial class PartitionFraming
     {
         internal IReadOnlyList<FamilyItem> FamilyEntityCandidates { get; init; } = [];
         internal IReadOnlySet<string>? FamilyKeys { get; init; }
+        /// <summary>Records of channel 101 in the keyed blocks (loaded family documents), chain terminators left out; counted only
+        /// when the walk is asked to.</summary>
+        internal int KeyedRecordCount { get; init; }
 
         private long[]? starts;
         internal List<(string Key, ProjectItem Item)>? FamilyAnnotationItems { get; init; }

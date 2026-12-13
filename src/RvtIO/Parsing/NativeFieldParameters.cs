@@ -316,6 +316,7 @@ internal static class NativeFieldParameters
         new(-1011952, StorageType.String, "3066:m_description", ["3066"], null), // Revision Description
         new(-1011951, StorageType.String, "3066:m_numberStr", ["3066"], null), // Revision Number
         new(-1011950, StorageType.Integer, "3066:m_sequenceNumber", ["3066"], null), // Revision Sequence
+        new(-1011003, StorageType.Integer, "108:m_partsVisibility", ["986", "1005", "1016"], null), // Parts Visibility
         new(-1010304, StorageType.Double, "3912:m_thickness", ["3912"], null), // Thickness
         new(-1010303, StorageType.ElementId, "1795:m_hostId", ["1794/-2000014", "1794/-2000023", "1794/-2000170"], null), // Host Id
         new(-1010303, StorageType.ElementId, "897:m_hostId", ["1794"], null), // Host Id

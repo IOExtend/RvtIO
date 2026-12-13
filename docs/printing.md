@@ -105,6 +105,14 @@ A straight section trace in an axis-aligned plan can print the supported filled 
 type supplies the symbols, their bounds fix the size on paper, and the placed viewport supplies
 the detail and sheet numbers.
 
+A title block label prints the sheet number and name, drawn, checked, designed and approved by, the sheet issue
+date, the print date, the view scale and the project information fields, and any project or shared text parameter
+that the sheet or the project information stores. A label with several parameters prints them in their saved order,
+each with its prefix, suffix and the spaces saved before it. A parameter without a value is left out with its prefix
+and suffix. The line break saved with a parameter starts a new line only when both that parameter and the one before
+it print; this rule was not compared with Revit. Numbers, lengths and yes/no values, which need Revit's formatting,
+and the current revision fields of the sheet, which depend on the revision clouds on it, are left out.
+
 Horizontal title block labels with a saved regular Arial style use Windows Arial layout metrics
 at their saved size for alignment, wrapping and baselines. Centered labels use a half-pixel inset
 toward the left at the 384 dpi layout resolution. A horizontal fixed text of the title block family
@@ -186,6 +194,11 @@ top and bottom limits, so the bubbles stand above the cropped section as they do
 A cropped plan without per-view datum extents, or with annotation crop off, takes the same fixed paper margin for its
 grids; only a view that crops annotations reads the end segment length of the grid type, and it falls back to the model
 grid drawing when that length is not a plausible paper length.
+A plan grid whose type sets Center Segment to None prints only its two end segments. Each one runs from its own end of
+the grid for the length that the view keeps for that grid, in model units, or for the end segment length of the type,
+on paper, when the view keeps none. A grid that the crop trims, a grid with a missing or zero length, and a grid whose
+end segments meet still print as one line, because no sample shows where Revit measures the end segments in those
+cases. Grids whose type sets Center Segment to Custom also print continuous with the center segment's pattern.
 
 Hidden Line mechanical and electrical sections print the supported architectural and structural
 outlines in the default Revit PDF halftone. Walls, floors, structural columns and curtain system
@@ -280,6 +293,10 @@ A Hidden Line engineering section at Coarse detail draws each duct, duct fitting
 line saved for the plan, inked with the projection pen of its category (the Object Styles pen at the section scale),
 as the reference does. A run or a pipe seen from the side whose axis is in front of the cutting plane has no line,
 also when the plane passes through its body. Fine and Medium sections keep the outlines of the body.
+A Fine Hidden Line mechanical or electrical section draws a pipe, a pipe fitting or a flexible duct
+whole by the saved patches of its round surfaces, which the file keeps without a mesh of their own:
+the joints between facets that face the view are not drawn, the silhouettes are, and those lines are
+hidden by their depth along them where they pass behind other faces.
 
 ## Clipped shaded views and itemized equipment schedules
 
@@ -294,7 +311,19 @@ Supported fittings use the linework saved on the placed symbol for that detail l
 and crop bound these traces. Equipment and air terminals use their projected body outlines when their
 bodies fit inside the view range. The viewport uses the saved grid head when no per-view datum override
 is present. Rectangular perpendicular duct taps use reciprocal fitting and duct connectors, with the
-symbol starting at the host duct's saved connector position. Shaded plans draw supported continuous
+symbol starting at the host duct's saved connector position. An upright duct, whose saved axis has no
+length in plan, prints its rise or drop symbol instead: the outline of its top face with the slash,
+backslash or cross that its system type names. The symbol takes the Rise / Drop subcategory of ducts
+where the cut plane passes through the duct and the Drop subcategory where the whole duct lies under
+or over it, with that subcategory's pen and line pattern, and none where the view hides that
+subcategory. In a plan saved with the Shading style, edges and ambient light alone, the top face is an
+opaque face: it is filled with the grey of a face with no material (197 of 255) when neither the face nor
+the Ducts category assigns one, and the parts of lower duct and pipe traces that pass under it are
+hidden. A top that has a material hides them too but is left unfilled: the colour of a material is not
+drawn there yet. A view that shows hidden lines draws those parts in the line style of Mechanical
+Settings, without the inside and outside gaps, as Revit prints them there; mechanical equipment in such
+a plan takes the same grey. Other plan styles, the fill of filled symbols and the symbol of a duct turned
+in plan are not drawn yet. Shaded plans draw supported continuous
 floor patterns at their saved position and spacing, clip them to the face and its openings, and apply
 the saved halftone brightness.
 
@@ -394,6 +423,12 @@ properties. A saved solid pattern also replaces an inherited dashed pattern.
 An analytic round body owned by the column also prints its two vertical tangents with model pen 2 and grey ink.
 The tangents use individual column overrides independently of the category outline.
 The title, levels, and location labels use their saved font family and emphasis when the face is available.
+Where Arial, Arial Narrow or Courier New is missing (most Linux machines), a named face falls back to the free font
+that keeps its advance widths and vertical metrics, in the same style: Liberation Sans or Arimo for Arial, Liberation
+Sans Narrow for Arial Narrow, Liberation Mono or Cousine for Courier New. Liberation Mono and Cousine take the cap
+height of Courier New (1170 of 2048 units against their own 1349), so the 2.4 mm titles still print at 12 pt. With
+Liberation Mono this raised line-ink recall of the seven rst_advanced schedules against Revit's PDFs by 0.006 to 0.017
+on Linux. Arial Black has no such substitute.
 A named font is sized from the cap height of the regular face of its family and rounded to half a point: the
 saved 2.4 mm caps of a Courier New Bold Italic title print at 12 pt, as the reference does, where the caps of
 the bold italic face alone would give 11.5 pt. The reference also sets the title 1.9 mm to the right of the
@@ -440,6 +475,17 @@ the category override and material. Standalone shape-driven bars in their ordina
 use the saved centre lines and projection pen. The centre lines are depth-tested against solids and show
 through transparent surfaces. Realistic appearance textures, other graphics overrides, per-position
 presentation and solid or unobscured reinforcement still need separate handling.
+
+The view's Parts Visibility decides between parts and the elements they divide. Show Parts draws the parts and leaves
+out each element they divide; a part that was divided again is left out for its own parts, so the joints between the
+last parts print as edges, as in Revit. Show Original leaves the parts out, Show Both draws both, and a part that is
+excluded never prints. A view that shows parts but hides the Parts category draws the original elements, as Revit does.
+The elements that were divided, and the parts that were divided again, are the ones the file's part makers name
+(`PartMaker.m_dividedElementIds`; an element of a linked model is not one of this file's). In rst_basic they are the
+four divided `CL_W1` walls and four of their parts. The reader does not recover the geometry of parts in every release:
+it does for the Revit 2022 rst_basic, not for its 2024 and 2026 copies. Where one of the file's parts has no geometry
+(excluded parts and parts divided again aside), a Show Parts view prints the original elements and leaves the parts
+out. Plans, elevations and sections do not follow the setting yet.
 
 A Shaded 3D view with a saved section box and a sun that follows the camera prints with its saved light. The file
 keeps the lighting of every 3D view in its graphic display (`ViewDisplayLighting`: ambient, sunlight and shadow
@@ -689,17 +735,22 @@ the top faces, and their solid faces cast shadows onto the visible model and ter
 `rvtio print project.rvt elevations.pdf --view South` prints an elevation from the 3D geometry: every planar face of the
 model (walls, floors, roofs, columns, windows and doors) is projected on the vertical plane of the view and painted
 white from the farthest to the nearest, so nearer mass covers what stands behind it. Only the shared edge set is
-inked: an edge two coplanar faces share is a triangulation diagonal inside a flat surface and is left out, every
-other edge is drawn once, and what nearer mass hides of it is left out too (see line hiding below). Of the edges that
-project onto one another, the one nearest the viewer stands for all of them: a face between them can hide a farther
-one, and with it the only stroke. A joint between two flat facets of one curved surface is not an edge of the model
-(the two halves of a cylinder are one surface), so it inks only where the surface turns away from the viewer.
-The curved patches of an element's own cylinders are not projected, except those of piles and columns: the
-face a patch was cut from marks the surface it belongs to, as the mesh marker of a placed facet does, so a pile
-inks as the two silhouettes of its cylinder. Every facet of a round part of a structural foundation, column or framing
-member that faces the view takes part, however narrow and however steeply it turns from the view plane, so that the
-joint where the surface turns away is found at the full width of the part; the two halves of a cylinder are one surface
-even when the file stores their radius and origin differing in the last bit.
+inked: an edge two coplanar faces of one category share is a triangulation diagonal inside a flat surface and is left
+out, every other edge is drawn once, and what nearer mass hides of it is left out too (see line hiding below). Of the
+edges that project onto one another, the one nearest the viewer stands for all of them: a face between them can hide a
+farther one, and with it the only stroke. A joint between two flat facets of one curved surface is not an edge of the
+model (the two halves of a cylinder are one surface), so it inks only where the surface turns away from the viewer.
+Coplanar faces of two categories are two surfaces, and the seam between them is inked, as Revit inks the jamb of a
+floor opening that runs flush with the walls of a shaft. A sweep joins the host it runs along and leaves no seam: a slab
+edge on a floor or a foundation slab, a wall sweep on a wall, and a fascia, gutter or soffit on a roof. Only the slab
+edge on a floor was compared with Revit.
+The curved patches of an element's own cylinders are not projected, except those of piles and columns, and those of
+pipes, pipe fittings and flexible ducts in a Fine shaded electrical section or a Fine Hidden Line mechanical or
+electrical section: the face a patch was cut from marks the surface it belongs to, as the mesh marker of a placed
+facet does, so a pile inks as the two silhouettes of its cylinder. Every facet of a round part of a structural
+foundation, column or framing member that faces the view takes part, however narrow and however steeply it turns from
+the view plane, so that the joint where the surface turns away is found at the full width of the part; the two halves
+of a cylinder are one surface even when the file stores their radius and origin differing in the last bit.
 A rail of a railing that runs along a curve is a surface of revolution, kept as facets too small to ink one by one.
 Its facets that are turned one way are joined on the page and only the outline of the whole is drawn. Each line is
 hidden by what is nearer than the facet edge it follows. Where one bent part of a railing passes in front of another
@@ -804,6 +855,37 @@ display clip their model faces at the view plane and far bound. Architectural co
 and halftone strokes and retains its occlusion. Model edges use the weights and colors of their Object
 Styles. Fine sections project the saved curved pipe, pipe fitting and flexible duct faces, including
 small patches that form the silhouette and ribs.
+A family of a category Revit never cuts stays whole where a Fine section passes through it, such as a
+rooftop fan. It is outlined by the boundary of the union of its projected faces, and every facet of its
+round faces fills it. Two facets of one cylinder or one surface of revolution (the halves the file
+stores it in share radius, origin, axis and profile) join without a line where both are seen from the
+same side; where the surface turns away from the view the joint is its silhouette. The side a facet is
+seen from follows from its winding, corrected where the file winds one half the other way round. These
+lines are hidden where they pass behind other faces, by their depth along the line. A family that
+reaches past the far clip of the view is not outlined.
+A section or elevation of the Mechanical, Electrical or Plumbing discipline whose Show Hidden Lines is
+By Discipline or All, in the Hidden Line style or Shaded with edges, draws hidden lines where the document's
+Mechanical Settings turn them on (`MEPHiddenLineSettingsElem`, class 2391: `m_drawHiddenLine`,
+`m_lineStyleId`). The edges and family lines of ducts, flexible ducts, duct fittings, accessories and
+air terminals, pipes, flexible pipes, pipe fittings and accessories are drawn with the projection style
+of that line style where only faces of another element of these categories hide them; where any other
+face, a stair or furniture in front of them too, hides them they stay hidden. The end face a section
+cuts through a duct, which lies in the section plane, hides what stands behind it without a hidden
+line, as the reference prints it; a pipe the section cuts has no such face yet. The rise or drop symbol
+at the end of a duct that a Medium or Fine section sees end on is the duct's: its own faces do not hide
+it, and where an air terminal or another duct or pipe in front hides it, it is a hidden line too. Where
+that end meets the back face of a duct in front, as an open end against a riser the section passes
+through, the reference hides the symbol without a hidden line; that case is still drawn as one. A facet
+edge without a depth along it, which is kept or hidden by what is in front of its middle, never becomes
+a hidden line, nor do the single lines of pipes and ducts at Coarse detail: no element is known for
+them. Where an
+edge passes from sight behind the outline of such a face, the hidden line keeps the inside gap of the
+settings (`m_insideGap`) away from that outline and the visible rest of the edge the outside gap
+(`m_outsideGap`), both lengths on paper measured square to the side of the outline it crosses, as
+far as that side and the circles of the gap about its ends reach, and never past the hidden or
+visible stretch the gap belongs to; where two sides of the outline meet there, the steeper one
+counts. The end of an edge that the service hides whole keeps its corner. The single-line gap is
+read but not drawn, and plans draw no such lines yet.
 Visible HVAC zones use sections of their saved spaces. Coarse elevations use rectangular space
 sections. Fine sections also follow closed outlines with horizontal and vertical sides, including
 steps between floors or ceilings. A unique matching room-bounding wall can set a vertical side at
@@ -844,8 +926,8 @@ like any other face, with the same rectangle and marks, whether the section cuts
 that coincides with the outline of that end, such as the outline of the fitting behind, still prints. A section
 does not cut ducts, so one that the section plane passes through keeps its whole body. The cut end of a cable
 tray prints its end, its outline and both diagonals in the line style and color of the tray's rise symbol
-subcategory. Outside mechanical and electrical views, the building in front hides these marks. The dashed
-hidden lines that Revit draws for a duct behind another duct are not printed.
+subcategory. Outside mechanical and electrical views, the building in front hides these marks. A duct behind
+another duct prints the dashed hidden lines described above where the view and Mechanical Settings show them.
 Coincident modeling collapses to one line (a railing family drawing one board four times): parallel edges within
 50 mm of depth and of about the same length that would print as one stroke ink once, keeping the nearest. They
 print as one stroke when they are closer than their pens (in an elevation the mean of the projection pens of their
@@ -2006,6 +2088,17 @@ its segments is shorter than four arrow lengths on paper, where the reference mo
 A sheet plan without visible dimension elements omits the generated grid chain. The grid approximation remains available
 when only unsupported dimensions are visible, and in standalone level plans.
 
+Axis-aligned plans print spot coordinates whose leader bends once into a horizontal shoulder to the right of the bend.
+The north and east values are the ones Revit saved with the element, in the project length format, each after the
+indicator of its type, north above east. The symbol of the type stands at the end of the shoulder, turned so that its
+long arm runs back under the text, with its lines and solid filled faces. The leader ends in the type's filled
+arrowhead at the marked point. The two lines of text form one left-aligned block: its middle stands back from the end
+of the shoulder by the type's horizontal offset and its bottom rises above the shoulder by the type's text gap.
+Regular Arial uses the system font layout Revit uses. In the reference export the text sits about 0.09 mm higher than
+this gap gives. Revit prints the circle of the symbol with ten chords, where the print uses the finer chords stored
+for the symbol. A spot coordinate with a shoulder to the left, an elevation in its text, another order of the values,
+indicators after the values, text below the shoulder or turned with the leader is not printed.
+
 Measured on the Revit sample project (rac_basic_sample_project.rvt, six sheets A001 and A101 to A105): all six pages are
 841 x 594 mm (A1, the size of the "A1 metric" title block), and sheet A102 draws "Level 1" at (180, 453) mm and
 "Level 2" at (530, 453) mm at 1:100, the positions the reference PDF export shows. The linework of the title block family is decoded from the symbol (its GLine objects, in symbol feet at the sheet position, each in its graphics style's annotation pen); the fixed texts (TextNoteData + RtfData) and labels (TagNoteData, resolved from the sheet and project parameters) are drawn at their anchors; where the linework decoded the composer draws it instead of the page border and the title block strip
@@ -2244,7 +2337,12 @@ The page is white with a frame at the margin, and the drawing is centred. Lines 
 written with an embedded TrueType font found on the machine (Arial or its metric-compatible substitutes
 Liberation Sans and Arimo on Linux, Arial on macOS, Arial, Segoe UI or Tahoma on Windows; `RVTIO_FONTS` names extra
 folders searched first, `:` on Linux/macOS and `;` on Windows, as in rvt-prt's `RVT_PRT_FONTS`); without such a font the page is drawn without a title, because the standard PDF font
-holds no Cyrillic. Elements are selected by their level
+holds no Cyrillic. Revit stores text heights as cap heights of Arial; Liberation Sans and Arimo keep the widths of
+Arial but draw shorter capitals (1409 against 1467 of 2048 units), so they take the cap height of Arial when a stored
+cap height is turned into a font size. A text then lands at the half-point size and width Revit writes with Arial (the
+rst_basic sheet names print at 31.5 pt, not 33 pt), and only its capitals stay about 4% shorter. On the eight rst_basic
+sheets this raised line-ink recall by 0.002 to 0.008 and precision by 0.003 to 0.012 against Revit's PDFs on Linux.
+Elements are selected by their level
 (`LEVEL_PARAM`); a wall without a location line or a column without a footprint is left out and counted by neither
 selection nor drawing.
 
@@ -2290,7 +2388,9 @@ saved paper offsets. This covers the sample's 41 help symbols, including the fou
   Every per-sheet schedule instance prints at its instance origin with its decoded columns, show flags, grid and outline
   pens (the negative category ids they name, resolved against the Object Styles), title bands and body grid; revision
   rows come from the model revisions explicitly present on that sheet and pad to the fixed height stored in
-  ScheduleSegmentRec. For supported regular Arial revision styles, the saved header and body text cap heights
+  ScheduleSegmentRec. Liberation Sans and Arimo keep the advance widths and vertical metrics of Arial, so tables saved
+  in regular Arial take the Arial cell layout under them too: header texts wrap inside their columns (a word longer
+  than its column breaks between letters) and rows keep the 23-pixel pitch. For supported regular Arial revision styles, the saved header and body text cap heights
   determine the row heights using the measured Revit ratio of 23/12. Left-aligned and centered headings use
   their saved cell style, including when the title section is hidden. A 3 mm body cap height gives a 16.299 pt
   row pitch, and a 4 mm cap height gives a 21.732 pt pitch. On Windows, centered single-line revision headings

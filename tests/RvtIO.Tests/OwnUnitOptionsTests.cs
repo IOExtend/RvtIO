@@ -131,6 +131,60 @@ public class OwnUnitOptionsTests
     [Fact]
     public void WrongSuppliedOwnerCountsButDoesNotAcquireSettings()
     { var state = new ParsingState(); Record(state, Block(Map([Option(Length)])), 88); Assert.Null(state.OwnUnitOptions[88].Options); }
+    /// <summary>A file with its own schema read in the Revit 2022 layout: the wide read records the units element from the file's
+    /// block, and the walk of the rewritten streams then meets the copy of that block. An agreeing copy is the same element.</summary>
+    [Fact]
+    public void RewrittenCopyOfTheWideReadIsTheSameBlockNotASecond()
+    {
+        var state = new ParsingState(); byte[] data = Block(Map([Option(Length)]));
+        var wide = Read(data)! with { UnitsStart = 0, UnitsEnd = 0 };
+        state.OwnUnitOptions[77] = (1, wide); state.WideUnitsElemAwaitingCopy = 77; state.OwnDocumentUnitsElemId = 77;
+        // Another owner's block counts as usual and leaves the copy awaited.
+        Record(state, Block(Map([Option(Length)]), owner: 88), 88);
+        Assert.Equal(77u, state.WideUnitsElemAwaitingCopy); Assert.NotNull(state.OwnUnitOptions[88].Options);
+        Record(state, data);
+        Assert.Equal(1, state.OwnUnitOptions[77].BlockCount); Assert.Same(wide, state.OwnDocumentUnitOptions);
+        Assert.Null(state.WideUnitsElemAwaitingCopy);
+        // A further block of the owner is a second block.
+        Record(state, data);
+        Assert.Equal(2, state.OwnUnitOptions[77].BlockCount); Assert.Null(state.OwnDocumentUnitOptions);
+    }
+    [Theory]
+    [InlineData("unit")]
+    [InlineData("family")]
+    [InlineData("document")]
+    [InlineData("malformed")]
+    public void RewrittenCopyThatReadsDifferentlyRevokesTheWideRead(string difference)
+    {
+        var state = new ParsingState(); byte[] data = Block(Map([Option(Length)]));
+        byte[] copy = difference switch
+        {
+            "unit" => Block(Map([Option(Length, "opaque:feet-1.0.0")])),
+            "family" => Block(Map([Option(Length)]), family: 321),
+            "document" => Block(Map([Option(Length)]), document: 7),
+            _ => data.ToArray(),
+        };
+        if (difference == "malformed") copy[^1] ^= 1;
+        state.OwnUnitOptions[77] = (1, Read(data)! with { UnitsStart = 0, UnitsEnd = 0 }); state.WideUnitsElemAwaitingCopy = 77;
+        Record(state, copy);
+        Assert.Equal(2, state.OwnUnitOptions[77].BlockCount); Assert.Null(state.OwnUnitOptions[77].Options);
+        Assert.Null(state.WideUnitsElemAwaitingCopy);
+    }
+    /// <summary>The structural sample saved by a later release keeps, in the Revit 2022 layout, the units element of the read of its
+    /// own schema: the rewritten copy of the block reads the same, so the values are formatted (the format settings are built).</summary>
+    [SkippableTheory]
+    [InlineData("2024")]
+    [InlineData("2026")]
+    public void LaterReleaseReadInTheRevit2022LayoutKeepsItsOwnUnitsElement(string release)
+    {
+        string path = TestFiles.FindRelative(Path.Combine(release, "rstbasicsampleproject.rvt"));
+        var own = new RvtFileReader(new RvtReaderOptions()); var ownInfo = own.Read(path);
+        var rewritten = new RvtFileReader(new RvtReaderOptions { R22Layout = true }); var info = rewritten.Read(path);
+        var expected = Assert.IsType<TfBlockDeserializer.UnitsElemOptions>(own.LastParsingState!.OwnDocumentUnitOptions);
+        var actual = Assert.IsType<TfBlockDeserializer.UnitsElemOptions>(rewritten.LastParsingState!.OwnDocumentUnitOptions);
+        Assert.True(RvtFileReader.SameUnitOptions(expected, actual));
+        Assert.NotNull(ownInfo.SerializedFormatSettings); Assert.NotNull(info.SerializedFormatSettings);
+    }
     private static TfBlockDeserializer.UnitsElemOptions? Read(byte[] data) => TfBlockDeserializer.ExtractOwnUnitOptions(data, 0, (uint)data.Length - 16, 4029);
     private static void Record(ParsingState state, byte[] data, uint owner = 77) => RvtFileReader.RecordOwnUnitOptions(state, data, 0, (uint)data.Length - 16, 4029, owner);
     private static byte[] Option(string spec, string unit = Millimetres, string symbol = "", double accuracy = 1, int rounding = 0, byte[]? flags = null)

@@ -210,6 +210,41 @@ API between minor releases.
   measures along, when the line is older than the connector or text, not only at a plane: what is younger than the line
   cannot hold the place of the line. A dimension to the end of a line, along a line, or to a line younger than what it
   places is refused as before, and so is one to a plane that does not face along the dimension or to a face of a host.
+- Print the title block labels that show several parameters, such as a project name over its address, with each
+  parameter in its saved order, prefix, suffix, spaces and line break. Only the first parameter printed before. A
+  parameter without a value is left out with its prefix and suffix. The line break saved with a parameter starts a new
+  line only when both that parameter and the one before it print; this rule was not compared with Revit.
+  Title block labels also print the text a sheet or the project information stores for parameters that printed nothing
+  before: Designed By, Approved By, Sheet Issue Date, Project Address, Project Status, Author, Building Name,
+  Organization Name and Description, and project or shared text parameters. Numbers, lengths, yes/no values and the
+  current revision fields of a sheet are still left out: they need Revit's formatting or the revisions of the clouds
+  on the sheet.
+- Print the parts of ducts, pipes, their fittings, accessories and air terminals that another of them hides as hidden
+  lines in a section or elevation of a mechanical, electrical or plumbing discipline that shows hidden lines, in the
+  Hidden Line style or Shaded with edges, with the line style of Mechanical Settings (Hidden Line), as Revit does. They
+  were left out. The reader takes these settings
+  from the file (`MEPHiddenLineSettingsElem`). Where anything else hides such a part, it stays hidden. Where such a
+  part passes from sight behind the outline of another duct or pipe, the hidden line stops the inside gap of the
+  settings short of that outline and the visible line the outside gap, as Revit does. The end face a section cuts
+  through a duct hides what is behind it without a hidden line, as Revit does. In a Medium or Fine section the rise
+  or drop symbol of a duct seen end on behind an air terminal or another duct or pipe is a hidden line too; it was
+  left out. The hidden facet edges of round bodies, the single-line gap and hidden lines in plans, other than under
+  the rise or drop symbol of a shaded Coarse plan, are not drawn yet.
+- Print the pipes, pipe fittings and flexible ducts of a Fine Hidden Line mechanical or electrical section by their
+  silhouettes, as Revit does, with the parts that a duct or pipe in front hides as hidden lines. Only their centre
+  lines were drawn: the file saves their round surfaces as patches without a mesh, and these were left out.
+- Print the rise or drop symbol of an upright duct on a Coarse mechanical plan: the outline of its top face with the
+  slash, backslash or cross of its system type, in the pen and line pattern of the Rise / Drop subcategory of ducts
+  where the cut plane passes through it and of the Drop subcategory where it lies wholly under or over the cut plane.
+  It was left out. In a plan saved with the Shading style and ambient light alone, the top face is filled with the grey
+  of a face with no material, and the parts of lower duct and pipe traces under it are hidden, drawn in the hidden-line
+  style of Mechanical Settings without gaps where the view shows hidden lines, as Revit does. Mechanical equipment in
+  such a plan takes the same grey instead of a darker one. A top that has a material still hides those parts but is
+  not filled yet, and the top in other plan styles is not filled or opaque yet.
+- Print spot coordinates on plans: the symbol of their type at the end of the shoulder, the leader with its filled
+  arrowhead, and the north and east values Revit saved, each after its indicator. They were left out. A spot
+  coordinate whose shoulder runs to the left, or whose text shows an elevation, lies below the shoulder or turns with
+  the leader, is still left out.
 - The types of a family compute an arc of an extrusion or revolution profile that turns no whole quarters, such as a
   chamfer or a segment of a circle cut by lines. An end the sketch holds at its angle stays at that angle from the
   centre. Any other end is where the circle meets the line or plane that holds it, on the side of the centre where the
@@ -332,9 +367,20 @@ API between minor releases.
 - Print the "UP" label of a stair that was dragged from its default place in a plan, at the saved position; it was
   left out before.
 - Hide the floor pattern under the cut flight of a stair with stringers that turns higher up, as for a straight stair.
+- Print on a sheet the outline of a footprint roof that stands above the view range of a floor plan, dashed in the
+  Overhead line style, as Revit does; it printed nothing before. The roof must be of a basic roof type and its sketch must
+  have a slope arrow and no line that defines the slope. A roof with a line that defines the slope, a roof of the sloped
+  glazing type, a roof without a slope arrow, a ceiling plan and a view that hides roofs print as before. The roof without a
+  slope arrow was not compared with Revit. The sketch lines of a roof are read from Revit 2022 files so far; the files of
+  the other versions that were tried print as before.
 
 ### Changed
 
+- A file with several partition streams has each stream read and inflated once. The census that finds the current copy
+  of an element several streams hold was a walk of its own over every stream before the streams were cut; it is now
+  taken from the cut streams, and the copies that are not current are removed after it. The chunks, records and routes
+  are the same. On a synthetic file of three partitions (74 MB stored, 135 MB inflated) the partition step took about
+  half the time, allocated about a third less and had a lower peak working set.
 - A material that a parameter gives a combination of forms no longer refuses the types of a family when only the voids
   of the combination do not take it: a void shows no material, and the faces it cuts are of the solid they cut. A
   visibility is still taken only when every member takes it too.
@@ -355,6 +401,55 @@ API between minor releases.
   notches. Such loops are cut again with their points rounded, which only chooses the triangles, so two reads of one
   loop give the same ones. The families whose type shapes changed were compared with their types exported from
   Revit 2022.
+- Ink the seam between coplanar faces of two categories in elevations and sections, as Revit does. The seam was taken
+  for a triangulation diagonal and left out. On the rac_advanced sheet A2, the section through the main stair now
+  shows the jamb of the upper floor opening against the shaft walls, and on the rst_basic sheet S206 a stair section
+  shows the seams between the stair and its stringers. A sweep along its host still leaves no seam: a slab edge on its
+  floor, and, not compared with Revit, a slab edge on a foundation slab, a wall sweep on its wall and a fascia, gutter
+  or soffit on its roof.
+- Print a shaded 3D view with the saved Parts Visibility of the view. A view that shows parts only draws the parts in
+  place of the elements they divide, and a part divided again gives way to its own parts; a view that shows the
+  originals leaves the parts out, and an excluded part never prints. A view that shows parts only but hides the Parts
+  category draws the originals, as Revit does on the rst_basic sheet S202. Before, every element and every part
+  printed together, so the coplanar faces hid most of the joints. On the rst_basic sheet S001 the retaining wall of
+  the Structure (Complete) view now shows its seven panels with their joints; line-ink recall against Revit's PDF,
+  measured at 400 dpi, rose from 0.978 to 0.983 and precision stays 0.967. The divided elements and parts are the
+  ones the file's part makers name (`PartMaker.m_dividedElementIds`); where the reader has no geometry for a part,
+  as in the Revit 2024 and 2026 rst_basic, a view that shows parts prints the original elements and leaves the parts
+  out. The view's `VIEW_PARTS_VISIBILITY`
+  parameter is now read from the file (`DBView.m_partsVisibility`); before it always read 1 (Show Original). Plans,
+  elevations and sections do not follow the setting yet.
+- Print only the end segments of a plan grid whose type sets Center Segment to None, each for the length that the
+  view keeps for it, as Revit does. The whole grid printed before, as a dashed line across the plan. On the
+  rac_advanced sheet A1, grids 5 and 6 no longer cross the courtyard. Line-ink precision against Revit's PDF, measured
+  at 400 dpi so that Revit's repeated strokes do not count, rose from 0.994 to 0.998; the 100 dpi score of
+  `tools/parity/score.py` reads these thin dashes as too light and does not change. Grids of a Custom center segment,
+  grids that the crop trims and grids without a usable end segment length still print continuous.
+- Lay out schedules and revision tables saved in regular Arial the same way under Liberation Sans and Arimo as under
+  Arial. Without Arial, a header that does not fit its column overran it on one line, and the rows used the generic
+  pitch. Header texts now wrap inside their columns, a word longer than its column breaks between letters
+  ("Manufactur", "er"), and the rows keep Revit's 23-pixel pitch. On rme_advanced M701 line-ink recall against
+  Revit's PDF rose from 0.854 to 0.999 and precision from 0.857 to 0.998 on Linux; no other of the 26 sample sheets
+  lost.
+- Print texts saved in Courier New, Arial Narrow or in an italic or bold Arial face with a free font of the same
+  widths when the named font is missing, as on most Linux machines: Liberation Mono or Cousine for Courier New,
+  Liberation Sans Narrow for Arial Narrow, Liberation Sans or Arimo for Arial. These texts fell back to the regular
+  sheet font before. Liberation Mono and Cousine take the cap height of Courier New, so a Courier New text keeps
+  Revit's size. On the seven rst_advanced graphical column schedules, whose titles are Courier New Bold Italic,
+  line-ink recall against Revit's PDFs rose by 0.006 to 0.017 on Linux. A few other sample sheets change slightly
+  where they set a text in italic Arial or in a half-point size of Arial. Arial Black has no free substitute and
+  still prints in the sheet font.
+- Include `THIRD-PARTY-NOTICES.md` in both CLI release archives. In 0.8.0, both shipped Bouncy Castle without
+  the notice. The release packer now rejects any binary archive missing it. The notice includes the Bouncy Castle
+  license and lists NwcIO.
+- Print text at Revit's size where Liberation Sans or Arimo stands in for Arial (Linux): their own cap height made every
+  title block and annotation text about 4% larger and wider than Revit's. They now use the cap height of Arial when a
+  stored cap height becomes a font size.
+- Draw a family of a category Revit never cuts whole in a Fine section of an electrical view with shading and edges,
+  as the reference does, such as a rooftop fan the section passes through: its near side was cut away, which showed
+  the inside of the fan. Its outline is now drawn around all of it, and the facets of its round faces join without
+  lines except where the round turns away from the view, also where the file winds one half of a round the other way
+  round.
 - Keep a section, elevation or 3D view of a sheet from erasing the view it reaches onto, such as a column detail over
   an uncropped plan. The white with which it hides its own lines removed parts of the earlier view. Such a view is now
   written as a transparency group that darkens the page, while its cut regions, solid fills and text backgrounds still
@@ -390,6 +485,21 @@ API between minor releases.
   is in front of the cutting plane, also when the plane passes through it. Such a run kept its line before.
 - In a Fine structural plan that shows hidden lines, count a framing member that runs on under a wall past the edge of
   the floor as covered, and centre the dash pattern on each edge of its outline.
+- Keep the unit format settings of a file with its own class schema (Revit 2021 and 2023 to 2027) read in the Revit
+  2022 layout (`RvtReaderOptions.R22Layout`, which the IFC export and `--r22-layout` use), as its own-schema read keeps
+  them. The walk of the rewritten streams counted the units element a second time, which voided it: the compact JSON
+  left out every value that needs formatting, structural columns had no Column Location Mark
+  (`COLUMN_LOCATION_MARK`), and a sheet printed no spot coordinates. The rewritten copy now counts as the same element
+  when it reads the same as the block of the file; a copy that reads differently, or a further block, still voids it.
+  Measured on eight public sample projects saved by Revit 2021 and 2023 to 2027: their compact and full JSON read
+  without the Revit 2022 layout are unchanged; with `--r22-layout` the compact JSON of each gains the values it left
+  out, every one equal to the value of the read without it; the IFC and the full JSON with `--r22-layout` of six gain
+  the Column Location Mark of their structural columns (the scene gains it too), which in the three projects that also
+  have a Revit 2022 save is the mark of that save for every column.
+- Read the spot coordinates of a file with 64-bit element ids (Revit 2023 to 2027): their point, their values and
+  whether their type formats lengths with the project units. A sheet of such a file read in the Revit 2022 layout now
+  prints them, as for a Revit 2022 file. The filled faces of a symbol that Revit 2026 saves without the fill flag of
+  the earlier releases are still left out.
 
 ## [0.8.0] - 2026-12-09
 

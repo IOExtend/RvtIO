@@ -28,7 +28,7 @@ internal static class RecordRouting
         /// <summary>SHA-256 over all items (the three channels in file order) of one element in one partition stream.</summary>
         internal Dictionary<(ulong Owner, int Partition), byte[]> Digests { get; } = [];
         /// <summary>Stored length of each partition stream: the reader decompresses the longest first.</summary>
-        internal Dictionary<int, int> StreamLengths { get; } = [];
+        internal Dictionary<int, long> StreamLengths { get; } = [];
         internal List<Item> Items { get; } = [];
         internal Dictionary<int, List<int>> SegmentLengths { get; } = [];
         internal int KeyedRecords { get; set; }
@@ -75,13 +75,60 @@ internal static class RecordRouting
         census.StreamLengths[partition] = raw.Length;
         census.SegmentLengths[partition] = lengths;
         census.KeyedRecords += keyed;
-        foreach (var (owner, offset, length) in holders)
+        foreach (var (owner, offset, length) in holders) AddItem(census, partition, owner, offset, length);
+        return true;
+    }
+
+    /// <summary>The census of partition streams the reader has already cut by their framing (<see cref="PartitionFraming.Framed"/>,
+    /// with <see cref="PartitionFraming.Framed.KeyedRecordCount"/> counted), so no stream is read or inflated a second time. It holds
+    /// what <see cref="Collect"/> gives for the same streams, except that digests are taken only of the elements several partitions
+    /// hold, the only ones <see cref="Current"/> compares. False, with the census untouched, when a stream has no framing, no
+    /// partition number, a number another stream has too, or another id width.</summary>
+    internal static bool TryCollectFramed(Census census, IReadOnlyList<PartitionFraming.Framed?> frames, IReadOnlyList<long> streamLengths)
+    {
+        if (frames.Count != streamLengths.Count) return false;
+        var partitions = new HashSet<int>();
+        foreach (var frame in frames)
+            if (frame?.Partition is not int partition || frame.IdWidth != census.IdWidth || !partitions.Add(partition)) return false;
+
+        for (int index = 0; index < frames.Count; index++)
         {
-            census.Items.Add(new Item(partition, owner, offset, length));
-            if (!census.Holders.TryGetValue(owner, out var list)) census.Holders[owner] = list = [];
-            if (!list.Contains(partition)) list.Add(partition);
+            var frame = frames[index]!;
+            int partition = frame.Partition!.Value;
+            census.StreamLengths[partition] = streamLengths[index];
+            census.SegmentLengths[partition] = [.. frame.Segments.Select(segment => segment.Length)];
+            census.KeyedRecords += frame.KeyedRecordCount;
+            foreach (var item in frame.Items) AddItem(census, partition, item.Owner, item.Offset, item.Length);
+        }
+
+        foreach (var frame in frames)
+        {
+            var hashers = new Dictionary<ulong, System.Security.Cryptography.IncrementalHash>();
+            try
+            {
+                foreach (var item in frame!.Items)
+                {
+                    if (census.Holders[item.Owner].Count < 2) continue;
+                    if (!hashers.TryGetValue(item.Owner, out var hasher))
+                        hashers[item.Owner] = hasher = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+                    var (data, start, _) = frame.Bytes(item);
+                    hasher.AppendData(data, start, item.Length);
+                }
+                foreach (var (owner, hasher) in hashers) census.Digests[(owner, frame.Partition!.Value)] = hasher.GetHashAndReset();
+            }
+            finally
+            {
+                foreach (var hasher in hashers.Values) hasher.Dispose();
+            }
         }
         return true;
+    }
+
+    private static void AddItem(Census census, int partition, ulong owner, long offset, int length)
+    {
+        census.Items.Add(new Item(partition, owner, offset, length));
+        if (!census.Holders.TryGetValue(owner, out var list)) census.Holders[owner] = list = [];
+        if (!list.Contains(partition)) list.Add(partition);
     }
 
     /// <summary>The partition whose copy of every repeated element is current (elements held by one partition are absent).</summary>
@@ -156,6 +203,7 @@ internal static class RecordRouting
             FamilyEntityCandidates = [.. framed.FamilyEntityCandidates.Select(candidate =>
                 candidate with { Item = candidate.Item with { Offset = Moved(candidate.Item.Offset) } })],
             FamilyKeys = framed.FamilyKeys,
+            KeyedRecordCount = framed.KeyedRecordCount,
             FamilyAnnotationItems = framed.FamilyAnnotationItems?.Select(entry =>
                 (entry.Key, Item: entry.Item with { Offset = Moved(entry.Item.Offset) })).ToList(),
         };
