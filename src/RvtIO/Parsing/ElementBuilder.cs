@@ -3954,6 +3954,7 @@ internal static partial class ElementBuilder
             e.NativeCellClasses = np.CellClasses;
             e.NativeTailWalkComplete = np.TailWalkComplete;
             e.ExtensibleStorage = np.ExtensibleStorage;
+            if (np.PartDividedElementIds is { } dividedByMaker) e.PartDividedElementIds = dividedByMaker.ToArray();
             if (np.NamedParams.Count > 0)
                 e.NativeNamedParameters = np.NamedParams.Where(named => named.ParamId < 0).Select(named => (named.ParamId, named.Instance)).ToArray();
             // the two element-base keys are only kept for family instances (they exist in every

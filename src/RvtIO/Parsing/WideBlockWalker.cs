@@ -551,6 +551,8 @@ internal sealed partial class WideBlockWalker
         }
     }
 
+    private long IdAt(byte[] data, int offset) => _idWidth == 8 ? BitConverter.ToInt64(data, offset) : BitConverter.ToInt32(data, offset);
+
     private void ReadReference(Context c, SchemaClass declaring, SchemaField f, string? key, int depth, Dictionary<string, object?>? record)
     {
         var walk = c.Walk;
@@ -610,7 +612,7 @@ internal sealed partial class WideBlockWalker
             {
                 // ElementId: Identifier.m_id (4 bytes) or Identifier.m_id64 (8 bytes)
                 int p = Take(c, _idWidth);
-                long id = _idWidth == 8 ? BitConverter.ToInt64(c.D, p) : BitConverter.ToInt32(c.D, p);
+                long id = IdAt(c.D, p);
                 if (record is EntityFields) { record[f.Name] = ExactEntityInteger(id); return; }
                 if (_ids != null) id = _ids.Key(id);
                 if (key != null) walk.Captures.Add(new(key, CaptureKind.Integer, id, 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name, p, IsElementId: true));
@@ -637,6 +639,12 @@ internal sealed partial class WideBlockWalker
                 for (int i = 0; i < 3; i++)
                     walk.Captures.Add(new(key + "@" + i, CaptureKind.Real, 0, BitConverter.ToDouble(c.D, structAt + 8 * i), null, c.AtRoot && depth == 0,
                         c.QueueIndex, declaring.Name, f.Name));
+            // a keyed LinkElementId (an item of PartMaker.m_dividedElementIds) is captured as the element of this document it
+            // names: (element or link instance id, linked element id), skipped when a linked element follows
+            if (key != null && _classes[reference].Name == "RoomBoundingItem" && c.Pos - structAt == 2 * _idWidth
+                && IdAt(c.D, structAt + _idWidth) == -1 && IdAt(c.D, structAt) is > 0 and var host)
+                walk.Captures.Add(new(key, CaptureKind.Integer, _ids?.Key(host) ?? host, 0, null, c.AtRoot && depth == 0,
+                    c.QueueIndex, declaring.Name, f.Name));
             // a keyed ForgeTypeId field (ParamDef.m_groupTypeId, m_typeId) is captured as the text of its single string
             if (key != null && _classes[reference].Name == "ForgeTypeId" && walk.Records is [.., (var recordClass, _, var forge)] && recordClass == reference
                 && forge.GetValueOrDefault("m_typeId") is string forgeText)

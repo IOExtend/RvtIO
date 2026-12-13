@@ -476,6 +476,17 @@ use the saved centre lines and projection pen. The centre lines are depth-tested
 through transparent surfaces. Realistic appearance textures, other graphics overrides, per-position
 presentation and solid or unobscured reinforcement still need separate handling.
 
+The view's Parts Visibility decides between parts and the elements they divide. Show Parts draws the parts and leaves
+out each element they divide; a part that was divided again is left out for its own parts, so the joints between the
+last parts print as edges, as in Revit. Show Original leaves the parts out, Show Both draws both, and a part that is
+excluded never prints. A view that shows parts but hides the Parts category draws the original elements, as Revit does.
+The elements that were divided, and the parts that were divided again, are the ones the file's part makers name
+(`PartMaker.m_dividedElementIds`; an element of a linked model is not one of this file's). In rst_basic they are the
+four divided `CL_W1` walls and four of their parts. The reader does not recover the geometry of parts in every release:
+it does for the Revit 2022 rst_basic, not for its 2024 and 2026 copies. Where one of the file's parts has no geometry
+(excluded parts and parts divided again aside), a Show Parts view prints the original elements and leaves the parts
+out. Plans, elevations and sections do not follow the setting yet.
+
 A Shaded 3D view with a saved section box and a sun that follows the camera prints with its saved light. The file
 keeps the lighting of every 3D view in its graphic display (`ViewDisplayLighting`: ambient, sunlight and shadow
 intensities and the id of the sun setting; `ViewDisplayShadows`: cast shadows) and the sun itself in a
