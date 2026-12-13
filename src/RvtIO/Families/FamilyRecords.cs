@@ -149,7 +149,11 @@ internal sealed record FamilyBlendRecord(int TopSketchId, bool BottomInward, boo
 /// (null when nothing), the closed loops of lines and arcs that are its profile (each curve a sketch line, with the way it is
 /// run) and the sketch line it turns about.</summary>
 internal sealed record FamilyRevolutionRecord(int Id, int SketchId, double StartAngle, double EndAngle, double[] PlaneOrigin,
-    double[] PlaneNormal, FamilyReference? PlaneHost, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, int AxisLineId);
+    double[] PlaneNormal, FamilyReference? PlaneHost, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops, int AxisLineId)
+{
+    /// <summary>The edges that are circles about the axis, by their tags: each is turned by an end of the sketch line named.</summary>
+    public IReadOnlyDictionary<int, int>? CircleEdges { get; init; }
+}
 
 /// <summary>The side face of a sweep that a profile curve makes along a curve of the path: the sketch lines of the two.</summary>
 internal readonly record struct FamilySideFace(int ProfileLine, int PathLine);

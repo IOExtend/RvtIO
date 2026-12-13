@@ -55,6 +55,8 @@ public class FamilyRevolutionTests
         var loop = Assert.Single(revolution.Loops);
         Assert.Equal([2815, 2816, 2817], loop.Select(curve => curve.LineId));
         Assert.All(loop, curve => Assert.False(curve.Reversed));
+        // The base is the one circle: the corner of the axis and the apex turn none.
+        Assert.Equal([2815], revolution.CircleEdges!.Values);
         Assert.Empty(records.UnsupportedContent);
     }
 
@@ -173,6 +175,130 @@ public class FamilyRevolutionTests
         Assert.Equal((bottom + top + Math.Sqrt(bottom * top)) * 4 / 3, Volume(Faces(model, Solved(model, 3, 4, 1.5))), 1e-9);
     }
 
+    // The radius of the cylinder, 1, measured from the centre plane to a rim: the circle that the start of the curve 43 turns
+    // at the top, or the end of the curve 41 at the bottom, which the edge tag 28 names, at the point of the profile the file
+    // keeps.
+    [Theory]
+    [InlineData(43)]
+    [InlineData(41)]
+    public void ADimensionToACircleOfARevolutionHoldsItsRadius(int curve)
+    {
+        var model = Model(Rimmed(curve: curve));
+
+        Assert.Equal(Polygon(1) * 2, Volume(Faces(model, Stored(model))), 1e-9);
+        Assert.Equal(Polygon(3) * 2, Volume(Faces(model, Solved(model, 3, 2))), 1e-9);
+    }
+
+    // Only a whole turn was seen dimensioned to such a circle.
+    [Fact]
+    public void ADimensionToACircleOfAPartTurnIsRefused()
+    {
+        var rimmed = Rimmed();
+
+        var (model, refusal) = FamilyModelBuilder.Build(rimmed with
+        {
+            Revolutions = [rimmed.Revolutions![0] with { EndAngle = Math.PI }],
+        });
+
+        Assert.Null(model);
+        Assert.Equal("unrecognized-reference", refusal!.Code);
+        Assert.Contains("reference of 20 to tag 28 of element 50", refusal.Detail);
+    }
+
+    // Only a tag of a circle, its sub tag 0, a point at an end of its curve on the side of the profile and a dimension in the
+    // plane of the sketch say what is measured.
+    [Theory]
+    [InlineData(29, 0, 1, 0)]
+    [InlineData(28, -1, 1, 0)]
+    [InlineData(28, 0, -1, 0)]
+    [InlineData(28, 0, 1, 1)]
+    public void ADimensionToAnythingElseOfARevolutionIsRefused(int tag, int sub, int side, int axis)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Rimmed(tag, sub, side, axis));
+
+        Assert.Null(model);
+        Assert.Equal("unrecognized-reference", refusal!.Code);
+        Assert.Contains($"reference of 20 to tag {tag} of element 50", refusal.Detail);
+    }
+
+    private static FamilyRecords Rimmed(int tag = 28, int sub = 0, int side = 1, int axis = 0, int curve = 43)
+    {
+        var cylinder = SyntheticRevolution.Cylinder();
+        return cylinder with
+        {
+            Planes = [.. cylinder.Planes.Where(plane => plane.ElementId != 2)],
+            Dimensions =
+            [
+                .. cylinder.Dimensions.Where(dimension => dimension.Id is not (20 or 34)),
+                SyntheticFamily.Linear(20, axis, 8, [(axis == 0 ? 1 : 3, 0, -1), (50, tag, sub)], [0], [Radius], [1]) with
+                {
+                    RefPoints = [[0, 0, 1], [side, 0, curve == 41 ? 0 : 2]],
+                },
+            ],
+            Revolutions = [SyntheticRevolution.Turn() with { CircleEdges = new Dictionary<int, int> { [28] = curve } }],
+        };
+    }
+
+    // A circle that relations hold, weakly too, stays held by them: the ends slide along it.
+    [Fact]
+    public void TheEndsOfAnArcWhoseCircleWeakRelationsHoldSlideAlongIt()
+    {
+        var bevelled = SyntheticRevolution.Bevelled();
+        // An unlabelled, unlocked radius holds only what nothing else does.
+        var model = Model(bevelled with { RadialDimensions = [bevelled.RadialDimensions![0] with { ParameterId = -1 }] });
+
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 2.2, [Height] = 2 });
+
+        Assert.Null(solution.Refusal);
+        var corners = Assert.Single(model.Revolutions).Loops[0];
+        Assert.Equal(Math.Sqrt(1.41), solution.Positions![corners[2].Z], 1e-12);
+        Assert.Equal(1.5, solution.Positions[corners[3].X], 1e-12);
+    }
+    // The top edge of a cylinder of radius 2 and height 2 rounded by an arc about (1, 1), of no whole quarters, that no dimension
+    // of its own and no held angle holds. Each end is held half a foot off the side or the top, so both move alike with them:
+    // Revit keeps such an arc as it is drawn.
+    [Fact]
+    public void AnArcThatNothingHoldsKeepsItsShapeAndGoesWithItsEnds()
+    {
+        var model = Model(Loose(endOfTop: 2));
+        var positions = Solved(model, 3, 4);
+        var arc = Assert.IsType<FamilyArcSegment>(Assert.Single(Assert.Single(model.Revolutions).Arcs!)[2]);
+
+        // In the plane of the sketch the first direction of an arc is the height and the second the distance from the axis.
+        Assert.Equal(3, positions[arc.CenterU], 1e-9);
+        Assert.Equal(2, positions[arc.CenterV], 1e-9);
+        Assert.Equal(Math.Sqrt(1.25), positions[arc.Radius], 1e-9);
+    }
+
+    // The end on the top held from the axis instead stays where it is when the radius grows: no circle of the drawn one's size
+    // goes with both ends, and what Revit does then is not known.
+    [Fact]
+    public void AnArcThatNothingHoldsWhoseEndsMoveApartIsRefused()
+    {
+        var model = Model(Loose(endOfTop: 1));
+
+        var refusal = FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 3, [Height] = 2 }).Refusal;
+
+        Assert.Equal("inconsistent", refusal?.Code);
+    }
+
+    private static FamilyRecords Loose(int endOfTop)
+    {
+        var rounded = SyntheticRevolution.Rounded(heldEnds: 0);
+        var arc = new FamilyArc([1, 0, 1], [1, 0, 0], [0, 0, 1], Math.Sqrt(1.25), Math.Atan2(0.5, 1), Math.Atan2(1, 0.5));
+        return rounded with
+        {
+            Lines = [.. rounded.Lines.Select(line => line.Id == 43 ? line with { Arc = arc } : line)],
+            Constraints = [.. rounded.Constraints.Where(constraint => constraint.ClassName != "VarSketchArcEndAngleConstrObj")],
+            Dimensions =
+            [
+                .. rounded.Dimensions,
+                SyntheticFamily.Linear(38, 2, 8, [(43, 0, 0), (5, 0, -1)], [1], [-1], [0.5]),
+                SyntheticFamily.Linear(39, 0, 8, [(endOfTop, 0, -1), (43, 0, 1)], [1], [-1], [endOfTop == 2 ? 0.5 : 1.5]),
+            ],
+            RadialDimensions = [],
+        };
+    }
     [Fact]
     public void ARevolutionWithoutItsSketchPlaneInTheWayOfItsAxisIsRefused()
     {

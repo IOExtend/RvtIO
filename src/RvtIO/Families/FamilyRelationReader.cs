@@ -1270,7 +1270,29 @@ internal static class FamilyRelationReader
 
             var chains = Chains(profile, joints, $"profile of {key}");
             if (chains.Count == 0 || chains.Any(chain => !chain.Closed)) throw new Unread($"profile of {key}");
-            return new(key, sketch.Key, start, end, origin, normal, Host(sketch), [.. chains.Select(chain => chain.Curves)], axis.Id);
+            return new(key, sketch.Key, start, end, origin, normal, Host(sketch), [.. chains.Select(chain => chain.Curves)], axis.Id)
+            {
+                CircleEdges = CircleEdges(record, sketch),
+            };
+        }
+
+        // The edges [12, curve, 0] of the history of a revolution are the circles the ends of its profile curves turn. Only a
+        // dimension to one of them needs them: where the history does not read, there are none, and such a dimension refuses
+        // the family.
+        private Dictionary<int, int> CircleEdges(Record record, Record sketch)
+        {
+            var circles = new Dictionary<int, int>();
+            try
+            {
+                var line = Tagged(sketch);
+                foreach (var (tag, entry) in History(record, "GenSweepGStep").Edges)
+                    if (entry is [12, var curve, 0] && line(curve) is int id) circles.Add(tag, id);
+            }
+            catch (Unread)
+            {
+                return [];
+            }
+            return circles;
         }
 
         /// <summary>The curves in the order the joins of their ends run them, each chain closed or open at both its ends: from a

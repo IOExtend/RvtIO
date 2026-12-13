@@ -452,14 +452,34 @@ public class FamilyModelBuilderTests
         }, "unrecognized-reference", id.ToString());
     }
 
+    // Revit marks an unlocked alignment as not locked, and what it holds is not known: both its sides stay where the file has
+    // them. The alignment 30 is of the front, which the locked depth holds and no width moves.
     [Fact]
-    public void AnUnlockedAlignmentRefuses()
+    public void AnUnlockedAlignmentWhoseSidesNoTypeMovesIsRead()
+    {
+        var (corners, _, _) = Shape(Unlocked(30), width: 4);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+    }
+
+    // The alignment 31 is of the right side, on the plane the width moves: a type that moves either side is refused.
+    [Fact]
+    public void ATypeThatMovesASideOfAnUnlockedAlignmentIsRefused()
+    {
+        var records = Unlocked(31);
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, width: 4).Refusal;
+        Assert.Equal(("unverified-anchor", "31"), (refusal?.Code, refusal?.Detail));
+    }
+
+    private static FamilyRecords Unlocked(int alignment)
     {
         var leaf = SyntheticFamily.Leaf();
-        AssertRefused(leaf with
+        return leaf with
         {
-            Dimensions = leaf.Dimensions.Select(d => d.Id == 30 ? d with { SegmentFlags = [0] } : d).ToList(),
-        }, "unrecognized-reference", "30");
+            Dimensions = leaf.Dimensions.Select(d => d.Id == alignment ? d with { SegmentFlags = [0] } : d).ToList(),
+        };
     }
 
     // An equality whose segments are all locked at one length holds each at it, whether the padlock locks the chain or each of its

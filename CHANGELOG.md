@@ -8,6 +8,15 @@ API between minor releases.
 
 ### Added
 
+- The types of a family with a labelled dimension to a circle of a revolution, with an unlocked alignment, or with an arc of a
+  profile that nothing places can now be computed. A dimension to the circle that an end of a profile curve turns about the axis
+  drives that end; only a whole turn, a dimension in the plane of the sketch and a point the file keeps at an end of the curve
+  are read, anything else is refused. An unlocked alignment relates nothing: both its sides stay where they are stored, and a
+  type that would move one is refused (`unverified-anchor`). An arc of any turn neither end of which the sketch holds at its
+  angle keeps its radius, and its centre keeps its place from both ends, only where the family is not determined without that;
+  elsewhere its ends slide along its circle as before. A type that moves the ends of such a kept arc apart is refused. The page
+  needs no change. The circle dimensions and the kept arcs were compared with types exported from Revit 2022; the rest was not
+  run against Revit.
 - A parameter of the host that every type gives a text (a key of a size table, say) now tells the types apart where it is an
   input of a plane or a profile held as saved: a type that gives the text the saved type does is computed as the saved type,
   any other type is refused with the detail of the held plane, whether or not it shows the form, as one that gives another number

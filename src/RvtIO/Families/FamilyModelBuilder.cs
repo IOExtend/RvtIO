@@ -116,6 +116,8 @@ internal static class FamilyModelBuilder
         // The ellipses of the profiles of revolutions, each of whole quarters on axes of its plane (see EllipseShape).
         private readonly HashSet<int> _ellipses = [];
         private readonly List<(int U, int V, int CentreU, int CentreV, int Radius, double? Angle, int Source)> _arcEnds = [];
+        // The arcs of any turn neither end of which the sketch holds at its angle (see KeepShapes).
+        private readonly List<(FamilySketchLine Line, int Axis)> _looseArcs = [];
 
         // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it.
         private readonly List<(List<int> Nodes, int Oldest)> _stays = [];
@@ -288,7 +290,8 @@ internal static class FamilyModelBuilder
                 .SelectMany(equation => equation.Terms.Select(term => Root(term.Node))).ToHashSet();
             var spaced = _equations.Where(equation => _spacings.Contains(equation.Source))
                 .SelectMany(equation => equation.Terms.Select(term => Root(term.Node))).ToHashSet();
-            foreach (int node in origins.Values.SelectMany(origin => origin).Select(Root)
+            // So does what a stay holds that no relation places: an unlocked alignment leaves its sides where they are.
+            foreach (int node in origins.Values.SelectMany(origin => origin).Concat(_stays.SelectMany(stay => stay.Nodes)).Select(Root)
                          .Where(node => !related.Contains(node) && !spaced.Contains(node)))
                 _nodes[node].Anchored = true;
             // Two members of an array that something else places space it between them. Where fewer do, the first member and
@@ -323,6 +326,13 @@ internal static class FamilyModelBuilder
                 if (!_stays.Any(stay => stay.Oldest == array.Id && stay.Nodes.SequenceEqual(members))) _stays.Add((members, array.Id));
             }
             var model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
+            // Only a model that would not be determined keeps the shapes of its loose arcs: whatever the relations place
+            // without that, they place as before. It does not depend on the values.
+            if (_looseArcs.Count > 0 && Undetermined(KeepLooseEllipses(model)))
+            {
+                KeepShapes();
+                model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
+            }
             CheckUnheldEnds(model);
             return KeepLooseEllipses(model);
         }
@@ -1201,7 +1211,7 @@ internal static class FamilyModelBuilder
                 {
                     long flags = dimension.SegmentFlags[i];
                     bool labelled = dimension.ParameterIds[i] != -1;
-                    return dimension.IsAlignment ? !labelled && flags == FamilyRules.LockedSegmentFlag
+                    return dimension.IsAlignment ? !labelled && flags is FamilyRules.LockedSegmentFlag or FamilyRules.UnlockedSegmentFlag
                         : equality ? !labelled && (flags == FamilyRules.EqualSegmentFlag || dimension.IsLockedEquality)
                         : flags is FamilyRules.UnlockedSegmentFlag or FamilyRules.LockedSegmentFlag;
                 });
@@ -1309,6 +1319,7 @@ internal static class FamilyModelBuilder
             if (_extrusions.TryGetValue(id, out var extrusion)) return OnExtrusion(extrusion, reference, axis, source);
             if (_profilePlanes.TryGetValue(id, out var drawn)) return OnProfilePlane(drawn.Sweep, drawn.Plane, axis, source);
             if (_sweeps.TryGetValue(id, out var sweep)) return OnSweep(sweep, reference, axis, source);
+            if (_revolutions.TryGetValue(id, out var revolution)) return OnRevolution(revolution, reference, axis, source);
             if (_instances.TryGetValue(id, out var instance)) return OnInstance(instance, reference, axis, source);
             // A face of a combination is a face of one of its members, as the steps that added the members say.
             if (_combinations.TryGetValue(id, out var combination))
@@ -1481,6 +1492,28 @@ internal static class FamilyModelBuilder
                 default:
                     throw unknown;
             }
+        }
+
+        // A circle that an end of a profile curve turns about the axis. The point the file keeps for the reference is that end:
+        // along an axis of the plane of the sketch the circle is measured there, on the side of the profile.
+        private int OnRevolution(FamilyRevolutionRecord revolution, FamilyReference reference, int axis, int source)
+        {
+            var unknown = Unrecognized($"reference of {source} to tag {reference.GeometryTag} of element {revolution.Id}");
+            // Only a whole turn was seen dimensioned this way.
+            if (reference.SubTag != 0 || axis == AxisOf(revolution.PlaneNormal)
+                || Math.Abs(Math.Abs(revolution.EndAngle - revolution.StartAngle) - 2 * Math.PI) > Tolerance
+                || revolution.CircleEdges?.TryGetValue(reference.GeometryTag, out int id) != true || !_lines.TryGetValue(id, out var line)
+                || records.Dimensions.FirstOrDefault(dimension => dimension.Id == source) is not { RefPoints: { } points } measuring)
+                throw unknown;
+            int index = measuring.References.ToList().IndexOf(reference);
+            if (index < 0 || index >= points.Count) throw unknown;
+            bool At(double[] end) => Enumerable.Range(0, 3).All(c => Math.Abs(points[index][c] - end[c]) <= Tolerance);
+            return (At(line.Start), At(line.End)) switch
+            {
+                (true, false) => Slot(line, 0, axis),
+                (false, true) => Slot(line, 1, axis),
+                _ => throw unknown,
+            };
         }
 
         private int Cap(FamilyExtrusionRecord extrusion, bool end)
@@ -1713,6 +1746,34 @@ internal static class FamilyModelBuilder
             return node;
         }
 
+        // An arc no held angle holds keeps its radius, and its centre keeps its place from both ends: Revit 2022 moved such
+        // an arc with its ends in every type it was seen in. These yield to what does hold the circle; where the ends move
+        // apart they contradict each other and the type is refused.
+        private void KeepShapes()
+        {
+            foreach (var (line, axis) in _looseArcs)
+            {
+                int radius = Radius(line);
+                _equations.Add(new([(radius, 1)], null, 1, _nodes[Root(radius)].Stored, line.Id, true));
+                foreach (int component in new[] { (axis + 1) % 3, (axis + 2) % 3 })
+                {
+                    int centre = Centre(line, component);
+                    foreach (int end in new[] { 0, 1 })
+                    {
+                        int at = Slot(line, end, component);
+                        _equations.Add(new([(centre, 1), (at, -1)], null, 1, _nodes[Root(centre)].Stored - _nodes[Root(at)].Stored,
+                            line.Id, true));
+                    }
+                }
+            }
+        }
+
+        private static bool Undetermined(FamilyModel model)
+        {
+            var any = model.Equations.Select(equation => equation.ParameterId).OfType<long>().Distinct().ToDictionary(id => id, _ => 0.0);
+            return FamilySolver.Solve(model, any, structureOnly: true).Refusal?.Code == "underdetermined";
+        }
+
         // Each end of an arc is the centre plus the radius along the direction the end has from it.
         private void RelateArcs(Dictionary<int, int> axes, Dictionary<int, (int Axis, int Normal)> turns)
         {
@@ -1734,6 +1795,7 @@ internal static class FamilyModelBuilder
                     {
                         var (_, start, finish) = AnyTurn(line, axis);
                         var held = HeldEnds(line);
+                        if (!held[0] && !held[1]) _looseArcs.Add((line, axis));
                         foreach (var (end, angle) in new[] { (0, start), (1, finish) })
                         {
                             _arcEnds.Add((Slot(line, end, (axis + 1) % 3), Slot(line, end, (axis + 2) % 3), Centre(line, (axis + 1) % 3),
@@ -2521,6 +2583,13 @@ internal static class FamilyModelBuilder
             }
             for (int i = 0; i < segments; i++)
             {
+                // Revit 2022 marks an unlocked alignment as not locked, and no type of the families it was seen in moves either
+                // side, so what it holds is not known: both sides stay where they are, and a type that moves one is refused.
+                if (dimension.IsAlignment && dimension.SegmentFlags[i] == FamilyRules.UnlockedSegmentFlag)
+                {
+                    _stays.Add(([nodes[i], nodes[i + 1]], dimension.Id));
+                    continue;
+                }
                 (int, int)[] length = [(nodes[i + 1], 1), (nodes[i], -1)];
                 double value = dimension.IsAlignment ? 0
                     : (Stored(i + 1) < Stored(i) ? -1 : 1) * Math.Abs(dimension.SegmentValues[i]);
