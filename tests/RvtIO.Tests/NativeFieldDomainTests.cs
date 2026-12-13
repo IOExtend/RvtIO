@@ -41,6 +41,35 @@ public class NativeFieldDomainTests
     }
 
     [Fact]
+    public void SceneReadAppliesTheSameNativeValuesWithoutTheExportIndexes()
+    {
+        const int height = -1001300, fireRating = -1001206;
+        var state = new ParsingState();
+        var native = state.NativeParams[10] = new TfBlockDeserializer.NativeParams { CellClasses = [17, 42] };
+        native.Fields["m_extraHostIds@2"] = 17;
+        native.Fields["160:m_flags"] = 3;
+        native.Doubles.Add((height, 4.5));
+        native.NamedParams.Add(new(fireRating, "2 h", 0, 0, 0, false, false));
+        var document = new Element { Id = 10 };
+        var scene = new Element { Id = 10 };
+
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [document] }, state);
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [scene] }, state, sceneOnly: true);
+
+        Assert.Equal(document.ReadParameters.Select(p => (p.Id, p.StorageType, p.Value)),
+            scene.ReadParameters.Select(p => (p.Id, p.StorageType, p.Value)));
+        Assert.Equal(4.5, Value(scene, height));
+        Assert.Equal([height, fireRating], document.NativeStoredParameterIds);
+        Assert.Equal([17], document.ExtraHostIds);
+        Assert.NotNull(document.NativeListFields);
+        Assert.Null(scene.NativeParameterStoreIds);
+        Assert.Null(scene.NativeStoredParameterIds);
+        Assert.Null(scene.ExtraHostIds);
+        Assert.Null(scene.NativeListFields);
+        Assert.Null(scene.NativeCellClasses);
+    }
+
+    [Fact]
     public void NativeHostsKeepSeparateNumericallyOrderedListsWithSparseIndices()
     {
         var state = new ParsingState();

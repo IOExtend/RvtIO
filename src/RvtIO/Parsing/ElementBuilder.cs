@@ -559,7 +559,10 @@ internal static partial class ElementBuilder
         var sourceFaces = geometry.Faces;
         if (sourceFaces.Count < 2) return;
 
-        var faceByKey = new Dictionary<GeoFace, int>(ExactFaceComparer.Instance);
+        // Nested placements can repeat a small set of polygons many times. Bound the
+        // initial reservation, then let the dictionary grow with distinct faces only.
+        const int MaxInitialFaces = 65_536;
+        var faceByKey = new Dictionary<GeoFace, int>(Math.Min(sourceFaces.Count, MaxInitialFaces), ExactFaceComparer.Instance);
         var solids = geometry.BrepSolids;
         int[]? oldToNew = null;
         List<GeoFace>? uniqueFaces = null;
@@ -1066,8 +1069,18 @@ internal static partial class ElementBuilder
         int[]? oldToNew = null;
         bool[]? clippedFaces = null;
 
+        // A freshly placed list is already in the right order until clipping drops a face.
+        if (ownsSource) result.Faces = sourceFaces;
         void DropFace(int index)
         {
+            if (ReferenceEquals(result.Faces, sourceFaces))
+            {
+                // Allow one more survivor without doubling a nearly complete prefix.
+                uint capacity = System.Numerics.BitOperations.RoundUpToPowerOf2((uint)index + 1);
+                var kept = new List<GeoFace>((int)Math.Min(capacity, (uint)sourceFaces.Count - 1));
+                for (int previous = 0; previous < index; previous++) kept.Add(sourceFaces[previous]);
+                result.Faces = kept;
+            }
             if (!hasTopology || oldToNew != null) return;
             oldToNew = new int[sourceFaces.Count];
             for (int previous = 0; previous < index; previous++) oldToNew[previous] = previous + 1;
@@ -1117,7 +1130,7 @@ internal static partial class ElementBuilder
                 face.QuadratureArea = null;
                 // The corners a cut makes are on the box, not on the surface of the face.
                 if (faceChanged) { face.MeshArcs = null; face.Surface = null; }
-                result.Faces.Add(face);
+                if (!ReferenceEquals(result.Faces, sourceFaces)) result.Faces.Add(face);
             }
             else
             {
@@ -4345,7 +4358,8 @@ internal static partial class ElementBuilder
     private static readonly string[] NativeTypeAttributeFields = ["m_floorAttributesId", "m_roofAttributesId", "m_attrId"];
 
     internal static void ApplyNativeParams(RevitFileInfo info, ParsingState? state,
-        IReadOnlyDictionary<int, Element>? unique = null, bool deferZeroElementIds = false, NativeTableEffectsScratch? effectsScratch = null)
+        IReadOnlyDictionary<int, Element>? unique = null, bool deferZeroElementIds = false,
+        NativeTableEffectsScratch? effectsScratch = null, bool sceneOnly = false)
     {
         if (state == null
             || (state.NativeParams.Count == 0
@@ -4483,43 +4497,50 @@ internal static partial class ElementBuilder
                 e.SerializedWallFlipped = wallFlipped != 0;
             byId.Clear();
             foreach (var p in e.Parameters) byId.TryAdd(p.Id, p);
-            e.NativeParameterStoresComplete = np.RootParameterStoresComplete;
-            e.NativeCellListTag = np.Fields.TryGetValue("37:m_cellList", out int cellListTag) ? cellListTag : null;
-            e.NativeCellClasses = np.CellClasses is { } cellClasses ? sharedArrays.Share(cellClasses) : null;
-            e.NativeTailWalkComplete = np.TailWalkComplete;
             e.ExtensibleStorage = np.ExtensibleStorage;
-            if (np.NamedParams.Count > 0)
-                e.NativeNamedParameters = np.NamedParams.Where(named => named.ParamId < 0).Select(named => (named.ParamId, named.Instance)).ToArray();
-            // the two element-base keys are only kept for family instances (they exist in every
-            // record)
-            bool familyInstanceRecord = np.Fields.ContainsKey("1794:m_masterSymbolId");
-            nativeFieldRows.Clear();
-            List<KeyValuePair<string, int>>? extraHosts = null, explicitHosts = null;
-            const string extraHostPrefix = "m_extraHostIds@", explicitHostPrefix = "m_explicitHostIds@";
-            foreach (var field in np.Fields)
+            // The scene projection consumes the parameter values, but has no use for the
+            // source lists, room rules and store provenance used by document exports.
+            if (!sceneOnly)
             {
-                if (NativeListFieldValues.TryGetOrdinal(field.Key, out int ordinal)
-                    && (familyInstanceRecord || !field.Key.StartsWith("37:", StringComparison.Ordinal)))
-                    nativeFieldRows.Add(ordinal);
-                else if (field.Key.StartsWith("m_e", StringComparison.Ordinal))
+                e.NativeParameterStoresComplete = np.RootParameterStoresComplete;
+                e.NativeCellListTag = np.Fields.TryGetValue("37:m_cellList", out int cellListTag) ? cellListTag : null;
+                e.NativeCellClasses = np.CellClasses is { } cellClasses ? sharedArrays.Share(cellClasses) : null;
+                e.NativeTailWalkComplete = np.TailWalkComplete;
+                if (np.NamedParams.Count > 0)
+                    e.NativeNamedParameters = np.NamedParams.Where(named => named.ParamId < 0).Select(named => (named.ParamId, named.Instance)).ToArray();
+                // the two element-base keys are only kept for family instances (they exist in every
+                // record)
+                bool familyInstanceRecord = np.Fields.ContainsKey("1794:m_masterSymbolId");
+                nativeFieldRows.Clear();
+                List<KeyValuePair<string, int>>? extraHosts = null, explicitHosts = null;
+                const string extraHostPrefix = "m_extraHostIds@", explicitHostPrefix = "m_explicitHostIds@";
+                foreach (var field in np.Fields)
                 {
-                    if (field.Key.StartsWith(extraHostPrefix, StringComparison.Ordinal)) (extraHosts ??= new()).Add(field);
-                    else if (field.Key.StartsWith(explicitHostPrefix, StringComparison.Ordinal)) (explicitHosts ??= new()).Add(field);
+                    if (NativeListFieldValues.TryGetOrdinal(field.Key, out int ordinal)
+                        && (familyInstanceRecord || !field.Key.StartsWith("37:", StringComparison.Ordinal)))
+                        nativeFieldRows.Add(ordinal);
+                    else if (field.Key.StartsWith("m_e", StringComparison.Ordinal))
+                    {
+                        if (field.Key.StartsWith(extraHostPrefix, StringComparison.Ordinal)) (extraHosts ??= new()).Add(field);
+                        else if (field.Key.StartsWith(explicitHostPrefix, StringComparison.Ordinal)) (explicitHosts ??= new()).Add(field);
+                    }
                 }
-            }
-            if (nativeFieldRows.Count > 0)
-            {
-                var listFields = nativeFieldRows.Select(ordinal => TfBlockDeserializer.ListFactFieldKeys[ordinal])
-                    .Select(key => KeyValuePair.Create(key, np.Fields[key]));
-                // a repeated pass keeps the fields of the earlier one that it does not give again
-                var values = e.NativeListFields is { } earlier ? earlier.With(listFields) : new(listFields);
-                e.NativeListFields = NativeListFieldValues.FromStored(sharedArrays.Share(values.Stored));
-            }
-            foreach (string key in TfBlockDeserializer.RoomRuleFieldKeys)
-            {
-                if (np.Fields.TryGetValue(key, out int roomRuleInt)) (e.NativeRoomFields ??= new())[key] = roomRuleInt;
-                else if (doubleFields.TryGetValue(key, out double roomRuleReal) && double.IsFinite(roomRuleReal))
-                    (e.NativeRoomFields ??= new())[key] = roomRuleReal;
+                if (nativeFieldRows.Count > 0)
+                {
+                    var listFields = nativeFieldRows.Select(ordinal => TfBlockDeserializer.ListFactFieldKeys[ordinal])
+                        .Select(key => KeyValuePair.Create(key, np.Fields[key]));
+                    // a repeated pass keeps the fields of the earlier one that it does not give again
+                    var values = e.NativeListFields is { } earlier ? earlier.With(listFields) : new(listFields);
+                    e.NativeListFields = NativeListFieldValues.FromStored(sharedArrays.Share(values.Stored));
+                }
+                foreach (string key in TfBlockDeserializer.RoomRuleFieldKeys)
+                {
+                    if (np.Fields.TryGetValue(key, out int roomRuleInt)) (e.NativeRoomFields ??= new())[key] = roomRuleInt;
+                    else if (doubleFields.TryGetValue(key, out double roomRuleReal) && double.IsFinite(roomRuleReal))
+                        (e.NativeRoomFields ??= new())[key] = roomRuleReal;
+                }
+                e.ExtraHostIds = CapturedElementIds(extraHosts, extraHostPrefix);
+                e.ExplicitHostIds = CapturedElementIds(explicitHosts, explicitHostPrefix);
             }
             if (TfBlockDeserializer.CaptureAllFields)
             {
@@ -4580,32 +4601,35 @@ internal static partial class ElementBuilder
             storeIds.Clear();
             foreach (var (pid, v) in np.Doubles)
             {
-                storeIds.Add(pid);
+                if (!sceneOnly) storeIds.Add(pid);
                 if (pid != -1002053) Apply(pid, StorageType.Double, v, noRevitValue: !double.IsFinite(v) || Math.Abs(v) >= 1e29);
             }
             foreach (var (pid, v) in np.Ints)
             {
-                storeIds.Add(pid);
+                if (!sceneOnly) storeIds.Add(pid);
                 if (pid != -1002053) Apply(pid, StorageType.Integer, v);
             }
             foreach (var (pid, v) in np.Strings)
             {
-                storeIds.Add(pid);
+                if (!sceneOnly) storeIds.Add(pid);
                 Apply(pid, StorageType.String, v);
             }
             foreach (var (pid, v) in np.ElementIds)
             {
-                storeIds.Add(pid);
+                if (!sceneOnly) storeIds.Add(pid);
                 if (pid != -1002053)
                     Apply(pid, StorageType.ElementId, v, noRevitValue: !Parameter.IsSetElementId(pid, v, Parameter.IsValidZeroElementIdTarget(e, pid, hasZeroPhase, hasZeroDimStyle)));
             }
-            var storeSnapshot = sharedArrays.Share(storeIds.ToArray());
-            e.NativeParameterStoreIds = storeSnapshot;
-            // Both properties describe stored provenance. Only named-only IDs need a second snapshot.
-            foreach (var named in np.NamedParams)
-                if (named.ParamId < 0) storeIds.Add(named.ParamId);
-            e.NativeStoredParameterIds = storeIds.Count == 0 ? null
-                : storeIds.Count == storeSnapshot.Length ? storeSnapshot : storeIds.ToArray();
+            if (!sceneOnly)
+            {
+                var storeSnapshot = sharedArrays.Share(storeIds.ToArray());
+                e.NativeParameterStoreIds = storeSnapshot;
+                // Both properties describe stored provenance. Only named-only IDs need a second snapshot.
+                foreach (var named in np.NamedParams)
+                    if (named.ParamId < 0) storeIds.Add(named.ParamId);
+                e.NativeStoredParameterIds = storeIds.Count == 0 ? null
+                    : storeIds.Count == storeSnapshot.Length ? storeSnapshot : storeIds.ToArray();
+            }
 
             if (e.NativeRecordClass.HasValue && NativeTypePointers.Of(recordClass, np) is int pointedType)
             {
@@ -4649,8 +4673,6 @@ internal static partial class ElementBuilder
                 && constrainingSurfaceId > 0 && np.Fields.TryGetValue("3595:m_boundaryElemId", out int siteBoundaryId)
                 && siteBoundaryId > 0)
                 e.SerializedSiteBoundary = (constrainingSurfaceId, siteBoundaryId);
-            e.ExtraHostIds = CapturedElementIds(extraHosts, extraHostPrefix);
-            e.ExplicitHostIds = CapturedElementIds(explicitHosts, explicitHostPrefix);
             if (np.Fields.TryGetValue("m_superInstanceId", out int superInstanceId)
                 && superInstanceId > 0)
                 e.SuperInstanceId = superInstanceId;
@@ -8008,7 +8030,8 @@ internal static partial class ElementBuilder
         var nativeTableScratch = archiveParameters != null && state?.PartitionScratch is { } nativeBacking
             ? new NativeTableEffectsScratch(nativeBacking) : null;
         // Resolve zero IDs with display units in the compact reader.
-        ApplyNativeParams(rvtInfo, state, elemByIdLookup, deferZeroElementIds: releaseExportData, effectsScratch: nativeTableScratch);
+        ApplyNativeParams(rvtInfo, state, elemByIdLookup, deferZeroElementIds: releaseExportData,
+            effectsScratch: nativeTableScratch, sceneOnly: sceneOnly);
         TraceElement(rvtInfo, "after-native");
         if (state != null)
         {
@@ -8089,7 +8112,10 @@ internal static partial class ElementBuilder
         ApplyViewportScales(rvtInfo, state);
         AddViewAndDatumDefaults(rvtInfo, archiveParameters);
         AddCurtainQuantities(rvtInfo, archiveParameters);
-        EnrichTypeLevelBips(rvtInfo, state, elemByIdLookup);
+        // The browser and scene paths do not run the detached quantity pass concurrently.
+        // Finish each enriched parameter list before writing it back to scratch.
+        bool combineFamilyRules = archiveParameters != null && (sceneOnly || OperatingSystem.IsBrowser());
+        if (!combineFamilyRules) EnrichTypeLevelBips(rvtInfo, state, elemByIdLookup);
         // These detached bodies supply IFC quantities. Scene consumers use the visible geometry and public parameters.
         var quantities = detailLevelQuantities && !sceneOnly && state != null && state.PartitionScratch == null && !OperatingSystem.IsBrowser()
             && SymbolDiagPath == null && !GRepParserV2.IsDecodeTracingEnabled()
@@ -8220,7 +8246,7 @@ internal static partial class ElementBuilder
 
         void ApplyParameterAndSketchPasses()
         {
-            ApplyFamilyParameterRules(rvtInfo, state, elemByIdLookup);
+            ApplyFamilyParameterRules(rvtInfo, state, elemByIdLookup, enrichTypeLevels: combineFamilyRules);
             ApplyDerivedDesignOptionName(rvtInfo, archiveParameters);
             ApplyCurveDriverLevelParams(rvtInfo, elemByIdLookup);
             ApplyInstancePlacementParameters(rvtInfo, state?.ElemClassIdx, elemByIdLookup, archiveParameters);
@@ -9097,16 +9123,23 @@ internal static partial class ElementBuilder
     // Each rule edits only the current element. Other elements supply only their identity,
     // category, name and references, which none of these rules changes. With scratch storage
     // keep the editable list through all four rules, then archive it before the next element.
-    internal static void ApplyFamilyParameterRules(RevitFileInfo info, ParsingState? state, Dictionary<int, Element> elementsById)
+    internal static void ApplyFamilyParameterRules(RevitFileInfo info, ParsingState? state,
+        Dictionary<int, Element> elementsById, bool enrichTypeLevels = false)
     {
         var definitions = new Dictionary<uint, Parameter.DefinitionData>();
         var archive = state?.ArchiveSceneParameters;
+        if (enrichTypeLevels && archive == null) EnrichTypeLevelBips(info, state, elementsById);
         List<Action<Element>>? edits = archive == null ? null : new(4);
         PropagateChainPlaceholders(info, state, definitions, edits);
         PropagateTypeElementIdParams(info, state, elementsById, edits);
         PropagateFamilySymbolParameters(info, state, definitions, elementsById, edits);
         CoerceParamStorageByForge(info, state, edits);
         if (edits == null) return;
+        if (enrichTypeLevels)
+        {
+            EnrichTypeLevelBips(info, state, elementsById, edits);
+            return;
+        }
 
         foreach (var element in ElementsWithParameterEdits(info.Elements, archive))
             foreach (var edit in edits) edit(element);
@@ -9625,7 +9658,7 @@ internal static partial class ElementBuilder
     ];
 
     internal static void EnrichTypeLevelBips(RevitFileInfo rvtInfo, ParsingState? state,
-        Dictionary<int, Element> elemById)
+        Dictionary<int, Element> elemById, List<Action<Element>>? familyEdits = null)
     {
         if (state == null || rvtInfo.Elements.Count == 0) return;
 
@@ -9637,7 +9670,7 @@ internal static partial class ElementBuilder
                 levelElevations.Add(id, elevation);
         if (state.ArchiveSceneParameters != null)
         {
-            EnrichTypeLevelBipRange(rvtInfo.Elements, 0, rvtInfo.Elements.Count, state, elemById, levelElevations);
+            EnrichTypeLevelBipRange(rvtInfo.Elements, 0, rvtInfo.Elements.Count, state, elemById, levelElevations, familyEdits);
             return;
         }
         Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, rvtInfo.Elements.Count),
@@ -9645,8 +9678,15 @@ internal static partial class ElementBuilder
     }
 
     private static void EnrichTypeLevelBipRange(IReadOnlyList<Element> elements, int start, int end,
-        ParsingState state, Dictionary<int, Element> elemById, Dictionary<int, double> levelElevations)
+        ParsingState state, Dictionary<int, Element> elemById, Dictionary<int, double> levelElevations,
+        List<Action<Element>>? familyEdits = null)
     {
+        void Finish(Element element)
+        {
+            if (familyEdits != null)
+                foreach (var edit in familyEdits) edit(element);
+            state.ArchiveSceneParameters?.Invoke(element);
+        }
 
         var typeScans = new Dictionary<(int TypeId, bool IsWall), RefScan>();
 
@@ -9739,7 +9779,11 @@ internal static partial class ElementBuilder
         for (int index = start; index < end; index++)
         {
             var e = elements[index];
-            if (e.CategoryId == null) continue;
+            if (e.CategoryId == null)
+            {
+                if (familyEdits != null) Finish(e);
+                continue;
+            }
             int cat = e.CategoryId.Value;
             bool isWall = cat == -2000011;
             parametersById.Clear();
@@ -9932,7 +9976,7 @@ internal static partial class ElementBuilder
                 if (!parametersById.ContainsKey(parameter.Id))
                     pendingParameters.Add(parameter.Create());
             e.Parameters.AddRange(pendingParameters);
-            state.ArchiveSceneParameters?.Invoke(e);
+            Finish(e);
         }
     }
 

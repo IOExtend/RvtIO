@@ -119,8 +119,34 @@ public class ElementBuilderGeometryTests
         Assert.Equal(Enumerable.Range(0, Count), Assert.Single(geometry.BrepSolids!).FaceIndices);
     }
 
-    [Fact]
-    public void ClipGeometryToBounds_RenumbersTheFacesOfASolidAndOpensTheSolidOfACutFace()
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(7)]
+    [InlineData(8)]
+    public void OwnedPlacementReusesItsFaceListOnlyUntilTheFirstDrop(int removed)
+    {
+        var source = new GeometryData();
+        for (int i = 0; i < 9; i++)
+        {
+            double z = i == removed ? 3 : 0;
+            source.Faces.Add(new GeoFace { OuterVertices = [[0, 0, z], [1, 0, z], [0, 1, z]] });
+        }
+
+        var result = ElementBuilder.ClipGeometryToBounds(source, [0, 0, 0, 1, 1, 1], out bool changed, ownsSource: true)!;
+
+        Assert.Equal(removed >= 0, changed);
+        Assert.Equal(removed < 0, ReferenceEquals(source.Faces, result.Faces));
+        if (removed >= 7) Assert.Equal(8, result.Faces.Capacity);
+        Assert.Equal(source.Faces.Where((_, i) => i != removed), result.Faces);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClipGeometryToBounds_RenumbersTheFacesOfASolidAndOpensTheSolidOfACutFace(bool ownsSource)
     {
         static GeoFace Face(params double[][] corners) => new() { OuterVertices = [.. corners] };
         double[] a = [0, 0, 0], b = [1, 0, 0], c = [1, 1, 0], d = [0, 1, 0];
@@ -145,7 +171,7 @@ public class ElementBuilderGeometryTests
             ],
         };
 
-        var clipped = ElementBuilder.ClipGeometryToBounds(source, [0, 0, 0, 1, 1, 0.5], out bool changed);
+        var clipped = ElementBuilder.ClipGeometryToBounds(source, [0, 0, 0, 1, 1, 0.5], out bool changed, ownsSource);
 
         Assert.True(changed);
         Assert.Equal(9, clipped!.Faces.Count);

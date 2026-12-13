@@ -145,6 +145,55 @@ public class DerivedInstanceParamsTests
     }
 
     [Fact]
+    public void EnrichedSceneParametersRunFamilyRulesBeforeArchivingEachElement()
+    {
+        using var backing = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(backing));
+        var saved = new List<int>();
+        var separate = Read(false);
+        var together = Read(true);
+        Assert.Equal([50, 10, 11, 20], saved);
+        foreach (var (expected, actual) in separate.Zip(together))
+            Assert.Equal(expected.ReadParameters.Select(Fields), actual.ReadParameters.Select(Fields));
+        Assert.Equal(7, together[1].ReadParameters.Single(p => p.Id == -1002111).Value);
+        Assert.DoesNotContain(together[2].ReadParameters, p => p.Id == -1002111);
+        Assert.Equal("Mark", together[2].ReadParameters.Single(p => p.Id == -1001203).Value);
+
+        static (int, StorageType, object?, string?, string?, bool, bool, bool) Fields(Parameter p) => (p.Id, p.StorageType, p.Value, p.DefinitionName, p.ForgeId,
+            p.HasNoRevitValue, p.IsApproximate, p.FromNativeFields);
+
+        List<Element> Read(bool combined)
+        {
+            var level = Level(50, 5.0);
+            level.CategoryId = -2000240;
+            var wall = new Element
+            {
+                Id = 10, CategoryId = -2000011, TypeId = 20, References = [50], BoundingBox = [0, 0, 12, 1, 1, 14],
+                Parameters = [P(100002, StorageType.ElementId, -1), P(100002, StorageType.String, "Stored")],
+            };
+            var other = new Element { Id = 11, TypeId = 20 };
+            var info = new RevitFileInfo { Elements = [level, wall, other, new Element { Id = 20 }] };
+            var byId = info.Elements.ToDictionary(e => e.Id);
+            var state = new ParsingState
+            {
+                ArchiveSceneParameters = e =>
+                {
+                    if (combined) saved.Add(e.Id);
+                    archive.Archive(e);
+                },
+            };
+            state.FamilySymbolBlockStrings[20] = new() { [-1001203] = "Mark" };
+            state.FamilySymbolBlockInts[20] = new() { [-1002111] = 7 };
+            state.ForgeParamDefs[100002] = ("autodesk.spec.string", "Caption");
+            foreach (var e in info.Elements) archive.Archive(e);
+
+            if (!combined) ElementBuilder.EnrichTypeLevelBips(info, state, byId);
+            ElementBuilder.ApplyFamilyParameterRules(info, state, byId, enrichTypeLevels: combined);
+            return info.Elements;
+        }
+    }
+
+    [Fact]
     public void ArchivedFamilyRulesKeepTheResidentParameterOrderAndStoreEachInstanceOnce()
     {
         using var scratch = new MemoryStream();
