@@ -91,7 +91,7 @@ internal sealed partial class WideNativeParams
         _r22ByName = new(StringComparer.Ordinal);
         foreach (var (id, c) in _r22.OrderBy(pair => pair.Key)) _r22ByName.TryAdd(c.Name, id);
         // "Declaring:Name" of every captured key, without the "@index" / "#" suffix
-        _bases = TfBlockDeserializer.CapturedKeys.Select(k => k.Split('@', '#')[0]).ToHashSet(StringComparer.Ordinal);
+        _bases = TfBlockDeserializer.CapturedKeys.Select(CaptureBase).ToHashSet(StringComparer.Ordinal);
         _bases.Add(GroupTypeKey);
         _bases.Add(ParamDefPointerKey);
         _bases.Add(ViewerViewKey);
@@ -272,6 +272,12 @@ internal sealed partial class WideNativeParams
         return null;
     }
 
+    private static string CaptureBase(string key)
+    {
+        int suffix = key.AsSpan().IndexOfAny('@', '#');
+        return suffix < 0 ? key : key[..suffix];
+    }
+
     /// <summary>The record of a walked block, null when the root fields could not be read. <paramref name="walk"/> is the walk of the block.</summary>
     internal TfBlockDeserializer.NativeParams? Build(WideBlockWalker.Walk walk, int rootClassId = -1)
     {
@@ -281,12 +287,9 @@ internal sealed partial class WideNativeParams
         foreach (var c in walk.Captures)
         {
             if (c.Key.Contains('#') && !c.AtRoot) continue;      // a count is kept for the root arrays only
-            int colon = c.Key.IndexOf(':');
-            string name = c.Key[(colon + 1)..];
             string key = c.Key;
-            bool keyed = !c.Key.StartsWith("0:", StringComparison.Ordinal) && _bases.Contains(c.Key.Split('@', '#')[0])
-                && (c.AtRoot || !Revit2027ApiValues.RootFields.Contains(c.Key));
-            bool bare = (c.AtRoot || c.Key == "0:m_docAccess") && TfBlockDeserializer.CapturedFieldNames.Contains(name.Split('@', '#')[0]);
+            bool keyed = !key.StartsWith("0:", StringComparison.Ordinal) && _bases.Contains(CaptureBase(key))
+                && (c.AtRoot || !Revit2027ApiValues.RootFields.Contains(key));
             if (c.Kind == WideBlockWalker.CaptureKind.PointerClass)
             {
                 int value = (int)c.Integer;
@@ -298,22 +301,30 @@ internal sealed partial class WideNativeParams
                 if (keyed) np.Fields[key] = value;
                 continue;
             }
+            string? bare = null;
+            if (c.AtRoot || key == "0:m_docAccess")
+            {
+                // The declared name is shared by the schema. Aliases and indexed fields keep the full key after the colon.
+                int start = key.IndexOf(':') + 1;
+                string name = key.AsSpan(start).SequenceEqual(c.Field.AsSpan()) ? c.Field : key[start..];
+                if (TfBlockDeserializer.CapturedFieldNames.Contains(CaptureBase(name))) bare = name;
+            }
             if (c.Kind == WideBlockWalker.CaptureKind.Integer)
             {
                 if (c.Integer < int.MinValue || c.Integer > int.MaxValue) continue;
                 if (keyed) np.Fields[key] = (int)c.Integer;
-                if (bare) np.Fields[name] = (int)c.Integer;
+                if (bare != null) np.Fields[bare] = (int)c.Integer;
             }
             else if (c.Kind == WideBlockWalker.CaptureKind.Real)
             {
                 if (keyed) np.DoubleFields[key] = c.Real;
-                if (bare) np.DoubleFields[name] = c.Real;
+                if (bare != null) np.DoubleFields[bare] = c.Real;
                 if (c.AtRoot && c.Key == RailTopHeightKey) np.DoubleFields["m_topRailHeight"] = c.Real;
             }
             else if (c.Text != null)
             {
                 if (keyed) np.StringFields[key] = c.Text;
-                if (bare) np.StringFields[name] = c.Text;
+                if (bare != null) np.StringFields[bare] = c.Text;
                 if (_captureSceneMetadata && c.AtRoot && c.DeclaringClass == "DatumPlane" && c.Field == "m_text"
                     && _walker.IsA(rootClassId, "Level") && !string.IsNullOrWhiteSpace(c.Text))
                 {
