@@ -117,7 +117,7 @@ public class FamilyLoadedProfileTests
         Assert.Null(Refused(stored, out var read));
         Assert.All(Assert.Single(read!.Sweeps).Arcs![0], arc => Assert.Equal(14, arc!.Value.Facets));
         // The same with the end faces stored looking into the solid.
-        Assert.Null(Refused(Stored(fine with { CapsTurned = true }), out _));
+        Assert.Null(Refused(Stored(fine with { CapsTurned = FamilyEnds.Both }), out _));
         // Rows along the path that are not cut alike do not say how the ends are cut: here one row lacks a facet inside it.
         var inside = stored.Where(face => face.Surface != null).ElementAt(1);
         Assert.NotNull(Refused([.. stored.Where(face => face != inside)], out _));

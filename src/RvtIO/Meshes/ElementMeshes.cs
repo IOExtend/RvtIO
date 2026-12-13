@@ -379,7 +379,7 @@ public static class ElementMeshes
                     if (!prepared.Faces!.TryGetValue((part, FamilySweepBuilder.SideKey), out var style)) return null;
                     int finish = sweep.MaterialParameterId is long chosenBy ? values.TryGetValue(chosenBy, out double chosen) ? (int)chosen : 0
                         : Math.Max(style.RenderStyleId ?? 0, 0);
-                    var sides = FamilySweepBuilder.Faces(cutting ? sweep with { CapsTurned = false } : sweep, positions, facetsPerTurn);
+                    var sides = FamilySweepBuilder.Faces(cutting ? sweep with { CapsTurned = FamilyEnds.None } : sweep, positions, facetsPerTurn);
                     foreach (var face in sides)
                     {
                         face.RenderStyleId = finish;

@@ -8,6 +8,11 @@ API between minor releases.
 
 ### Added
 
+- The types of a family with a sweep of a circle whose end faces the file cuts coarser than its sides, or stores looking
+  different ways (one into the solid, one out of it), can now be computed. The direction of each end face is read by itself from the
+  faces of the saved type, and every type keeps it. Coarser end faces are compared with the file at their own cut, where the rows of
+  faces along the path are whole, but are drawn with the facets of the sides, as before, so that the mesh closes. Such a family was
+  refused (`saved-state-mismatch`). The page takes the direction per end from C# (`capsTurned`). This was not run against Revit.
 - The types of a family that stores the end faces of a circle looking out of the solid, instead of into it as most do, can now
   be computed: the way is read from the faces of the saved type, circle by circle, and every type keeps it. Such a family was
   refused (`saved-state-mismatch`) before. The page takes the direction from C# (`outwardCircles`); a family whose two ends of

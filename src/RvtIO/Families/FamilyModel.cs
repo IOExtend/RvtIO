@@ -175,9 +175,19 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
     /// the step (see <see cref="FamilySweepBuilder"/>), and an arc that has none is cut in divisions of 22.5 degrees.</summary>
     public IReadOnlyList<double> RingSteps { get; init; } = [];
 
-    /// <summary>Set when the file stores the end faces of an open path looking into the solid, both of them (see
+    /// <summary>The end faces of an open path that the file stores looking into the solid (see
     /// <see cref="FamilySweepBuilder"/>); they are then built so, in every type.</summary>
-    public bool CapsTurned { get; init; }
+    public FamilyEnds CapsTurned { get; init; }
+}
+
+/// <summary>The ends of the path of a sweep.</summary>
+[Flags]
+internal enum FamilyEnds
+{
+    None = 0,
+    Start = 1,
+    End = 2,
+    Both = Start | End,
 }
 
 /// <summary>

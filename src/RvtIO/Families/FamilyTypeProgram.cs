@@ -387,7 +387,7 @@ internal static class FamilyTypeProgram
                     json.WriteStartArray("ringSteps");
                     foreach (double step in sweep.RingSteps) Number(null, step);
                     json.WriteEndArray();
-                    json.WriteBoolean("capsTurned", sweep.CapsTurned);
+                    json.WriteNumber("capsTurned", (int)sweep.CapsTurned);
                     if (sweep.Turn is { } turn)
                     {
                         json.WriteStartObject("turn");

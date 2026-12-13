@@ -1071,8 +1071,9 @@
           const holes = shapes.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1);
           const outer = ring(loop);
           const inner = holes.length > 0 ? holes.map(ring) : null;
-          // As the file stores them when capsTurned, looking into the solid: the normal and the way the rings run are the other way round.
-          if (sweep.capsTurned) {
+          // As the file stores the ends capsTurned names (1 the start, 2 the end; true, of data written before the ends were told
+          // apart, both), looking into the solid: the normal and the way the rings run are the other way round.
+          if ((sweep.capsTurned === true ? 3 : sweep.capsTurned) & (way < 0 ? 1 : 2)) {
             flat.push({
               key: SWEEP_KEY, outer: outer.reverse(), inner: inner === null ? null : inner.map((hole) => hole.reverse()),
               normal: normal.map((component) => -component),
@@ -2674,7 +2675,7 @@
           const extrusion = extrusions.get(part);
           if (extrusion !== undefined) return [extrusion, extrusionFaces(extrusion, positions, facets, cutting)];
           const sweep = sweeps.get(part);
-          if (sweep !== undefined) return [sweep, sweepFaces(cutting ? { ...sweep, capsTurned: false } : sweep, positions, facets)];
+          if (sweep !== undefined) return [sweep, sweepFaces(cutting ? { ...sweep, capsTurned: 0 } : sweep, positions, facets)];
           const revolution = revolutions.get(part);
           return [revolution, revolutionFaces(revolution, positions, facets)];
         };

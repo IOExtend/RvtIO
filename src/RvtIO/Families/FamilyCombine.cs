@@ -112,7 +112,7 @@ internal static class FamilyCombine
             ? FamilyExtrusionBuilder.Faces(extruded, positions, _ => 0, facetsPerTurn, allOut: true)
             : model.Revolutions.FirstOrDefault(revolution => revolution.ElementId == form) is { } turned
                 ? FamilyRevolutionBuilder.Faces(turned, positions, _ => 0, facetsPerTurn)
-                : FamilySweepBuilder.Faces(model.Sweeps.Single(sweep => sweep.ElementId == form) with { CapsTurned = false },
+                : FamilySweepBuilder.Faces(model.Sweeps.Single(sweep => sweep.ElementId == form) with { CapsTurned = FamilyEnds.None },
                     positions, facetsPerTurn);
 
     /// <summary>The faces of the union of <paramref name="solids"/> less the union of <paramref name="voids"/>. A piece of a face of

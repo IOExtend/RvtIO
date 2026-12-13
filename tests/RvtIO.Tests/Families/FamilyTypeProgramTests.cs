@@ -521,14 +521,21 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", ""], turnedBack);
         // The end faces of a circle the file stores looking into the solid, on a straight path and on an arc.
         var roundModel = SyntheticSweep.Built(SyntheticSweep.Round(4));
-        var roundTurned = AssertSame(Prepared(roundModel with { Sweeps = [Assert.Single(roundModel.Sweeps) with { CapsTurned = true }] }),
+        var roundTurned = AssertSame(Prepared(roundModel with { Sweeps = [Assert.Single(roundModel.Sweeps) with { CapsTurned = FamilyEnds.Both }] }),
             [(Width, 2), (Height, 2), (Depth, 0.2)], [(Width, 3), (Height, 4), (Depth, 0.3)], [(Width, 2), (Height, 2), (Depth, 0)]);
         var arcModel = SyntheticSweep.Built(SyntheticSweep.Turned());
         var arcTurned = AssertSame(Prepared(arcModel with
             {
-                Sweeps = [SyntheticSweep.CutAs(Assert.Single(arcModel.Sweeps), [Math.PI / 6], 9) with { CapsTurned = true }],
+                Sweeps = [SyntheticSweep.CutAs(Assert.Single(arcModel.Sweeps), [Math.PI / 6], 9) with { CapsTurned = FamilyEnds.Both }],
             }), Angled(Math.PI / 2), Angled(Math.PI / 3), Angled(0.2));
         Assert.Equal(["", "", "degenerate-geometry"], roundTurned);
+        // Data written before the ends were told apart says true where both are turned: the script reads it so.
+        var both = Prepared(roundModel with { Sweeps = [Assert.Single(roundModel.Sweeps) with { CapsTurned = FamilyEnds.Both }] });
+        var saved = new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 };
+        var (data, _) = FamilyTypeProgram.Describe(both, null, [saved], MaterialOf, IsMaterial, Scale, ElementMeshes.SmoothFacets);
+        Assert.Contains("\"capsTurned\":3", data);
+        Compare([ElementMeshes.ComputeShape(both, null, saved, MaterialOf, ElementMeshes.SmoothFacets)],
+            Run(data.Replace("\"capsTurned\":3", "\"capsTurned\":true")), "data of before", both);
         Assert.Equal(["", "", ""], arcTurned);
         Assert.Equal(["", "", "degenerate-geometry"], round);
         Assert.Equal(["", "", "degenerate-geometry"], capped);
@@ -578,9 +585,13 @@ public class FamilyTypeProgramTests
 
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], codes);
         // The same with the end faces, the ring of this profile with its hole, as the file stores them looking into the solid.
-        var turned = AssertSame(Prepared(model with { Sweeps = [Assert.Single(model.Sweeps) with { CapsTurned = true }] }),
+        var turned = AssertSame(Prepared(model with { Sweeps = [Assert.Single(model.Sweeps) with { CapsTurned = FamilyEnds.Both }] }),
             [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 1)], [(SyntheticSweep.Bend, 0.35), (SyntheticSweep.SweepAngle, 2.5)]);
         Assert.Equal(["", ""], turned);
+        // And with those of one end only, which the file stores so for some sweeps.
+        foreach (var end in new[] { FamilyEnds.Start, FamilyEnds.End })
+            Assert.Equal([""], AssertSame(Prepared(model with { Sweeps = [Assert.Single(model.Sweeps) with { CapsTurned = end }] }),
+                [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 1)]));
     }
 
     // A profile moved to one side of the path reaches the centre of the arc when the centre is on that side, and is clear of it when
@@ -944,7 +955,7 @@ public class FamilyTypeProgramTests
         var model = sweep with
         {
             Variables = [.. sweep.Variables, new(-0.2, true), new(0.2, true), new(-1, true), new(1, true), new(1.7, true), new(2.3, true)],
-            Sweeps = [sweep.Sweeps[0] with { CapsTurned = capsTurned }],
+            Sweeps = [sweep.Sweeps[0] with { CapsTurned = capsTurned ? FamilyEnds.Both : FamilyEnds.None }],
             Extrusions = [Box(99, first, first + 1, first + 2, first + 3, first + 4, first + 5)],
             Combinations = [new(60, [SyntheticSweep.Sweep, 99]) { Voids = [99] }],
         };
