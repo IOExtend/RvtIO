@@ -1194,7 +1194,10 @@ public partial class RvtFileReader
         if (state.PartitionScratch == null) state.SymbolPlacementGeometry = new(ReferenceEqualityComparer.Instance);
         else state.ScratchSymbolPlacementGeometry = ElementBuilder.CacheScratchSymbolGeometry(state.SeparateFacesWithDistinctOpenings);
         if (archiveGeometry != null && state.ScratchSymbolPlacementGeometry is { } scratchPlacement)
+        {
             state.GrepBlocks.BeginFinePlacementCache(scratchPlacement);
+            if (state.ShareEqualVertices) state.ScratchPlacementCorners = new();
+        }
         state.ReaderParameterDefinitions = ElementBuilder.ReaderParameterDefinitions(state);
         Action? onElementBuilt = archiveGeometry != null || archiveParameters != null || progress != null ? ElementBuilt : null;
         var tableTiming = traceBuild && onElementBuilt != null ? new ElementBuilder.TableElementTiming() : null;
@@ -1338,6 +1341,7 @@ public partial class RvtFileReader
         state.ReaderParameterDefinitions = null;
         state.SymbolPlacementGeometry = null;
         state.ScratchSymbolPlacementGeometry = null;
+        state.ScratchPlacementCorners = null;
         finalizationProgress?.Invoke();
         if (state.PartitionScratch != null)
         {
@@ -3039,18 +3043,20 @@ public partial class RvtFileReader
     }
 
     internal static void RecordSystemTypeRoot(
-        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner,
+        TfBlockDeserializer.NativeParams? decodedBlock = null)
     {
         if (!TfBlockDeserializer.IsSubclassOf(classId, 106)) return;
         int? discriminator = null;
         bool exact = start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner
-            && TfBlockDeserializer.TryExtractSystemTypeRoot(data, start, size, classId, out discriminator);
+            && TfBlockDeserializer.TryExtractSystemTypeRoot(data, start, size, classId, out discriminator, decodedBlock);
+        bool mep = classId is 3227 or 3181 or 3217 or 3130 or 3135;
+        string? mepName = exact && mep ? TfBlockDeserializer.ExtractMepTypeName(data, start, size, classId) : null;
         // A pipe, flex pipe, pipe insulation or cable tray type can occur twice in the stream (two root blocks).
         // A repeat that reads the same class, discriminator and name confirms nothing different.
-        if (exact && classId is 3227 or 3181 or 3217 or 3130 or 3135
-            && TfBlockDeserializer.ExtractMepTypeName(data, start, size, classId) is { } repeatedName
+        if (mepName != null
             && state.SystemTypeRoots.TryGetValue(owner, out var sameRoot) && sameRoot == (1, classId, discriminator)
-            && state.MepTypeNames.TryGetValue(owner, out var sameName) && sameName == (1, classId, repeatedName))
+            && state.MepTypeNames.TryGetValue(owner, out var sameName) && sameName == (1, classId, mepName))
             return;
         // the field walk of a 64-bit-id file records the root of a type once; the same block seen again as its transcoded copy would count it twice
         if (state.WideSchema == null || !state.SystemTypeRoots.ContainsKey(owner))
@@ -3069,20 +3075,18 @@ public partial class RvtFileReader
             state.DuctTypeNames[owner] = state.DuctTypeNames.TryGetValue(owner, out var previous)
                 ? (previous.BlockCount + 1, null) : (1, name);
         }
-        if (classId is 3227 or 3181 or 3217 or 3130 or 3135)
-        {
-            string? name = exact ? TfBlockDeserializer.ExtractMepTypeName(data, start, size, classId) : null;
-            state.MepTypeNames[owner] = state.MepTypeNames.TryGetValue(owner, out var previous)
-                ? (previous.BlockCount + 1, (ushort)0, null) : (1, classId, name);
-        }
+        if (mep)
+            state.MepTypeNames[owner] = state.MepTypeNames.TryGetValue(owner, out var previousMep)
+                ? (previousMep.BlockCount + 1, (ushort)0, null) : (1, classId, mepName);
     }
 
     internal static void RecordSystemOccurrenceTypeId(
-        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner,
+        TfBlockDeserializer.NativeParams? decodedBlock = null)
     {
         if (!TfBlockDeserializer.IsSubclassOf(classId, 363)) return;
         bool ownerMatches = start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner;
-        int? typeId = ownerMatches ? TfBlockDeserializer.ExtractSystemOccurrenceTypeId(data, start, size, classId) : null;
+        int? typeId = ownerMatches ? TfBlockDeserializer.ExtractSystemOccurrenceTypeId(data, start, size, classId, decodedBlock) : null;
         // A repeated block of an MEP curve that names the same type of the same class confirms nothing different.
         if (typeId is > 0 && TfBlockDeserializer.IsSubclassOf(classId, 602)
             && state.SystemOccurrenceTypeIds.TryGetValue(owner, out var same) && same == (1, classId, typeId))
@@ -3811,10 +3815,10 @@ public partial class RvtFileReader
             {
                 if (record.Channel == 101 || record.Length < 18 || record.Owner > uint.MaxValue || record.Owner == 0 && !state.AllKnownIds.Contains(0)) continue;
                 uint eid = (uint)record.Owner;
-                // Replaying a frame visits identical byte ranges. Text extraction only appends unique
-                // strings and the first view name. Only owners added between the passes still need it.
-                bool textAlreadyScanned = repeatOfFirstPass && !state.BlockOnlyIds.Contains(eid);
-                if (textAlreadyScanned && state.PartitionScratch != null && !state.CollectBlockClassInventory
+                // The same byte ranges have already supplied text, defaults and placements
+                // for the original owners. Only the block-only owners have just become known.
+                bool repeatForKnownOwner = repeatOfFirstPass && !state.BlockOnlyIds.Contains(eid);
+                if (repeatForKnownOwner && state.PartitionScratch != null && !state.CollectBlockClassInventory
                     && !PartitionChunks.Backing.IsCacheable(record.Length))
                 {
                     var (prefix, at) = frame.ReadItem(record with { Length = 16 });
@@ -3828,7 +3832,7 @@ public partial class RvtFileReader
                 var (data, start, copied) = frame.Bytes(record, out var storedRecord, borrow, boundUncachedRead: true);
                 int queued = pending.Count;
                 BlockParser.ParseBlock(data, start, eid, (uint)(record.Length - 16), state.AllKnownIds.Contains(eid),
-                    state, collectBlockOnlyIds, pending, textAlreadyScanned);
+                    state, collectBlockOnlyIds, pending, repeatForKnownOwner);
                 // shortcut: the geometry of a record that runs into the next segment or is over the size limit of the scan is not decoded (the
                 // scan never reached such a block, and the decoder takes minutes on some of them: 28 to 180 s each for ten 0.7 to 0.9 MB geometry
                 // records of one model, none of which changed the output); decode it once the geometry decoder is linear in the block size.
@@ -3991,10 +3995,10 @@ public partial class RvtFileReader
             RecordWallSweepReferenceSource(state, seg, bs, ds, cls, eid);
             RecordFamilySymbolReferenceSource(state, seg, bs, ds, cls, eid, completeWall);
             RecordRoofOrRailingReferenceSource(state, seg, bs, ds, cls, eid);
-            RecordSystemTypeRoot(state, seg, bs, ds, cls, eid);
+            if (parameterQueue == null) RecordSystemTypeRoot(state, seg, bs, ds, cls, eid);
             RecordHostTypeCompoundStructure(state, seg, bs, ds, cls, eid);
             RecordOwnUnitOptions(state, seg, bs, ds, cls, eid);
-            RecordSystemOccurrenceTypeId(state, seg, bs, ds, cls, eid);
+            if (parameterQueue == null) RecordSystemOccurrenceTypeId(state, seg, bs, ds, cls, eid);
             RecordWallJoinedToTop(state, seg, bs, ds, cls, eid);
             RecordWallEndJoins(state, seg, bs, ds, cls, eid);
             if (cls == 4007)
@@ -4029,7 +4033,7 @@ public partial class RvtFileReader
             RecordLinePattern(state, seg, bs, ds, cls, eid);
             RecordLevelDatum(state, seg, bs, ds, cls, eid);
             RecordGridCenterCategory(state, seg, bs, ds, cls, eid);
-            RecordTitleBlockLines(state, seg, bs, ds, cls, eid);
+            if (state.CollectPrintGraphics) RecordTitleBlockLines(state, seg, bs, ds, cls, eid);
             RecordScheduleInstance(state, seg, bs, ds, cls, eid);
             RecordScheduleTable(state, seg, bs, ds, cls, eid);
             RecordSheetRevisions(state, seg, bs, ds, cls, eid);
@@ -4128,7 +4132,7 @@ public partial class RvtFileReader
                     continue;
                 if (classId == 3524)
                 {
-                    if (TfBlockDeserializer.ExtractSystemOccurrenceTypeId(data, start, size, classId) != typeId
+                    if (TfBlockDeserializer.ExtractSystemOccurrenceTypeId(data, start, size, classId, parameters) != typeId
                         || state.SystemTypeRoots.GetValueOrDefault((uint)typeId) is not { BlockCount: 1, ClassId: 512 })
                         continue;
                     state.SystemOccurrenceTypeIds[owner] = (1, classId, typeId);

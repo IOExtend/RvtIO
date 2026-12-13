@@ -9,6 +9,63 @@ public class BrowserParameterBatchTests
 {
     [Theory]
     [InlineData("ok")]
+    [InlineData("submit")]
+    [InlineData("truncated")]
+    public void QueuedSystemRootsMatchScalarReadsIncludingSkippedAndIncompleteBlocks(string mode)
+    {
+        var state = new ParsingState();
+        var scalar = new ParsingState();
+        using var queue = new Queue(mode);
+        var batches = new RvtFileReader.TfNativeBlocks(state, new TfStreamWalker.SegmentSources(), queue);
+        void Add(byte[] block, uint? walkerOwner = null)
+        {
+            uint owner = walkerOwner ?? BitConverter.ToUInt32(block);
+            uint size = BitConverter.ToUInt32(block, 8);
+            ushort cls = BitConverter.ToUInt16(block, 12);
+            RvtFileReader.RecordSystemTypeRoot(scalar, block, 0, size, cls, owner);
+            RvtFileReader.RecordSystemOccurrenceTypeId(scalar, block, 0, size, cls, owner);
+            batches.Add(block, 0, size, cls, owner, true);
+            Array.Clear(block);
+        }
+        void Check()
+        {
+            Assert.Equal(scalar.SystemOccurrenceTypeIds.ToArray(), state.SystemOccurrenceTypeIds.ToArray());
+            Assert.Equal(scalar.SystemTypeRoots.ToArray(), state.SystemTypeRoots.ToArray());
+            Assert.Equal(scalar.MepTypeNames.ToArray(), state.MepTypeNames.ToArray());
+        }
+
+        Add(SystemTypeIdentityTests.Block(3524, "truncated_store"));
+        Add(Convert.FromBase64String(MepCurveBlocks.PipeOccurrence));
+        Add(Convert.FromBase64String(MepCurveBlocks.PipeType));
+        Add(Convert.FromBase64String(MepCurveBlocks.CableTrayType));
+        batches.Flush(drain: false);
+        Add(Convert.FromBase64String(MepCurveBlocks.PipeOccurrence));
+        Add(Convert.FromBase64String(MepCurveBlocks.PipeType));
+        Add(Convert.FromBase64String(MepCurveBlocks.PipeOccurrence), walkerOwner: 725950);
+        batches.Flush();
+        Check();
+        Assert.False(state.NativeParams[100].RootParameterStoresComplete);
+        Assert.Equal(500, state.SystemOccurrenceTypeIds[100].TypeId);
+        Assert.Equal(553634, state.SystemOccurrenceTypeIds[725949].TypeId);
+        Assert.Equal(1, state.SystemTypeRoots[377386].Discriminator);
+
+        // Parameter precedence has already picked these owners. Invalid or conflicting
+        // later roots must still invalidate their identity, in the original stream order.
+        Add(SystemTypeIdentityTests.Block(3524, "truncated"));
+        byte[] damaged = Convert.FromBase64String(MepCurveBlocks.PipeOccurrence);
+        damaged[^1] ^= 1;
+        Add(damaged);
+        Add(Convert.FromBase64String(MepCurveBlocks.CableTrayType), walkerOwner: 553634);
+        batches.Flush();
+        Check();
+        Assert.Null(state.SystemOccurrenceTypeIds[725949].TypeId);
+        Assert.Null(state.MepTypeNames[553634].Name);
+        Assert.True(queue.Sent > 1);
+        Assert.Equal(queue.Accepted, queue.Collected);
+    }
+
+    [Theory]
+    [InlineData("ok")]
     [InlineData("alternate")]
     [InlineData("submit")]
     [InlineData("empty")]

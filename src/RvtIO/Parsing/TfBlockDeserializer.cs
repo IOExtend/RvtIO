@@ -2711,15 +2711,17 @@ internal static partial class TfBlockDeserializer
         => ReadExactOwnElementRoot(data, start, size, classId) != null;
 
     private static NativeParams? ReadExactOwnElementRoot(
-        byte[] data, int start, uint size, ushort classId, bool includeDeferredFields = false)
+        byte[] data, int start, uint size, ushort classId, bool includeDeferredFields = false,
+        NativeParams? decodedBlock = null)
     {
         if (start < 0 || start > data.Length - 16 || size > int.MaxValue
             || (long)start + 16 + size > data.Length
             || BitConverter.ToUInt32(data, start + 8) != size
             || BitConverter.ToUInt16(data, start + 12) != classId)
             return null;
-        // Deferred merges keep the bare named fields of the root.
-        var root = ExtractParams(data, start, size, classId, rootOnly: !includeDeferredFields && !CaptureAllFields);
+        // ExtractParams returns a result only after the whole root and footer pass.
+        // Even a partial tail keeps the root's bare names (MergeKeyed, or the SWall finally).
+        var root = decodedBlock ?? ExtractParams(data, start, size, classId, rootOnly: !includeDeferredFields && !CaptureAllFields);
         return root != null && root.Fields.TryGetValue("m_id", out int owner)
             && owner > 0 && (uint)owner == BitConverter.ToUInt32(data, start) ? root : null;
     }
@@ -2740,14 +2742,16 @@ internal static partial class TfBlockDeserializer
 
     /// <summary>Own GetTypeId source for SWall/ArcWall, Floor, Ceiling, Roof and BuildingPad. Validate
     /// the complete root and exact ElementId field, not a reference-voting type guess.</summary>
-    internal static int? ExtractSystemOccurrenceTypeId(byte[] data, int start, uint size, ushort classId)
+    internal static int? ExtractSystemOccurrenceTypeId(byte[] data, int start, uint size, ushort classId,
+        NativeParams? decodedBlock = null)
     {
         var field = SystemOccurrenceTypeField(classId);
         if (field is not var (declaring, name)) return null;
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, declaring, name, 14, 0, 20)) return null;
         // RbsCurve.m_idType is captured under its declaring-class key, as a name shared with other classes would be ambiguous.
-        var root = ReadExactOwnElementRoot(data, start, size, classId, includeDeferredFields: declaring == 602);
+        var root = ReadExactOwnElementRoot(data, start, size, classId, includeDeferredFields: declaring == 602,
+            decodedBlock: decodedBlock);
         return root != null && root.Fields.TryGetValue(declaring == 602 ? "602:m_idType" : name, out int typeId)
             && typeId > 0 && typeId != BitConverter.ToInt32(data, start) ? typeId : null;
     }
@@ -2774,10 +2778,11 @@ internal static partial class TfBlockDeserializer
     /// own m_hasMonolithicSupport boolean, and StairsSupportType.m_topsideSurfaceType int.
     /// An undecodable discriminator rejects the root.</summary>
     internal static bool TryExtractSystemTypeRoot(
-        byte[] data, int start, uint size, ushort classId, out int? discriminator)
+        byte[] data, int start, uint size, ushort classId, out int? discriminator, NativeParams? decodedBlock = null)
     {
         discriminator = null;
-        if (!IsSubclassOf(classId, 106) || !HasExactOwnElementRoot(data, start, size, classId)) return false;
+        if (!IsSubclassOf(classId, 106)
+            || ReadExactOwnElementRoot(data, start, size, classId, decodedBlock: decodedBlock) == null) return false;
         if (classId is 110 or 114) return TryReadOwnDuctProfileClass(data, start, size, classId, out discriminator);
         (int Declaring, string Name, byte Type)? field = classId switch
         {

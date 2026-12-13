@@ -265,6 +265,90 @@ public class OwnElementClassTests
     }
 
     [Fact]
+    public void FramedBlockReplayKeepsFirstFamilyDefaultsAndStillQueuesFamilyCuts()
+    {
+        static byte[] Symbol(uint owner, int value, string name)
+        {
+            var bytes = new byte[448];
+            using var writer = new BinaryWriter(new MemoryStream(bytes));
+            writer.Write(owner); writer.Write(0); writer.Write(bytes.Length - 16); writer.Write(0x0725);
+            writer.Write(name.Length); writer.Write(System.Text.Encoding.Unicode.GetBytes(name));
+            writer.Write(-1); writer.Write(0x0EB6); writer.Write(new byte[6]); writer.Write(-1); writer.Write(100001);
+            writer.BaseStream.Position = 96;
+            writer.Write((double)value); writer.Write(-1); writer.Write(100002);
+            writer.BaseStream.Position = 160;
+            writer.Write(-1); writer.Write(100003); writer.Write(value); writer.Write(1);
+            writer.BaseStream.Position = 224;
+            writer.Write(value); writer.Write(100004); writer.Write(new byte[12]); writer.Write(-1);
+            writer.BaseStream.Position = bytes.Length - 4;
+            writer.Write(bytes.Length - 16);
+            return bytes;
+        }
+
+        var first = Symbol(123, 700, "first");
+        var later = Symbol(123, 800, "later");
+        var added = Symbol(456, 900, "added");
+        // The crossing frame contributes defaults, but only contiguous frames can queue cuts.
+        var state = new ParsingState
+        {
+            AllKnownIds = [123],
+            FramedPartitions = [new PartitionFraming.Framed([first[..32], first[32..], later, added],
+                [new(102, 123, 0, first.Length), new(102, 123, first.Length, later.Length),
+                 new(102, 456, first.Length + later.Length, added.Length)], 4)],
+        };
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: true, []);
+        Assert.False(state.FamilySymbolBlockStrings.ContainsKey(456));
+
+        state.AllKnownIds.UnionWith(state.BlockOnlyIds);
+        var pending = new List<BlockParser.PendingGRep>();
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: false, pending, repeatOfFirstPass: true);
+
+        Assert.Equal([123u, 456u], pending.Select(job => job.Eid));
+        Assert.All(pending, job => Assert.True(job.IsFamilyCut));
+        Assert.Equal("first", state.FamilySymbolBlockStrings[123][100001]);
+        Assert.Equal("added", state.FamilySymbolBlockStrings[456][100001]);
+        foreach (var (owner, value) in new[] { (123u, 700), (456u, 900) })
+        {
+            Assert.Equal((double)value, state.FamilySymbolBlockDoubles[owner][100002]);
+            Assert.Equal(value, state.FamilySymbolBlockInts[owner][100003]);
+            Assert.Equal(value, state.FamilySymbolBlockElemIds[owner][100004]);
+        }
+    }
+
+    [Fact]
+    public void FramedBlockReplayUsesRecordReferencesForPlacementsAndScansNewOwners()
+    {
+        static byte[] Instance(uint owner, int symbol)
+        {
+            var bytes = new byte[120];
+            BitConverter.GetBytes(owner).CopyTo(bytes, 0);
+            BitConverter.GetBytes(bytes.Length - 16).CopyTo(bytes, 8);
+            BitConverter.GetBytes(0x0702).CopyTo(bytes, 12);
+            foreach (int offset in new[] { 16, 48, 80 }) BitConverter.GetBytes(1d).CopyTo(bytes, offset);
+            BitConverter.GetBytes(symbol).CopyTo(bytes, 112);
+            BitConverter.GetBytes(bytes.Length - 16).CopyTo(bytes, 116);
+            return bytes;
+        }
+
+        var state = new ParsingState
+        {
+            AllKnownIds = [123, 789],
+            Records = new() { [123] = new() { References = [789] }, [789] = new() { References = [123] } },
+            FramedPartitions = [new PartitionFraming.Framed(
+                [Instance(123, 456), Instance(123, 789), Instance(789, 456), Instance(456, 123)],
+                [new(102, 123, 0, 120), new(102, 123, 120, 120), new(102, 789, 240, 120), new(102, 456, 360, 120)], 4)],
+        };
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: true, []);
+        Assert.Equal(789, Assert.Single(state.FamilyInstanceTransforms).Value.SymbolId);
+
+        state.AllKnownIds.UnionWith(state.BlockOnlyIds);
+        RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: false, [], repeatOfFirstPass: true);
+        Assert.Equal(789, state.FamilyInstanceTransforms[123].SymbolId);
+        Assert.False(state.FamilyInstanceTransforms.ContainsKey(789));
+        Assert.Equal(123, state.FamilyInstanceTransforms[456].SymbolId);
+    }
+
+    [Fact]
     public void ParseBlocks_OfAFileReadByItsFraming_TakesThePartitionRecords_AndScansOnlyTheOtherChunks()
     {
         // the partition chunk holds the project's record of element 123 and behind it a block of element 456 in the document of a loaded

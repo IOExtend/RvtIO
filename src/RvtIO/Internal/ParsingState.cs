@@ -333,6 +333,7 @@ internal class ParsingState : JsonReadFacts
     internal System.Collections.Concurrent.ConcurrentDictionary<GRepData, Lazy<Model.GeometryData?>>? SymbolPlacementGeometry { get; set; }
     // The replay cache owns decoded scratch blocks weakly, so their local faces must not keep those blocks alive.
     internal Func<GRepData, Model.GeometryData?>? ScratchSymbolPlacementGeometry { get; set; }
+    internal ElementBuilder.PlacementCornerCache? ScratchPlacementCorners { get; set; }
     internal Dictionary<uint, Model.Parameter.DefinitionData>? ReaderParameterDefinitions { get; set; }
     public Dictionary<uint, PlanFixtureGraphics> PlanFixtureGraphicsBySymbol { get; } = new();
     public Dictionary<int, IReadOnlyList<StyledModelLine>> AnalyticalMemberGraphics { get; } = new();

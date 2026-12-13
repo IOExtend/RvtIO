@@ -9,6 +9,22 @@ namespace RvtIO.Tests;
 public class FamilySymbolReferenceSourceTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SymbolWalkKeepsIdentityAndOnlyCollectsTitleBlockDataForPrint(bool collectPrint)
+    {
+        var state = new ParsingState
+        {
+            CollectPrintGraphics = collectPrint, AllKnownIds = [500], Chunks = [Block(1829, project: true)]
+        };
+        RvtFileReader.RunTfStreamWalk(state);
+        Assert.Equal("Own family symbol", state.FamilySymbolNames[500].Name);
+        Assert.Equal(collectPrint, state.TitleBlockLines.ContainsKey(500));
+        Assert.Equal(collectPrint, state.TitleBlockTexts.ContainsKey(500));
+        Assert.Equal(collectPrint, state.TitleBlockLabels.ContainsKey(500));
+    }
+
+    [Theory]
     [InlineData(-2000150, true, false, true)]
     [InlineData(-2000150, false, false, false)]
     [InlineData(-2000150, true, true, false)]

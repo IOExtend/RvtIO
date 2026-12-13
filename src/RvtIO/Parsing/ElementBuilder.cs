@@ -316,6 +316,52 @@ internal static partial class ElementBuilder
         return block => cache.GetValue(block, create).Value;
     }
 
+    // Local faces are immutable during the build. Index shared arrays once, only when
+    // another placement actually uses the same representation. World points stay local
+    // to each placement and the index must not keep a replayed symbol alive.
+    internal sealed class PlacementCornerCache
+    {
+        internal sealed record Index(int[] Slots, int Count);
+
+        private readonly ConditionalWeakTable<GeometryData, Lazy<Index?>> entries = new();
+
+        internal Index? Get(GeometryData local)
+        {
+            if (local.Faces.Count < 2) return null;
+            if (entries.TryGetValue(local, out var entry)) return entry.Value;
+            entries.GetValue(local, static source => new Lazy<Index?>(() => Build(source.Faces)));
+            return null;
+        }
+
+        private static Index? Build(List<GeoFace> faces)
+        {
+            int corners = 0;
+            int limit = PartitionChunks.Backing.CacheLimit / (sizeof(int) + IntPtr.Size);
+            foreach (var face in faces)
+            {
+                if (face.OuterVertices is not { Count: >= 3 } ring) continue;
+                // Bound the index and the per-placement array even if every corner is distinct.
+                if (ring.Count > limit - corners) return null;
+                corners += ring.Count;
+            }
+
+            var points = new Dictionary<double[], int>(ReferenceEqualityComparer.Instance);
+            var slots = new int[corners];
+            int next = 0;
+            foreach (var face in faces)
+            {
+                if (face.OuterVertices is not { Count: >= 3 } ring) continue;
+                foreach (var point in ring)
+                {
+                    ref int slot = ref CollectionsMarshal.GetValueRefOrAddDefault(points, point, out bool found);
+                    if (!found) slot = points.Count - 1;
+                    slots[next++] = slot;
+                }
+            }
+            return points.Count == corners ? null : new Index(slots, points.Count);
+        }
+    }
+
     private static GeometryData? LocalSymbolGeometry(GRepData? symbol, ParsingState state)
     {
         if (symbol is not { FaceCount: > 0 }) return null;
@@ -427,9 +473,9 @@ internal static partial class ElementBuilder
             // The transformed local geometry already owns its faces and their buffers.
             var result = own?.Faces is { Count: > 0 }
                 ? TransformGeometry(own, transform, areaOnly: detail == GeometryDetail.CoarseQuantities,
-                    omitUnassignedNodes: true)
+                    omitUnassignedNodes: true, corners: fine ? state.ScratchPlacementCorners?.Get(own) : null)
                 : null;
-            int lastNode = result == null ? 0 : LastFaceNode(result.Faces);
+            int lastNode = result == null || instances.Count == 0 ? 0 : LastFaceNode(result.Faces);
             result ??= new GeometryData();
 
             foreach (var child in instances)
@@ -708,7 +754,10 @@ internal static partial class ElementBuilder
 
     /// <inheritdoc cref="TransformGeometry(GeometryData, PlacementMatrix, bool, bool)"/>
     internal static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly = false,
-        bool omitUnassignedNodes = false)
+        bool omitUnassignedNodes = false) => TransformGeometry(sym, t, areaOnly, omitUnassignedNodes, null);
+
+    private static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly,
+        bool omitUnassignedNodes, PlacementCornerCache.Index? corners)
     {
         if (t.Length < 12) return null;
         double[] MapCoordinates(double x, double y, double z) =>
@@ -736,6 +785,11 @@ internal static partial class ElementBuilder
             }).ToList();
         var solids = sym.BrepSolids;
         var sourceFaces = sym.Faces;
+        var placedFaces = outGeo.Faces;
+        placedFaces.EnsureCapacity(sourceFaces.Count);
+        var slots = corners?.Slots;
+        var points = corners == null ? null : new double[corners.Count][];
+        int nextCorner = 0;
         int[]? faceMap = null;
         // Face indices stay unchanged until the first discarded polygon.
         void DropFace(int index)
@@ -750,9 +804,12 @@ internal static partial class ElementBuilder
             var f = sourceFaces[sourceFaceIndex];
             if (f.OuterVertices is not { Count: >= 3 } ov) { DropFace(sourceFaceIndex); continue; }
             var verts = new List<double[]>(ov.Count);
-            foreach (var v in ov)
+            // Advance over the whole ring even when a nonfinite point drops it early.
+            int first = nextCorner;
+            nextCorner += ov.Count;
+            for (int i = 0; i < ov.Count; i++)
             {
-                var w = Map(v);
+                var w = slots == null ? Map(ov[i]) : (points![slots[first + i]] ??= Map(ov[i]));
                 if (!double.IsFinite(w[0]) || !double.IsFinite(w[1]) || !double.IsFinite(w[2])) { verts = null; break; }
                 verts.Add(w);
             }
@@ -770,7 +827,7 @@ internal static partial class ElementBuilder
                 inner = f.InnerVertices
                     .Select(loop => loop.Select(Map).ToList())
                     .Where(loop => loop.Count >= 3).ToList();
-            outGeo.Faces.Add(new GeoFace(origin, normal, includePlaneAxes: !areaOnly)
+            placedFaces.Add(new GeoFace(origin, normal, includePlaneAxes: !areaOnly)
             {
                 OuterVertices = verts,
                 InnerVertices = inner is { Count: > 0 } ? inner : null,
@@ -791,9 +848,9 @@ internal static partial class ElementBuilder
                 MeshArcs = rigid ? f.MeshArcs?.Select(arc => arc.Transformed(Map, MapAxis, 1) with { Edge = arc.Edge }).ToArray() : null,
                 QuadratureArea = rigid ? f.QuadratureArea : null,
             });
-            if (faceMap != null) faceMap[sourceFaceIndex] = outGeo.Faces.Count;
+            if (faceMap != null) faceMap[sourceFaceIndex] = placedFaces.Count;
         }
-        if (outGeo.Faces.Count == 0) return null;
+        if (placedFaces.Count == 0) return null;
         // the Revit face meshes of the nodes are made in the frame of the symbol and placed
         // with the transform of the instance (a rotation or a mirror image; a scaled instance keeps
         // the polygons)

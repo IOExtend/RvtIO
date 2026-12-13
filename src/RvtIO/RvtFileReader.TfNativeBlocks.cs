@@ -60,9 +60,12 @@ public partial class RvtFileReader
 
         internal void Add(byte[] data, int start, uint size, ushort cls, uint owner, bool root)
         {
+            // Queued system records must still count duplicate roots in stream order,
+            // even when parameter precedence has already selected an earlier block.
             if (cls is not (2299 or 0x083C) && !IsPlanViewBlock(cls) && state.NativeParams.ContainsKey(owner)
                 && (!root || (state.NativeParamsFromRootClass.Contains(owner)
-                    && !(state.R22View && TfBlockDeserializer.IsSubclassOf(cls, 1794)))))
+                    && !(state.R22View && TfBlockDeserializer.IsSubclassOf(cls, 1794))))
+                && !(queue != null && (TfBlockDeserializer.IsSubclassOf(cls, 106) || TfBlockDeserializer.IsSubclassOf(cls, 363))))
                 return;
 
             var block = new Block(data, start, size, cls, owner, root);
@@ -146,7 +149,18 @@ public partial class RvtFileReader
                 receive?.Invoke();
                 long applyStart = BrowserBatches ? Stopwatch.GetTimestamp() : 0;
                 for (int i = 0; i < blocks.Count; i++)
-                    Apply(blocks[i].Owner, updates[i]);
+                {
+                    var block = blocks[i];
+                    if (queue != null)
+                    {
+                        // Only this block's result is valid. A skipped or undecodable block
+                        // falls back to the scalar read, never to another block of the owner.
+                        var (data, offset, size, cls, owner, _) = block;
+                        RecordSystemTypeRoot(state, data, offset, size, cls, owner, updates[i].Values);
+                        RecordSystemOccurrenceTypeId(state, data, offset, size, cls, owner, updates[i].Values);
+                    }
+                    Apply(block.Owner, updates[i]);
+                }
                 Array.Clear(updates, 0, blocks.Count);
                 blocks.Clear();
                 if (applyStart != 0) _applyTicks += Stopwatch.GetTimestamp() - applyStart;

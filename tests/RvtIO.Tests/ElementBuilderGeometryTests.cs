@@ -710,6 +710,78 @@ public class ElementBuilderGeometryTests
         Assert.Equal([4, 3, 2, 1, 0, 4, -1, 99], Assert.Single(block.Solids).FaceIndices);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScratchPlacementsKeepSharedCornersInsideTheirOwnTransform(bool share)
+    {
+        double[] a = [1, 2], b = [-0.0, 0, 0], other = [0, 0, 0];
+        var local = new GeometryData
+        {
+            Faces =
+            [
+                new() { OuterVertices = [a, b, [0, 1, 0]] },
+                new() { OuterVertices = [a, b] },
+                new() { OuterVertices = [[double.NaN, 0, 0], a, b] },
+                new() { OuterVertices = [other, a, b] },
+            ],
+        };
+        var state = new ParsingState
+        {
+            ShareEqualVertices = share,
+            ScratchSymbolPlacementGeometry = _ => local,
+            ScratchPlacementCorners = share ? new() : null,
+        };
+        state.GrepBlocks[1] = TriangleAt(0);
+
+        GeometryData Place(double x) => Assert.IsType<GeometryData>(ElementBuilder.BuildPlacedSymbolGeometry(
+            1, [1, 0, 0, 0, 1, 0, 0, 0, 1, x, 3, 4], state, []));
+        var first = Place(0);
+        var second = Place(10);
+        var third = Place(20);
+        Assert.Equal(2, second.Faces.Count);
+        var left = second.Faces[0].OuterVertices!;
+        var right = second.Faces[1].OuterVertices!;
+        Assert.Equal([11, 5, 4], right[1]);
+        Assert.Equal([10, 3, 4], right[2]);
+        Assert.Equal(share, ReferenceEquals(left[0], right[1]));
+        Assert.Equal(share, ReferenceEquals(left[1], right[2]));
+        Assert.NotSame(right[0], right[2]);
+        Assert.NotSame(left[0], second.Faces[0].Origin);
+        left[0][0] = 100;
+        Assert.Equal(1, a[0]);
+        Assert.Equal(1, first.Faces[0].OuterVertices![0][0]);
+        Assert.Equal(21, third.Faces[0].OuterVertices![0][0]);
+    }
+
+    [Fact]
+    public void ScratchPlacementIndexSkipsDistinctAndOversizedRings()
+    {
+        var cache = new ElementBuilder.PlacementCornerCache();
+        var unique = new GeometryData
+        {
+            Faces =
+            [
+                new() { OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0]] },
+                new() { OuterVertices = [[0, 0, 0], [1, 1, 0], [0, 1, 0]] },
+            ],
+        };
+        Assert.Null(cache.Get(unique));
+        Assert.Null(cache.Get(unique));
+
+        var oversized = new GeometryData
+        {
+            Faces =
+            [
+                new() { OuterVertices = Enumerable.Repeat(new double[3],
+                    PartitionChunks.Backing.CacheLimit / (sizeof(int) + IntPtr.Size) + 1).ToList() },
+                new(),
+            ],
+        };
+        Assert.Null(cache.Get(oversized));
+        Assert.Null(cache.Get(oversized));
+    }
+
     [Fact]
     public void ScratchPlacementCacheReusesEachRepresentationWithoutChangingPlacedFaces()
     {

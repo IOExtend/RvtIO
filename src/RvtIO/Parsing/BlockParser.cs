@@ -315,7 +315,7 @@ internal static class BlockParser
     /// <summary>Reads one block [elemId:4][hash:4][dataSize:4][classIdx:4][data] whose header the caller accepted: the block inventory, the
     /// category of its owner and every fact the block parser takes from a block. False when the class is 0 (no block).</summary>
     internal static bool ParseBlock(byte[] chunk, int pos, uint eid, uint dataSize, bool knownOwner, ParsingState state,
-        bool collectBlockOnlyIds, List<PendingGRep> pendingAll, bool textAlreadyScanned = false)
+        bool collectBlockOnlyIds, List<PendingGRep> pendingAll, bool repeatForKnownOwner = false)
     {
         int dataStart = pos + 16;
         int dataEnd = dataStart + (int)dataSize;
@@ -418,7 +418,7 @@ internal static class BlockParser
 
         if (state.AllKnownIds.Contains(eid))
         {
-            if (!textAlreadyScanned)
+            if (!repeatForKnownOwner)
                 ExtractBlockStrings(chunk, dataStart, dataEnd, eid, state.ElemStrings);
 
             // Blocks with high classIdx word = 0xFFFF contain BIP key->double pairs at stride 12
@@ -439,7 +439,9 @@ internal static class BlockParser
             {
                 ExtractParamValuesFrom0702Block(chunk, dataStart, dataEnd, eid, state.AllKnownIds, state.ElemParamStrings, state.ElemBipDoubles);
                 ExtractBipIntsFrom0702Block(chunk, dataStart, dataEnd, eid, state.AllKnownIds, state.ElemBipInts, state.Records);
-                ExtractFamilyInstanceTransform(chunk, dataStart, dataEnd, eid, state.FamilyInstanceTransforms, state.Records);
+                // Placement validation uses the owner's record references, unchanged when AllKnownIds grows.
+                if (!repeatForKnownOwner)
+                    ExtractFamilyInstanceTransform(chunk, dataStart, dataEnd, eid, state.FamilyInstanceTransforms, state.Records);
                 ExtractInsertSillFrom0702Block(chunk, dataStart, dataEnd, eid, state.ElemBipDoubles);
             }
 
@@ -493,7 +495,7 @@ internal static class BlockParser
                 ExtractSheetInfo(chunk, dataStart, dataEnd, eid, state.SheetInfo);
 
             // View display name: name-field signature in the element's own block.
-            if (!textAlreadyScanned && !state.ViewNames.ContainsKey(eid))
+            if (!repeatForKnownOwner && !state.ViewNames.ContainsKey(eid))
                 ExtractViewName(chunk, dataStart, dataEnd, eid, state.ViewNames);
 
             // classIdx=0x0E17 blocks (R22): Level class-specific data.
@@ -550,10 +552,14 @@ internal static class BlockParser
             // instances unless overridden by the instance's 0x0702 block.
             if ((classIdx & 0xFFFF) == 0x0725 && dataSize > 400)
             {
-                ExtractFamilySymbolDoubles(chunk, dataStart, dataEnd, eid, state.FamilySymbolBlockDoubles);
-                ExtractFamilySymbolStrings(chunk, dataStart, dataEnd, eid, state.FamilySymbolBlockStrings);
-                ExtractFamilySymbolInts(chunk, dataStart, dataEnd, eid, state.FamilySymbolBlockInts);
-                ExtractFamilySymbolElemIdPairs(chunk, dataStart, dataEnd, eid, state.FamilySymbolBlockElemIds);
+                // Each default keeps the first value for its key. Replaying the same frame cannot add another.
+                if (!repeatForKnownOwner)
+                {
+                    ExtractFamilySymbolDoubles(chunk, dataStart, dataEnd, eid, state.FamilySymbolBlockDoubles);
+                    ExtractFamilySymbolStrings(chunk, dataStart, dataEnd, eid, state.FamilySymbolBlockStrings);
+                    ExtractFamilySymbolInts(chunk, dataStart, dataEnd, eid, state.FamilySymbolBlockInts);
+                    ExtractFamilySymbolElemIdPairs(chunk, dataStart, dataEnd, eid, state.FamilySymbolBlockElemIds);
+                }
 
                 if (!state.FamilyCutGreps.ContainsKey(eid))
                     pendingAll.Add(new PendingGRep(chunk, eid, dataStart - 16, dataSize, true));
