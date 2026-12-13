@@ -151,6 +151,7 @@ internal static partial class TfStreamWalker
         HashSet<uint> knownIds, BlockVisitor visit, RecordVisitor? visitRecord, Action<int>? reportPosition = null)
     {
         const int reportInterval = 1 << 20;
+        bool zeroClass = TfBlockDeserializer.Schemas.ContainsKey(0);
         long nextReport = reportPosition is null ? long.MaxValue : reportInterval;
         while (pos < visitLimit && pos <= n - 12)
         {
@@ -168,7 +169,7 @@ internal static partial class TfStreamWalker
             if (!it.HasValue)
             {
                 aligned = false;
-                pos = NextPossibleItem(buf, n, pos + 1, (int)Math.Min(visitLimit, nextReport));
+                pos = NextPossibleItem(buf, n, pos + 1, (int)Math.Min(visitLimit, nextReport), zeroClass);
                 continue;
             }
             var (isBlock, size, eid, cls, dataSize) = it.Value;
@@ -184,7 +185,7 @@ internal static partial class TfStreamWalker
 
     // Scanning stops before a progress boundary. Header lookahead uses the full
     // window so an item starting just before the boundary remains a candidate.
-    private static int NextPossibleItem(byte[] data, int length, int position, int stop)
+    private static int NextPossibleItem(byte[] data, int length, int position, int stop, bool zeroClass)
     {
         int candidateLimit = Math.Min(stop, length - 15);
         if (position < candidateLimit && BitConverter.ToUInt64(data, position) == 0
@@ -212,7 +213,11 @@ internal static partial class TfStreamWalker
             var block = Vector128.LessThan(middleSize, blockSizeLimit) & Vector128.Equals(highSize, Vector128<byte>.Zero);
             var r22 = Vector128.Equals(low, r22Low) & Vector128.Equals(high, r22High);
             var r20 = Vector128.Equals(low, r20Low) & Vector128.Equals(high, r20High);
-            uint candidates = (block | r22 | r20).ExtractMostSignificantBits();
+            // For an empty block the size echo overlaps the class, so the class must be zero.
+            if (!zeroClass) block &= ~Vector128.Equals(low | high | middleSize, Vector128<byte>.Zero);
+            // ParseItem rejects owners above int.MaxValue. Only the sign bit of each lane is extracted.
+            var ownerHigh = Vector128.LoadUnsafe(ref first, (nuint)(position + 3));
+            uint candidates = ((block | r22 | r20) & ~ownerHigh).ExtractMostSignificantBits();
             if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates);
         }
         return position;

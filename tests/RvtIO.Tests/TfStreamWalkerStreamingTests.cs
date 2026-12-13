@@ -572,6 +572,48 @@ public class TfStreamWalkerStreamingTests
         Assert.Equal([102u, 103u], visits);
     }
 
+    [Theory]
+    [InlineData(0x053C)]
+    [InlineData(0x04F8)]
+    public void ResyncFindsARecordAtTheLastLaneOfTheLastVector(int magic)
+    {
+        // The failed parse at zero starts the 16 candidate positions at offset 1.
+        byte[] bytes = new byte[16 + 12];
+        Array.Fill(bytes, (byte)0xFF, 0, 16);
+        BitConverter.GetBytes((ushort)magic).CopyTo(bytes, 24);
+        bytes[26] = bytes[27] = 0xFF;
+        var records = new List<uint>();
+        foreach (uint owner in new[] { 0x80000000u, 0x7FFFFFFFu })
+        {
+            BitConverter.GetBytes(owner).CopyTo(bytes, 16);
+            TfStreamWalker.Walk([bytes], [owner], (_, _, _, _, _) => Assert.Fail("Unexpected block"),
+                (_, _, id) => records.Add(id));
+        }
+
+        Assert.Equal([0x7FFFFFFFu], records);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(256)]
+    [InlineData(65536)]
+    public void ResyncKeepsEachNonzeroSizeByteAtTheWindowBoundary(int size)
+    {
+        byte[] bytes = new byte[16 + 16 + size];
+        Array.Fill(bytes, (byte)0xFF, 0, 16);
+        BitConverter.GetBytes(int.MaxValue).CopyTo(bytes, 16);
+        BitConverter.GetBytes(size).CopyTo(bytes, 24);
+        // For one byte of data the size echo also supplies the high byte of class 256.
+        BitConverter.GetBytes((ushort)(size == 1 ? 256 : 3524)).CopyTo(bytes, 28);
+        BitConverter.GetBytes(size).CopyTo(bytes, 28 + size);
+        var visits = new List<(uint Owner, uint Size)>();
+
+        TfStreamWalker.WalkBounded([bytes], [int.MaxValue], (_, _, count, _, owner) => visits.Add((owner, count)),
+            null, new TfStreamWalker.SegmentSources(), windowSize: 17);
+
+        Assert.Equal([((uint)int.MaxValue, (uint)size)], visits);
+    }
+
     [Fact]
     public void ZeroPaddingStillFindsAnAnchorWhoseOwnerIsZero()
     {
