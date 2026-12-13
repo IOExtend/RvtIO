@@ -109,7 +109,11 @@ internal static partial class ElementBuilder
         }
 
         if (geometry.PlacedSymbolClipped) Interlocked.Increment(ref source.LeftClipped.Value);
-        geometry.LeaveFacesToDemand(FactsOf(geometry, faces), PlacedFacesOf(source, ownBlock: grep != null, elemId, elem.Id, transformOnly));
+        // Only curtain members need the shell during scene finalization. If the category
+        // is resolved later, OfSingleClosedShell can measure the restored faces then.
+        bool measureShell = state.KeepExportProvenance || IsCurtainMember(elem.CategoryId);
+        geometry.LeaveFacesToDemand(FactsOf(geometry, faces, measureShell),
+            PlacedFacesOf(source, ownBlock: grep != null, elemId, elem.Id, transformOnly));
     }
 
     // A method of its own: the delegate holds its arguments and nothing else, so not the state of the read, nor the block of the
@@ -4016,12 +4020,14 @@ internal static partial class ElementBuilder
         }
     }
 
+    private static bool IsCurtainMember(int? categoryId) => categoryId is -2000170 or -2000171;
+
     /// <summary>Computed area/volume for curtain-wall members.</summary>
     private static void AddCurtainQuantities(RevitFileInfo info, Action<Element>? archiveParameters)
     {
         foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
         {
-            if (e.CategoryId is not (-2000170 or -2000171)) continue;
+            if (!IsCurtainMember(e.CategoryId)) continue;
             bool panel = e.CategoryId == -2000170;
             var shell = SolidQuantities.OfSingleClosedShell(e.Geometry);
             if (shell is null && GeometryBox(e) is not { Length: 6 }) continue;

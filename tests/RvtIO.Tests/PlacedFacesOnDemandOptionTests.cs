@@ -150,6 +150,68 @@ public class PlacedFacesOnDemandOptionTests
         Assert.Null(left.Geometry.FacesOnDemand);
     }
 
+    [Theory]
+    [InlineData(false, -2000170, true)]
+    [InlineData(false, -2000171, true)]
+    [InlineData(false, -2000080, false)]
+    [InlineData(false, null, false)]
+    [InlineData(true, null, true)]
+    public void PlacedShellCanBeMeasuredAfterTheSceneRead(bool provenance, int? category, bool measured)
+    {
+        static GRepFace Face(double[] a, double[] b, double[] c) => new()
+        {
+            Vertices = [a, b, c], Origin = a, XVector = [0, 0, 1], GeometryNode = 1,
+        };
+        double[] o = [0, 0, 0], x = [1, 0, 0], y = [0, 1, 0], z = [0, 0, 1];
+        var symbol = new GRepData
+        {
+            Faces = [Face(o, y, x), Face(o, x, z), Face(o, z, y), Face(x, y, z)],
+            Solids = [new GRepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3] }],
+        };
+        Element element;
+        var placements = new ParsingState.PlacedFaceSource();
+        using (var scratch = new MemoryStream())
+        {
+            var state = new ParsingState
+            {
+                KeepExportProvenance = provenance, PlacedFaces = placements,
+                GrepBlocks = new(new GeometryReplayArchive(new PartitionChunks.Backing(scratch))),
+            };
+            var stored = new PartitionChunks.Block([], 0, 0, null);
+            state.GrepBlocks.Set(SymbolId, symbol, stored);
+            state.GrepBlocks.Set(InstanceId, new GRepData
+            {
+                Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity }],
+            }, stored);
+            state.Records[InstanceId] = new ElementRecord { ElemId = InstanceId, CategoryId = category };
+            element = ElementBuilder.CreateElemTableElement(InstanceId, 0, state, []);
+            state.PlacedFaces.Detach(state);
+            state.ReleaseDecodedGeometry();
+        }
+
+        var geometry = element.Geometry!;
+        Assert.Equal(measured, geometry.FacesOnDemand!.ShellMeasured);
+        if (category == null)
+        {
+            // The final category can come from the type after the placement was built.
+            var type = new Element { Id = SymbolId, CategoryId = -2000170 };
+            element.TypeId = SymbolId;
+            ElementBuilder.PostProcess(new RevitFileInfo { Elements = [type, element] });
+            Assert.Equal(type.CategoryId, element.CategoryId);
+            double Value(int id) => Assert.IsType<double>(Assert.Single(element.Parameters, p => p.Id == id).Value);
+            Assert.Equal(Math.Sqrt(3) / 2, Value(-1012805), 12);
+            Assert.Equal(1.0 / 6, Value(-1012806), 12);
+        }
+        var shell = SolidQuantities.OfSingleClosedShell(geometry);
+        Assert.NotNull(shell);
+        Assert.Equal(1.0 / 6, shell.Value.Volume, 12);
+        Assert.Equal((3 + Math.Sqrt(3)) / 2, shell.Value.SurfaceArea, 12);
+        Assert.Equal(Math.Sqrt(3) / 2, shell.Value.LargestFaceArea, 12);
+        Assert.Equal(measured, geometry.FacesOnDemand != null);
+        Assert.Equal(shell, SolidQuantities.OfSingleClosedShell(geometry));
+        Assert.Equal(measured ? 0 : 1, placements.Rebuilt.Value);
+    }
+
     /// <summary>Until the reader detaches the source of the faces from the read, the faces left to demand are built from the
     /// state of the read itself: a reader of the faces between the two gets the same faces.</summary>
     [Fact]
