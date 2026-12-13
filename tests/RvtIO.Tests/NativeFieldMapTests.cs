@@ -7,6 +7,23 @@ namespace RvtIO.Tests;
 /// a shared layout and an array of values once it is stored, and the same answers in either form.</summary>
 public class NativeFieldMapTests
 {
+    [Fact]
+    public void LayoutLookupOnlyKeepsTheUsedPrefixOfTheReusableKeyBuffer()
+    {
+        var layouts = new NativeFieldLayouts();
+        var keys = Enumerable.Range(0, NativeFieldLayouts.MaxKeys).Select(index => "field" + index).ToArray();
+        Assert.Same(NativeFieldLayout.Empty, layouts.LayoutOf(keys, 0));
+        var full = layouts.LayoutOf(keys, keys.Length);
+        var partial = layouts.LayoutOf(keys, 2);
+        (keys[0], keys[1]) = (keys[1], keys[0]);
+        var reversed = layouts.LayoutOf(keys, 2);
+        Array.Clear(keys);
+        Assert.Equal(["field0", "field1"], partial.Keys);
+        Assert.Equal(["field1", "field0"], reversed.Keys);
+        Assert.Equal(NativeFieldLayouts.MaxKeys, full.Keys.Length);
+        Assert.Same(partial, layouts.LayoutOf(full.Keys, 2));
+        Assert.Equal(3, layouts.Count);
+    }
     /// <summary>Whatever is done to a map - keys set, added and removed, the map emptied, the map made compact at any moment -
     /// it answers as a dictionary that was given the same writes: the same keys in the same order with the same values. And it
     /// is compact exactly when it should be: from the moment it is made compact with no slot left free by a removal, until

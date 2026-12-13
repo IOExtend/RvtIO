@@ -225,12 +225,18 @@ internal sealed class NativeFieldLayouts
             keys[index] = key;
             values[index++] = value;
         }
+        return (LayoutOf(keys, count), values);
+    }
+
+    internal NativeFieldLayout LayoutOf(string[] keys, int count)
+    {
+        if (count == 0) return NativeFieldLayout.Empty;
         if (!_layouts.TryGetValue(new KeySequence(keys, count), out var layout))
         {
             var own = keys.AsSpan(0, count).ToArray();
             layout = _layouts.GetOrAdd(new KeySequence(own, count), static (_, own) => new NativeFieldLayout(own), own);
         }
-        return (layout, values);
+        return layout;
     }
 
     private readonly struct KeySequence : IEquatable<KeySequence>

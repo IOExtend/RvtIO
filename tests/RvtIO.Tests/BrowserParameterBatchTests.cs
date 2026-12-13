@@ -72,6 +72,8 @@ public class BrowserParameterBatchTests
     [InlineData("truncated")]
     [InlineData("index")]
     [InlineData("count")]
+    [InlineData("duplicate")]
+    [InlineData("merge")]
     public void QueuedOwnersFollowStreamOrderAndRootPrecedenceAfterWindowReuse(string mode)
     {
         var state = new ParsingState();
@@ -104,18 +106,23 @@ public class BrowserParameterBatchTests
         if (mode == "ok") Assert.True(queue.WroteValues);
     }
 
-    [Fact]
-    public void QueuedPacketsDropOldBytesWhenTheNextBatchUsesFewerWorkers()
+    [Theory]
+    [InlineData("ok")]
+    [InlineData("replay")]
+    public void QueuedPacketsDropOldBytesWhenTheNextBatchUsesFewerWorkers(string mode)
     {
         var state = new ParsingState();
-        using var queue = new Queue("ok");
+        using var queue = new Queue(mode);
         var batches = new RvtFileReader.TfNativeBlocks(state, new TfStreamWalker.SegmentSources(), queue);
         foreach (uint[] owners in new uint[][] { [1, 2, 3, 4], [5], [6, 7] })
         {
             foreach (uint owner in owners)
             {
                 byte[] block = Block(owner, (byte)(owner % 2));
-                batches.Add(block, 0, BitConverter.ToUInt32(block, 8), 814, owner, true);
+                var window = new byte[13 + block.Length];
+                block.CopyTo(window, 13);
+                batches.Add(window, 13, BitConverter.ToUInt32(window, 21), 814, owner, true);
+                Array.Clear(window);
             }
             batches.Flush(drain: false);
         }
@@ -124,8 +131,34 @@ public class BrowserParameterBatchTests
         Assert.Equal(5, queue.Sent);
         Assert.Equal(queue.Sent, queue.Collected);
         Assert.Equal(7, state.NativeParams.Count);
+        var first = state.NativeParams[1].Fields;
+        Assert.True(first.IsCompact);
         for (uint id = 1; id <= 7; id++)
-            Assert.Equal((int)(id % 2), state.NativeParams[id].Fields["308:m_enableAnalyticalModel"]);
+        {
+            var fields = state.NativeParams[id].Fields;
+            Assert.Same(first.Layout, fields.Layout);
+            Assert.Equal((int)(id % 2), fields["308:m_enableAnalyticalModel"]);
+        }
+        first["308:m_enableAnalyticalModel"] = 8;
+        Assert.Equal(1, state.NativeParams[3].Fields["308:m_enableAnalyticalModel"]);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(NativeFieldLayouts.MaxKeys)]
+    [InlineData(NativeFieldLayouts.MaxKeys + 1)]
+    public void ReplyFieldsKeepOrderAtTheLayoutLimit(int count)
+    {
+        var state = new ParsingState();
+        using var queue = new Queue("fields", count);
+        var batches = new RvtFileReader.TfNativeBlocks(state, new TfStreamWalker.SegmentSources(), queue);
+        byte[] block = Block(42, 1);
+        batches.Add(block, 0, BitConverter.ToUInt32(block, 8), 814, 42, true);
+        batches.Flush();
+        var fields = state.NativeParams[42].Fields;
+        Assert.Equal(count <= NativeFieldLayouts.MaxKeys, fields.IsCompact);
+        Assert.Equal(Enumerable.Range(0, count).Select(i => new KeyValuePair<string, int>(((char)('A' + i)).ToString(), i)),
+            fields.ToArray());
     }
 
     [Fact]
@@ -162,7 +195,7 @@ public class BrowserParameterBatchTests
         return stream.ToArray();
     }
 
-    private sealed class Queue(string mode) : BrowserSourceGeometry.IQueue
+    private sealed class Queue(string mode, int fieldCount = 0) : BrowserSourceGeometry.IQueue
     {
         private readonly Dictionary<int, byte[]> pending = [];
         public int Capacity => 2;
@@ -188,6 +221,28 @@ public class BrowserParameterBatchTests
             if (mode == "alternate" && ticket == 1) packet[^5] = 0;
             var body = RvtFileReader.DecodeBrowserParameterBatch(packet);
             pending.Remove(ticket);
+            if (mode == "replay") return [];
+            if (mode == "fields" || ticket == 1 && mode == "duplicate")
+            {
+                // Keep the block index and flags of this one-row response.
+                using var output = new MemoryStream();
+                using var writer = new BinaryWriter(output);
+                writer.Write(body, 0, 8);
+                writer.Write(-1); // cell classes
+                writer.Write(-1); // roof tags
+                for (int i = 0; i < 5; i++) writer.Write(0); // parameter stores
+                int count = mode == "duplicate" ? 2 : fieldCount;
+                writer.Write(count);
+                for (int i = 0; i < count; i++)
+                {
+                    writer.Write(1);
+                    writer.Write((ushort)('A' + (mode == "duplicate" ? 0 : i)));
+                    writer.Write(i);
+                }
+                writer.Write(0); // double fields
+                writer.Write(0); // string fields
+                body = output.ToArray();
+            }
             WroteValues |= body.Length > 0;
             var frame = new byte[body.Length + 16];
             BitConverter.TryWriteBytes(frame.AsSpan(), body.Length);
@@ -195,6 +250,7 @@ public class BrowserParameterBatchTests
             if (ticket == 1)
             {
                 if (mode == "empty") return [];
+                if (mode == "merge") frame[9] = 1;
                 if (mode == "truncated") return frame[..^1];
                 if (mode == "index") BitConverter.TryWriteBytes(frame.AsSpan(4), int.MaxValue);
                 // Shard length, block index, two update flags and two completion flags.

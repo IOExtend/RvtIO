@@ -156,7 +156,8 @@ public partial class RvtFileReader
             foreach (var (key, value) in stringsByField) { WriteBrowserString(writer, key, strings); WriteBrowserString(writer, value, strings); }
     }
 
-    private static NativeParams ReadBrowserParameters(BinaryReader reader, List<string>? strings)
+    private static NativeParams ReadBrowserParameters(BinaryReader reader, List<string>? strings,
+        NativeFieldLayouts? layouts, string[] fieldKeys)
     {
         var values = new NativeParams
         {
@@ -192,12 +193,26 @@ public partial class RvtFileReader
         for (int i = 0; i < length; i++)
             values.NamedParams.Add(new(reader.ReadInt32(), reader.ReadBoolean() ? ReadBrowserString(reader, strings) : null,
                 reader.ReadDouble(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean()));
-        length = ReadCount(8);
-        for (int i = 0; i < length; i++) values.Fields.Add(ReadBrowserString(reader, strings), reader.ReadInt32());
+        int fieldCount = ReadCount(8);
+        if (fieldCount > NativeFieldLayouts.MaxKeys) layouts = null;
+        Span<int> fieldValues = layouts != null ? stackalloc int[fieldCount] : default;
+        if (layouts != null)
+        {
+            for (int i = 0; i < fieldCount; i++)
+            {
+                fieldKeys[i] = ReadBrowserString(reader, strings);
+                fieldValues[i] = reader.ReadInt32();
+            }
+        }
+        else
+            for (int i = 0; i < fieldCount; i++) values.Fields.Add(ReadBrowserString(reader, strings), reader.ReadInt32());
         length = ReadCount(12);
         for (int i = 0; i < length; i++) values.DoubleFields.Add(ReadBrowserString(reader, strings), reader.ReadDouble());
         length = ReadCount(8);
         for (int i = 0; i < length; i++) values.StringFields.Add(ReadBrowserString(reader, strings), ReadBrowserString(reader, strings));
+        // Only intern a complete row. Worker keys arrive in enumeration order.
+        if (layouts != null)
+            values.Fields.Restore(layouts.LayoutOf(fieldKeys, fieldCount), fieldValues);
         return values;
 
         // Bound allocations by the remaining reply bytes even for a damaged count.

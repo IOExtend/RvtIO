@@ -19,6 +19,9 @@ public partial class RvtFileReader
         private static readonly bool TraceBatches =
             Environment.GetEnvironmentVariable("IOEXTEND_PROBE_PARAM_BATCH_DIAG") == "1";
         private List<Block> _blocks = [];
+        private List<Block>? _previousBlocks;
+        private byte[]? _buffer;
+        private byte[]? _previousBuffer;
         private HashSet<uint>? _previousOwners;
         private Action? _pending;
         private HashSet<uint>? _pendingOwners;
@@ -38,6 +41,7 @@ public partial class RvtFileReader
         private Update[]? _updates;
         private int[]? _alternateNext;
         private Update[]? _alternateUpdates;
+        private string[]? _fieldKeys;
         private int _batches;
         private long _flushTicks;
         private long _workerTicks;
@@ -78,8 +82,19 @@ public partial class RvtFileReader
             }
 
             // Queued blocks outlive the walk's segment buffer, which can reach 1.4 GB; keep only the block.
-            var (kept, keptStart) = sources.Retain(data, start, (int)size + 16);
-            _blocks.Add(block with { Data = kept, Start = keptStart });
+            int length = checked((int)size + 16);
+            if (queue != null && _batchBytes + length <= BrowserBatchBytes)
+            {
+                _buffer ??= new byte[BrowserBatchBytes];
+                data.AsSpan(start, length).CopyTo(_buffer.AsSpan((int)_batchBytes));
+                _blocks.Add(block with { Data = _buffer, Start = (int)_batchBytes });
+            }
+            else
+            {
+                // A single record can take the batch over the limit.
+                var (kept, keptStart) = sources.Retain(data, start, length);
+                _blocks.Add(block with { Data = kept, Start = keptStart });
+            }
             _batchBytes += size + 16;
             if (_blocks.Count == Capacity || (BrowserBatches && _batchBytes >= BrowserBatchBytes))
                 Flush(drain: false);
@@ -168,7 +183,10 @@ public partial class RvtFileReader
 
             if (_defer && !drain && receive != null)
             {
-                _blocks = [];
+                // The preceding batch has applied, including any local replay. Keep
+                // this batch's original bytes until its own ApplyBatch has run.
+                (_blocks, _previousBlocks) = (_previousBlocks ?? [], blocks);
+                (_buffer, _previousBuffer) = (_previousBuffer, _buffer);
                 _pending = ApplyBatch;
             }
             else ApplyBatch();
@@ -381,8 +399,22 @@ public partial class RvtFileReader
                         }
                         bool root = reader.ReadBoolean();
                         bool mergeDrive = reader.ReadBoolean();
-                        var values = ReadBrowserParameters(reader, strings);
-                        if (!mergeDrive) values.Stored(state.NativeFieldLayouts);
+                        var block = blocks[index];
+                        if (root != (block.Root && !mergeDrive)
+                            || mergeDrive && (!state.R22View || !block.Root || !TfBlockDeserializer.IsSubclassOf(block.Class, 1794)))
+                            throw new InvalidDataException("Invalid parameter update flags.");
+                        TfBlockDeserializer.NativeParams values;
+                        try
+                        {
+                            values = ReadBrowserParameters(reader, strings, mergeDrive ? null : state.NativeFieldLayouts,
+                                _fieldKeys ??= new string[NativeFieldLayouts.MaxKeys]);
+                        }
+                        catch (ArgumentException error)
+                        {
+                            // Duplicate field names in a damaged reply can fail either
+                            // dictionary insertion or construction of a shared layout.
+                            throw new InvalidDataException("Invalid parameter fields.", error);
+                        }
                         updates[index] = new Update(values, null, root, mergeDrive);
                     }
                     if (source.Position != end) throw new InvalidDataException("Parameter packet length differs.");
