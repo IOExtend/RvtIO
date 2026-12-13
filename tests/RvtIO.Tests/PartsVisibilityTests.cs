@@ -1,4 +1,5 @@
 using RvtIO.BuiltIns;
+using RvtIO.Internal;
 using RvtIO.Parsing;
 using RvtIO.Model;
 using RvtIO.Print;
@@ -12,52 +13,24 @@ public class PartsVisibilityTests
 {
     private const int Wall = (int)BuiltInCategory.OST_Walls;
     private const int Parts = (int)BuiltInCategory.OST_Parts;
-    private const int WallType = 50;
 
-    private static GeoFace Quad(double[] normal, params double[][] corners) =>
-        new() { PlaneSurface = true, Normal = normal, OuterVertices = [.. corners] };
-
-    private static GeometryData Box(double x0, double x1, double y0, double y1, double z0, double z1) => new()
+    private static GeometryData Shape() => new()
     {
-        Faces =
-        [
-            Quad([0, 0, -1], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]),
-            Quad([0, 0, 1], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]),
-            Quad([0, -1, 0], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]),
-            Quad([0, 1, 0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]),
-            Quad([-1, 0, 0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]),
-            Quad([1, 0, 0], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]),
-        ],
+        Faces = [new() { PlaneSurface = true, Normal = [0, 0, 1], OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0]] }],
     };
 
-    private static Element Solid(int id, int category, double x0, double x1, double y0 = 0, double y1 = 1) => new()
-    {
-        Id = id,
-        CategoryId = category,
-        Geometry = Box(x0, x1, y0, y1, 0, 10),
-        BoundingBox = [x0, y0, 0, x1, y1, 10],
-    };
+    private static Element WallOf(int id) => new() { Id = id, CategoryId = Wall, Geometry = Shape() };
 
-    private static Element WallOf(int id, double x0, double x1, double y0 = 0, double y1 = 1)
+    private static Element PartOf(int id, bool excluded = false, bool drawable = true)
     {
-        var wall = Solid(id, Wall, x0, x1, y0, y1);
-        wall.TypeId = WallType;
-        return wall;
-    }
-
-    private static Element PartOf(int id, double x0, double x1, string type = "CL_W1", bool excluded = false,
-        double y0 = 0, double y1 = 1)
-    {
-        var part = Solid(id, Parts, x0, x1, y0, y1);
-        part.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.DPART_ORIGINAL_CATEGORY_ID,
-            "Original Category", StorageType.Integer, Wall));
-        part.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.DPART_ORIGINAL_TYPE,
-            "Original Type", StorageType.String, type));
+        var part = new Element { Id = id, CategoryId = Parts, Geometry = drawable ? Shape() : null };
         if (excluded)
             part.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.DPART_EXCLUDED, "Excluded",
                 StorageType.Integer, 1));
         return part;
     }
+
+    private static Element Maker(int id, params int[] divided) => new() { Id = id, PartDividedElementIds = divided };
 
     private static Element View(int? mode)
     {
@@ -68,10 +41,8 @@ public class PartsVisibilityTests
         return view;
     }
 
-    private static RvtDocument Document(params Element[] elements) => RvtDocument.FromInfo(new RevitFileInfo
-    {
-        Elements = [new Element { Id = WallType, Name = "CL_W1" }, .. elements],
-    });
+    private static RvtDocument Document(params Element[] elements) =>
+        RvtDocument.FromInfo(new RevitFileInfo { Elements = [.. elements] });
 
     [Theory]
     [InlineData(0, PartsVisibility.ShowPartsOnly)]
@@ -91,38 +62,45 @@ public class PartsVisibilityTests
     }
 
     [Fact]
-    public void AWallFilledByItsPartsIsDividedAndAnotherWallOfTheTypeIsNot()
+    public void OnlyTheElementsAPartMakerNamesAreDivided()
     {
-        var document = Document(WallOf(1, 0, 10), WallOf(2, 20, 30),
-            PartOf(11, 0, 5), PartOf(12, 5, 10), PartOf(13, 20, 21));
+        // The second wall lies where the first does and is of the same kind, but no part maker divides it.
+        var document = Document(WallOf(1), WallOf(2), PartOf(11), Maker(21, 1));
 
         Assert.Equal([1], PartsVisibility.DividedElements(document).Order());
     }
 
     [Fact]
-    public void APartOfAnotherTypeDoesNotDivideTheWall()
-    {
-        var document = Document(WallOf(1, 0, 10), PartOf(11, 0, 5, "CL_W2"), PartOf(12, 5, 10, "CL_W2"));
-
-        Assert.Empty(PartsVisibility.DividedElements(document));
-    }
-
-    [Fact]
     public void APartDividedAgainGivesWayToItsParts()
     {
-        // The wall was divided into one part, and that part again into two.
-        var document = Document(WallOf(1, 0, 10), PartOf(11, 0, 10), PartOf(12, 0, 4), PartOf(13, 4, 10));
+        // The part that was divided again never prints, so it needs no geometry.
+        var wall = WallOf(1);
+        var document = Document(wall, PartOf(11, drawable: false), PartOf(12), PartOf(13),
+            Maker(21, 1), Maker(22, 11));
 
         Assert.Equal([1, 11], PartsVisibility.DividedElements(document).Order());
+        Assert.True(PartsVisibility.Hides(document, PartsVisibility.ShowPartsOnly, wall));
     }
 
     [Fact]
-    public void ASmallPartInsideTheBoxOfALargerOneDoesNotDivideIt()
+    public void AViewOfPartsKeepsTheOriginalsAloneWhenAPartHasNoGeometry()
     {
-        // A slanted part's box reaches over a small part of the wall next to it.
-        var document = Document(PartOf(11, 0, 10, y0: 0, y1: 10), PartOf(12, 2, 3, y0: 0, y1: 1));
+        var wall = WallOf(1);
+        var part = PartOf(11);
+        var document = Document(wall, part, PartOf(12, drawable: false), Maker(21, 1));
 
-        Assert.Empty(PartsVisibility.DividedElements(document));
+        Assert.False(PartsVisibility.Hides(document, PartsVisibility.ShowPartsOnly, wall));
+        Assert.True(PartsVisibility.Hides(document, PartsVisibility.ShowPartsOnly, part));
+        Assert.False(PartsVisibility.Hides(document, PartsVisibility.ShowPartsAndOriginal, part));
+    }
+
+    [Fact]
+    public void AnExcludedPartNeedsNoGeometry()
+    {
+        var wall = WallOf(1);
+        var document = Document(wall, PartOf(11), PartOf(12, excluded: true, drawable: false), Maker(21, 1));
+
+        Assert.True(PartsVisibility.Hides(document, PartsVisibility.ShowPartsOnly, wall));
     }
 
     [Theory]
@@ -131,11 +109,11 @@ public class PartsVisibilityTests
     [InlineData(PartsVisibility.ShowPartsAndOriginal, false, false)]
     public void EachModeHidesWhatRevitHides(int mode, bool partHidden, bool wallHidden)
     {
-        var wall = WallOf(1, 0, 10);
-        var other = WallOf(2, 20, 30);
-        var part = PartOf(11, 0, 5);
-        var excluded = PartOf(12, 5, 10, excluded: true);
-        var document = Document(wall, other, part, excluded);
+        var wall = WallOf(1);
+        var other = WallOf(2);
+        var part = PartOf(11);
+        var excluded = PartOf(12, excluded: true);
+        var document = Document(wall, other, part, excluded, Maker(21, 1));
 
         Assert.Equal(partHidden, PartsVisibility.Hides(document, mode, part));
         Assert.Equal(wallHidden, PartsVisibility.Hides(document, mode, wall));
@@ -144,7 +122,88 @@ public class PartsVisibilityTests
         Assert.False(PartsVisibility.Hides(document, mode, other));
     }
 
+    // The Revit 2022 layout of a part maker: the Element fields, then m_dividedElementIds as written and m_sketchId.
+    private static TfBlockDeserializer.NativeParams? ReadPartMaker(Action<BinaryWriter> dividedElements)
+    {
+        using var payload = new MemoryStream();
+        using var w = new BinaryWriter(payload);
+        for (int pointer = 0; pointer < 9; pointer++) w.Write(0u); // parameter sets, steps, cells, document access
+        w.Write(100);                                             // m_id
+        for (int id = 0; id < 7; id++) w.Write(-1);
+        w.Write(new byte[3]);                                     // flags
+        dividedElements(w);
+        w.Write(-1);                                              // m_sketchId
+        using var block = new MemoryStream();
+        using var b = new BinaryWriter(block);
+        uint size = (uint)payload.Length + 2;
+        b.Write(100); b.Write(0u); b.Write(size); b.Write((ushort)2899);
+        b.Write(payload.ToArray()); b.Write(size);
+        return TfBlockDeserializer.ExtractParams(block.ToArray(), 0, size, 2899);
+    }
+
     [Fact]
-    public void TheVolumeOfABoxIsItsLengthTimesWidthTimesHeight() =>
-        Assert.Equal(2 * 3 * 10, PartsVisibility.SolidVolume(Solid(1, Wall, 1, 3, 0, 3)), 9);
+    public void APartMakerNamesTheElementsOfItsDocumentThatItDivides()
+    {
+        var read = ReadPartMaker(w =>
+        {
+            w.Write(2u);
+            w.Write(40); w.Write(-1);
+            w.Write(41); w.Write(7); // element 7 of the linked model of instance 41
+        });
+        Assert.NotNull(read);
+        var state = new ParsingState();
+        state.NativeParams[100] = read;
+        var maker = new Element { Id = 100 };
+
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [maker] }, state);
+
+        Assert.Equal([40], maker.PartDividedElementIds!);
+    }
+
+    [Fact]
+    public void APartMakerWithTheEmptyArrayMarkerDividesNothing()
+    {
+        var read = ReadPartMaker(w => w.Write(uint.MaxValue));
+
+        Assert.NotNull(read);
+        Assert.Null(read.PartDividedElementIds);
+    }
+
+    [Theory]
+    [InlineData(4)] // Revit 2019 to 2023 other than 2022
+    [InlineData(8)] // Revit 2024 and later
+    public void APartMakerReadByTheFileSchemaNamesTheElementsOfItsDocumentThatItDivides(int idBytes)
+    {
+        SchemaField id = idBytes == 8 ? new("m_id64", 11, 0, 0, null, null, null, null) : new("m_id", 4, 0, 0, null, null, null, null);
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(1, "Identifier", 0, 1, [id], []),
+                new(2, "ElementId", 0, 1, [new("m_id", 14, 0, 0, null, 1, null, null)], []),
+                new(3, "ForeignElemRef", 0, 1, [id], []),
+                new(4, "RoomBoundingItem", 0, 1,
+                    [new("m_linkInstOrHostId", 14, 0, 0, null, 2, null, null), new("m_linkRef", 14, 0, 0, null, 3, null, null)], []),
+                new(5, "PartMaker", 0, 1, [new("m_dividedElementIds", 14, 0x50, 0, null, 4, null, null)], []),
+            ],
+        };
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        void Id(long value)
+        {
+            if (idBytes == 8) writer.Write(value);
+            else writer.Write((int)value);
+        }
+        writer.Write((ushort)5);
+        writer.Write(3u);
+        Id(40); Id(-1);
+        Id(41); Id(7); // element 7 of the linked model of instance 41
+        Id(42); Id(-1);
+        var block = stream.ToArray();
+        var reader = new WideNativeParams(schema);
+        var walk = reader.Walker.Run(block, 0, block.Length, 5);
+
+        Assert.True(walk.Exact, walk.Error);
+        Assert.Equal([40, 42], reader.Build(walk, 5)!.PartDividedElementIds);
+    }
 }

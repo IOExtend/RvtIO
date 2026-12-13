@@ -390,9 +390,9 @@ internal static partial class ShadedViewport
                         analytical.Add(new(line.From, line.To, strokeWidth, style.Color));
                 continue;
             }
-            // Analytical boundary-condition families describe glyphs in their own coordinates.
             // A view of parts draws them in place of the element they divide.
             if (PartsVisibility.Hides(document, partsMode, element)) continue;
+            // Analytical boundary-condition families describe glyphs in their own coordinates.
             if (ExcludedByOwner(element) || display != null
                 && category == (int)BuiltInCategory.OST_BoundaryConditions && element.SerializedOwningElementId is > 0) continue;
             if (display != null && category == (int)BuiltInCategory.OST_Rebar

@@ -969,6 +969,10 @@ namespace RvtIO.Model
         /// keyed Declaring:Name; a field the record did not hold is absent.</summary>
         internal Dictionary<string, int>? NativeListFields { get; set; }
 
+        /// <summary>For a part maker, the elements of this document it divides into parts (PartMaker.m_dividedElementIds);
+        /// null for other elements.</summary>
+        internal int[]? PartDividedElementIds { get; set; }
+
         /// <summary>Values of the schema fields the room of a family instance is found from
         /// (<see cref="RvtIO.Parsing.TfBlockDeserializer.RoomRuleFieldKeys"/>), keyed Declaring:Name; a field the record did not hold is
         /// absent.</summary>
