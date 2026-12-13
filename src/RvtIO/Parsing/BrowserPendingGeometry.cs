@@ -20,16 +20,19 @@ internal static class BrowserPendingGeometry
     internal const int MaxSinglePacketBytes = 8 * 1024 * 1024;
     private const int MaxRecordBytes = 8 * 1024 * 1024;
 
-    // A single source record can use the whole existing reply slot, including its frame header.
+    // A single source record or a scene body can use the existing reply slot,
+    // less the frame header and the headers reserved for the rest of the packet.
     internal const int SingleResultBytes = 2 * MaxRecordBytes - FrameHeaderSize;
+
+    private const byte DeferredQuantity = 1, SharedVertices = 2;
 
     internal static Func<byte[], byte[]>? WorkerDecoder { get; set; }
     internal static Func<BrowserSourceGeometry.IQueue?>? QueueFactory { get; set; }
 
     internal static void Decode(IReadOnlyList<BlockParser.PendingGRep> jobs, Func<byte[], byte[]>? dispatch,
         Func<BlockParser.PendingGRep, bool> skip, Func<BlockParser.PendingGRep, GRepData?> decodeLocally,
-        Action<int, GRepData?> apply, BrowserSourceGeometry.IQueue? queue = null,
-        Action<BlockParser.PendingGRep, GRepData>? prepareWorkerGeometry = null, bool sceneMeshFactsOnly = false)
+        Action<int, GRepData?, ReadOnlyMemory<byte>> apply, BrowserSourceGeometry.IQueue? queue = null,
+        Action<BlockParser.PendingGRep, GRepData, bool>? prepareWorkerGeometry = null, bool sceneMeshFactsOnly = false)
     {
         long[] local = new long[6]; // [0..2] too large for a packet, [3..5] declined by a worker: count, bytes, ticks
         GRepData? DecodeLocally(BlockParser.PendingGRep job, int kind)
@@ -51,7 +54,7 @@ internal static class BrowserPendingGeometry
                 if (job.Stored is { } stored) WriteStoredBlock(writer, stored, length);
                 else writer.Write(job.Chunk.AsSpan(job.Start, length));
             },
-            index => apply(index, skip(jobs[index]) ? null : DecodeLocally(jobs[index], 0)),
+            index => apply(index, skip(jobs[index]) ? null : DecodeLocally(jobs[index], 0), default),
             ApplyReply, dispatch, queue, sceneMeshFactsOnly);
         if (OperatingSystem.IsBrowser() && jobs.Count > 0)
             Console.WriteLine($"IOExtend pending geometry: {jobs.Count} blocks, {local[0]} too large for a packet ({local[1]} bytes, {local[2] * 1000 / Stopwatch.Frequency} ms local), {local[3]} declined by workers ({local[4]} bytes, {local[5] * 1000 / Stopwatch.Frequency} ms local)");
@@ -65,22 +68,30 @@ internal static class BrowserPendingGeometry
                 var job = jobs[index];
                 if (skip(job))
                 {
-                    apply(index, null);
+                    apply(index, null, default);
                     continue;
                 }
                 var (offset, length) = records?[index - first] ?? (0, 0);
-                apply(index, ReadGeometry(job, reply.Span, wire, offset, length));
+                var geometry = ReadGeometry(job, reply.Span, wire, offset, length, out bool shared);
+                // The next collection can overwrite the reply. Apply copies the body into scratch
+                // synchronously. Detail levels may share the list of placements that Apply merges.
+                bool reusable = shared && !job.IsFamilyCut
+                    && geometry is { Coarse: null, Medium: null, FacesOnDemand: null };
+                apply(index, geometry, reusable ? reply.Slice(offset + 1, length - 1) : default);
             }
         }
 
-        GRepData? ReadGeometry(BlockParser.PendingGRep job, ReadOnlySpan<byte> reply, BrowserGRepWire? wire, int offset, int length)
+        GRepData? ReadGeometry(BlockParser.PendingGRep job, ReadOnlySpan<byte> reply, BrowserGRepWire? wire,
+            int offset, int length, out bool shared)
         {
+            shared = false;
             if (offset == 0 || length < 0) return DecodeLocally(job, 3);
             if (length == 0) return null;
             GRepData geometry;
             try
             {
-                if (length < 1 || reply[offset] > 1) throw new InvalidDataException("Invalid geometry quantity flag.");
+                int allowed = sceneMeshFactsOnly ? DeferredQuantity | SharedVertices : DeferredQuantity;
+                if ((reply[offset] & ~allowed) != 0) throw new InvalidDataException("Invalid geometry flags.");
                 geometry = wire!.ReadRecord(offset + 1, length - 1);
             }
             catch (Exception error) when (error is InvalidDataException or EndOfStreamException)
@@ -89,8 +100,9 @@ internal static class BrowserPendingGeometry
                 return decodeLocally(job);
             }
             // The worker cannot send the deferred decode of the quantity view; it is made here from the same block.
-            if (reply[offset] == 1) geometry.SetCoarseQuantityFactory(DeferredQuantities(job));
-            prepareWorkerGeometry?.Invoke(job, geometry);
+            if ((reply[offset] & DeferredQuantity) != 0) geometry.SetCoarseQuantityFactory(DeferredQuantities(job));
+            shared = (reply[offset] & SharedVertices) != 0;
+            prepareWorkerGeometry?.Invoke(job, geometry, shared);
             return geometry;
         }
     }
@@ -167,6 +179,7 @@ internal static class BrowserPendingGeometry
         bool singleSource = false, bool sceneMeshFactsOnly = false)
     {
         if (packet.Length == 0) return null;
+        int recordLimit = singleSource || sceneMeshFactsOnly ? SingleResultBytes : MaxRecordBytes;
         var ranges = new (int Offset, int Length)[count];
         int position = 0;
         for (int shard = 0; shard < 4; shard++)
@@ -174,7 +187,8 @@ internal static class BrowserPendingGeometry
             if (packet.Length - position < sizeof(int)) return null;
             int size = BinaryPrimitives.ReadInt32LittleEndian(packet[position..]);
             position += sizeof(int);
-            if (size < 0 || size > packet.Length - position) return null;
+            if (size < 0 || size > packet.Length - position || (sceneMeshFactsOnly && size > 2 * MaxRecordBytes))
+                return null;
             int end = position + size;
             while (position < end)
             {
@@ -183,7 +197,7 @@ internal static class BrowserPendingGeometry
                 int length = BinaryPrimitives.ReadInt32LittleEndian(packet[(position + sizeof(int))..]);
                 position += FrameHeaderSize;
                 if ((uint)index >= (uint)ranges.Length || ranges[index].Offset != 0
-                    || length < -1 || length > (singleSource ? SingleResultBytes : MaxRecordBytes) || length > end - position) return null;
+                    || length < -1 || length > recordLimit || length > end - position) return null;
                 ranges[index] = (position, length);
                 if (length > 0) position += length;
             }
@@ -191,18 +205,26 @@ internal static class BrowserPendingGeometry
         return position == packet.Length ? ranges : null;
     }
 
-    // A decoded record is one flag byte followed by the geometry: 1 when the block has a quantity view whose decode is
-    // deferred, 0 otherwise. The reader makes that decode again from the block it holds.
-    internal static byte[] DecodeWorkerBatch(byte[] packet) =>
-        EncodeWorkerBatch(packet, (start, size, output, codec) =>
+    // Bit zero denotes deferred quantities. Bit one confirms that the scene worker
+    // shared equal vertices before encoding. Older workers leave that work to the reader.
+    internal static byte[] DecodeWorkerBatch(byte[] packet)
+    {
+        bool scene = IsScenePacket(packet);
+        return EncodeWorkerBatch(packet, (start, size, output, codec) =>
         {
             // The decoder can inspect bytes past the last object. Match an isolated scratch read
             // even when a different record follows this one in the worker packet.
             var block = packet.AsSpan(start, (int)size + BlockHeaderSize).ToArray();
-            if (GRepParserV2.Parse(block, 0, size) is not { } geometry) return true;
-            output.Write(geometry.CoarseQuantityAvailability == null);
+            if (GRepParserV2.Parse(block, 0, size, shareEqualVertices: scene) is not { } geometry) return true;
+            byte flags = geometry.CoarseQuantityAvailability == null ? DeferredQuantity : (byte)0;
+            if (scene) flags |= SharedVertices;
+            output.Write(flags);
             return codec.TryWrite(geometry, allowDeferredRootQuantities: true);
         }, boundOutput: true);
+    }
+
+    private static bool IsScenePacket(byte[] packet) =>
+        packet.Length >= FrameHeaderSize && BinaryPrimitives.ReadInt32LittleEndian(packet) < 0;
 
     private static Func<GRepData?> DeferredQuantities(BlockParser.PendingGRep job)
     {
@@ -223,15 +245,15 @@ internal static class BrowserPendingGeometry
         bool boundOutput = false, bool singleSource = false)
     {
         if (packet.Length > MaxSinglePacketBytes) throw new InvalidDataException("The geometry packet is too large.");
-        int recordLimit = singleSource ? SingleResultBytes : MaxRecordBytes;
+        bool sceneMeshFactsOnly = IsScenePacket(packet);
+        int recordLimit = singleSource || sceneMeshFactsOnly ? SingleResultBytes : MaxRecordBytes;
         var bounded = boundOutput ? new GeometryResultStream() : null;
         using var output = bounded ?? new MemoryStream();
         using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
-        bool sceneMeshFactsOnly = packet.Length >= FrameHeaderSize && BinaryPrimitives.ReadInt32LittleEndian(packet) < 0;
         var codec = new BrowserGRepWire(writer: writer, sceneMeshFactsOnly: sceneMeshFactsOnly);
         for (int position = 0; position < packet.Length;)
         {
-            if (boundOutput && output.Length + FrameHeaderSize >= 2L * MaxRecordBytes) break;
+            if (boundOutput && !sceneMeshFactsOnly && output.Length + FrameHeaderSize >= 2L * MaxRecordBytes) break;
             if (packet.Length - position < FrameHeaderSize + BlockHeaderSize)
                 throw new InvalidDataException("Incomplete geometry header.");
             int index = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(position));
@@ -246,7 +268,13 @@ internal static class BrowserPendingGeometry
             writer.Write(index);
             long resultStart = output.Position;
             writer.Write(0);
-            if (bounded != null) bounded.Limit = Math.Min(output.Position + recordLimit, 2L * MaxRecordBytes);
+            if (bounded != null)
+            {
+                // A small input can tessellate into a large scene. Use the available slot,
+                // reserving a reply header for every frame that can still fit in the input.
+                int remaining = sceneMeshFactsOnly ? (packet.Length - position) / (FrameHeaderSize + BlockHeaderSize) : 0;
+                bounded.Limit = Math.Min(output.Position + recordLimit, 2L * MaxRecordBytes - remaining * FrameHeaderSize);
+            }
             bool supported;
             try { supported = writeResult(start, size, writer, codec); }
             catch (GeometryResultTooLarge) { supported = false; }

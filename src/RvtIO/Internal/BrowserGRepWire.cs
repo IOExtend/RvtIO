@@ -14,6 +14,7 @@ internal sealed partial class BrowserGRepWire
     private readonly List<BrFace> _solidFaces = [];
     private readonly bool _sceneMeshFactsOnly;
     private static readonly BrFace EmptyMeshDetails = new() { SurfaceKind = SurfaceKind.Plane, Loops = [] };
+    private GRepFace? _previousFace;
     private GRepData? _deferredQuantityRoot;
     private bool _keepArchiveExtras;
     private int _revolvedIndex;
@@ -99,6 +100,7 @@ internal sealed partial class BrowserGRepWire
     {
         profiles = null;
         surfaces = null;
+        _previousFace = null;
         _keepArchiveExtras = keepArchiveExtras;
         _revolvedIndex = 0;
         _deferredQuantityRoot = allowDeferredRootQuantities && value.CoarseQuantityAvailability == null ? value : null;
@@ -121,6 +123,7 @@ internal sealed partial class BrowserGRepWire
         }
         finally
         {
+            _previousFace = null;
             _deferredQuantityRoot = null;
             _writtenProfiles = null;
             _writtenSurfaces = null;
@@ -134,6 +137,7 @@ internal sealed partial class BrowserGRepWire
         _revolvedIndex = 0;
         _read.Clear();
         _solidFaces.Clear();
+        _previousFace = null;
         var value = ReadRef(ReadGRepData) ?? throw new InvalidDataException("Missing geometry.");
         for (int i = 0; i < _solidFaces.Count; i++)
             _solidFaces[i].Solid = ReadList(() => ReadRef(ReadBrFace)!);
@@ -177,7 +181,9 @@ internal sealed partial class BrowserGRepWire
         if (tag == 0) return -1;
         if (tag < 0)
         {
-            value = _read[-tag - 1] as T ?? throw new InvalidDataException("Invalid geometry reference.");
+            if (tag < -_read.Count || _read[-tag - 1] is not T existing)
+                throw new InvalidDataException("Invalid geometry reference.");
+            value = existing;
             return -1;
         }
         if (tag != _read.Count + 1) throw new InvalidDataException("Invalid geometry reference order.");
@@ -199,6 +205,107 @@ internal sealed partial class BrowserGRepWire
     // The shared empty envelope means that a face has no envelope storage. A separately
     // allocated zero-length array still needs its own identity in the decoded graph.
     private const int SharedEmptyArray = int.MinValue;
+
+    // A tessellated face can have many patches. Keep the reference order for every
+    // array and list: only omit fields already written with the same identity or bits.
+    private static bool SamePatchSource(GRepFace a, GRepFace b) =>
+        a.SourceFace == b.SourceFace && a.GeometryNode == b.GeometryNode && a.NodeOrder == b.NodeOrder
+        && a.GeometryStyle == b.GeometryStyle && a.GInfoFlags == b.GInfoFlags && a.GInfoTag == b.GInfoTag
+        && a.RenderStyleId == b.RenderStyleId && a.Orient == b.Orient
+        && a.CurvedSurface == b.CurvedSurface && a.PlaneSurface == b.PlaneSurface
+        && ReferenceEquals(a.Envelope, b.Envelope) && ReferenceEquals(a.YVectorIfSet, b.YVectorIfSet)
+        && ReferenceEquals(a.InnerLoopsIfSet, b.InnerLoopsIfSet) && ReferenceEquals(a.InnerVertices, b.InnerVertices)
+        && ReferenceEquals(a.FirstSourceLoop, b.FirstSourceLoop) && ReferenceEquals(a.SourceLoops, b.SourceLoops)
+        && ReferenceEquals(a.AlternativeOuterVertices, b.AlternativeOuterVertices)
+        && ReferenceEquals(a.AnalyticCylinderOrigin, b.AnalyticCylinderOrigin)
+        && ReferenceEquals(a.AnalyticCylinderAxis, b.AnalyticCylinderAxis)
+        && ReferenceEquals(a.AnalyticCylinderReferenceDirection, b.AnalyticCylinderReferenceDirection)
+        && BitConverter.DoubleToInt64Bits(a.AnalyticCylinderRadius) == BitConverter.DoubleToInt64Bits(b.AnalyticCylinderRadius)
+        && ReferenceEquals(a.MeshEdgeBounds, b.MeshEdgeBounds)
+        && ReferenceEquals(a.MeshPlaneEnvelopeCorners, b.MeshPlaneEnvelopeCorners)
+        && ReferenceEquals(a.PlaneX, b.PlaneX) && ReferenceEquals(a.PlaneY, b.PlaneY)
+        && a.QuadratureArea.HasValue == b.QuadratureArea.HasValue
+        && BitConverter.DoubleToInt64Bits(a.QuadratureArea.GetValueOrDefault()) == BitConverter.DoubleToInt64Bits(b.QuadratureArea.GetValueOrDefault());
+
+    // For short, new patch lists a single byte holds count + 1. Null is
+    // zero. Shared lists, arrays and larger rings keep the full encoding.
+    private void WritePatchList<T>(IReadOnlyList<T>? values, Action<T> write)
+    {
+        if (values == null)
+        {
+            Writer.Write((byte)0);
+            return;
+        }
+        if (values is List<T> list && list.Count < byte.MaxValue - 1 && _written.TryAdd(list, _written.Count + 1))
+        {
+            Writer.Write((byte)(list.Count + 1));
+            foreach (var item in CollectionsMarshal.AsSpan(list)) write(item);
+            return;
+        }
+        Writer.Write(byte.MaxValue);
+        WriteList(values, write);
+    }
+
+    private IReadOnlyList<T>? ReadPatchList<T>(Func<T> read)
+    {
+        int tag = Reader.ReadByte();
+        if (tag == 0) return null;
+        if (tag == byte.MaxValue) return ReadList(read);
+        var list = new List<T>(tag - 1);
+        int slot = _read.Count;
+        _read.Add(null);
+        for (int i = 1; i < tag; i++) list.Add(read());
+        _read[slot] = list;
+        return list;
+    }
+
+    // A new triple gets the next reference slot. Neighbouring patches usually
+    // refer back to a recent slot. Other lengths use the general array codec.
+    private const byte GeneralVector = 0, NewTriple = 1, DistantTriple = 2, RecentTriple = 3;
+
+    private void WritePatchVector(double[]? value)
+    {
+        if (value is not { Length: 3 })
+        {
+            Writer.Write(GeneralVector);
+            WriteDoubles(value);
+            return;
+        }
+
+        ref int id = ref CollectionsMarshal.GetValueRefOrAddDefault(_written, value, out bool known);
+        if (!known)
+        {
+            id = _written.Count;
+            Writer.Write(NewTriple);
+            Writer.Write(MemoryMarshal.AsBytes(value.AsSpan()));
+            return;
+        }
+
+        int distance = _written.Count - id;
+        if (distance <= byte.MaxValue - RecentTriple) Writer.Write((byte)(RecentTriple + distance));
+        else
+        {
+            Writer.Write(DistantTriple);
+            Writer.Write(id);
+        }
+    }
+
+    private double[] ReadPatchVector()
+    {
+        byte tag = Reader.ReadByte();
+        if (tag == GeneralVector) return ReadDoubles()!;
+        if (tag == NewTriple)
+        {
+            var value = Reader.ReadDoubles(3);
+            _read.Add(value);
+            return value;
+        }
+
+        int id = tag == DistantTriple ? Reader.ReadInt32() : _read.Count - (tag - RecentTriple);
+        if (id <= 0 || id > _read.Count || _read[id - 1] is not double[] { Length: 3 } existing)
+            throw new InvalidDataException("Invalid geometry patch coordinate.");
+        return existing;
+    }
 
     private void WriteDoubles(double[]? values)
     {
@@ -257,6 +364,7 @@ internal sealed partial class BrowserGRepWire
             return bytes;
         }
 
+        internal byte ReadByte() => _stream?.ReadByte() ?? Take(1)[0];
         internal bool ReadBoolean() => _stream?.ReadBoolean() ?? Take(1)[0] != 0;
         internal ushort ReadUInt16() => _stream?.ReadUInt16() ?? BinaryPrimitives.ReadUInt16LittleEndian(Take(2));
         internal int ReadInt32() => _stream?.ReadInt32() ?? BinaryPrimitives.ReadInt32LittleEndian(Take(4));
@@ -264,9 +372,20 @@ internal sealed partial class BrowserGRepWire
         internal long ReadInt64() => _stream?.ReadInt64() ?? BinaryPrimitives.ReadInt64LittleEndian(Take(8));
         internal double ReadDouble() => _stream?.ReadDouble() ?? BinaryPrimitives.ReadDoubleLittleEndian(Take(8));
 
-        internal double[] ReadDoubles()
+        internal int ReadListCount()
         {
             int count = ReadInt32();
+            // Each item takes at least one byte. Reject invalid counts before
+            // allocation so the caller can replay a malformed worker record.
+            if (count < 0 || (_stream == null && count > Remaining))
+                throw new InvalidDataException("Invalid geometry list count.");
+            return count;
+        }
+
+        internal double[] ReadDoubles() => ReadDoubles(ReadInt32());
+
+        internal double[] ReadDoubles(int count)
+        {
             if (count == SharedEmptyArray) return Array.Empty<double>();
             if (count < 0) throw new InvalidDataException("Invalid geometry coordinate count.");
             if (_stream != null)
@@ -327,7 +446,7 @@ internal sealed partial class BrowserGRepWire
     private IReadOnlyList<T> ReadNewList<T>(Func<T> read)
     {
         bool isArray = Reader.ReadBoolean();
-        int count = Reader.ReadInt32();
+        int count = Reader.ReadListCount();
         if (isArray)
         {
             var array = new T[count];

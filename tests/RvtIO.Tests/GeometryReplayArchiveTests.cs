@@ -100,6 +100,149 @@ public class GeometryReplayArchiveTests
         Assert.Throws<InvalidDataException>(() => new BrowserGRepWire(reader: reader).Read());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScenePatchesRestoreTheFullFaceEncodingIncludingReferenceOrder(bool stream)
+    {
+        double[] origin = [-0.0, 1, 2], normal = [0, 0, 1];
+        var arc = new Internal.Arc(origin, [1, 0, 0], [0, 1, 0], 2, 0, Math.PI);
+        var source = new GRepFace
+        {
+            SourceFace = 7, GeometryStyle = 19, RenderStyleId = 13, CurvedSurface = true,
+            Origin = origin, XVector = normal, Vertices = [origin, normal], MeshArcs = [arc],
+            MeshEdgeBounds = [1, 2, 3], AnalyticCylinderRadius = -0.0, QuadratureArea = -0.0,
+        };
+        var faces = new List<GRepFace> { source };
+        for (int i = 0; i < 96; i++)
+        {
+            double[] point = [i, -i, 0];
+            faces.Add(source with
+            {
+                Origin = point, XVector = normal, Vertices = [point, origin, faces[^1].Origin],
+                MeshArcs = new List<Internal.Arc> { arc },
+            });
+        }
+        faces.Add(source with { Vertices = [], MeshArcs = null });
+        faces.Add(source with { Vertices = null, MeshArcs = [] });
+        faces.Add(source with { Vertices = [new double[0], Array.Empty<double>(), [1, 2]] });
+        faces.Add(source with { Vertices = Enumerable.Repeat(origin, byte.MaxValue).ToList() });
+        faces.Add(source with { Vertices = faces[1].Vertices, MeshArcs = faces[1].MeshArcs });
+        faces.Add(source with { AnalyticCylinderRadius = 0.0 });
+        faces.Add(source with { QuadratureArea = 0.0 });
+        faces.Add(source with { QuadratureArea = double.NaN });
+        faces.Add(source with { QuadratureArea = BitConverter.Int64BitsToDouble(0x7ff8000000000001) });
+        faces.Add(source with { MeshEdgeBounds = [.. source.MeshEdgeBounds!] });
+        faces.Add(source with { FirstSourceLoop = source.Vertices, GeometryNode = 2 });
+        faces.Add(source);
+        faces.Add(new GRepFace());
+        faces.Add(new GRepFace());
+        var data = new GRepData { Faces = faces, InactiveFaces = [faces[1]] };
+
+        byte[] full = Encode(data, false);
+        byte[] scene = Encode(data, true);
+        Assert.True(scene.Length < full.Length);
+        using var reader = new BinaryReader(new MemoryStream(scene));
+        var decoded = stream ? new BrowserGRepWire(reader: reader).Read()
+            : new BrowserGRepWire(scene).ReadRecord(0, scene.Length);
+        Assert.Equal(full, Encode(decoded, false));
+        Assert.Same(decoded.Faces[1], Assert.Single(decoded.InactiveFaces!));
+        Assert.Same(decoded.Faces[0].Origin, decoded.Faces[96].Vertices![1]);
+        Assert.Null(decoded.Faces[^1].OriginIfSet);
+        Assert.Null(decoded.Faces[^1].XVectorIfSet);
+
+        static byte[] Encode(GRepData geometry, bool scene)
+        {
+            using var bytes = new MemoryStream();
+            using var writer = new BinaryWriter(bytes);
+            Assert.True(new BrowserGRepWire(writer: writer, sceneMeshFactsOnly: scene).TryWrite(geometry));
+            return bytes.ToArray();
+        }
+    }
+
+    [Fact]
+    public void ScenePatchSurfacesBelongToIndividualSlotsAndRecordsAreIndependent()
+    {
+        using var scratch = new MemoryStream();
+        var archive = new GeometryReplayArchive(new PartitionChunks.Backing(scratch), sceneMeshFactsOnly: true);
+        var surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2)!;
+        var plain = new GRepFace { SourceFace = 3 };
+        var curved = plain with { Surface = surface };
+        var data = new GRepData { Faces = [curved, plain, curved with { }, plain] };
+        var first = Assert.IsType<GeometryReplayArchive.Record>(archive.TryWrite(data));
+        var second = Assert.IsType<GeometryReplayArchive.Record>(archive.TryWrite(data));
+        Assert.Equal(first.Chunk.Length, second.Chunk.Length);
+        var replay = GeometryReplayArchive.ReadHeld(archive.Hold(second));
+        Assert.Same(surface, replay.Faces[0].Surface);
+        Assert.Null(replay.Faces[1].Surface);
+        Assert.Same(surface, replay.Faces[2].Surface);
+        Assert.Same(replay.Faces[1], replay.Faces[3]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScenePatchCoordinatesRejectInvalidSlotsAndIncompleteTriples(bool truncated)
+    {
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet);
+        var source = new GRepFace { SourceFace = 9 };
+        double[] vector = [1.25, 2.25, 3.25];
+        var data = new GRepData { Faces = [source, source with { Origin = vector }] };
+        Assert.True(new BrowserGRepWire(writer: writer, sceneMeshFactsOnly: true).TryWrite(data));
+        var bytes = packet.ToArray();
+        int start = bytes.AsSpan().IndexOf(System.Runtime.InteropServices.MemoryMarshal.AsBytes(vector.AsSpan()));
+        Assert.True(start > 0);
+        if (truncated)
+            Assert.Throws<EndOfStreamException>(() => new BrowserGRepWire(bytes).ReadRecord(0, start + sizeof(double)));
+        else
+        {
+            bytes[start - 1] = byte.MaxValue;
+            Assert.Throws<InvalidDataException>(() => new BrowserGRepWire(bytes).ReadRecord(0, bytes.Length));
+        }
+    }
+
+    [Theory]
+    [InlineData(true, -1)]
+    [InlineData(false, -1)]
+    [InlineData(false, int.MaxValue)]
+    public void AWorkerFaceListMustFitInItsRecord(bool array, int count)
+    {
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet);
+        writer.Write(1); // geometry
+        writer.Write(0); // style
+        writer.Write(0u); // flags
+        writer.Write(0); // bounding box
+        writer.Write(0); // root bounding box
+        writer.Write(2); // list of faces
+        writer.Write(array);
+        writer.Write(count);
+        var bytes = packet.ToArray();
+        Assert.Throws<InvalidDataException>(() => new BrowserGRepWire(bytes).ReadRecord(0, bytes.Length));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(17)]
+    public void SceneRejectsAPatchWithoutAnEarlierFace(byte tag)
+    {
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet);
+        writer.Write(1); // geometry
+        writer.Write(0); // style
+        writer.Write(0u); // flags
+        writer.Write(0); // bounding box
+        writer.Write(0); // root bounding box
+        writer.Write(2); // list of faces
+        writer.Write(false);
+        writer.Write(1);
+        writer.Write(3); // first face
+        writer.Write(tag);
+        var bytes = packet.ToArray();
+        Assert.Throws<InvalidDataException>(() => new BrowserGRepWire(bytes).ReadRecord(0, bytes.Length));
+    }
+
     [Fact]
     public void SceneReplayKeepsMeshNodeFactsAndPolygonsWithoutHoldingAnalyticSurfaces()
     {

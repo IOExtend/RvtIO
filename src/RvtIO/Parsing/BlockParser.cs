@@ -70,9 +70,9 @@ internal static class BlockParser
             && (workerQueue != null || dispatch != null))
         {
             BrowserPendingGeometry.Decode(pending, dispatch, Skip, job => Decode(job).Geometry,
-                (index, geometry) => Apply(index, geometry, null, null), workerQueue,
-                (job, geometry) => PrepareWorkerGeometry(state, job, geometry, collected: true),
-                sceneMeshFactsOnly: state.GrepBlocks.SceneMeshFactsOnly);
+                (index, geometry, encoded) => Apply(index, geometry, null, null, encoded), workerQueue,
+                (job, geometry, shared) => PrepareWorkerGeometry(state, job, geometry, collected: true, shared),
+                sceneMeshFactsOnly: state.ShareEqualVertices && state.GrepBlocks.SceneMeshFactsOnly);
             return;
         }
         int batchSize = OperatingSystem.IsBrowser() ? 1 : PendingGRepBatchSize;
@@ -109,7 +109,8 @@ internal static class BlockParser
             return (geometry, fixtures, details);
         }
 
-        void Apply(int index, GRepData? geometry, PlanFixtureGraphics? fixtures, DetailGraphics? details)
+        void Apply(int index, GRepData? geometry, PlanFixtureGraphics? fixtures, DetailGraphics? details,
+            ReadOnlyMemory<byte> encoded = default)
         {
             var job = pending[index];
             if (geometry == null)
@@ -117,7 +118,7 @@ internal static class BlockParser
                 if (job.Stored is { } stored) rejected?.Add(stored, job.Size);
                 else unreadable?.Add(new(job.Chunk, job.Start, job.Size));
             }
-            ApplyPendingGRep(state, job, geometry, fixtures, details);
+            ApplyPendingGRep(state, job, geometry, fixtures, details, encoded);
             int completed = index + 1;
             if (clock != null && (completed == pending.Count || clock.ElapsedMilliseconds >= 500))
             {
@@ -127,9 +128,10 @@ internal static class BlockParser
         }
     }
 
-    internal static void PrepareWorkerGeometry(ParsingState state, PendingGRep job, GRepData geometry, bool collected)
+    internal static void PrepareWorkerGeometry(ParsingState state, PendingGRep job, GRepData geometry, bool collected,
+        bool shared = false)
     {
-        if (state.ShareEqualVertices) GRepParserV2.ShareEqualVertices(geometry);
+        if (state.ShareEqualVertices && !shared) GRepParserV2.ShareEqualVertices(geometry);
         if (!state.KeepBlockSources || job.IsFamilyCut) return;
 
         // Only resident blocks use Source in ChooseUndrawnFaces. Scratch-backed blocks
@@ -144,7 +146,8 @@ internal static class BlockParser
     }
 
     internal static void ApplyPendingGRep(ParsingState state, PendingGRep job, GRepData? geometry,
-        PlanFixtureGraphics? planFixtures = null, DetailGraphics? detailGraphics = null)
+        PlanFixtureGraphics? planFixtures = null, DetailGraphics? detailGraphics = null,
+        ReadOnlyMemory<byte> encoded = default)
     {
         if (geometry == null) return;
         var stored = job.Stored;
@@ -160,7 +163,7 @@ internal static class BlockParser
             ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Size, job.Stored, job.Chunk, job.Start);
             if (planFixtures != null) state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, planFixtures);
             if (detailGraphics != null) state.DetailGraphicsByElement.TryAdd(job.Eid, detailGraphics);
-            ApplyGRepBlock(state.GrepBlocks, job.Eid, geometry, stored, job.Size);
+            ApplyGRepBlock(state.GrepBlocks, job.Eid, geometry, stored, job.Size, encoded: encoded);
         }
     }
 

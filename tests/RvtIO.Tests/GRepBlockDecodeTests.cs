@@ -62,7 +62,7 @@ public class GRepBlockDecodeTests
         {
             replays.Add(job.Eid);
             return new GRepData { GStyleElemId = (int)job.Eid };
-        }, (index, geometry) => applied.Add((index, geometry?.GStyleElemId)), queue);
+        }, (index, geometry, _) => applied.Add((index, geometry?.GStyleElemId)), queue);
 
         if (duplicate)
         {
@@ -103,7 +103,7 @@ public class GRepBlockDecodeTests
 
         BrowserPendingGeometry.Decode(jobs, _ => reply.ToArray(), _ => false,
             _ => throw new InvalidOperationException("The worker results must not be replayed."),
-            (_, data) => applied.Add(data!.CoarseQuantityAvailability));
+            (_, data, _) => applied.Add(data!.CoarseQuantityAvailability));
 
         Assert.Equal(new bool?[] { null, false }, applied);
     }
@@ -125,6 +125,89 @@ public class GRepBlockDecodeTests
         public ReadOnlyMemory<byte> CollectBuffered(int ticket) => buffer.AsMemory(5, length);
         public byte[] Collect(int ticket) => throw new InvalidOperationException("Expected a buffered geometry reply.");
         public void Dispose() { }
+    }
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public void SceneWorkerOnlyLendsBodiesWithSharedVerticesAndIndependentPlacements(bool shared, bool detail, bool familyCut)
+    {
+        var geometry = new GRepData
+        {
+            GStyleElemId = 99,
+            Coarse = detail ? new GRepData() : null,
+            Faces = [new GRepFace { SourceFace = 3 }, new GRepFace { SourceFace = 3 }],
+        };
+        var job = new BlockParser.PendingGRep(new byte[16], 7, 0, 0, familyCut);
+        byte[]? packet = null;
+        bool called = false;
+        BrowserPendingGeometry.Decode([job], request =>
+        {
+            var frame = BrowserPendingGeometry.EncodeWorkerBatch(request, (_, _, writer, wire) =>
+            {
+                writer.Write(shared ? (byte)3 : (byte)1);
+                return wire.TryWrite(geometry);
+            });
+            packet = new byte[16 + frame.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(packet, frame.Length);
+            frame.CopyTo(packet, 4);
+            return packet;
+        }, _ => false, _ => throw new InvalidOperationException("Unexpected local replay."),
+        (_, decoded, body) =>
+        {
+            called = true;
+            Assert.NotNull(decoded);
+            Assert.Null(decoded.CoarseQuantityAvailability);
+            Assert.Equal(shared && !detail && !familyCut, !body.IsEmpty);
+            if (body.IsEmpty) return;
+
+            using var scratch = new MemoryStream();
+            var backing = new PartitionChunks.Backing(scratch);
+            var state = new ParsingState
+            {
+                Chunks = new PartitionChunks(backing), CollectPrintGraphics = false,
+                GrepBlocks = new GRepBlockStore(new GeometryReplayArchive(backing, sceneMeshFactsOnly: true)),
+            };
+            var block = new PartitionChunks.Block(job.Chunk, 0, 16, backing);
+            Assert.True(RvtFileReader.StoreFirstDecodableGRep(state, 7, decoded, block, encoded: body));
+            BlockParser.ApplyPendingGRep(state, job with { Eid = 8 }, decoded, encoded: body);
+            Array.Clear(packet!);
+            Assert.Equal(0, body.Span[0]);
+            foreach (uint id in new uint[] { 7, 8 })
+            {
+                var restored = state.GrepBlocks[id];
+                Assert.Equal(99, restored.GStyleElemId);
+                Assert.Equal(2, restored.Faces.Count);
+                Assert.Null(restored.CoarseQuantityAvailability);
+            }
+        }, sceneMeshFactsOnly: true);
+        Assert.True(called);
+    }
+
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 4)]
+    public void UnexpectedWorkerFlagsReplayLocally(bool scene, byte flags)
+    {
+        var job = new BlockParser.PendingGRep(new byte[16], 7, 0, 0, false);
+        var local = new GRepData();
+        BrowserPendingGeometry.Decode([job], packet =>
+        {
+            var frame = BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, writer, codec) =>
+            {
+                writer.Write(flags);
+                return codec.TryWrite(new GRepData());
+            });
+            using var reply = new MemoryStream();
+            using var output = new BinaryWriter(reply);
+            output.Write(frame.Length);
+            output.Write(frame);
+            output.Write(new byte[12]);
+            return reply.ToArray();
+        }, _ => false, _ => local, (_, geometry, _) => Assert.Same(local, geometry),
+            sceneMeshFactsOnly: scene);
     }
 
     [Fact]
@@ -165,11 +248,12 @@ public class GRepBlockDecodeTests
         int committed = 0;
         BrowserPendingGeometry.Decode(jobs, Dispatch, _ => false,
             _ => throw new InvalidOperationException("Unexpected local replay."),
-            (index, geometry) =>
+            (index, geometry, _) =>
             {
                 Assert.Equal(committed++, index);
                 Assert.NotNull(geometry);
-            }, sceneMeshFactsOnly: scene);
+            }, prepareWorkerGeometry: (_, _, shared) => Assert.Equal(scene && !legacy, shared),
+            sceneMeshFactsOnly: scene);
         Assert.Equal(jobs.Length, committed);
 
         byte[] Dispatch(byte[] packet)
@@ -249,7 +333,7 @@ public class GRepBlockDecodeTests
             {
                 Assert.Equal(job, local);
                 return decoded;
-            }, (_, geometry) => applied.Add(geometry));
+            }, (_, geometry, _) => applied.Add(geometry));
 
         Assert.Same(decoded, Assert.Single(applied));
     }
@@ -282,7 +366,7 @@ public class GRepBlockDecodeTests
         {
             captured = packet;
             return [];
-        }, _ => false, _ => null, (_, _) => { });
+        }, _ => false, _ => null, (_, _, _) => { });
 
         Assert.NotNull(captured);
         Assert.Equal(BrowserPendingGeometry.FrameHeaderSize + blockBytes, captured.Length);
@@ -338,7 +422,7 @@ public class GRepBlockDecodeTests
         {
             events.Add($"local {job.Eid}");
             return new GRepData();
-        }, (index, geometry) =>
+        }, (index, geometry, _) =>
         {
             events.Add($"apply {index}");
             if (geometry != null) resolved.Add(jobs[index].Eid);
@@ -347,6 +431,70 @@ public class GRepBlockDecodeTests
         Assert.Equal(["submit 0", "submit 1", "collect 0", "local 10", "apply 0",
             "submit 2", "collect 1", "apply 1", "collect 2", "local 11", "apply 2"], events);
         Assert.Equal(new uint[] { 10, 11 }, resolved.OrderBy(id => id));
+    }
+
+    [Fact]
+    public void SceneSlotAlwaysReservesSpaceToDeclineRemainingFrames()
+    {
+        int header = BrowserPendingGeometry.FrameHeaderSize;
+        var packet = new byte[2 * (header + BrowserPendingGeometry.BlockHeaderSize)];
+        BinaryPrimitives.WriteInt32LittleEndian(packet, int.MinValue);
+        BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(packet.Length / 2), int.MinValue | 1);
+        byte[] reply = BrowserPendingGeometry.EncodeWorkerBatch(packet, (start, _, writer, _) =>
+        {
+            if (start == header)
+                writer.Write(new byte[BrowserPendingGeometry.SingleResultBytes - header]);
+            else writer.Write((byte)1);
+            return true;
+        }, boundOutput: true);
+        Assert.Equal(BrowserPendingGeometry.SingleResultBytes + header, reply.Length);
+        Assert.Equal(BrowserPendingGeometry.SingleResultBytes - header, BinaryPrimitives.ReadInt32LittleEndian(reply.AsSpan(4)));
+        Assert.Equal(int.MinValue | 1, BinaryPrimitives.ReadInt32LittleEndian(reply.AsSpan(reply.Length - header)));
+        Assert.Equal(-1, BinaryPrimitives.ReadInt32LittleEndian(reply.AsSpan(reply.Length - sizeof(int))));
+    }
+
+    [Fact]
+    public void SceneBlocksCanShareTheReplySlotAfterASkippedJob()
+    {
+        const int size = BrowserPendingGeometry.MaxPacketBytes;
+        var jobs = new BlockParser.PendingGRep[]
+        {
+            new([], 1, 0, 0, false),
+            new(new byte[16], 2, 0, 0, false),
+            new(new byte[16], 3, 0, 0, false),
+        };
+        var applied = new List<int>();
+        using var queue = new LargeSceneQueue();
+        BrowserPendingGeometry.Decode(jobs, null, job => job.Eid == 1,
+            _ => throw new InvalidOperationException("Unexpected local replay."),
+            (index, geometry, _) =>
+            {
+                applied.Add(index);
+                if (index == 0) Assert.Null(geometry);
+                else Assert.Equal(index == 1 ? size : 1, geometry!.BoundingBox!.Length);
+            }, queue, sceneMeshFactsOnly: true);
+        Assert.Equal([0, 1, 2], applied);
+    }
+
+    private sealed class LargeSceneQueue : BrowserSourceGeometry.IQueue
+    {
+        public int Capacity => 1;
+        private byte[]? reply;
+        public int Submit(Span<byte> packet)
+        {
+            var frame = BrowserPendingGeometry.EncodeWorkerBatch(packet.ToArray(), (start, _, writer, codec) =>
+            {
+                writer.Write((byte)2);
+                int count = start == BrowserPendingGeometry.FrameHeaderSize ? BrowserPendingGeometry.MaxPacketBytes : 1;
+                return codec.TryWrite(new GRepData { BoundingBox = new double[count] });
+            }, boundOutput: true);
+            reply = new byte[16 + frame.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(reply, frame.Length);
+            frame.CopyTo(reply, 4);
+            return 0;
+        }
+        public byte[] Collect(int ticket) => reply!;
+        public void Dispose() { }
     }
 
     [Fact]
@@ -362,7 +510,7 @@ public class GRepBlockDecodeTests
         {
             events.Add($"local {job.Eid}");
             return null;
-        }, (_, _) => { }, queue);
+        }, (_, _, _) => { }, queue);
 
         Assert.Equal(["submit 0", "submit 1", "collect 0", "local 10", "submit 2", "collect 1", "local 11",
             "collect 2", "local 12", "local 13"], events);

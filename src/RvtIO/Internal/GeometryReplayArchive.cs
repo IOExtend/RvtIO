@@ -45,7 +45,7 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
         }
     }
 
-    internal Record? TryWriteEncoded(ReadOnlySpan<byte> encoded)
+    internal Record? TryWriteEncoded(ReadOnlySpan<byte> encoded, bool deferredRoot = false)
     {
         lock (buffer)
         {
@@ -54,7 +54,9 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
                 sizeLimited++;
                 return null;
             }
-            return Store(encoded);
+            var record = Store(encoded);
+            if (deferredRoot) deferredRoots++;
+            return record;
         }
     }
 

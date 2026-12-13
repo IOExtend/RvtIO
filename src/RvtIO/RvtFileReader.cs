@@ -4476,24 +4476,25 @@ public partial class RvtFileReader
             var clock = progress == null ? null : Stopwatch.StartNew();
             BrowserPendingGeometry.Decode(blocks, null, block => state.GrepBlocks.ContainsKey(block.Eid),
                 block => decode(new RecoveryJob(block.Stored!.Value, block.Size, block.Eid)),
-                (index, geometry) =>
+                (index, geometry, encoded) =>
                 {
-                    Apply(index, geometry);
+                    Apply(index, geometry, encoded);
                     if (clock != null && (index + 1 == jobs.Count || clock.ElapsedMilliseconds >= 500))
                     {
                         progress!(index + 1, jobs.Count);
                         clock.Restart();
                     }
-                }, workerQueue, (block, geometry) => BlockParser.PrepareWorkerGeometry(state, block, geometry, collected: false),
-                sceneMeshFactsOnly: state.GrepBlocks.SceneMeshFactsOnly);
+                }, workerQueue, (block, geometry, shared) => BlockParser.PrepareWorkerGeometry(state, block, geometry, collected: false, shared),
+                sceneMeshFactsOnly: state.ShareEqualVertices && state.GrepBlocks.SceneMeshFactsOnly);
             return (stored, skipped);
         }
 
         BlockParser.DecodeGRepBlocksInOrder(jobs.Count,
-            index => state.GrepBlocks.ContainsKey(jobs[index].Eid) ? null : decode(jobs[index]), Apply, sequential: true, progress);
+            index => state.GrepBlocks.ContainsKey(jobs[index].Eid) ? null : decode(jobs[index]),
+            (index, geometry) => Apply(index, geometry, default), sequential: true, progress);
         return (stored, skipped);
 
-        void Apply(int index, GRepData? geometry)
+        void Apply(int index, GRepData? geometry, ReadOnlyMemory<byte> encoded)
         {
             var job = jobs[index];
             if (state.GrepBlocks.ContainsKey(job.Eid))
@@ -4506,14 +4507,14 @@ public partial class RvtFileReader
                 var (data, start) = job.Block.Read();
                 unreadable.Add(new(data, start, job.Size));
             }
-            if (StoreFirstDecodableGRep(state, job.Eid, geometry, job.Block, job.Size)) stored++;
+            if (StoreFirstDecodableGRep(state, job.Eid, geometry, job.Block, job.Size, encoded)) stored++;
         }
     }
 
     /// <summary>Stores a decoded block for an element that has none yet; the first decodable block of an element wins.</summary>
     internal static bool StoreFirstDecodableGRep(ParsingState state, uint eid, GRepData? geometry,
-        PartitionChunks.Block? block = null, uint size = 0) =>
-        geometry != null && state.GrepBlocks.TryAdd(eid, geometry, state.PartitionScratch != null ? block : null, size);
+        PartitionChunks.Block? block = null, uint size = 0, ReadOnlyMemory<byte> encoded = default) =>
+        geometry != null && state.GrepBlocks.TryAdd(eid, geometry, state.PartitionScratch != null ? block : null, size, encoded);
 
     private static void ScanScratchChunk(byte[] chunk, ParsingState state, HashSet<uint>? knownIds)
     {

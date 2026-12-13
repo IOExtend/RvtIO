@@ -102,8 +102,26 @@ internal sealed partial class BrowserGRepWire
         };
     }
 
+    // Full faces start with a nullable style flag (0 or 1). Tag 2 reuses
+    // the previous face's source fields within the same scene archive record.
+    private const byte RepeatedPatch = 2;
+
     private void WriteGRepFace(GRepFace value)
     {
+        if (_sceneMeshFactsOnly)
+        {
+            var previous = _previousFace;
+            _previousFace = value;
+            if (previous != null && SamePatchSource(previous, value))
+            {
+                Writer.Write(RepeatedPatch);
+                WritePatchVector(value.OriginIfSet);
+                WritePatchVector(value.XVectorIfSet);
+                WritePatchList(value.Vertices, WritePatchVector);
+                WritePatchList(value.MeshArcs, arc => WriteRef(arc, WriteParserArc));
+                return;
+            }
+        }
         WriteNullable(value.RenderStyleId, value => { Writer.Write(value); });
         WriteDoubles(value.Envelope);
         Writer.Write(value.Orient);
@@ -138,9 +156,24 @@ internal sealed partial class BrowserGRepWire
 
     private GRepFace ReadGRepFace()
     {
-        return new GRepFace()
+        byte tag = Reader.ReadByte();
+        if (tag == RepeatedPatch)
         {
-            RenderStyleId = ReadNullable(() => Reader.ReadInt32()),
+            var previous = _previousFace ?? throw new InvalidDataException("Missing geometry patch source.");
+            return _previousFace = previous with
+            {
+                Origin = ReadPatchVector()!,
+                XVector = ReadPatchVector()!,
+                Vertices = ReadPatchList(ReadPatchVector) as List<double[]>,
+                MeshArcs = ReadPatchList(() => ReadRef(ReadParserArc)!),
+                // ReadRef restores the surface from this face's archive slot.
+                Surface = null,
+            };
+        }
+        if (tag > 1) throw new InvalidDataException("Invalid geometry face tag.");
+        return _previousFace = new GRepFace()
+        {
+            RenderStyleId = tag == 1 ? Reader.ReadInt32() : null,
             Envelope = ReadDoubles()!,
             Orient = Reader.ReadBoolean(),
             Origin = ReadDoubles()!,

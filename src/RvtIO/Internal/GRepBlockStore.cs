@@ -65,7 +65,8 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         // A native wall candidate is decoded with a different validation path.
         // A deferred header without an encoded body must replay the source, never an archive of the empty header.
         private GeometryReplayArchive.Record? archived = nativeWallBody || archive == null || (deferredSceneRank != null && encoded.IsEmpty) ? null
-            : encoded.IsEmpty ? archive.TryWrite(decoded, allowDeferredRootQuantities: true) : archive.TryWriteEncoded(encoded.Span);
+            : encoded.IsEmpty ? archive.TryWrite(decoded, allowDeferredRootQuantities: true)
+            : archive.TryWriteEncoded(encoded.Span, decoded.CoarseQuantityAvailability == null);
         private bool held;
 
         // A source-schema record needs its reader and document to decode. An ordinary
@@ -204,11 +205,13 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         return found;
     }
 
-    internal bool TryAdd(uint id, GRepData value, PartitionChunks.Block? block, uint size)
+    internal bool TryAdd(uint id, GRepData value, PartitionChunks.Block? block, uint size,
+        ReadOnlyMemory<byte> encoded = default)
     {
         if (entries.ContainsKey(id)) return false;
         entries.Add(id, block is { } stored
-            ? new(null, new Replay(stored, size, value, nativeWallBody: false, RecordProjectReferences, archive, fineCircularEdges, keepSurfaces))
+            ? new(null, new Replay(stored, size, value, nativeWallBody: false, RecordProjectReferences, archive,
+                fineCircularEdges, keepSurfaces, encoded: encoded))
             : new(value, null));
         return true;
     }
