@@ -8,7 +8,7 @@ Build settings shared by every project live in `Directory.Build.props`; the SDK 
 
 | Package | Version | Used for |
 |---|---|---|
-| BouncyCastle.Cryptography | 2.6.2 | Streaming SHA-256 of written container streams in browser builds. |
+| BouncyCastle.Cryptography | 2.7.0 | Streaming SHA-256 of written container streams in browser builds. |
 | OpenMcdf | 3.4.0 | Reading the compound file container of `.rvt` / `.rfa` files. |
 | SharpZipLib | 1.4.2 | Raw deflate (`Inflater`, `InflaterInputStream`) and `Adler32` for the chunk streams. |
 
