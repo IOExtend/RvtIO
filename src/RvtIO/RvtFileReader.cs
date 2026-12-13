@@ -5524,6 +5524,12 @@ public partial class RvtFileReader
 
     internal static void PrePropagateBipDoubles(ParsingState state, TextWriter? diag)
     {
+        // Wide scene elements read their native parameters. The propagation below only
+        // adds values to record owners, never to a separate block-only definition.
+        if (!state.KeepExportProvenance && state.ReadSourceSceneGeometry && state.WideSchema != null
+            && !state.R22View && !state.BlockOnlyIds.Any(state.Records.ContainsKey))
+            return;
+
         var filtered = new Dictionary<Dictionary<int, double>, Dictionary<int, double>>(ReferenceEqualityComparer.Instance);
         int propagated = 0;
         for (int pass = 0; pass < 3; pass++)

@@ -6,6 +6,46 @@ namespace RvtIO.Tests;
 
 public class WallWidthExtractorTests
 {
+    [Theory]
+    [InlineData(false, true, true, false, false, false)]
+    [InlineData(true, true, true, false, false, true)]
+    [InlineData(false, false, true, false, false, true)]
+    [InlineData(false, true, false, false, false, true)]
+    [InlineData(false, true, true, true, false, true)]
+    [InlineData(false, true, true, false, true, true)]
+    public void OnlyWideSceneRecordsWithoutBlockConsumersSkipInheritedDoubles(bool provenance, bool source,
+        bool wide, bool r22, bool overlap, bool inherited)
+    {
+        var state = new ParsingState
+        {
+            KeepExportProvenance = provenance,
+            ReadSourceSceneGeometry = source,
+            WideSchema = wide ? new FileSchema(new SchemaDocument()) : null,
+            R22View = r22,
+        };
+        state.ElemBipDoubles[10] = new() { [-1001105] = 8 };
+        state.WallTypeWidths[12] = 0.75;
+        state.Records[20] = new ElementRecord { References = [10, 12], CategoryId = -2000011 };
+        state.Records[21] = new ElementRecord { References = [20] };
+        state.ElemBipDoubles[30] = new() { [-1001000] = 0.5 };
+        state.BlockOnlyIds.Add(30);
+        if (overlap) state.BlockOnlyIds.Add(21);
+
+        RvtFileReader.PrePropagateBipDoubles(state, null);
+
+        Assert.Equal(inherited, state.ElemBipDoubles.ContainsKey(20));
+        Assert.Equal(inherited, state.ElemBipDoubles.ContainsKey(21));
+        if (inherited)
+        {
+            Assert.Equal(0.75, state.ElemBipDoubles[20][-1001000]);
+            Assert.Equal(8.0, state.ElemBipDoubles[21][-1001105]);
+        }
+        var file = new Model.RevitFileInfo();
+        ElementBuilder.BuildBlockOnlyElement(30, state, file);
+        var parameter = Assert.Single(Assert.Single(file.Elements).Parameters, p => p.Id == -1001000);
+        Assert.Equal(0.5, parameter.Value);
+    }
+
     [Fact]
     public void InheritedDoublesShareTheFilteredSnapshotAndKeepWallWidthsLocal()
     {
