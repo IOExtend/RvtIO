@@ -563,6 +563,135 @@ public class ElementParameterArchiveTests
             element.ReadParameters.Select(parameter => parameter.Value));
     }
 
+    [Fact]
+    public void ProductTypeIdsUseParameterIdsAndSkipUnrelatedValuesWithoutReadingScratch()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var elements = new[]
+        {
+            new Element { Parameters =
+            [
+                new() { Id = -1002052, Value = 7 },
+                new() { Id = -1002050, Value = 7 },
+                new() { Id = -1002000, Value = 8 },
+                new() { Id = 9, Definition = new Definition { Name = "ELEM_TYPE_PARAM" }, Value = 10 },
+            ] },
+            new Element { Parameters = [new() { Id = -1002052, Value = 11 }] },
+            new Element { Parameters = [new() { Id = -1002050, Value = 12, HasNoRevitValue = true }] },
+            new Element { Parameters = [new() { Id = -1002050, Value = -1 }, new() { Id = -1002052, Value = 0 }] },
+            new Element { Parameters = [new() { Id = -1002050, Value = "13" }, new() { Id = -1002052, Value = 14.0 }] },
+        };
+        foreach (var element in elements) archive.Archive(element);
+
+        Assert.Equal(new[] { 7, 11, 12 }, ProductRules.TypeElementIds(elements).Order());
+        Assert.Equal(0, scratch.Reads);
+    }
+
+    [Fact]
+    public void ProductTypeIdsIncludeLaterPositiveValuesAndFollowEdits()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters =
+            [
+                new() { Id = -1002050, Value = null },
+                new() { Id = -1002052, Value = 0 },
+                new() { Id = -1002052, Value = 21 },
+                new() { Id = -1002050, Value = 22 },
+                new() { Id = -1002050, Value = 23 },
+                new() { Id = -1002052, Value = 21 },
+                new() { Id = -1002052, Value = int.MaxValue },
+            ],
+        };
+        archive.Archive(element);
+        Assert.Equal(new[] { 21, 22, 23, int.MaxValue }, ProductRules.TypeElementIds([element]).Order());
+
+        element.Parameters.Clear();
+        element.Parameters.Add(new() { Id = -1002050, Value = 24 });
+        Assert.Equal(24, Assert.Single(ProductRules.TypeElementIds([element])));
+        archive.Archive(element);
+        int reads = scratch.Reads;
+        Assert.Equal(24, Assert.Single(ProductRules.TypeElementIds([element])));
+        Assert.Equal(reads, scratch.Reads);
+    }
+
+    [Fact]
+    public void DocumentKeepsPresentAndAbsentNamedParametersWithoutReadingScratch()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var first = new Element
+        {
+            Id = 1, CategoryId = -2000011,
+            Parameters =
+            [
+                Named(1, "ELEM_CATEGORY_PARAM", null),
+                Named(2, "ELEM_TYPE_PARAM", 37),
+                Named(3, "SYMBOL_ID_PARAM", 0),
+                Named(4, "ELEM_FAMILY_PARAM", ""),
+            ],
+        };
+        var second = new Element { Id = 2, Parameters = [Named(-1002050, "ELEM_TYPE_PARAM", 38)] };
+        archive.Archive(first);
+        archive.Archive(second);
+        int writes = scratch.Writes;
+
+        var document = OpenArchived(new RevitFileInfo { Elements = [first, second] }, archive);
+        Assert.Equal(37, document.GetElement(1)!.FamilyTypeId);
+        Assert.Equal(38, document.GetElement(2)!.FamilyTypeId);
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(writes, scratch.Writes);
+        Assert.Equal(new object?[] { null, 37, 0, "" }, first.ReadParameters.Select(p => p.Value));
+        Assert.Single(second.ReadParameters);
+    }
+
+    [Theory]
+    [InlineData("ELEM_CATEGORY_PARAM")]
+    [InlineData("elem_category_param")]
+    public void DocumentRepairsOnlyTheFirstEmptyMatchByExactDefinitionName(string categoryName)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Id = 1, CategoryId = -2000011,
+            Parameters =
+            [
+                Named(-1140362, categoryName, -2000011),
+                Named(1, "ELEM_TYPE_PARAM", 81),
+                Named(-1002000, "other", null),
+                Named(2, "SYMBOL_ID_PARAM", null),
+                Named(3, "SYMBOL_ID_PARAM", 82),
+                Named(4, "ELEM_FAMILY_PARAM", 83),
+                Named(5, "ELEM_FAMILY_PARAM", null),
+            ],
+        };
+        var info = new RevitFileInfo { Elements = [element] };
+        var expected = RvtDocument.FromInfo(info).GetElement(1)!;
+        archive.Archive(element);
+        var actual = OpenArchived(info, archive).GetElement(1)!;
+
+        Assert.Equal(Snapshot(expected), Snapshot(actual));
+        Assert.Single(actual.GetParameters("ELEM_CATEGORY_PARAM"));
+        Assert.Equal(81, actual.ReadParameters[3].Value);
+        Assert.Equal(StorageType.ElementId, actual.ReadParameters[3].StorageType);
+        Assert.Null(actual.ReadParameters[6].Value);
+
+        static (int, string?, object?, StorageType)[] Snapshot(Element element) =>
+            element.ReadParameters.Select(p => (p.Id, p.DefinitionName, p.Value, p.StorageType)).ToArray();
+    }
+
+    private static Parameter Named(int id, string name, object? value) =>
+        new() { Id = id, Definition = new Definition { Name = name }, Value = value };
+
+    // FromInfo copies the parameters into mutable lists. Exercise the constructor used by OpenStream instead.
+    private static RvtDocument OpenArchived(RevitFileInfo info, ElementParameterArchive archive) =>
+        (RvtDocument)Activator.CreateInstance(typeof(RvtDocument), BindingFlags.Instance | BindingFlags.NonPublic,
+            binder: null, args: [info, null, (Action<Element>)archive.Archive], culture: null)!;
+
     [Theory]
     [InlineData(2111, false)]
     [InlineData(2111, true)]
@@ -592,6 +721,7 @@ public class ElementParameterArchiveTests
         foreach (var id in new[] { BuiltIns.BuiltInParameter.ELEM_TYPE_PARAM,
             BuiltIns.BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM, BuiltIns.BuiltInParameter.SYMBOL_ID_PARAM })
             Assert.Equal(resident.ReadTypeParameterReference(id), stored.ReadTypeParameterReference(id));
+        Assert.Equal(ProductRules.TypeElementIds([resident]).Order(), ProductRules.TypeElementIds([stored]).Order());
         Assert.Equal(0, scratch.Reads);
         Assert.Equal(Snapshot(resident), Snapshot(stored));
 

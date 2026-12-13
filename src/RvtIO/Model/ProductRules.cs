@@ -42,14 +42,27 @@ internal static class ProductRules
             || phase == 0 && e.SerializedCreatedPhaseId == 0;
     }
 
+    internal static int ProductTypeId(Parameter parameter) =>
+        (BuiltInParameter)parameter.Id is BuiltInParameter.ELEM_TYPE_PARAM or BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM
+            && parameter.Value is int id && id > 0 ? id : 0;
+
     /// <summary>The elements that other elements name as their type (ELEM_TYPE_PARAM, ELEM_FAMILY_AND_TYPE_PARAM).</summary>
     internal static HashSet<int> TypeElementIds(IEnumerable<Element> elements)
     {
         var typeElementIds = new HashSet<int>();
         foreach (var e in elements)
+        {
+            if (e.ArchivedParameterNameFacts?.SingleProductTypeId is int stored)
+            {
+                if (stored > 0) typeElementIds.Add(stored);
+                continue;
+            }
             foreach (var p in e.ReadParameters)
-                if (p.Id is -1002050 or -1002052 && p.Value is int typeId && typeId > 0)
-                    typeElementIds.Add(typeId);
+            {
+                int typeId = ProductTypeId(p);
+                if (typeId > 0) typeElementIds.Add(typeId);
+            }
+        }
         return typeElementIds;
     }
 

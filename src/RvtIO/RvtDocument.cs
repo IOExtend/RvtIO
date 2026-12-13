@@ -143,7 +143,8 @@ public class RvtDocument
         foreach (var elem in _info.Elements)
         {
             // ELEM_CATEGORY_PARAM is always available in the Revit API; synthesized from CategoryId.
-            if (elem.CategoryId.HasValue && elem.LookupParameter("ELEM_CATEGORY_PARAM") == null)
+            if (elem.CategoryId.HasValue && !(elem.ArchivedParameterNameFacts?.HasCategoryByName
+                ?? (elem.LookupParameter("ELEM_CATEGORY_PARAM") != null)))
             {
                 elem.Parameters.Add(new Parameter
                 {
@@ -219,7 +220,7 @@ public class RvtDocument
 
             // Fix SYMBOL_ID_PARAM and ELEM_FAMILY_PARAM: copy value from ELEM_TYPE_PARAM if empty
             int familyTypeId = elem.FamilyTypeId; // re-check after possible synthesis above
-            if (familyTypeId > 0)
+            if (familyTypeId > 0 && elem.ArchivedParameterNameFacts is not { HasEmptyTypeParameter: false })
             {
                 FixEmptyElementIdParam(elem, "SYMBOL_ID_PARAM", (int)BuiltInParameter.SYMBOL_ID_PARAM, familyTypeId);
                 FixEmptyElementIdParam(elem, "ELEM_FAMILY_PARAM", (int)BuiltInParameter.ELEM_FAMILY_PARAM, familyTypeId);

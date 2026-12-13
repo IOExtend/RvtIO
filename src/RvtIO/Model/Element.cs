@@ -2995,7 +2995,12 @@ namespace RvtIO.Model
         internal record struct ParameterNameFacts
         {
             private long elevationBits;
+            private int productTypeId;
             private bool hasElevation;
+            internal bool HasCategoryByName { get; private set; }
+            internal bool HasEmptyTypeParameter { get; private set; }
+            // Zero means no reference. Multiple distinct IDs require the complete list, including duplicate built-ins.
+            internal readonly int? SingleProductTypeId => productTypeId < 0 ? null : productTypeId;
             internal bool HasElevationParameter { get; private set; }
             internal bool IsStoredLevel { get; private set; }
             internal bool HasUnnamedDefinition { get; private set; }
@@ -3014,7 +3019,16 @@ namespace RvtIO.Model
                         hasElevation = true;
                     }
                 }
-                if (parameter.Id <= 0 || !string.IsNullOrEmpty(parameter.DefinitionName)) return false;
+                int typeId = ProductRules.ProductTypeId(parameter);
+                if (typeId > 0 && productTypeId != typeId)
+                    productTypeId = productTypeId == 0 ? typeId : -1;
+
+                // Document synthesis looks up the exact definition name, independently of the numeric ID.
+                string? name = parameter.DefinitionName;
+                if (name == "ELEM_CATEGORY_PARAM") HasCategoryByName = true;
+                if (name is "SYMBOL_ID_PARAM" or "ELEM_FAMILY_PARAM" && !parameter.HasValue)
+                    HasEmptyTypeParameter = true;
+                if (parameter.Id <= 0 || !string.IsNullOrEmpty(name)) return false;
                 HasUnnamedDefinition = true;
                 return true;
             }
