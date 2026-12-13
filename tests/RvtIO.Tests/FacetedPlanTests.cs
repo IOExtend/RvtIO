@@ -209,6 +209,50 @@ public class FacetedPlanTests
     }
 
     [Theory]
+    [InlineData(7, 7, 7, true)]
+    [InlineData(7, 9, 7, false)]
+    [InlineData(-7, -7, 7, false)]
+    [InlineData(0, 0, 7, false)]
+    [InlineData(0, 0, 0, true)]
+    [InlineData(int.MaxValue, int.MaxValue, int.MaxValue, false)]
+    public void WithoutSolidsOnlyFullNodeCoverageSkipsThePlan(int node, int lastNode, int written, bool skipped)
+    {
+        var faces = Box(0, 0, 0, 1, 1, 1);
+        foreach (var face in faces) face.GeometryNode = node;
+        faces[^1].GeometryNode = lastNode;
+        var full = IfcExporter.ComputeClosedComponentsFromFaces(faces, null, false, true);
+        Assert.Single(full);
+
+        var plan = IfcExporter.ComputeClosedComponentsFromFaces(faces, null, false, true, [written]);
+
+        if (skipped) Assert.Empty(plan);
+        else Assert.Equal(Fingerprint(full), Fingerprint(plan));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SkippingOneSolidKeepsTheSharedFaceInTheMixedSolid(bool closed)
+    {
+        var left = Box(0, 0, 0, 1, 1, 1);
+        var right = Box(1, 0, 0, 1, 1, 1);
+        // Both solids use the same face at x = 1, the last face of the left box.
+        right.RemoveAt(4);
+        foreach (var face in left.Concat(right)) face.GeometryNode = 7;
+        left[0].GeometryNode = -8;
+        right[^1].GeometryNode = 9;
+        var geometry = Solids(true, closed, left, right);
+        geometry.BrepSolids![1].FaceIndices.Add(left.Count - 1);
+        var full = IfcExporter.ComputeClosedComponents(geometry, false, true);
+        Assert.Equal(2, full.Count);
+
+        var plan = IfcExporter.ComputeClosedComponentsFromFaces(geometry.SnapshotFaces(), geometry.BrepSolids,
+            false, true, writtenNodes: [7], dropUntakenNodes: true);
+
+        Assert.Equal(Fingerprint([full[1]]), Fingerprint(plan));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void One_thread_and_many_threads_give_identical_plans_in_input_order(bool currentProfile)

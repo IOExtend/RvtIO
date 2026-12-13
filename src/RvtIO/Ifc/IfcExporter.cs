@@ -8971,10 +8971,18 @@ public partial class IfcExporter
     internal static List<ClosedComponentCurrent> ComputeClosedComponents(GeometryData geo, bool preserveValidatedPlanarFaces, bool currentProfile) =>
         ComputeClosedComponentsFromFaces(geo.SnapshotFaces(), geo.BrepSolids, preserveValidatedPlanarFaces, currentProfile);
 
-    private static List<ClosedComponentCurrent> ComputeClosedComponentsFromFaces(IReadOnlyList<GeoFace> faces,
-        IReadOnlyList<GeoBrepSolid>? solids, bool preserveValidatedPlanarFaces, bool currentProfile)
+    internal static List<ClosedComponentCurrent> ComputeClosedComponentsFromFaces(IReadOnlyList<GeoFace> faces,
+        IReadOnlyList<GeoBrepSolid>? solids, bool preserveValidatedPlanarFaces, bool currentProfile,
+        HashSet<int>? writtenNodes = null, bool dropUntakenNodes = false)
     {
         var closedComponents = new List<ClosedComponentCurrent>();
+        // ComponentNode takes the largest positive node, or the writer tests node zero when there is none.
+        // Every subset of a fully covered solid therefore belongs to a written node or consists entirely
+        // of untaken faces. Keep mixed solids intact: their faces can affect the same shell.
+        bool canSkip = dropUntakenNodes || writtenNodes is { Count: > 0 };
+        bool Covered(int node) => node < 0 ? dropUntakenNodes : node != int.MaxValue && writtenNodes?.Contains(node) == true;
+        if (canSkip && faces.All(face => Covered(face.GeometryNode))) return closedComponents;
+
         // The source index of each oriented face, when the oriented list is the
         // sorted source faces one for one.
         static List<int>? OrientedSources(IEnumerable<int> indices, int orientedCount)
@@ -8987,8 +8995,12 @@ public partial class IfcExporter
             // Edge.m_pFace is Revit's serialized BRep topology. It remains authoritative when
             // independently tessellated curved faces acquire T-junctions or coordinate roundoff at
             // their shared boundary.
-            foreach (var solid in serializedSolids.Where(solid => solid.IsClosed || currentProfile && IsExactClosedDespiteOpenTopologyCurrent(faces, solid, preserveValidatedPlanarFaces)))
+            foreach (var solid in serializedSolids)
             {
+                if (canSkip && solid.FaceIndices.All(index => (uint)index < faces.Count && Covered(faces[index].GeometryNode)))
+                    continue;
+                if (!solid.IsClosed && !(currentProfile && IsExactClosedDespiteOpenTopologyCurrent(faces, solid, preserveValidatedPlanarFaces)))
+                    continue;
                 var sourceIndices = solid.FaceIndices.Distinct()
                     .Where(index => (uint)index < faces.Count).Order().ToList();
                 if (sourceIndices.Count < 4) continue;
@@ -9100,8 +9112,6 @@ public partial class IfcExporter
         bool keepClosedComponentsSeparate = false)
     {
         var sourceFaces = geo.SnapshotFaces();
-        var closedComponents = precomputedComponents
-            ?? ComputeClosedComponentsFromFaces(sourceFaces, geo.BrepSolids, preserveValidatedPlanarFaces, CurrentProfile);
 
         // IFC topology identity follows the exact coordinate lattice used by this writer.
         var pointIds = new Dictionary<(long X, long Y, long Z), int>();
@@ -9321,6 +9331,10 @@ public partial class IfcExporter
         if (referenceWritten.Count > 0)
             for (int faceIndex = 0; faceIndex < sourceFaces.Count; faceIndex++)
                 if (referenceWritten.Contains(Math.Abs(sourceFaces[faceIndex].GeometryNode))) assignedFaces.Add(faceIndex);
+        // Only a successfully written triangle node can replace its dense faceted representation.
+        var closedComponents = precomputedComponents
+            ?? ComputeClosedComponentsFromFaces(sourceFaces, geo.BrepSolids, preserveValidatedPlanarFaces, CurrentProfile,
+                referenceWritten, dropUntakenNodes);
         foreach (var component in closedComponents)
         {
             int componentNodeId = ComponentNode(component);
