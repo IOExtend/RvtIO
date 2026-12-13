@@ -665,6 +665,39 @@ public class ElementBuilderGeometryTests
         Assert.Equal(0, Assert.Single(local.Faces).OuterVertices![0][0]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PlacedFacesCanKeepOriginalBytesOrDecodedGeometryWhenTheEncodedBodyDoesNotFit(bool keepSourceBytes)
+    {
+        var bytes = Convert.FromBase64String(WallFaceLoopTests.Fixture);
+        uint size = BitConverter.ToUInt32(bytes, 8);
+        var original = Assert.IsType<GRepData>(GRepParserV2.Parse(bytes, 0, size));
+        GRepBlockStore held;
+        using (var scratch = new PlacementReadStream())
+        {
+            var backing = new PartitionChunks.Backing(scratch);
+            var blocks = new GRepBlockStore(new GeometryReplayArchive(backing));
+            // A slice bypasses the whole-chunk cache, so reading after disposal requires a detached copy.
+            var chunk = backing.Add([0, .. bytes, 0]);
+            var stored = new PartitionChunks.Block(backing, chunk, 1, bytes.Length);
+            blocks.Set(1, original, stored, size, encoded: new byte[4 * 1024 * 1024 + 1]);
+            blocks.MergeInstances(1, [new GRepInstance { SymbolElemId = 2 }]);
+            Assert.True(GRepBlockStore.Kept.TryGet(blocks, 1, keepSourceBytes, out var kept));
+            Assert.Equal(keepSourceBytes, scratch.BytesRead == 0);
+            Assert.Equal(2, Assert.Single(kept.Instances).SymbolElemId);
+            held = GRepBlockStore.Kept.Hold([new(1, kept)]);
+            Assert.True(scratch.BytesRead > 0);
+        }
+
+        var restored = held[1];
+        Assert.NotEmpty(restored.Faces);
+        Assert.Equal(original.Faces.Count, restored.Faces.Count);
+        Assert.Equal(original.BoundingBox, restored.BoundingBox);
+        Assert.Equal(2, Assert.Single(restored.Instances).SymbolElemId);
+        Assert.Equal(2, restored.SymbolElemId);
+    }
+
     [Fact]
     public void UndrawnFaceSelectionUsesArchivedPlacementsWithoutRestoringTheirGeometry()
     {

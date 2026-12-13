@@ -103,7 +103,7 @@ internal static partial class ElementBuilder
         foreach (uint root in roots) Keep(root, state.GrepBlocks, source.Blocks);
         static void Keep(uint owner, GRepBlockStore decoded, System.Collections.Concurrent.ConcurrentDictionary<uint, GRepBlockStore.Kept> kept)
         {
-            if (!GRepBlockStore.Kept.TryGet(decoded, owner, out var block) || !kept.TryAdd(owner, block)) return;
+            if (!GRepBlockStore.Kept.TryGet(decoded, owner, OperatingSystem.IsBrowser(), out var block) || !kept.TryAdd(owner, block)) return;
             foreach (var instance in block.Instances)
                 if (instance.SymbolElemId > 0) Keep((uint)instance.SymbolElemId, decoded, kept);
         }

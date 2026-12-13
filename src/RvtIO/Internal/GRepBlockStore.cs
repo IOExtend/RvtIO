@@ -67,15 +67,23 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             : encoded.IsEmpty ? archive.TryWrite(decoded, allowDeferredRootQuantities: true) : archive.TryWriteEncoded(encoded.Span);
         private bool held;
 
-        /// <summary>The scratch of the read holds the block, which is decoded again from there.</summary>
-        internal bool Archived => archived != null;
+        // A source-schema record needs its reader and document to decode. An ordinary
+        // GRep can outlive the scratch with just the original bytes when the archive is full.
+        internal bool CanHold(bool keepSourceBytes) =>
+            archived != null || held || (keepSourceBytes && archive != null && source == null);
 
-        /// <summary>Copies the bytes of an archived block out of the scratch: the block is read from them from here on, also
+        /// <summary>Copies the archived or original block out of scratch: the block is read from those bytes from here on, also
         /// once the scratch is gone. Not called while the block is read on another thread.</summary>
         internal void Hold()
         {
-            if (held || archived is not { } record) return;
-            archived = archive!.Hold(record);
+            if (held) return;
+            if (archived is { } record) archived = archive!.Hold(record);
+            else
+            {
+                // Keep the same input range as ReadSource, including any bytes after the last object.
+                var (data, start) = block.Read();
+                block = new PartitionChunks.Block(data, start, data.Length - start, null);
+            }
             held = true;
             // Nothing reads the archive for this block any more; the block does not keep its buffers.
             archive = null;
@@ -248,15 +256,16 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         internal IReadOnlyList<GRepInstance> Instances => entry.Instances;
 
         /// <summary>The block of <paramref name="id"/> as <paramref name="store"/> holds it now; false when it holds none.</summary>
-        internal static bool TryGet(GRepBlockStore store, uint id, out Kept kept)
+        internal static bool TryGet(GRepBlockStore store, uint id, bool keepSourceBytes, out Kept kept)
         {
             if (!store.entries.TryGetValue(id, out var entry))
             {
                 kept = default;
                 return false;
             }
-            // A block the scratch does not hold is read from the partitions of the file, which the read releases: read it now.
-            kept = new(entry.Stored is { Archived: false } ? new Entry(entry.Read(), null) : entry);
+            // Native reads can reuse the decoded graph across placements. In the browser
+            // the graph can exhaust the linear heap before the next symbol is placed.
+            kept = new(entry.Stored is { } replay && !replay.CanHold(keepSourceBytes) ? new Entry(entry.Read(), null) : entry);
             return true;
         }
 
