@@ -187,6 +187,18 @@ API between minor releases.
 
 ### Fixed
 
+- Print a shaded 3D view with the saved Parts Visibility of the view. A view that shows parts only draws the parts in
+  place of the elements they divide, and a part divided again gives way to its own parts; a view that shows the
+  originals leaves the parts out, and an excluded part never prints. A view that shows parts only but hides the Parts
+  category draws the originals, as Revit does on the rst_basic sheet S202. Before, every element and every part
+  printed together, so the coplanar faces hid most of the joints. On the rst_basic sheet S001 the retaining wall of
+  the Structure (Complete) view now shows its seven panels with their joints; line-ink recall against Revit's PDF,
+  measured at 400 dpi, rose from 0.978 to 0.983 and precision stays 0.967. The divided elements and parts are the
+  ones the file's part makers name (`PartMaker.m_dividedElementIds`); where the reader has no geometry for a part,
+  as in the Revit 2024 and 2026 rst_basic, a view that shows parts prints the original elements and leaves the parts
+  out. The view's `VIEW_PARTS_VISIBILITY`
+  parameter is now read from the file (`DBView.m_partsVisibility`); before it always read 1 (Show Original). Plans,
+  elevations and sections do not follow the setting yet.
 - Print only the end segments of a plan grid whose type sets Center Segment to None, each for the length that the
   view keeps for it, as Revit does. The whole grid printed before, as a dashed line across the plan. On the
   rac_advanced sheet A1, grids 5 and 6 no longer cross the courtyard. Line-ink precision against Revit's PDF, measured

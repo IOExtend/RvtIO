@@ -54,6 +54,8 @@ internal sealed partial class WideNativeParams
 
     private const string PlaneOriginKey = "plane:m_origin";
 
+    private const string PartDividedKey = WideBlockWalker.AllItemsKeyPrefix + "partDivided";
+
     private const string LineKeyPrefix = "gline:";
 
     private const string SplineNodeKeyPrefix = "snode:";
@@ -116,6 +118,8 @@ internal sealed partial class WideNativeParams
         if ((declaring.Name, field.Name) == ("TilePattern", "m_revitPatternId")) return TilePatternId;
         if ((declaring.Name, field.Name) == ("TilePattern", "m_name")) return TilePatternName;
         if ((declaring.Name, field.Name) == ("Sketch", "m_absorbedCurves")) return SketchAbsorbedCurves;
+        // the elements a part maker divides into parts: every item of the array (NativeParams.PartDividedElementIds)
+        if ((declaring.Name, field.Name) == ("PartMaker", "m_dividedElementIds")) return PartDividedKey;
         // The Revit 2022 rule that reads the Material parameter of a wall sweep type from its render style does not hold for every
         // type of a Revit 2025 file (Revit prints "None" for some with the same field set), so the field is not validated
         if (declaring.Name == "Symbol" && field.Name == "m_renderStyleId") return null;
@@ -355,6 +359,10 @@ internal sealed partial class WideNativeParams
         AddFlexCurveNodes(np, walk, rootClassId);
         AddSpotDimension(np, walk, rootClassId);
         AddLinearFormatDefault(np, walk, rootClassId);
+        foreach (var c in walk.Captures)
+            if (c.Kind == WideBlockWalker.CaptureKind.Integer && c.Integer is > 0 and <= int.MaxValue
+                && c.Key.StartsWith(PartDividedKey + "@", StringComparison.Ordinal))
+                (np.PartDividedElementIds ??= []).Add((int)c.Integer);
         if (rootClassId >= 0 && _walker.Class(rootClassId)?.Name == "TilePatternType") ReadTilePatternName(np, walk);
         if (rootClassId >= 0 && _walker.Class(rootClassId)?.Name == "VarSketch" && ReadSketchLineArea(walk) is double area)
             np.DoubleFields[SketchLineArea] = area;

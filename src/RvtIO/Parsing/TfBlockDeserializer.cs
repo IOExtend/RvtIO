@@ -109,6 +109,8 @@ internal static partial class TfBlockDeserializer
         internal (double X, double Y)? SitePropertyArcCenter { get; set; }
         internal List<RoomColorEntry>? RoomColors { get; set; }
         internal List<double[]>? DimensionReferences { get; set; }
+        /// <summary>The elements a part maker divides into parts (PartMaker.m_dividedElementIds), those of this document only.</summary>
+        internal List<int>? PartDividedElementIds { get; set; }
         internal List<double>? DimensionValues { get; set; }
         /// <summary>The one point a spot dimension refers to, in model feet.</summary>
         internal double[]? SpotPoint { get; set; }
@@ -8310,6 +8312,20 @@ internal static partial class TfBlockDeserializer
             {
                 int host = ReadI32(c), link = ReadI32(c);
                 if (capture != null && host > 0 && link == -1) capture.Fields[FieldKey(f)] = host;
+                return true;
+            }
+            // PartMaker.m_dividedElementIds is a counted array of RoomBoundingItem, each (element or link instance id,
+            // linked element id): an item with a linked element divides an element of a linked model, not one of this document.
+            case (2899, "m_dividedElementIds") when f is { Type: 14, Mods: 80, Ref: 180 } && capture != null:
+            {
+                uint count = ReadU32(c);
+                if (count == 0xFFFFFFFF) return true;
+                if (count > 100_000) throw Fail;
+                for (uint i = 0; i < count; i++)
+                {
+                    int host = ReadI32(c), link = ReadI32(c);
+                    if (host > 0 && link == -1) (capture.PartDividedElementIds ??= []).Add(host);
+                }
                 return true;
             }
             // The r22 schema's self-reference is not a recursive inline object:
