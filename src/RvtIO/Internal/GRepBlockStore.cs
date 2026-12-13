@@ -18,6 +18,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
     private readonly Dictionary<uint, Entry> entries = [];
     private FinePlacementCache? finePlacements;
     internal bool RecordProjectReferences { get; set; }
+    internal bool SceneMeshFactsOnly => archive?.SceneMeshFactsOnly == true;
 
     internal readonly record struct SourceRecord(NativeGRepReader Reader, Func<long, int> RuntimeId, int Owner);
 

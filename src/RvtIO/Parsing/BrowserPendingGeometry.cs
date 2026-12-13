@@ -9,6 +9,12 @@ internal static class BrowserPendingGeometry
 {
     internal const int BlockHeaderSize = 16;
     internal const int FrameHeaderSize = 8;
+
+    // A worker echoes the frame index unchanged. Its high bit requests the scene archive
+    // representation on every shard. An older worker can still return the full graph.
+    private static int FrameIndex(int index, bool sceneMeshFactsOnly) =>
+        sceneMeshFactsOnly ? index ^ int.MinValue : index;
+
     internal const int MaxPacketBytes = 1024 * 1024;
     // A record too big to share a packet travels alone, up to this many bytes, when a worker queue can take it.
     internal const int MaxSinglePacketBytes = 8 * 1024 * 1024;
@@ -23,7 +29,7 @@ internal static class BrowserPendingGeometry
     internal static void Decode(IReadOnlyList<BlockParser.PendingGRep> jobs, Func<byte[], byte[]>? dispatch,
         Func<BlockParser.PendingGRep, bool> skip, Func<BlockParser.PendingGRep, GRepData?> decodeLocally,
         Action<int, GRepData?> apply, BrowserSourceGeometry.IQueue? queue = null,
-        Action<BlockParser.PendingGRep, GRepData>? prepareWorkerGeometry = null)
+        Action<BlockParser.PendingGRep, GRepData>? prepareWorkerGeometry = null, bool sceneMeshFactsOnly = false)
     {
         long[] local = new long[6]; // [0..2] too large for a packet, [3..5] declined by a worker: count, bytes, ticks
         GRepData? DecodeLocally(BlockParser.PendingGRep job, int kind)
@@ -46,13 +52,13 @@ internal static class BrowserPendingGeometry
                 else writer.Write(job.Chunk.AsSpan(job.Start, length));
             },
             index => apply(index, skip(jobs[index]) ? null : DecodeLocally(jobs[index], 0)),
-            ApplyReply, dispatch, queue);
+            ApplyReply, dispatch, queue, sceneMeshFactsOnly);
         if (OperatingSystem.IsBrowser() && jobs.Count > 0)
             Console.WriteLine($"IOExtend pending geometry: {jobs.Count} blocks, {local[0]} too large for a packet ({local[1]} bytes, {local[2] * 1000 / Stopwatch.Frequency} ms local), {local[3]} declined by workers ({local[4]} bytes, {local[5] * 1000 / Stopwatch.Frequency} ms local)");
 
         void ApplyReply(int first, int end, ReadOnlyMemory<byte> reply)
         {
-            var records = ReadReply(reply.Span, end - first);
+            var records = ReadReply(reply.Span, end - first, sceneMeshFactsOnly: sceneMeshFactsOnly);
             var wire = records == null ? null : new BrowserGRepWire(reply);
             for (int index = first; index < end; index++)
             {
@@ -102,7 +108,7 @@ internal static class BrowserPendingGeometry
 
     internal static void DecodePackets(int count, Func<int, long> inputLength,
         Action<BinaryWriter, int> writeInput, Action<int> decodeLocally, Action<int, int, ReadOnlyMemory<byte>> applyReply,
-        Func<byte[], byte[]>? dispatch, BrowserSourceGeometry.IQueue? queue)
+        Func<byte[], byte[]>? dispatch, BrowserSourceGeometry.IQueue? queue, bool sceneMeshFactsOnly = false)
     {
         using var packet = new MemoryStream();
         using var writer = new BinaryWriter(packet, Encoding.UTF8, leaveOpen: true);
@@ -122,7 +128,7 @@ internal static class BrowserPendingGeometry
                         alone = queue != null && packet.Length == 0 && length <= MaxSinglePacketBytes - FrameHeaderSize;
                         if (!alone) break;
                     }
-                    writer.Write(end - first);
+                    writer.Write(FrameIndex(end - first, sceneMeshFactsOnly));
                     writer.Write((uint)(length - BlockHeaderSize));
                     writeInput(writer, end);
                 }
@@ -157,7 +163,8 @@ internal static class BrowserPendingGeometry
     }
 
     // A reply consists of four length-prefixed shards; their results can arrive in any order.
-    internal static (int Offset, int Length)[]? ReadReply(ReadOnlySpan<byte> packet, int count, bool singleSource = false)
+    internal static (int Offset, int Length)[]? ReadReply(ReadOnlySpan<byte> packet, int count,
+        bool singleSource = false, bool sceneMeshFactsOnly = false)
     {
         if (packet.Length == 0) return null;
         var ranges = new (int Offset, int Length)[count];
@@ -172,7 +179,7 @@ internal static class BrowserPendingGeometry
             while (position < end)
             {
                 if (end - position < FrameHeaderSize) return null;
-                int index = BinaryPrimitives.ReadInt32LittleEndian(packet[position..]);
+                int index = FrameIndex(BinaryPrimitives.ReadInt32LittleEndian(packet[position..]), sceneMeshFactsOnly);
                 int length = BinaryPrimitives.ReadInt32LittleEndian(packet[(position + sizeof(int))..]);
                 position += FrameHeaderSize;
                 if ((uint)index >= (uint)ranges.Length || ranges[index].Offset != 0
@@ -220,7 +227,8 @@ internal static class BrowserPendingGeometry
         var bounded = boundOutput ? new GeometryResultStream() : null;
         using var output = bounded ?? new MemoryStream();
         using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
-        var codec = new BrowserGRepWire(writer: writer);
+        bool sceneMeshFactsOnly = packet.Length >= FrameHeaderSize && BinaryPrimitives.ReadInt32LittleEndian(packet) < 0;
+        var codec = new BrowserGRepWire(writer: writer, sceneMeshFactsOnly: sceneMeshFactsOnly);
         for (int position = 0; position < packet.Length;)
         {
             if (boundOutput && output.Length + FrameHeaderSize >= 2L * MaxRecordBytes) break;
@@ -233,6 +241,8 @@ internal static class BrowserPendingGeometry
                 throw new InvalidDataException("Incomplete geometry block.");
             position = start + BlockHeaderSize + (int)size;
 
+            if (sceneMeshFactsOnly != (index < 0))
+                throw new InvalidDataException("Inconsistent geometry frame modes.");
             writer.Write(index);
             long resultStart = output.Position;
             writer.Write(0);

@@ -71,7 +71,8 @@ internal static class BlockParser
         {
             BrowserPendingGeometry.Decode(pending, dispatch, Skip, job => Decode(job).Geometry,
                 (index, geometry) => Apply(index, geometry, null, null), workerQueue,
-                (job, geometry) => PrepareWorkerGeometry(state, job, geometry, collected: true));
+                (job, geometry) => PrepareWorkerGeometry(state, job, geometry, collected: true),
+                sceneMeshFactsOnly: state.GrepBlocks.SceneMeshFactsOnly);
             return;
         }
         int batchSize = OperatingSystem.IsBrowser() ? 1 : PendingGRepBatchSize;

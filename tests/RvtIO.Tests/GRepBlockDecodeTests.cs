@@ -153,6 +153,84 @@ public class GRepBlockDecodeTests
         Assert.Equal(first.Concat(second).Concat(third).ToArray(), combined);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void BrowserScenePacketCarriesTheModeOnEveryShardAndAcceptsFullReplies(bool scene, bool legacy)
+    {
+        var data = ScaledInstanceComponentTests.SymbolBlock();
+        var jobs = new[] { 10u, 11u, 12u }.Select(id =>
+            new BlockParser.PendingGRep(data, id, 0, (uint)(data.Length - BrowserPendingGeometry.BlockHeaderSize), false)).ToArray();
+        int committed = 0;
+        BrowserPendingGeometry.Decode(jobs, Dispatch, _ => false,
+            _ => throw new InvalidOperationException("Unexpected local replay."),
+            (index, geometry) =>
+            {
+                Assert.Equal(committed++, index);
+                Assert.NotNull(geometry);
+            }, sceneMeshFactsOnly: scene);
+        Assert.Equal(jobs.Length, committed);
+
+        byte[] Dispatch(byte[] packet)
+        {
+            using var reply = new MemoryStream();
+            using var output = new BinaryWriter(reply);
+            int length = data.Length + BrowserPendingGeometry.FrameHeaderSize;
+            for (int i = 2; i >= 0; i--)
+            {
+                var shard = packet.AsSpan(i * length, length).ToArray();
+                int index = BinaryPrimitives.ReadInt32LittleEndian(shard);
+                Assert.Equal(scene ? i | int.MinValue : i, index);
+                // An older decoder reads a plain index and echoes the incoming word.
+                if (legacy) BinaryPrimitives.WriteInt32LittleEndian(shard, i);
+                byte[] encoded = BrowserPendingGeometry.DecodeWorkerBatch(shard);
+                if (legacy) BinaryPrimitives.WriteInt32LittleEndian(encoded, index);
+                output.Write(encoded.Length);
+                output.Write(encoded);
+            }
+            output.Write(0);
+            return reply.ToArray();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnlySceneFramesOmitAnalyticMeshDetails(bool scene)
+    {
+        var face = new Geometry.Meshing.BrFace
+        {
+            Marker = 5, SurfaceKind = Geometry.Meshing.SurfaceKind.Cylinder,
+            Envelope = [0, 1, 0, Math.PI], Loops = [],
+        };
+        var geometry = new GRepData { MeshNodes = [new(7, 0, [face], 1)] };
+        var frame = new byte[BrowserPendingGeometry.FrameHeaderSize + BrowserPendingGeometry.BlockHeaderSize];
+        if (scene) BinaryPrimitives.WriteInt32LittleEndian(frame, int.MinValue);
+        var reply = BrowserPendingGeometry.EncodeWorkerBatch(frame, (_, _, _, codec) => codec.TryWrite(geometry));
+        int length = BinaryPrimitives.ReadInt32LittleEndian(reply.AsSpan(sizeof(int)));
+        var decoded = new BrowserGRepWire(reply).ReadRecord(BrowserPendingGeometry.FrameHeaderSize, length);
+        var saved = Assert.Single(Assert.Single(decoded.MeshNodes!).Faces);
+        Assert.Equal(face.Marker, saved.Marker);
+        Assert.Equal(face.SurfaceKind, saved.SurfaceKind);
+        if (scene) Assert.Null(saved.Envelope);
+        else Assert.Equal(face.Envelope, saved.Envelope);
+    }
+
+    [Fact]
+    public void MixedGeometryModesAndUnexpectedReplyFlagsAreRejected()
+    {
+        var mixed = new byte[48];
+        BinaryPrimitives.WriteInt32LittleEndian(mixed.AsSpan(24), int.MinValue | 1);
+        Assert.Throws<InvalidDataException>(() => BrowserPendingGeometry.DecodeWorkerBatch(mixed));
+        var reply = new byte[24];
+        BinaryPrimitives.WriteInt32LittleEndian(reply, 8);
+        Assert.Null(BrowserPendingGeometry.ReadReply(reply, 1, sceneMeshFactsOnly: true));
+        BinaryPrimitives.WriteInt32LittleEndian(reply.AsSpan(4), int.MinValue);
+        Assert.Null(BrowserPendingGeometry.ReadReply(reply, 1));
+        Assert.NotNull(BrowserPendingGeometry.ReadReply(reply, 1, sceneMeshFactsOnly: true));
+    }
+
     [Fact]
     public void BrowserWorkerRejectsATruncatedGeometryPacket()
     {

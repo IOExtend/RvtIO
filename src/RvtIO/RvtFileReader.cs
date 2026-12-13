@@ -4484,7 +4484,8 @@ public partial class RvtFileReader
                         progress!(index + 1, jobs.Count);
                         clock.Restart();
                     }
-                }, workerQueue, (block, geometry) => BlockParser.PrepareWorkerGeometry(state, block, geometry, collected: false));
+                }, workerQueue, (block, geometry) => BlockParser.PrepareWorkerGeometry(state, block, geometry, collected: false),
+                sceneMeshFactsOnly: state.GrepBlocks.SceneMeshFactsOnly);
             return (stored, skipped);
         }
 

@@ -5,6 +5,8 @@ namespace RvtIO.Internal;
 internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, bool largeSourceRecords = false,
     bool sceneMeshFactsOnly = false)
 {
+    internal bool SceneMeshFactsOnly => sceneMeshFactsOnly;
+
     private const int RecordLimit = 4 * 1024 * 1024;
     private const int LargeRecordLimit = 16 * 1024 * 1024;
     private const int ArchiveLimit = 1024 * 1024 * 1024;
