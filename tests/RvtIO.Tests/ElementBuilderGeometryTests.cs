@@ -237,6 +237,71 @@ public class ElementBuilderGeometryTests
         Assert.True(param.IsApproximate);
     }
 
+    [Fact]
+    public void TransformGeometry_CopiesRunsAndCompactsOnlyConsecutiveIndices()
+    {
+        double[] identity = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+        var contiguous = new List<int> { 1, 2, 3, 4 };
+        var source = new GeometryData
+        {
+            Faces = Enumerable.Range(0, 6).Select(z => new GeoFace { OuterVertices = [[0, 0, z], [1, 0, z], [0, 1, z]] }).ToList(),
+            BrepSolids =
+            [
+                new() { FaceIndices = FaceIndexList.Run(2, 4), IsClosed = true },
+                new() { FaceIndices = contiguous },
+                new() { FaceIndices = [4, 2, 4, -1, 6, 1, 0] },
+                new() { FaceIndices = FaceIndexList.Run(-1, 5) },
+                new() { FaceIndices = FaceIndexList.Run(3, 4) },
+            ],
+        };
+
+        var first = Assert.IsType<GeometryData>(ElementBuilder.TransformGeometry(source, identity));
+        var second = Assert.IsType<GeometryData>(ElementBuilder.TransformGeometry(source, identity));
+        var solids = first.BrepSolids!;
+        Assert.Collection(solids,
+            solid => { Assert.True(solid.IsClosed); Assert.Equal([2, 3, 4, 5], solid.FaceIndices); },
+            solid => { Assert.False(solid.IsClosed); Assert.Equal([1, 2, 3, 4], solid.FaceIndices); },
+            solid => Assert.Equal([4, 2, 1, 0], solid.FaceIndices),
+            solid => Assert.Equal([0, 1, 2, 3], solid.FaceIndices));
+        Assert.True(solids[0].FaceIndices.IsRun);
+        Assert.True(solids[1].FaceIndices.IsRun);
+        Assert.False(solids[2].FaceIndices.IsRun);
+
+        var target = new GeometryData { Faces = [new()] };
+        ElementBuilder.AppendPlacedGeometry(target, first);
+        Assert.Equal([3, 4, 5, 6], target.BrepSolids![0].FaceIndices);
+        target.BrepSolids[0].FaceIndices[1] = 0;
+        Assert.Equal([2, 3, 4, 5], source.BrepSolids![0].FaceIndices);
+        Assert.Equal([2, 3, 4, 5], second.BrepSolids![0].FaceIndices);
+        Assert.Equal([1, 2, 3, 4], contiguous);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TransformGeometry_RenumbersSolidsAfterShortAndNonfinitePolygons(bool shortFirst)
+    {
+        static GeoFace Triangle(double z) => new() { OuterVertices = [[0, 0, z], [1, 0, z], [0, 1, z]] };
+        var line = new GeoFace { OuterVertices = [[0, 0, 0], [1, 0, 0]] };
+        var invalid = Triangle(double.NaN);
+        var source = new GeometryData
+        {
+            Faces = [Triangle(0), Triangle(1), shortFirst ? line : invalid, Triangle(3), Triangle(4), Triangle(5), shortFirst ? invalid : line],
+            BrepSolids =
+            [
+                new() { FaceIndices = FaceIndexList.Run(0, 7), IsClosed = true },
+                new() { FaceIndices = [5, 2, 3, 1, 4, 6, 1] },
+                new() { FaceIndices = FaceIndexList.Run(0, 4) },
+            ],
+        };
+
+        var placed = Assert.IsType<GeometryData>(ElementBuilder.TransformGeometry(source, [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]));
+        Assert.Equal(5, placed.Faces.Count);
+        Assert.Collection(placed.BrepSolids!,
+            solid => { Assert.True(solid.IsClosed); Assert.True(solid.FaceIndices.IsRun); Assert.Equal([0, 1, 2, 3, 4], solid.FaceIndices); },
+            solid => { Assert.False(solid.IsClosed); Assert.False(solid.FaceIndices.IsRun); Assert.Equal([4, 2, 1, 3], solid.FaceIndices); });
+    }
+
     [Theory]
     [InlineData(1.0, true)]
     [InlineData(-1.0, true)]

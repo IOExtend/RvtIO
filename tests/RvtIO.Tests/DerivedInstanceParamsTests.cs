@@ -144,6 +144,59 @@ public class DerivedInstanceParamsTests
         Assert.NotSame(stored.Parameters[1].Definition, empty.Parameters[0].Definition);
     }
 
+    [Fact]
+    public void ArchivedFamilyRulesKeepTheResidentParameterOrderAndStoreEachInstanceOnce()
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var stores = new List<int>();
+        var resident = Apply(null);
+        var stored = Apply(element =>
+        {
+            stores.Add(element.Id);
+            archive.Archive(element);
+        });
+
+        Assert.Equal([10, 11, 20, 501, 2000], stores);
+        foreach (var (expected, actual) in resident.Zip(stored))
+        {
+            Assert.IsAssignableFrom<Element.IArchivedParameters>(actual.ReadParameters);
+            Assert.Equal(expected.ReadParameters.Select(Fields), actual.ReadParameters.Select(Fields));
+        }
+        Assert.Equal([100002, 100002, 100001, 501], stored[0].ReadParameters.Select(p => p.Id));
+        Assert.Equal(new object?[] { "", "Stored", 3, 2000 }, stored[0].ReadParameters.Select(p => p.Value));
+        Assert.True(stored[0].ReadParameters[0].HasNoRevitValue);
+        Assert.Equal(StorageType.String, stored[0].ReadParameters[0].StorageType);
+        Assert.Equal(7, stored[1].ReadParameters.Single(p => p.Id == 100001).Value);
+
+        static (int, StorageType, object?, string?, string?, bool) Fields(Parameter p) =>
+            (p.Id, p.StorageType, p.Value, p.DefinitionName, p.ForgeId, p.HasNoRevitValue);
+
+        Element[] Apply(Action<Element>? save)
+        {
+            var first = new Element
+            {
+                Id = 10, TypeId = 20,
+                Parameters = [P(100002, StorageType.ElementId, -1), P(100002, StorageType.String, "Stored")],
+            };
+            var second = new Element { Id = 11, TypeId = 20, Parameters = [P(100001, StorageType.Integer, 7)] };
+            var type = new Element { Id = 20, References = [501, 501] };
+            var definition = new Element { Id = 501, TypeId = 2000, Name = "Target" };
+            var info = new RevitFileInfo { Elements = [first, second, type, definition, new Element { Id = 2000 }] };
+            var state = new ParsingState { ArchiveSceneParameters = save };
+            state.OwnedElementClassRoots[501] = new(1, 2870);
+            state.FamilyParamMaps[20] = new() { [1] = 100001 };
+            state.ForgeParamDefs[100001] = ("autodesk.spec.bool", "Switch");
+            state.ForgeParamSpecs["autodesk.spec.bool"] = "autodesk.spec.bool";
+            state.ForgeParamDefs[100002] = ("autodesk.spec.string", "Caption");
+            state.FamilySymbolBlockInts[20] = new() { [100001] = 3 };
+            if (save != null) { archive.Archive(first); archive.Archive(second); }
+
+            ElementBuilder.ApplyFamilyParameterRules(info, state, info.Elements.ToDictionary(e => e.Id));
+            return [first, second];
+        }
+    }
+
     private static Element Level(int id, double elevation, string name = "L", double computationHeight = 0)
     {
         var level = new Element { Id = id, IsNativeLevel = true };

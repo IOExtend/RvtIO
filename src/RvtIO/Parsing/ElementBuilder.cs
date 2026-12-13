@@ -734,11 +734,21 @@ internal static partial class ElementBuilder
             {
                 Start = Map(line.Start), End = Map(line.End), Axis = MapAxis(line.Axis),
             }).ToList();
-        var faceMap = sym.BrepSolids is { Count: > 0 } ? new int[sym.Faces.Count] : null;
-        for (int sourceFaceIndex = 0; sourceFaceIndex < sym.Faces.Count; sourceFaceIndex++)
+        var solids = sym.BrepSolids;
+        var sourceFaces = sym.Faces;
+        int[]? faceMap = null;
+        // Face indices stay unchanged until the first discarded polygon.
+        void DropFace(int index)
         {
-            var f = sym.Faces[sourceFaceIndex];
-            if (f.OuterVertices is not { Count: >= 3 } ov) continue;
+            if (solids is not { Count: > 0 } || faceMap != null) return;
+            faceMap = new int[sourceFaces.Count];
+            for (int previous = 0; previous < index; previous++) faceMap[previous] = previous + 1;
+        }
+
+        for (int sourceFaceIndex = 0; sourceFaceIndex < sourceFaces.Count; sourceFaceIndex++)
+        {
+            var f = sourceFaces[sourceFaceIndex];
+            if (f.OuterVertices is not { Count: >= 3 } ov) { DropFace(sourceFaceIndex); continue; }
             var verts = new List<double[]>(ov.Count);
             foreach (var v in ov)
             {
@@ -746,7 +756,7 @@ internal static partial class ElementBuilder
                 if (!double.IsFinite(w[0]) || !double.IsFinite(w[1]) || !double.IsFinite(w[2])) { verts = null; break; }
                 verts.Add(w);
             }
-            if (verts == null) continue;
+            if (verts == null) { DropFace(sourceFaceIndex); continue; }
             double[] normal = [];
             double[] origin = [];
             if (!areaOnly)
@@ -811,16 +821,32 @@ internal static partial class ElementBuilder
                 foreach (var measure in measures)
                     if (measure.Node != 0) (outGeo.NodeMeasures ??= new()).Add(measure);
         }
-        if (faceMap != null && sym.BrepSolids is { } solids)
+        if (solids is { Count: > 0 })
         {
             outGeo.BrepSolids = new();
-            var taken = new HashSet<int>();
+            HashSet<int>? taken = null;
             foreach (var solid in solids)
             {
-                var mapped = new List<int>(solid.FaceIndices.Count);
-                taken.Clear();
-                foreach (int i in solid.FaceIndices)
-                    if ((uint)i < (uint)faceMap.Length && faceMap[i] > 0 && taken.Add(faceMap[i] - 1)) mapped.Add(faceMap[i] - 1);
+                var indices = solid.FaceIndices;
+                if (indices.Count < 4) continue;
+                // Appending a placement offsets its indices in place. Give even an unchanged run its own list.
+                if (faceMap == null && indices.IsRun && indices[0] >= 0 && indices[0] <= sourceFaces.Count - indices.Count)
+                {
+                    outGeo.BrepSolids.Add(new GeoBrepSolid
+                    {
+                        FaceIndices = FaceIndexList.Run(indices[0], indices.Count),
+                        IsClosed = solid.IsClosed,
+                    });
+                    continue;
+                }
+                var mapped = new List<int>(indices.Count);
+                (taken ??= new()).Clear();
+                foreach (int i in indices)
+                {
+                    if ((uint)i >= (uint)sourceFaces.Count) continue;
+                    int index = faceMap == null ? i : faceMap[i] - 1;
+                    if (index >= 0 && taken.Add(index)) mapped.Add(index);
+                }
                 if (mapped.Count >= 4)
                     outGeo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
             }
@@ -8106,11 +8132,7 @@ internal static partial class ElementBuilder
 
         void ApplyParameterAndSketchPasses()
         {
-            var familyDefinitions = new Dictionary<uint, Parameter.DefinitionData>();
-            PropagateChainPlaceholders(rvtInfo, state, familyDefinitions);
-            PropagateTypeElementIdParams(rvtInfo, state, elemByIdLookup);
-            PropagateFamilySymbolParameters(rvtInfo, state, familyDefinitions, elemByIdLookup);
-            CoerceParamStorageByForge(rvtInfo, state);
+            ApplyFamilyParameterRules(rvtInfo, state, elemByIdLookup);
             ApplyDerivedDesignOptionName(rvtInfo, archiveParameters);
             ApplyCurveDriverLevelParams(rvtInfo, elemByIdLookup);
             ApplyInstancePlacementParameters(rvtInfo, state?.ElemClassIdx, elemByIdLookup, archiveParameters);
@@ -9002,18 +9024,41 @@ internal static partial class ElementBuilder
         return null;
     }
 
+    // Each rule edits only the current element. Other elements supply only their identity,
+    // category, name and references, which none of these rules changes. With scratch storage
+    // keep the editable list through all four rules, then archive it before the next element.
+    internal static void ApplyFamilyParameterRules(RevitFileInfo info, ParsingState? state, Dictionary<int, Element> elementsById)
+    {
+        var definitions = new Dictionary<uint, Parameter.DefinitionData>();
+        var archive = state?.ArchiveSceneParameters;
+        List<Action<Element>>? edits = archive == null ? null : new(4);
+        PropagateChainPlaceholders(info, state, definitions, edits);
+        PropagateTypeElementIdParams(info, state, elementsById, edits);
+        PropagateFamilySymbolParameters(info, state, definitions, elementsById, edits);
+        CoerceParamStorageByForge(info, state, edits);
+        if (edits == null) return;
+
+        foreach (var element in ElementsWithParameterEdits(info.Elements, archive))
+            foreach (var edit in edits) edit(element);
+    }
+
     /// <summary>
     /// Final pass: coerce a parameter's StorageType/Value based on its ForgeId spec when the
     /// current storage type clearly disagrees.
     /// </summary>
-    internal static void CoerceParamStorageByForge(RevitFileInfo rvtInfo, ParsingState? state)
+    internal static void CoerceParamStorageByForge(RevitFileInfo rvtInfo, ParsingState? state,
+        List<Action<Element>>? edits = null)
     {
         var byForgeId = new Dictionary<string, (bool Text, bool Boolean, bool Numeric)>(StringComparer.Ordinal);
         var rules = Element.LocalParameterRules.ForgePlaceholder;
         if (state?.ForgeParamDefs.Count > 0) rules |= Element.LocalParameterRules.MissingForgeId;
-        foreach (var e in rvtInfo.Elements)
+        var archive = edits == null ? state?.ArchiveSceneParameters : null;
+        if (edits != null) edits.Add(Apply);
+        else foreach (var e in rvtInfo.Elements) Apply(e);
+
+        void Apply(Element e)
         {
-            if (e.CanSkipArchivedLocalRule(rules)) continue;
+            if (e.CanSkipArchivedLocalRule(rules)) return;
             int index = -1;
             foreach (var original in e.ReadParameters)
             {
@@ -9065,7 +9110,7 @@ internal static partial class ElementBuilder
                     if (wasNoRevitValue) p.HasNoRevitValue = true;
                 }
             }
-            state?.ArchiveSceneParameters?.Invoke(e);
+            archive?.Invoke(e);
         }
     }
 
@@ -9082,7 +9127,8 @@ internal static partial class ElementBuilder
     }
 
     internal static void PropagateFamilySymbolParameters(RevitFileInfo rvtInfo, ParsingState? state,
-        Dictionary<uint, Parameter.DefinitionData> definitions, IReadOnlyDictionary<int, Element> elementsById)
+        Dictionary<uint, Parameter.DefinitionData> definitions, IReadOnlyDictionary<int, Element> elementsById,
+        List<Action<Element>>? edits = null)
     {
         if (state == null) return;
         var elementIds = CollectFamilyElementIdValues(state, elementsById);
@@ -9091,7 +9137,10 @@ internal static partial class ElementBuilder
         var candidates = new List<uint>();
         var seen = new HashSet<uint>();
         var valuesBySymbol = new Dictionary<uint, (uint Id, object Value)[]>();
-        foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters))
+        if (edits != null) edits.Add(Apply);
+        else foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters)) Apply(e);
+
+        void Apply(Element e)
         {
             // Keep the rule order within the element and archive its parameters once.
             // A shadow's instance value fills the slot before the type default.
@@ -9227,16 +9276,19 @@ internal static partial class ElementBuilder
     /// value IS that TypeId.
     /// </summary>
     internal static void PropagateTypeElementIdParams(RevitFileInfo rvtInfo, ParsingState? state,
-        Dictionary<int, Element> elemById)
+        Dictionary<int, Element> elemById, List<Action<Element>>? edits = null)
     {
         if (state == null) return;
         var missing = new HashSet<int>();
         var definitionsByType = new Dictionary<int, List<InheritedTypeParameter>?>();
         var definitionsById = new Dictionary<int, InheritedTypeParameter?>();
-        foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters))
+        if (edits != null) edits.Add(Apply);
+        else foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters)) Apply(e);
+
+        void Apply(Element e)
         {
             if (e.TypeId <= 0 || !elemById.TryGetValue(e.TypeId, out var typeElem)
-                || typeElem.ReadReferences is not { Count: > 0 } references) continue;
+                || typeElem.ReadReferences is not { Count: > 0 } references) return;
             if (!definitionsByType.TryGetValue(e.TypeId, out var definitions))
             {
                 foreach (int id in references)
@@ -9252,7 +9304,7 @@ internal static partial class ElementBuilder
                 }
                 definitionsByType.Add(e.TypeId, definitions);
             }
-            if (definitions == null) continue;
+            if (definitions == null) return;
 
             missing.Clear();
             foreach (var definition in definitions) missing.Add(definition.Id);
@@ -9786,15 +9838,18 @@ internal static partial class ElementBuilder
     /// placeholder.
     /// </summary>
     private static void PropagateChainPlaceholders(RevitFileInfo rvtInfo, ParsingState? state,
-        Dictionary<uint, Parameter.DefinitionData> definitions)
+        Dictionary<uint, Parameter.DefinitionData> definitions, List<Action<Element>>? edits)
     {
         if (state == null || state.FamilyParamMaps.Count == 0) return;
         var byType = new Dictionary<uint, InheritedTypeParameter[]>();
         var byId = new Dictionary<uint, InheritedTypeParameter>();
-        foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters))
+        if (edits != null) edits.Add(Apply);
+        else foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters)) Apply(e);
+
+        void Apply(Element e)
         {
             if (e.TypeId <= 0 || !state.FamilyParamMaps.TryGetValue((uint)e.TypeId, out var map))
-                continue;
+                return;
             // Each chain entry produces a (binKey, projKey) mapping; the projKey is the actual
             // project param def ID. Ensure it exists on the instance with the right type.
             uint type = (uint)e.TypeId;
