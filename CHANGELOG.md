@@ -181,6 +181,11 @@ API between minor releases.
 
 ### Fixed
 
+- Ink the seam between coplanar faces of two categories in elevations and sections, as Revit does. The seam was taken
+  for a triangulation diagonal and left out. On the rac_advanced sheet A2, the section through the main stair now
+  shows the jamb of the upper floor opening against the shaft walls, and on the rst_basic sheet S206 a stair section
+  shows the seams between the stair and its stringers. A sweep along its host still leaves no seam: a slab edge on its
+  floor, and, not compared with Revit, a wall sweep on its wall and a fascia, gutter or soffit on its roof.
 - Print only the end segments of a plan grid whose type sets Center Segment to None, each for the length that the
   view keeps for it, as Revit does. The whole grid printed before, as a dashed line across the plan. On the
   rac_advanced sheet A1, grids 5 and 6 no longer cross the courtyard. Line-ink precision against Revit's PDF, measured

@@ -724,11 +724,15 @@ the top faces, and their solid faces cast shadows onto the visible model and ter
 `rvtio print project.rvt elevations.pdf --view South` prints an elevation from the 3D geometry: every planar face of the
 model (walls, floors, roofs, columns, windows and doors) is projected on the vertical plane of the view and painted
 white from the farthest to the nearest, so nearer mass covers what stands behind it. Only the shared edge set is
-inked: an edge two coplanar faces share is a triangulation diagonal inside a flat surface and is left out, every
-other edge is drawn once, and what nearer mass hides of it is left out too (see line hiding below). Of the edges that
-project onto one another, the one nearest the viewer stands for all of them: a face between them can hide a farther
-one, and with it the only stroke. A joint between two flat facets of one curved surface is not an edge of the model
-(the two halves of a cylinder are one surface), so it inks only where the surface turns away from the viewer.
+inked: an edge two coplanar faces of one category share is a triangulation diagonal inside a flat surface and is left
+out, every other edge is drawn once, and what nearer mass hides of it is left out too (see line hiding below). Of the
+edges that project onto one another, the one nearest the viewer stands for all of them: a face between them can hide a
+farther one, and with it the only stroke. A joint between two flat facets of one curved surface is not an edge of the
+model (the two halves of a cylinder are one surface), so it inks only where the surface turns away from the viewer.
+Coplanar faces of two categories are two surfaces, and the seam between them is inked, as Revit inks the jamb of a
+floor opening that runs flush with the walls of a shaft. A sweep joins the host it runs along and leaves no seam: a slab
+edge on a floor, a wall sweep on a wall, and a fascia, gutter or soffit on a roof. Only the slab edge was compared with
+Revit.
 The curved patches of an element's own cylinders are not projected, except those of piles and columns, and those of
 pipes, pipe fittings and flexible ducts in a Fine shaded electrical section or a Fine Hidden Line mechanical or
 electrical section: the face a patch was cut from marks the surface it belongs to, as the mesh marker of a placed

@@ -4265,6 +4265,21 @@ public static partial class ElevationPrinter
         return depth != 0 ? depth : TieOrder.Compare(left, right);
     }
 
+    /// <summary>Whether coplanar faces of these two categories meet in a seam that Revit inks. A sweep along the edge of
+    /// its host (a slab edge on its floor, a wall sweep on its wall, a fascia, gutter or soffit on its roof) joins the
+    /// host and leaves no seam; faces of one category leave none either, as the facets of one surface.</summary>
+    internal static bool SeparateSurfaces(int category, int other) =>
+        category != other && SweepHost(category) != other && SweepHost(other) != category;
+
+    private static int? SweepHost(int category) => category switch
+    {
+        (int)BuiltInCategory.OST_EdgeSlab => (int)BuiltInCategory.OST_Floors,
+        (int)BuiltInCategory.OST_Cornices => (int)BuiltInCategory.OST_Walls,
+        (int)BuiltInCategory.OST_Fascia or (int)BuiltInCategory.OST_Gutter or (int)BuiltInCategory.OST_RoofSoffit
+            => (int)BuiltInCategory.OST_Roofs,
+        _ => null,
+    };
+
     internal static (long Ax, long Ay, long Bx, long By) ProjectedEdgeKey(double x1, double y1, double x2, double y2)
     {
         long ax = (long)Math.Round(x1 * 10), ay = (long)Math.Round(y1 * 10);
@@ -4408,7 +4423,10 @@ public static partial class ElevationPrinter
                 {
                     var o = edgeFaces[other];
                     // Opposite sides form a seam. Same-side copies can belong to the same native face.
+                    // Coplanar faces of two categories, such as the jamb of a floor opening flush with the walls of the
+                    // shaft, are two surfaces: Revit inks the seam between them.
                     if (o.Nx == nx && o.Ny == ny && o.Nz == nz && o.Off == off
+                        && !SeparateSurfaces(categoryId, o.CategoryId)
                         && (!UsesDetailProfileDepth(face, i)
                             || ProjectedSide(a, b, points) * ProjectedSide(a, b, o.Points) == -1))
                     {

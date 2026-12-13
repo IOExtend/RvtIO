@@ -13982,6 +13982,25 @@ public class ElevationPrinterTests
     }
 
     [Theory]
+    [InlineData((int)BuiltInCategory.OST_Walls, true)]
+    [InlineData((int)BuiltInCategory.OST_EdgeSlab, false)]
+    public void Collect_InksTheSeamOfCoplanarFacesOfTwoCategories(int upperCategory, bool seam)
+    {
+        // A slab side flush with the wall above it, as the jamb of a floor opening along a shaft wall: two surfaces in
+        // one plane, so the seam between them is inked. A slab edge along its floor joins the floor and leaves none.
+        var document = Document(
+            QuadWall(602, [[0, 0, 0], [4, 0, 0], [4, 0, 1], [0, 0, 1]], [0, 1, 0],
+                category: (int)BuiltInCategory.OST_Floors),
+            QuadWall(603, [[0, 0, 1], [4, 0, 1], [4, 0, 4], [0, 0, 4]], [0, 1, 0], category: upperCategory));
+
+        var content = ElevationPrinter.Collect(document, "south")!;
+
+        Assert.Equal(seam ? 7 : 6, content.Edges.Count);
+        Assert.Equal(seam, content.Edges.Any(edge => Math.Abs(edge.Y1 - FeetToMillimetres) < 1e-6
+            && Math.Abs(edge.Y2 - FeetToMillimetres) < 1e-6 && Math.Abs(edge.X1 - edge.X2) > 1));
+    }
+
+    [Theory]
     [InlineData(9, -1)]
     [InlineData(7, 4)]
     public void Collect_KeepsTheUncoveredSpanOfAWallEdgeInAnOpaqueDetail(double coverDepth, double visibleEnd)
