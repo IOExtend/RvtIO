@@ -4304,6 +4304,8 @@ public partial class RvtFileReader
 
             void VisitLocation(uint size, ushort cls, uint id, PartitionChunks.Block block)
             {
+                // VisitTarget uses a curve block only to fill these two independent results.
+                if (cls == 0x0346 && state.SketchCurves.ContainsKey(id) && state.CurveGeometry.ContainsKey(id)) return;
                 if (cls == 0x0346 || state.RoomNameSource.ContainsKey(id))
                 {
                     var (seg, start) = block.Read();

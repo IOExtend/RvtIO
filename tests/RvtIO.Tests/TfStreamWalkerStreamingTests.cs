@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Parsing;
 using Xunit;
 
@@ -443,6 +444,31 @@ public class TfStreamWalkerStreamingTests
             BitConverter.GetBytes((uint)payloadSize).CopyTo(bytes, position + 8);
             BitConverter.GetBytes((ushort)0x07D7).CopyTo(bytes, position + 12);
         }
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, false)]
+    public void TargetScanReadsCurveBlockUntilBothResultsExist(bool sketch, bool geometry, bool readsBlock)
+    {
+        const uint owner = 101;
+        const int offset = 32;
+        var bytes = new byte[128];
+        BitConverter.GetBytes(owner).CopyTo(bytes, offset);
+        BitConverter.GetBytes(40u).CopyTo(bytes, offset + 8);
+        BitConverter.GetBytes((ushort)0x0346).CopyTo(bytes, offset + 12);
+        using var scratch = new TargetReadCountingStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        chunks.Add(bytes);
+        var state = new ParsingState { Chunks = chunks, AllKnownIds = [owner] };
+        if (sketch) state.SketchCurves[owner] = new();
+        if (geometry) state.CurveGeometry[owner] = default;
+
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Equal(readsBlock, scratch.ReadOffsets.Contains((long)offset));
     }
 
     private sealed class TargetReadCountingStream : MemoryStream
