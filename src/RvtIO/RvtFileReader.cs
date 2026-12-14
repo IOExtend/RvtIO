@@ -322,7 +322,7 @@ public partial class RvtFileReader
         // geometry recovery only read that set; neither consumes the scanned strings.
         // Snapshot the ID set: the background geometry decode still runs while the scan reads it.
         bool releasePartitions = ReleasesPartitionsOf(wideSchema, r22View);
-        var scanIds = new HashSet<uint>(state.AllKnownIds);
+        var scanIds = new KnownIdSet(state.AllKnownIds);
         var stringScan = blockGeometry != null ? Task.Run(ScanElementStrings) : null;
         // The anchored walk reaches blocks spanning chunks and decodes the native parameter stores.
         try
