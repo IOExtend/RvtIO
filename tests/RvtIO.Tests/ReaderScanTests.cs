@@ -355,6 +355,95 @@ public class ReaderScanTests
         Assert.True(BrowserNameScan.TryRead(plain.Scan(chunk), out _));
     }
 
+    [Theory]
+    [InlineData(0, -1, false)]
+    [InlineData(3, -1, true)]
+    [InlineData(3, 1, false)]
+    [InlineData(3, 16, true)]
+    [InlineData(21, -1, false)]
+    public void GeometryWaitAndNameWorkersShareOneOrderedScan(int prefix, int corrupt, bool namesOnly)
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        HashSet<uint> ids = [70001, 70002];
+        var guid = new Guid("12345678-2222-3333-4444-555555555555");
+        var captions = new Dictionary<Guid, string> { [guid] = "Caption" };
+        var expected = new Dictionary<uint, List<string>>();
+        var partial = new Dictionary<uint, List<string>>?[21];
+        for (int i = 0; i < partial.Length; i++)
+        {
+            var bytes = new byte[160];
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), 70001);
+            string name = "Name " + i % 5;
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), name.Length);
+            System.Text.Encoding.Unicode.GetBytes(name).CopyTo(bytes, 20);
+            string caption = "&Caption " + i % 4;
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(64), caption.Length);
+            System.Text.Encoding.Unicode.GetBytes(caption).CopyTo(bytes, 68);
+            guid.TryWriteBytes(bytes.AsSpan(128));
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(144), 70001u + (uint)(i % 2));
+            chunks.Add(bytes);
+            partial[i] = new();
+            StringScanner.ScanChunk(bytes, ids, partial[i]!, namesOnly);
+        }
+        RvtFileReader.MergeElemScanStringsInChunkOrder(partial, expected, namesOnly);
+        var matches = new BrowserNameScan.CaptionMatches(captions, new(ids), new bool[chunks.Count]);
+        var actual = new Dictionary<uint, List<string>>();
+        var visits = new int[chunks.Count];
+        var scan = new BrowserNameScan.OrderedScan(chunks, new(ids), actual, namesOnly, true,
+            (i, _) => Interlocked.Increment(ref visits[i]), matches);
+        var workers = new PendingReplies(prefix);
+        using (var queue = new BrowserPendingGeometry.RecoveryQueue(workers, scan.Advance))
+        {
+            Assert.Equal(1, queue.Capacity);
+            Assert.Equal(7, queue.Submit([4]));
+            Assert.Equal(7, Assert.Single(queue.CollectBuffered(7).ToArray()));
+        }
+        Assert.True(workers.Disposed);
+        Assert.Equal(prefix, scan.Completed);
+        var names = new CaptionQueue(new(ids, namesOnly, captions), corrupt);
+        scan.Finish(names, null);
+
+        Assert.Equal(chunks.Count, scan.Completed);
+        Assert.Equal(expected.Keys, actual.Keys);
+        Assert.Equal(expected[70001], actual[70001]);
+        Assert.Equal("Name 0", actual[70001][0]);
+        Assert.Contains("&Caption 3", actual[70001]);
+        for (int i = 0; i < chunks.Count; i++)
+        {
+            Assert.Equal(70001u + (uint)(i % 2), matches.ByChunk[i]![guid]);
+            if (i < prefix || corrupt < 0) Assert.Equal(1, visits[i]);
+            else Assert.InRange(visits[i], 1, 2);
+        }
+    }
+
+    [Fact]
+    public void GeometryWaitStopsPollingAtAnOversizeNameChunk()
+    {
+        var chunks = new PartitionChunks { new byte[BrowserNameScan.InputLimit + 1], new byte[32] };
+        var scan = new BrowserNameScan.OrderedScan(chunks, new([]), new(), true, true, null, null);
+        var workers = new PendingReplies(4);
+        using var queue = new BrowserPendingGeometry.RecoveryQueue(workers, scan.Advance);
+        queue.CollectBuffered(7);
+        queue.CollectBuffered(8);
+        Assert.Equal(1, workers.Polls);
+        Assert.Equal(0, scan.Completed);
+        scan.Finish(null, null);
+        Assert.Equal(2, scan.Completed);
+    }
+
+    private sealed class PendingReplies(int pending) : BrowserSourceGeometry.IQueue
+    {
+        internal int Polls { get; private set; }
+        internal bool Disposed { get; private set; }
+        public int Capacity => 1;
+        public int Submit(Span<byte> packet) => 7;
+        public bool IsPending(int ticket) => Polls++ < pending;
+        public byte[] Collect(int ticket) => throw new InvalidOperationException("Expected buffered collection.");
+        public ReadOnlyMemory<byte> CollectBuffered(int ticket) => new byte[] { (byte)ticket };
+        public void Dispose() => Disposed = true;
+    }
+
     [Fact]
     public void BrowserNameScanSharesChunksWithTheCoordinatorAndKeepsOversizeChunksLocal()
     {

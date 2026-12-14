@@ -74,6 +74,74 @@ internal static class BrowserNameScan
         byte[] Collect(int ticket);
     }
 
+    // While geometry workers are busy the coordinator can consume a prefix locally.
+    // Feed the suffix to the same merge in source order, including on worker failure.
+    internal sealed class OrderedScan(PartitionChunks chunks, StringScanner.ElementIdIndex index,
+        Dictionary<uint, List<string>> destination, bool namesAndCaptionsOnly, bool paged,
+        PartitionChunks.ChunkScan? properties, CaptionMatches? captions)
+    {
+        private readonly Dictionary<uint, List<string>>?[] results =
+            new Dictionary<uint, List<string>>?[paged ? Math.Min(16, chunks.Count) : chunks.Count];
+        private readonly Dictionary<uint, HashSet<string>> seen = new();
+        internal int Completed { get; private set; }
+
+        internal bool Advance()
+        {
+            if (Completed == chunks.Count || chunks.Reference(Completed).Length > InputLimit) return false;
+            chunks.ScanChunk(Completed, (i, chunk) => ScanLocally(i, chunk.Span));
+            Merge(1);
+            return true;
+        }
+
+        internal void Finish(IQueue? queue, IProgress<RvtReadProgress>? progress)
+        {
+            try
+            {
+                var pipeline = queue == null ? null : new Pipeline(chunks, Completed, queue, properties, captions);
+                var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
+                progress?.Report(new("element-properties", 0, chunks.Count));
+                if (Completed > 0) progress?.Report(new("element-properties", Completed, chunks.Count));
+                while (Completed < chunks.Count)
+                {
+                    int count = Math.Min(results.Length, chunks.Count - Completed);
+                    if (pipeline != null && !pipeline.TryScan(count, results, ScanLocally))
+                    {
+                        pipeline = null;
+                        queue!.Dispose();
+                        queue = null;
+                    }
+                    if (pipeline == null)
+                        PartitionChunks.ScanReadOnly(chunks, Completed, Completed + count, ScanLocally);
+                    Merge(count);
+                    if (clock != null && (Completed == chunks.Count || clock.ElapsedMilliseconds >= 500))
+                    {
+                        progress!.Report(new("element-properties", Completed, chunks.Count));
+                        clock.Restart();
+                    }
+                }
+            }
+            finally
+            {
+                queue?.Dispose();
+            }
+        }
+
+        private void ScanLocally(int i, ReadOnlySpan<byte> chunk)
+        {
+            var local = new Dictionary<uint, List<string>>();
+            StringScanner.ScanChunkWithIndex(chunk, index, local, namesAndCaptionsOnly);
+            results[i - Completed] = local.Count > 0 ? local : null;
+            captions?.ScanLocally(i, chunk);
+            properties?.Invoke(i, chunk);
+        }
+
+        private void Merge(int count)
+        {
+            RvtFileReader.MergeElemScanStringsInChunkOrder(results, destination, namesAndCaptionsOnly, seen);
+            Completed += count;
+        }
+    }
+
     // Keep the next chunks in flight across merge batches. Only tickets cross a batch
     // boundary. Local chunks are scanned when their result is due in the current batch.
     internal sealed class Pipeline(PartitionChunks chunks, int first, IQueue queue,

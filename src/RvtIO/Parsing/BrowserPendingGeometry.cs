@@ -29,6 +29,23 @@ internal static class BrowserPendingGeometry
     internal static Func<byte[], byte[]>? WorkerDecoder { get; set; }
     internal static Func<BrowserSourceGeometry.IQueue?>? QueueFactory { get; set; }
 
+    // All recovery passes share one cursor. Recheck the oldest ticket between chunks,
+    // and keep the queue's reusable reply buffer and ordered fallback path intact.
+    internal sealed class RecoveryQueue(BrowserSourceGeometry.IQueue workers, Func<bool> advance)
+        : BrowserSourceGeometry.IQueue
+    {
+        private bool more = true;
+        public int Capacity => workers.Capacity;
+        public int Submit(Span<byte> packet) => workers.Submit(packet);
+        public byte[] Collect(int ticket) => workers.Collect(ticket);
+        public ReadOnlyMemory<byte> CollectBuffered(int ticket)
+        {
+            while (more && workers.IsPending(ticket)) more = advance();
+            return workers.CollectBuffered(ticket);
+        }
+        public void Dispose() => workers.Dispose();
+    }
+
     internal static void Decode(IReadOnlyList<BlockParser.PendingGRep> jobs, Func<byte[], byte[]>? dispatch,
         Func<BlockParser.PendingGRep, bool> skip, Func<BlockParser.PendingGRep, GRepData?> decodeLocally,
         Action<int, GRepData?, ReadOnlyMemory<byte>> apply, BrowserSourceGeometry.IQueue? queue = null,

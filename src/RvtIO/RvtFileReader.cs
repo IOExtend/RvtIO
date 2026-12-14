@@ -405,15 +405,40 @@ public partial class RvtFileReader
         // Snapshot the ID set: the background geometry decode still runs while the scan reads it.
         bool releasePartitions = ReleasesPartitionsOf(wideSchema, r22View);
         var scanIndex = new StringScanner.ElementIdIndex(state.AllKnownIds);
-        BrowserNameScan.CaptionMatches? captionMatches = null;
         PartitionChunks.ChunkScan? scanAlongsideNames = null;
+        byte[] forgeMarker = System.Text.Encoding.Unicode.GetBytes("autodesk.parameter.aec.revit.");
+        var forgeHitsByChunk = new List<(int chunkIdx, int offset, string forgeId, uint parsedElemId)>?[state.Chunks.Count];
+        var rawCaptionsByChunk = new Dictionary<Guid, string>?[state.Chunks.Count];
+        var ownedCaptionsByChunk = new Dictionary<uint, (Guid Guid, string Caption)>?[state.Chunks.Count];
+        var wallFunctionsByChunk = new List<(uint Id, int Function)>?[state.Chunks.Count];
+        var familyForgeIdsByChunk = new Dictionary<uint, List<string>>?[state.Chunks.Count];
+        var nonRecordReferences = new HashSet<PartitionChunks.Chunk>(nonRecordChunks.Count, ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < nonRecordChunks.Count; i++) nonRecordReferences.Add(nonRecordChunks.Reference(i));
+        // Take the other byte-only findings while the same bounded chunk is in memory.
+        // The findings are still applied after the name and GUID definitions, in the original order.
+        if (blockGeometry == null && chunks.Store != null
+            && ReferenceEquals(chunks, state.Chunks)
+            && Environment.GetEnvironmentVariable("RVTIO_COMBINED_PROPERTY_SCAN") != "0")
+            scanAlongsideNames = ScanChunkProperties;
+
+        bool namesAndCaptionsOnly = releasePartitions || !state.KeepExportProvenance;
+        var captionKeys = earlyCaptions?.Captions is { Count: > 0 and <= BrowserNameScan.MaxCaptionGuids } known
+            ? known : null;
+        var captionMatches = captionKeys == null ? null
+            : new BrowserNameScan.CaptionMatches(captionKeys, scanIndex, isNonRecordChunk);
+        BrowserNameScan.OrderedScan? names = null;
+        BrowserNameScan.OrderedScan NameScan() => names ??= new(chunks, scanIndex, state.ElemScanStrings,
+            namesAndCaptionsOnly, state.PartitionScratch != null,
+            scanAlongsideNames, captionMatches);
+        bool AdvanceNames() => NameScan().Advance();
         var stringScan = blockGeometry != null ? Task.Run(ScanElementStrings) : null;
         // The anchored walk reaches blocks spanning chunks and decodes the native parameter stores.
         try
         {
             LogPhase("Blocks parsed");
             progress?.Report(new("parameter-stream"));
-            RunTfStreamWalk(state, progress, unreadableGReps, blockGeometry);
+            RunTfStreamWalk(state, progress, unreadableGReps, blockGeometry,
+                advanceNames: wideSchema == null && scanAlongsideNames != null && earlyCaptions != null ? AdvanceNames : null);
         }
         finally
         {
@@ -437,21 +462,6 @@ public partial class RvtFileReader
             Console.WriteLine($"IOExtend property pass: {name} {stop - propertyStepStarted} ms");
             propertyStepStarted = stop;
         }
-        byte[] forgeMarker = System.Text.Encoding.Unicode.GetBytes("autodesk.parameter.aec.revit.");
-        var forgeHitsByChunk = new List<(int chunkIdx, int offset, string forgeId, uint parsedElemId)>?[state.Chunks.Count];
-        var rawCaptionsByChunk = new Dictionary<Guid, string>?[state.Chunks.Count];
-        var ownedCaptionsByChunk = new Dictionary<uint, (Guid Guid, string Caption)>?[state.Chunks.Count];
-        var wallFunctionsByChunk = new List<(uint Id, int Function)>?[state.Chunks.Count];
-        var familyForgeIdsByChunk = new Dictionary<uint, List<string>>?[state.Chunks.Count];
-        var nonRecordReferences = new HashSet<PartitionChunks.Chunk>(nonRecordChunks.Count, ReferenceEqualityComparer.Instance);
-        for (int i = 0; i < nonRecordChunks.Count; i++) nonRecordReferences.Add(nonRecordChunks.Reference(i));
-        // Take the other byte-only findings while the same bounded chunk is in memory.
-        // The findings are still applied after the name and GUID definitions, in the original order.
-        if (stringScan == null && chunks.Store != null
-            && ReferenceEquals(chunks, state.Chunks)
-            && Environment.GetEnvironmentVariable("RVTIO_COMBINED_PROPERTY_SCAN") != "0")
-            scanAlongsideNames = ScanChunkProperties;
-
         // Keep the archive walk in batches so name scans don't hold every partition in memory.
         UserParameterCatalog? userParameters = null;
         if (stringScan != null)
@@ -468,57 +478,21 @@ public partial class RvtFileReader
         {
             if (chunks.Count == 0) return;
             long scanStarted = OperatingSystem.IsBrowser() ? Environment.TickCount64 : 0;
-            bool namesAndCaptionsOnly = releasePartitions || !state.KeepExportProvenance;
-            int batchSize = state.PartitionScratch == null ? chunks.Count : Math.Min(16, chunks.Count);
-            var partialResults = new Dictionary<uint, List<string>>?[batchSize];
-            var seen = new Dictionary<uint, HashSet<string>>();
             BrowserNameScan.IQueue? OpenNameQueue()
             {
                 if (chunks.Store == null || state.PartitionScratch == null) return null;
                 if (BrowserNameScan.IndexedQueueFactory is not { } open)
                     return BrowserNameScan.QueueFactory?.Invoke(state.AllKnownIds, namesAndCaptionsOnly);
-                var captions = earlyCaptions?.Captions is { Count: > 0 and <= BrowserNameScan.MaxCaptionGuids } known
-                    ? known : null;
-                var queue = open(BrowserNameScan.PackIndex(state.AllKnownIds, captions), namesAndCaptionsOnly);
-                if (queue != null && captions != null)
-                    captionMatches = new(captions, scanIndex, isNonRecordChunk);
-                return queue;
+                return open(BrowserNameScan.PackIndex(state.AllKnownIds, captionKeys), namesAndCaptionsOnly);
             }
-            using var browserQueue = OpenNameQueue();
-            var pipeline = browserQueue == null ? null
-                : new BrowserNameScan.Pipeline(chunks, 0, browserQueue, scanAlongsideNames, captionMatches);
-            var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
-            progress?.Report(new("element-properties", 0, chunks.Count));
-            for (int first = 0; first < chunks.Count;)
-            {
-                int count = Math.Min(batchSize, chunks.Count - first);
-                void ScanLocally(int index, ReadOnlySpan<byte> chunk)
-                {
-                    var localStrings = new Dictionary<uint, List<string>>();
-                    StringScanner.ScanChunkWithIndex(chunk, scanIndex, localStrings, namesAndCaptionsOnly);
-                    partialResults[index - first] = localStrings.Count > 0 ? localStrings : null;
-                    captionMatches?.ScanLocally(index, chunk);
-                    scanAlongsideNames?.Invoke(index, chunk);
-                }
-                if (pipeline != null && !pipeline.TryScan(count, partialResults, ScanLocally))
-                {
-                    browserQueue!.Dispose();
-                    pipeline = null;
-                }
-                if (pipeline == null)
-                    PartitionChunks.ScanReadOnly(chunks, first, first + count, ScanLocally);
-                MergeElemScanStringsInChunkOrder(partialResults, state.ElemScanStrings, namesAndCaptionsOnly, seen);
-                Array.Clear(partialResults);
-                first += count;
-                if (clock != null && (first == chunks.Count || clock.ElapsedMilliseconds >= 500))
-                {
-                    progress!.Report(new("element-properties", first, chunks.Count));
-                    clock.Restart();
-                }
-            }
+            var scan = NameScan();
+            int advanced = scan.Completed;
+            scan.Finish(OpenNameQueue(), progress);
+            names = null;
+            captionKeys = null;
             if (OperatingSystem.IsBrowser())
             {
-                Console.WriteLine($"IOExtend string scan: {chunks.Count} chunks in {Environment.TickCount64 - scanStarted} ms; {scanIndex.Count} IDs, {scanIndex.PackedCount} packed IDs in {scanIndex.PackedBytes} bytes");
+                Console.WriteLine($"IOExtend string scan: {chunks.Count} chunks in {Environment.TickCount64 - scanStarted} ms; {scanIndex.Count} IDs, {scanIndex.PackedCount} packed IDs in {scanIndex.PackedBytes} bytes; {advanced} chunks during geometry recovery");
                 if (earlyCaptions != null)
                     Console.WriteLine($"IOExtend string scan: {earlyCaptions.Captions.Count} caption GUIDs, "
                         + (captionMatches == null ? "separate lookup" : $"{captionMatches.ByChunk.Count(matches => matches != null)} matching chunks in name pass"));
@@ -3967,7 +3941,7 @@ public partial class RvtFileReader
     /// stores + full-coverage re-run of block-driven signals (curve owners, node owners,
     /// registry categories, sketch/detail curves).</summary>
     internal static void RunTfStreamWalk(ParsingState state, IProgress<RvtReadProgress>? progress = null,
-        HashSet<BlockParser.GRepRange>? unreadable = null, Task? blockGeometry = null)
+        HashSet<BlockParser.GRepRange>? unreadable = null, Task? blockGeometry = null, Func<bool>? advanceNames = null)
     {
         // The walk reads 4-byte ids and Revit 2022 class numbers; a 64-bit-id file is decoded by WideElementRecords.
         if (state.WideSchema != null && !state.R22View) return;
@@ -4234,9 +4208,13 @@ public partial class RvtFileReader
             DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements");
         }
         // A record that nothing refers to yet (ProjectElementsOnly) has no geometry decoded: see the waves below.
-        using var recoveryQueue = OperatingSystem.IsBrowser() && paged && state.ReadSourceSceneGeometry
+        var workers = OperatingSystem.IsBrowser() && paged && state.ReadSourceSceneGeometry
             && !state.FineCircularEdges && !state.KeepSurfaces && !state.CollectPrintGraphics && !DiagnosticSink.IsActive
             && !GRepParserV2.IsDecodeTracingEnabled() ? BrowserPendingGeometry.QueueFactory?.Invoke() : null;
+        // Only now are both the known IDs and the parameter-owner roots final.
+        // Leave the shared pool configured for geometry until the last reply has been applied.
+        using var recoveryQueue = workers != null && advanceNames != null
+            ? new BrowserPendingGeometry.RecoveryQueue(workers, advanceNames) : workers;
         var notReferredTo = state.RecordsNotReferredTo;
         var rejected = recoveryQueue != null && notReferredTo != null ? new BlockParser.RejectedStoredGReps() : null;
         if (notReferredTo != null)
