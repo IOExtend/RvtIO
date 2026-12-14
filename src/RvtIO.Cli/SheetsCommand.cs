@@ -211,13 +211,8 @@ internal static class SheetsCommand
         return string.Join(Environment.NewLine, lines);
     }
 
-    private static string EscapeCsv(string? field)
-    {
-        field ??= string.Empty;
-        if (field.Contains('"') || field.Contains(',') || field.Contains('\n') || field.Contains('\r'))
-            return "\"" + field.Replace("\"", "\"\"") + "\"";
-        return field;
-    }
+    // Text from the file can start like a spreadsheet formula; the field guards it as the element CSV does.
+    private static string EscapeCsv(string? field) => RvtIO.Internal.CsvField.Escape(field) ?? string.Empty;
 
     private const string Usage = "Usage: rvtio sheets <file.rvt|file.rfa> [output.json] [--r22-layout] [--where FILTER] [--params] [--csv] [--json]";
 }

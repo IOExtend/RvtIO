@@ -409,6 +409,12 @@ API between minor releases.
 
 ### Fixed
 
+- The command line creates the missing folders of an IFC, scene, compact JSON or full JSON output and of the `--report`
+  file, as it already did for GLB and CSV. Such an export ended with an unhandled exception after the read, and a report in
+  a missing folder was not written (exit code 1).
+- The CSV of `rvtio info` and `rvtio sheets` puts an apostrophe in front of a field that starts like a spreadsheet formula
+  (`=`, `+`, `-`, `@`, or a tab or line break), as the element CSV (`--csv`) already did. Metadata, sheet names and sheet
+  parameters come from the file and were written unguarded, so a spreadsheet could evaluate them.
 - A family file in which an extrusion, a blend, a sweep or a nested instance has a cut of its own is no longer reported as
   incomplete (`void` in `MeshSet.FamilyGaps`): the recorded faces of these include the cut, as compared with Revit 2022. Its
   types that differ in nothing that shapes it can now take the stored shape.
