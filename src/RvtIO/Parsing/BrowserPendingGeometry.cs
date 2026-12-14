@@ -153,8 +153,12 @@ internal static class BrowserPendingGeometry
 
     internal static void WriteStoredBlock(BinaryWriter writer, PartitionChunks.Block block, int length)
     {
-        // DecodePackets owns this reusable buffer. Read the record into it before submitting the packet.
-        var packet = (MemoryStream)writer.BaseStream;
+        WriteStoredBlock((MemoryStream)writer.BaseStream, block, length);
+    }
+
+    internal static void WriteStoredBlock(MemoryStream packet, PartitionChunks.Block block, int length)
+    {
+        // Read the record directly into the reusable packet before submitting it.
         int start = checked((int)packet.Position);
         int end = checked(start + length);
         packet.SetLength(end);

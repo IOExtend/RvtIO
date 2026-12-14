@@ -377,6 +377,62 @@ public class NativeGRepReaderTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void QueuedGeometryReplaysBorrowedAndCrossingRecordsAfterSegmentsAreReleased(bool fail)
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch))
+        {
+            new byte[] { 0, 1, 2, 3, 4 }, Array.Empty<byte>(), new byte[] { 5, 6, 7, 8 },
+        };
+        var source = new BrowserSourceGeometry.QueuedSource(chunks);
+        var buffer = new PartitionFraming.SegmentBuffer();
+        byte[][] expected = [[1, 2], [3, 4, 5, 6], [7, 8]];
+        int applied = 0;
+        using var queue = new RecordingGeometryQueue(fail, packet =>
+        {
+            int at = 0;
+            foreach (var bytes in expected)
+            {
+                at += BrowserPendingGeometry.FrameHeaderSize + BrowserPendingGeometry.BlockHeaderSize;
+                Assert.True(packet.AsSpan(at, bytes.Length).SequenceEqual(bytes));
+                at += bytes.Length;
+            }
+            Assert.Equal(packet.Length, at);
+            return BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, _) =>
+            {
+                output.Write(1);
+                output.Write(0);
+                return true;
+            });
+        });
+        using var batch = new BrowserSourceGeometry.Batch(null, null, (job, result) =>
+        {
+            Assert.Equal(fail, !result.HasValue);
+            Assert.Equal(applied + 1, job.Owner);
+            var (bytes, start) = job.OpenInput();
+            Assert.True(bytes.AsSpan(start, job.Length).SequenceEqual(expected[applied++]));
+        }, archiveGeometry: true, pipeline: queue);
+
+        var first = source.Read(new(103, 1, 1, 2), buffer);
+        batch.Add(first);
+        var crossing = source.Read(new(103, 2, 3, 4), buffer);
+        Assert.Empty(crossing.Data);
+        batch.Add(crossing);
+        var last = source.Read(new(103, 3, 7, 2), buffer);
+        Assert.Same(first.Data, last.Data);
+        batch.Add(last);
+        chunks.Clear();
+        Array.Clear(last.Data);
+        Assert.Equal(0, applied);
+        batch.Flush();
+        Assert.Equal(1, queue.Submitted);
+        Assert.Equal(3, applied);
+        Assert.Equal(9, scratch.Length);
+    }
+
+    [Theory]
     [InlineData(BrowserPendingGeometry.MaxPacketBytes, true)]
     [InlineData(BrowserPendingGeometry.MaxSinglePacketBytes - BrowserPendingGeometry.FrameHeaderSize - BrowserPendingGeometry.BlockHeaderSize, true)]
     [InlineData(BrowserPendingGeometry.MaxSinglePacketBytes - BrowserPendingGeometry.FrameHeaderSize - BrowserPendingGeometry.BlockHeaderSize + 1, false)]

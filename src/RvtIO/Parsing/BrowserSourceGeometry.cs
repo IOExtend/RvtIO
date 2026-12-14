@@ -27,6 +27,29 @@ internal static class BrowserSourceGeometry
         internal (byte[] Data, int Start) OpenInput() => Data.Length == 0 && Stored is { } stored
             ? stored.Read() : (Data, Start);
     }
+    // Only a queue copies the input at Add time. The block is retained for local
+    // decoding and later replay, even after the partition lists are released.
+    internal sealed class QueuedSource(PartitionChunks chunks)
+    {
+        private readonly PartitionChunks.WindowSource source = new(chunks);
+
+        internal Job Read(PartitionFraming.ProjectItem payload, PartitionFraming.SegmentBuffer buffer)
+        {
+            long owner = checked((long)payload.Owner);
+            int length = payload.Length;
+            if (source.SingleChunkRange(payload.Offset, length) is { } range
+                && PartitionChunks.Backing.IsCacheable(range.Chunk.Length))
+            {
+                var stored = new PartitionChunks.Block(chunks.Store!, range.Chunk, range.Start, length);
+                return new(owner, buffer.Read(chunks.Store!, range.Chunk), range.Start, length, stored);
+            }
+
+            // A crossing or oversized segment can be read directly into its packet
+            // slot, without joining the record in a separate array.
+            return new(owner, [], 0, length, new PartitionChunks.Block(source, payload.Offset, length));
+        }
+    }
+
     internal readonly record struct Result(GRepData? Geometry, ReadOnlyMemory<byte> Encoding,
         GRepBlockStore.Rank? DeferredSceneRank = null);
 
@@ -126,7 +149,10 @@ internal static class BrowserSourceGeometry
             BinaryPrimitives.WriteInt64LittleEndian(header[8..], job.Owner);
             packet.Write(header);
             int inputStart = (int)packet.Length;
-            packet.Write(job.Data.AsSpan(job.Start, job.Length));
+            if (job.Data.Length == 0 && job.Stored is { } stored)
+                BrowserPendingGeometry.WriteStoredBlock(packet, stored, job.Length);
+            else
+                packet.Write(job.Data.AsSpan(job.Start, job.Length));
             pending.Add(pipeline == null ? job : job with { Data = [], Start = inputStart });
             if (single) SubmitPending();
         }

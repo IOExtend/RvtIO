@@ -2092,9 +2092,11 @@ public partial class RvtFileReader
         using var batches = dispatch == null && pipeline == null ? null : new BrowserSourceGeometry.Batch(dispatch, ids, Apply,
             archiveGeometry: state.PartitionScratch != null, pipeline: pipeline, advanceRecords: advanceRecords,
             sceneMeshFactsOnly: !includeDetailLevels && state.ShareEqualVertices && state.GrepBlocks.SceneMeshFactsOnly);
+        var buffer = pipeline == null ? null : new PartitionFraming.SegmentBuffer();
         foreach (var frame in partitions)
         {
             if (frame == null) continue;
+            BrowserSourceGeometry.QueuedSource? queued = null;
             int header = frame.IdWidth + 2 * sizeof(uint);
             foreach (var record in frame.Items)
             {
@@ -2104,6 +2106,12 @@ public partial class RvtFileReader
                 if (!sourceTypes.Contains(frame.ReadBodyClass(record))) continue;
                 eligible++;
                 var payload = record with { Offset = record.Offset + header, Length = length };
+                if (buffer != null && frame.Segments is PartitionChunks { Store: not null } chunks)
+                {
+                    queued ??= new BrowserSourceGeometry.QueuedSource(chunks);
+                    batches!.Add(queued.Read(payload, buffer));
+                    continue;
+                }
                 var (data, start, _) = frame.Bytes(payload, out var stored, boundUncachedRead: true);
                 var job = new BrowserSourceGeometry.Job((long)record.Owner, data, start, length, stored);
                 if (batches == null) Apply(job, null);

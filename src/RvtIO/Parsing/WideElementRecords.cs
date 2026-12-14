@@ -173,6 +173,9 @@ internal static class WideElementRecords
             onRootBlock!((long)item.Owner, data, start + width + 8, item.Length - width - 12, cls, frame.Partition);
         }
 
+        // Header fields are copied before advancing. Root callbacks can retain
+        // their input and must continue to get independent storage.
+        var headerBuffer = framed == null ? null : new PartitionFraming.SegmentBuffer();
         var index = new Index();
         var conflictCategory = new HashSet<long>();
         var conflictDesignOption = new HashSet<long>();
@@ -229,7 +232,7 @@ internal static class WideElementRecords
                     long owner = (long)item.Owner;
                     if (owner > uint.MaxValue && !wanted(owner)) continue;
                     if (frame.ReadBodyClass(item) != header.Id || !Anchor(owner)) continue;
-                    var (data, start) = frame.ReadItem(item);
+                    var (data, start, _) = frame.Bytes(item, out _, boundUncachedRead: true, buffer: headerBuffer);
                     RecordCategory(data, start + width - 8, item.Length - width - 8, categoryWidth, entry, owner,
                         index, conflictCategory, conflictDesignOption, outlineTags);
                 }
