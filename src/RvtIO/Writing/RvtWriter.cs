@@ -117,6 +117,17 @@ public sealed record RvtParameterEdit(long ElementId, long ParameterId, string? 
 /// <summary>An RFA parameter assignment. A null value resets supported text to empty or material to By Category.</summary>
 public sealed record RvtFamilyParameterEdit(string FamilyTypeName, long ParameterId, string? Value);
 
+/// <summary>Replacement of the identity of one shared parameter that a model holds.</summary>
+/// <param name="OldGuid">GUID of the shared parameter in the model.</param>
+/// <param name="NewGuid">GUID it gets; equal to <paramref name="OldGuid"/> to change only the name or description.</param>
+/// <param name="Name">Name it gets.</param>
+/// <param name="Description">Description (tooltip) it gets, or null to keep the model's.</param>
+/// <param name="DataType">Shared parameter file data type (for example <c>TEXT</c> or <c>LENGTH</c>) the model's parameter must have,
+/// or null to skip the check.</param>
+/// <param name="DataCategory">Built-in category a <c>FAMILYTYPE</c> parameter must have, checked together with <paramref name="DataType"/>.</param>
+public sealed record RvtSharedParameterSwap(Guid OldGuid, Guid NewGuid, string Name, string? Description = null,
+    string? DataType = null, long? DataCategory = null);
+
 /// <summary>Set of stream and partition record edits to persist atomically into a new Revit container.</summary>
 public sealed class RvtWriteRequest
 {
@@ -264,6 +275,39 @@ public static class RvtWriter
         return RewriteCore(sourcePath, outputPath, new RvtWriteRequest(), familyEdits: batch);
     }
 
+    /// <summary>Writes a new local project, template or family in which shared parameters the model holds have a new GUID, name
+    /// or description. The output is published only if every swap is verified; the source is never changed.</summary>
+    /// <exception cref="RvtWriteRefusedException">A parameter is missing, of another data type, would merge with or share a name with
+    /// another shared parameter, or its GUID is kept somewhere the writer does not revise.</exception>
+    public static RvtWriteResult SwapSharedParameters(string sourcePath, string outputPath, IReadOnlyList<RvtSharedParameterSwap> swaps)
+    {
+        ArgumentNullException.ThrowIfNull(sourcePath);
+        ArgumentNullException.ThrowIfNull(outputPath);
+        ArgumentNullException.ThrowIfNull(swaps);
+        string extension = Path.GetExtension(sourcePath);
+        if (extension.ToLowerInvariant() is not (".rvt" or ".rte" or ".rfa")
+            || !Path.GetExtension(outputPath).Equals(extension, StringComparison.OrdinalIgnoreCase))
+            throw new RvtWriteRefusedException("unsupported-parameter-file",
+                "Shared parameter swaps require a .rvt, .rte or .rfa source and an output with the same extension.");
+        var batch = swaps.Select(swap =>
+        {
+            ArgumentNullException.ThrowIfNull(swap);
+            ArgumentNullException.ThrowIfNull(swap.Name);
+            return new SharedParameterSwapWriter.Swap(swap.OldGuid, swap.NewGuid, swap.Name, swap.Description, swap.DataType, swap.DataCategory);
+        }).ToArray();
+        SharedParameterSwapWriter.Validate(batch);
+        return RewriteCore(sourcePath, outputPath, new RvtWriteRequest(), sharedParameterSwaps: batch);
+    }
+
+    /// <summary>The shared parameter name copies of a project document that the swap revises, for checks and tests.</summary>
+    internal static List<(string Class, string Text, long ParameterId)> ReadSharedParameterNameCopies(string sourcePath)
+    {
+        using var root = RootStorage.OpenRead(sourcePath);
+        var inspection = InspectRoot(root, sourcePath);
+        RequireSupported(inspection.Capabilities, RvtWriteOperation.PartitionRecordRewrite);
+        return SharedParameterSwapWriter.ReadNameCopies(root, inspection.FramingTags!.Value, inspection.Capabilities.ElementIdWidth!.Value);
+    }
+
     /// <summary>Writes <paramref name="outputPath"/> from <paramref name="sourcePath"/> with the requested paged-stream and partition-record
     /// edits applied, preserving every other stream, block, channel, and record byte-for-byte.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="sourcePath"/>, <paramref name="outputPath"/>, or <paramref name="request"/> is null.</exception>
@@ -276,7 +320,8 @@ public static class RvtWriter
         => RewriteCore(sourcePath, outputPath, request);
 
     private static RvtWriteResult RewriteCore(string sourcePath, string outputPath, RvtWriteRequest request,
-        ParameterWriter.Edit[]? parameterEdits = null, StandaloneFamilyParameterWriter.Edit[]? familyEdits = null)
+        ParameterWriter.Edit[]? parameterEdits = null, StandaloneFamilyParameterWriter.Edit[]? familyEdits = null,
+        SharedParameterSwapWriter.Swap[]? sharedParameterSwaps = null)
     {
         ArgumentNullException.ThrowIfNull(sourcePath);
         ArgumentNullException.ThrowIfNull(outputPath);
@@ -301,11 +346,17 @@ public static class RvtWriter
             capabilities = inspection.Capabilities;
 
             RequireSupported(capabilities, RvtWriteOperation.SaveAs);
-            bool editParameters = parameterEdits is not null || familyEdits is not null;
+            bool editParameters = parameterEdits is not null || familyEdits is not null || sharedParameterSwaps is not null;
             if (editParameters)
             {
                 RequireSupported(capabilities, RvtWriteOperation.PartitionRecordRewrite);
                 var requiredKind = familyEdits is null ? RvtFileKind.Project : RvtFileKind.Family;
+                if (sharedParameterSwaps is not null)
+                {
+                    requiredKind = KindFromPath(sourcePath);
+                    if (requiredKind == RvtFileKind.Unknown)
+                        throw new RvtWriteRefusedException("unsupported-parameter-file", "Shared parameter swaps require a project, template or family.");
+                }
                 if (capabilities.FileKind != requiredKind)
                     throw new RvtWriteRefusedException("unsupported-parameter-file", $"This edit requires a local Revit {requiredKind.ToString().ToLowerInvariant()}.");
             }
@@ -325,6 +376,8 @@ public static class RvtWriter
                     pending.Apply(ParameterWriter.Plan(root, tags, idWidth, edit, pending));
                 foreach (var edit in familyEdits ?? [])
                     pending.Apply(StandaloneFamilyParameterWriter.Plan(root, tags, idWidth, edit, pending));
+                if (sharedParameterSwaps is not null)
+                    pending.Apply(SharedParameterSwapWriter.Plan(root, tags, idWidth, sharedParameterSwaps, pending));
                 request = new RvtWriteRequest { PartitionRecordEdits = pending.Records.Values.ToArray() };
             }
             if (request.PagedStreamEdits.Count > 0 || request.PartitionRecordEdits.Count > 0)

@@ -117,6 +117,9 @@ internal static partial class Program
                                             apply an ordered batch of supported parameter assignments and clears atomically
           audit-shared-parameters <model.rvt|model.rte|model.rfa> <shared-parameters.txt> [--report <report.json>]
                                             compare shared parameter definitions by GUID and write a JSON report
+          swap-shared-parameters <source.rvt|.rte|.rfa> <output> <shared-parameters.txt> <map.txt>
+                                            write a copy in which shared parameters get the GUID, name and description of
+                                            another row of the shared parameter file (map: old GUID, new GUID per line)
           coverage <file.rvt> [--report <report.json>] [--top <n>]
                                             (first argument) count the records of the partition streams that the class schema of the
                                             file walks to their last byte, per channel and class; writes nothing but the report
@@ -200,6 +203,7 @@ internal static partial class Program
         if (args[0] == "set-parameter") return RvtIO.Cli.SetParameterCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "set-family-parameter") return RvtIO.Cli.SetParameterCommand.Run(args[1..], Console.Out, Console.Error, familyFile: true);
         if (args[0] == "edit-parameters") return RvtIO.Cli.SetParameterCommand.RunBatch(args[1..], Console.Out, Console.Error);
+        if (args[0] == "swap-shared-parameters") return RvtIO.Cli.SharedParameterSwapCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "audit-shared-parameters") return RvtIO.Cli.SharedParameterAuditCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "coverage") return RvtIO.Cli.CoverageCommand.Run(args[1..], Console.Out, Console.Error);
         if (args[0] == "info") return RvtIO.Cli.InfoCommand.Run(args[1..], Console.Out, Console.Error);

@@ -653,7 +653,7 @@ internal sealed partial class WideBlockWalker
                 && _classes[reference] is { Name: "ExternalParamKey", Fields: [{ Name: "m_guidValue", Type: 14, Mods: 0, Ref: int guidClass }] }
                 && Class(guidClass) is { Name: "GUIDvalue", Fields: [{ Name: "m_guid", Type: 9, Mods: 0 }] })
                 walk.Captures.Add(new(key, CaptureKind.Text, 0, 0, new Guid(c.D.AsSpan(structAt, 16)).ToString(), c.AtRoot && depth == 0,
-                    c.QueueIndex, declaring.Name, f.Name));
+                    c.QueueIndex, declaring.Name, f.Name, ValueOffset: structAt));
             return;
         }
         {

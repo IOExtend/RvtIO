@@ -117,7 +117,7 @@ internal static class SharedParameterInventory
 
     private static RvtInputException Unreadable(string message) => new("truncated-or-damaged", message);
 
-    private static string? CaptureKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
+    internal static string? CaptureKey(SchemaClass declaring, SchemaField field) => (declaring.Name, field.Name) switch
     {
         ("Element", "m_id") or
         ("ParamElem", "m_pParamDef" or "m_description") or
@@ -128,7 +128,7 @@ internal static class SharedParameterInventory
         _ => null,
     };
 
-    private static Definition? ReadDefinition(WideBlockWalker walker, long id, int classId, byte[] body)
+    internal static Definition? ReadDefinition(WideBlockWalker walker, long id, int classId, byte[] body)
     {
         var walked = walker.Run(body, 0, body.Length, classId);
         if (!walked.Exact || walked.EmptyEntityAt >= 0 ||
