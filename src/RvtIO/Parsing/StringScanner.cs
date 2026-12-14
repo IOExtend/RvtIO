@@ -197,45 +197,46 @@ internal static class StringScanner
 
 /// <summary>Read-only element ID set for byte scans that test every offset of a chunk.
 /// Nearly all of those four-byte values are not IDs, so a range check settles most of them,
-/// and a bitmap answers the rest without hashing. A sparse set keeps its hash set.</summary>
+/// and a bitmap answers the rest without hashing. The few IDs far above the others (a model's
+/// largest values sit near 2^32) stay in a small hash set behind a filter on their top 16 bits.</summary>
 internal sealed class KnownIdSet
 {
-    // 2^26 bits is 8 MB; element IDs in a model stay far below that.
+    // 2^26 bits is 8 MB; the bulk of a model's element IDs stays far below that.
     private const uint MaxBitmapSpan = 1u << 26;
 
     private readonly uint _min;
     private readonly uint _span;
-    private readonly ulong[]? _bits;
-    private readonly HashSet<uint>? _set;
+    private readonly ulong[] _bits;
+    // IDs outside the bitmap, with one bit per value of their top 16 bits.
+    private readonly HashSet<uint>? _outliers;
+    private readonly ulong[]? _outlierHigh;
 
     public KnownIdSet(HashSet<uint> ids)
     {
-        if (ids.Count == 0)
-        {
-            // Any ID maps outside the empty range except _min itself, whose bit is clear.
-            _min = 1;
-            _bits = new ulong[1];
-            return;
-        }
-
-        uint min = uint.MaxValue, max = 0;
+        uint min = uint.MaxValue;
+        foreach (uint id in ids)
+            if (id < min) min = id;
+        if (ids.Count == 0) min = 1;
+        uint max = min;
         foreach (uint id in ids)
         {
-            if (id < min) min = id;
-            if (id > max) max = id;
+            if (id - min < MaxBitmapSpan) { if (id > max) max = id; }
+            else (_outliers ??= []).Add(id);
         }
+        // Any ID maps outside an empty set's range except _min itself, whose bit is clear.
         _min = min;
         _span = max - min;
-        if (_span < MaxBitmapSpan)
+        _bits = new ulong[(_span >> 6) + 1];
+        foreach (uint id in ids)
         {
-            _bits = new ulong[(_span >> 6) + 1];
-            foreach (uint id in ids)
-            {
-                uint offset = id - min;
-                _bits[offset >> 6] |= 1UL << (int)(offset & 63);
-            }
+            uint offset = id - min;
+            if (offset <= _span) _bits[offset >> 6] |= 1UL << (int)(offset & 63);
         }
-        else _set = new HashSet<uint>(ids);
+        if (_outliers != null)
+        {
+            _outlierHigh = new ulong[1024];
+            foreach (uint id in _outliers) _outlierHigh[id >> 22] |= 1UL << (int)((id >> 16) & 63);
+        }
     }
 
     /// <summary>Queues every nonzero known ID read as a little-endian uint32 at offsets
@@ -243,27 +244,24 @@ internal sealed class KnownIdSet
     public void CollectIds(byte[] d, int from, int to, Queue<(int Offset, uint Id)> found)
     {
         if (from > to) return;
-        if (_bits == null)
-        {
-            for (int i = from; i <= to; i++)
-            {
-                uint id = BinaryPrimitives.ReadUInt32LittleEndian(d.AsSpan(i));
-                if (id != 0 && Contains(id)) found.Enqueue((i, id));
-            }
-            return;
-        }
-
         // One test per offset, so keep the loop free of calls: shift the four-byte window
         // along one byte at a time and test the bitmap directly.
         uint min = _min, span = _span;
         ulong[] bits = _bits;
+        ulong[]? high = _outlierHigh;
         uint window = (uint)d[from] << 8 | (uint)d[from + 1] << 16 | (uint)d[from + 2] << 24;
         for (int i = from; i <= to; i++)
         {
             window = window >> 8 | (uint)d[i + 3] << 24;
+            if (window == 0) continue;
             uint offset = window - min;
-            if (offset > span || window == 0) continue;
-            if ((bits[offset >> 6] & (1UL << (int)(offset & 63))) != 0) found.Enqueue((i, window));
+            if (offset <= span)
+            {
+                if ((bits[offset >> 6] & (1UL << (int)(offset & 63))) != 0) found.Enqueue((i, window));
+            }
+            else if (high != null && (high[window >> 22] & (1UL << (int)((window >> 16) & 63))) != 0
+                && _outliers!.Contains(window))
+                found.Enqueue((i, window));
         }
     }
 
@@ -271,9 +269,7 @@ internal sealed class KnownIdSet
     public bool Contains(uint id)
     {
         uint offset = id - _min;
-        if (offset > _span) return false;
-        return _bits != null
-            ? (_bits[offset >> 6] & (1UL << (int)(offset & 63))) != 0
-            : _set!.Contains(id);
+        if (offset <= _span) return (_bits[offset >> 6] & (1UL << (int)(offset & 63))) != 0;
+        return _outliers != null && _outliers.Contains(id);
     }
 }
