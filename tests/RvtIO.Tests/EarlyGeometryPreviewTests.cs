@@ -8,10 +8,12 @@ namespace RvtIO.Tests;
 
 public class EarlyGeometryPreviewTests
 {
-    [SkippableFact]
-    public void PreviewOfSaved2022GeometryPreservesFinalScene()
+    [SkippableTheory]
+    [InlineData("RVTIO_PREVIEW_TEST_R22")]
+    [InlineData("RVTIO_PREVIEW_TEST_R26")]
+    public void PreviewOfSavedGeometryPreservesFinalScene(string variable)
     {
-        string path = TestFiles.FileFromEnvironment("RVTIO_PREVIEW_TEST_R22");
+        string path = TestFiles.FileFromEnvironment(variable);
         var previews = new List<SceneDocument>();
         using var input = File.OpenRead(path);
         using var controlTriangles = Scratch();

@@ -129,16 +129,18 @@ internal static class WideElementRecords
             framed, collectMetadata, readClass);
 
     /// <summary>Indexes serialized element IDs. Each root callback receives a payload offset in its supplied buffer
-    /// and the framed partition number when available.</summary>
+    /// and the framed partition number when available. For a fully framed document the preview can inspect
+    /// the complete index before the first root callback. The selection must stay fixed during the scan.</summary>
     internal static Index? BuildIndexWithPartitions(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, Func<long, bool> wanted,
-        Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed = null)
-        => Scan(streams, schema, wanted, onRootBlock, framed, collectMetadata: true, readClass: null);
+        Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed = null,
+        Action<Index>? beforeFramedRoots = null)
+        => Scan(streams, schema, wanted, onRootBlock, framed, collectMetadata: true, readClass: null, beforeFramedRoots);
 
     private static Index? Scan(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, Func<long, bool> wanted,
         Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed,
-        bool collectMetadata, Predicate<int>? readClass)
+        bool collectMetadata, Predicate<int>? readClass, Action<Index>? beforeFramedRoots = null)
     {
         if (framed != null && framed.Count != streams.Count) throw new ArgumentException("one framing entry per stream", nameof(framed));
         var header = schema.ByName("ElementHeader");
@@ -159,6 +161,17 @@ internal static class WideElementRecords
         foreach (int id in schema.Classes.Keys) isElement[id] = schema.IsSubclassOf(id, element.Id);
         var known = new bool[max + 1];
         foreach (int id in schema.Classes.Keys) known[id] = true;
+
+        // For a preview keep positions, never payloads. Retain every partition-local match, even
+        // when duplicate roots disagree on class and the final index has no class for that owner.
+        var pending = beforeFramedRoots != null && onRootBlock != null && framed != null
+            && framed.All(frame => frame?.IdWidth == width)
+            ? new List<(int Position, int Class)>?[streams.Count] : null;
+        void ReadRoot(PartitionFraming.Framed frame, PartitionFraming.ProjectItem item, int cls)
+        {
+            var (data, start) = frame.ReadItem(item);
+            onRootBlock!((long)item.Owner, data, start + width + 8, item.Length - width - 12, cls, frame.Partition);
+        }
 
         var index = new Index();
         var conflictCategory = new HashSet<long>();
@@ -223,16 +236,17 @@ internal static class WideElementRecords
 
                 // Headers are indexed first. A root body is only read for the callback, in saved order.
                 // Framed offsets are 64-bit even though one record must fit in an array.
-                foreach (var item in frame.Items)
+                for (int i = 0; i < frame.Items.Count; i++)
                 {
+                    var item = frame.Items[i];
                     if (item.Channel != 102 || item.Length < width + 20 || item.Owner > long.MaxValue) continue;
                     long owner = (long)item.Owner;
                     if (owner > uint.MaxValue && !wanted(owner)) continue;
                     int cls = frame.ReadBodyClass(item);
                     if (cls >= known.Length || !known[cls] || !RecordBlockClass(owner, cls)
                         || onRootBlock == null || !recordIds.Contains(owner)) continue;
-                    var (data, start) = frame.ReadItem(item);
-                    onRootBlock(owner, data, start + width + 8, item.Length - width - 12, cls, frame.Partition);
+                    if (pending != null) (pending[s] ??= []).Add((i, cls));
+                    else ReadRoot(frame, item, cls);
                 }
             }
             if (blockClasses != null)
@@ -247,6 +261,17 @@ internal static class WideElementRecords
         foreach (long id in conflictCategory) index.HeaderCategories[id] = null;
         foreach (long id in conflictDesignOption) index.HeaderDesignOptions[id] = null;
         foreach (long id in conflictClass) index.RootClasses.Remove(id);
+        if (pending != null)
+        {
+            beforeFramedRoots!(index);
+            for (int s = 0; s < pending.Length; s++)
+            {
+                if (pending[s] is not { } roots) continue;
+                var frame = framed![s]!;
+                foreach (var (position, cls) in roots)
+                    ReadRoot(frame, frame.Items[position], cls);
+            }
+        }
         return index;
     }
 

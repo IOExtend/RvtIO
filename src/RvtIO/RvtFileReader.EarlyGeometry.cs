@@ -8,12 +8,12 @@ public partial class RvtFileReader
 {
     private static bool ShowIndexedPreview(IReadOnlyList<IReadOnlyList<byte[]>> streams,
         IReadOnlyList<PartitionFraming.Framed?> frames, FileSchema schema, ParsingState state, Func<long, bool> wanted, bool includeDetailLevels,
-        Func<int, int, GRepData, bool> append)
+        Func<int, int, GRepData, bool> append, WideElementRecords.Index? prepared = null)
     {
         // The browser's framed reader already knows the owners and class tags. Avoid rebuilding any unframed stream for a preview.
         if (WideElementRecords.IdWidth(schema) is not int width || frames.Any(frame => frame?.IdWidth != width)
             || schema.ByName("Symbol") is not { } symbol
-            || WideElementRecords.BuildIndexWithPartitions(streams, schema, wanted, null, frames) is not { } index)
+            || (prepared ?? WideElementRecords.BuildIndexWithPartitions(streams, schema, wanted, null, frames)) is not { } index)
             return false;
 
         const int maxCandidates = 256;

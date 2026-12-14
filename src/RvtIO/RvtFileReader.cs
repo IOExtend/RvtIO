@@ -1815,9 +1815,12 @@ public partial class RvtFileReader
         long SourceId(uint key) => ids == null ? key : ids.SourceId((int)key);
         bool Wanted(long id) => ids == null ? id is >= 0 and <= uint.MaxValue && state.AllKnownIds.Contains((uint)id)
             : ids.TryGetKey(id, out int key) && state.AllKnownIds.Contains((uint)key);
-        if (previewOwnGeometry != null && readSceneGeometry
-            && ShowIndexedPreview(partitionStreams, framedStreams, schema, state, Wanted, !sceneOnly, previewOwnGeometry))
-            previewOwnGeometry = null;
+        void Preview(WideElementRecords.Index prepared)
+        {
+            if (previewOwnGeometry != null
+                && ShowIndexedPreview(partitionStreams, framedStreams, schema, state, Wanted, !sceneOnly, previewOwnGeometry, prepared))
+                previewOwnGeometry = null;
+        }
         var index = WideElementRecords.BuildIndexWithPartitions(partitionStreams, schema, Wanted,
             (sourceId, data, offset, size, cls, partition) =>
             {
@@ -1905,7 +1908,8 @@ public partial class RvtFileReader
                     UnitsRecords = fields.Walker.Class(cls)?.Name == "UnitsElem"
                         ? walk.Records.Select(record => (fields.Walker.Class(record.ClassId)!.Name, record.Values)).ToList() : null,
                 });
-            }, framedStreams);
+            }, framedStreams, beforeFramedRoots:
+                readSceneGeometry && previewOwnGeometry != null && schema.ByName("Symbol") != null ? Preview : null);
         if (index == null)
         {
             foreach (uint id in roots.Keys) state.NativeParams.Remove(id);
