@@ -215,6 +215,29 @@ public class CarriedInstanceTests
         Assert.Equal([-1], alike);
     }
 
+    [Fact]
+    public void ANumberThatDiffersOnlyByRoundingIsStoredAlike()
+    {
+        static LoadedFamilyParameterWriter.NamedValue Row(long id, double real) => new(
+        [
+            new("slot", WideBlockWalker.CaptureKind.Integer, 0, 0, "", true, -1, "", ""),
+            new("slot", WideBlockWalker.CaptureKind.Integer, 0, 0, null, true, -1, "", ""),
+            new("slot", WideBlockWalker.CaptureKind.Integer, 0, real, null, true, -1, "", ""),
+            new("slot", WideBlockWalker.CaptureKind.Integer, -1, 0, null, true, -1, "", ""),
+            new("slot", WideBlockWalker.CaptureKind.Integer, id, 0, null, true, -1, "", ""),
+            new("slot", WideBlockWalker.CaptureKind.Integer, 0, 0, null, true, -1, "", ""),
+            new("slot", WideBlockWalker.CaptureKind.Integer, 0, 0, null, true, -1, "", ""),
+            new("slot", WideBlockWalker.CaptureKind.Integer, 0, 0, null, true, -1, "", ""),
+        ]);
+        static FamilyTypeTable.StoredType Stored(params LoadedFamilyParameterWriter.NamedValue[] rows) =>
+            new("T", new LoadedFamilyParameterWriter.FamilyStore(0, rows));
+
+        // A formula gives 1: 0.1 + 0.2 in one type and 0.3 written in another; 2: two lengths a millionth of a foot apart.
+        var alike = FamilyRecordReader.StoredAlike([Stored(Row(1, 0.1 + 0.2), Row(2, 1)), Stored(Row(1, 0.3), Row(2, 1.000001))]);
+
+        Assert.Equal([1], alike);
+    }
+
     private const int Other = 8;
     private const long ShowsForm = 5000, ShowsOther = 5001;
 

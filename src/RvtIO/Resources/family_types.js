@@ -2637,12 +2637,16 @@
           if (given.refusal) return { refusal: given.refusal };
           if (instance.meshes !== undefined) {
             // An instance taken as the file stores it: the same shape, moved to where this type has the instance.
+            const finish = instance.material;
+            if (finish !== undefined && !values.has(finish)) return refusal('underdetermined', finish);
             if (instance.meshes === null) return refusal('degenerate-geometry', id);
             const moved = placement.origin.map((variable) => (positions[variable] - model.stored[variable]) * scale);
             elements.push({
               id,
               meshes: carried.get(id).map((mesh) => ({
                 ...mesh,
+                // What a mesh has without the material of the type, where that is none.
+                material: finish !== undefined && materials.has(values.get(finish)) ? values.get(finish) : mesh.material,
                 positions: Float64Array.from(mesh.positions, (value, i) => value + moved[i % 3]),
               })),
             });

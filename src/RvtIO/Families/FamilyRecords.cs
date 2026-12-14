@@ -278,8 +278,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     public bool LinesAreShape { get; init; }
 
     /// <summary>The parameters the records of the family read: every one a record of it names, but for what a record keeps of
-    /// its own, for the lists of the parameters that families loaded into it count as trivial and for what is given to an
-    /// element that has no shape. What a loaded family follows is in <c>Symbols</c>.
+    /// its own, for the list of its own parameters and of those that families loaded into it count as trivial, for what is
+    /// given to an element that has no shape and for what gives an element only materials. What a loaded family follows is in
+    /// <c>Symbols</c>.
     /// Null when that is not known, for a record or a symbol that is not read.</summary>
     public IReadOnlySet<long>? UsedParameters { get; init; }
 
@@ -294,4 +295,7 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>The parameters of ellipses that their sketches hold at an angle, in sketches without points.</summary>
     public IReadOnlyList<FamilyEllipseAngle> EllipseAngles { get; init; } = [];
+
+    /// <summary>Whether an element of the family has paint on a face: it stays whatever material a parameter gives.</summary>
+    public bool HasPaint { get; init; }
 }

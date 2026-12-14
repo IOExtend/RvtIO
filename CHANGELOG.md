@@ -390,6 +390,16 @@ API between minor releases.
 - A type may give a labelled dimension no length also where the family is saved with one: Revit saves labelled dimensions
   of no length. Such a type was refused as `degenerate-geometry`; a form it collapses or turns inside out still is, and
   so is a labelled length below zero. The page computes the same.
+- More families whose types differ in nothing that shapes them take the shape the file stores in every type. Numbers that
+  differ only in their last digits, as those a formula gives do, are alike within a billionth, and a parameter that only the
+  list of the family's parameters or a value a record keeps of its own names is not read for the shape. The types that gain
+  a shape this way in our sample families were compared with types exported from Revit 2022.
+- Such a family whose types also differ in the materials given to its forms now switches them: each type has the stored
+  shape with its own materials, and the page does the same. The types stay as the model leaves them where it is not known
+  that the parameter is what gives all the faces of the form their material: the form is not drawn, the family has paint, the
+  faces of
+  the saved type do not have the material the parameter gives it, or they would have different ones without it. This was not
+  compared with Revit.
 
 ### Fixed
 

@@ -324,7 +324,13 @@ public static class ElementMeshes
                     continue;
                 }
                 if (!carried.TakesTheSame(values)) return new(null, carried.Why);
-                var (kept, keptFailed) = CarriedMeshes(carried, materialOf, facetsPerTurn > 0);
+                var finished = materialOf;
+                if (carried.Material is long chosenBy)
+                {
+                    if (!values.TryGetValue(chosenBy, out double chosen)) return Refused("underdetermined", chosenBy);
+                    finished = face => materialOf(Finished(face, (int)chosen));
+                }
+                var (kept, keptFailed) = CarriedMeshes(carried, finished, facetsPerTurn > 0);
                 if (keptFailed > 0) return Refused("degenerate-geometry", id);
                 double[] moved = [.. placement.Origin.Select(variable => positions[variable] - model.Variables[variable].Stored)];
                 elements.Add(new ElementMesh
@@ -512,8 +518,8 @@ public static class ElementMeshes
     }
 
     /// <summary>A family whose types differ in nothing that shapes it, without a model of its relations: every type is the shape
-    /// the file stores, each element taken as it is. Null where the types are not such or the file does not hold that shape
-    /// whole.</summary>
+    /// the file stores, each element taken as it is, with the materials the type gives. Null where the types are not such, the
+    /// file does not hold that shape whole or what takes a material is not known to take it (<see cref="Finishes"/>).</summary>
     private static FamilyPreparation? AsSaved(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
         if (!family.ElementRecordsRead || family.Records is not { } records || !ShapeAlike(types, records)) return null;
@@ -529,6 +535,9 @@ public static class ElementMeshes
             carried[element.Id] = new(faces, new Dictionary<long, double?>(), new("unsupported-construct", $"element {element.Id}"),
                 Cut: document.RawData.FineCircularEdges && element.RootClassName != FamilyRules.ImportClass);
         }
+        if (Finishes(records, types, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
+                face => MaterialOf(document, face)) is not { } finishes) return null;
+        foreach (var (id, parameter) in finishes) carried[id] = carried[id] with { Material = parameter };
         int[] elements = [.. listed.Select(item => item.Element.Id)];
         // Each element stands where the file has it: the one variable is the place of them all, and nothing moves it.
         var model = new FamilyModel([new(0, true)], [], [])
@@ -536,6 +545,37 @@ public static class ElementMeshes
             Placements = [.. elements.Select(id => new FamilyPlacement(id, 0, 0, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null))],
         };
         return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null) { Carried = carried };
+    }
+
+    /// <summary>A face that has nothing but what gives it its material: <paramref name="finish"/>, and where that is null or no
+    /// material, what gives <paramref name="face"/> one without a material of its own.</summary>
+    internal static GeoFace Finished(GeoFace face, int? finish) => new([0, 0, 0], [0, 0, 1])
+    {
+        RenderStyleId = finish, GeometryStyle = face.GeometryStyle, NestedRenderStyleId = face.NestedRenderStyleId,
+    };
+
+    /// <summary>The parameter that gives each element of <paramref name="drawn"/> its material, for the parameters that the types
+    /// store differently. Null where one of them is not known to be what gives all the faces of an element their material: the
+    /// element is not drawn, the family has paint, the faces of the saved type do not have the material the parameter gives it,
+    /// or they would have different ones without it.</summary>
+    internal static Dictionary<int, long>? Finishes(FamilyRecords records, RvtFamilyTypes types,
+        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> drawn, Func<GeoFace, int> materialOf)
+    {
+        var saved = ValuesOf(types.Types[types.CurrentIndex]);
+        var finishes = new Dictionary<int, long>();
+        foreach (var association in records.Associations.Where(association =>
+                     association.ElementPropertyId == (long)BuiltInParameter.MATERIAL_ID_PARAM
+                     && !types.StoredAlike.Contains(association.FamilyParameterId)))
+        {
+            // Which faces the paint is on is not read here: paint on a part of a combination is in the record of the part.
+            if (records.HasPaint
+                || !drawn.TryGetValue(association.ElementId, out var faces)
+                || !saved.TryGetValue(association.FamilyParameterId, out double value)
+                || faces.Any(face => materialOf(face) != materialOf(Finished(face, (int)value)))
+                || faces.Select(face => materialOf(Finished(face, null))).Distinct().Count() > 1) return null;
+            finishes[association.ElementId] = association.FamilyParameterId;
+        }
+        return finishes;
     }
 
     /// <summary>The first plane held as saved (<see cref="FamilyHeldPlane"/>) one of whose inputs the numbers of the types do not

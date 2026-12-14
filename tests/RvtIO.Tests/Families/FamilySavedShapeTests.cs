@@ -34,6 +34,43 @@ public class FamilySavedShapeTests
         return new([], [], [], [], [], [], [], [], new HashSet<long>(), [], Symbols: [symbol]) { UsedParameters = used.ToHashSet() };
     }
 
+    // What takes a material changes no shape; a parameter that a record also gives something else is read.
+    [Fact]
+    public void AParameterThatGivesOnlyMaterialsIsNotReadForTheShape() =>
+        Assert.Equal([1], FamilyRelationReader.MaterialsOnly(
+        [
+            new(10, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, 1),
+            new(10, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, 2),
+            new(10, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 2),
+        ]));
+
+    // The saved type has material 7, which the faces of element 10 have; 9 is what they have without one.
+    [Theory]
+    [InlineData(7, 5, 10, false, true)]
+    [InlineData(8, 5, 10, false, false)] // the faces do not have what the parameter gives the saved type
+    [InlineData(7, 0, 10, false, false)] // the faces would not have the same without a material
+    [InlineData(7, 5, 11, false, false)] // what takes the material is not drawn
+    [InlineData(7, 5, 10, true, false)] // paint in the family stays whatever the parameter gives
+    public void AnElementTakesTheMaterialOfTheTypeWhereThatIsWhatGivesItsFacesOne(int saved, int secondStyle, int element,
+        bool painted, bool taken)
+    {
+        const long finish = 1;
+        static int MaterialOf(GeoFace face) => face.RenderStyleId is 7 or 8 ? face.RenderStyleId.Value : face.GeometryStyle == 5 ? 9 : 0;
+        static GeoFace Face(int style) => new([0, 0, 0], [0, 0, 1]) { RenderStyleId = 7, GeometryStyle = style };
+        var types = new RvtFamilyTypes(0, [new("a", [new Parameter { Id = (int)finish, StorageType = StorageType.ElementId, Value = saved }])]);
+        var records = Records([], []) with
+        {
+            Associations = [new(element, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, finish)],
+            HasPaint = painted,
+        };
+
+        var finishes = ElementMeshes.Finishes(records, types, new Dictionary<int, IReadOnlyList<GeoFace>> { [10] = [Face(5), Face(secondStyle)] },
+            MaterialOf);
+
+        if (taken) Assert.Equal(finish, Assert.Single(finishes!).Value);
+        else Assert.Null(finishes);
+    }
+
     // The fixture has a curve no type computes, and types that differ only in what a schedule lists.
     [SkippableFact]
     public void TypesThatDifferInDataOnlyAreTheSavedShape()
