@@ -48,6 +48,24 @@ public class TfSchemaConcurrencyTests
     }
 
     [Fact]
+    public async Task ConcurrentColdWallChecksRecognizeTheShippedSchemas()
+    {
+        var context = new AssemblyLoadContext(nameof(ConcurrentColdWallChecksRecognizeTheShippedSchemas), isCollectible: true);
+        try
+        {
+            Type parser = Parser(context);
+            string[] names = ["HasGElementGraphSchemas", "HasCompleteWallInputSchemas",
+                "HasOriginalWallAuxiliarySchemas", "HasOriginalWallBackupSchemas"];
+            var checks = names.Select(name => parser.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!).ToArray();
+            object[] results = await ColdReads(() => checks.Select(check => (bool)check.Invoke(null, null)!).ToArray());
+            foreach (bool[] values in results)
+                for (int i = 0; i < checks.Length; i++)
+                    Assert.True(values[i], checks[i].Name);
+        }
+        finally { context.Unload(); }
+    }
+
+    [Fact]
     public void SerializationChainsMatchAllShippedClassBasesAndFields()
     {
         var schemas = TfBlockDeserializer.Schemas;

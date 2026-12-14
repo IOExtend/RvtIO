@@ -3200,23 +3200,20 @@ public partial class RvtFileReader
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
         if (classId != 2050) return;
-        int categoryId = 0, materialId = 0;
-        bool read = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
-            && TfBlockDeserializer.TryExtractGraphicsStyle(data, start, size, classId, out categoryId, out materialId);
-        state.GraphicsStyles[owner] = state.GraphicsStyles.TryGetValue(owner, out var old)
-            ? (old.BlockCount + 1, null, 0)
-            : (1, read ? materialId : null, categoryId);
-        int fullCategory = 0, fullOwner = 0, fullType = 0, pen = 0, color = 0, pattern = 0;
-        bool fullRead = start >= 0 && start <= data.Length - 4
+        bool hasStyle = state.GraphicsStyles.TryGetValue(owner, out var old);
+        bool hasPen = state.GraphicsStylePens.TryGetValue(owner, out var oldPen);
+        int category = 0, styleOwner = 0, type = 0, pen = 0, color = 0, pattern = 0, material = 0;
+        bool read = (!hasStyle || !hasPen) && start >= 0 && start <= data.Length - 4
             && BitConverter.ToUInt32(data, start) == owner
             && TfBlockDeserializer.TryExtractGraphicsStyleFull(data, start, size, classId,
-                out fullCategory, out fullOwner, out fullType,
-                out pen, out color, out pattern, out _);
-        state.GraphicsStylePens[owner] = state.GraphicsStylePens.TryGetValue(owner, out var oldPen)
+                out category, out styleOwner, out type, out pen, out color, out pattern, out material);
+        state.GraphicsStyles[owner] = hasStyle
+            ? (old.BlockCount + 1, null, 0)
+            : (1, read ? material : null, read ? category : 0);
+        state.GraphicsStylePens[owner] = hasPen
             ? (oldPen.BlockCount + 1, null, null, null, null, null, null)
-            : (1, fullRead ? fullCategory : null, fullRead ? fullOwner : null, fullRead ? fullType : null,
-                fullRead ? pen : null, fullRead ? color : null, fullRead ? pattern : null);
+            : (1, read ? category : null, read ? styleOwner : null, read ? type : null,
+                read ? pen : null, read ? color : null, read ? pattern : null);
     }
 
     internal static void RecordPenWidthTable(

@@ -22,7 +22,11 @@ internal static partial class TfBlockDeserializer
         return true;
     }
 
-    private static bool HasOriginalWallBackupSchemas()
+    private static readonly Lazy<bool> OriginalWallBackupSchemasMatch = new(CheckOriginalWallBackupSchemas);
+
+    private static bool HasOriginalWallBackupSchemas() => OriginalWallBackupSchemasMatch.Value;
+
+    private static bool CheckOriginalWallBackupSchemas()
     {
         foreach (var (id, name) in new (int, string)[]
         {
