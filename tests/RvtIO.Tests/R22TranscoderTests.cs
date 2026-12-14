@@ -666,7 +666,45 @@ public class R22TranscoderTests
     }
 
     [Fact]
-    public void FailedFramedScanReadInvalidatesThePreviousSegment()
+    public void CrossingScanKeepsOnlyTheRealPrefixAndReusesTheFinalSegment()
+    {
+        using var stream = new CountingReadStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(stream))
+        {
+            new byte[32], new byte[] { 0, 1, 2 }, Array.Empty<byte>(), new byte[] { 3, 4 }, new byte[] { 5, 6, 7, 8 },
+        };
+        var frame = new PartitionFraming.Framed(segments, [], 4);
+        var buffer = new PartitionFraming.SegmentBuffer();
+        var previous = frame.Bytes(new(103, 1, 0, 32), out _, buffer: buffer);
+        var output = new byte[8];
+        byte[] Borrow(ReadOnlySpan<byte> prefix, int length)
+        {
+            Assert.Equal(new byte[] { 1, 2 }, prefix.ToArray());
+            Assert.Equal(6, length);
+            return output;
+        }
+
+        var copy = frame.Bytes(new(103, 2, 33, 6), out var stored, Borrow, buffer: buffer);
+        Assert.True(copy.Copied);
+        Assert.Null(stored);
+        Assert.Equal(0, copy.Start);
+        Assert.Same(output, copy.Data);
+        Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6, 0, 0 }, output);
+        Assert.Equal(41, stream.BytesRead);
+
+        var tail = frame.Bytes(new(103, 3, 39, 2), out _, buffer: buffer);
+        Assert.Same(previous.Data, tail.Data);
+        Assert.Equal(new byte[] { 7, 8 }, tail.Data.AsSpan(tail.Start, 2).ToArray());
+        Assert.Equal(41, stream.BytesRead);
+        // The scan did not populate the persistent cache.
+        Assert.NotSame(tail.Data, segments[4]);
+        Assert.Equal(45, stream.BytesRead);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void FailedFramedScanReadInvalidatesThePreviousSegment(int offset)
     {
         using var stream = new MemoryStream();
         var segments = new PartitionChunks(new PartitionChunks.Backing(stream));
@@ -677,7 +715,7 @@ public class R22TranscoderTests
         var first = new PartitionFraming.ProjectItem(103, 1, 0, 2);
         Assert.Equal(1, frame.Bytes(first, out _, buffer: buffer).Data[0]);
         stream.SetLength(3);
-        Assert.Throws<PartitionChunks.StorageFailure>(() => frame.Bytes(first with { Offset = 2 }, out _, buffer: buffer));
+        Assert.Throws<PartitionChunks.StorageFailure>(() => frame.Bytes(first with { Offset = offset }, out _, buffer: buffer));
         Assert.Equal(new byte[] { 1, 2 }, frame.Bytes(first, out _, buffer: buffer).Data);
     }
 

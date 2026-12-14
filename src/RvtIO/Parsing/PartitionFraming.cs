@@ -140,7 +140,17 @@ internal static class PartitionFraming
                     return (buffer.Read(store, chunks.Reference(s)), from, false);
                 return (Segments[s], from, false);
             }
-            var copy = borrow?.Invoke(Segments[s].AsSpan(from), item.Length) ?? new byte[item.Length];
+            // A crossing copies each part before it advances. Reuse the scan buffer here as
+            // for a single segment, keeping the borrowed prefix within the actual segment.
+            byte[] ReadSegment(int index)
+            {
+                if (buffer != null && Segments is PartitionChunks { Store: { } storage } source
+                    && source.Reference(index) is { Memory: null } part && PartitionChunks.Backing.IsCacheable(part.Length))
+                    return buffer.Read(storage, part);
+                return Segments[index];
+            }
+
+            var copy = borrow?.Invoke(ReadSegment(s).AsSpan(from, segmentLength - from), item.Length) ?? new byte[item.Length];
             for (int done = 0; done < item.Length; s++, from = 0)
             {
                 int length = PartitionChunks.LengthAt(Segments, s);
@@ -150,7 +160,7 @@ internal static class PartitionFraming
                     && segments.Reference(s) is { Memory: null } chunk)
                     backing.ReadSlice(chunk, from, copy.AsSpan(done, n));
                 else
-                    Buffer.BlockCopy(Segments[s], from, copy, done, n);
+                    Buffer.BlockCopy(ReadSegment(s), from, copy, done, n);
                 done += n;
             }
             return (copy, 0, true);

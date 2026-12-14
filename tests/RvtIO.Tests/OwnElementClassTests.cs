@@ -232,8 +232,10 @@ public class OwnElementClassTests
         Assert.Equal([123u], state.BlockOnlyIds);
     }
 
-    [Fact]
-    public void CrossingGeometryUsesOnlyItsOwnBytesAndLeavesContiguousGeometryQueued()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CrossingGeometryUsesOnlyItsOwnBytesAndLeavesContiguousGeometryQueued(bool storeSegments)
     {
         var contiguous = Frame(2007);
         var large = new byte[144];
@@ -247,11 +249,16 @@ public class OwnElementClassTests
         BitConverter.GetBytes((uint)(large.Length - 16)).CopyTo(large, 8);
         BitConverter.GetBytes((uint)(large.Length - 16)).CopyTo(large, large.Length - 4);
         BitConverter.GetBytes(789u).CopyTo(small, 0);
+        using var scratch = new MemoryStream();
+        var segments = new PartitionChunks(storeSegments ? new PartitionChunks.Backing(scratch) : null)
+        {
+            contiguous, large[..20], Array.Empty<byte>(), large[20..], small[..24], small[24..],
+        };
         var state = new ParsingState
         {
             AllKnownIds = [123, 456, 789],
-            FramedPartitions = [new PartitionFraming.Framed(
-                [contiguous, large[..20], [], large[20..], small[..24], small[24..]],
+            Chunks = segments,
+            FramedPartitions = [new PartitionFraming.Framed(segments,
                 [new(102, 123, 0, contiguous.Length), new(102, 456, contiguous.Length, large.Length),
                  new(102, 789, contiguous.Length + large.Length, small.Length)], 4)],
         };
@@ -259,7 +266,13 @@ public class OwnElementClassTests
 
         RvtFileReader.ParseFramedBlocks(state, collectBlockOnlyIds: true, pending);
 
-        Assert.Same(contiguous, Assert.Single(pending).Chunk);
+        var job = Assert.Single(pending);
+        if (storeSegments)
+        {
+            Assert.Empty(job.Chunk);
+            Assert.Equal(contiguous, job.Stored!.Value.Read().Data);
+        }
+        else Assert.Same(contiguous, job.Chunk);
         Assert.Equal("East", state.ViewNames[456]);
         Assert.False(state.ViewNames.ContainsKey(789));
         Assert.Equal(2, state.BlockClassInventory[2007].Count);
