@@ -34,15 +34,60 @@ public class FamilySavedShapeTests
         return new([], [], [], [], [], [], [], [], new HashSet<long>(), [], Symbols: [symbol]) { UsedParameters = used.ToHashSet() };
     }
 
-    // What takes a material changes no shape; a parameter that a record also gives something else is read.
-    [Fact]
-    public void AParameterThatGivesOnlyMaterialsIsNotReadForTheShape() =>
-        Assert.Equal([1], FamilyRelationReader.MaterialsOnly(
+    // What takes a material changes no shape, and neither does what shows a form; a parameter that a record also gives something
+    // else is read, as is what shows an element that is not known to draw.
+    [Theory]
+    [InlineData(true, new long[] { 1, 2, 3 })]
+    [InlineData(false, new long[] { 1 })]
+    public void AParameterThatGivesOnlyMaterialsAndVisibilityIsNotReadForTheShape(bool draws, long[] drawnOnly) =>
+        Assert.Equal(drawnOnly, FamilyRelationReader.DrawnOnly(
         [
             new(10, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, 1),
             new(10, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, 2),
             new(10, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 2),
-        ]));
+            new(10, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 3),
+            new(10, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, 4),
+            new(10, 99, 4),
+        ], draws).Order());
+
+    // Parameter 1 shows and hides one element, which the file has shown or hidden as the saved type says. Element 10 combines
+    // 14; 11 combines 15 and takes another parameter; 13 has no faces in the file; 99 is nothing that draws.
+    [Theory]
+    [InlineData(12, 1, false, new[] { 12 })]
+    [InlineData(12, 0, true, new[] { 12 })]
+    [InlineData(12, 0, false, null)] // the file does not have it as the saved type says
+    [InlineData(13, 0, true, null)] // another type would show it without its faces
+    [InlineData(14, 1, false, new[] { 10 })] // its combination is shown and hidden with it
+    [InlineData(15, 1, false, null)] // its combination is not
+    [InlineData(99, 1, false, new int[0])]
+    public void AnElementIsShownAsTheTypeSaysWhereThatIsAllTheParameterDoes(int element, int saved, bool hiddenInFile,
+        int[]? switched)
+    {
+        const long shows = 1;
+        static Parameter YesNo(int id, int value) => new() { Id = id, StorageType = StorageType.Integer, Value = value };
+        var types = new RvtFamilyTypes(0, [new("a", [YesNo((int)shows, saved), YesNo(2, 1)])]);
+        FamilyElementFacts[] facts =
+        [
+            new(10, "FamilyGeomCombination", true, true, false, true, false, Members: [14]),
+            new(11, "FamilyGeomCombination", true, true, false, true, false, Members: [15]),
+            new(12, "ExtrusionElem", true, true, false, true, hiddenInFile),
+            new(13, "ExtrusionElem", true, false, false, true, hiddenInFile),
+            new(14, "ExtrusionElem", true, true, false, true, false, CombinationMember: true),
+            new(15, "ExtrusionElem", true, true, false, true, false, CombinationMember: true),
+        ];
+        FamilyAssociation Shows(int id, long parameter) => new(id, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, parameter);
+        var associations = new List<FamilyAssociation> { Shows(element, shows) };
+        if (element == 14) associations.Add(Shows(10, shows));
+        if (element == 15) associations.Add(Shows(11, 2));
+        var records = Records([], []) with { Associations = associations };
+        int[] listed = [10, 11, 12, 13];
+
+        var switches = ElementMeshes.Switches(records, types, facts, listed.ToHashSet(),
+            new HashSet<int>(hiddenInFile ? [element] : []));
+
+        if (switched == null) Assert.Null(switches);
+        else Assert.Equal(switched, switches!.Keys.Order());
+    }
 
     // The saved type has material 7, which the faces of element 10 have; 9 is what they have without one.
     [Theory]
@@ -98,6 +143,30 @@ public class FamilySavedShapeTests
 
         if (taken) Assert.Equal((10, 1L), Assert.Single(finishes!.Select(pair => (pair.Key, pair.Value))));
         else Assert.Null(finishes);
+    }
+
+    // 16 is a shared part of the instance 12. Whether Revit hides it with the instance is not established.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)] // the same parameter shows and hides both
+    public void AnInstanceWithASharedPartIsSwitchedOnlyWithIt(bool partTakesIt, bool switched)
+    {
+        var types = new RvtFamilyTypes(0, [new("a", [new Parameter { Id = 1, StorageType = StorageType.Integer, Value = 1 }])]);
+        FamilyElementFacts[] facts =
+        [
+            new(12, "FamilyInstance", true, true, false, true, false),
+            new(16, "FamilyInstance", true, true, false, true, false),
+        ];
+        var records = Records([], []) with
+        {
+            Associations = [.. (partTakesIt ? new[] { 12, 16 } : [12])
+                .Select(id => new FamilyAssociation(id, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 1))],
+            Referrers = [new(16, "FamilyInstance", FamilyRules.SuperInstanceField, 12)],
+        };
+
+        var switches = ElementMeshes.Switches(records, types, facts, new HashSet<int> { 12, 16 }, new HashSet<int>());
+
+        Assert.Equal(switched, switches != null);
     }
 
     // The fixture has a curve no type computes, and types that differ only in what a schedule lists.

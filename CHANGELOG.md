@@ -400,6 +400,12 @@ API between minor releases.
   combinations that take the same parameter, the family has paint, the faces of the saved type do not have the material the
   parameter gives it, or they would have different ones without it. The materials of each type in our sample families were
   compared with types exported from Revit 2022.
+- Such a family whose types also differ in which of its forms and nested instances they show now switches them: each type
+  has the stored faces of what it shows, also of what the saved type hides, and the page does the same. The types stay as
+  the model leaves them where the parameter is read for more than that, where the file does not have the form shown or
+  hidden as the saved type says or would not hold it whole if shown, where the form is drawn only in combinations that the
+  same parameter does not show, and where a nested instance has shared parts that it does not show. What each type of our
+  sample families shows was compared with types exported from Revit 2022.
 
 ### Fixed
 

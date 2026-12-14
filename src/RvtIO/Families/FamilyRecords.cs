@@ -279,8 +279,8 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>The parameters the records of the family read: every one a record of it names, but for what a record keeps of
     /// its own, for the list of its own parameters and of those that families loaded into it count as trivial, for what is
-    /// given to an element that has no shape and for what gives an element only materials. What a loaded family follows is in
-    /// <c>Symbols</c>.
+    /// given to an element that has no shape, for what gives an element only materials and for what gives a form only materials
+    /// and its visibility. What a loaded family follows is in <c>Symbols</c>.
     /// Null when that is not known, for a record or a symbol that is not read.</summary>
     public IReadOnlySet<long>? UsedParameters { get; init; }
 

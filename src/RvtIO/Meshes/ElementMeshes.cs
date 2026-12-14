@@ -216,7 +216,8 @@ public static class ElementMeshes
     /// <summary>The shape of a family file in the type <paramref name="typeIndex"/> of <see cref="RvtDocument.FamilyTypes"/>,
     /// computed from the relations of the family, or why it is not computed. The relations are used only when they and the
     /// forms built from them reproduce what the file stores for the type it was saved at. Where they do not, and the types differ
-    /// in no parameter that the family reads, every type is the shape the file stores.</summary>
+    /// in no parameter that the family reads other than to show a form or give it a material, every type is the shape the file
+    /// stores, with what the type shows and the materials it gives.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The document has no family type of that index.</exception>
     public static RvtFamilyTypeMeshes ComputeFamilyType(RvtDocument document, int typeIndex) =>
@@ -518,18 +519,25 @@ public static class ElementMeshes
     }
 
     /// <summary>A family whose types differ in nothing that shapes it, without a model of its relations: every type is the shape
-    /// the file stores, each element taken as it is, with the materials the type gives. Null where the types are not such, the
-    /// file does not hold that shape whole or what takes a material is not known to take it (<see cref="Finishes"/>).</summary>
+    /// the file stores, each element taken as it is, shown where the type shows it and with the materials the type gives. Null
+    /// where the types are not such, the file does not hold that shape whole or what is shown or takes a material is not known
+    /// to do so (<see cref="Switches"/>, <see cref="Finishes"/>).</summary>
     private static FamilyPreparation? AsSaved(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
         if (!family.ElementRecordsRead || family.Records is not { } records || !ShapeAlike(types, records)) return null;
         var (listed, hidden, gaps) = FamilyElements(document.RawData, family);
         if (gaps.Length > 0) return null;
+        if (Switches(records, types, family.Elements, listed.Select(item => item.Element.Id).ToHashSet(), hidden)
+            is not { } switches) return null;
         var carried = new Dictionary<int, CarriedInstance>();
         foreach (var (element, body) in listed)
         {
-            IReadOnlyList<GeoFace>? faces = hidden.Contains(element.Id) ? [] : WholeFaces(body);
-            if (faces == null) return null;
+            // What the saved type hides and another type can show is taken as what it shows is.
+            bool unhidden = hidden.Contains(element.Id) && switches.ContainsKey(element.Id);
+            IReadOnlyList<GeoFace>? faces = hidden.Contains(element.Id) && !unhidden ? [] : WholeFaces(body);
+            if (faces == null || unhidden && (faces.Count == 0
+                || FromSymbol(body) && family.Elements.Any(facts => facts.ElementId == element.Id && facts.CutByOwnStep)))
+                return null;
             // No type gives it anything, so none is refused with this. Faces read without the stored points of their circles
             // are not cut finer: the cut can open them, and the shape here has to stay the one of the file.
             carried[element.Id] = new(faces, new Dictionary<long, double?>(), new("unsupported-construct", $"element {element.Id}"),
@@ -542,9 +550,52 @@ public static class ElementMeshes
         // Each element stands where the file has it: the one variable is the place of them all, and nothing moves it.
         var model = new FamilyModel([new(0, true)], [], [])
         {
-            Placements = [.. elements.Select(id => new FamilyPlacement(id, 0, 0, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null))],
+            Placements = [.. elements.Select(id => new FamilyPlacement(id, 0, 0, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                switches.TryGetValue(id, out long shows) ? shows : null))],
         };
         return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null) { Carried = carried };
+    }
+
+    /// <summary>The parameter that shows and hides each element of <paramref name="listed"/>, for the parameters that the types
+    /// store differently. Null where one of them is not known to do that to the shape the file stores: the file does not have
+    /// the element shown or hidden as the saved type says, would not hold it whole if the type showed it, draws it only in
+    /// combinations that do not take the same parameter, or draws shared parts of it that do not take it.</summary>
+    internal static Dictionary<int, long>? Switches(FamilyRecords records, RvtFamilyTypes types,
+        IReadOnlyList<FamilyElementFacts> facts, IReadOnlySet<int> listed, IReadOnlySet<int> hidden)
+    {
+        var saved = ValuesOf(types.Types[types.CurrentIndex]);
+        var switches = new Dictionary<int, long>();
+        var shows = records.Associations.Where(association =>
+            association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM).ToList();
+        foreach (var association in shows.Where(association => !types.StoredAlike.Contains(association.FamilyParameterId)))
+        {
+            // What has no facts is nothing that draws.
+            if (facts.Where(fact => fact.ElementId == association.ElementId).ToList() is not [var element]) continue;
+            if (!listed.Contains(element.ElementId))
+            {
+                if (element.CombinationMember && !DrawnAsCombined(association, shows, facts)) return null;
+                continue;
+            }
+            if (!saved.TryGetValue(association.FamilyParameterId, out double value) || (value == 0) != hidden.Contains(element.ElementId)
+                || FamilyContent.Classify(element with { HiddenBySavedType = false }) is not (FamilyContentKind.Shown, null)) return null;
+            switches[element.ElementId] = association.FamilyParameterId;
+        }
+        // Whether Revit hides the shared parts of an instance with it is not established.
+        bool apart = records.Referrers.Any(referrer => referrer.Field == FamilyRules.SuperInstanceField
+            && listed.Contains(referrer.RecordId) && switches.TryGetValue(referrer.TargetId, out long whole)
+            && !(switches.TryGetValue(referrer.RecordId, out long part) && part == whole));
+        return apart ? null : switches;
+    }
+
+    /// <summary>Whether combinations list the element of <paramref name="member"/> and draw it, and each takes the same parameter
+    /// for the same property as it does, so that what it gives the member is what it gives them.</summary>
+    private static bool DrawnAsCombined(FamilyAssociation member, IReadOnlyList<FamilyAssociation> associations,
+        IReadOnlyList<FamilyElementFacts> facts)
+    {
+        var combinations = facts.Where(fact => fact.Members?.Contains(member.ElementId) == true).ToList();
+        return combinations.Count > 0
+            && facts.Any(fact => fact.ElementId == member.ElementId && fact is { CombinationMember: true, MemberShownAlways: false })
+            && combinations.All(combination => associations.Contains(member with { ElementId = combination.ElementId }));
     }
 
     /// <summary>A face that has nothing but what gives it its material: <paramref name="finish"/>, and where that is null or no
@@ -571,7 +622,8 @@ public static class ElementMeshes
             if (records.HasPaint) return null;
             if (!drawn.TryGetValue(association.ElementId, out var faces))
             {
-                if (!DrawnAsCombined(association)) return null;
+                // The combinations that list the element draw it, each with a material of its own, checked as any other.
+                if (!DrawnAsCombined(association, materials, facts)) return null;
                 continue;
             }
             if (!saved.TryGetValue(association.FamilyParameterId, out double value)
@@ -580,15 +632,6 @@ public static class ElementMeshes
             finishes[association.ElementId] = association.FamilyParameterId;
         }
         return finishes;
-
-        // The combinations that list the element draw it, each with a material of its own, which is checked as any other.
-        bool DrawnAsCombined(FamilyAssociation member)
-        {
-            var combinations = facts.Where(fact => fact.Members?.Contains(member.ElementId) == true).ToList();
-            return combinations.Count > 0
-                && facts.Any(fact => fact.ElementId == member.ElementId && fact is { CombinationMember: true, MemberShownAlways: false })
-                && combinations.All(combination => materials.Contains(member with { ElementId = combination.ElementId }));
-        }
     }
 
     /// <summary>The first plane held as saved (<see cref="FamilyHeldPlane"/>) one of whose inputs the numbers of the types do not
@@ -816,13 +859,15 @@ public static class ElementMeshes
             // The reader draws a large imported drawing it places scaled as its box: here it is placed again, whole.
             if (body is { PlacedSymbolBox: true } && element.RootClassName == FamilyRules.ImportClass) body = PlacedWhole(info, body) ?? body;
             listed.Add((element, body));
-            // A body the symbol gives, placed or clipped, does not have a cut of the element's own.
-            uncut |= content.Kind == FamilyContentKind.Shown && cut.Contains(element.Id)
-                && body is { ExactMappedInstances.Count: > 0 } or { PlacedSymbolClipped: true };
+            uncut |= content.Kind == FamilyContentKind.Shown && cut.Contains(element.Id) && FromSymbol(body);
         }
         return (listed, hidden, classified.Values.Select(content => content.Gap).Append(uncut ? FamilyContent.VoidGap : null)
             .OfType<string>().Distinct().Order(StringComparer.Ordinal).ToArray());
     }
+
+    // A body the symbol gives, placed or clipped, does not have a cut of the element's own.
+    private static bool FromSymbol(GeometryData? body) =>
+        body is { ExactMappedInstances.Count: > 0 } or { PlacedSymbolClipped: true };
 
     /// <summary>The faces of the drawings a body places, each placed whole, or null when one of them is not held whole.</summary>
     private static GeometryData? PlacedWhole(RevitFileInfo info, GeometryData body)

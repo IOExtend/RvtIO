@@ -12,10 +12,12 @@ namespace RvtIO.Families;
 /// <see cref="FamilyRecords.UnsupportedContent"/>.</summary>
 internal static class FamilyRelationReader
 {
-    /// <summary>The parameters that the associations give nothing but materials.</summary>
-    internal static HashSet<long> MaterialsOnly(IEnumerable<FamilyAssociation> associations) => associations
+    /// <summary>The parameters that the associations of one element give nothing but materials and, where it is one that
+    /// <paramref name="draws"/>, its visibility.</summary>
+    internal static HashSet<long> DrawnOnly(IEnumerable<FamilyAssociation> associations, bool draws) => associations
         .GroupBy(association => association.FamilyParameterId)
-        .Where(group => group.All(association => association.ElementPropertyId == (long)BuiltInParameter.MATERIAL_ID_PARAM))
+        .Where(group => group.All(association => association.ElementPropertyId == (long)BuiltInParameter.MATERIAL_ID_PARAM
+            || draws && association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM))
         .Select(group => group.Key).ToHashSet();
 
     /// <summary>The records of the family <paramref name="ownerId"/> (its id in the file) among
@@ -452,10 +454,13 @@ internal static class FamilyRelationReader
             var used = new HashSet<long>();
             foreach (var record in _own.Values)
             {
-                // A material changes no shape: what takes one is drawn with that of the type (ElementMeshes.Finishes).
+                // A material changes no shape, and neither does showing or hiding a form: what takes either is drawn as the type
+                // says (ElementMeshes.Finishes and Switches).
                 var associations = new List<FamilyAssociation>();
                 Associations(record, associations);
-                var finishes = MaterialsOnly(associations);
+                var finishes = DrawnOnly(associations,
+                    record.ClassName is FamilyRules.ImportClass or FamilyRules.TextClass
+                    || FamilyRules.FormClasses.Any(name => TfClassNames.IsSubclassOf(record.ClassName, name)));
                 foreach (var (_, name, value) in record.Values)
                 {
                     string field = value.DeclaringClass + "." + value.Field;
