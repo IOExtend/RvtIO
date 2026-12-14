@@ -237,6 +237,56 @@ public class PartitionFramingFuzzTests
         Assert.Equal(expected, records);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StreamedBatchCopiesOnlyMemberBytesAndCanReplayAfterPacketReuse(bool reject)
+    {
+        var tags = FramingTags();
+        byte[] payload = CoverageCensusTests.Partition(CoverageCensusTests.Block(false,
+            CoverageCensusTests.R(17, RandomBytes(5 * PagedGzipStream.PageDataLength + 1, 31))));
+        var reference = new List<byte[]>();
+        byte[] raw = WithTails(payload);
+        Assert.True(PartitionFraming.Walk(raw, tags, 4, _ => { }, out var failure, out _, segmentBytes: reference), failure);
+        using var input = new SeekCountingMemoryStream(raw);
+        int calls = 0;
+        var restored = new List<byte[]>();
+        Assert.True(PartitionFraming.WalkStream(input, tags, 4, _ => { }, out failure, out _,
+            onSegment: segment => restored.Add(segment.ToArray()), verifiedPayloadLength: payload.Length,
+            inflateBatch: packet =>
+            {
+                calls++;
+                int count = BinaryPrimitives.ReadInt32LittleEndian(packet);
+                Assert.Equal(3, count);
+                int at = (count + 1) * sizeof(int);
+                using var source = new BinaryReader(new MemoryStream(payload, writable: false));
+                source.BaseStream.Position = sizeof(ulong) + sizeof(ushort) + 2 * sizeof(uint);
+                for (int i = 0; i < count; i++)
+                {
+                    Assert.Equal(tags.SegmentMarker, source.ReadUInt16());
+                    source.BaseStream.Position += 2 * sizeof(uint);
+                    int size = source.ReadInt32();
+                    source.BaseStream.Position += 3 * sizeof(uint);
+                    int length = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan((i + 1) * sizeof(int)));
+                    Assert.Equal(size - 8, length);
+                    Assert.True(source.ReadBytes(length).AsSpan().SequenceEqual(packet.AsSpan(at, length)));
+                    at += length;
+                    Assert.Equal(tags.SegmentCheckback, source.ReadUInt16());
+                    Assert.Equal(size, source.ReadInt32());
+                }
+                Assert.Equal(packet.Length, at);
+                byte[] result = reject ? [1] : DecodeBatch(packet);
+                Array.Clear(packet);
+                return result;
+            }), failure);
+
+        Assert.Equal(1, calls);
+        Assert.Equal(0, input.BackwardSeeks);
+        Assert.Equal(reference.Count, restored.Count);
+        for (int i = 0; i < reference.Count; i++)
+            Assert.True(reference[i].AsSpan().SequenceEqual(restored[i]));
+    }
+
     private sealed class SeekCountingMemoryStream(byte[] content) : MemoryStream(content, writable: false)
     {
         internal int BackwardSeeks { get; private set; }

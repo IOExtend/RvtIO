@@ -351,7 +351,9 @@ internal static class PartitionFraming
         // Allow the header of the first rejected member and a partially used first page.
         internal const int PageCacheLength =
             (BatchBytes + (BatchSize + 1) * 32 + PagedGzipStream.PageDataLength - 1) / PagedGzipStream.PageDataLength + 1;
-        private readonly List<(long Start, ReadOnlyMemory<byte> Payload)> _batch = new(BatchSize);
+        private readonly record struct Member(long Start, long PayloadStart, int PackedLength, int DecodedLength,
+            ReadOnlyMemory<byte> Payload);
+        private readonly List<Member> _batch = new(BatchSize);
         private readonly ReadOnlyMemory<byte>[] _decoded = new ReadOnlyMemory<byte>[BatchSize];
         private readonly string?[] _errors = new string?[BatchSize];
         private readonly ThreadLocal<InflateScratch> _scratch = new(() => new InflateScratch());
@@ -393,14 +395,31 @@ internal static class PartitionFraming
                 cursor.Skip(4);
                 long lengthWithMember = packedBytes + sizeof(int) + size - 8;
                 if (inflateBatch != null && lengthWithMember > BatchBytes) break;
-                var member = cursor.Take((int)size - 8);
-                if (cursor.U16() != tags.SegmentCheckback || cursor.U32() != size
-                    || !member.Span[..10].SequenceEqual(GzipHeader)) break;
-                long nextExpected = expectedBytes + BinaryPrimitives.ReadUInt32LittleEndian(member.Span[^4..]);
+                long payloadStart = cursor.Position;
+                int length = (int)size - 8;
+                ReadOnlyMemory<byte> member = default;
+                bool validHeader;
+                uint decoded;
+                if (inflateBatch != null)
+                {
+                    // WalkStream already keeps the entire lookahead in StreamPages.
+                    // Read it in order, then copy directly into the final worker packet.
+                    validHeader = cursor.Bytes(10).SequenceEqual(GzipHeader);
+                    cursor.SkipCached(length - 10 - sizeof(uint));
+                    decoded = cursor.U32();
+                }
+                else
+                {
+                    member = cursor.Take(length);
+                    validHeader = member.Span[..10].SequenceEqual(GzipHeader);
+                    decoded = BinaryPrimitives.ReadUInt32LittleEndian(member.Span[^4..]);
+                }
+                if (cursor.U16() != tags.SegmentCheckback || cursor.U32() != size || !validHeader) break;
+                long nextExpected = expectedBytes + decoded;
                 if (nextExpected > BatchBytes) break;
                 expectedBytes = nextExpected;
                 packedBytes = lengthWithMember;
-                _batch.Add((position, member));
+                _batch.Add(new(position, payloadStart, length, (int)decoded, member));
             }
             if (_batch.Count <= 1)
             {
@@ -410,7 +429,7 @@ internal static class PartitionFraming
 
             if (inflateBatch != null)
             {
-                if (!TryBrowserInflate(inflateBatch, (int)packedBytes, (int)expectedBytes))
+                if (!TryBrowserInflate(cursor, inflateBatch, (int)packedBytes, (int)expectedBytes))
                 {
                     _browserUnavailable = true;
                     _batch.Clear();
@@ -436,7 +455,7 @@ internal static class PartitionFraming
             });
         }
 
-        private bool TryBrowserInflate(Func<byte[], byte[]> dispatch, int packedBytes, int expectedBytes)
+        private bool TryBrowserInflate(Cursor cursor, Func<byte[], byte[]> dispatch, int packedBytes, int expectedBytes)
         {
             if (expectedBytes == 0) return false;
             var packet = GC.AllocateUninitializedArray<byte>(packedBytes);
@@ -444,10 +463,10 @@ internal static class PartitionFraming
             int position = sizeof(int) * (1 + _batch.Count);
             for (int i = 0; i < _batch.Count; i++)
             {
-                var member = _batch[i].Payload.Span;
-                BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(sizeof(int) * (1 + i)), member.Length);
-                member.CopyTo(packet.AsSpan(position));
-                position += member.Length;
+                var member = _batch[i];
+                BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(sizeof(int) * (1 + i)), member.PackedLength);
+                cursor.ReadPaged(member.PayloadStart, packet.AsSpan(position, member.PackedLength));
+                position += member.PackedLength;
             }
 
             var result = dispatch(packet);
@@ -455,7 +474,7 @@ internal static class PartitionFraming
             position = 0;
             for (int i = 0; i < _batch.Count; i++)
             {
-                int length = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(_batch[i].Payload.Span[^4..]));
+                int length = _batch[i].DecodedLength;
                 _decoded[i] = result.AsMemory(position, length);
                 position += length;
             }
@@ -639,7 +658,17 @@ internal static class PartitionFraming
         private static long PhysicalOffset(long logicalOffset) => logicalOffset
             + logicalOffset / PagedGzipStream.PageDataLength * PagedGzipStream.SegmentLength;
 
-        private void ReadPaged(long offset, Span<byte> target)
+        // Skipping a member by seeking to its trailer would leave holes in the cache.
+        // Filling them later would restart the underlying compound file chain.
+        internal void SkipCached(int count)
+        {
+            long start = Position;
+            SkipPayload(count);
+            for (long page = start - start % PagedGzipStream.PageDataLength; page < Position; page += PagedGzipStream.PageDataLength)
+                pages!.Get(stream!, page, length);
+        }
+
+        internal void ReadPaged(long offset, Span<byte> target)
         {
             while (!target.IsEmpty)
             {
