@@ -5668,7 +5668,7 @@ internal static partial class GRepParserV2
         double eps = Math.Max(1e-10, Math.Abs(max - min) * 1e-10);
         // At most two values per edge are added, so the list never grows while it is filled.
         var values = new List<double>(2 + 2 * edges.Count) { min, max };
-        foreach (var edge in edges)
+        foreach (var edge in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(edges))
         {
             double a = useU ? edge.U1 : edge.V1;
             double b = useU ? edge.U2 : edge.V2;
@@ -5677,7 +5677,7 @@ internal static partial class GRepParserV2
         }
         values.Sort();
         var result = new List<double>(values.Count);
-        foreach (double value in values)
+        foreach (double value in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(values))
             if (result.Count == 0 || value - result[^1] > eps)
                 result.Add(value);
         return result;
