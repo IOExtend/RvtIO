@@ -52,7 +52,7 @@ internal static class BrowserPendingGeometry
         Func<BlockParser.PendingGRep, bool> skip, Func<BlockParser.PendingGRep, GRepData?> decodeLocally,
         Action<int, GRepData?, GRepBlockStore.PendingBody> apply, BrowserSourceGeometry.IQueue? queue = null,
         Action<BlockParser.PendingGRep, GRepData, bool>? prepareWorkerGeometry = null, bool sceneMeshFactsOnly = false,
-        Func<GRepBlockStore.Rank, bool>? canDefer = null)
+        Func<GRepBlockStore.Rank, bool>? canDefer = null, bool firstDecodable = false)
     {
         long[] local = new long[6]; // [0..2] too large for a packet, [3..5] declined by a worker: count, bytes, ticks
         GRepData? DecodeLocally(BlockParser.PendingGRep job, int kind)
@@ -141,8 +141,10 @@ internal static class BrowserPendingGeometry
             if (body.DeferredRank == null)
             {
                 prepareWorkerGeometry?.Invoke(job, geometry, shared);
-                // Detail alternatives can share the placement list that Apply merges.
-                if (shared && !job.IsFamilyCut && geometry is { Coarse: null, Medium: null, FacesOnDemand: null })
+                // Detail levels can share the placement list that collected blocks merge.
+                // Recovery takes the first decodable block without changing those placements.
+                if (shared && !job.IsFamilyCut && geometry.FacesOnDemand == null
+                    && (firstDecodable || geometry is { Coarse: null, Medium: null }))
                     body = new(reply[start..end]);
             }
             return geometry;

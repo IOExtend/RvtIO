@@ -4555,7 +4555,7 @@ public partial class RvtFileReader
                     }
                 }, workerQueue, (block, geometry, shared) => BlockParser.PrepareWorkerGeometry(state, block, geometry, collected: false, shared),
                 sceneMeshFactsOnly: state.ShareEqualVertices && state.GrepBlocks.SceneMeshFactsOnly,
-                canDefer: _ => state.PartitionScratch != null);
+                canDefer: _ => state.PartitionScratch != null, firstDecodable: state.PartitionScratch != null);
             return (stored, skipped);
         }
 

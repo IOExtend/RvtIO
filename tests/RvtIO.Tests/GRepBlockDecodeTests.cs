@@ -264,6 +264,86 @@ public class GRepBlockDecodeTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void FirstDecodableRecoveryReusesValidatedDetailBodies(bool familyCut, bool truncated)
+    {
+        var detail = new GRepData
+        {
+            SymbolElemId = 17, Instances = [new() { SymbolElemId = 17 }],
+            Faces = [new() { RenderStyleId = 22, GeometryStyle = 33 }],
+        };
+        var original = new GRepData
+        {
+            Instances = detail.Instances, Faces = [new() { RenderStyleId = 11 }],
+            Coarse = detail, Medium = detail with { },
+        };
+        original.SetCoarseQuantityFactory(() => null);
+        using var scratch = new MemoryStream();
+        var backing = new PartitionChunks.Backing(scratch);
+        var state = new ParsingState
+        {
+            Chunks = new PartitionChunks(backing), ShareEqualVertices = true,
+            GrepBlocks = new GRepBlockStore(new GeometryReplayArchive(backing, sceneMeshFactsOnly: true))
+                { RecordProjectReferences = true },
+        };
+        var block = new PartitionChunks.Block(new byte[16], 0, 16, backing);
+        var job = new BlockParser.PendingGRep([], 7, 0, 0, familyCut) { Stored = block };
+        var local = new GRepData();
+        bool applied = false;
+        byte[]? reply = null;
+        BrowserPendingGeometry.Decode([job], packet =>
+        {
+            var frame = BrowserPendingGeometry.EncodeWorkerBatch(packet,
+                (_, _, writer, wire) => BrowserPendingGeometry.WriteWorkerGeometry(writer, wire, original));
+            if (truncated)
+            {
+                // Keep the packet framing valid so the geometry reader sees the short body.
+                frame = frame[..^1];
+                BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4), frame.Length - BrowserPendingGeometry.FrameHeaderSize);
+            }
+            reply = new byte[16 + frame.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(reply, frame.Length);
+            frame.CopyTo(reply, 4);
+            return reply;
+        }, _ => false, _ => local, (_, geometry, body) =>
+        {
+            applied = true;
+            Assert.NotNull(geometry);
+            Assert.Equal(truncated, ReferenceEquals(local, geometry));
+            Assert.Equal(familyCut || truncated, body.Bytes.IsEmpty);
+            Assert.Null(body.DeferredRank);
+            if (!body.Bytes.IsEmpty)
+                Assert.True(RvtFileReader.StoreFirstDecodableGRep(state, job.Eid, geometry, block, encoded: body));
+        }, prepareWorkerGeometry: (pending, geometry, shared) =>
+            BlockParser.PrepareWorkerGeometry(state, pending, geometry, collected: false, shared),
+            sceneMeshFactsOnly: true, canDefer: _ => true, firstDecodable: true);
+
+        Assert.True(applied);
+        Assert.NotNull(reply);
+        if (familyCut || truncated) return;
+        Array.Clear(reply);
+        Assert.True(GRepBlockStore.Kept.TryGet(state.GrepBlocks, job.Eid, keepSourceBytes: false, out var kept));
+        var held = GRepBlockStore.Kept.Hold([new(job.Eid, kept)]);
+        scratch.SetLength(0);
+        Assert.True(held.HasDetailAlternative(job.Eid, GRepBlockStore.DetailAlternatives.Coarse, []));
+        Assert.True(held.HasDetailAlternative(job.Eid, GRepBlockStore.DetailAlternatives.Medium, []));
+        List<long> elements = [];
+        List<uint> styles = [];
+        held.VisitProjectReferences(job.Eid, elements.Add, styles.Add);
+        Assert.Contains(17L, elements);
+        Assert.Contains(22L, elements);
+        Assert.Equal(33u, Assert.Single(styles));
+        var restored = held[job.Eid];
+        Assert.Null(restored.CoarseQuantityAvailability);
+        Assert.Equal(17, Assert.Single(restored.Instances).SymbolElemId);
+        Assert.NotNull(restored.Coarse);
+        Assert.Equal(22, Assert.Single(restored.Coarse.Faces).RenderStyleId);
+        Assert.Same(restored.Coarse.Instances, restored.Medium!.Instances);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void DamagedPendingSummaryOrBodyIsReplayedBeforeStorage(bool summary)

@@ -1477,7 +1477,19 @@ internal static partial class ElementBuilder
         Dictionary<string, int>? seenFaces = null;
         Dictionary<string, int>? seenFacesWithOpenings = null;
         var solids = grep.Solids;
-        int[]? grepFaceToGeoFace = solids.Count > 0 ? new int[faces.Count] : null;
+        int[]? grepFaceToGeoFace = null;
+        void RecordDuplicate(int source, int target)
+        {
+            if (solids.Count == 0) return;
+            // Every earlier face kept its source index until the first duplicate.
+            if (grepFaceToGeoFace == null)
+            {
+                grepFaceToGeoFace = new int[faces.Count];
+                for (int i = 0; i < source; i++) grepFaceToGeoFace[i] = i;
+            }
+            grepFaceToGeoFace[source] = target;
+        }
+
         bool preserveSourceFaces = grep.PreserveSourceFaceIdentity;
         int lastEnvelope = -1;
         if (preserveSourceFaces)
@@ -1522,7 +1534,7 @@ internal static partial class ElementBuilder
                     ref int index = ref CollectionsMarshal.GetValueRefOrAddDefault(facesByKey, key, out bool exists);
                     if (!preserveSourceFaces && exists)
                     {
-                        if (grepFaceToGeoFace != null) grepFaceToGeoFace[grepFaceIndex] = index;
+                        RecordDuplicate(grepFaceIndex, index);
                         continue;
                     }
                     index = geo.Faces.Count;
@@ -1574,7 +1586,7 @@ internal static partial class ElementBuilder
                 ref int index = ref CollectionsMarshal.GetValueRefOrAddDefault(seenFaces ??= new(), ck, out bool exists);
                 if (exists)
                 {
-                    if (grepFaceToGeoFace != null) grepFaceToGeoFace[grepFaceIndex] = index;
+                    RecordDuplicate(grepFaceIndex, index);
                     continue;
                 }
                 index = geo.Faces.Count;
@@ -1663,16 +1675,39 @@ internal static partial class ElementBuilder
             geo.MeshNodes = geo.MeshNodes.Select(n => !n.Ghost && ghostNodes.FirstOrDefault(g => g.Node == n.Node) is { Node: > 0 } g
                 ? n with { Ghost = true, Style = g.Style, RenderStyleId = g.RenderStyleId } : n).ToList();
 
-        if (grepFaceToGeoFace != null)
+        if (solids.Count > 0)
         {
+            int MappedFace(int i)
+            {
+                if ((uint)i >= (uint)faces.Count) return -1;
+                return grepFaceToGeoFace == null ? i : grepFaceToGeoFace[i];
+            }
+
             geo.BrepSolids = new();
-            var taken = new HashSet<int>();
+            HashSet<int>? taken = null;
             foreach (var solid in solids)
             {
-                var mapped = new List<int>(solid.FaceIndices.Count);
-                taken.Clear();
-                foreach (int i in solid.FaceIndices)
-                    if ((uint)i < (uint)grepFaceToGeoFace.Length && taken.Add(grepFaceToGeoFace[i])) mapped.Add(grepFaceToGeoFace[i]);
+                var indices = solid.FaceIndices;
+                if (indices.Count < 4) continue;
+                // A consecutive run of mapped faces is already distinct and in order.
+                int first = MappedFace(indices[0]);
+                if (first >= 0)
+                {
+                    int length = 1;
+                    while (length < indices.Count && MappedFace(indices[length]) == first + length) length++;
+                    if (length == indices.Count)
+                    {
+                        geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = FaceIndexList.Run(first, length), IsClosed = solid.IsClosed });
+                        continue;
+                    }
+                }
+                var mapped = new List<int>(indices.Count);
+                (taken ??= new()).Clear();
+                foreach (int i in indices)
+                {
+                    int index = MappedFace(i);
+                    if (index >= 0 && taken.Add(index)) mapped.Add(index);
+                }
                 if (mapped.Count >= 4)
                     geo.BrepSolids.Add(new GeoBrepSolid { FaceIndices = Exact(mapped), IsClosed = solid.IsClosed });
             }

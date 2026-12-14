@@ -410,6 +410,76 @@ public class ElementBuilderGeometryTests
         Assert.Single(source.ViewFacingLines!);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BuildGeometryData_KeepsLongRunsBeforeAnOptionalFinalDuplicate(bool duplicate)
+    {
+        var indices = Enumerable.Range(1, 256).ToList();
+        var block = new GRepData
+        {
+            Faces = [.. Enumerable.Range(0, 257).Select(i => TriangleAt(i).Faces[0])],
+            Solids =
+            [
+                new() { FaceIndices = indices, IsClosed = true },
+                new() { FaceIndices = [duplicate ? 257 : 1, 2, 3, 4] },
+                new() { FaceIndices = [-1, 0, 1, 2, 3, int.MaxValue] },
+                new() { FaceIndices = [254, 255, 256, 258] },
+                new() { FaceIndices = [1, 2, 3] },
+            ],
+        };
+        if (duplicate) block.Faces.Add(TriangleAt(1).Faces[0]);
+
+        var built = Assert.IsType<GeometryData>(ElementBuilder.BuildGeometryData(block));
+        Assert.Equal(257, built.Faces.Count);
+        Assert.Collection(built.BrepSolids!,
+            solid => { Assert.True(solid.IsClosed); Assert.True(solid.FaceIndices.IsRun); Assert.Equal<int>(indices, solid.FaceIndices); },
+            solid => { Assert.False(solid.IsClosed); Assert.True(solid.FaceIndices.IsRun); Assert.Equal([1, 2, 3, 4], solid.FaceIndices); },
+            solid => Assert.Equal([0, 1, 2, 3], solid.FaceIndices));
+        built.BrepSolids![0].FaceIndices.Offset(10);
+        Assert.Equal(1, indices[0]);
+    }
+
+    [Fact]
+    public void BuildGeometryData_MapsDuplicateEnvelopesAndPolygonsWithoutLosingGhostNodes()
+    {
+        static GRepFace Polygon(int z) => new()
+        {
+            XVector = [0, 0, 1], Vertices = [[0, 0, z], [1, 0, z], [1, 1, z], [0, 1, z]],
+        };
+        static GRepFace Envelope(int z) => new()
+        {
+            Origin = [0, 0, z], XVector = [1, 0, 0], YVector = [0, 1, 0], Envelope = [0, 0, 1, 1],
+        };
+        var block = new GRepData
+        {
+            Faces =
+            [
+                Polygon(0), Envelope(1), Polygon(2), Envelope(3),
+                Envelope(0) with { GeometryNode = 9, SourceFace = 1, GeometryStyle = 7 },
+                Polygon(1) with { GeometryNode = 9, SourceFace = 2, RenderStyleId = 8 },
+                Envelope(2) with { GeometryNode = 9, SourceFace = 3 },
+                Polygon(3) with { GeometryNode = 9, SourceFace = 4 },
+                Envelope(4), Polygon(5),
+            ],
+            Solids =
+            [
+                new() { FaceIndices = [4, 5, 6, 7, 8, 9] },
+                new() { FaceIndices = [7, 1, 8, 0, 4, 7, -1, 10], IsClosed = true },
+                new() { FaceIndices = [4, 0, 5, 6] },
+                new() { FaceIndices = [0, 4, 5, 6, 7, 8] },
+            ],
+        };
+
+        var built = Assert.IsType<GeometryData>(ElementBuilder.BuildGeometryData(block, false, includeEdgesAndInstances: false));
+        Assert.Equal(6, built.Faces.Count);
+        Assert.Equal((9, 7, 8), Assert.Single(built.GhostNodes!));
+        Assert.Collection(built.BrepSolids!,
+            solid => { Assert.True(solid.FaceIndices.IsRun); Assert.Equal([0, 1, 2, 3, 4, 5], solid.FaceIndices); },
+            solid => { Assert.True(solid.IsClosed); Assert.False(solid.FaceIndices.IsRun); Assert.Equal([3, 1, 4, 0], solid.FaceIndices); },
+            solid => { Assert.True(solid.FaceIndices.IsRun); Assert.Equal([0, 1, 2, 3, 4], solid.FaceIndices); });
+    }
+
     [Fact]
     public void BuildGeometryData_GivesTheResultItsOwnViewFacingLines()
     {
