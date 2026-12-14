@@ -18,12 +18,49 @@ public class FamilySavedShapeTests
     public void TypesShapeAlikeWhenNothingReadsWhatDiffers(int count, long[] differing, long[] used, long[] followed, bool alike) =>
         Assert.Equal(alike, ElementMeshes.ShapeAlike(Types(count, differing), Records(used, followed)));
 
+    // A type is the shape the file stores when it has, as the saved one has it, every parameter that the family reads.
+    [Theory]
+    [InlineData(new long[] { 1 }, new long[] { 2 }, new long[0], true)] // what differs is read by nothing
+    [InlineData(new long[] { 2 }, new long[] { 2 }, new long[0], false)]
+    [InlineData(new long[] { 1 }, new long[0], new long[] { 1 }, false)] // a loaded family follows what differs
+    public void ATypeIsShapedAsSavedWhenNothingReadsWhatItDiffersIn(long[] differing, long[] used, long[] followed, bool alike)
+    {
+        var types = Types(2, differing);
+        var records = Records(used, followed);
+
+        Assert.True(ElementMeshes.ShapedAsSaved(types, records, 0));
+        Assert.Equal(alike, ElementMeshes.ShapedAsSaved(types, records, 1));
+        // What the family reads is not known.
+        Assert.False(ElementMeshes.ShapedAsSaved(types, records with { UsedParameters = null }, 0));
+    }
+
+    // A symbol that is not read may follow any parameter.
+    [Theory]
+    [InlineData(10, 10, true, true)] // the symbol is read
+    [InlineData(11, 10, true, false)]
+    [InlineData(10, 11, true, false)] // what its parameters are associated with is not
+    [InlineData(11, 11, false, true)] // the instance draws nothing
+    public void NoTypeTakesTheStoredShapeWhileASymbolOfADrawnInstanceIsNotRead(int symbol, int master, bool shown, bool alike)
+    {
+        var types = Types(2, []);
+        var records = Records([], []) with
+        {
+            Instances = [new(80, symbol, master, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], -1, Shown: shown)],
+        };
+
+        Assert.Equal(alike, ElementMeshes.ShapeAlike(types, records));
+        Assert.Equal(alike, ElementMeshes.ShapedAsSaved(types, records, 1));
+    }
+
+    // The saved type is the first one.
     private static RvtFamilyTypes Types(int count, long[] differing)
     {
         static RvtFamilyType Type(string name) => new(name, [new Parameter { Id = 1 }, new Parameter { Id = 2 }]);
+        long[] all = [1, 2];
         return new(0, new[] { Type("a"), Type("b") }.Take(count).ToArray())
         {
-            StoredAlike = new long[] { 1, 2 }.Except(differing).ToHashSet(),
+            StoredAlike = all.Except(differing).ToHashSet(),
+            AlikeSaved = [all.ToHashSet(), all.Except(differing).ToHashSet()],
         };
     }
 
@@ -286,13 +323,25 @@ public class FamilySavedShapeTests
         Assert.All(Enumerable.Range(0, lengths.Count), index => Assert.Null(ElementMeshes.ComputeFamilyType(document, index).Refusal));
     }
 
-    // Its types differ in a size that a dimension gives the family, whose curve is not computed.
+    // Its types differ in a size that a dimension gives the family, whose curve is not computed: the saved type, and any that
+    // has its sizes, is the shape the file stores, and the others stay refused.
     [SkippableFact]
     public void TypesThatDifferInASizeStayRefused()
     {
         var document = RvtDocument.Open(TestFiles.FindRelative("families/driven-curve-types.rfa"), new RvtReaderOptions { R22Layout = true });
+        var family = document.RawData.Family!;
+        var types = family.Types!;
 
-        Assert.All(Enumerable.Range(0, document.RawData.Family!.Types!.Types.Count),
-            index => Assert.Equal("unsupported-construct", ElementMeshes.ComputeFamilyType(document, index).Refusal?.Code));
+        var shapes = Enumerable.Range(0, types.Types.Count).Select(index => ElementMeshes.ComputeFamilyType(document, index)).ToList();
+        var asSaved = Enumerable.Range(0, types.Types.Count)
+            .Where(index => ElementMeshes.ShapedAsSaved(types, family.Records!, index)).ToList();
+
+        Assert.Contains(types.CurrentIndex, asSaved);
+        Assert.True(asSaved.Count < types.Types.Count);
+        Assert.All(Enumerable.Range(0, shapes.Count),
+            index => Assert.Equal(asSaved.Contains(index) ? null : "unsupported-construct", shapes[index].Refusal?.Code));
+        var saved = shapes[types.CurrentIndex].Elements!.SelectMany(element => element.Meshes).SelectMany(mesh => mesh.Positions).ToList();
+        var drawn = ElementMeshes.Extract(document).Elements.SelectMany(element => element.Meshes).SelectMany(mesh => mesh.Positions).ToList();
+        Assert.Equal((drawn.Min(), drawn.Max()), (saved.Min(), saved.Max()));
     }
 }

@@ -17,8 +17,8 @@ internal static class FamilyTypeProgram
 
     /// <summary>The data of a prepared family for the types with the values <paramref name="types"/>, in their order, and the
     /// materials a mesh of those types can have. <paramref name="moved"/> is, in the same order, the refusal of a type that gives
-    /// another text than the saved type to an input of a held plane (<see cref="FamilyPreparation.MovedTexts"/>), which a page does
-    /// not compute; null or short for none.</summary>
+    /// another text than the saved type to an input of a held plane, or that differs from the saved type in a family taken as
+    /// saved (<see cref="FamilyPreparation.MovedTexts"/>), which a page does not compute; null or short for none.</summary>
     public static (string Data, IReadOnlyList<int> MaterialIds) Describe(FamilyPreparation prepared, FamilyRecords? records,
         IReadOnlyList<IReadOnlyDictionary<long, double>> types, Func<GeoFace, int> materialOf, Func<int, bool> isMaterial,
         double unitsPerFoot, int facetsPerTurn, IReadOnlyList<RvtFamilyRefusal?>? moved = null)
