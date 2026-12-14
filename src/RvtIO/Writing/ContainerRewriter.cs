@@ -168,7 +168,13 @@ internal static class ContainerRewriter
             if (generated.TryGetValue(path, out var write))
             {
                 using var output = to.CreateStream(entry.Name);
-                Add(entries, path, write(output));
+                ContainerEntry written;
+                using (var held = new MiniStreamCutoffBuffer(output))
+                {
+                    written = write(held);
+                    held.Complete();
+                }
+                Add(entries, path, written);
                 used.Add(path);
                 continue;
             }
@@ -308,4 +314,63 @@ internal static class ContainerRewriter
             throw new InvalidDataException($"Stream '{path}' was written with {expectedLength.ToString("N0", CultureInfo.InvariantCulture)} bytes and reads {length.ToString("N0", CultureInfo.InvariantCulture)}.");
         return hash.Finish();
     }
+}
+
+/// <summary>
+/// Holds the first writes to a new stream of a compound file until the stream is known to reach the 4,096 byte cutoff of the mini
+/// stream. A stream that starts in the mini stream and grows past the cutoff is moved to regular sectors, and the mini sectors it
+/// leaves stay in the file, marked free, with its first bytes in them. Writing the first 4,096 bytes at once puts a stream that
+/// grows that far in regular sectors from the start, so a rewritten container has no free sectors in the mini stream either.
+/// </summary>
+internal sealed class MiniStreamCutoffBuffer(Stream output) : Stream
+{
+    internal const int Cutoff = 4096;
+    private byte[]? _held = new byte[Cutoff];
+    private int _count;
+    private long _length;
+
+    public override bool CanRead => false;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => _length;
+    public override long Position { get => _length; set => throw new NotSupportedException(); }
+
+    public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+    public override void Write(ReadOnlySpan<byte> buffer)
+    {
+        _length += buffer.Length;
+        if (_held is null)
+        {
+            output.Write(buffer);
+            return;
+        }
+        if (_count + buffer.Length < Cutoff)
+        {
+            buffer.CopyTo(_held.AsSpan(_count));
+            _count += buffer.Length;
+            return;
+        }
+        // The stream reaches the cutoff: write what is held and this buffer as one write, so it starts in regular sectors.
+        var first = new byte[_count + buffer.Length];
+        _held.AsSpan(0, _count).CopyTo(first);
+        buffer.CopyTo(first.AsSpan(_count));
+        _held = null;
+        output.Write(first);
+    }
+
+    public override void WriteByte(byte value) => Write([value]);
+
+    /// <summary>Writes what is still held: the stream stayed shorter than the cutoff and belongs in the mini stream.</summary>
+    internal void Complete()
+    {
+        if (_held is null) return;
+        output.Write(_held.AsSpan(0, _count));
+        _held = null;
+    }
+
+    public override void Flush() { }
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
 }
