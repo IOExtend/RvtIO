@@ -449,6 +449,37 @@ public class DerivedInstanceParamsTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void KeyedStringsEditOnlyTheFirstMatchingParameterAndAppendInSourceOrder(bool archive)
+    {
+        var element = new Element
+        {
+            Id = 10,
+            Parameters =
+            [
+                P(-1199001, StorageType.String, "Stored"), P(-1199001, StorageType.String, ""),
+                P(-1199002, StorageType.None, -1), P(-1199002, StorageType.String, "Duplicate"),
+            ],
+        };
+        using var scratch = new MemoryStream();
+        var store = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        if (archive) store.Archive(element);
+        var state = new ParsingState { ArchiveSceneParameters = archive ? store.Archive : null };
+        state.BipKeyedStrings[10] = new()
+        {
+            [-1199003] = "First", [-1199002] = "Replaced", [-1199001] = "Ignored", [-1199004] = "Second",
+        };
+
+        ElementBuilder.PostProcess(new RevitFileInfo { Elements = [element] }, state);
+
+        var actual = element.ReadParameters.Where(p => p.Id is >= -1199004 and <= -1199001).ToList();
+        Assert.Equal([-1199001, -1199001, -1199002, -1199002, -1199003, -1199004], actual.Select(p => p.Id));
+        Assert.Equal(["Stored", "", "Replaced", "Duplicate", "First", "Second"], actual.Select(p => p.Value as string));
+        Assert.All(actual, p => Assert.Equal(StorageType.String, p.StorageType));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void FamilySymbolRulesReadArchivedReferencesOnceOnlyWhenThereAreCandidates(bool withMaps)
     {
         var placeholder = P(100003, StorageType.Integer, -1);

@@ -5480,21 +5480,35 @@ internal static partial class ElementBuilder
     private static void ApplyBipKeyedStrings(RevitFileInfo info, ParsingState? state)
     {
         if (state == null || state.BipKeyedStrings.Count == 0) return;
-        var byBip = new Dictionary<int, Parameter>();
+        var byBip = new Dictionary<int, int>();
         foreach (var e in ElementsWithParameterEdits(info.Elements, state.ArchiveSceneParameters))
         {
-            if (!state.BipKeyedStrings.TryGetValue((uint)e.Id, out var map)) continue;
+            if (!state.BipKeyedStrings.TryGetValue((uint)e.Id, out var map) || map.Count == 0) continue;
+            // Remember the first occurrence only. Leave the archived list in place
+            // until a missing or hollow value actually needs an edit.
             byBip.Clear();
-            foreach (var p in e.Parameters) byBip.TryAdd(p.Id, p);
+            int index = -1;
+            foreach (var parameter in e.ReadParameters)
+            {
+                index++;
+                if (!map.ContainsKey(parameter.Id)) continue;
+                byBip.TryAdd(parameter.Id, index);
+                if (byBip.Count == map.Count) break;
+            }
             foreach (var (bip, val) in map)
             {
-                if (byBip.TryGetValue(bip, out var p))
+                if (byBip.TryGetValue(bip, out int slot))
                 {
+                    var p = e.ReadParameters[slot];
                     // Replace only hollow defaults; keep explicitly decoded values.
                     bool hollow = p.Value is null || (p.Value is string s && s.Length == 0)
                         || (p.Value is int iv && iv == -1);
                     if (hollow && p.StorageType is StorageType.String or StorageType.None)
-                    { p.Value = val; p.StorageType = StorageType.String; }
+                    {
+                        p = e.Parameters[slot];
+                        p.Value = val;
+                        p.StorageType = StorageType.String;
+                    }
                 }
                 else
                 {
@@ -5549,12 +5563,9 @@ internal static partial class ElementBuilder
             }
         }
 
-        var existing = new HashSet<int>();
         foreach (var e in ElementsWithParameterEdits(info.Elements, state?.ArchiveSceneParameters))
         {
             if (e.CategoryId is not (-2000011 or -2000170 or -2000032 or -2001320 or -2001330 or -2001300)) continue;
-            existing.Clear();
-            foreach (var p in e.ReadParameters) existing.Add(p.Id);
             void Add(int id, string name, double val)
             {
                 if (FindParameterById(e.Parameters, id) == null)
@@ -9464,6 +9475,16 @@ internal static partial class ElementBuilder
         return definition;
     }
 
+    [Flags]
+    private enum FamilySymbolValues : byte
+    {
+        None = 0,
+        Doubles = 1,
+        Strings = 2,
+        Integers = 4,
+        ElementIds = 8,
+    }
+
     internal static void PropagateFamilySymbolParameters(RevitFileInfo rvtInfo, ParsingState? state,
         Dictionary<uint, Parameter.DefinitionData> definitions, IReadOnlyDictionary<int, Element> elementsById,
         List<Action<Element>>? edits = null)
@@ -9472,6 +9493,19 @@ internal static partial class ElementBuilder
         var elementIds = CollectFamilyElementIdValues(state, elementsById);
         if (state.FamilySymbolBlockDoubles.Count == 0 && state.FamilySymbolBlockStrings.Count == 0
             && state.FamilySymbolBlockInts.Count == 0 && elementIds.Count == 0) return;
+        // The sources are fixed throughout the pass. Check all four with one lookup
+        // per reference, including when the reference supplies no family values.
+        var available = new Dictionary<uint, FamilySymbolValues>();
+        Mark(state.FamilySymbolBlockDoubles.Keys, FamilySymbolValues.Doubles);
+        Mark(state.FamilySymbolBlockStrings.Keys, FamilySymbolValues.Strings);
+        Mark(state.FamilySymbolBlockInts.Keys, FamilySymbolValues.Integers);
+        Mark(elementIds.Keys, FamilySymbolValues.ElementIds);
+
+        void Mark(IEnumerable<uint> symbols, FamilySymbolValues values)
+        {
+            foreach (uint id in symbols) available[id] = available.GetValueOrDefault(id) | values;
+        }
+
         var doubleSymbols = new List<uint>();
         var stringSymbols = new List<uint>();
         var integerSymbols = new List<uint>();
@@ -9492,28 +9526,25 @@ internal static partial class ElementBuilder
             // Parameter edits leave the type and references unchanged. Read the archived
             // references once, preserving their first occurrence in every matching map.
             uint type = e.TypeId > 0 ? (uint)e.TypeId : 0;
-            if (type != 0 && state.FamilySymbolBlockStrings.ContainsKey(type)) stringSymbols.Add(type);
-            if (type != 0 && state.FamilySymbolBlockInts.ContainsKey(type)) integerSymbols.Add(type);
+            var typeValues = type == 0 ? FamilySymbolValues.None : available.GetValueOrDefault(type);
+            if ((typeValues & FamilySymbolValues.Strings) != 0) stringSymbols.Add(type);
+            if ((typeValues & FamilySymbolValues.Integers) != 0) integerSymbols.Add(type);
             if (e.ReadReferences is { } references)
             {
                 foreach (int id in references)
                 {
                     if (id <= 0 || id == e.Id || (uint)id == type) continue;
                     uint symbol = (uint)id;
-                    bool hasDouble = state.FamilySymbolBlockDoubles.ContainsKey(symbol);
-                    bool hasString = state.FamilySymbolBlockStrings.ContainsKey(symbol);
-                    bool hasInteger = state.FamilySymbolBlockInts.ContainsKey(symbol);
-                    bool hasElementId = elementIds.ContainsKey(symbol);
-                    if (!(hasDouble || hasString || hasInteger || hasElementId) || !seen.Add(symbol)) continue;
-                    if (hasDouble) doubleSymbols.Add(symbol);
-                    if (hasString) stringSymbols.Add(symbol);
-                    if (hasInteger) integerSymbols.Add(symbol);
-                    if (hasElementId) elementIdSymbols.Add(symbol);
+                    if (!available.TryGetValue(symbol, out var kinds) || !seen.Add(symbol)) continue;
+                    if ((kinds & FamilySymbolValues.Doubles) != 0) doubleSymbols.Add(symbol);
+                    if ((kinds & FamilySymbolValues.Strings) != 0) stringSymbols.Add(symbol);
+                    if ((kinds & FamilySymbolValues.Integers) != 0) integerSymbols.Add(symbol);
+                    if ((kinds & FamilySymbolValues.ElementIds) != 0) elementIdSymbols.Add(symbol);
                 }
             }
             // Doubles and element ids fill placeholders, so instance values go first.
-            if (type != 0 && state.FamilySymbolBlockDoubles.ContainsKey(type)) doubleSymbols.Add(type);
-            if (type != 0 && elementIds.ContainsKey(type)) elementIdSymbols.Add(type);
+            if ((typeValues & FamilySymbolValues.Doubles) != 0) doubleSymbols.Add(type);
+            if ((typeValues & FamilySymbolValues.ElementIds) != 0) elementIdSymbols.Add(type);
             return type;
         }
 
@@ -9584,10 +9615,10 @@ internal static partial class ElementBuilder
             {
                 foreach (var (projKey, elemValue) in elementIds[symId])
                 {
-                    var parameters = e.ReadParameters;
-                    for (int index = 0; index < parameters.Count; index++)
+                    int index = -1;
+                    foreach (var existing in e.ReadParameters)
                     {
-                        var existing = parameters[index];
+                        index++;
                         if (existing.Id != projKey) continue;
                         if (existing.Value == null || existing.Value is int iv && (iv == 0 || iv == -1)
                             || existing.Value is string s && (string.IsNullOrEmpty(s) || s == "-1"))
