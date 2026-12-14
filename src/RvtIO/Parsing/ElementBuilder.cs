@@ -3039,15 +3039,27 @@ internal static partial class ElementBuilder
         Action<Element>? archiveParameters = null, NativeTableEffectsScratch? effectsScratch = null)
     {
         if (classByElement == null) return;
-        var byParameter = new Dictionary<int, (int First, int Last, int Matching)>();
-        var domainNames = new Dictionary<(ushort? Class, int? Category), (string Root, string Domain)>();
-        var removeIds = new HashSet<int>();
-        Predicate<Parameter> removeParameter = parameter => removeIds.Contains(parameter.Id);
+        var domains = new NativeTableDomains(classByElement);
         effectsScratch?.Seal();
         foreach (var e in info.Elements)
         {
             effectsScratch?.Restore(e);
             if (e.NativeTableAddedParams is not { Length: > 0 } added) continue;
+            domains.Prune(e, added);
+            e.NativeTableAddedParams = null;
+            archiveParameters?.Invoke(e);
+        }
+    }
+
+    private sealed class NativeTableDomains(IReadOnlyDictionary<uint, ushort> classByElement)
+    {
+        private readonly Dictionary<int, (int First, int Last, int Matching)> byParameter = new();
+        private readonly Dictionary<(ushort? Class, int? Category), (string Root, string Domain)> domainNames = new();
+        private readonly HashSet<int> removeIds = new();
+        private Predicate<Parameter>? removeParameter;
+
+        internal void Prune(Element e, ReadOnlySpan<NativeTableRow> added)
+        {
             var domainKey = (Class: classByElement.TryGetValue((uint)e.Id, out var cls) ? (ushort?)cls : null, Category: e.CategoryId);
             if (!domainNames.TryGetValue(domainKey, out var names))
             {
@@ -3108,9 +3120,7 @@ internal static partial class ElementBuilder
                     parameter.HasNoRevitValue = matching.HasNoRevitValue;
                 }
             }
-            if (removeIds.Count != 0) e.Parameters.RemoveAll(removeParameter);
-            e.NativeTableAddedParams = null;
-            archiveParameters?.Invoke(e);
+            if (removeIds.Count != 0) e.Parameters.RemoveAll(removeParameter ??= parameter => removeIds.Contains(parameter.Id));
         }
     }
 
@@ -4481,6 +4491,11 @@ internal static partial class ElementBuilder
         bool hasZeroDimStyle = Parameter.HasZeroDimensionStyle(info, state);
         // Most elements of a class hold the same cell classes, parameter store ids and list fields: one array serves them all.
         var sharedArrays = new SharedArrays();
+        // With no host edits or zero-ID resolution before the domain check, an
+        // element whose category is final needs no scratch copy of its table edits.
+        var earlyDomains = sceneOnly && deferZeroElementIds && effectsScratch != null
+            && Environment.GetEnvironmentVariable("RVTIO_TRACE_ID") == null
+            ? new NativeTableDomains(state.ElemClassIdx) : null;
         if (state.ArchiveSceneParameters != null || effectsScratch != null)
             ApplyRange(0, info.Elements.Count);
         else if (info.Elements.Count > 0)
@@ -5099,13 +5114,21 @@ internal static partial class ElementBuilder
 
             if (rows.Count > 0)
             {
-                var snapshot = rows.ToArray();
-                for (int i = 0; i < snapshot.Length; i++)
+                var pendingRows = CollectionsMarshal.AsSpan(rows);
+                foreach (ref var row in pendingRows)
                 {
-                    originals.Remove(snapshot[i].ParamId, out var original);
-                    snapshot[i] = snapshot[i] with { Original = original };
+                    originals.Remove(row.ParamId, out var original);
+                    row = row with { Original = original };
                 }
-                e.NativeTableAddedParams = snapshot;
+                // FixCategoryFromClassIdx leaves this category alone, and only
+                // uncategorized instances can inherit one from the type.
+                if (earlyDomains != null && e.Id > 0 && e.CategoryId is int category && category != -1
+                    && (CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) ?? category) == category)
+                {
+                    earlyDomains.Prune(e, pendingRows);
+                    e.NativeTableAddedParams = null;
+                }
+                else e.NativeTableAddedParams = pendingRows.ToArray();
             }
             effectsScratch?.Archive(e);
             state.ArchiveSceneParameters?.Invoke(e);

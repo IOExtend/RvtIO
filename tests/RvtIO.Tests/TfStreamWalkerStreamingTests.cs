@@ -350,6 +350,21 @@ public class TfStreamWalkerStreamingTests
         Assert.All(replayReads, offset => Assert.True(offset >= bytes.LongLength));
         Assert.Equal(Expected(later), replayed);
 
+        // The anchored walk and target scan split these same chunks into different
+        // logical segments. Building both at once must keep the target class order.
+        long bytesBefore = scratch.PartitionBytesRead(bytes.LongLength);
+        TfStreamWalker.WalkLocated(backed, [], (_, _, _, _, _, _) => { }, segTarget: segmentSize);
+        long walkBytes = scratch.PartitionBytesRead(bytes.LongLength) - bytesBefore;
+        var combined = TfStreamWalker.WalkLocated(backed, [], (_, _, _, _, _, _) => { },
+            segTarget: segmentSize, maxIndexedHits: 5);
+        Assert.NotNull(combined);
+        replayed.Clear();
+        combined.Visit(later, (_, cls, id, _) => replayed.Add((id, cls)));
+        Assert.Equal(Expected(later), replayed);
+        Assert.Equal(bytesBefore + 2 * walkBytes, scratch.PartitionBytesRead(bytes.LongLength));
+        Assert.Null(TfStreamWalker.WalkLocated(backed, [], (_, _, _, _, _, _) => { },
+            segTarget: segmentSize, maxIndexedHits: 4));
+
         var fallback = new List<(uint Owner, ushort Class)>();
         Assert.Null(TfStreamWalker.ScanTargetLocations(backed, initial,
             (_, cls, id, _) => fallback.Add((id, cls)), maxIndexedHits: 4, segmentTarget: segmentSize));
@@ -363,6 +378,8 @@ public class TfStreamWalkerStreamingTests
             (_, cls, id, _) => fallback.Add((id, cls)), maxIndexedHits: 5, segmentTarget: segmentSize));
         Assert.Equal(first, fallback);
         Assert.Contains("Could not append the geometry target index", diagnostic.ToString());
+        Assert.Null(TfStreamWalker.WalkLocated(backed, [], (_, _, _, _, _, _) => { },
+            segTarget: segmentSize, maxIndexedHits: 5));
 
         List<(uint Owner, ushort Class)> Expected(HashSet<uint> targets)
         {
@@ -413,6 +430,38 @@ public class TfStreamWalkerStreamingTests
         index.Visit(all, (_, cls, id, _) => replayed.Add((id, cls)));
         Assert.Equal(expected, replayed);
         Assert.Equal(bytes.LongLength + all.Count * 16L, scratch.Length);
+    }
+
+    [Fact]
+    public void WalkIndexesUnanchoredHeadersOnceAcrossItsLookahead()
+    {
+        const int windowEnd = 16 * 1024 * 1024 + 2 * 1_100_000;
+        var bytes = new byte[windowEnd + 512];
+        Write(windowEnd - 64, 101, 0x0346);
+        Write(windowEnd - 13, 102, 0x07D7);
+        Write(windowEnd + 85, 103, 0x07D6);
+        Write(bytes.Length - 16, 104, 0x07D7); // truncated body
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch)) { bytes };
+        var index = TfStreamWalker.WalkLocated(chunks, [], (_, _, _, _, _, _) => { }, maxIndexedHits: 3);
+        Assert.NotNull(index);
+        var found = new List<uint>();
+        index.Visit([101, 102, 103, 104], (size, cls, owner, block) =>
+        {
+            var (data, start) = block.Read();
+            Assert.Equal(owner, BitConverter.ToUInt32(data, start));
+            Assert.Equal(cls, BitConverter.ToUInt16(data, start + 12));
+            Assert.Equal(20u, size);
+            found.Add(owner);
+        });
+        Assert.Equal([102u, 103u, 101u], found);
+
+        void Write(int start, uint owner, ushort marker)
+        {
+            BitConverter.GetBytes(owner).CopyTo(bytes, start);
+            BitConverter.GetBytes(20u).CopyTo(bytes, start + 8);
+            BitConverter.GetBytes(marker).CopyTo(bytes, start + 12);
+        }
     }
 
     [Fact]

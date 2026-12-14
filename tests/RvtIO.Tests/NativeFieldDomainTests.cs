@@ -204,6 +204,63 @@ public class NativeFieldDomainTests
         Assert.Equal("450x200", Value(element, -1006002));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void OnlyFinalSceneCategoriesCanSkipTheNativeEditArchive(bool sceneOnly, bool deferZeroIds)
+    {
+        const int tick = -1006445, inside = -2000150, outside = -2000575;
+        var state = new ParsingState();
+        var created = new Element { Id = 10, CategoryId = outside };
+        var overwritten = new Element { Id = 11, CategoryId = outside, Parameters = [P(tick, StorageType.ElementId, 37)] };
+        var kept = new Element { Id = 12, CategoryId = inside };
+        var info = new RevitFileInfo { Elements = [created, overwritten, kept] };
+        foreach (var element in info.Elements)
+        {
+            uint id = (uint)element.Id;
+            state.ElemClassIdx[id] = 174;
+            state.CurrentFramedCategories[id] = element.CategoryId;
+            var native = state.NativeParams[id] = new TfBlockDeserializer.NativeParams();
+            native.Fields["174:m_centerlineTickMarkStyleId"] = -2;
+        }
+
+        using var stream = new MemoryStream();
+        var effects = new NativeTableEffectsScratch(new PartitionChunks.Backing(stream));
+        ElementBuilder.ApplyNativeParams(info, state, deferZeroElementIds: deferZeroIds, effectsScratch: effects, sceneOnly: sceneOnly);
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(info, state.ElemClassIdx, effectsScratch: effects);
+
+        bool early = sceneOnly && deferZeroIds && Environment.GetEnvironmentVariable("RVTIO_TRACE_ID") == null;
+        Assert.Equal(early, stream.Length == 0);
+        Assert.DoesNotContain(created.Parameters, p => p.Id == tick);
+        Assert.Equal(37, Value(overwritten, tick));
+        Assert.Equal(-2, Value(kept, tick));
+        Assert.All(info.Elements, e => Assert.Null(e.NativeTableAddedParams));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(-1)]
+    [InlineData(-2000575)]
+    public void UnresolvedAndReassignedCategoriesWaitToCheckTheDomain(int? category)
+    {
+        const int tick = -1006445, inside = -2000150;
+        var state = new ParsingState();
+        state.ElemClassIdx[10] = 174;
+        var native = state.NativeParams[10] = new TfBlockDeserializer.NativeParams();
+        native.Fields["174:m_centerlineTickMarkStyleId"] = -2;
+        if (category == -2000575) state.CurrentFramedCategories[10] = inside;
+        var element = new Element { Id = 10, CategoryId = category };
+        var info = new RevitFileInfo { Elements = [element] };
+        using var stream = new MemoryStream();
+        var effects = new NativeTableEffectsScratch(new PartitionChunks.Backing(stream));
+        ElementBuilder.ApplyNativeParams(info, state, deferZeroElementIds: true, effectsScratch: effects, sceneOnly: true);
+        element.CategoryId = inside;
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(info, state.ElemClassIdx, effectsScratch: effects);
+        Assert.True(stream.Length > 0);
+        Assert.Equal(-2, Value(element, tick));
+    }
+
     [Fact]
     public void RepeatedNativePassKeepsFirstSnapshotUntilAnExplicitStoreTakesOver()
     {

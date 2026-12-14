@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using RvtIO.Parsing;
 
 namespace RvtIO.Internal;
@@ -54,6 +55,11 @@ internal record ElementRecord
         _storedBody = stored;
         _body = default;
     }
+    internal ReadOnlySpan<uint> ReferenceIds => _deferredR25Base is int pos
+        ? CollectionsMarshal.AsSpan(_fieldStore!.ReadR25References(this, pos))
+        : _fieldStore != null ? _fieldStore.ReadReferenceIds(_storedFields)
+        : CollectionsMarshal.AsSpan(_fields?.References);
+
     public IReadOnlyList<uint> References
     {
         get => _deferredR25Base is int pos ? _fieldStore!.ReadR25References(this, pos)

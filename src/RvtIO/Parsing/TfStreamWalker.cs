@@ -79,17 +79,19 @@ internal static partial class TfStreamWalker
     }
 
     // A scratch-backed walk reuses its byte array. Use the block location to read data again after the callback.
-    internal static void WalkLocated(IReadOnlyList<byte[]> chunks, HashSet<uint> knownIds, LocatedBlockVisitor visit,
-        RecordVisitor? visitRecord = null, Action<long, long>? progress = null, long segTarget = SegmentTarget)
+    internal static TargetLocationIndex? WalkLocated(IReadOnlyList<byte[]> chunks, HashSet<uint> knownIds, LocatedBlockVisitor visit,
+        RecordVisitor? visitRecord = null, Action<long, long>? progress = null, long segTarget = SegmentTarget,
+        int maxIndexedHits = 0)
     {
         // The carried overlap and two maximum-sized items must fit in a segment.
         if (segTarget <= 3 * MaxBlock) throw new ArgumentOutOfRangeException(nameof(segTarget));
         if (chunks is PartitionChunks { Store: not null } stored)
-            WalkWindows(stored, knownIds, visit, visitRecord, progress, segTarget, reuseWindow: true);
-        else
-            WalkResident(chunks, knownIds, (data, start, size, cls, eid) =>
-                visit(data, start, size, cls, eid, new(data, start, checked((int)size + 16), null)),
-                visitRecord, progress, segTarget);
+            return WalkWindows(stored, knownIds, visit, visitRecord, progress, segTarget, reuseWindow: true,
+                maxIndexedHits: maxIndexedHits);
+        WalkResident(chunks, knownIds, (data, start, size, cls, eid) =>
+            visit(data, start, size, cls, eid, new(data, start, checked((int)size + 16), null)),
+            visitRecord, progress, segTarget);
+        return null;
     }
 
     private static void WalkResident(IReadOnlyList<byte[]> chunks, HashSet<uint> knownIds, BlockVisitor visit,

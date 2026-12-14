@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 using RvtIO.Parsing;
 
@@ -14,7 +16,7 @@ internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
     private Slice last;
     private ElementRecord.ParsedFields? lastFields;
     private ElementRecord? lastR25Record;
-    private IReadOnlyList<uint> lastR25References = [];
+    private List<uint> lastR25References = [];
 
     internal sealed class Page
     {
@@ -59,7 +61,7 @@ internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
     }
 
     // Keep just the last result for consecutive Count and enumeration on the same record.
-    internal IReadOnlyList<uint> ReadR25References(ElementRecord record, int elemBasePos)
+    internal List<uint> ReadR25References(ElementRecord record, int elemBasePos)
     {
         lock (readLock)
         {
@@ -68,6 +70,23 @@ internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
             lastR25Record = record;
             return lastR25References;
         }
+    }
+
+    // A pass over the record graph needs only the leading reference list. Read
+    // neighbouring records from the same immutable page without restoring all
+    // their parameter entries. A span keeps its array alive even after eviction.
+    internal ReadOnlySpan<uint> ReadReferenceIds(Slice slice)
+    {
+        if (!BitConverter.IsLittleEndian || slice.Page.Chunk is not { } page
+            || !PartitionChunks.Backing.IsCacheable(page.Length))
+            return CollectionsMarshal.AsSpan(Read(slice).References);
+
+        var bytes = backing.Read(page).AsSpan(slice.Start, slice.Length);
+        int count = BinaryPrimitives.ReadInt32LittleEndian(bytes);
+        // Reference, parameter, writable-ID and entry counts are always present.
+        if (count < 0 || 4 * sizeof(int) + (long)count * sizeof(uint) > bytes.Length)
+            throw new InvalidDataException("Invalid reference count in archived element fields.");
+        return MemoryMarshal.Cast<byte, uint>(bytes.Slice(sizeof(int), count * sizeof(uint)));
     }
 
     internal ElementRecord.ParsedFields Read(Slice slice)

@@ -3973,15 +3973,21 @@ public partial class RvtFileReader
         Action<long, long>? reportPosition = progress is null ? null
             : (completed, total) => progress.Report(new("parameter-stream", completed, total));
         void VisitResident(byte[] seg, int bs, uint ds, ushort cls, uint id) => VisitBlock(seg, bs, ds, cls, id, null);
+        bool indexDuringWalk = OperatingSystem.IsBrowser() && paged && state.RecordsNotReferredTo is { Count: > 0 }
+            && dumpGrepEids.Count == 0 && !GRepParserV2.IsDecodeTracingEnabled();
+        TfStreamWalker.TargetLocationIndex? targetLocations = null;
         if (paged)
-            TfStreamWalker.WalkLocated(state.Chunks, state.AllKnownIds,
-                (seg, bs, ds, cls, id, block) => VisitBlock(seg, bs, ds, cls, id, block), VisitRecord, reportPosition);
+            targetLocations = TfStreamWalker.WalkLocated(state.Chunks, state.AllKnownIds,
+                (seg, bs, ds, cls, id, block) => VisitBlock(seg, bs, ds, cls, id, block), VisitRecord, reportPosition,
+                maxIndexedHits: indexDuringWalk ? TfStreamWalker.MaxScratchTargetLocations : 0);
         else if (dumpGrepEids.Count == 0 && !TfBlockDeserializer.CaptureAllFields)
             TfStreamWalker.WalkBounded(state.Chunks, state.AllKnownIds,
                 VisitResident, VisitRecord, segmentSources, windowSize: reportPosition == null ? 64 * 1024 * 1024 : 8 * 1024 * 1024,
                 progress: reportPosition);
         else
             TfStreamWalker.Walk(state.Chunks, state.AllKnownIds, VisitResident, VisitRecord, reportPosition, sources: segmentSources);
+        if (indexDuringWalk && progress != null)
+            Console.WriteLine($"IOExtend geometry target index: {targetLocations?.Count ?? 0} cached locations during walk");
         long drainStart = traceParameters ? Environment.TickCount64 : 0;
         nativeBlocks.Flush();
         if (traceParameters)
@@ -4272,13 +4278,14 @@ public partial class RvtFileReader
         // Referenced-but-recordless ids too: sketch-profile lines are often known ONLY via
         // their owner's reference list.
         foreach (var (owner, rec) in state.Records)
-            if (rec.References != null && notReferredTo?.Contains(owner) != true)
-                foreach (var r in rec.References)
+            if (notReferredTo?.Contains(owner) != true)
+                foreach (var r in rec.ReferenceIds)
                     if (r > 0 && !state.GrepBlocks.ContainsKey((uint)r)) missingIds.Add((uint)r);
         if (notReferredTo != null) missingIds.ExceptWith(notReferredTo);
-        TfStreamWalker.TargetLocationIndex? targetLocations = null;
         int cachedTargetScans = 0;
-        bool cacheTargetLocations = OperatingSystem.IsBrowser() && paged && notReferredTo is { Count: > 0 };
+        // New family-document roots can enable indexing after the walk. Do not
+        // repeat an attempt that has already exhausted the scratch allowance.
+        bool cacheTargetLocations = !indexDuringWalk && OperatingSystem.IsBrowser() && paged && notReferredTo is { Count: > 0 };
         ScanForMissing(missingIds, reportScan: true);
         // The scan counts the blocks of a room it meets: an id is a target of one scan only.
         var scanned = missingIds;
@@ -4323,7 +4330,7 @@ public partial class RvtFileReader
         targetLocations = null;
         state.CollectedGReps = null;
         progress?.Report(new("recover-geometry", ++completedRecoveryPasses, recoveryPasses));
-        ReadOwnWallPlanarBodies(state, wallGReps, recoveryProgress, recoveryQueue != null);
+        ReadOwnWallPlanarBodies(state, wallGReps, recoveryProgress, recoveryQueue != null, advanceNames);
         progress?.Report(new("recover-geometry", ++completedRecoveryPasses, recoveryPasses));
 
         void ScanForMissing(HashSet<uint> missingIds, bool reportScan = false)
@@ -5602,10 +5609,11 @@ public partial class RvtFileReader
             foreach (var (eid, rec) in state.Records)
             {
                 if (state.ElemBipDoubles.ContainsKey(eid)) continue;
-                if (rec.References.Count == 0) continue;
+                var references = rec.ReferenceIds;
+                if (references.IsEmpty) continue;
                 Dictionary<int, double>? inherited = null;
                 bool ownsMap = false;
-                foreach (var refId in rec.References)
+                foreach (var refId in references)
                 {
                     if (refId == eid) continue;
                     if (!state.ElemBipDoubles.TryGetValue(refId, out var refDbls)) continue;

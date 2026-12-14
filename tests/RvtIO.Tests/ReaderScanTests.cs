@@ -465,7 +465,16 @@ public class ReaderScanTests
     [InlineData(3, 1, false)]
     [InlineData(3, 16, true)]
     [InlineData(21, -1, false)]
-    public void GeometryWaitAndNameWorkersShareOneOrderedScan(int prefix, int corrupt, bool namesOnly)
+    public void GeometryWaitAndNameWorkersShareOneOrderedScan(int prefix, int corrupt, bool namesOnly) =>
+        VerifyOrderedScan(prefix, 0, corrupt, namesOnly);
+
+    [Theory]
+    [InlineData(3, 4, 1, true)]
+    [InlineData(21, 4, -1, false)]
+    public void WallWorkersContinueAnOrderedNameScan(int prefix, int walls, int corrupt, bool namesOnly) =>
+        VerifyOrderedScan(prefix, walls, corrupt, namesOnly);
+
+    private static void VerifyOrderedScan(int prefix, int walls, int corrupt, bool namesOnly)
     {
         using var scratch = new MemoryStream();
         var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
@@ -505,6 +514,15 @@ public class ReaderScanTests
         }
         Assert.True(workers.Disposed);
         Assert.Equal(prefix, scan.Completed);
+        if (walls > 0)
+        {
+            var wallWorkers = new PendingReplies(walls);
+            using (var queue = new BrowserPendingGeometry.RecoveryQueue(wallWorkers, scan.Advance))
+                Assert.Equal(8, Assert.Single(queue.CollectBuffered(8).ToArray()));
+            Assert.True(wallWorkers.Disposed);
+            prefix = Math.Min(prefix + walls, chunks.Count);
+            Assert.Equal(prefix, scan.Completed);
+        }
         var names = new CaptionQueue(new(ids, namesOnly, captions), corrupt);
         scan.Finish(names, null);
 

@@ -43,6 +43,66 @@ public class ElementRecordFieldStoreTests
     }
 
     [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    [InlineData(int.MaxValue)]
+    public void ReferenceScanRejectsCountsThatOverlapTheRemainingFields(int count)
+    {
+        if (!BitConverter.IsLittleEndian) return;
+        using var scratch = new MemoryStream();
+        var store = new ElementRecordFieldStore(new PartitionChunks.Backing(scratch));
+        var record = new ElementRecord { References = [] };
+        record.ArchiveFields(store);
+        store.Seal();
+        scratch.Position = 0;
+        scratch.Write(BitConverter.GetBytes(count));
+
+        Assert.Throws<InvalidDataException>(() => record.ReferenceIds.ToArray());
+    }
+
+    [Fact]
+    public void ReferenceScanSharesSealedPagesWithoutDependingOnTheLastRead()
+    {
+        using var scratch = new MeasuredScratch();
+        var store = new ElementRecordFieldStore(new PartitionChunks.Backing(scratch));
+        var a = new ElementRecord();
+        var b = new ElementRecord();
+        Assert.True(a.ReferenceIds.IsEmpty);
+        uint[] references = [5, 0, 5, uint.MaxValue];
+        a.EditFields().References.AddRange(references);
+        a.EditFields().BipParams.Add(new(-1, "Марка", 3, 4));
+        b.EditFields().WritableParamIds.Add(3);
+        Assert.Equal(references, a.ReferenceIds.ToArray());
+        a.ArchiveFields(store);
+        b.ArchiveFields(store);
+        Assert.Equal(references, a.ReferenceIds.ToArray());
+        Assert.Equal(0, scratch.BytesRead);
+        store.Seal();
+
+        var ids = a.ReferenceIds;
+        long read = scratch.BytesRead;
+        Assert.True(b.ReferenceIds.IsEmpty);
+        Assert.True(b.IsWritable(3));
+        if (BitConverter.IsLittleEndian)
+        {
+            Assert.Equal(scratch.Length, read);
+            Assert.Equal(read, scratch.BytesRead);
+        }
+        Assert.Equal("Марка", Assert.Single(a.BipParams).BipName);
+
+        for (uint i = 0; i < 20; i++)
+        {
+            var other = new ElementRecord { References = [i] };
+            other.ArchiveFields(store);
+            store.Seal();
+            Assert.Equal(i, other.ReferenceIds[0]);
+        }
+        Assert.Equal(references, ids.ToArray());
+        Assert.Equal(references, a.ReferenceIds.ToArray());
+        Assert.Equal(references, a.References);
+    }
+
+    [Theory]
     [InlineData(false, false, true)]
     [InlineData(false, true, false)]
     [InlineData(true, false, false)]
@@ -101,6 +161,7 @@ public class ElementRecordFieldStoreTests
 
         uint[] expected = [100003, 100004, 100005, 100006, 100001, 100007];
         Assert.Equal(expected, a.References);
+        Assert.Equal(expected, a.ReferenceIds.ToArray());
         int read = scratch.BytesRead;
         if (deferred) Assert.Equal(first.Length, read);
         Assert.Equal(expected, a.References);

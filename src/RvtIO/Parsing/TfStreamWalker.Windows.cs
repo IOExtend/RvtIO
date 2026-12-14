@@ -10,10 +10,16 @@ internal static partial class TfStreamWalker
 
     internal delegate void LocatedTargetVisitor(uint size, ushort classId, uint owner, PartitionChunks.Block block);
 
-    private static void WalkWindows(PartitionChunks chunks, HashSet<uint> knownIds, LocatedBlockVisitor visit,
-        RecordVisitor? visitRecord, Action<long, long>? progress, long segmentTarget, bool reuseWindow = false)
+    private static TargetLocationIndex? WalkWindows(PartitionChunks chunks, HashSet<uint> knownIds, LocatedBlockVisitor visit,
+        RecordVisitor? visitRecord, Action<long, long>? progress, long segmentTarget, bool reuseWindow = false,
+        int maxIndexedHits = 0)
     {
         var source = new PartitionChunks.WindowSource(chunks);
+        // The marker search has a larger overlap and a different class order than the anchored walk.
+        // Share the bytes, but advance its own logical segments and publish only a complete index.
+        using var segments = maxIndexedHits > 0 ? source.Segments(segmentTarget, MaxTargetBlock).GetEnumerator() : null;
+        var index = segments?.MoveNext() == true ? new TargetLocationIndex(source, chunks.Store!, maxIndexedHits) : null;
+        long indexed = 0;
         byte[]? fullWindow = null;
         progress?.Invoke(0, source.Length);
         foreach (var (start, length, limit) in source.Segments(segmentTarget, MaxBlock))
@@ -31,6 +37,8 @@ internal static partial class TfStreamWalker
                     ? (fullWindow ??= new byte[FullWalkWindow])
                     : new byte[count];
                 source.Read(windowStart, bytes);
+                if (index != null && !index.TryAppendWindow(bytes, windowStart, segments!, ref indexed))
+                    index = null;
                 Action<int>? report = progress == null ? null : offset => progress(windowStart + offset, source.Length);
                 position = from + WalkWindow(bytes, bytes.Length, position - from, stop - from, ref aligned, knownIds,
                     (data, offset, size, cls, eid) => visit(data, offset, size, cls, eid,
@@ -39,6 +47,7 @@ internal static partial class TfStreamWalker
             }
         }
         if (source.Length > 0) progress?.Invoke(source.Length, source.Length);
+        return indexed == source.Length ? index : null;
     }
 
     private static void ScanWindows(PartitionChunks chunks, HashSet<uint> targetIds, LocatedBlockVisitor visit,
@@ -66,35 +75,75 @@ internal static partial class TfStreamWalker
 
         internal int Count { get; private set; }
 
+        internal bool TryAppendWindow(byte[] bytes, long windowStart,
+            IEnumerator<(long Start, int Length, int Limit)> segments, ref long indexed)
+        {
+            // Leave an incomplete header to the next overlapping window. A gap requires
+            // the ordinary search, even if no marker has been found so far.
+            if (indexed < windowStart) return false;
+            long end = windowStart + bytes.Length;
+            if (end < source.Length) end -= TargetHeaderSize;
+            while (indexed < end)
+            {
+                var (start, length, scanLimit) = segments.Current;
+                long stop = Math.Min(end, start + scanLimit);
+                bool complete = true;
+                if (indexed < stop)
+                {
+                    int available = (int)Math.Min(int.MaxValue, start + length - windowStart);
+                    ScanWindow(bytes, bytes.Length, available, (int)(indexed - windowStart), (int)(stop - windowStart),
+                        null, MaxTargetBlock, null, (_, offset, size, cls, owner) =>
+                        {
+                            if (complete) complete = TryAdd(new(windowStart + offset, size, owner), TargetGroup(cls));
+                        });
+                    if (!complete) return false;
+                    indexed = stop;
+                }
+                if (indexed == start + scanLimit)
+                {
+                    if (!TryFinishSegment()) return false;
+                    if (!segments.MoveNext()) return indexed == source.Length;
+                }
+            }
+            return true;
+        }
+
         internal bool TryScanSegment(byte[] bytes, long start, int length, int scanEnd, HashSet<uint> targets,
             LocatedTargetVisitor visit)
         {
             bool complete = true;
             ScanLocationWindows(source, bytes, start, length, scanEnd, null, () => complete, (hit, group) =>
             {
-                if (!complete) return;
-                if (Count == limit)
-                {
-                    DiagnosticSink.WriteLine("Geometry target index exceeded its scratch limit. Resuming ordinary searches.");
-                    complete = false;
-                    return;
-                }
-                Count++;
-                pending[group].Add(hit);
-                if (pending[group].Count == LocationsPerPage) complete = TryFlush(group);
+                if (complete) complete = TryAdd(hit, group);
             });
-            if (!complete) return false;
+            int firstPage = orderedPages.Count;
+            if (!complete || !TryFinishSegment()) return false;
+            VisitPages(firstPage, targets, visit);
+            return true;
+        }
 
+        private bool TryAdd(TargetLocation hit, int group)
+        {
+            if (Count == limit)
+            {
+                DiagnosticSink.WriteLine("Geometry target index exceeded its scratch limit. Resuming ordinary searches.");
+                return false;
+            }
+            Count++;
+            pending[group].Add(hit);
+            return pending[group].Count < LocationsPerPage || TryFlush(group);
+        }
+
+        private bool TryFinishSegment()
+        {
             // Within each segment visit the marker classes in priority order, then by source offset.
             // No callback runs until every page of this segment is available.
-            int firstPage = orderedPages.Count;
             for (int group = 0; group < pending.Length; group++)
             {
                 if (!TryFlush(group)) return false;
                 orderedPages.AddRange(segmentPages[group]);
                 segmentPages[group].Clear();
             }
-            VisitPages(firstPage, targets, visit);
             return true;
         }
 
@@ -176,6 +225,8 @@ internal static partial class TfStreamWalker
         return index;
     }
 
+    private static int TargetGroup(ushort cls) => cls == 0x07D7 ? 0 : cls == 0x07D6 ? 1 : 2;
+
     private static void ScanLocationWindows(PartitionChunks.WindowSource source, byte[] bytes, long start, int length,
         int limit, HashSet<uint>? targets, Func<bool> continueScan, Action<TargetLocation, int> record)
     {
@@ -188,8 +239,7 @@ internal static partial class TfStreamWalker
             int windowLength = end - position;
             source.Read(windowStart, bytes.AsSpan(0, windowLength));
             ScanWindow(bytes, windowLength, length - position, 0, stop - position, null, MaxTargetBlock,
-                targets, (_, offset, size, cls, owner) => record(new(windowStart + offset, size, owner),
-                    cls == 0x07D7 ? 0 : cls == 0x07D6 ? 1 : 2));
+                targets, (_, offset, size, cls, owner) => record(new(windowStart + offset, size, owner), TargetGroup(cls)));
             position = stop;
         }
     }
