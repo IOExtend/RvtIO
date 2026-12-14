@@ -57,14 +57,22 @@ internal static partial class ElementBuilder
                 direct = single;
                 if (WholePlacementFacts(single.Faces, instance.Transform, grep.BoundingBox) is { } facts)
                 {
-                    var topology = TransformGeometry(single, instance.Transform, areaOnly: false,
-                        omitUnassignedNodes: true, corners: null, topologyOnly: true)!;
-                    AppendPlacedGeometry(elem.Geometry, topology, ref lastNode, instance.NodeOrder);
-                    elem.Geometry.ExactMappedInstances =
-                        [new GeoInstance { SymbolId = instance.SymbolElemId, Transform = state.Placements.Share(instance.Transform) }];
+                    AppendWholePlacement(elem.Geometry, single, instance, state);
                     LeavePlacedFacesToDemand(elem, owner, grep, state, transformOnly: true, known: facts);
                     return;
                 }
+            }
+            // A whole direct symbol already has its polygons in the archive. Keep only
+            // the placed topology and the facts needed before a page is read.
+            if (directSymbol != null && ownFaceCount == 0 && grep.Instances.Count == 1
+                && WholePlacementFacts(directSymbol.Local.Faces, instance.Transform, grep.BoundingBox,
+                    out bool untaken, out bool bypass) is { } whole
+                && GeometryFaceStore.PlacedFaces(directSymbol.Stored, whole.Count, instance,
+                    bypass ? null : grep.BoundingBox) is { } pages)
+            {
+                AppendWholePlacement(elem.Geometry, directSymbol.Local, instance, state);
+                elem.Geometry.ArchiveWholePlacement(pages, whole, untaken);
+                return;
             }
             var placed = direct is { Faces.Count: > 0 } local
                 ? TransformGeometry(local, instance.Transform, areaOnly: false, omitUnassignedNodes: true,
@@ -102,6 +110,15 @@ internal static partial class ElementBuilder
             elem.Geometry.ExactMappedInstances = expandedTopLevel;
         if (directSymbol != null && ownFaceCount == 0 && grep.Instances.Count == 1 && !elem.Geometry.PlacedSymbolClipped)
             GeometryFaceStore.ArchivePlacement(elem.Geometry, directSymbol.Stored, grep.Instances[0], clipBounds);
+    }
+
+    private static void AppendWholePlacement(GeometryData target, GeometryData symbol, GRepInstance instance, ParsingState state)
+    {
+        var topology = TransformGeometry(symbol, instance.Transform, areaOnly: false,
+            omitUnassignedNodes: true, corners: null, topologyOnly: true)!;
+        AppendPlacedGeometry(target, topology, instance.NodeOrder);
+        target.ExactMappedInstances =
+            [new GeoInstance { SymbolId = instance.SymbolElemId, Transform = state.Placements.Share(instance.Transform) }];
     }
 
     /// <summary>With <see cref="RvtReaderOptions.PlacedFacesOnDemand"/>: an element whose geometry is exactly its symbols placed,
@@ -654,13 +671,18 @@ internal static partial class ElementBuilder
     // Only defer the entire list if each outer ring survives untouched and the rings
     // are all distinct in world coordinates. The same local corners can coincide
     // after rounding the placement, even under an orthogonal transform.
-    internal static GeometryData.FaceFacts? WholePlacementFacts(List<GeoFace> faces, double[] t, double[]? bounds)
+    internal static GeometryData.FaceFacts? WholePlacementFacts(List<GeoFace> faces, double[] t, double[]? bounds) =>
+        WholePlacementFacts(faces, t, bounds, out _, out _);
+
+    private static GeometryData.FaceFacts? WholePlacementFacts(List<GeoFace> faces, double[] t, double[]? bounds,
+        out bool untaken, out bool bypass)
     {
+        untaken = bypass = false;
         if (faces.Count < 3 || !IsRigidPlacement(t)) return null;
         if (bounds != null && (bounds.Length != 6 || bounds.Any(value => !double.IsFinite(value))
             || bounds[0] > bounds[3] || bounds[1] > bounds[4] || bounds[2] > bounds[5])) return null;
 
-        bool outside = false, bypass = false, faceOutside = false;
+        bool outside = false, faceOutside = false;
         bool TryMap(double[] p, out (double X, double Y, double Z) mapped)
         {
             mapped = default;
@@ -711,6 +733,7 @@ internal static partial class ElementBuilder
                 if (face.InnerVertices is { Count: > 0 }) bypass = true;
             }
             taken |= face.GeometryNode > 0;
+            untaken |= face.GeometryNode < 0;
         }
         if (outside && !bypass) return null;
         // TransformGeometry does not copy GInfoFlags into a placed polygon.

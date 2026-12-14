@@ -177,6 +177,15 @@ namespace RvtIO.Model
             _faces = [];
         }
 
+        // Every face of a whole placement has an outer boundary and retains its source slot.
+        internal void ArchiveWholePlacement(IReadOnlyList<GeoFace> pages, FaceFacts facts, bool untaken)
+        {
+            if (storedFaces != null || FacesOnDemand != null || _faces.Count != 0 || pages.Count != facts.Count)
+                throw new InvalidOperationException("Invalid face list for an archived placement.");
+            storedFaces = pages;
+            storedFaceFacts = (facts.Count, facts.AnyTakenNode, untaken, facts.OnlyUnfilled);
+        }
+
         private static bool HasOuterBoundary(GeoFace face) => face.OuterVertices is { Count: >= 3 };
 
         /// <summary>Classifier-only faces: no boundary and no rendered geometry.</summary>

@@ -1078,19 +1078,23 @@ public class ElementBuilderGeometryTests
     [InlineData(true)]
     public void DirectScenePlacementsShareOnlyTheStoredSymbolPages(bool compact)
     {
-        using var scratch = new MemoryStream();
+        using var scratch = new PlacementReadStream();
         var store = new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact);
         var state = new ParsingState
         {
             WideSchema = new FileSchema(new SchemaDocument()),
             ReadSourceSceneGeometry = true, KeepExportProvenance = false,
         };
-        var source = TriangleAt(0);
+        var source = MeasuredTriangleAt(0, volume: 5);
         source.IsOpenSurface = true;
+        source.ViewFacingLines = [ProjectedLine(1)];
+        source.Solids = [new GRepSolid { IsClosed = true, FaceIndices = [599, 2, 1, 0] }];
         source.Faces[0].Surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 1);
         source.Faces[0].SourceFace = 7;
         source.Faces[0].NodeOrder = 3;
         for (int i = 1; i < 600; i++) source.Faces.Add(TriangleAt(i).Faces[0]);
+        source.Faces[^1].GeometryNode = -2;
+        foreach (var face in source.Faces) face.GInfoFlags = 0;
         // A hole outside the box prevents the whole instance being clipped,
         // including the first page which has no holes of its own.
         source.Faces[^1].InnerVertices = [[[599, 1, 0], [600, 1, 0], [600, 2, 0]]];
@@ -1110,12 +1114,34 @@ public class ElementBuilderGeometryTests
 
         Assert.True(symbolBytes > 64 * 1024);
         Assert.Equal(symbolBytes, scratch.Length);
+        Assert.True(elements[2].Geometry!.HasOnlyUnfilledFaces);
+        foreach (var element in elements.Take(2))
+        {
+            var body = element.Geometry!;
+            Assert.Equal(600, body.BoundaryFaceCount);
+            Assert.True(body.HasTakenFaceNode);
+            Assert.True(body.HasUntakenFaceNode);
+            Assert.False(body.HasOnlyUnfilledFaces);
+            Assert.False(body.PlacedSymbolClipped);
+            Assert.Equal(3, Assert.Single(body.ExactMappedInstances!).SymbolId);
+            Assert.Equal(1, body.MeshNodeCount);
+            Assert.Equal(5, Assert.Single(body.NodeMeasures!).Volume);
+            var solid = Assert.Single(body.BrepSolids!);
+            Assert.True(solid.IsClosed);
+            Assert.Equal([599, 2, 1, 0], solid.FaceIndices);
+            Assert.Equal(element.Id * 10 + 1, Assert.Single(body.ViewFacingLines!).Start[0]);
+        }
+        Assert.Equal(0, scratch.BytesRead);
         blocks[1].Instances[0].Transform[9] = -1;
         blocks[2].BoundingBox![3] = 20;
         var first = elements[0].Geometry!.ReadFaces;
         var second = elements[1].Geometry!.ReadFaces;
         Assert.Equal(600, first.Count);
         Assert.Equal(7, first[0].QuadratureArea);
+        Assert.True(scratch.BytesRead > 0);
+        Assert.Equal(1, first[0].GeometryNode);
+        Assert.Equal(-2, second[^1].GeometryNode);
+        Assert.Null(first[0].GInfoFlags);
         Assert.Equal(7u, first[0].MeshMarker);
         Assert.Equal(GRepParserV2.NestOrderKey(4, 3), first[0].NodeOrder);
         var normal = source.Faces[0].Surface!.NormalAt([0, 1, 0]);
@@ -1179,6 +1205,7 @@ public class ElementBuilderGeometryTests
         var symbol = TriangleAt(0);
         symbol.PreserveSourceFaceIdentity = true;
         symbol.Faces.Add(TriangleAt(0).Faces[0]);
+        symbol.Faces.Add(TriangleAt(2).Faces[0]);
         state.GrepBlocks[1] = symbol;
         state.GrepBlocks[2] = Placement(1, 8);
         long symbolBytes = 0;
@@ -1189,8 +1216,8 @@ public class ElementBuilderGeometryTests
         });
 
         Assert.True(scratch.Length > symbolBytes);
-        Assert.Equal(2, elements[0].Geometry!.ReadFaces.Count);
-        Assert.Equal(8, Assert.Single(elements[1].Geometry!.ReadFaces).OuterVertices![0][0]);
+        Assert.Equal(3, elements[0].Geometry!.ReadFaces.Count);
+        Assert.Equal([8d, 10d], elements[1].Geometry!.ReadFaces.Select(face => face.OuterVertices![0][0]));
     }
 
     [Fact]

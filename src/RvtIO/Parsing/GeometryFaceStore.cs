@@ -70,9 +70,15 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
     // every face still occupies its source slot, even across page boundaries.
     internal static void ArchivePlacement(GeometryData body, IReadOnlyList<GeoFace> source, GRepInstance instance, double[]? bounds)
     {
-        if (source is not FaceList { CanPlace: true } pages || pages.Count != body.Faces.Count) return;
-        var placement = new Placement((double[])instance.Transform.Clone(), instance.NodeOrder, (double[]?)bounds?.Clone());
-        body.ArchiveFaces(_ => pages.Place(placement));
+        if (PlacedFaces(source, body.Faces.Count, instance, bounds) is { } placed)
+            body.ArchiveFaces(_ => placed);
+    }
+
+    internal static IReadOnlyList<GeoFace>? PlacedFaces(IReadOnlyList<GeoFace> source, int count,
+        GRepInstance instance, double[]? bounds)
+    {
+        if (source is not FaceList { CanPlace: true } pages || pages.Count != count) return null;
+        return pages.Place(new Placement((double[])instance.Transform.Clone(), instance.NodeOrder, (double[]?)bounds?.Clone()));
     }
 
     private sealed record Placement(double[] Transform, long Order, double[]? Bounds)
