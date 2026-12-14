@@ -53,6 +53,30 @@ public class FaceCornerKeyTests
         Assert.NotEqual(key, ElementBuilder.FaceCornerKey(ring));
     }
 
+    [Fact]
+    public void Distinct_rings_with_colliding_corner_hashes_keep_their_own_faces()
+    {
+        // Equal high and low halves give the same Int64 hash as zero.
+        const double far = 4294967297L / 1e4;
+        Assert.Equal(Q(0).GetHashCode(), Q(far).GetHashCode());
+        static GRepFace Ring(double x, bool reverse = false)
+        {
+            List<double[]> vertices = [[x, 0, 0], [2, 0, 0], [1, 1, 0]];
+            if (reverse) vertices.Reverse();
+            return new() { XVector = [0, 0, 1], Vertices = vertices };
+        }
+
+        var block = new GRepData
+        {
+            Faces = [Ring(0), Ring(far), Ring(0.00005, true), Ring(far, true), Ring(0.000051), Ring(-1)],
+            Solids = [new GRepSolid { IsClosed = true, FaceIndices = [3, 2, 4, 0, 1, 5] }],
+        };
+
+        var geometry = Assert.IsType<RvtIO.Model.GeometryData>(ElementBuilder.BuildGeometryData(block));
+        Assert.Equal(4, geometry.Faces.Count);
+        Assert.Equal(new[] { 1, 0, 2, 3 }, Assert.Single(geometry.BrepSolids!).FaceIndices);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

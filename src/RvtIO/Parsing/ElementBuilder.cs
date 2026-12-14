@@ -1320,15 +1320,38 @@ internal static partial class ElementBuilder
             X != other.X ? X.CompareTo(other.X) : Y != other.Y ? Y.CompareTo(other.Y) : Z.CompareTo(other.Z);
     }
 
+    private static QuantizedCorner Quantize(double[] p) =>
+        new((long)Math.Round(p[0] * 1e4), (long)Math.Round(p[1] * 1e4), (long)Math.Round(p[2] * 1e4));
+
+    private sealed class FaceCornerComparer : IEqualityComparer<List<double[]>>
+    {
+        internal static readonly FaceCornerComparer Instance = new();
+
+        public int GetHashCode(List<double[]> ring)
+        {
+            // Addition ignores order while still counting each occurrence of a corner.
+            int hash = ring.Count;
+            foreach (var p in ring)
+            {
+                var q = Quantize(p);
+                hash = unchecked(hash + HashCode.Combine(q.X, q.Y, q.Z));
+            }
+            return hash;
+        }
+
+        public bool Equals(List<double[]>? x, List<double[]>? y)
+        {
+            if (ReferenceEquals(x, y)) return true;
+            if (x == null || y == null || x.Count != y.Count) return false;
+            return FaceCornerKey(x) == FaceCornerKey(y);
+        }
+    }
+
     /// <summary>Ordinal key of the quantized corner multiset.</summary>
     internal static string FaceCornerKey(List<double[]> cs, bool base64 = false)
     {
         Span<QuantizedCorner> corners = cs.Count <= 32 ? stackalloc QuantizedCorner[cs.Count] : new QuantizedCorner[cs.Count];
-        for (int i = 0; i < corners.Length; i++)
-        {
-            var p = cs[i];
-            corners[i] = new((long)Math.Round(p[0] * 1e4), (long)Math.Round(p[1] * 1e4), (long)Math.Round(p[2] * 1e4));
-        }
+        for (int i = 0; i < corners.Length; i++) corners[i] = Quantize(cs[i]);
         // not Span.Sort: see Ordering
         Ordering.Ascending(corners);
         return base64 ? Convert.ToBase64String(MemoryMarshal.AsBytes(corners))
@@ -1474,8 +1497,21 @@ internal static partial class ElementBuilder
         // The GRep scan can surface the same face multiple times (multiple representation groups /
         // rescans) under different plane parameterizations. Deduplicate by the face's canonical 3D
         // corners: same 4 corner positions = same face.
-        Dictionary<string, int>? seenFaces = null;
+        // Rings stay unchanged during this loop. Only matching hashes need a sorted key.
+        Dictionary<List<double[]>, int>? seenFaces = null;
         Dictionary<string, int>? seenFacesWithOpenings = null;
+        ref int FaceIndex(List<double[]> ring, List<List<double[]>>? openings, out bool exists)
+        {
+            if (openings is not { Count: > 0 })
+                return ref CollectionsMarshal.GetValueRefOrAddDefault(
+                    seenFaces ??= new(FaceCornerComparer.Instance), ring, out exists);
+
+            // A compound key needs separators outside the ring alphabet.
+            var key = FaceCornerKey(ring, base64: true) + "#" + string.Join("|",
+                openings.Select(hole => FaceCornerKey(hole, base64: true)).Order(StringComparer.Ordinal));
+            return ref CollectionsMarshal.GetValueRefOrAddDefault(seenFacesWithOpenings ??= new(), key, out exists);
+        }
+
         var solids = grep.Solids;
         int[]? grepFaceToGeoFace = null;
         void RecordDuplicate(int source, int target)
@@ -1517,21 +1553,7 @@ internal static partial class ElementBuilder
                 // their corner key, and its key always has four corners and no openings.
                 if (!preserveSourceFaces || (grepFaceIndex < lastEnvelope && poly.Count == 4 && openings is not { Count: > 0 }))
                 {
-                    Dictionary<string, int> facesByKey;
-                    string key;
-                    if (openings is { Count: > 0 })
-                    {
-                        // A compound key needs separators outside the ring alphabet.
-                        facesByKey = seenFacesWithOpenings ??= new();
-                        key = FaceCornerKey(poly, base64: true) + "#" + string.Join("|",
-                            openings.Select(ring => FaceCornerKey(ring, base64: true)).Order(StringComparer.Ordinal));
-                    }
-                    else
-                    {
-                        facesByKey = seenFaces ??= new();
-                        key = FaceCornerKey(poly);
-                    }
-                    ref int index = ref CollectionsMarshal.GetValueRefOrAddDefault(facesByKey, key, out bool exists);
+                    ref int index = ref FaceIndex(poly, openings, out bool exists);
                     if (!preserveSourceFaces && exists)
                     {
                         RecordDuplicate(grepFaceIndex, index);
@@ -1582,8 +1604,7 @@ internal static partial class ElementBuilder
             if (fp.Envelope is { Length: 4 } envK)
             {
                 corners = EnvelopeToCorners(envK, fp.Origin, fp.XVector, fp.YVector);
-                var ck = FaceCornerKey(corners);
-                ref int index = ref CollectionsMarshal.GetValueRefOrAddDefault(seenFaces ??= new(), ck, out bool exists);
+                ref int index = ref FaceIndex(corners, null, out bool exists);
                 if (exists)
                 {
                     RecordDuplicate(grepFaceIndex, index);
