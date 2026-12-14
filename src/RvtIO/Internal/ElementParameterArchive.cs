@@ -336,8 +336,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             }
             quantityPlaceholder |= Parameter.IsHostQuantityPlaceholder(parameter);
             hasFreeHost |= parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM;
-            needsFinalization |= parameter.StorageType == StorageType.Double || parameter.HasResolvedZeroElementId
-                || (parameter.StorageType == StorageType.ElementId && parameter.Value is 0);
+            needsFinalization |= NeedsFinalization(parameter);
             WriteParameter(output, parameter);
         }
         var encoded = output.Written;
@@ -355,6 +354,10 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         output.Reset();
         return archived;
     }
+
+    private static bool NeedsFinalization(Parameter parameter) =>
+        parameter.StorageType == StorageType.Double || parameter.HasResolvedZeroElementId
+        || (parameter.StorageType == StorageType.ElementId && parameter.Value is 0);
 
     private void WriteParameter(ParameterArchiveWriter writer, Parameter parameter)
     {
@@ -514,21 +517,23 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         return new(forgeId, guid, sourceId, spec, symbol, factor);
     }
 
-    private void RemovePresentPositiveParameterIds(PartitionChunks.Chunk block, int count, HashSet<int> ids)
+    private void ScanIds(ReadOnlySpan<byte> data, int count, HashSet<int>? missing,
+        Dictionary<int, int>? builtIns = null, int start = 0)
     {
-        var reader = new ParameterArchiveReader(backing.ReadTemporarily(block));
+        var reader = new ParameterArchiveReader(data);
         for (int index = 0; index < count; index++)
         {
             byte header = reader.ReadByte();
             if ((header & TemplateFlag) != 0)
             {
-                // Templates only hold built-ins, which have negative IDs.
-                ReadTemplate(header, ref reader);
+                var template = ReadTemplate(header, ref reader);
+                builtIns?.TryAdd(template.Id, start + index);
                 continue;
             }
             var flags = (ParameterFlags)header;
             int id = reader.ReadInt32();
-            if (id > 0 && ids.Remove(id) && ids.Count == 0) return;
+            if (id < 0) builtIns?.TryAdd(id, start + index);
+            else if (id > 0 && missing != null && missing.Remove(id) && missing.Count == 0) return;
             reader.Read7BitEncodedInt();
             SkipValue(ref reader);
             if (reader.Read7BitEncodedInt() == 1)
@@ -664,7 +669,19 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public Element.LocalParameterRules LocalRules => facts.Values.LocalRules;
         public Element.ProductParameterValues ProductParameters => facts.Values.ProductParameters;
         // Only negative built-ins can be kept in the shared tail.
-        public void RemovePresentPositiveParameterIds(HashSet<int> ids) => store.RemovePresentPositiveParameterIds(block!, StoredCount, ids);
+        public void RemovePresentPositiveParameterIds(HashSet<int> ids) =>
+            store.ScanIds(store.backing.ReadTemporarily(block!), StoredCount, ids);
+
+        public bool TryIndexBuiltIns(Dictionary<int, int> firstIndex)
+        {
+            // A deferred unit conversion covers the original parameters only.
+            if (UnitChange != null) return false;
+            int count = StoredCount;
+            store.ScanIds(store.backing.ReadTemporarily(block!), count, null, firstIndex);
+            if (Tail != null) store.ScanIds(Tail.Bytes, Tail.Count, null, firstIndex, count);
+            return true;
+        }
+
         public Parameter this[int index] => store.Read(block!, this)[index];
         public IEnumerator<Parameter> GetEnumerator() => ((IEnumerable<Parameter>)store.Read(block!, this)).GetEnumerator();
         public List<Parameter> CopyToList() => new(store.Read(block!, this));
@@ -786,11 +803,28 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 AppendEncoded();
                 Tail = null;
 
-                // Both passes append only missing IDs. Named references may already
+                // These passes append only missing IDs. Named references may already
                 // exist under a different ID and retain their original precedence.
                 var values = facts.Values;
                 foreach (var parameter in additions)
                 {
+                    values.ZeroReferences |= parameter.ClassifyZeroReference();
+                    values.NeedsValueFinalization |= NeedsFinalization(parameter);
+                    if (parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM)
+                        values.HasFreeHostParameter = true;
+                    if (parameter.Id == (int)BuiltInParameter.SCHEDULE_LEVEL_PARAM)
+                        values.LocalRules &= ~Element.LocalParameterRules.ScheduleLevel;
+                    if (parameter.Id == (int)BuiltInParameter.PHASE_CREATED)
+                    {
+                        values.CreatedPhase = ReadPhase(parameter, Count);
+                        if (CanDeferPhaseEdit(parameter)) values.EditablePhases |= PhaseFields.Created;
+                        values.ProductParameters = values.ProductParameters with { PhaseCreated = parameter.Value as int? };
+                        if (parameter.Value is int phase)
+                        {
+                            if (phase < 0) values.LocalRules |= Element.LocalParameterRules.UnresolvedCreatedPhase;
+                            else if (phase > 0) values.FirstPositiveCreatedPhase = phase;
+                        }
+                    }
                     if (parameter.Id == (int)BuiltInParameter.PHASE_DEMOLISHED)
                     {
                         values.DemolishedPhase = ReadPhase(parameter, Count);

@@ -280,6 +280,8 @@ public class ElementParameterArchiveTests
                 new() { Id = 22, Value = 1.5, Definition = new Definition { Id = 22, Name = "Cached" } },
                 new() { Id = 22, Value = true, Definition = new Definition { Id = 22, Name = "Cached" } },
                 new() { Id = 23, Value = "Shared" },
+                new(new Parameter.DefinitionData(-30, "Template")) { Id = -30, Value = -1 },
+                new() { Id = -20, Value = 2 },
             ],
         };
         archive.Archive(element);
@@ -289,6 +291,15 @@ public class ElementParameterArchiveTests
 
         Assert.Equal(new[] { -20, 24 }, missing.Order());
         Assert.Equal(1, scratch.Reads);
+
+        Assert.True(element.TryAppendArchivedWorkset(5));
+        var positions = new Dictionary<int, int>();
+        var archived = Assert.IsAssignableFrom<Element.IArchivedParameters>(element.ReadParameters);
+        Assert.True(archived.TryIndexBuiltIns(positions));
+        Assert.Equal(3, positions.Count);
+        Assert.Equal(0, positions[-20]);
+        Assert.Equal(6, positions[-30]);
+        Assert.Equal(8, positions[-1002053]);
     }
 
     [Fact]

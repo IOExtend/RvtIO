@@ -9794,7 +9794,8 @@ internal static partial class ElementBuilder
         var levelElevations = new Dictionary<int, double>();
         foreach (var (id, element) in elemById)
             if (element.CategoryId == -2000240
-                && element.ReadParameters.FirstOrDefault(p => p.Id == -1007102)?.Value is double elevation)
+                && (element.ArchivedParameterNameFacts is { } facts ? facts.FirstElevation
+                    : element.ReadParameters.FirstOrDefault(p => p.Id == -1007102)?.Value as double?) is double elevation)
                 levelElevations.Add(id, elevation);
         if (state.ArchiveSceneParameters != null)
         {
@@ -9868,17 +9869,33 @@ internal static partial class ElementBuilder
             return scan;
         }
 
-        var parametersById = new Dictionary<int, Parameter>();
+        var firstIndex = new Dictionary<int, int>();
         var pendingParameters = new List<Parameter>();
+
+        void IndexResident(List<Parameter> parameters)
+        {
+            firstIndex.Clear();
+            for (int i = 0; i < parameters.Count; i++)
+                if (parameters[i].Id < 0) firstIndex.TryAdd(parameters[i].Id, i);
+        }
+
+        // A negative slot denotes a pending addition. Only a lookup of an old
+        // value needs the editable list and takes the ordinary archive path.
+        Parameter? Find(Element element, int id)
+        {
+            if (!firstIndex.TryGetValue(id, out int index)) return null;
+            return index < 0 ? pendingParameters[~index] : element.Parameters[index];
+        }
+
         void AddParameter(Parameter parameter)
         {
-            parametersById.Add(parameter.Id, parameter);
+            firstIndex.Add(parameter.Id, ~pendingParameters.Count);
             pendingParameters.Add(parameter);
         }
 
         void EnsureBip<T>(int id, string name, StorageType st, T value, bool isApproximate = false, bool hasNoRevitValue = false)
         {
-            if (parametersById.ContainsKey(id)) return;
+            if (firstIndex.ContainsKey(id)) return;
             var parameter = BipHelpers.MakeBipParam(id, name, st, value, hasNoRevitValue: hasNoRevitValue);
             parameter.IsApproximate = isApproximate;
             AddParameter(parameter);
@@ -9887,10 +9904,10 @@ internal static partial class ElementBuilder
         // Like EnsureBip but ALSO overrides existing sentinel (-) OR existing-wrong-id values.
         // expectedCategoryId optionally filters: existing value must be of that category, else
         // override.
-        void EnsureBipOrFixNull(int id, string name, StorageType st, int value,
+        void EnsureBipOrFixNull(Element e, int id, string name, StorageType st, int value,
             int? expectedCategoryId = null)
         {
-            if (!parametersById.TryGetValue(id, out var existing))
+            if (Find(e, id) is not { } existing)
             {
                 AddParameter(BipHelpers.MakeBipParam(id, name, st, value));
                 return;
@@ -9914,10 +9931,15 @@ internal static partial class ElementBuilder
             }
             int cat = e.CategoryId.Value;
             bool isWall = cat == -2000011;
-            parametersById.Clear();
             pendingParameters.Clear();
-            foreach (var parameter in e.Parameters)
-                parametersById.TryAdd(parameter.Id, parameter);
+            var archived = !isWall && state.ArchiveSceneParameters != null
+                ? e.ReadParameters as Element.IArchivedParameters : null;
+            firstIndex.Clear();
+            if (archived == null || !archived.TryIndexBuiltIns(firstIndex))
+            {
+                archived = null;
+                IndexResident(e.Parameters);
+            }
 
             // Fix type-related BIPs to use the resolved TypeId (set during PostProcess).
             // AddComputedElementParams runs before TypeId resolution and stores the Tf-class index,
@@ -9928,7 +9950,13 @@ internal static partial class ElementBuilder
                 ReadOnlySpan<int> typeBips = [-1002050, -1002000, -1002052, -1002051];
                 foreach (int pid in typeBips)
                 {
-                    if (!parametersById.TryGetValue(pid, out var p) || p.Value is not int iv || iv == e.TypeId) continue;
+                    if (archived != null)
+                    {
+                        int target = pid == -1002051 ? archived.FamilyNameReferenceId
+                            : archived.ReadTypeParameterReference((BuiltIns.BuiltInParameter)pid).TargetId;
+                        if (target == e.TypeId) continue;
+                    }
+                    if (Find(e, pid) is not { Value: int iv } p || iv == e.TypeId) continue;
                     // Preserve an existing real reference unless the resolved type improves its category.
                     if (iv <= 0 || !elemById.TryGetValue(iv, out var currentType)
                         || (currentType.CategoryId != e.CategoryId && type.CategoryId == e.CategoryId))
@@ -9941,10 +9969,10 @@ internal static partial class ElementBuilder
                 // voted type of another category. There is no such type: the voted one goes, and no other takes its place.
                 foreach (int pid in (ReadOnlySpan<int>)[-1002050, -1002000, -1002052, -1002051])
                 {
-                    if (!parametersById.TryGetValue(pid, out var p) || p.FromNativeFields || p.Value is not int iv
+                    if (Find(e, pid) is not { } p || p.FromNativeFields || p.Value is not int iv
                         || !elemById.TryGetValue(iv, out var currentType) || currentType.CategoryId == e.CategoryId) continue;
                     e.Parameters.Remove(p);
-                    parametersById.Remove(pid);
+                    IndexResident(e.Parameters);
                     e.TypeGuessOnNoType = e.TypeIdOnNoType;
                 }
             }
@@ -9955,21 +9983,21 @@ internal static partial class ElementBuilder
             int firstLevelId = refScan.FirstLevelId;
 
             if (materialId.HasValue)
-                EnsureBipOrFixNull(-1005500, "STRUCTURAL_MATERIAL_PARAM", StorageType.ElementId, materialId.Value, -2000700);
+                EnsureBipOrFixNull(e, -1005500, "STRUCTURAL_MATERIAL_PARAM", StorageType.ElementId, materialId.Value, -2000700);
             if (coverTypeId.HasValue)
             {
-                EnsureBipOrFixNull(-1013437, "CLEAR_COVER_OTHER", StorageType.ElementId, coverTypeId.Value, -2009014);
-                EnsureBipOrFixNull(-1013435, "CLEAR_COVER_EXTERIOR", StorageType.ElementId, coverTypeId.Value, -2009014);
-                EnsureBipOrFixNull(-1013436, "CLEAR_COVER_INTERIOR", StorageType.ElementId, coverTypeId.Value, -2009014);
+                EnsureBipOrFixNull(e, -1013437, "CLEAR_COVER_OTHER", StorageType.ElementId, coverTypeId.Value, -2009014);
+                EnsureBipOrFixNull(e, -1013435, "CLEAR_COVER_EXTERIOR", StorageType.ElementId, coverTypeId.Value, -2009014);
+                EnsureBipOrFixNull(e, -1013436, "CLEAR_COVER_INTERIOR", StorageType.ElementId, coverTypeId.Value, -2009014);
             }
             if (fillPatternId.HasValue)
-                EnsureBipOrFixNull(-1002106, "COARSE_SCALE_FILL_PATTERN_ID_PARAM", StorageType.ElementId, fillPatternId.Value);
+                EnsureBipOrFixNull(e, -1002106, "COARSE_SCALE_FILL_PATTERN_ID_PARAM", StorageType.ElementId, fillPatternId.Value);
 
             if (isWall)
             {
                 // WALL_HEIGHT_TYPE: top constraint level
                 if (secondLevelId.HasValue)
-                    EnsureBipOrFixNull(-1001103, "WALL_HEIGHT_TYPE", StorageType.ElementId, secondLevelId.Value, -2000240);
+                    EnsureBipOrFixNull(e, -1001103, "WALL_HEIGHT_TYPE", StorageType.ElementId, secondLevelId.Value, -2000240);
 
                 // FUNCTION_PARAM from extracted compound structure data on the type
                 if (e.TypeId > 0 && state.WallTypeFunctions.TryGetValue((uint)e.TypeId, out int fn))
@@ -9982,14 +10010,14 @@ internal static partial class ElementBuilder
                 EnsureBip(-1002103, "WALL_STRUCTURE_ID_PARAM", StorageType.None, -1, hasNoRevitValue: true);
 
                 // WALL_ATTR_ROOM_BOUNDING (-1001007): physical walls default to "room bounding" = 1
-                var rbParam = parametersById.GetValueOrDefault(-1001007);
+                var rbParam = Find(e, -1001007);
                 if (rbParam == null)
                     EnsureBip(-1001007, "WALL_ATTR_ROOM_BOUNDING", StorageType.Integer, 1);
                 else if (rbParam.Value is int iv && iv == 0) rbParam.Value = 1; // override extracted 0
 
                 // STRUCTURAL_ANALYTICAL_MODEL (-1001552): walls default to 1 when structural
                 // significant
-                var samParam = parametersById.GetValueOrDefault(-1001552);
+                var samParam = Find(e, -1001552);
                 bool isStructural = e.Parameters.Any(p => p.Id == -1001596 && p.Value is int i && i == 1);
                 if (samParam == null)
                     EnsureBip(-1001552, "STRUCTURAL_ANALYTICAL_MODEL", StorageType.Integer, isStructural ? 1 : 0);
@@ -10000,7 +10028,7 @@ internal static partial class ElementBuilder
             // FamilyInstances).
             if (firstLevelId > 0)
             {
-                var flp = parametersById.GetValueOrDefault(-1001352);
+                var flp = Find(e, -1001352);
                 if (flp == null)
                     AddParameter(BipHelpers.MakeBipParam(-1001352, "FAMILY_LEVEL_PARAM", StorageType.ElementId, firstLevelId));
                 else if (flp.Value is int iv && (iv <= 0 || !elemById.ContainsKey(iv)
@@ -10009,7 +10037,7 @@ internal static partial class ElementBuilder
 
                 // SCHEDULE_LEVEL_PARAM mirrors FAMILY_LEVEL_PARAM for FamilyInstances
                 if (!e.ScheduleLevelFromStoredFields)
-                    EnsureBipOrFixNull(-1002062, "SCHEDULE_LEVEL_PARAM", StorageType.ElementId, firstLevelId, -2000240);
+                    EnsureBipOrFixNull(e, -1002062, "SCHEDULE_LEVEL_PARAM", StorageType.ElementId, firstLevelId, -2000240);
             }
             else
             {
@@ -10020,7 +10048,7 @@ internal static partial class ElementBuilder
             // PHASE_CREATED / PHASE_DEMOLISHED: phase IDs from references (OST_Phases = -2000112)
             int? phaseCreatedId = refScan.PhaseId;
             if (phaseCreatedId.HasValue)
-                EnsureBipOrFixNull(-1012100, "PHASE_CREATED", StorageType.ElementId, phaseCreatedId.Value, -2000112);
+                EnsureBipOrFixNull(e, -1012100, "PHASE_CREATED", StorageType.ElementId, phaseCreatedId.Value, -2000112);
             else
                 EnsureBip(-1012100, "PHASE_CREATED", StorageType.ElementId, -1, hasNoRevitValue: true);
 
@@ -10045,7 +10073,7 @@ internal static partial class ElementBuilder
                 // level produced garbage elevations (= raw bbox z).
                 double minZ = box[2];
                 double elev = Math.Round(minZ - lvlElev, 12);
-                var iepExisting = parametersById.GetValueOrDefault(-1001360);
+                var iepExisting = Find(e, -1001360);
                 if (iepExisting == null)
                     AddParameter(BipHelpers.MakeBipParam(-1001360, "INSTANCE_ELEVATION_PARAM", StorageType.Double, elev));
                 else
@@ -10061,7 +10089,7 @@ internal static partial class ElementBuilder
             EnsureBip(-1001370, "INSTANCE_OFFSET_POS_PARAM", StorageType.Integer, 0, hasNoRevitValue: true);
 
             // INSTANCE_FREE_HOST_OFFSET_PARAM = INSTANCE_ELEVATION_PARAM for free-host instances
-            var iep = parametersById.GetValueOrDefault(-1001360);
+            var iep = Find(e, -1001360);
             if (iep?.Value is double iepVal)
                 EnsureBip(-1001364, "INSTANCE_FREE_HOST_OFFSET_PARAM", StorageType.Double, iepVal);
 
@@ -10075,7 +10103,7 @@ internal static partial class ElementBuilder
                 double lvlElev2 = 0;
                 if (firstLevelId > 0) levelElevations.TryGetValue(firstLevelId, out lvlElev2);
                 double computedSill = Math.Round(org[2] - lvlElev2, 12);
-                var sillExisting = parametersById.GetValueOrDefault(-1001361);
+                var sillExisting = Find(e, -1001361);
                 if (sillExisting == null)
                     AddParameter(BipHelpers.MakeBipParam(-1001361, "INSTANCE_SILL_HEIGHT_PARAM", StorageType.Double, computedSill));
                 else if (e.HostId is null or <= 0)
@@ -10093,7 +10121,7 @@ internal static partial class ElementBuilder
                 EnsureBip(-1005436, "ANALYTICAL_ROUGHNESS", StorageType.Integer, 3, isApproximate: true);
                 EnsureBip(-1005435, "ANALYTICAL_ABSORPTANCE", StorageType.Double, 0.7, isApproximate: true);
                 EnsureBip(-1005434, "ANALYTICAL_THERMAL_MASS", StorageType.Double, 453330.0, isApproximate: true);
-                if (parametersById.GetValueOrDefault(-1001000)?.Value is double width)
+                if (Find(e, -1001000)?.Value is double width)
                     EnsureBip(-1005431, "ANALYTICAL_THERMAL_RESISTANCE", StorageType.Double,
                         width / 3.4866666666666668, isApproximate: true);
             }
@@ -10101,9 +10129,11 @@ internal static partial class ElementBuilder
             // Common string/scalar defaults Revit always returns. Unset String params read back
             // from Revit as an empty string "" (has_value=true), NOT a -1 sentinel.
             foreach (var parameter in CommonTypeLevelDefaults)
-                if (!parametersById.ContainsKey(parameter.Id))
+                if (!firstIndex.ContainsKey(parameter.Id))
                     pendingParameters.Add(parameter.Create());
-            e.Parameters.AddRange(pendingParameters);
+            if (archived != null && ReferenceEquals(archived, e.ReadParameters))
+                archived.AppendTypeParameters(pendingParameters);
+            else e.Parameters.AddRange(pendingParameters);
             Finish(e);
         }
     }

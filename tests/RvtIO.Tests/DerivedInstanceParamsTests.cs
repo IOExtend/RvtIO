@@ -144,6 +144,107 @@ public class DerivedInstanceParamsTests
         Assert.NotSame(stored.Parameters[1].Definition, empty.Parameters[0].Definition);
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(17)]
+    public void AppendingTypeLevelDefaultsKeepsTheFactsOfAFullArchive(int phase)
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var level = Level(50, 2);
+        level.CategoryId = -2000240;
+        level.Name = "L";
+        archive.Archive(level);
+        var type = new Element { Id = 20 };
+        var elements = new Dictionary<int, Element> { [50] = level, [20] = type };
+        if (phase >= 0) elements.Add(phase, new Element { Id = phase, CategoryId = -2000112 });
+        Element Instance() => new()
+        {
+            Id = 10, TypeId = 20, CategoryId = -2000014, References = [50, phase],
+            BoundingBox = [0, 0, 12, 1, 1, 14],
+            Parameters = [P(-1001952, StorageType.ElementId, 50), P(-1002050, StorageType.ElementId, 20)],
+        };
+
+        var resident = Instance();
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [resident] }, new ParsingState(), elements);
+        archive.Archive(resident);
+        var instance = Instance();
+        archive.Archive(instance);
+        bool appended = false;
+        var state = new ParsingState
+        {
+            ArchiveSceneParameters = e =>
+            {
+                appended = e.ReadParameters is Element.IArchivedParameters;
+                archive.Archive(e);
+            },
+        };
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [instance] }, state, elements);
+        Assert.True(appended);
+
+        var expected = Assert.IsAssignableFrom<Element.IArchivedParameters>(resident.ReadParameters);
+        var actual = Assert.IsAssignableFrom<Element.IArchivedParameters>(instance.ReadParameters);
+        static object Fields(Parameter p) => (p.Id, p.StorageType, p.Value, p.DefinitionName, p.HasNoRevitValue, p.IsApproximate);
+        Assert.Equal(expected.Select(Fields), actual.Select(Fields));
+        Assert.Equal(expected.CreatedPhase, actual.CreatedPhase);
+        Assert.Equal(expected.FirstPositiveCreatedPhase, actual.FirstPositiveCreatedPhase);
+        Assert.Equal(expected.ProductParameters, actual.ProductParameters);
+        Assert.Equal(expected.ZeroReferences, actual.ZeroReferences);
+        Assert.Equal(expected.LocalRules, actual.LocalRules);
+        Assert.Equal(expected.NameFacts, actual.NameFacts);
+        Assert.True(actual.NeedsValueFinalization);
+        Assert.True(actual.HasFreeHostParameter);
+        Assert.Equal(10.0, actual.Single(p => p.Id == -1001364).Value);
+        Assert.Equal(phase != 0, instance.TryReplaceArchivedPhase(created: true, 11));
+    }
+
+    [Fact]
+    public void TypeLevelEditsKeepTheFirstDuplicateAndReindexAfterRemoval()
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        var instance = new Element
+        {
+            Id = 10, CategoryId = -2000014, TypeIdOnNoType = 20, References = [50],
+            Parameters =
+            [
+                P(-1002050, StorageType.ElementId, 30), P(-1002050, StorageType.ElementId, 40),
+                P(-1002051, StorageType.ElementId, 30), P(-1001352, StorageType.ElementId, -1),
+                P(-1001352, StorageType.ElementId, -2),
+            ],
+        };
+        archive.Archive(instance);
+        var elements = new Dictionary<int, Element>
+        {
+            [20] = new() { Id = 20, CategoryId = instance.CategoryId },
+            [30] = new() { Id = 30, CategoryId = -2000011 },
+            [50] = new() { Id = 50, CategoryId = -2000240 },
+        };
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [instance] }, state, elements);
+
+        Assert.Equal(20, instance.TypeGuessOnNoType);
+        Assert.DoesNotContain(instance.ReadParameters, p => p.Id == -1002051);
+        Assert.Equal(40, instance.ReadParameters.Single(p => p.Id == -1002050).Value);
+        Assert.Equal(new object?[] { 50, -2 }, instance.ReadParameters.Where(p => p.Id == -1001352).Select(p => p.Value));
+    }
+
+    [Fact]
+    public void DeferredUnitsOnlyApplyToValuesPresentBeforeEnrichment()
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        var element = new Element { Id = 1, CategoryId = -2000014, Parameters = [P(-20, StorageType.Double, 1.5)] };
+        archive.Archive(element);
+        Assert.True(ElementParameterArchive.TryDeferDisplayUnits(element, Parameter.ZeroReferenceKinds.None,
+            _ => new Parameter.Metadata(Symbol: "cm")));
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [element] }, state, new());
+        Assert.Equal("cm", element.ReadParameters[0].UnitSymbol);
+        Assert.Null(element.ReadParameters.Single(p => p.Id == -1001205).UnitSymbol);
+    }
+
     [Fact]
     public void EnrichedSceneParametersRunFamilyRulesBeforeArchivingEachElement()
     {
@@ -152,12 +253,14 @@ public class DerivedInstanceParamsTests
         var saved = new List<int>();
         var separate = Read(false);
         var together = Read(true);
-        Assert.Equal([50, 10, 11, 20], saved);
+        Assert.Equal([50, 10, 11, 12, 20], saved);
         foreach (var (expected, actual) in separate.Zip(together))
             Assert.Equal(expected.ReadParameters.Select(Fields), actual.ReadParameters.Select(Fields));
         Assert.Equal(7, together[1].ReadParameters.Single(p => p.Id == -1002111).Value);
         Assert.DoesNotContain(together[2].ReadParameters, p => p.Id == -1002111);
         Assert.Equal("Mark", together[2].ReadParameters.Single(p => p.Id == -1001203).Value);
+        // The family rule must also update the placeholder just appended to an archived instance.
+        Assert.Equal("Mark", together[3].ReadParameters.Single(p => p.Id == -1001203).Value);
 
         static (int, StorageType, object?, string?, string?, bool, bool, bool) Fields(Parameter p) => (p.Id, p.StorageType, p.Value, p.DefinitionName, p.ForgeId,
             p.HasNoRevitValue, p.IsApproximate, p.FromNativeFields);
@@ -172,7 +275,8 @@ public class DerivedInstanceParamsTests
                 Parameters = [P(100002, StorageType.ElementId, -1), P(100002, StorageType.String, "Stored")],
             };
             var other = new Element { Id = 11, TypeId = 20 };
-            var info = new RevitFileInfo { Elements = [level, wall, other, new Element { Id = 20 }] };
+            var instance = new Element { Id = 12, TypeId = 20, CategoryId = -2000014, Parameters = [P(-20, StorageType.Integer, 1)] };
+            var info = new RevitFileInfo { Elements = [level, wall, other, instance, new Element { Id = 20 }] };
             var byId = info.Elements.ToDictionary(e => e.Id);
             var state = new ParsingState
             {

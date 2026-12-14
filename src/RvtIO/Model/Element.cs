@@ -3123,6 +3123,7 @@ namespace RvtIO.Model
         internal interface IArchivedParameters : IReadOnlyList<Parameter>
         {
             void RemovePresentPositiveParameterIds(HashSet<int> ids);
+            bool TryIndexBuiltIns(Dictionary<int, int> firstIndex);
             int FamilyNameReferenceId { get; }
             ParameterNameFacts NameFacts { get; }
             int FamilyTypeId { get; }

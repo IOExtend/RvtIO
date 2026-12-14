@@ -53,6 +53,8 @@ namespace RvtIO.Model
                 this.value = value;
             }
 
+            internal int Id => definition.Id;
+
             internal static ArchiveTemplate? Capture(Parameter parameter)
             {
                 if (parameter.Id >= 0 || parameter._definition is not DefinitionData definition
