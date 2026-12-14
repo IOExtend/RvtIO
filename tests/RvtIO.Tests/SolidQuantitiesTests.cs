@@ -105,6 +105,80 @@ public class SolidQuantitiesTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ScratchFaceOriginUsesOnlyBitIdenticalTriplesAndRemainsIndependent(bool compact)
+    {
+        double nan = BitConverter.Int64BitsToDouble(0x7FF8000000000001);
+        double other = BitConverter.Int64BitsToDouble(0x7FF8000000000002);
+        double[] point = [-0.0, nan, 2];
+
+        (GeoFace Face, long Bytes) RoundTrip(double[] origin, double[] first)
+        {
+            var geometry = Geometry(new GeoFace(origin, [0, 0, 1]) { OuterVertices = [first, [3, 4, 5], [6, 7, 8]] });
+            using var scratch = new MemoryStream();
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact).Archive(new Element { Geometry = geometry });
+            var result = geometry.ReadFaces[0];
+            Assert.Equal(origin.Select(BitConverter.DoubleToInt64Bits), result.Origin.Select(BitConverter.DoubleToInt64Bits));
+            Assert.Equal(first.Select(BitConverter.DoubleToInt64Bits), result.OuterVertices![0].Select(BitConverter.DoubleToInt64Bits));
+            Assert.NotSame(result.Origin, result.OuterVertices[0]);
+            return (result, scratch.Length);
+        }
+
+        var shared = RoundTrip(point, point);
+        var equal = RoundTrip([.. point], point);
+        Assert.Equal(shared.Bytes, equal.Bytes);
+        long full = shared.Bytes + (compact ? 3 * sizeof(double) : 0);
+        Assert.Equal(full, RoundTrip([+0.0, nan, 2], point).Bytes);
+        Assert.Equal(full, RoundTrip([-0.0, other, 2], point).Bytes);
+        RoundTrip([1, 2], [1, 2]);
+        RoundTrip([1, 2, 3], [1, 2]);
+        shared.Face.Origin[2] = 5;
+        Assert.Equal(2, shared.Face.OuterVertices![0][2]);
+        equal.Face.OuterVertices![0][2] = 6;
+        Assert.Equal(2, equal.Face.Origin[2]);
+    }
+
+    [Fact]
+    public void CompactPlacementUsesTheRestoredPageSizeForLargeFaces()
+    {
+        (bool CanPlace, int Bytes) Measure(bool sameOrigin, int padding)
+        {
+            using var scratch = new MemoryStream();
+            var geometry = Geometry(new GeoFace
+            {
+                Origin = [sameOrigin ? 0 : 1, 0, 0],
+                OuterVertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                Envelope = new double[padding],
+            });
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact: true).Archive(new Element { Geometry = geometry });
+            var placed = GeometryFaceStore.PlacedFaces(geometry.ReadFaces, 1, new RvtIO.Internal.GRepInstance(), null);
+            return (placed != null, checked((int)scratch.Length));
+        }
+
+        const int limit = 2 * 64 * 1024;
+        int last = (limit - Measure(false, 0).Bytes) / sizeof(double);
+        Assert.True(Measure(true, last).CanPlace);
+        Assert.False(Measure(false, last + 1).CanPlace);
+        var packed = Measure(true, last + 1);
+        Assert.True(packed.Bytes < limit);
+        Assert.False(packed.CanPlace);
+    }
+
+    [Fact]
+    public void CompactOriginRequiresAnArchivedFirstCorner()
+    {
+        using var scratch = new MemoryStream();
+        var geometry = Geometry(new GeoFace { Origin = [] });
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact: true).Archive(new Element { Geometry = geometry });
+        // No style is present. The origin length follows the field mask and the style flag.
+        scratch.Position = sizeof(ushort) + sizeof(byte);
+        using var writer = new BinaryWriter(scratch, System.Text.Encoding.UTF8, leaveOpen: true);
+        writer.Write(-2);
+        Assert.Throws<InvalidDataException>(() => geometry.ReadFaces[0]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void CompactScratchFacePagesKeepAbsentFieldsAndSourceLoops(bool export)
     {
         List<double[]> firstLoop = [[0, 0, 0], [1, 0, 0], [0, 1, 0]];

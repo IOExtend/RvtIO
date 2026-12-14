@@ -10,6 +10,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
 {
     private const int PageBytes = 64 * 1024;
     private const int DeferredAxisMarker = -2;
+    private const int FirstCornerOrigin = -2;
     private readonly bool compactFields = compact
         ?? Environment.GetEnvironmentVariable("RVTIO_COMPACT_FACE_ARCHIVE") == "1";
     private readonly MemoryStream output = new(PageBytes);
@@ -47,14 +48,21 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         List<ExportSourceLoops>? sourceLoops = null;
         List<(int Face, ExactSurface Surface)>? surfaces = null;
         int first = 0;
+        int omittedBytes = 0;
+        bool canPlace = true;
         for (int i = 0; i < faces.Count; i++)
         {
             var face = faces[i];
             if (retainSourceLoops && (face.FirstSourceLoop != null || face.SourceLoops != null))
                 (sourceLoops ??= []).Add(new(i - first, face.FirstSourceLoop, face.SourceLoops));
             if (face.Surface is { } surface) (surfaces ??= []).Add((i - first, surface));
-            WriteFace(writer, face, retainSourceLoops);
-            if (output.Length < PageBytes && i + 1 < faces.Count) continue;
+            // A restored page still owns separate origins. Budget them when splitting
+            // pages so large polygons keep the same placement and replay limits.
+            omittedBytes += WriteFace(writer, face, retainSourceLoops);
+            long restoredBytes = output.Length + omittedBytes;
+            if (restoredBytes < PageBytes && i + 1 < faces.Count) continue;
+            if (restoredBytes > 2 * PageBytes) canPlace = false;
+            omittedBytes = 0;
             var block = storage.Add(output.GetBuffer().AsSpan(0, checked((int)output.Length)));
             pages.Add(new Page(first, i + 1, block, sourceLoops, surfaces));
             sourceLoops = null;
@@ -63,7 +71,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             output.SetLength(0);
             if (output.Capacity > 2 * PageBytes) output.Capacity = PageBytes;
         }
-        return new FaceList(this, pages.ToArray(), faces.Count);
+        return new FaceList(this, pages.ToArray(), faces.Count, canPlace);
     }
 
     // A direct placement only removes faces. With no cuts and the same count,
@@ -137,12 +145,12 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
     private sealed record Page(int First, int End, PartitionChunks.Chunk Block, List<ExportSourceLoops>? SourceLoops,
         List<(int Face, ExactSurface Surface)>? Surfaces);
 
-    private sealed class FaceList(GeometryFaceStore store, Page[] pages, int count, Placement? placement = null) : IReadOnlyList<GeoFace>
+    private sealed class FaceList(GeometryFaceStore store, Page[] pages, int count, bool canPlace, Placement? placement = null) : IReadOnlyList<GeoFace>
     {
         // A single polygon can be larger than a page. Avoid holding two copies
         // of such a polygon while applying its transform.
-        internal bool CanPlace { get; } = placement == null && Array.TrueForAll(pages, page => page.Block.Length <= 2 * PageBytes);
-        internal FaceList Place(Placement transform) => new(store, pages, count, transform);
+        internal bool CanPlace { get; } = canPlace;
+        internal FaceList Place(Placement transform) => new(store, pages, count, false, transform);
 
         public int Count => count;
         public GeoFace this[int index]
@@ -193,7 +201,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         All = ushort.MaxValue,
     }
 
-    private void WriteFace(BinaryWriter writer, GeoFace face, bool retainSourceLoops)
+    private int WriteFace(BinaryWriter writer, GeoFace face, bool retainSourceLoops)
     {
         var firstSourceLoop = retainSourceLoops ? null : face.FirstSourceLoop;
         var sourceLoops = retainSourceLoops ? null : face.SourceLoops;
@@ -220,7 +228,16 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             writer.Write((ushort)fields);
         }
         WriteOptional(writer, face.RenderStyleId, static (output, value) => output.Write(value));
-        WriteArray(writer, face.Origin);
+        // Mesh origins often coincide with the first corner. Preserve the exact bits
+        // of signed zero and NaN payloads when the two triples are distinct arrays.
+        var origin = face.Origin;
+        bool fromCorner = compactFields && origin is { Length: 3 } && face.OuterVertices is { Count: > 0 } outer
+            && outer[0] is { Length: 3 } first && (ReferenceEquals(origin, first)
+                || MemoryMarshal.AsBytes(origin.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(first.AsSpan())));
+        if (fromCorner)
+            writer.Write(FirstCornerOrigin);
+        else
+            WriteArray(writer, origin);
         WriteAxis(writer, face.StoredXVector);
         WriteAxis(writer, face.StoredYVector);
         WriteArray(writer, face.Normal);
@@ -252,13 +269,17 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         WriteOptional(writer, face.GInfoFlags, static (output, value) => output.Write(value));
         WriteOptional(writer, face.NestedRenderStyleId, static (output, value) => output.Write(value));
         if ((fields & FaceFields.EdgeIndices) != 0) WriteArray(writer, face.EdgeIndices);
+        return fromCorner ? 3 * sizeof(double) : 0;
     }
 
     private GeoFace ReadFace(BinaryReader reader)
     {
         var fields = compactFields ? (FaceFields)reader.ReadUInt16() : FaceFields.All;
         int? renderStyleId = ReadOptional(reader, static input => input.ReadInt32());
-        return new(ReadArray<double>(reader)!, ReadAxis(reader), ReadAxis(reader), ReadArray<double>(reader)!)
+        int length = reader.ReadInt32();
+        bool fromCorner = compactFields && length == FirstCornerOrigin;
+        var origin = fromCorner ? new double[3] : ReadArray<double>(reader, length)!;
+        var face = new GeoFace(origin, ReadAxis(reader), ReadAxis(reader), ReadArray<double>(reader)!)
         {
             RenderStyleId = renderStyleId,
             Envelope = (fields & FaceFields.Envelope) != 0 ? ReadArray<double>(reader) : null,
@@ -290,6 +311,14 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             NestedRenderStyleId = ReadOptional(reader, static input => input.ReadInt32()),
             EdgeIndices = (fields & FaceFields.EdgeIndices) != 0 ? ReadArray<int>(reader)?.ToList() : null,
         };
+        if (fromCorner)
+        {
+            if (face.OuterVertices is not { Count: > 0 } outer || outer[0] is not { Length: 3 } first)
+                throw new InvalidDataException("Missing first corner for the archived face origin.");
+            // Callers can edit the origin independently of the polygon.
+            first.AsSpan().CopyTo(origin);
+        }
+        return face;
     }
 
     private static void WriteOptional<T>(BinaryWriter writer, T? value, Action<BinaryWriter, T> write) where T : struct
