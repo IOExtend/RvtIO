@@ -434,6 +434,9 @@ API between minor releases.
 - A family file with a combination whose solid forms are all off at the Fine detail level is no longer reported as
   incomplete (`visibility` in `MeshSet.FamilyGaps`): Revit shows nothing of such a combination in any type, as compared
   with families exported from Revit 2022. Its forms no longer keep the family's types from being computed.
+- A family type that moves a plane to which the centre of an arc of a revolution is aligned is now computed where the sketch
+  holds neither end of the arc at an angle and the planes it reaches are placed without it: the arc goes with the plane in
+  the shape it is drawn, as compared with a family exported from Revit 2022. Such a type was refused (`inconsistent`).
 - Stop drawing faces of an earlier state of a solid, which a file keeps beside the current ones, also where an instance
   places them. Where a filled current face has the outline of an earlier one, the current one takes its place.
 - Draw all the parts of a curved face whose trim loop touches itself at points: only one of them was drawn. Most corners

@@ -198,6 +198,11 @@ internal static class FamilyModelBuilder
         private readonly HashSet<(int Line, int End)> _freeEnds = [];
         // The centres and radii of the arcs that stay where the file draws them.
         private readonly List<int> _keptArcs = [];
+        // What locked alignments hold on reference planes, the places of the planes that dimensions reach, and the centres of
+        // arcs that are otherwise kept among what the alignments hold.
+        private HashSet<int> _onPlanes = [];
+        private List<int> _planeNodes = [];
+        private readonly List<(int Node, int Arc)> _alignedCentres = [];
         // The faces of hosts that saved lengths placed.
         private readonly List<int> _savedHostFaces = [];
         private readonly HashSet<FamilyAngularDimension> _freeAngles = [];
@@ -260,6 +265,11 @@ internal static class FamilyModelBuilder
                     && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension))
                 .Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
             Join();
+            _onPlanes = dimensions.Where(d => d.Record is { IsAlignment: true, SegmentFlags: [FamilyRules.LockedSegmentFlag] }
+                    && d.Record.References.Any(reference => _planes.ContainsKey(reference.ElementId)))
+                .SelectMany(d => d.Nodes).Select(Root).ToHashSet();
+            _planeNodes = dimensions.SelectMany(d => d.Record.References.Zip(d.Nodes))
+                .Where(measured => _planes.ContainsKey(measured.First.ElementId)).Select(measured => measured.Second).ToList();
             RelateArcs(axes, turns);
             RelateSlopes();
             foreach (var (measuring, across) in _measuredAcross.Where(measured => !_heldSlopes.Contains(measured.Line)))
@@ -316,6 +326,7 @@ internal static class FamilyModelBuilder
                 .Concat(origins.Values.SelectMany(origin => origin)));
             // After what holds each group is found: a kept arc is no place that the rest of its family can hang from.
             foreach (int node in _keptArcs) _nodes[Root(node)].Anchored = true;
+            KeepUnplacedCentres();
             // So is a member of an array that makes up the two it is spread from (see spreading): it stands where the file left
             // it. Whether Revit keeps that place or the spacing when the other moves is not known, so a type that moves the
             // members along the axis is refused.
@@ -1770,10 +1781,33 @@ internal static class FamilyModelBuilder
             }
         }
 
-        private static bool Undetermined(FamilyModel model)
+        private static bool Undetermined(FamilyModel model, IReadOnlyList<int>? asked = null)
         {
             var any = model.Equations.Select(equation => equation.ParameterId).OfType<long>().Distinct().ToDictionary(id => id, _ => 0.0);
-            return FamilySolver.Solve(model, any, structureOnly: true).Refusal?.Code == "underdetermined";
+            return FamilySolver.Solve(model, any, structureOnly: true, asked).Refusal?.Code == "underdetermined";
+        }
+
+        // A centre aligned to a plane goes with it, the arc as it is drawn, only where strong relations other than those of
+        // such arcs place the two. Where such an arc would be what places a plane, through its centre or an end, whether Revit
+        // moves the plane or changes the arc is not known, and the centres are kept as the radii are.
+        private void KeepUnplacedCentres()
+        {
+            if (_alignedCentres.Count == 0) return;
+            var arcs = _alignedCentres.Select(centre => centre.Arc).ToHashSet();
+            var variables = Enumerable.Range(0, _nodes.Count)
+                .Select(node => new FamilyVariable(_nodes[node].Stored, _nodes[Root(node)].Anchored)).ToList();
+            FamilyModel Strong(Func<Equation, bool> taken) => new(variables,
+                [.. _equations.Where(e => !e.IsWeak && taken(e)).Select(e => new FamilyEquation(
+                    [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
+                    e.Parameter, e.Sign, e.Constant, e.Source))],
+                []);
+            var every = Strong(_ => true);
+            var others = Strong(e => !e.IsAssumed && !arcs.Contains(e.Source));
+            bool drives = _planeNodes.Select(Root).Distinct()
+                .Any(node => !Undetermined(every, [node]) && Undetermined(others, [node]));
+            foreach (int node in _alignedCentres.Select(centre => Root(centre.Node))
+                         .Where(node => drives || Undetermined(others, [node])).ToList())
+                _nodes[node].Anchored = true;
         }
 
         // Each end of an arc is the centre plus the radius along the direction the end has from it.
@@ -1831,7 +1865,14 @@ internal static class FamilyModelBuilder
                     // something moves: it stays as the file draws it, and a type that would move it is refused. The free end of
                     // the half of a circle closed by its diameter is the exception: it is where the diameter ends (OpenEndOfHalfDisc).
                     if (turned && !HeldEnds(line).All(held => held) && !_unheldEnds.Contains((line.Id, HeldEnds(line)[0] ? 1 : 0)))
-                        _keptArcs.AddRange([Centre(line, (axis + 1) % 3), Centre(line, (axis + 2) % 3), Radius(line)]);
+                    {
+                        int[] centre = [Centre(line, (axis + 1) % 3), Centre(line, (axis + 2) % 3)];
+                        // Where no angle holds either end, a centre aligned to a plane waits for KeepUnplacedCentres.
+                        int[] aligned = HeldEnds(line) is [false, false]
+                            ? [.. centre.Where(node => _onPlanes.Contains(Root(node)))] : [];
+                        _alignedCentres.AddRange(aligned.Select(node => (node, line.Id)));
+                        _keptArcs.AddRange([.. centre.Except(aligned), Radius(line)]);
+                    }
                 }
             }
         }
