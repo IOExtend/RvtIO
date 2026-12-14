@@ -61,15 +61,28 @@ internal static class FamilyTypeProgram
             .Concat(finishing.SelectMany(parameter => types.Where(values => values.ContainsKey(parameter))
                 .Select(values => (int)values[parameter])))
             .Distinct().Where(id => id > 0 && isMaterial(id)).Order().ToList();
-        var constant = nested.ToDictionary(pair => pair.Key,
-            pair => pair.Value.Stored.ToDictionary(face => face.Key, face => materialOf(face.Value)));
+        // A face of a loaded family that takes its material from a parameter of that family has the parameter and what gives the
+        // face one without a material of its own; every other one has the material of the stored face it is computed for.
+        var placed = nested.ToDictionary(pair => pair.Key, pair => pair.Value.Stored.Select(face => (face.Key,
+            Parameter: pair.Value.FinishOf(face.Key.ElementId, face.Key.Face), Material: materialOf(face.Value),
+            Fallback: materialOf(ElementMeshes.Given(face.Value, null)))).ToList());
+        // What the host gives each instance of a loaded family in each type that shows it, or why it gives it nothing.
+        var given = types.Select(values => model.Placements
+            .Where(placement => nested.ContainsKey(placement.ElementId) && ElementMeshes.IsShown(placement, values))
+            .ToDictionary(placement => placement.ElementId,
+                placement => FamilyNested.Values(nested[placement.ElementId].Shape, placement, records!, values))).ToList();
+        candidates = candidates.Concat(placed.SelectMany(instance => instance.Value.Where(face => face.Parameter != null)
+                .SelectMany(face => given.Select(type => type.TryGetValue(instance.Key, out var item) && item.Values != null
+                    ? (int)item.Values[face.Parameter!.Value] : 0))))
+            .Distinct().Where(id => id > 0 && isMaterial(id)).Order().ToList();
         // An instance taken from the file has its triangles already: a page only moves them. One that takes a material has them
         // by what gives its faces one without, in whose place a page puts that of the type.
         var carried = (prepared.Carried ?? new Dictionary<int, CarriedInstance>()).ToDictionary(pair => pair.Key,
             pair => ElementMeshes.CarriedMeshes(pair.Value, pair.Value.Material == null ? materialOf
                 : face => materialOf(ElementMeshes.Finished(face, null)), facetsPerTurn > 0));
         var used = candidates.Concat(faces.Select(face => face.Fallback))
-            .Concat(constant.Values.SelectMany(materials => materials.Values))
+            .Concat(placed.Values.SelectMany(instance => instance.SelectMany(face =>
+                face.Parameter == null ? new[] { face.Material } : [face.Fallback])))
             .Concat(carried.Values.SelectMany(instance => instance.Meshes.Select(mesh => mesh.MaterialId)))
             .Where(id => id > 0).Distinct().Order().ToList();
 
@@ -102,7 +115,12 @@ internal static class FamilyTypeProgram
                 json.WriteStartObject(Id(id));
                 json.WriteNumber("shape", shapes.IndexOf(state.Shape));
                 json.WriteStartObject("faces");
-                foreach (var ((element, key), material) in constant[id]) json.WriteNumber($"{Id(element)} {Key(key)}", material);
+                foreach (var face in placed[id])
+                {
+                    string name = $"{Id(face.Key.ElementId)} {Key(face.Key.Face)}";
+                    if (face.Parameter is long parameter) Integers(name, [parameter, face.Fallback]);
+                    else json.WriteNumber(name, face.Material);
+                }
                 json.WriteEndObject();
                 json.WriteEndObject();
             }
@@ -130,13 +148,9 @@ internal static class FamilyTypeProgram
                     json.WriteStartObject(Id(placement.ElementId));
                     if (nested.TryGetValue(placement.ElementId, out var state))
                     {
-                        var (given, refusal) = FamilyNested.Values(state.Shape, placement, records!, values);
-                        if (given == null) Refusal(refusal!);
-                        else
-                        {
-                            var needed = state.Shape.Model.Equations.Select(equation => equation.ParameterId).OfType<long>().Distinct();
-                            Values("values", needed.Where(given.ContainsKey).Select(id => KeyValuePair.Create(id, given[id])));
-                        }
+                        var (own, refusal) = given[index][placement.ElementId];
+                        if (own == null) Refusal(refusal!);
+                        else Values("values", ReadBy(state.Shape.Model).Where(own.ContainsKey).Select(id => KeyValuePair.Create(id, own[id])));
                     }
                     else if (!prepared.Carried![placement.ElementId].TakesTheSame(values)) Refusal(prepared.Carried[placement.ElementId].Why);
                     json.WriteEndObject();
@@ -450,6 +464,15 @@ internal static class FamilyTypeProgram
         }
         return (Encoding.UTF8.GetString(stream.ToArray()), used);
 
+        // The parameters of a loaded family that a page reads to compute it.
+        static IEnumerable<long> ReadBy(FamilyModel loaded) => loaded.Equations.Select(equation => equation.ParameterId)
+            .Concat(loaded.Extrusions.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
+            .Concat(loaded.Revolutions.SelectMany(form => new[]
+            {
+                form.MaterialParameterId, form.VisibilityParameterId, form.StartAngleParameterId, form.EndAngleParameterId,
+            }))
+            .Concat(loaded.Sweeps.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
+            .OfType<long>().Distinct();
         static string Id(int id) => id.ToString(CultureInfo.InvariantCulture);
         static string Key(FamilyFaceKey key) => string.Create(CultureInfo.InvariantCulture, $"{(int)key.Kind} {key.Loop} {key.Segment}");
     }

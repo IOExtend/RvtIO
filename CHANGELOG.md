@@ -16,6 +16,13 @@ API between minor releases.
   changed by hand keeps its text. A missing GUID, another data type, two parameters under one GUID, a name clash and a
   GUID kept anywhere else are refused. See [shared parameter swap](docs/shared-parameter-swap.md). This was run
   on the Revit 2022 sample projects, not opened in Revit.
+- More types of a family with loaded families placed in it can now be computed. A loaded family may hold revolutions, sweeps,
+  visibility and material parameters. A plane or a line of an instance that the host holds (an alignment or a dimension to it) is
+  placed for each type where the solve of the loaded family puts it, using the numbers the symbol gives its geometry tags; a line
+  of a sketch whose plane is across the direction and cannot move stays where it is. The plane or line stays held as saved, and
+  the type is refused, where the loaded family is not computed for the instance or does not put it where the host holds it at the
+  saved type. A face of an instance takes the material of the parameter the host gives it in every type, and none where a type
+  gives no material, not the material of the saved type. This was not run against Revit.
 - The types of a family with a sweep of a circle whose end faces the file cuts coarser than its sides, or stores looking
   different ways (one into the solid, one out of it), can now be computed. The direction of each end face is read by itself from the
   faces of the saved type, and every type keeps it. Coarser end faces are compared with the file at their own cut, where the rows of
