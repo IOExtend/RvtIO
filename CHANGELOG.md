@@ -417,6 +417,8 @@ API between minor releases.
 
 ### Fixed
 
+- `rvtio audit-shared-parameters` reads a shared parameter that carries an extensible storage entity. Such a parameter was
+  reported as unreadable.
 - A stream that a save writes in several pieces no longer leaves free sectors in the mini stream. Such a stream started in the
   mini stream and was moved out of it once it passed 4,096 bytes, and the mini sectors it left kept its first bytes. The rewrite
   now holds the first 4,096 bytes of a written stream, so a stream that grows that far starts in regular sectors. The streams that

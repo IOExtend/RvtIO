@@ -107,6 +107,9 @@ internal sealed partial class WideBlockWalker
     private SchemaField[]?[] _entityLayouts = [];
     private bool _passUnknownEntities;
 
+    /// <summary>Whether an entity is read by its schema or stops the walk, so that an exact walk has placed what lies behind one.</summary>
+    internal bool ReadsEntities => _entityLayoutOf != null && !_passUnknownEntities;
+
     /// <summary>The most objects and scalars one walk reads (the error is "step budget" beyond it), so that a misaligned walk does not
     /// loop over millions of items without bytes.</summary>
     internal long StepBudget { get; set; } = long.MaxValue;
