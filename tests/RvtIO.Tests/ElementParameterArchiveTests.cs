@@ -349,6 +349,78 @@ public class ElementParameterArchiveTests
     }
 
     [Fact]
+    public void FamilyLevelEditsSurviveCacheEvictionAndCanBeUndoneBySavingOriginalValues()
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var definition = new Parameter.DefinitionData(-1001352, "FAMILY_LEVEL_PARAM");
+        Element Instance() => new()
+        {
+            Parameters =
+            [
+                new(definition) { Id = -1001352, StorageType = StorageType.ElementId, Value = -1,
+                    HasNoRevitValue = true, IsReadOnly = true, IsApproximate = true },
+                new(definition) { Id = -1001352, StorageType = StorageType.ElementId, Value = 27 },
+                new() { Id = -1012100, StorageType = StorageType.ElementId, Value = 12 },
+            ],
+        };
+        var first = Instance();
+        var other = Instance();
+        archive.Archive(first);
+        archive.Archive(other);
+        Assert.True(first.TryAppendArchivedWorkset(5));
+        var list = Assert.IsAssignableFrom<Element.IArchivedParameters>(first.ReadParameters);
+        var warm = list[0];
+        Assert.Equal(-1, list.EditableFamilyLevel);
+        Assert.Throws<ArgumentOutOfRangeException>(() => list.ReplaceFamilyLevel(0));
+        list.ReplaceFamilyLevel(17);
+        Assert.Equal(17, warm.Value);
+        Assert.False(warm.HasNoRevitValue);
+        Assert.True(warm.IsReadOnly);
+        Assert.True(warm.IsApproximate);
+        Assert.True(first.TryReplaceArchivedPhase(created: true, 9));
+        Assert.Equal(-1, other.ReadParameters[0].Value);
+        Assert.Equal(new object?[] { 17, 27, 9, 5 }, list.Select(p => p.Value));
+
+        var plain = Instance();
+        archive.Archive(plain);
+        var archived = Assert.IsAssignableFrom<Element.IArchivedParameters>(plain.ReadParameters);
+        archived.ReplaceFamilyLevel(42);
+        var restored = plain.Parameters[0];
+        Assert.Equal(42, restored.Value);
+        restored.Value = -1;
+        restored.HasNoRevitValue = true;
+        archive.Archive(plain);
+        Assert.Equal(-1, plain.ReadParameters[0].Value);
+        Assert.True(plain.ReadParameters[0].HasNoRevitValue);
+    }
+
+    [Theory]
+    [InlineData(0, "FAMILY_LEVEL_PARAM", null)]
+    [InlineData(-1, "Other", null)]
+    [InlineData(-1, "FAMILY_LEVEL_PARAM", "custom")]
+    public void IneligibleLevelCannotBeReplacedViaLaterDuplicate(int value, string name, string? forgeId)
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Parameters =
+            [
+                new(new Parameter.DefinitionData(-1001352, name)) { Id = -1001352, StorageType = StorageType.ElementId,
+                    Value = value, ForgeId = forgeId },
+                new(new Parameter.DefinitionData(-1001352, "FAMILY_LEVEL_PARAM")) { Id = -1001352,
+                    StorageType = StorageType.ElementId, Value = -1 },
+            ],
+        };
+        archive.Archive(element);
+        var list = Assert.IsAssignableFrom<Element.IArchivedParameters>(element.ReadParameters);
+        Assert.Null(list.EditableFamilyLevel);
+        Assert.Throws<InvalidOperationException>(() => list.ReplaceFamilyLevel(42));
+        Assert.Equal(new object?[] { value, -1 }, list.Select(p => p.Value));
+    }
+
+    [Fact]
     public void ListsWithEqualSummariesShareOneInstanceUntilOneIsEdited()
     {
         using var scratch = new CountedScratch();

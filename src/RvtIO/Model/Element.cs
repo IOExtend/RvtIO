@@ -3147,6 +3147,8 @@ namespace RvtIO.Model
             void ApplyCategoryAndFamilyDefaults(int? category, List<Parameter> additions);
             void ApplyEditedByDefault(string user);
             void AppendWorkset(int value);
+            int? EditableFamilyLevel { get; }
+            void ReplaceFamilyLevel(int value);
             bool TryReplacePhase(bool created, int value);
             /// <summary>A new list of the parameters, copied from the decoded page in one step.</summary>
             List<Parameter> CopyToList();

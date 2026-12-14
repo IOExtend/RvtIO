@@ -9959,6 +9959,7 @@ internal static partial class ElementBuilder
 
         var firstIndex = new Dictionary<int, int>();
         var pendingParameters = new List<Parameter>();
+        Parameter[]? archiveDefaults = null;
 
         void IndexResident(List<Parameter> parameters)
         {
@@ -9989,6 +9990,10 @@ internal static partial class ElementBuilder
             AddParameter(parameter);
         }
 
+        bool NeedsReferenceEdit(int current, int value, int? category) =>
+            value > 0 && (current is -1 or 0 || !elemById.TryGetValue(current, out var target)
+                || (category.HasValue && target.CategoryId != category.Value));
+
         // Like EnsureBip but ALSO overrides existing sentinel (-) OR existing-wrong-id values.
         // expectedCategoryId optionally filters: existing value must be of that category, else
         // override.
@@ -10000,12 +10005,7 @@ internal static partial class ElementBuilder
                 AddParameter(BipHelpers.MakeBipParam(id, name, st, value));
                 return;
             }
-            if (existing.Value is not int iv) { existing.Value = value; return; }
-            bool isSentinel = iv == -1 || iv == 0;
-            bool unknownElement = !elemById.TryGetValue(iv, out var ivElem);
-            bool wrongCategory = !unknownElement && expectedCategoryId.HasValue
-                && ivElem!.CategoryId != expectedCategoryId.Value;
-            if ((isSentinel || wrongCategory || unknownElement) && value > 0)
+            if (existing.Value is not int iv || NeedsReferenceEdit(iv, value, expectedCategoryId))
                 existing.Value = value;
         }
 
@@ -10035,6 +10035,10 @@ internal static partial class ElementBuilder
             Element? type = e.TypeId > 0 ? elemById.GetValueOrDefault(e.TypeId) : null;
             if (type != null)
             {
+                // Preserve a real reference unless the resolved type improves its category.
+                bool NeedsTypeEdit(int id) => id != e.TypeId && (id <= 0 || !elemById.TryGetValue(id, out var currentType)
+                    || (currentType.CategoryId != e.CategoryId && type.CategoryId == e.CategoryId));
+
                 ReadOnlySpan<int> typeBips = [-1002050, -1002000, -1002052, -1002051];
                 foreach (int pid in typeBips)
                 {
@@ -10042,13 +10046,9 @@ internal static partial class ElementBuilder
                     {
                         int target = pid == -1002051 ? archived.FamilyNameReferenceId
                             : archived.ReadTypeParameterReference((BuiltIns.BuiltInParameter)pid).TargetId;
-                        if (target == e.TypeId) continue;
+                        if (target > 0 && !NeedsTypeEdit(target)) continue;
                     }
-                    if (Find(e, pid) is not { Value: int iv } p || iv == e.TypeId) continue;
-                    // Preserve an existing real reference unless the resolved type improves its category.
-                    if (iv <= 0 || !elemById.TryGetValue(iv, out var currentType)
-                        || (currentType.CategoryId != e.CategoryId && type.CategoryId == e.CategoryId))
-                        p.Value = e.TypeId;
+                    if (Find(e, pid) is { Value: int iv } p && NeedsTypeEdit(iv)) p.Value = e.TypeId;
                 }
             }
             else if (e.TypeIdOnNoType > 0 && elemById.TryGetValue(e.TypeIdOnNoType, out var noType) && noType.CategoryId == e.CategoryId)
@@ -10116,12 +10116,19 @@ internal static partial class ElementBuilder
             // FamilyInstances).
             if (firstLevelId > 0)
             {
-                var flp = Find(e, -1001352);
-                if (flp == null)
-                    AddParameter(BipHelpers.MakeBipParam(-1001352, "FAMILY_LEVEL_PARAM", StorageType.ElementId, firstLevelId));
-                else if (flp.Value is int iv && (iv <= 0 || !elemById.ContainsKey(iv)
-                        || (elemById.TryGetValue(iv, out var lvlElem) && lvlElem.CategoryId != -2000240)))
-                    flp.Value = firstLevelId;
+                bool ValidLevel(int id) => id > 0 && elemById.TryGetValue(id, out var level) && level.CategoryId == -2000240;
+                if (archived?.EditableFamilyLevel is int current && ReferenceEquals(archived, e.ReadParameters))
+                {
+                    if (!ValidLevel(current)) archived.ReplaceFamilyLevel(firstLevelId);
+                }
+                else
+                {
+                    var flp = Find(e, -1001352);
+                    if (flp == null)
+                        AddParameter(BipHelpers.MakeBipParam(-1001352, "FAMILY_LEVEL_PARAM", StorageType.ElementId, firstLevelId));
+                    else if (flp.Value is int iv && !ValidLevel(iv))
+                        flp.Value = firstLevelId;
+                }
 
                 // SCHEDULE_LEVEL_PARAM mirrors FAMILY_LEVEL_PARAM for FamilyInstances
                 if (!e.ScheduleLevelFromStoredFields)
@@ -10136,7 +10143,11 @@ internal static partial class ElementBuilder
             // PHASE_CREATED / PHASE_DEMOLISHED: phase IDs from references (OST_Phases = -2000112)
             int? phaseCreatedId = refScan.PhaseId;
             if (phaseCreatedId.HasValue)
-                EnsureBipOrFixNull(e, -1012100, "PHASE_CREATED", StorageType.ElementId, phaseCreatedId.Value, -2000112);
+            {
+                if (archived?.ProductParameters.PhaseCreated is not int currentPhase
+                    || !ReferenceEquals(archived, e.ReadParameters) || NeedsReferenceEdit(currentPhase, phaseCreatedId.Value, -2000112))
+                    EnsureBipOrFixNull(e, -1012100, "PHASE_CREATED", StorageType.ElementId, phaseCreatedId.Value, -2000112);
+            }
             else
                 EnsureBip(-1012100, "PHASE_CREATED", StorageType.ElementId, -1, hasNoRevitValue: true);
 
@@ -10216,12 +10227,22 @@ internal static partial class ElementBuilder
 
             // Common string/scalar defaults Revit always returns. Unset String params read back
             // from Revit as an empty string "" (has_value=true), NOT a -1 sentinel.
-            foreach (var parameter in CommonTypeLevelDefaults)
-                if (!firstIndex.ContainsKey(parameter.Id))
-                    pendingParameters.Add(parameter.Create());
             if (archived != null && ReferenceEquals(archived, e.ReadParameters))
+            {
+                // The archive serializes these immediately. Only resident lists need fresh mutable parameters.
+                archiveDefaults ??= Array.ConvertAll(CommonTypeLevelDefaults, static item => item.Create());
+                foreach (var parameter in archiveDefaults)
+                    if (!firstIndex.ContainsKey(parameter.Id))
+                        pendingParameters.Add(parameter);
                 archived.AppendTypeParameters(pendingParameters);
-            else e.Parameters.AddRange(pendingParameters);
+            }
+            else
+            {
+                foreach (var parameter in CommonTypeLevelDefaults)
+                    if (!firstIndex.ContainsKey(parameter.Id))
+                        pendingParameters.Add(parameter.Create());
+                e.Parameters.AddRange(pendingParameters);
+            }
             Finish(e);
         }
     }

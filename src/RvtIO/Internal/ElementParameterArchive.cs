@@ -32,6 +32,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         ReadOnly = 1, Approximate = 2, Missing = 4, ResolvedZero = 8, Native = 16, Metadata = 32, SharedMetadata = 64,
     }
 
+    private readonly record struct FamilyLevel(int Index, int Id, bool Edited = false);
+
     private enum DimensionValue : byte { Absent, Other, Double }
 
     [Flags]
@@ -83,6 +85,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         internal PhaseFields EditablePhases;
         // Keep updates separate from the encoded page until a full list edit writes it back.
         internal PhaseFields PhaseEdits;
+        internal FamilyLevel Level;
         internal int FamilyTypeId;
         internal int FamilyAndTypeReferenceId;
         internal int? FirstBuiltInTypeParameterValue;
@@ -176,7 +179,9 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
     private PartitionChunks.Chunk? cached;
     private Parameter[]? cachedParameters;
 
-    internal void Archive(Element element) => element.ArchiveParameters(Store);
+    private Func<List<Parameter>, IReadOnlyList<Parameter>?, IReadOnlyList<Parameter>?>? storeParameters;
+
+    internal void Archive(Element element) => element.ArchiveParameters(storeParameters ??= Store);
 
     private PartitionChunks.Chunk Allocate(ReadOnlySpan<byte> data, int capacity)
     {
@@ -213,6 +218,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         int firstPhase = -1;
         Element.ArchivedPhaseParameter createdPhase = new(-1, null), demolishedPhase = new(-1, null);
         var editablePhases = PhaseFields.None;
+        var level = new FamilyLevel(-1, 0);
         var workset = Element.WorksetParameter.Absent;
         bool quantityPlaceholder = false;
         bool hasFreeHost = false;
@@ -289,6 +295,13 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 case BuiltInParameter.ELEM_PARTITION_PARAM:
                     if (workset.Index < 0) workset = Element.WorksetParameter.Read(parameter, index);
                     break;
+                case BuiltInParameter.FAMILY_LEVEL_PARAM when level.Index < 0:
+                    // Only the first occurrence counts. Restrict edits to references whose replacement
+                    // cannot change any zero, unit, Forge placeholder or definition-name facts.
+                    bool editable = parameter.StorageType == StorageType.ElementId && !parameter.HasResolvedZeroElementId
+                        && string.IsNullOrEmpty(parameter.ForgeId) && parameter.DefinitionName == "FAMILY_LEVEL_PARAM";
+                    level = new(index, editable && parameter.Value is int id ? id : 0);
+                    break;
                 case BuiltInParameter.LEVEL_PARAM:
                     hasScheduleLevelSource = parameter.Value is int and > 0;
                     hasPositiveLevel |= hasScheduleLevelSource;
@@ -349,7 +362,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             localRules |= Element.LocalParameterRules.PanelDimensions;
         archived.Save(encoded, parameters, zeroReferences, firstPhase, createdPhase, demolishedPhase, editablePhases, workset,
             quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue,
-            typeParameters, firstTypeVote, familyTypeId, familyAndTypeReferenceId,
+            level, typeParameters, firstTypeVote, familyTypeId, familyAndTypeReferenceId,
             new(productPhase, exportToIfc, exportTypeToIfc), isMainModel && !hasDesignOptionName, categoryFamily, nameFacts);
         output.Reset();
         return archived;
@@ -500,7 +513,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 if (storageType == StorageType.Double && list.UnitChange?.Invoke(parameter) is { } units)
                     parameter.SetDisplayUnits(units);
             }
-            list.ApplyPhaseEdits(parameters);
+            list.ApplyDeferredEdits(parameters);
             cached = block;
             return cachedParameters = parameters;
         }
@@ -687,6 +700,22 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public List<Parameter> CopyToList() => new(store.Read(block!, this));
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
+        public int? EditableFamilyLevel => UnitChange == null && facts.Values.Level.Id != 0 ? facts.Values.Level.Id : null;
+
+        public void ReplaceFamilyLevel(int value)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            lock (store.readLock)
+            {
+                if (EditableFamilyLevel == null) throw new InvalidOperationException("No editable family level.");
+                var values = facts.Values;
+                values.Level = values.Level with { Id = value, Edited = true };
+                facts = store.Share(facts, values);
+                if (ReferenceEquals(store.cached, block))
+                    store.cachedParameters![values.Level.Index].Value = Parameter.BoxParsedValue(value);
+            }
+        }
+
         public bool TryReplacePhase(bool created, int value)
         {
             var field = created ? PhaseFields.Created : PhaseFields.Demolished;
@@ -722,9 +751,10 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             }
         }
 
-        internal void ApplyPhaseEdits(Parameter[] parameters)
+        internal void ApplyDeferredEdits(Parameter[] parameters)
         {
             var values = facts.Values;
+            if (values.Level.Edited) parameters[values.Level.Index].Value = Parameter.BoxParsedValue(values.Level.Id);
             if ((values.PhaseEdits & PhaseFields.Created) != 0)
                 SetPhase(parameters[values.CreatedPhase.Index], values.CreatedPhase.ElementId!.Value);
             if ((values.PhaseEdits & PhaseFields.Demolished) != 0)
@@ -880,12 +910,12 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             int firstPhase, Element.ArchivedPhaseParameter createdPhase, Element.ArchivedPhaseParameter demolishedPhase, PhaseFields editablePhases,
             Element.WorksetParameter workset, bool quantityPlaceholder, bool hasFreeHost, bool needsFinalization,
             Element.LocalParameterRules localRules, int? firstBuiltInTypeParameterValue,
-            TypeParameterReferences typeParameters, int firstTypeVote, int familyTypeId, int familyAndTypeReferenceId,
+            FamilyLevel level, TypeParameterReferences typeParameters, int firstTypeVote, int familyTypeId, int familyAndTypeReferenceId,
             Element.ProductParameterValues productParameters, bool needsMainModelName,
             ElementBuilder.CategoryFamilyParameterState categoryFamily, Element.ParameterNameFacts nameFacts)
         {
             // An unchanged edit keeps its previous block and decoded cache entry.
-            if (UnitChange == null && facts.Values.PhaseEdits == PhaseFields.None && block != null
+            if (UnitChange == null && !facts.Values.Level.Edited && facts.Values.PhaseEdits == PhaseFields.None && block != null
                 && Count == parameters.Count && data.Length - (Tail?.Bytes.Length ?? 0) == block.Length
                 && (Tail == null || data[block.Length..].SequenceEqual(Tail.Bytes))
                 && data[..block.Length].SequenceEqual(store.backing.ReadTemporarily(block))) return;
@@ -901,6 +931,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 TypeParameters = typeParameters,
                 EditablePhases = editablePhases,
                 PhaseEdits = PhaseFields.None,
+                Level = level,
                 FamilyTypeId = familyTypeId,
                 FamilyAndTypeReferenceId = familyAndTypeReferenceId,
                 FirstBuiltInTypeParameterValue = firstBuiltInTypeParameterValue,

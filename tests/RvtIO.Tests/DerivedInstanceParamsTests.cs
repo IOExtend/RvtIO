@@ -199,6 +199,93 @@ public class DerivedInstanceParamsTests
         Assert.Equal(phase != 0, instance.TryReplaceArchivedPhase(created: true, 11));
     }
 
+    [Theory]
+    [InlineData(-1, 18, 21, true)]
+    [InlineData(51, 18, 21, true)]
+    [InlineData(21, 18, 21, true)]
+    [InlineData(99, 18, 21, true)]
+    [InlineData(0, 18, 21, false)]
+    [InlineData(-1, -1, 21, false)]
+    [InlineData(51, 21, 99, false)]
+    [InlineData(51, 18, 50, false)]
+    public void ArchivedReferenceEditsMatchResidentFirstOccurrences(int level, int phase, int type, bool deferred)
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var elements = new Dictionary<int, Element>
+        {
+            [17] = new() { Id = 17, CategoryId = -2000112 },
+            [18] = new() { Id = 18, CategoryId = -2000112 },
+            [20] = new() { Id = 20, CategoryId = -2000014 },
+            [21] = new() { Id = 21, CategoryId = -2000014 },
+            [50] = new() { Id = 50, CategoryId = -2000240 },
+            [51] = new() { Id = 51, CategoryId = -2000240 },
+        };
+        Element Instance() => new()
+        {
+            Id = 10, TypeId = 20, CategoryId = -2000014, References = [50, 17],
+            Parameters =
+            [
+                BipHelpers.MakeBipParam(-1001352, "FAMILY_LEVEL_PARAM", StorageType.ElementId, level, hasNoRevitValue: level == -1),
+                P(-1001352, StorageType.ElementId, -2),
+                P(-1012100, StorageType.ElementId, phase), P(-1012100, StorageType.ElementId, 17),
+                P(-1002050, StorageType.ElementId, type), P(-1002050, StorageType.ElementId, 20),
+                P(-1002051, StorageType.ElementId, type),
+            ],
+        };
+
+        var resident = Instance();
+        var stored = Instance();
+        archive.Archive(stored);
+        bool? keptArchive = null;
+        var state = new ParsingState
+        {
+            ArchiveSceneParameters = element =>
+            {
+                keptArchive = element.ReadParameters is Element.IArchivedParameters;
+                archive.Archive(element);
+            },
+        };
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [resident] }, new ParsingState(), elements);
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [stored] }, state, elements);
+
+        Assert.Equal(deferred, keptArchive);
+        static object Fields(Parameter p) =>
+            (p.Id, p.StorageType, p.Value, p.DefinitionName, p.HasNoRevitValue, p.IsReadOnly, p.IsApproximate);
+        Assert.Equal(resident.ReadParameters.Select(Fields), stored.ReadParameters.Select(Fields));
+        Assert.Equal(level == 51 ? 51 : 50, stored.ReadParameters[0].Value);
+        Assert.False(stored.ReadParameters[0].HasNoRevitValue);
+        Assert.Equal(-2, stored.ReadParameters[1].Value);
+    }
+
+    [Fact]
+    public void AppendedDefaultsRemainIndependentOfOtherElementsAndStoredValues()
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        Element Instance(int id) => new() { Id = id, CategoryId = -2000014, Parameters = [P(-7, StorageType.Integer, id)] };
+        var elements = Enumerable.Range(1, 5).Select(Instance).ToList();
+        elements[0].Parameters.Add(P(-1010103, StorageType.String, "specified"));
+        foreach (var element in elements.Take(3)) archive.Archive(element);
+        var state = new ParsingState { ArchiveSceneParameters = e => { if (e.Id <= 3) archive.Archive(e); } };
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = elements }, state, elements.ToDictionary(e => e.Id));
+
+        static Parameter Description(Element element) => element.Parameters.Single(p => p.Id == -1010103);
+        foreach (int index in new[] { 1, 3 })
+        {
+            var edited = Description(elements[index]);
+            edited.Value = "edited";
+            edited.Definition.Name = "Changed";
+        }
+        foreach (int index in new[] { 2, 4 })
+        {
+            var original = Description(elements[index]);
+            Assert.Equal("", original.Value);
+            Assert.Equal("ALL_MODEL_DESCRIPTION", original.DefinitionName);
+        }
+        Assert.Equal("specified", Description(elements[0]).Value);
+    }
+
     [Fact]
     public void TypeLevelEditsKeepTheFirstDuplicateAndReindexAfterRemoval()
     {
