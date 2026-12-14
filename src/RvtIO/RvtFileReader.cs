@@ -3064,11 +3064,15 @@ public partial class RvtFileReader
         }
         if (TfBlockDeserializer.IsSubclassOf(classId, 37))
         {
+            if (state.ComputedSymbolTargetClasses.TryGetValue(owner, out var prior))
+            {
+                state.ComputedSymbolTargetClasses[owner] = (prior.BlockCount + 1, null);
+                return;
+            }
             ushort? kind = ownerMatches
                 && TfBlockDeserializer.TryExtractOwnElementClass(data, start, size, classId, out int ownId)
                 && ownId == owner ? classId : null;
-            state.ComputedSymbolTargetClasses[owner] = state.ComputedSymbolTargetClasses.TryGetValue(owner, out var prior)
-                ? (prior.BlockCount + 1, null) : (1, kind);
+            state.ComputedSymbolTargetClasses[owner] = (1, kind);
         }
     }
 

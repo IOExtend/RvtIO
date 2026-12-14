@@ -95,6 +95,37 @@ public class OwnElementClassTests
     }
 
     [Fact]
+    public void OwnClassReadsTheFullElementTailAfterAVariableLengthPointer()
+    {
+        byte[] source = Frame(3708);
+        // The first non-null pointer carries a class tag even for an external handle.
+        byte[] frame = [.. source[..14], .. BitConverter.GetBytes(19u), 0, 0, .. source[18..]];
+        uint size = (uint)frame.Length - 16;
+        BitConverter.TryWriteBytes(frame.AsSpan(8), size);
+        BitConverter.TryWriteBytes(frame.AsSpan(frame.Length - 4), size);
+        Assert.True(TfBlockDeserializer.TryExtractOwnElementClass(frame, 0, size, 3708, out int owner));
+        Assert.Equal(123, owner);
+
+        const int scalarBytes = 8 * sizeof(int) + 3;
+        int ownerOffset = frame.Length - sizeof(uint) - scalarBytes;
+        var foreign = (byte[])frame.Clone();
+        BitConverter.TryWriteBytes(foreign.AsSpan(ownerOffset - sizeof(uint)), 2u);
+        Reject(foreign, 3708);
+        var other = (byte[])frame.Clone();
+        BitConverter.TryWriteBytes(other.AsSpan(ownerOffset), 124);
+        Reject(other, 3708);
+
+        for (int missing = 1; missing <= scalarBytes; missing++)
+        {
+            var shorter = frame[..^missing];
+            uint remaining = size - (uint)missing;
+            BitConverter.TryWriteBytes(shorter.AsSpan(8), remaining);
+            BitConverter.TryWriteBytes(shorter.AsSpan(shorter.Length - 4), remaining);
+            Reject(shorter, 3708);
+        }
+    }
+
+    [Fact]
     public void EveryTruncatedFrame_Rejects()
     {
         byte[] bytes = Frame(3708);

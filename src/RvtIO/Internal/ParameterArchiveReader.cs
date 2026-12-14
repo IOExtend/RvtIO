@@ -7,6 +7,7 @@ namespace RvtIO.Internal;
 internal ref struct ParameterArchiveReader(ReadOnlySpan<byte> bytes)
 {
     private ReadOnlySpan<byte> remaining = bytes;
+    internal int Remaining => remaining.Length;
     internal bool HasRemaining => !remaining.IsEmpty;
     internal byte ReadByte() => Take(1)[0];
     internal bool ReadBoolean() => ReadByte() != 0;

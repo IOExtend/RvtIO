@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using RvtIO.Internal;
 using RvtIO.Parsing;
 using static RvtIO.Parsing.TfBlockDeserializer;
 
@@ -96,7 +97,7 @@ public partial class RvtFileReader
         writer.Write(MemoryMarshal.AsBytes(value.AsSpan()));
     }
 
-    private static string ReadBrowserString(BinaryReader reader, List<string>? table = null)
+    private static string ReadBrowserString(ref ParameterArchiveReader reader, List<string>? table = null)
     {
         int token = reader.ReadInt32();
         if (token < 0)
@@ -106,10 +107,9 @@ public partial class RvtFileReader
                 throw new InvalidDataException("Unknown parameter string reference.");
             return table[index];
         }
-        if (token > (reader.BaseStream.Length - reader.BaseStream.Position) / sizeof(char))
+        if (token > reader.Remaining / sizeof(char))
             throw new InvalidDataException("Incomplete parameter string.");
-        string value = string.Create(token, reader.BaseStream,
-            static (chars, stream) => stream.ReadExactly(MemoryMarshal.AsBytes(chars)));
+        string value = new(MemoryMarshal.Cast<byte, char>(reader.Take(token * sizeof(char))));
         table?.Add(value);
         return value;
     }
@@ -156,7 +156,7 @@ public partial class RvtFileReader
             foreach (var (key, value) in stringsByField) { WriteBrowserString(writer, key, strings); WriteBrowserString(writer, value, strings); }
     }
 
-    private static NativeParams ReadBrowserParameters(BinaryReader reader, List<string>? strings,
+    private static NativeParams ReadBrowserParameters(ref ParameterArchiveReader reader, List<string>? strings,
         NativeFieldLayouts? layouts, string[] fieldKeys)
     {
         var values = new NativeParams
@@ -164,62 +164,62 @@ public partial class RvtFileReader
             RootParameterStoresComplete = reader.ReadBoolean(),
             TailWalkComplete = reader.ReadBoolean(),
         };
-        int length = ReadCount(4, optional: true);
+        int length = ReadCount(ref reader, 4, optional: true);
         if (length >= 0)
         {
             values.CellClasses = new int[length];
             for (int i = 0; i < length; i++) values.CellClasses[i] = reader.ReadInt32();
         }
-        length = ReadCount(4, optional: true);
+        length = ReadCount(ref reader, 4, optional: true);
         if (length >= 0)
         {
             values.RoofExtrusionFaceTags = new(length);
             for (int i = 0; i < length; i++) values.RoofExtrusionFaceTags.Add(reader.ReadInt32());
         }
-        length = ReadCount(12);
+        length = ReadCount(ref reader, 12);
         values.Doubles.EnsureAdditionalCapacity(length);
         for (int i = 0; i < length; i++) values.Doubles.Add((reader.ReadInt32(), reader.ReadDouble()));
-        length = ReadCount(8);
+        length = ReadCount(ref reader, 8);
         values.Ints.EnsureAdditionalCapacity(length);
         for (int i = 0; i < length; i++) values.Ints.Add((reader.ReadInt32(), reader.ReadInt32()));
-        length = ReadCount(8);
+        length = ReadCount(ref reader, 8);
         values.Strings.EnsureAdditionalCapacity(length);
-        for (int i = 0; i < length; i++) values.Strings.Add((reader.ReadInt32(), ReadBrowserString(reader, strings)));
-        length = ReadCount(8);
+        for (int i = 0; i < length; i++) values.Strings.Add((reader.ReadInt32(), ReadBrowserString(ref reader, strings)));
+        length = ReadCount(ref reader, 8);
         values.ElementIds.EnsureAdditionalCapacity(length);
         for (int i = 0; i < length; i++) values.ElementIds.Add((reader.ReadInt32(), reader.ReadInt32()));
-        length = ReadCount(23);
+        length = ReadCount(ref reader, 23);
         values.NamedParams.EnsureAdditionalCapacity(length);
         for (int i = 0; i < length; i++)
-            values.NamedParams.Add(new(reader.ReadInt32(), reader.ReadBoolean() ? ReadBrowserString(reader, strings) : null,
+            values.NamedParams.Add(new(reader.ReadInt32(), reader.ReadBoolean() ? ReadBrowserString(ref reader, strings) : null,
                 reader.ReadDouble(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean()));
-        int fieldCount = ReadCount(8);
+        int fieldCount = ReadCount(ref reader, 8);
         if (fieldCount > NativeFieldLayouts.MaxKeys) layouts = null;
         Span<int> fieldValues = layouts != null ? stackalloc int[fieldCount] : default;
         if (layouts != null)
         {
             for (int i = 0; i < fieldCount; i++)
             {
-                fieldKeys[i] = ReadBrowserString(reader, strings);
+                fieldKeys[i] = ReadBrowserString(ref reader, strings);
                 fieldValues[i] = reader.ReadInt32();
             }
         }
         else
-            for (int i = 0; i < fieldCount; i++) values.Fields.Add(ReadBrowserString(reader, strings), reader.ReadInt32());
-        length = ReadCount(12);
-        for (int i = 0; i < length; i++) values.DoubleFields.Add(ReadBrowserString(reader, strings), reader.ReadDouble());
-        length = ReadCount(8);
-        for (int i = 0; i < length; i++) values.StringFields.Add(ReadBrowserString(reader, strings), ReadBrowserString(reader, strings));
+            for (int i = 0; i < fieldCount; i++) values.Fields.Add(ReadBrowserString(ref reader, strings), reader.ReadInt32());
+        length = ReadCount(ref reader, 12);
+        for (int i = 0; i < length; i++) values.DoubleFields.Add(ReadBrowserString(ref reader, strings), reader.ReadDouble());
+        length = ReadCount(ref reader, 8);
+        for (int i = 0; i < length; i++) values.StringFields.Add(ReadBrowserString(ref reader, strings), ReadBrowserString(ref reader, strings));
         // Only intern a complete row. Worker keys arrive in enumeration order.
         if (layouts != null)
             values.Fields.Restore(layouts.LayoutOf(fieldKeys, fieldCount), fieldValues);
         return values;
 
         // Bound allocations by the remaining reply bytes even for a damaged count.
-        int ReadCount(int minimumBytes, bool optional = false)
+        static int ReadCount(ref ParameterArchiveReader reader, int minimumBytes, bool optional = false)
         {
             int count = reader.ReadInt32();
-            if (count < (optional ? -1 : 0) || count > (reader.BaseStream.Length - reader.BaseStream.Position) / minimumBytes)
+            if (count < (optional ? -1 : 0) || count > reader.Remaining / minimumBytes)
                 throw new InvalidDataException("Invalid parameter row count.");
             return count;
         }

@@ -595,7 +595,8 @@ internal static partial class TfBlockDeserializer
 
     // The contiguous ElementId and flag fields at the end of Element use fixed offsets.
     // Derive both offsets and names from the same schema and capture rules as ReadScalar.
-    private sealed record ElementScalarTail(int LeadingPointers, int Start, int End, int Bytes, (string Key, int Offset, bool Byte)[] Writes);
+    private sealed record ElementScalarTail(int LeadingPointers, int Start, int End, int Bytes, int OwnerOffset,
+        (string Key, int Offset, bool Byte)[] Writes);
     private static readonly Lazy<ElementScalarTail> ElementScalars = new(() =>
     {
         var fields = SerializationFields(37)!;
@@ -606,16 +607,17 @@ internal static partial class TfBlockDeserializer
         while (start > 0 && fields[start - 1] is { Declaring: 37, Mods: 0, Cnt: null } field
             && (field.Type == 1 || field is { Type: 14, Ref: 20 })) start--;
         var writes = new List<(string, int, bool)>();
-        int offset = 0;
+        int offset = 0, ownerOffset = -1;
         for (int i = start; i < fields.Count; i++)
         {
             var field = fields[i];
             bool isByte = field.Type == 1;
+            if (!isByte && field.Name == "m_id") ownerOffset = offset;
             if (field.CaptureIntegerByName) writes.Add((field.Name, offset, isByte));
             if (field.ProductionCaptureKey is { } key) writes.Add((key, offset, isByte));
             offset += isByte ? 1 : sizeof(int);
         }
-        return new(pointers, start, fields.Count, offset, writes.ToArray());
+        return new(pointers, start, fields.Count, offset, ownerOffset, writes.ToArray());
     });
 
     private static void ReadParameterRoot(Cursor cursor, List<TfField> fields, List<(ushort, uint)> queue, NativeParams result)
@@ -1643,8 +1645,20 @@ internal static partial class TfBlockDeserializer
         int namedOwner = -1;
         try
         {
-            foreach (var field in fields)
+            // Keep the variable-length prefix and document handle on the same cursor.
+            // Only the fixed-width fields at the end can be checked in one step.
+            var tail = !CaptureAllFields && ElementScalars.Value is { OwnerOffset: >= 0 } layout ? layout : null;
+            int i = 0;
+            if (tail != null)
+                for (; i < tail.LeadingPointers; i++)
+                {
+                    ReadPtr(cursor, queue);
+                    if (queue.Count > 100_000) return false;
+                }
+            int limit = tail?.Start ?? fields.Count;
+            for (; i < limit; i++)
             {
+                var field = fields[i];
                 if (field.Name == "m_docAccess")
                 {
                     // Only the explicit project document handle, not an anonymous or foreign document.
@@ -1653,6 +1667,11 @@ internal static partial class TfBlockDeserializer
                 else if (field.Name == "m_id") namedOwner = ReadI32(cursor);
                 else ReadField(cursor, field, queue, 0, null);
                 if (queue.Count > 100_000) return false;
+            }
+            if (tail != null)
+            {
+                if (tail.Bytes > cursor.End - cursor.Pos) return false;
+                namedOwner = BitConverter.ToInt32(data, cursor.Pos + tail.OwnerOffset);
             }
             if (namedOwner != headerOwner)
                 return false;

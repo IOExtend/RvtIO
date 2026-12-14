@@ -72,6 +72,8 @@ public class BrowserParameterBatchTests
     [InlineData("truncated")]
     [InlineData("index")]
     [InlineData("count")]
+    [InlineData("short-row")]
+    [InlineData("string-length")]
     [InlineData("duplicate")]
     [InlineData("merge")]
     public void QueuedOwnersFollowStreamOrderAndRootPrecedenceAfterWindowReuse(string mode)
@@ -217,12 +219,12 @@ public class BrowserParameterBatchTests
             Collected++;
             var packet = pending[ticket];
             // The second shard contains one cell. Change only the worker's copy of
-            // its flag to prove the queue result is actually used on success.
-            if (mode == "alternate" && ticket == 1) packet[^5] = 0;
+            // its flag. The valid reply should win, a short row must use the original.
+            if (ticket == 1 && mode is ("alternate" or "short-row")) packet[^5] = 0;
             var body = RvtFileReader.DecodeBrowserParameterBatch(packet);
             pending.Remove(ticket);
             if (mode == "replay") return [];
-            if (mode == "fields" || ticket == 1 && mode == "duplicate")
+            if (mode == "fields" || ticket == 1 && mode is ("duplicate" or "string-length"))
             {
                 // Keep the block index and flags of this one-row response.
                 using var output = new MemoryStream();
@@ -231,11 +233,11 @@ public class BrowserParameterBatchTests
                 writer.Write(-1); // cell classes
                 writer.Write(-1); // roof tags
                 for (int i = 0; i < 5; i++) writer.Write(0); // parameter stores
-                int count = mode == "duplicate" ? 2 : fieldCount;
+                int count = mode switch { "duplicate" => 2, "string-length" => 1, _ => fieldCount };
                 writer.Write(count);
                 for (int i = 0; i < count; i++)
                 {
-                    writer.Write(1);
+                    writer.Write(mode == "string-length" ? int.MaxValue : 1);
                     writer.Write((ushort)('A' + (mode == "duplicate" ? 0 : i)));
                     writer.Write(i);
                 }
@@ -252,6 +254,7 @@ public class BrowserParameterBatchTests
                 if (mode == "empty") return [];
                 if (mode == "merge") frame[9] = 1;
                 if (mode == "truncated") return frame[..^1];
+                if (mode == "short-row") BitConverter.TryWriteBytes(frame.AsSpan(), body.Length - 1);
                 if (mode == "index") BitConverter.TryWriteBytes(frame.AsSpan(4), int.MaxValue);
                 // Shard length, block index, two update flags and two completion flags.
                 if (mode == "count") BitConverter.TryWriteBytes(frame.AsSpan(12), int.MaxValue);

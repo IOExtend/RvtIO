@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Text;
 using RvtIO.Internal;
 using RvtIO.Parsing;
@@ -348,46 +347,47 @@ public partial class RvtFileReader
             void ReadResults(ReadOnlyMemory<byte> results)
             {
                 long start = Stopwatch.GetTimestamp();
-                if (!MemoryMarshal.TryGetArray(results, out var segment))
-                    segment = results.ToArray();
-                using var source = new MemoryStream(segment.Array!, segment.Offset, segment.Count, writable: false);
-                using var reader = new BinaryReader(source);
+                var source = new ParameterArchiveReader(results.Span);
                 var fallback = new HashSet<int>();
                 // Both transports use four length-prefixed slots. A queued reply occupies the first.
                 for (int shard = 0; shard < 4; shard++)
                 {
-                    int length = reader.ReadInt32();
+                    int length = source.ReadInt32();
                     if (length < 0)
                     {
                         if (queue != null) throw new InvalidDataException("Invalid parameter reply.");
                         foreach (int head in heads) DecodeGroup(blocks, head, next, updates);
                         break;
                     }
-                    long end = source.Position + length;
-                    if (end > source.Length) throw new InvalidDataException("Incomplete parameter batch.");
+                    if (length == 0) continue;
+                    if (length > source.Remaining) throw new InvalidDataException("Incomplete parameter batch.");
+                    // Validate counts and string lengths against this packet alone.
+                    var bytes = source.Take(length);
                     if (queue != null || !DynamicPackets)
                     {
-                        ReadPacket(end);
+                        ReadPacket(bytes);
                         continue;
                     }
-                    while (source.Position < end)
+                    var packets = new ParameterArchiveReader(bytes);
+                    while (packets.HasRemaining)
                     {
-                        if (end - source.Position < sizeof(int)) throw new InvalidDataException("Incomplete parameter packet header.");
-                        int packetLength = reader.ReadInt32();
-                        if (packetLength < 0 || packetLength > end - source.Position)
+                        if (packets.Remaining < sizeof(int)) throw new InvalidDataException("Incomplete parameter packet header.");
+                        int packetLength = packets.ReadInt32();
+                        if ((uint)packetLength > (uint)packets.Remaining)
                             throw new InvalidDataException("Invalid parameter packet length.");
-                        ReadPacket(source.Position + packetLength);
+                        ReadPacket(packets.Take(packetLength));
                     }
                 }
-                if (queue != null && source.Position != source.Length)
+                if (queue != null && source.HasRemaining)
                     throw new InvalidDataException("Unexpected parameter reply data.");
                 foreach (int head in fallback) DecodeGroup(blocks, head, next, updates);
                 _readResultsTicks += Stopwatch.GetTimestamp() - start;
 
-                void ReadPacket(long end)
+                void ReadPacket(ReadOnlySpan<byte> packet)
                 {
+                    var reader = new ParameterArchiveReader(packet);
                     var strings = ParameterStringTable ? new List<string>() : null;
-                    while (source.Position < end)
+                    while (reader.HasRemaining)
                     {
                         int index = reader.ReadInt32();
                         if ((uint)(index < 0 ? ~index : index) >= (uint)blocks.Count)
@@ -406,7 +406,7 @@ public partial class RvtFileReader
                         TfBlockDeserializer.NativeParams values;
                         try
                         {
-                            values = ReadBrowserParameters(reader, strings, mergeDrive ? null : state.NativeFieldLayouts,
+                            values = ReadBrowserParameters(ref reader, strings, mergeDrive ? null : state.NativeFieldLayouts,
                                 _fieldKeys ??= new string[NativeFieldLayouts.MaxKeys]);
                         }
                         catch (ArgumentException error)
@@ -417,7 +417,6 @@ public partial class RvtFileReader
                         }
                         updates[index] = new Update(values, null, root, mergeDrive);
                     }
-                    if (source.Position != end) throw new InvalidDataException("Parameter packet length differs.");
                 }
             }
         }
