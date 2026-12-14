@@ -1389,6 +1389,70 @@ public class GRepParserV2Tests
         Assert.Equal(16, PolygonArea(rings[0]));
     }
 
+    // A trim loop that touches itself, as that of a half cone which cuts the corners of a nut: it meets the cap at the middle
+    // of each side.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public void UvRings_KeepEveryLobeOfALoopThatTouchesItself(double cap)
+    {
+        double tip = 1 - cap;
+        (double, double)[][] lobes =
+        [
+            [(0, cap), (0.5, tip), (1, cap)],
+            [(1, cap), (1.5, tip), (2, cap)],
+            [(2, cap), (2.5, tip), (3, cap)],
+        ];
+
+        var rings = new GRepParserV2.RingGraph().OrderUvRings([.. lobes.SelectMany(UvEdges)]);
+
+        Assert.Equal(3, rings.Count);
+        Assert.All(rings, ring => Assert.Equal(0.5, Math.Abs(PolygonArea(ring)), 12));
+    }
+
+    [Fact]
+    public void UvRings_KeepAHoleInsideOneOfTheLoopsThatTouch()
+    {
+        (double, double)[][] loops =
+        [
+            [(0, 1), (0.5, 0), (1, 1)],
+            [(1, 1), (1.5, 0), (2, 1)],
+            [(0.4, 0.7), (0.6, 0.7), (0.5, 0.5)],
+        ];
+
+        var rings = new GRepParserV2.RingGraph().OrderUvRings([.. loops.SelectMany(UvEdges)]);
+        var triangles = GRepParserV2.TriangulateTrimRegions(rings);
+
+        Assert.Equal(3, rings.Count);
+        Assert.NotNull(triangles);
+        Assert.Equal(1 - 0.02, triangles.Sum(triangle => Math.Abs(PolygonArea(triangle))), 9);
+    }
+
+    // The trim triangulation takes no hole that touches the loop around it: such loops are read as before.
+    [Fact]
+    public void UvRings_TakeOneLoopWhereAHoleTouchesTheLoopAroundIt()
+    {
+        (double, double)[] outer = [(0, 0), (4, 0), (4, 4), (0, 4)], hole = [(0, 0), (2, 1), (1, 2)];
+
+        var rings = new GRepParserV2.RingGraph().OrderUvRings([.. UvEdges(outer), .. UvEdges(hole)]);
+
+        Assert.Equal(1.5, Math.Abs(PolygonArea(Assert.Single(rings))), 12);
+    }
+
+    // Loops that share a side are not loops of one face that touch: the smallest one is kept, as before.
+    [Fact]
+    public void UvRings_TakeOneLoopOfLoopsThatShareASide()
+    {
+        (double, double)[] square = [(0, 0), (2, 0), (2, 2), (0, 2)];
+
+        var rings = new GRepParserV2.RingGraph().OrderUvRings([.. UvEdges(square), (0, 0, 2, 2)]);
+
+        Assert.Equal(2, Math.Abs(PolygonArea(Assert.Single(rings))), 12);
+    }
+
+    private static IEnumerable<(double U1, double V1, double U2, double V2)> UvEdges((double U, double V)[] ring) =>
+        ring.Select((point, i) => (point.U, point.V, ring[(i + 1) % ring.Length].U, ring[(i + 1) % ring.Length].V));
+
     [Fact]
     public void OrderRings_PreservesBoundarySampleInDistinctIfcPrecisionBin()
     {

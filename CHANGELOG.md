@@ -414,6 +414,9 @@ API between minor releases.
   types that differ in nothing that shapes it can now take the stored shape.
 - Stop drawing faces of an earlier state of a solid, which a file keeps beside the current ones, also where an instance
   places them. Where a filled current face has the outline of an earlier one, the current one takes its place.
+- Draw all the parts of a curved face whose trim loop touches itself at points: only one of them was drawn. Most corners
+  of a chamfered hex nut or bolt head were left open this way, and parts of the pipe insulation at some fittings. The
+  areas of the families checked against Revit 2022 come within half a percent of Revit's.
 - Draw a thin ring face with its hole when a chord of the outer circle leaves a point of the inner one outside: it was
   drawn as two full discs. A loop the file walks as a hole is one, and that point is moved onto the outline; the loop as
   read stays as it was.
