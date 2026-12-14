@@ -1676,7 +1676,7 @@ internal static partial class ElementBuilder
             {
                 elem.References = rec.References.Select(r => (int)r).ToList();
                 var refStrings = new Dictionary<string, List<string>>();
-                foreach (var refId in rec.References)
+                foreach (var refId in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rec.References))
                 {
                     if (refId == elemId) continue;
                     if (!state.ElemTable.ContainsKey(refId)) continue;

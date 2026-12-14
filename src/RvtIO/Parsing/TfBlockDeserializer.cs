@@ -608,7 +608,7 @@ internal static partial class TfBlockDeserializer
         for (int index = count - 1; index >= 0; index--)
         {
             int declaring = chain[index];
-            foreach (var field in schemas[declaring].Fields) fields.Add(field with { Declaring = declaring });
+            foreach (var field in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(schemas[declaring].Fields)) fields.Add(field with { Declaring = declaring });
         }
         return _chainCache.GetOrAdd(classId, fields);
     }
@@ -642,7 +642,7 @@ internal static partial class TfBlockDeserializer
     {
         if (CaptureAllFields || fields.Count == 0 || fields[0].Declaring != 37)
         {
-            foreach (var field in fields) ReadField(cursor, field, queue, 0, result);
+            foreach (var field in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(fields)) ReadField(cursor, field, queue, 0, result);
             return;
         }
         var tail = ElementScalars.Value;

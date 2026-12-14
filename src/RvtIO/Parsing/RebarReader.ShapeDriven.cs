@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Globalization;
 
 namespace RvtIO.Parsing;
@@ -14,16 +15,17 @@ internal static partial class RebarReader
         captures.Where(c => c.Key.StartsWith(WideBlockWalker.AllItemsKeyPrefix + "RebarInstBase.m_includedBars@", StringComparison.Ordinal)).Select(c => c.Integer).ToList();
 
     /// <summary>The real value captured under the key, null when the walk captured none.</summary>
-    private static double? RealOf(IEnumerable<WideBlockWalker.Capture>? captures, string key)
+    private static double? RealOf(List<WideBlockWalker.Capture>? captures, string key)
     {
-        foreach (var c in captures ?? []) if (c.Key == key && c.Kind == WideBlockWalker.CaptureKind.Real) return c.Real;
+        // a span loop has no try/finally, which keeps the browser build from compiling this method without inlining
+        foreach (ref readonly var c in CollectionsMarshal.AsSpan(captures)) if (c.Key == key && c.Kind == WideBlockWalker.CaptureKind.Real) return c.Real;
         return null;
     }
 
     /// <summary>The integer captured under the key, null when the walk captured none (unlike <c>Integer</c>, which yields 0).</summary>
-    private static long? IntegerOf(IEnumerable<WideBlockWalker.Capture>? captures, string key)
+    private static long? IntegerOf(List<WideBlockWalker.Capture>? captures, string key)
     {
-        foreach (var c in captures ?? []) if (c.Key == key && c.Kind == WideBlockWalker.CaptureKind.Integer) return c.Integer;
+        foreach (ref readonly var c in CollectionsMarshal.AsSpan(captures)) if (c.Key == key && c.Kind == WideBlockWalker.CaptureKind.Integer) return c.Integer;
         return null;
     }
 

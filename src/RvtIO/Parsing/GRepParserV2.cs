@@ -465,7 +465,7 @@ internal static partial class GRepParserV2
         };
         try
         {
-            foreach (var field in fields) ReadField(c, field, 0);
+            foreach (var field in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(fields)) ReadField(c, field, 0);
             for (int qi = 0; qi < c.Queue.Count; qi++)
             {
                 // The cache holds one direct Geometry, with planar Faces,
@@ -758,7 +758,7 @@ internal static partial class GRepParserV2
         var rings = new List<List<double[]>>(loopIndices.Count);
         var used = new HashSet<uint>();
         var edgeEnds = new List<int>();
-        foreach (int index in loopIndices)
+        foreach (int index in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(loopIndices))
         {
             var loop = c.SpaceEdgeLoops[index];
             uint sentinel = (uint)c.Queue[index].V;
@@ -813,7 +813,7 @@ internal static partial class GRepParserV2
             {
                 var distinct = new HashSet<((long, long, long), (long, long, long))>(ring.Count);
                 var ka = Key(ring[^1]);
-                foreach (var point in ring)
+                foreach (var point in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ring))
                 {
                     var kb = Key(point);
                     if (!distinct.Add(ka.CompareTo(kb) < 0 ? (ka, kb) : (kb, ka))) return null;
@@ -3197,7 +3197,7 @@ internal static partial class GRepParserV2
     private static void ReadInlineStruct(Cur c, int classId, int depth)
     {
         var fields = TfBlockDeserializer.SerializationFields(classId) ?? throw Stop;
-        foreach (var field in fields) ReadField(c, field, depth + 1);
+        foreach (var field in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(fields)) ReadField(c, field, depth + 1);
     }
 
     private static void ReadScalar(Cur c, TfBlockDeserializer.TfField f, int depth)
@@ -3672,8 +3672,9 @@ internal static partial class GRepParserV2
                     double delta = end - start;
                     if (delta == 0) return;
                     double middle = (start + end) / 2;
-                    foreach (double sample in samples)
+                    for (int si = 0; si < samples.Count; si++)
                     {
+                        double sample = samples[si];
                         long shift = periodic
                             ? (long)Math.Round((middle - sample) / (2 * Math.PI)) : 0;
                         int firstOffset = periodic ? -1 : 0;
