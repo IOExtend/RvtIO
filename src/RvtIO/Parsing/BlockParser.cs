@@ -673,6 +673,32 @@ internal static class BlockParser
                 }
             }
         }
+        else if (start >= 0 && end <= d.Length && BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+        {
+            ref byte data = ref MemoryMarshal.GetArrayDataReference(d);
+            int width = Vector128<byte>.Count;
+            for (; position <= limit - width; position += width)
+            {
+                // The 32-bit length is 2..500. Skip bytes that cannot start that length.
+                var low = Vector128.LoadUnsafe(ref data, (nuint)position);
+                var second = Vector128.LoadUnsafe(ref data, (nuint)(position + 1));
+                var high = Vector128.LoadUnsafe(ref data, (nuint)(position + 2))
+                    | Vector128.LoadUnsafe(ref data, (nuint)(position + 3));
+                var shortLengths = Vector128.Equals(second, Vector128<byte>.Zero)
+                    & Vector128.GreaterThan(low, Vector128.Create((byte)1));
+                var longLengths = Vector128.Equals(second, Vector128.Create((byte)1))
+                    & Vector128.LessThanOrEqual(low, Vector128.Create((byte)(MaxBlockStringLength - 256)));
+                uint candidates = ((shortLengths | longLengths) & Vector128.Equals(high, Vector128<byte>.Zero))
+                    .ExtractMostSignificantBits();
+                while (candidates != 0)
+                {
+                    int offset = position + BitOperations.TrailingZeroCount(candidates);
+                    int length = BlockStringLength(d, offset, end);
+                    if (length != 0 && AppendBlockString(d, offset + 4, length, eid, elemStrings, chars, ref strings)) return;
+                    candidates &= candidates - 1;
+                }
+            }
+        }
         for (; position < limit; position++)
         {
             int length = BlockStringLength(d, position, end);

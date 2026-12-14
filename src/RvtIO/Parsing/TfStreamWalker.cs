@@ -166,20 +166,42 @@ internal static partial class TfStreamWalker
             if (nonzero < 0) return length - 15;
             position += nonzero + 1;
         }
-        if (!BitConverter.IsLittleEndian || !Vector256.IsHardwareAccelerated) return position;
-        int width = Vector256<byte>.Count;
-        ref byte first = ref MemoryMarshal.GetArrayDataReference(data);
-        for (; position <= length - 11 - width; position += width)
+        if (!BitConverter.IsLittleEndian) return position;
+        if (Vector256.IsHardwareAccelerated)
         {
-            var low = Vector256.LoadUnsafe(ref first, (nuint)(position + 8));
-            var high = Vector256.LoadUnsafe(ref first, (nuint)(position + 9));
-            var middleSize = Vector256.LoadUnsafe(ref first, (nuint)(position + 10));
-            var highSize = Vector256.LoadUnsafe(ref first, (nuint)(position + 11));
-            var block = Vector256.LessThan(middleSize, Vector256.Create((byte)16)) & Vector256.Equals(highSize, Vector256<byte>.Zero);
-            var r22 = Vector256.Equals(low, Vector256.Create((byte)0x3C)) & Vector256.Equals(high, Vector256.Create((byte)0x05));
-            var r20 = Vector256.Equals(low, Vector256.Create((byte)0xF8)) & Vector256.Equals(high, Vector256.Create((byte)0x04));
-            uint candidates = (block | r22 | r20).ExtractMostSignificantBits();
-            if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates);
+            int width = Vector256<byte>.Count;
+            ref byte first = ref MemoryMarshal.GetArrayDataReference(data);
+            for (; position <= length - 11 - width; position += width)
+            {
+                var low = Vector256.LoadUnsafe(ref first, (nuint)(position + 8));
+                var high = Vector256.LoadUnsafe(ref first, (nuint)(position + 9));
+                var middleSize = Vector256.LoadUnsafe(ref first, (nuint)(position + 10));
+                var highSize = Vector256.LoadUnsafe(ref first, (nuint)(position + 11));
+                var block = Vector256.LessThan(middleSize, Vector256.Create((byte)16)) & Vector256.Equals(highSize, Vector256<byte>.Zero);
+                var r22 = Vector256.Equals(low, Vector256.Create((byte)0x3C)) & Vector256.Equals(high, Vector256.Create((byte)0x05));
+                var r20 = Vector256.Equals(low, Vector256.Create((byte)0xF8)) & Vector256.Equals(high, Vector256.Create((byte)0x04));
+                uint candidates = (block | r22 | r20).ExtractMostSignificantBits();
+                if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates);
+            }
+            return position;
+        }
+        if (Vector128.IsHardwareAccelerated)
+        {
+            // WebAssembly SIMD has 128-bit vectors only
+            int width = Vector128<byte>.Count;
+            ref byte first = ref MemoryMarshal.GetArrayDataReference(data);
+            for (; position <= length - 11 - width; position += width)
+            {
+                var low = Vector128.LoadUnsafe(ref first, (nuint)(position + 8));
+                var high = Vector128.LoadUnsafe(ref first, (nuint)(position + 9));
+                var middleSize = Vector128.LoadUnsafe(ref first, (nuint)(position + 10));
+                var highSize = Vector128.LoadUnsafe(ref first, (nuint)(position + 11));
+                var block = Vector128.LessThan(middleSize, Vector128.Create((byte)16)) & Vector128.Equals(highSize, Vector128<byte>.Zero);
+                var r22 = Vector128.Equals(low, Vector128.Create((byte)0x3C)) & Vector128.Equals(high, Vector128.Create((byte)0x05));
+                var r20 = Vector128.Equals(low, Vector128.Create((byte)0xF8)) & Vector128.Equals(high, Vector128.Create((byte)0x04));
+                uint candidates = (block | r22 | r20).ExtractMostSignificantBits();
+                if (candidates != 0) return position + BitOperations.TrailingZeroCount(candidates);
+            }
         }
         return position;
     }
@@ -270,6 +292,26 @@ internal static partial class TfStreamWalker
                     & Vector256.Equals(high, Vector256.Create((byte)0x07));
                 var curve = Vector256.Equals(low, Vector256.Create((byte)0x46))
                     & Vector256.Equals(high, Vector256.Create((byte)0x03));
+                uint candidates = (geometry | curve).ExtractMostSignificantBits();
+                while (candidates != 0)
+                {
+                    record(position + BitOperations.TrailingZeroCount(candidates));
+                    candidates &= candidates - 1;
+                }
+            }
+        }
+        else if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
+        {
+            int width = Vector128<byte>.Count;
+            ref byte first = ref MemoryMarshal.GetArrayDataReference(data);
+            for (; position <= end - width; position += width)
+            {
+                var low = Vector128.LoadUnsafe(ref first, (nuint)position);
+                var high = Vector128.LoadUnsafe(ref first, (nuint)(position + 1));
+                var geometry = Vector128.Equals(low & Vector128.Create((byte)0xFE), Vector128.Create((byte)0xD6))
+                    & Vector128.Equals(high, Vector128.Create((byte)0x07));
+                var curve = Vector128.Equals(low, Vector128.Create((byte)0x46))
+                    & Vector128.Equals(high, Vector128.Create((byte)0x03));
                 uint candidates = (geometry | curve).ExtractMostSignificantBits();
                 while (candidates != 0)
                 {
