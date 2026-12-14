@@ -431,6 +431,9 @@ API between minor releases.
 - A family file in which an extrusion, a blend, a sweep or a nested instance has a cut of its own is no longer reported as
   incomplete (`void` in `MeshSet.FamilyGaps`): the recorded faces of these include the cut, as compared with Revit 2022. Its
   types that differ in nothing that shapes it can now take the stored shape.
+- A family file with a combination whose solid forms are all off at the Fine detail level is no longer reported as
+  incomplete (`visibility` in `MeshSet.FamilyGaps`): Revit shows nothing of such a combination in any type, as compared
+  with families exported from Revit 2022. Its forms no longer keep the family's types from being computed.
 - Stop drawing faces of an earlier state of a solid, which a file keeps beside the current ones, also where an instance
   places them. Where a filled current face has the outline of an earlier one, the current one takes its place.
 - Draw all the parts of a curved face whose trim loop touches itself at points: only one of them was drawn. Most corners

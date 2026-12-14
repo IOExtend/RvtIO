@@ -38,11 +38,11 @@ internal static class FamilyRelationReader
         return faces.Where(face => face.GInfoFlags != null && (!dropUntaken || face.GeometryNode >= 0));
     }
 
-    // A form no type draws that is computed all the same when a relation names it: a void, or one not shown at the Fine
-    // detail level, of a kind whose faces are computed.
+    // A form no type draws that is computed all the same when a relation names it: a void that no combination holds, or a
+    // form not shown at the Fine detail level, of a kind whose faces are computed.
     internal static bool IsUnseenForm(in FamilyElementFacts fact) =>
-        fact is { ClassName: "ExtrusionElem" or "RevolutionElem" or "SweepElem" or "BlendElem", IsForm: true, CombinationMember: false,
-            DrawnInViewsOnly: false, CutByOwnStep: false } && (fact.Cutting || fact.ShownInFine == false);
+        fact is { ClassName: "ExtrusionElem" or "RevolutionElem" or "SweepElem" or "BlendElem", IsForm: true,
+            DrawnInViewsOnly: false, CutByOwnStep: false } && (fact.ShownInFine == false || fact.Cutting && !fact.CombinationMember);
 
     // The forms whose records are read: those that make up the shape, with the voids cut out of it (<c>cuts</c>), and those no
     // type draws that a relation which holds something names, so that they take part in it.
@@ -404,7 +404,7 @@ internal static class FamilyRelationReader
                 formulas, _unsupported, radials, angles,
                 _own.Values.Where(record => record.ClassName == "ControlIconElem").Select(record => record.Key).ToHashSet(),
                 revolutions, combinations, instances, symbols, turns,
-                facts.Where(fact => FamilyContent.IsUndrawnForm(fact)).Select(fact => fact.ElementId).ToHashSet(),
+                facts.Where(fact => FamilyContent.IsUndrawnForm(fact, cuts.Contains(fact.ElementId))).Select(fact => fact.ElementId).ToHashSet(),
                 facts.Where(IsImport).Select(fact => fact.ElementId).ToHashSet(), sweeps)
             {
                 UsedParameters = UsedParameters(references),
@@ -560,8 +560,9 @@ internal static class FamilyRelationReader
                     || fact.DrawnInViewsOnly || fact.PlacesOwnFormsOnly || IsRecomputed(fact) || IsJoinedShape(fact, byId)
                     || IsImport(fact) && !fact.CutByOwnStep) continue;
                 if (fact.CutByOwnStep) _unsupported.Add($"cut of {fact.ElementId}");
-                // A void is not drawn by itself.
-                else if (!fact.Cutting && (fact.ShownInFine != false || fact.CombinationMember))
+                // A void is not drawn by itself, and a form off at Fine in no type: a combination that joins such a form is
+                // either off with all its solid forms or leaves the shape incomplete, which refuses the family elsewhere.
+                else if (!fact.Cutting && fact.ShownInFine != false)
                     _unsupported.Add($"{fact.ClassName} {fact.ElementId}");
             }
         }

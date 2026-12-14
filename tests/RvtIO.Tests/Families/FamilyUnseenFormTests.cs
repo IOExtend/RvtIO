@@ -319,6 +319,11 @@ public class FamilyUnseenFormTests
     [InlineData("ExtrusionElem", false, null, false, false)]
     [InlineData("ExtrusionElem", true, null, true, false)]
     [InlineData("Blend", true, null, false, false)]
+    // a member of a combination that is off at the Fine detail level is in no type, as its combination is
+    [InlineData("ExtrusionElem", false, false, true, true)]
+    [InlineData("ExtrusionElem", true, true, true, false)]
+    // a void off at Fine is computed when a relation names it, in a combination or not
+    [InlineData("ExtrusionElem", true, false, true, true)]
     public void TheFormsNoTypeDrawsThatAreComputed(string className, bool cutting, bool? shown, bool member, bool computed)
     {
         var facts = new FamilyElementFacts(1, className, true, true, cutting, shown, false, member);

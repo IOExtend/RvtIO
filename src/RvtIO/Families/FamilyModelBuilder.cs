@@ -2457,6 +2457,8 @@ internal static class FamilyModelBuilder
                             && _arrayGroups.TryGetValue(referrer.TargetId, out var group) && group.Instance.Id == referring.Id
                     : referrer.ClassName switch
                     {
+                        // A combination that no type draws is not read, and only refers to the forms it joins.
+                        "FamilyGeomCombination" => !IsDrawn(referrer.RecordId),
                         // A form no type draws that no relation names is not read (FormsToRead): what its sketch holds moves nothing.
                         // shortcut: a plane the profile of an unread sweep is aligned to is not dragged when its path moves; upgrade
                         // with a check against Revit of a family where that happens.
