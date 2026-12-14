@@ -163,6 +163,9 @@ internal static partial class Program
                 $"error: the read of '{inputName}' was partial ({reasons}). Nothing was exported (exit code {report.ExitCode}). Omit --strict to export what was read.");
         }
 
+        // The GLB and CSV exporters create the folder of their output; the other outputs get theirs here, once the read has succeeded.
+        foreach (var (_, outPath) in exportOutputs) CreateParentDirectory(outPath);
+
         var jsonModel = input.Json;
         var jsonState = input.JsonFacts;
         var ifcModel = input.Geometry;
@@ -418,6 +421,7 @@ internal static partial class Program
         string temporary = reportPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
+            CreateParentDirectory(reportPath);
             File.WriteAllText(temporary, report.ToJson(), new System.Text.UTF8Encoding(false));
             File.Move(temporary, reportPath, overwrite: true);
         }
@@ -429,6 +433,12 @@ internal static partial class Program
         }
         Console.Error.WriteLine($"Report written to {reportPath}");
         return report.ExitCode;
+    }
+
+    private static void CreateParentDirectory(string path)
+    {
+        if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } directory)
+            Directory.CreateDirectory(directory);
     }
 
     // --revit-localization <dir> is a deprecated no-op: the system family names are built in.
