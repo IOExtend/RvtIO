@@ -32,6 +32,53 @@ public class ReaderScanTests
         Assert.Equal(chunks.Count * (reuse ? 2 : 1), storage.Reads);
     }
 
+    [Fact]
+    public void ClassifyingStoredSceneChunksKeepsAlreadyCachedRecords()
+    {
+        using var storage = new CountingScratch();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(storage));
+        for (int i = 0; i < 32; i++) chunks.Add(new byte[257]);
+        var state = new ParsingState { Chunks = chunks, CollectPrintGraphics = false };
+        var first = chunks[0];
+
+        RvtFileReader.ClassifyAndParseRecords(chunks, state, null);
+
+        // Scanning the following chunks must not fill the random-access cache.
+        Assert.Same(first, chunks[0]);
+        Assert.Equal(chunks.Count, storage.Reads);
+    }
+
+    [Fact]
+    public void TextNoteScanRespectsTheBorrowedRangeAndKeepsOnlyDecodedValues()
+    {
+        var state = new ParsingState();
+        byte[] first = Note(42, "First");
+        byte[] second = Note(43, "Second");
+        byte[] buffer = [.. first, .. second];
+
+        BlockParser.CollectTextNotes(buffer.AsSpan(0, first.Length - 1), state);
+        Assert.Empty(state.TextNotes);
+        BlockParser.CollectTextNotes(buffer.AsSpan(0, first.Length), state);
+        Assert.Equal("First", Assert.Single(state.TextNotes).Value.Text);
+        BlockParser.CollectTextNotes(buffer.AsSpan(first.Length), state);
+        Array.Clear(buffer);
+        Assert.Equal("First", state.TextNotes[42].Text);
+        Assert.Equal("Second", state.TextNotes[43].Text);
+
+        static byte[] Note(uint id, string text)
+        {
+            var rtf = System.Text.Encoding.ASCII.GetBytes(@"{\rtf1\ansi " + text + "}");
+            var data = new byte[16 + 18 + rtf.Length];
+            BinaryPrimitives.WriteUInt32LittleEndian(data, id);
+            BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(8), data.Length - 16);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(12), 0x0F83);
+            data[16] = 0x71;
+            data[17] = 0x02;
+            rtf.CopyTo(data, 34);
+            return data;
+        }
+    }
+
     private sealed class CountingScratch : MemoryStream
     {
         internal int Reads { get; private set; }
@@ -1052,7 +1099,7 @@ public class ReaderScanTests
         BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(start + 0xCB), 3);
         var ids = new HashSet<uint> { 42 };
 
-        BlockParser.CollectHvacTables(chunk[..^1], ids, state.HvacSpaceTypeParams, state.HvacScheduleRefs);
+        BlockParser.CollectHvacTables(chunk.AsSpan(0, chunk.Length - 1), ids, state.HvacSpaceTypeParams, state.HvacScheduleRefs);
         Assert.Empty(state.HvacSpaceTypeParams);
         BlockParser.CollectHvacTables(chunk, ids, state.HvacSpaceTypeParams, state.HvacScheduleRefs);
 

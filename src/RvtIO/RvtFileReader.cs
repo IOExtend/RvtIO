@@ -2866,14 +2866,8 @@ public partial class RvtFileReader
         {
             if (next == chunks.Count) return false;
             int i = next++;
-            if (reuseReadBuffer) chunks.ScanChunk(i, scan);
-            else
-            {
-                byte[] chunk = chunks[i];
-                ParseRecordChunk(i, chunk);
-                if (scanBlocks)
-                    ScanScratchChunk(chunk, isNonRecordChunk[i] ? otherScans! : recordScans!, knownIds: null);
-            }
+            if (reuseReadBuffer || scanBlocks) chunks.ScanChunk(i, scan);
+            else ParseRecordChunk(i, chunks[i]);
             if (clock != null && (i + 1 == chunks.Count || clock.ElapsedMilliseconds >= 500))
             {
                 progress!.Report(new("element-records", i + 1, chunks.Count));
@@ -2899,6 +2893,10 @@ public partial class RvtFileReader
                 other.Add(chunks.Reference(index));
                 isNonRecordChunk[index] = true;
             }
+            // The record keeps its scratch location. Finish the byte-only scans
+            // before the same bounded read buffer is returned to the pool.
+            if (scanBlocks)
+                ScanScratchChunk(chunk.Span, isNonRecordChunk[index] ? otherScans! : recordScans!, knownIds: null);
         }
 
         internal (PartitionChunks NonRecords, bool[] IsNonRecordChunk, bool ScannedBlocks) Finish(TextWriter? diag)
@@ -4577,7 +4575,7 @@ public partial class RvtFileReader
         PartitionChunks.Block? block = null, uint size = 0, ReadOnlyMemory<byte> encoded = default) =>
         geometry != null && state.GrepBlocks.TryAdd(eid, geometry, state.PartitionScratch != null ? block : null, size, encoded);
 
-    private static void ScanScratchChunk(byte[] chunk, ParsingState state, HashSet<uint>? knownIds)
+    private static void ScanScratchChunk(ReadOnlySpan<byte> chunk, ParsingState state, HashSet<uint>? knownIds)
     {
         NameTableScanner.Scan(chunk, state);
         BlockParser.CollectShadingEntries(chunk, state.ShadingEntries);

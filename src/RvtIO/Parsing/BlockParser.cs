@@ -2182,23 +2182,23 @@ internal static class BlockParser
     /// materials that have no decodable 0x09B6 block of their own: the material's record
     /// references include its shading-holder element id.
     /// </summary>
-    internal static void CollectShadingEntries(byte[] d,
+    internal static void CollectShadingEntries(ReadOnlySpan<byte> d,
         Dictionary<uint, Dictionary<(int Color, int Shininess), int>> entries)
     {
         ReadOnlySpan<byte> signature = [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0];
         int lastStart = d.Length - 28;
         for (int j = 0; j <= lastStart; j++)
         {
-            int next = d.AsSpan(j, lastStart - j + signature.Length).IndexOf(signature);
+            int next = d.Slice(j, lastStart - j + signature.Length).IndexOf(signature);
             if (next < 0) break;
             j += next;
-            uint c = BitConverter.ToUInt32(d, j + 8);
-            uint s = BitConverter.ToUInt32(d, j + 12);
-            uint hid = BitConverter.ToUInt32(d, j + 16);
+            uint c = BitConverter.ToUInt32(d.Slice(j + 8));
+            uint s = BitConverter.ToUInt32(d.Slice(j + 12));
+            uint hid = BitConverter.ToUInt32(d.Slice(j + 16));
             if (c == 0xFFFFFFFF || (c >> 24) != 0 || s > 255) continue;
             if (c == 0 && s == 0) continue;
             if (!ElementIdEncoding.IsSupported(hid)) continue;
-            if (BitConverter.ToUInt32(d, j + 20) != 0xFFFFFFFF) continue;
+            if (BitConverter.ToUInt32(d.Slice(j + 20)) != 0xFFFFFFFF) continue;
             if (!entries.TryGetValue(hid, out var votes)) entries[hid] = votes = new();
             var key = ((int)c, (int)s);
             votes.TryGetValue(key, out int n); votes[key] = n + 1;
@@ -2458,24 +2458,24 @@ internal static class BlockParser
     /// and position of every note whose block the block walk did not reach. The two class bytes are rare in text, so
     /// the scan follows them instead of stepping through every byte.
     /// </summary>
-    internal static void CollectTextNotes(byte[] chunk, ParsingState state)
+    internal static void CollectTextNotes(ReadOnlySpan<byte> chunk, ParsingState state)
     {
         ReadOnlySpan<byte> marker = [0x83, 0x0F];
-        int at = chunk.AsSpan().IndexOf(marker);
+        int at = chunk.IndexOf(marker);
         while (at >= 0)
         {
             int blockStart = at - 12;
             if (blockStart >= 0 && blockStart + 16 <= chunk.Length)
             {
-                uint eid = BitConverter.ToUInt32(chunk, blockStart);
-                int size = BitConverter.ToInt32(chunk, blockStart + 8);
-                uint classIdx = BitConverter.ToUInt32(chunk, blockStart + 12);
+                uint eid = BitConverter.ToUInt32(chunk.Slice(blockStart));
+                int size = BitConverter.ToInt32(chunk.Slice(blockStart + 8));
+                uint classIdx = BitConverter.ToUInt32(chunk.Slice(blockStart + 12));
                 if (eid is > 0 and < 50_000_000 && size > 0 && size <= MaxBlockSize
                     && blockStart + 16 + size <= chunk.Length && (classIdx & 0xFFFF) == 0x0F83
                     && !state.TextNotes.ContainsKey(eid))
                     ExtractTextNote(chunk, blockStart + 16, blockStart + 16 + size, eid, state);
             }
-            int next = chunk.AsSpan(at + 2).IndexOf(marker);
+            int next = chunk[(at + 2)..].IndexOf(marker);
             at = next < 0 ? -1 : at + 2 + next;
         }
     }
@@ -2514,7 +2514,7 @@ internal static class BlockParser
     /// Extract the plain text and the position of a text note from its 0x0F83 block. The block holds an RTF string
     /// ("{\\rtf1...") and, before it, [0x0271][x:f64][y:f64], the position of the note in feet.
     /// </summary>
-    private static void ExtractTextNote(byte[] d, int start, int end, uint eid, ParsingState state)
+    private static void ExtractTextNote(ReadOnlySpan<byte> d, int start, int end, uint eid, ParsingState state)
     {
         int rtf = -1;
         for (int i = start; i + 7 <= end; i++)
@@ -2534,7 +2534,7 @@ internal static class BlockParser
         for (int i = start; i + 18 <= rtf; i++)
         {
             if (d[i] != 0x71 || d[i + 1] != 0x02) continue;
-            double px = BitConverter.ToDouble(d, i + 2), py = BitConverter.ToDouble(d, i + 10);
+            double px = BitConverter.ToDouble(d.Slice(i + 2)), py = BitConverter.ToDouble(d.Slice(i + 10));
             if (!double.IsFinite(px) || !double.IsFinite(py) || Math.Abs(px) > 1e6 || Math.Abs(py) > 1e6) continue;
             x = px; y = py; positioned = true;
             break;
@@ -2598,7 +2598,7 @@ internal static class BlockParser
     /// Decode an HVACLoadSpaceType (0x085A) block: the self element id is at data offset 0x24,
     /// followed by a fixed-offset table of f64 energy-load parameters (see <see cref="HvacFields"/>).
     /// </summary>
-    private static void ExtractHvacSpaceType(byte[] d, int start, int end, uint eid,
+    private static void ExtractHvacSpaceType(ReadOnlySpan<byte> d, int start, int end, uint eid,
         Dictionary<uint, Dictionary<int, double>> hvac,
         Dictionary<uint, (int Power, int Occupancy, int Lighting)> schedules)
     {
@@ -2606,7 +2606,7 @@ internal static class BlockParser
         var vals = new Dictionary<int, double>();
         foreach (var (off, bip) in HvacFields)
         {
-            double v = BitConverter.ToDouble(d, start + off);
+            double v = BitConverter.ToDouble(d.Slice(start + off));
             if (double.IsNaN(v) || double.IsInfinity(v) || Math.Abs(v) > 1e6) continue;
             vals[bip] = v;
         }
@@ -2616,9 +2616,9 @@ internal static class BlockParser
         // 0xC3 = power schedule, 0xC7 = occupancy schedule, 0xCB = lighting schedule.
         if (start + 0xCB + 4 <= end)
         {
-            int pw = BitConverter.ToInt32(d, start + 0xC3);
-            int oc = BitConverter.ToInt32(d, start + 0xC7);
-            int lt = BitConverter.ToInt32(d, start + 0xCB);
+            int pw = BitConverter.ToInt32(d.Slice(start + 0xC3));
+            int oc = BitConverter.ToInt32(d.Slice(start + 0xC7));
+            int lt = BitConverter.ToInt32(d.Slice(start + 0xCB));
             if (pw > 0 && oc > 0 && lt > 0)
                 schedules[eid] = (pw, oc, lt);
         }
@@ -2639,20 +2639,20 @@ internal static class BlockParser
     internal static void CollectLevelElevations(byte[] d, ParsingState state) =>
         CollectLevelAndBipBlocks(d, state, collectLevels: true, collectStrings: false);
 
-    internal static void CollectLevelElevationsAndBipStrings(byte[] d, ParsingState state) =>
+    internal static void CollectLevelElevationsAndBipStrings(ReadOnlySpan<byte> d, ParsingState state) =>
         CollectLevelAndBipBlocks(d, state, collectLevels: true, collectStrings: true);
 
-    private static void CollectLevelAndBipBlocks(byte[] d, ParsingState state, bool collectLevels, bool collectStrings)
+    private static void CollectLevelAndBipBlocks(ReadOnlySpan<byte> d, ParsingState state, bool collectLevels, bool collectStrings)
     {
         ReadOnlySpan<byte> levelMarker = [0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0xF0, 0xBF];
         int pos = 0;
         while (pos <= d.Length - 16)
         {
-            uint eid = BitConverter.ToUInt32(d, pos);
-            uint dataSize = BitConverter.ToUInt32(d, pos + 8);
+            uint eid = BitConverter.ToUInt32(d.Slice(pos));
+            uint dataSize = BitConverter.ToUInt32(d.Slice(pos + 8));
             if ((ushort)dataSize is 0x053C or 0x04F8 && ElementIdEncoding.IsSupported(eid))
             {
-                uint recordSize = BitConverter.ToUInt32(d, pos + 4);
+                uint recordSize = BitConverter.ToUInt32(d.Slice(pos + 4));
                 if (recordSize is > 0 and < 500_000 && recordSize <= d.Length - pos - 12)
                 {
                     pos += 12 + (int)recordSize;
@@ -2670,36 +2670,36 @@ internal static class BlockParser
             {
                 if (collectLevels && dataSize >= 24 && !state.LevelElevCandidates.ContainsKey(eid))
                 {
-                    int marker = d.AsSpan(start + 8, (int)dataSize - 8).IndexOf(levelMarker);
+                    int marker = d.Slice(start + 8, (int)dataSize - 8).IndexOf(levelMarker);
                     if (marker >= 0)
                     {
-                        double elevation = BitConverter.ToDouble(d, start + marker);
+                        double elevation = BitConverter.ToDouble(d.Slice(start + marker));
                         if (!double.IsNaN(elevation) && Math.Abs(elevation) < 1e5)
                             state.LevelElevCandidates[eid] = elevation;
                     }
                 }
 
                 // Only strings require the closing size. Level candidates are checked when applied.
-                if (collectStrings && BitConverter.ToUInt32(d, end - 4) == dataSize)
+                if (collectStrings && BitConverter.ToUInt32(d.Slice(end - 4)) == dataSize)
                     CollectBipStrings(d, state, eid, start, end);
             }
             pos = end;
         }
     }
 
-    private static void CollectBipStrings(byte[] d, ParsingState state, uint eid, int start, int end)
+    private static void CollectBipStrings(ReadOnlySpan<byte> d, ParsingState state, uint eid, int start, int end)
     {
         int limit = end - 9;
         for (int j = start; j < limit; j++)
         {
             // -1,200,000 through -1,000,000 have 0xED..0xF0 in byte two.
-            int next = d.AsSpan(j + 2, limit - j).IndexOfAnyInRange((byte)0xED, (byte)0xF0);
+            int next = d.Slice(j + 2, limit - j).IndexOfAnyInRange((byte)0xED, (byte)0xF0);
             if (next < 0) break;
             j += next;
             if (d[j + 3] != 0xFF) continue;
-            int bip = BitConverter.ToInt32(d, j);
+            int bip = BitConverter.ToInt32(d.Slice(j));
             if (bip > -1_000_000 || bip < -1_200_000) continue;
-            uint ln = BitConverter.ToUInt32(d, j + 4);
+            uint ln = BitConverter.ToUInt32(d.Slice(j + 4));
             if (ln < 1 || ln > 400 || j + 8 + (int)ln * 2 > end) continue;
             bool ok = true, alpha = false;
             for (int k = 0; k < (int)ln && ok; k++)
@@ -2715,7 +2715,7 @@ internal static class BlockParser
             if (!ok || !alpha) continue;
             if (!state.BipKeyedStrings.TryGetValue(eid, out var map))
                 state.BipKeyedStrings[eid] = map = new Dictionary<int, string>();
-            map.TryAdd(bip, System.Text.Encoding.Unicode.GetString(d, j + 8, (int)ln * 2));
+            map.TryAdd(bip, System.Text.Encoding.Unicode.GetString(d.Slice(j + 8, (int)ln * 2)));
             j += 7 + (int)ln * 2;
         }
     }
@@ -2729,7 +2729,7 @@ internal static class BlockParser
     /// lighting load at o+0x47 in [0, 1e4), dehumidification set point at o+0xA7 in [0, 1].
     /// </summary>
     // A null set defers owner validation until record classification has finished.
-    internal static void CollectHvacTables(byte[] d, HashSet<uint>? knownIds,
+    internal static void CollectHvacTables(ReadOnlySpan<byte> d, HashSet<uint>? knownIds,
         Dictionary<uint, Dictionary<int, double>> hvac,
         Dictionary<uint, (int Power, int Occupancy, int Lighting)> schedules)
     {
@@ -2738,17 +2738,17 @@ internal static class BlockParser
         int limit = d.Length - 0xCF + 1;
         for (int o = 0; o < limit; o++)
         {
-            int next = d.AsSpan(o + 0x5E, limit - o).IndexOf((byte)0x40);
+            int next = d.Slice(o + 0x5E, limit - o).IndexOf((byte)0x40);
             if (next < 0) break;
             o += next;
             if (d[o + 0xB6] != 0x40) continue;
-            double cool = BitConverter.ToDouble(d, o + 0x57);
-            double heat = BitConverter.ToDouble(d, o + 0xAF);
+            double cool = BitConverter.ToDouble(d.Slice(o + 0x57));
+            double heat = BitConverter.ToDouble(d.Slice(o + 0xAF));
             if (!(cool > 250 && cool < 330 && heat > 250 && heat < 330)) continue;
-            uint eid = BitConverter.ToUInt32(d, o + 0x24);
+            uint eid = BitConverter.ToUInt32(d.Slice(o + 0x24));
             if (eid == 0 || knownIds?.Contains(eid) == false || hvac.ContainsKey(eid)) continue;
-            double ll = BitConverter.ToDouble(d, o + 0x47);
-            double dh = BitConverter.ToDouble(d, o + 0xA7);
+            double ll = BitConverter.ToDouble(d.Slice(o + 0x47));
+            double dh = BitConverter.ToDouble(d.Slice(o + 0xA7));
             if (double.IsNaN(ll) || ll < 0 || ll >= 1e4 || double.IsNaN(dh) || dh < 0 || dh > 1) continue;
             ExtractHvacSpaceType(d, o, Math.Min(d.Length, o + 0xD0), eid, hvac, schedules);
         }
