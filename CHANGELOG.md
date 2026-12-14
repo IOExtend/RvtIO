@@ -385,6 +385,9 @@ API between minor releases.
 
 ### Changed
 
+- The number reads in the parser's hottest loops go through an inlined helper instead of `BitConverter`, which the Mono
+  AOT compiler of a browser (WebAssembly) build does not inline. What is read is unchanged, and CoreCLR inlined those
+  calls already.
 - A file with several partition streams has each stream read and inflated once. The census that finds the current copy
   of an element several streams hold was a walk of its own over every stream before the streams were cut; it is now
   taken from the cut streams, and the copies that are not current are removed after it. The chunks, records and routes
