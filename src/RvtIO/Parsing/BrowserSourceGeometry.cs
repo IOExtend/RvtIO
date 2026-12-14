@@ -62,6 +62,10 @@ internal static class BrowserSourceGeometry
                         return true;
                     }
 
+        // A large scene record travels alone. Share bit-identical corners on the worker
+        // before the bounded write so repeated tessellation vertices use reference slots.
+        if (codec.SceneMeshFactsOnly) GRepParserV2.ShareEqualVertices(geometry);
+
         var stream = output.BaseStream;
         long marker = stream.Position;
         output.Write(false);

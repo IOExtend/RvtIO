@@ -72,7 +72,9 @@ internal static class BlockParser
             BrowserPendingGeometry.Decode(pending, dispatch, Skip, job => Decode(job).Geometry,
                 (index, geometry, encoded) => Apply(index, geometry, null, null, encoded), workerQueue,
                 (job, geometry, shared) => PrepareWorkerGeometry(state, job, geometry, collected: true, shared),
-                sceneMeshFactsOnly: state.ShareEqualVertices && state.GrepBlocks.SceneMeshFactsOnly);
+                sceneMeshFactsOnly: state.ShareEqualVertices && state.GrepBlocks.SceneMeshFactsOnly,
+                canDefer: rank => !state.KeepBlockSources || state.UndrawnFaces?.AtDecode is not { } rule
+                    || rank.FaceCount < rule.MinFaces || rank.Mapped);
             return;
         }
         int batchSize = OperatingSystem.IsBrowser() ? 1 : PendingGRepBatchSize;
@@ -110,7 +112,7 @@ internal static class BlockParser
         }
 
         void Apply(int index, GRepData? geometry, PlanFixtureGraphics? fixtures, DetailGraphics? details,
-            ReadOnlyMemory<byte> encoded = default)
+            GRepBlockStore.PendingBody encoded = default)
         {
             var job = pending[index];
             if (geometry == null)
@@ -147,7 +149,7 @@ internal static class BlockParser
 
     internal static void ApplyPendingGRep(ParsingState state, PendingGRep job, GRepData? geometry,
         PlanFixtureGraphics? planFixtures = null, DetailGraphics? detailGraphics = null,
-        ReadOnlyMemory<byte> encoded = default)
+        GRepBlockStore.PendingBody encoded = default)
     {
         if (geometry == null) return;
         var stored = job.Stored;
@@ -163,7 +165,8 @@ internal static class BlockParser
             ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Size, job.Stored, job.Chunk, job.Start);
             if (planFixtures != null) state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, planFixtures);
             if (detailGraphics != null) state.DetailGraphicsByElement.TryAdd(job.Eid, detailGraphics);
-            ApplyGRepBlock(state.GrepBlocks, job.Eid, geometry, stored, job.Size, encoded: encoded);
+            ApplyGRepBlock(state.GrepBlocks, job.Eid, geometry, stored, job.Size, encoded: encoded.Bytes,
+                deferredSceneRank: encoded.DeferredRank, references: encoded.References);
         }
     }
 
@@ -612,12 +615,16 @@ internal static class BlockParser
     /// <summary>Merges one decoded GRep block into the element's geometry (arrival-order rules).</summary>
     internal static void ApplyGRepBlock(GRepBlockStore blocks, uint eid, GRepData candidate,
         PartitionChunks.Block? stored, uint size, GRepBlockStore.SourceRecord? source = null,
-        ReadOnlyMemory<byte> encoded = default, GRepBlockStore.Rank? deferredSceneRank = null)
+        ReadOnlyMemory<byte> encoded = default, GRepBlockStore.Rank? deferredSceneRank = null,
+        GRepBlockStore.ProjectReferences? references = null)
     {
+        void Store() => blocks.Set(eid, candidate, stored, size, source: source, encoded: encoded,
+            deferredSceneRank: deferredSceneRank, references: references);
+
         MergeGRepInstances(candidate, candidate.Instances);
         if (!blocks.TryGetRank(eid, out var existing))
         {
-            blocks.Set(eid, candidate, stored, size, source: source, encoded: encoded, deferredSceneRank: deferredSceneRank);
+            Store();
             return;
         }
 
@@ -626,7 +633,7 @@ internal static class BlockParser
         if (existing.Mapped != rank.Mapped)
         {
             if (rank.Mapped)
-                blocks.Set(eid, candidate, stored, size, source: source, encoded: encoded, deferredSceneRank: deferredSceneRank);
+                Store();
             return;
         }
 
@@ -636,7 +643,7 @@ internal static class BlockParser
             || rank.Angled && !existing.Angled)
         {
             MergeGRepInstances(candidate, blocks.Instances(eid));
-            blocks.Set(eid, candidate, stored, size, source: source, encoded: encoded, deferredSceneRank: deferredSceneRank);
+            Store();
         }
         else blocks.MergeInstances(eid, candidate.Instances);
     }

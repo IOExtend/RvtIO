@@ -160,8 +160,8 @@ public class GRepBlockDecodeTests
             called = true;
             Assert.NotNull(decoded);
             Assert.Null(decoded.CoarseQuantityAvailability);
-            Assert.Equal(shared && !detail && !familyCut, !body.IsEmpty);
-            if (body.IsEmpty) return;
+            Assert.Equal(shared && !detail && !familyCut, !body.Bytes.IsEmpty);
+            if (body.Bytes.IsEmpty) return;
 
             using var scratch = new MemoryStream();
             var backing = new PartitionChunks.Backing(scratch);
@@ -174,7 +174,7 @@ public class GRepBlockDecodeTests
             Assert.True(RvtFileReader.StoreFirstDecodableGRep(state, 7, decoded, block, encoded: body));
             BlockParser.ApplyPendingGRep(state, job with { Eid = 8 }, decoded, encoded: body);
             Array.Clear(packet!);
-            Assert.Equal(0, body.Span[0]);
+            Assert.Equal(0, body.Bytes.Span[0]);
             foreach (uint id in new uint[] { 7, 8 })
             {
                 var restored = state.GrepBlocks[id];
@@ -187,8 +187,113 @@ public class GRepBlockDecodeTests
     }
 
     [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public void PendingSceneHeaderPreservesRankAndProjectReferences(bool defer, bool detail, bool familyCut)
+    {
+        var original = new GRepData
+        {
+            GStyleElemId = 99, SymbolElemId = 13, Instances = [new() { SymbolElemId = 13 }],
+            BoundingBox = [1, 2, 3, 4, 5, 6], Medium = detail ? new GRepData() : null,
+            Faces =
+            [
+                new() { XVector = [1, -1, 0], Vertices = [[1, 2, 3]], RenderStyleId = 22, GeometryStyle = 33 },
+                new() { RenderStyleId = 22, GeometryStyle = 33 },
+                new() { RenderStyleId = 11, GeometryStyle = 44 },
+                new() { RenderStyleId = -1, GeometryStyle = 0 },
+            ],
+        };
+        original.SetCoarseQuantityFactory(() => null);
+        var job = new BlockParser.PendingGRep(new byte[16], 7, 0, 0, familyCut);
+        bool deferred = defer && !detail && !familyCut;
+        bool prepared = false;
+        byte[]? reply = null;
+        BrowserPendingGeometry.Decode([job], packet =>
+        {
+            var frame = BrowserPendingGeometry.EncodeWorkerBatch(packet,
+                (_, _, writer, wire) => BrowserPendingGeometry.WriteWorkerGeometry(writer, wire, original));
+            reply = new byte[16 + frame.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(reply, frame.Length);
+            frame.CopyTo(reply, 4);
+            return reply;
+        }, _ => false, _ => throw new InvalidOperationException("Unexpected local replay."),
+        (_, decoded, body) =>
+        {
+            Assert.NotNull(decoded);
+            Assert.Equal(deferred, body.DeferredRank.HasValue);
+            Assert.Null(decoded.CoarseQuantityAvailability);
+            if (!deferred)
+            {
+                Assert.Equal(original.Faces.Count, decoded.Faces.Count);
+                Assert.Equal(detail || familyCut, body.Bytes.IsEmpty);
+                return;
+            }
+
+            Assert.Empty(decoded.Faces);
+            Assert.Equal(original.BoundingBox, decoded.BoundingBox);
+            using var scratch = new MemoryStream();
+            var backing = new PartitionChunks.Backing(scratch);
+            var state = new ParsingState
+            {
+                Chunks = new PartitionChunks(backing), CollectPrintGraphics = false,
+                GrepBlocks = new GRepBlockStore(new GeometryReplayArchive(backing, sceneMeshFactsOnly: true))
+                    { RecordProjectReferences = true },
+            };
+            var block = new PartitionChunks.Block(job.Chunk, 0, 16, backing);
+            Assert.True(RvtFileReader.StoreFirstDecodableGRep(state, 7, decoded, block, encoded: body));
+            BlockParser.ApplyPendingGRep(state, job with { Eid = 8 }, decoded, encoded: body);
+            Array.Clear(reply!);
+            foreach (uint id in new uint[] { 7, 8 })
+            {
+                Assert.True(state.GrepBlocks.TryGetRank(id, out var rank));
+                Assert.Equal(GRepBlockStore.Rank.From(original), rank);
+                List<long> elements = [];
+                List<uint> styles = [];
+                state.GrepBlocks.VisitProjectReferences(id, elements.Add, styles.Add);
+                Assert.Equal(new long[] { 13, 13, 22, 11 }, elements);
+                Assert.Equal(new uint[] { 33, 44 }, styles);
+                var restored = state.GrepBlocks[id];
+                Assert.Equal(99, restored.GStyleElemId);
+                Assert.Equal(original.Faces.Count, restored.Faces.Count);
+                Assert.Null(restored.CoarseQuantityAvailability);
+            }
+        }, prepareWorkerGeometry: (_, _, _) => prepared = true, sceneMeshFactsOnly: true, canDefer: _ => defer);
+        Assert.Equal(!deferred, prepared);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DamagedPendingSummaryOrBodyIsReplayedBeforeStorage(bool summary)
+    {
+        var job = new BlockParser.PendingGRep(new byte[16], 7, 0, 0, false);
+        var local = new GRepData();
+        bool applied = false;
+        BrowserPendingGeometry.Decode([job], packet =>
+        {
+            var frame = BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, writer, wire) =>
+                BrowserPendingGeometry.WriteWorkerGeometry(writer, wire, new GRepData { Faces = [new()] }));
+            frame[summary ? BrowserPendingGeometry.FrameHeaderSize + 1 : frame.Length - sizeof(uint) - 1] ^= 1;
+            var reply = new byte[16 + frame.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(reply, frame.Length);
+            frame.CopyTo(reply, 4);
+            return reply;
+        }, _ => false, _ => local, (_, geometry, body) =>
+        {
+            Assert.Same(local, geometry);
+            Assert.True(body.Bytes.IsEmpty);
+            applied = true;
+        }, sceneMeshFactsOnly: true, canDefer: _ => true);
+        Assert.True(applied);
+    }
+
+    [Theory]
     [InlineData(false, 2)]
     [InlineData(true, 4)]
+    [InlineData(true, 6)]
+    [InlineData(true, 8)]
     public void UnexpectedWorkerFlagsReplayLocally(bool scene, byte flags)
     {
         var job = new BlockParser.PendingGRep(new byte[16], 7, 0, 0, false);

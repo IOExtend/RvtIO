@@ -1312,6 +1312,15 @@ public class ElementBuilderGeometryTests
         Assert.Equal(-1, box.Style);
         Assert.Equal(source.BoundingBox, box.Bounds);
         Assert.True(scratch.BytesRead > 0);
+
+        int firstRead = scratch.BytesRead;
+        scaled[9] = 5;
+        Assert.True(blocks.TryGetCachedFinePlacement(1, scaled, 0, out var repeated));
+        Assert.Same(box, repeated.Box);
+        Assert.Equal(firstRead, scratch.BytesRead);
+        Assert.True(blocks.TryGetCachedFinePlacement(1, scaled, source.FaceCount, out var full));
+        Assert.Null(full.Box);
+        Assert.NotNull(full.Local);
         blocks.EndFinePlacementCache();
     }
 

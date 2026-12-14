@@ -104,7 +104,7 @@ internal sealed partial class BrowserGRepWire
 
     // Full faces start with a nullable style flag (0 or 1). Tag 2 reuses
     // the previous face's source fields within the same scene archive record.
-    private const byte RepeatedPatch = 2;
+    private const byte RepeatedPatch = 2, DerivedNormalPatch = 3;
 
     private void WriteGRepFace(GRepFace value)
     {
@@ -114,10 +114,12 @@ internal sealed partial class BrowserGRepWire
             _previousFace = value;
             if (previous != null && SamePatchSource(previous, value))
             {
-                Writer.Write(RepeatedPatch);
+                bool derive = CanDeriveNormal(value);
+                Writer.Write(derive ? DerivedNormalPatch : RepeatedPatch);
                 WritePatchVector(value.OriginIfSet);
-                WritePatchVector(value.XVectorIfSet);
+                if (!derive) WritePatchVector(value.XVectorIfSet);
                 WritePatchList(value.Vertices, WritePatchVector);
+                if (derive) _written.Add(value.XVectorIfSet!, _written.Count + 1);
                 WritePatchList(value.MeshArcs, arc => WriteRef(arc, WriteParserArc));
                 return;
             }
@@ -157,14 +159,17 @@ internal sealed partial class BrowserGRepWire
     private GRepFace ReadGRepFace()
     {
         byte tag = Reader.ReadByte();
-        if (tag == RepeatedPatch)
+        if (tag is RepeatedPatch or DerivedNormalPatch)
         {
             var previous = _previousFace ?? throw new InvalidDataException("Missing geometry patch source.");
+            var origin = ReadPatchVector();
+            var normal = tag == RepeatedPatch ? ReadPatchVector() : null;
+            var vertices = ReadPatchList(ReadPatchVector) as List<double[]>;
             return _previousFace = previous with
             {
-                Origin = ReadPatchVector()!,
-                XVector = ReadPatchVector()!,
-                Vertices = ReadPatchList(ReadPatchVector) as List<double[]>,
+                Origin = origin!,
+                XVector = tag == DerivedNormalPatch ? ReadDerivedNormal(vertices) : normal!,
+                Vertices = vertices,
                 MeshArcs = ReadPatchList(() => ReadRef(ReadParserArc)!),
                 // ReadRef restores the surface from this face's archive slot.
                 Surface = null,

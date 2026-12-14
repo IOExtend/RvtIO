@@ -150,14 +150,47 @@ public class GeometryReplayArchiveTests
         Assert.Same(decoded.Faces[0].Origin, decoded.Faces[96].Vertices![1]);
         Assert.Null(decoded.Faces[^1].OriginIfSet);
         Assert.Null(decoded.Faces[^1].XVectorIfSet);
+    }
 
-        static byte[] Encode(GRepData geometry, bool scene)
-        {
-            using var bytes = new MemoryStream();
-            using var writer = new BinaryWriter(bytes);
-            Assert.True(new BrowserGRepWire(writer: writer, sceneMeshFactsOnly: scene).TryWrite(geometry));
-            return bytes.ToArray();
-        }
+    private static byte[] Encode(GRepData geometry, bool scene)
+    {
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes);
+        Assert.True(new BrowserGRepWire(writer: writer, sceneMeshFactsOnly: scene).TryWrite(geometry));
+        return bytes.ToArray();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DerivedPatchNormalPreservesBitsAndReferenceSlots(bool stream)
+    {
+        var seed = new GRepFace { SourceFace = 7 };
+        double[] normal = [0, 0, 1];
+        double[] origin = [0, 0, 0];
+        List<double[]> quad = [origin, [1, 0, 0], [1, 1, 0], [0, 1, 0]];
+        var patch = seed with { Origin = origin, XVector = normal, Vertices = quad };
+        var data = new GRepData { Faces = [seed, patch] };
+        var compact = Encode(data, true);
+        // The explicitly negative zero must travel verbatim, even though it compares equal.
+        data.Faces[1] = patch with { XVector = [-0.0, 0, 1] };
+        Assert.Equal(compact.Length + 1 + 3 * sizeof(double), Encode(data, true).Length);
+
+        double[] point = [0, 0, 1];
+        data.Faces.Insert(1, patch);
+        data.Faces.Add(patch with { Origin = normal });
+        data.Faces.Add(patch with { Origin = point, XVector = point, Vertices = [point, [1, 0, 1], [0, 1, 1]] });
+        data.Faces.Add(patch with { XVector = [0, 0, Math.BitIncrement(1.0)] });
+        data.Faces.Add(patch with { XVector = [double.NaN, 0, 1] });
+        data.Faces.Add(patch with { XVector = [0, 0, 1], Vertices = [[0, 0], origin, point] });
+        var bytes = Encode(data, true);
+        using var reader = new BinaryReader(new MemoryStream(bytes));
+        var decoded = stream ? new BrowserGRepWire(reader: reader).Read()
+            : new BrowserGRepWire(bytes).ReadRecord(0, bytes.Length);
+        Assert.Equal(Encode(data, false), Encode(decoded, false));
+        Assert.Same(decoded.Faces[1].XVector, decoded.Faces[3].Origin);
+        Assert.Same(decoded.Faces[4].XVector, decoded.Faces[4].Vertices![0]);
+        Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits(decoded.Faces[2].XVector[0]));
     }
 
     [Fact]

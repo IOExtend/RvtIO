@@ -44,6 +44,8 @@ internal sealed partial class BrowserGRepWire
 
     internal void WriteSceneHeader(GRepData geometry)
     {
+        // A preceding header can have overflowed the reply slot before TryWrite ran.
+        _written.Clear();
         var rank = GRepBlockStore.Rank.From(geometry);
         Writer.Write(rank.VertexCount);
         Writer.Write(rank.FaceCount);
@@ -79,6 +81,49 @@ internal sealed partial class BrowserGRepWire
         else if (Reader.Remaining == 0) throw new InvalidDataException("Missing scene geometry body.");
         _read.Clear();
         return (geometry, new(vertices, faces, transformed, angled, count > 0), Reader.Position);
+    }
+
+    internal void WritePendingHeader(GRepData geometry)
+    {
+        WriteSceneHeader(geometry);
+        var references = GRepBlockStore.CaptureProjectReferences(geometry);
+        Writer.Write(references.Elements.Length);
+        foreach (int element in references.Elements) Writer.Write(element);
+        Writer.Write(references.Styles.Length);
+        foreach (uint style in references.Styles) Writer.Write(style);
+    }
+
+    internal (GRepData Geometry, GRepBlockStore.Rank Rank, GRepBlockStore.ProjectReferences References,
+        int BodyOffset) ReadPendingHeader(int offset, int size)
+    {
+        var (geometry, rank, _) = ReadSceneHeader(offset, size);
+        if (rank.FaceCount == 0) throw new InvalidDataException("Missing pending geometry faces.");
+
+        int Count()
+        {
+            int count = Reader.ReadInt32();
+            if (count < 0 || count > rank.FaceCount || count > Reader.Remaining / sizeof(int))
+                throw new InvalidDataException("Invalid geometry reference count.");
+            return count;
+        }
+
+        int elementCount = Count();
+        int[] elements = elementCount == 0 ? [] : new int[elementCount];
+        for (int i = 0; i < elements.Length; i++)
+        {
+            elements[i] = Reader.ReadInt32();
+            if (elements[i] <= 0) throw new InvalidDataException("Invalid geometry material.");
+        }
+        int styleCount = Count();
+        uint[] styles = styleCount == 0 ? [] : new uint[styleCount];
+        for (int i = 0; i < styles.Length; i++)
+        {
+            styles[i] = Reader.ReadUInt32();
+            if (styles[i] is 0 or > int.MaxValue) throw new InvalidDataException("Invalid geometry style.");
+        }
+        int body = Reader.Position;
+        if (Reader.ReadInt32() != 1) throw new InvalidDataException("Missing geometry root.");
+        return (geometry, rank, new(elements, styles), body);
     }
 
     internal GRepData ReadRecord(int offset, int size)
@@ -227,6 +272,32 @@ internal sealed partial class BrowserGRepWire
         && ReferenceEquals(a.PlaneX, b.PlaneX) && ReferenceEquals(a.PlaneY, b.PlaneY)
         && a.QuadratureArea.HasValue == b.QuadratureArea.HasValue
         && BitConverter.DoubleToInt64Bits(a.QuadratureArea.GetValueOrDefault()) == BitConverter.DoubleToInt64Bits(b.QuadratureArea.GetValueOrDefault());
+
+    // A freshly computed normal can use a new reference slot after the ring. Never
+    // change the identity of an existing array, including an alias to a corner.
+    private bool CanDeriveNormal(GRepFace face)
+    {
+        if (face.XVectorIfSet is not { Length: 3 } normal || face.Vertices is not { Count: >= 3 } ring
+            || ReferenceEquals(normal, face.OriginIfSet) || _written.ContainsKey(normal)) return false;
+        foreach (var point in ring)
+            if (point is not { Length: 3 } || ReferenceEquals(point, normal)) return false;
+        var (x, y, z, _) = GRepParserV2.NewellComponents(ring);
+        return Equal(x, normal[0]) && Equal(y, normal[1]) && Equal(z, normal[2]);
+
+        static bool Equal(double a, double b) => double.IsFinite(a)
+            && BitConverter.DoubleToInt64Bits(a) == BitConverter.DoubleToInt64Bits(b);
+    }
+
+    private double[] ReadDerivedNormal(List<double[]>? ring)
+    {
+        if (ring is not { Count: >= 3 }) throw new InvalidDataException("Missing patch vertices.");
+        foreach (var point in ring)
+            if (point is not { Length: 3 }) throw new InvalidDataException("Invalid patch vertex.");
+        var (x, y, z, _) = GRepParserV2.NewellComponents(ring);
+        double[] normal = [x, y, z];
+        _read.Add(normal);
+        return normal;
+    }
 
     // For short, new patch lists a single byte holds count + 1. Null is
     // zero. Shared lists, arrays and larger rings keep the full encoding.

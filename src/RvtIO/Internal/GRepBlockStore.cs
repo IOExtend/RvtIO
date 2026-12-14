@@ -40,7 +40,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
 
     private sealed class Replay(PartitionChunks.Block block, uint size, GRepData decoded, bool nativeWallBody,
         bool recordProjectReferences, GeometryReplayArchive? archive, bool fineCircularEdges, bool keepSurfaces, SourceRecord? source = null,
-        ReadOnlyMemory<byte> encoded = default, Rank? deferredSceneRank = null)
+        ReadOnlyMemory<byte> encoded = default, Rank? deferredSceneRank = null, ProjectReferences? references = null)
     {
         private const int DeferredQuantity = 0, NoQuantity = 1, HasQuantity = 2;
 
@@ -49,7 +49,9 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         internal readonly double[]? BoundingBox = decoded.BoundingBox;
         // A rescaled placement above the face budget only needs the box and its two styles.
         // A deferred scene header has counts and bounds, but no faces to count styles on.
-        internal readonly PlacementBox? Box = archive != null && deferredSceneRank == null
+        // FinePlacementCache fills this once under its lock when a deferred block
+        // first needs a scaled placement. Subsequent instances need no replay.
+        internal PlacementBox? Box = archive != null && deferredSceneRank == null
             && decoded.FaceCount > ElementBuilder.ScaledComponentFaceBudget ? PlacementBox.From(decoded) : null;
         internal readonly List<GRepInstance> Instances = decoded.Instances;
         private readonly DetailAlternatives visibleAlternatives = GetVisibleAlternatives(decoded);
@@ -58,7 +60,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
             true => HasQuantity, false => NoQuantity, null => DeferredQuantity,
         };
         private readonly WeakReference<GRepData>? quantitySource = decoded.CoarseQuantityAvailability == null ? new(decoded) : null;
-        internal readonly ProjectReferences? References = recordProjectReferences ? CaptureProjectReferences(decoded) : null;
+        internal readonly ProjectReferences? References = recordProjectReferences ? references ?? CaptureProjectReferences(decoded) : null;
         internal int Symbol { get; private set; } = decoded.SymbolElemId;
         internal double[]? Transform { get; private set; } = decoded.InstanceTransform;
         private WeakReference<GRepData>? cached;
@@ -192,10 +194,10 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
 
     internal void Set(uint id, GRepData value, PartitionChunks.Block? block = null, uint size = 0,
         bool nativeWallBody = false, SourceRecord? source = null, ReadOnlyMemory<byte> encoded = default,
-        Rank? deferredSceneRank = null) =>
+        Rank? deferredSceneRank = null, ProjectReferences? references = null) =>
         entries[id] = block is { } stored
             ? new(null, new Replay(stored, size, value, nativeWallBody, RecordProjectReferences, archive,
-                fineCircularEdges, keepSurfaces, source, encoded, deferredSceneRank))
+                fineCircularEdges, keepSurfaces, source, encoded, deferredSceneRank, references))
             : new(value, null);
 
     internal bool TryGetBoundingBox(uint id, out double[]? box)
@@ -206,13 +208,11 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
     }
 
     internal bool TryAdd(uint id, GRepData value, PartitionChunks.Block? block, uint size,
-        ReadOnlyMemory<byte> encoded = default)
+        PendingBody encoded = default)
     {
         if (entries.ContainsKey(id)) return false;
-        entries.Add(id, block is { } stored
-            ? new(null, new Replay(stored, size, value, nativeWallBody: false, RecordProjectReferences, archive,
-                fineCircularEdges, keepSurfaces, encoded: encoded))
-            : new(value, null));
+        Set(id, value, block, size, encoded: encoded.Bytes, deferredSceneRank: encoded.DeferredRank,
+            references: encoded.References);
         return true;
     }
 
@@ -369,7 +369,8 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
 
                 long before = GC.GetAllocatedBytesForCurrentThread();
                 var block = source.Read(out bool restored);
-                if (UseBox(block.FaceCount)) return new(null, PlacementBox.From(block), block.Instances);
+                if (UseBox(block.FaceCount))
+                    return new(null, source.Box ??= PlacementBox.From(block), block.Instances);
                 var local = build(block);
                 long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
                 // Charge all allocations of a fresh replay and conversion. A weak-cache hit
@@ -430,7 +431,12 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         else entry.Stored!.MergeInstances(source);
     }
 
-    private readonly record struct ProjectReferences(int[] Elements, uint[] Styles);
+    internal readonly record struct ProjectReferences(int[] Elements, uint[] Styles);
+
+    // The byte range belongs to the current worker reply. Replay copies it into the archive
+    // before the queue can reuse its buffer. Only the summary survives that copy.
+    internal readonly record struct PendingBody(ReadOnlyMemory<byte> Bytes, Rank? DeferredRank = null,
+        ProjectReferences? References = null);
 
     internal bool HasArchivedProjectReferences(uint id) =>
         entries.TryGetValue(id, out var entry) && entry.Stored?.References != null;
@@ -451,7 +457,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         VisitStaticReferences(geometry, element, style);
     }
 
-    private static ProjectReferences CaptureProjectReferences(GRepData geometry)
+    internal static ProjectReferences CaptureProjectReferences(GRepData geometry)
     {
         HashSet<int>? elements = null;
         HashSet<uint>? styles = null;

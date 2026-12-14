@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
+using ICSharpCode.SharpZipLib.Checksum;
 using RvtIO.Internal;
 
 namespace RvtIO.Parsing;
@@ -24,7 +26,7 @@ internal static class BrowserPendingGeometry
     // less the frame header and the headers reserved for the rest of the packet.
     internal const int SingleResultBytes = 2 * MaxRecordBytes - FrameHeaderSize;
 
-    private const byte DeferredQuantity = 1, SharedVertices = 2;
+    private const byte DeferredQuantity = 1, SharedVertices = 2, SceneHeader = 4;
 
     internal static Func<byte[], byte[]>? WorkerDecoder { get; set; }
     internal static Func<BrowserSourceGeometry.IQueue?>? QueueFactory { get; set; }
@@ -48,8 +50,9 @@ internal static class BrowserPendingGeometry
 
     internal static void Decode(IReadOnlyList<BlockParser.PendingGRep> jobs, Func<byte[], byte[]>? dispatch,
         Func<BlockParser.PendingGRep, bool> skip, Func<BlockParser.PendingGRep, GRepData?> decodeLocally,
-        Action<int, GRepData?, ReadOnlyMemory<byte>> apply, BrowserSourceGeometry.IQueue? queue = null,
-        Action<BlockParser.PendingGRep, GRepData, bool>? prepareWorkerGeometry = null, bool sceneMeshFactsOnly = false)
+        Action<int, GRepData?, GRepBlockStore.PendingBody> apply, BrowserSourceGeometry.IQueue? queue = null,
+        Action<BlockParser.PendingGRep, GRepData, bool>? prepareWorkerGeometry = null, bool sceneMeshFactsOnly = false,
+        Func<GRepBlockStore.Rank, bool>? canDefer = null)
     {
         long[] local = new long[6]; // [0..2] too large for a packet, [3..5] declined by a worker: count, bytes, ticks
         GRepData? DecodeLocally(BlockParser.PendingGRep job, int kind)
@@ -89,27 +92,44 @@ internal static class BrowserPendingGeometry
                     continue;
                 }
                 var (offset, length) = records?[index - first] ?? (0, 0);
-                var geometry = ReadGeometry(job, reply.Span, wire, offset, length, out bool shared);
-                // The next collection can overwrite the reply. Apply copies the body into scratch
-                // synchronously. Detail levels may share the list of placements that Apply merges.
-                bool reusable = shared && !job.IsFamilyCut
-                    && geometry is { Coarse: null, Medium: null, FacesOnDemand: null };
-                apply(index, geometry, reusable ? reply.Slice(offset + 1, length - 1) : default);
+                var geometry = ReadGeometry(job, reply, wire, offset, length, out var body);
+                apply(index, geometry, body);
             }
         }
 
-        GRepData? ReadGeometry(BlockParser.PendingGRep job, ReadOnlySpan<byte> reply, BrowserGRepWire? wire,
-            int offset, int length, out bool shared)
+        GRepData? ReadGeometry(BlockParser.PendingGRep job, ReadOnlyMemory<byte> reply, BrowserGRepWire? wire,
+            int offset, int length, out GRepBlockStore.PendingBody body)
         {
-            shared = false;
+            body = default;
             if (offset == 0 || length < 0) return DecodeLocally(job, 3);
             if (length == 0) return null;
+            byte flags = reply.Span[offset];
+            bool shared = (flags & SharedVertices) != 0;
+            int start = offset + 1, end = offset + length;
             GRepData geometry;
             try
             {
-                int allowed = sceneMeshFactsOnly ? DeferredQuantity | SharedVertices : DeferredQuantity;
-                if ((reply[offset] & ~allowed) != 0) throw new InvalidDataException("Invalid geometry flags.");
-                geometry = wire!.ReadRecord(offset + 1, length - 1);
+                int allowed = sceneMeshFactsOnly ? DeferredQuantity | SharedVertices | SceneHeader : DeferredQuantity;
+                if ((flags & ~allowed) != 0 || ((flags & SceneHeader) != 0 && !shared))
+                    throw new InvalidDataException("Invalid geometry flags.");
+                if ((flags & SceneHeader) != 0)
+                {
+                    // A deferred body may outlive the source scratch. Check the whole frame
+                    // before trusting its summary or handing the bytes to the archive.
+                    end -= sizeof(uint);
+                    if (end <= start || FrameChecksum(reply[offset..end]) !=
+                        BinaryPrimitives.ReadUInt32LittleEndian(reply.Span[end..]))
+                        throw new InvalidDataException("Invalid scene geometry checksum.");
+                    var header = wire!.ReadPendingHeader(start, end - start);
+                    start = header.BodyOffset;
+                    if (!job.IsFamilyCut && canDefer?.Invoke(header.Rank) == true)
+                    {
+                        body = new(reply[start..end], header.Rank, header.References);
+                        geometry = header.Geometry;
+                    }
+                    else geometry = wire.ReadRecord(start, end - start);
+                }
+                else geometry = wire!.ReadRecord(start, end - start);
             }
             catch (Exception error) when (error is InvalidDataException or EndOfStreamException)
             {
@@ -117,9 +137,14 @@ internal static class BrowserPendingGeometry
                 return decodeLocally(job);
             }
             // The worker cannot send the deferred decode of the quantity view; it is made here from the same block.
-            if ((reply[offset] & DeferredQuantity) != 0) geometry.SetCoarseQuantityFactory(DeferredQuantities(job));
-            shared = (reply[offset] & SharedVertices) != 0;
-            prepareWorkerGeometry?.Invoke(job, geometry, shared);
+            if ((flags & DeferredQuantity) != 0) geometry.SetCoarseQuantityFactory(DeferredQuantities(job));
+            if (body.DeferredRank == null)
+            {
+                prepareWorkerGeometry?.Invoke(job, geometry, shared);
+                // Detail alternatives can share the placement list that Apply merges.
+                if (shared && !job.IsFamilyCut && geometry is { Coarse: null, Medium: null, FacesOnDemand: null })
+                    body = new(reply[start..end]);
+            }
             return geometry;
         }
     }
@@ -222,8 +247,6 @@ internal static class BrowserPendingGeometry
         return position == packet.Length ? ranges : null;
     }
 
-    // Bit zero denotes deferred quantities. Bit one confirms that the scene worker
-    // shared equal vertices before encoding. Older workers leave that work to the reader.
     internal static byte[] DecodeWorkerBatch(byte[] packet)
     {
         bool scene = IsScenePacket(packet);
@@ -233,11 +256,38 @@ internal static class BrowserPendingGeometry
             // even when a different record follows this one in the worker packet.
             var block = packet.AsSpan(start, (int)size + BlockHeaderSize).ToArray();
             if (GRepParserV2.Parse(block, 0, size, shareEqualVertices: scene) is not { } geometry) return true;
-            byte flags = geometry.CoarseQuantityAvailability == null ? DeferredQuantity : (byte)0;
-            if (scene) flags |= SharedVertices;
+            return WriteWorkerGeometry(output, codec, geometry);
+        }, boundOutput: true);
+    }
+
+    internal static bool WriteWorkerGeometry(BinaryWriter output, BrowserGRepWire codec, GRepData geometry)
+    {
+        byte flags = geometry.CoarseQuantityAvailability == null ? DeferredQuantity : (byte)0;
+        if (codec.SceneMeshFactsOnly) flags |= SharedVertices;
+        // A scratch-backed reader can rank and merge a candidate and visit its project
+        // dependencies without instantiating any faces. Older replies still carry just the body.
+        if (!codec.SceneMeshFactsOnly || geometry is not { Coarse: null, Medium: null, FacesOnDemand: null, Faces.Count: > 0 }
+            || output.BaseStream is not MemoryStream packet)
+        {
             output.Write(flags);
             return codec.TryWrite(geometry, allowDeferredRootQuantities: true);
-        }, boundOutput: true);
+        }
+
+        int start = checked((int)packet.Position);
+        output.Write((byte)(flags | SceneHeader));
+        codec.WritePendingHeader(geometry);
+        if (!codec.TryWrite(geometry, allowDeferredRootQuantities: true) || !packet.TryGetBuffer(out var buffer))
+            return false;
+        output.Write(FrameChecksum(buffer.AsMemory(start, (int)packet.Position - start)));
+        return true;
+    }
+
+    private static uint FrameChecksum(ReadOnlyMemory<byte> frame)
+    {
+        var crc = new Crc32();
+        if (MemoryMarshal.TryGetArray(frame, out var bytes)) crc.Update(bytes);
+        else foreach (byte value in frame.Span) crc.Update(value);
+        return (uint)crc.Value;
     }
 
     private static bool IsScenePacket(byte[] packet) =>

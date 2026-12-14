@@ -278,6 +278,36 @@ public class NativeGRepReaderTests
         }, boundOutput: true, singleSource: true);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void OnlySingleSceneRepliesShareBitIdenticalSourceVertices(bool scene, bool single)
+    {
+        double[] first = [0.0, 2, 3], second = [0.0, 2, 3], signed = [-0.0, 2, 3];
+        var geometry = new GRepData
+        {
+            Faces =
+            [
+                new() { Vertices = [first], Origin = first },
+                new() { Vertices = [second, signed], Origin = second },
+            ],
+        };
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        var codec = new BrowserGRepWire(writer: writer, sceneMeshFactsOnly: scene);
+        Assert.True(BrowserSourceGeometry.WriteGeometryReply(writer, codec, geometry, allowSourceReplay: single));
+        var bytes = output.ToArray();
+        var reader = new BrowserGRepWire(bytes);
+        int offset = reader.ReadSceneHeader(1, bytes.Length - 1).BodyOffset;
+        var faces = reader.ReadRecord(offset, bytes.Length - offset).Faces;
+        var vertices = faces[1].Vertices!;
+        Assert.Equal(scene && single, ReferenceEquals(faces[0].Vertices![0], vertices[0]));
+        Assert.Same(vertices[0], faces[1].Origin);
+        Assert.NotSame(vertices[0], vertices[1]);
+        Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits(vertices[1][0]));
+    }
+
     [Fact]
     public void SourceWorkerKeepsDetailGeometriesWhenArchiveIsAvailable()
     {

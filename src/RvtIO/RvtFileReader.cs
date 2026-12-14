@@ -2085,7 +2085,7 @@ public partial class RvtFileReader
         var dispatch = useWorkers && pipeline == null ? BrowserSourceGeometry.WorkerFactory?.Invoke(schema, includeDetailLevels) : null;
         using var batches = dispatch == null && pipeline == null ? null : new BrowserSourceGeometry.Batch(dispatch, ids, Apply,
             archiveGeometry: state.PartitionScratch != null, pipeline: pipeline, advanceRecords: advanceRecords,
-            sceneMeshFactsOnly: !includeDetailLevels && state.GrepBlocks.SceneMeshFactsOnly);
+            sceneMeshFactsOnly: !includeDetailLevels && state.ShareEqualVertices && state.GrepBlocks.SceneMeshFactsOnly);
         foreach (var frame in partitions)
         {
             if (frame == null) continue;
@@ -4544,7 +4544,8 @@ public partial class RvtFileReader
                         clock.Restart();
                     }
                 }, workerQueue, (block, geometry, shared) => BlockParser.PrepareWorkerGeometry(state, block, geometry, collected: false, shared),
-                sceneMeshFactsOnly: state.ShareEqualVertices && state.GrepBlocks.SceneMeshFactsOnly);
+                sceneMeshFactsOnly: state.ShareEqualVertices && state.GrepBlocks.SceneMeshFactsOnly,
+                canDefer: _ => state.PartitionScratch != null);
             return (stored, skipped);
         }
 
@@ -4553,7 +4554,7 @@ public partial class RvtFileReader
             (index, geometry) => Apply(index, geometry, default), sequential: true, progress);
         return (stored, skipped);
 
-        void Apply(int index, GRepData? geometry, ReadOnlyMemory<byte> encoded)
+        void Apply(int index, GRepData? geometry, GRepBlockStore.PendingBody encoded)
         {
             var job = jobs[index];
             if (state.GrepBlocks.ContainsKey(job.Eid))
@@ -4572,7 +4573,7 @@ public partial class RvtFileReader
 
     /// <summary>Stores a decoded block for an element that has none yet; the first decodable block of an element wins.</summary>
     internal static bool StoreFirstDecodableGRep(ParsingState state, uint eid, GRepData? geometry,
-        PartitionChunks.Block? block = null, uint size = 0, ReadOnlyMemory<byte> encoded = default) =>
+        PartitionChunks.Block? block = null, uint size = 0, GRepBlockStore.PendingBody encoded = default) =>
         geometry != null && state.GrepBlocks.TryAdd(eid, geometry, state.PartitionScratch != null ? block : null, size, encoded);
 
     private static void ScanScratchChunk(ReadOnlySpan<byte> chunk, ParsingState state, HashSet<uint>? knownIds)

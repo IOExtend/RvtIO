@@ -7363,6 +7363,12 @@ internal static partial class GRepParserV2
 
     private static (double[] Normal, double Area) NewellNormalArea(List<double[]> ring)
     {
+        var (x, y, z, area) = NewellComponents(ring);
+        return ([x, y, z], area);
+    }
+
+    internal static (double X, double Y, double Z, double Area) NewellComponents(List<double[]> ring)
+    {
         double nx = 0, ny = 0, nz = 0;
         for (int i = 0; i < ring.Count; i++)
         {
@@ -7374,7 +7380,7 @@ internal static partial class GRepParserV2
         double len = Math.Sqrt(nx * nx + ny * ny + nz * nz);
         double area = len / 2;
         if (len > 1e-12) { nx /= len; ny /= len; nz /= len; }
-        return (new[] { nx, ny, nz }, area);
+        return (nx, ny, nz, area);
     }
 
 
