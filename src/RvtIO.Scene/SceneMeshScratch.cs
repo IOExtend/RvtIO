@@ -53,7 +53,7 @@ internal sealed class SceneMeshScratch
             var mesh = meshes[i];
             stored[i] = new(mesh.MaterialId, Store(mesh.Positions),
                 storeSceneNormals ? null : Store(mesh.Normals),
-                storeSceneNormals ? Store(RvtSceneReader.SceneNormals(mesh.Normals)) : null,
+                storeSceneNormals ? StoreSceneNormals(mesh.Normals) : null,
                 Store(mesh.Indices));
         }
         return new MeshList(stored, origin);
@@ -70,6 +70,25 @@ internal sealed class SceneMeshScratch
             start += length;
         }
         return new StoredArray<T>(storage, pages.ToArray(), values.Length, pageSize);
+    }
+
+    // Normals are already in scene coordinates. Keep a single paged copy for
+    // mesh replay and the viewer without allocating a second mesh-sized array.
+    private StoredArray<Vector3d> StoreSceneNormals(double[] values)
+    {
+        int count = values.Length / 3;
+        int pageSize = PageBytes / Unsafe.SizeOf<Vector3d>();
+        if (count == 0) return new(storage, [], 0, pageSize);
+        var vectors = sceneVectors ??= new Vector3d[pageSize];
+        var pages = new PartitionChunks.Chunk[(count + pageSize - 1) / pageSize];
+        for (int page = 0; page < pages.Length; page++)
+        {
+            int start = page * pageSize;
+            var output = vectors.AsSpan(0, Math.Min(count - start, pageSize));
+            RvtSceneReader.CopyNormals(values.AsSpan(3 * start, 3 * output.Length), output);
+            pages[page] = storage.Add(MemoryMarshal.AsBytes(output));
+        }
+        return new(storage, pages, count, pageSize);
     }
 
     internal StoredArray<Vector3d> StoreSceneVectors(StoredArray<double> values, MeshVector? origin = null)
@@ -93,8 +112,7 @@ internal sealed class SceneMeshScratch
             }
             else
             {
-                for (int i = 0; i < length; i++)
-                    vectors[i] = new Vector3d(components[3 * i], components[3 * i + 1], components[3 * i + 2]);
+                RvtSceneReader.CopyNormals(components, vectors.AsSpan(0, length));
             }
             pages[page] = storage.Add(MemoryMarshal.AsBytes(vectors.AsSpan(0, length)));
         }

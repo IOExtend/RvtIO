@@ -598,12 +598,19 @@ public class RvtSceneReaderTests
             Normals = Enumerable.Range(0, count * 3 + trailingComponents).Select(i => (i % 71) * 0.125).ToArray(),
             Indices = Enumerable.Range(0, count).ToArray(),
         };
+        mesh.Normals[0] = -0.0;
+        mesh.Normals[^1] = -1.0;
         var stored = scratch.Store(new[] { mesh });
-        Assert.Equal(mesh.Normals, stored[0].Normals);
+        var replay = stored[0].Normals;
+        Assert.Equal(mesh.Normals, replay);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(mesh.Normals[0]), BitConverter.DoubleToInt64Bits(replay[0]));
+        long beforeMapping = stream.Length;
         var meshes = new MeshSet { Elements = [new ElementMesh { ElementId = Wall, Meshes = stored }] };
 
         var mapped = RvtSceneReader.Map(Document(), meshes, "model.rvt", scratch: scratch);
         var geometry = Assert.Single(mapped.Document.Geometries);
+        long addedNormals = reuseSceneArrays && trailingComponents == 0 ? 0 : count * 3;
+        Assert.Equal((mesh.Positions.Length + addedNormals) * sizeof(double), stream.Length - beforeMapping);
         var resident = RvtSceneReader.Map(Document(),
             new MeshSet { Elements = [new ElementMesh { ElementId = Wall, Meshes = [mesh] }] }, "model.rvt");
         Assert.Equal(Assert.Single(resident.Document.Geometries).Vertices, geometry.Vertices);

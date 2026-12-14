@@ -107,7 +107,8 @@ public static class RvtSceneReader
                 return partitionScratch;
             };
         var scratch = triangleScratch == null ? null : new SceneMeshScratch(triangleScratch,
-            Environment.GetEnvironmentVariable("RVTIO_REUSE_STORED_SCENE_ARRAYS") == "1");
+            Environment.GetEnvironmentVariable("RVTIO_REUSE_STORED_SCENE_ARRAYS") is { } reuse
+                ? reuse == "1" : OperatingSystem.IsBrowser());
         if (scratch != null)
         {
             readerOptions.ArchiveSceneGeometry = scratch.ArchiveGeometry;
@@ -810,9 +811,14 @@ public static class RvtSceneReader
     internal static Vector3d[] SceneNormals(double[] values)
     {
         var normals = new Vector3d[values.Length / 3];
+        CopyNormals(values, normals);
+        return normals;
+    }
+
+    internal static void CopyNormals(ReadOnlySpan<double> values, Span<Vector3d> normals)
+    {
         for (int vertex = 0; vertex < normals.Length; vertex++)
             normals[vertex] = new Vector3d(values[3 * vertex], values[3 * vertex + 1], values[3 * vertex + 2]);
-        return normals;
     }
 
     /// <summary>The lowest x, y and z of the vertices of <paramref name="meshes"/>, in feet.</summary>
