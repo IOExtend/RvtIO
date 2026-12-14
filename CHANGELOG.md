@@ -393,6 +393,11 @@ API between minor releases.
 
 ### Fixed
 
+- A stream that a save writes in several pieces no longer leaves free sectors in the mini stream. Such a stream started in the
+  mini stream and was moved out of it once it passed 4,096 bytes, and the mini sectors it left kept its first bytes. The rewrite
+  now holds the first 4,096 bytes of a written stream, so a stream that grows that far starts in regular sectors. The streams that
+  RvtIO writes today come in pieces of one 65,249 byte page and were not affected; a test now checks that a rewritten container
+  has no free sectors at all, also when the source has many.
 - The command line creates the missing folders of an IFC, scene, compact JSON or full JSON output and of the `--report`
   file, as it already did for GLB and CSV. Such an export ended with an unhandled exception after the read, and a report in
   a missing folder was not written (exit code 1).
