@@ -42,7 +42,7 @@ public class FamilyTypeProgramTests
     // refusal for each type, as it does for a type that gives another text to one of them (MovedTexts).
     [InlineData(typeof(FamilyPreparation), "Carried Elements Faces Model MovedTexts Nested ProfileValues Refusal SavedValues")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
-    [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Why")]
+    [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Material Why")]
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
     // instances and the profiles of sweeps held as saved are checked in C#, which writes the refusal of each type that moves one;
     // the formulas of loaded profile families are calculated in C#, which gives each type the lengths they give it (ProfileValues).
@@ -1009,6 +1009,39 @@ public class FamilyTypeProgramTests
         var mesh = Assert.Single(Assert.Single(moved.Elements!).Meshes);
         Assert.Equal(7, mesh.MaterialId);
         Assert.All(Enumerable.Range(0, mesh.Positions.Length / 3), i => Assert.Equal(3, mesh.Positions[3 * i + 2], 1e-12));
+    }
+
+    // A form of a family whose types differ only in its material is taken as the file stores it, with the material of the type;
+    // one that is no material leaves the face what gives it one without its own, here the style of its geometry.
+    [SkippableFact]
+    public void AnInstanceTakenFromTheFileTakesTheMaterialOfTheTypeAsInCSharp()
+    {
+        const long finish = 300;
+        var model = new FamilyModel([new(0, true)], [], [])
+        {
+            Placements = [new(80, 0, 0, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null)],
+        };
+        var held = new GeoFace([0, 0, 1], [0, 0, 1])
+        {
+            OuterVertices = [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], RenderStyleId = 7, GeometryStyle = 5,
+        };
+        var prepared = new FamilyPreparation(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), [80], null)
+        {
+            Carried = new Dictionary<int, CarriedInstance>
+            {
+                [80] = new([held], new Dictionary<long, double?>(), new RvtFamilyRefusal("unsupported-construct", "element 80"))
+                {
+                    Material = finish,
+                },
+            },
+        };
+
+        var codes = AssertSame(prepared, [(finish, 7)], [(finish, 8)], [(finish, -1)], []);
+
+        Assert.Equal(["", "", "", "underdetermined"], codes);
+        int Drawn(double value) => Assert.Single(Assert.Single(ElementMeshes.ComputeShape(prepared, null,
+            new Dictionary<long, double> { [finish] = value }, MaterialOf, 0).Elements!).Meshes).MaterialId;
+        Assert.Equal([8, 9], [Drawn(8), Drawn(-1)]);
     }
 
     // An instance that is not computed and that the saved type hides is kept without faces, for the number that hides it.

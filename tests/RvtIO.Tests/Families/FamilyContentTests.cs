@@ -99,14 +99,42 @@ public sealed class FamilyContentTests
     // combination member, member shown always, a cut step of its own, kind, gap
     [InlineData(true, false, false, "Excluded", null)]
     [InlineData(true, true, false, "Gap", "visibility")]
-    // Whether the recorded faces include such a cut is not established: they are shown and the scene is incomplete.
-    [InlineData(false, false, true, "Shown", "void")]
+    // The recorded faces of an extrusion, a blend, a sweep and a nested instance include such a cut: nothing is missing.
+    [InlineData(false, false, true, "Shown", null)]
+    [InlineData(false, false, true, "Shown", null, "BlendElem")]
+    [InlineData(false, false, true, "Shown", null, "SweepElem")]
+    [InlineData(false, false, true, "Shown", null, "FamilyInstance")]
+    // Whether those of another element do is not established: they are shown and the scene is incomplete.
+    [InlineData(false, false, true, "Shown", "void", "RevolutionElem")]
+    [InlineData(false, false, true, "Shown", "void", "FormElem")]
     public void FormsInCombinationsAndFormsCutByAStepAreClassified(bool member, bool alwaysVisible, bool ownCut, string kind,
-        string? gap)
+        string? gap, string className = "ExtrusionElem")
     {
-        var facts = new FamilyElementFacts(1, "ExtrusionElem", true, true, false, true, false, member, alwaysVisible, ownCut);
+        var facts = new FamilyElementFacts(1, className, true, true, false, true, false, member, alwaysVisible, ownCut);
 
         Assert.Equal((Enum.Parse<FamilyContentKind>(kind), gap), FamilyContent.Classify(facts));
+    }
+
+    // A body the symbol gives, placed or clipped to the box of the element, does not have the element's own cut.
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public void ACutElementDrawnWithoutItsOwnFacesLeavesTheShapeIncomplete(bool placed, bool clipped, bool incomplete)
+    {
+        var body = new GeometryData
+        {
+            ExactMappedInstances = placed ? [new GeoInstance { SymbolId = 2 }] : null, PlacedSymbolClipped = clipped,
+        };
+        var info = new RevitFileInfo { Elements = [new Element { Id = 1, Geometry = body }] };
+        var family = new FamilyData
+        {
+            Elements = [new FamilyElementFacts(1, "FamilyInstance", true, true, false, true, false, CutByOwnStep: true)],
+        };
+
+        var gaps = ElementMeshes.FamilyElements(info, family).Gaps;
+
+        Assert.Equal(incomplete ? ["void"] : [], gaps);
     }
 
     [SkippableFact]

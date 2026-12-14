@@ -45,7 +45,9 @@ internal static class FamilyContent
         if (!shown) return (FamilyContentKind.Excluded, null);
         if (hidden) return (FamilyContentKind.Hidden, null);
         if (!facts.HasGeometry) return (FamilyContentKind.Gap, MissingGeometryGap);
-        // Whether the recorded faces include a cut of the element's own is not established.
-        return (FamilyContentKind.Shown, facts.CutByOwnStep ? VoidGap : null);
+        // The recorded faces of these classes include a cut of the element's own: they have every point of the faces Revit gives
+        // for it, over the same area. Whether those of another class do is not established.
+        bool unknownCut = facts.CutByOwnStep && facts.ClassName is not ("ExtrusionElem" or "BlendElem" or "SweepElem" or "FamilyInstance");
+        return (FamilyContentKind.Shown, unknownCut ? VoidGap : null);
     }
 }

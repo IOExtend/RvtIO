@@ -34,6 +34,141 @@ public class FamilySavedShapeTests
         return new([], [], [], [], [], [], [], [], new HashSet<long>(), [], Symbols: [symbol]) { UsedParameters = used.ToHashSet() };
     }
 
+    // What takes a material changes no shape, and neither does what shows a form; a parameter that a record also gives something
+    // else is read, as is what shows an element that is not known to draw.
+    [Theory]
+    [InlineData(true, new long[] { 1, 2, 3 })]
+    [InlineData(false, new long[] { 1 })]
+    public void AParameterThatGivesOnlyMaterialsAndVisibilityIsNotReadForTheShape(bool draws, long[] drawnOnly) =>
+        Assert.Equal(drawnOnly, FamilyRelationReader.DrawnOnly(
+        [
+            new(10, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, 1),
+            new(10, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, 2),
+            new(10, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 2),
+            new(10, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 3),
+            new(10, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, 4),
+            new(10, 99, 4),
+        ], draws).Order());
+
+    // Parameter 1 shows and hides one element, which the file has shown or hidden as the saved type says. Element 10 combines
+    // 14; 11 combines 15 and takes another parameter; 13 has no faces in the file; 99 is nothing that draws.
+    [Theory]
+    [InlineData(12, 1, false, new[] { 12 })]
+    [InlineData(12, 0, true, new[] { 12 })]
+    [InlineData(12, 0, false, null)] // the file does not have it as the saved type says
+    [InlineData(13, 0, true, null)] // another type would show it without its faces
+    [InlineData(14, 1, false, new[] { 10 })] // its combination is shown and hidden with it
+    [InlineData(15, 1, false, null)] // its combination is not
+    [InlineData(99, 1, false, new int[0])]
+    public void AnElementIsShownAsTheTypeSaysWhereThatIsAllTheParameterDoes(int element, int saved, bool hiddenInFile,
+        int[]? switched)
+    {
+        const long shows = 1;
+        static Parameter YesNo(int id, int value) => new() { Id = id, StorageType = StorageType.Integer, Value = value };
+        var types = new RvtFamilyTypes(0, [new("a", [YesNo((int)shows, saved), YesNo(2, 1)])]);
+        FamilyElementFacts[] facts =
+        [
+            new(10, "FamilyGeomCombination", true, true, false, true, false, Members: [14]),
+            new(11, "FamilyGeomCombination", true, true, false, true, false, Members: [15]),
+            new(12, "ExtrusionElem", true, true, false, true, hiddenInFile),
+            new(13, "ExtrusionElem", true, false, false, true, hiddenInFile),
+            new(14, "ExtrusionElem", true, true, false, true, false, CombinationMember: true),
+            new(15, "ExtrusionElem", true, true, false, true, false, CombinationMember: true),
+        ];
+        FamilyAssociation Shows(int id, long parameter) => new(id, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, parameter);
+        var associations = new List<FamilyAssociation> { Shows(element, shows) };
+        if (element == 14) associations.Add(Shows(10, shows));
+        if (element == 15) associations.Add(Shows(11, 2));
+        var records = Records([], []) with { Associations = associations };
+        int[] listed = [10, 11, 12, 13];
+
+        var switches = ElementMeshes.Switches(records, types, facts, listed.ToHashSet(),
+            new HashSet<int>(hiddenInFile ? [element] : []));
+
+        if (switched == null) Assert.Null(switches);
+        else Assert.Equal(switched, switches!.Keys.Order());
+    }
+
+    // The saved type has material 7, which the faces of element 10 have; 9 is what they have without one.
+    [Theory]
+    [InlineData(7, 5, 10, false, true)]
+    [InlineData(8, 5, 10, false, false)] // the faces do not have what the parameter gives the saved type
+    [InlineData(7, 0, 10, false, false)] // the faces would not have the same without a material
+    [InlineData(7, 5, 11, false, false)] // what takes the material is not drawn
+    [InlineData(7, 5, 10, true, false)] // paint in the family stays whatever the parameter gives
+    public void AnElementTakesTheMaterialOfTheTypeWhereThatIsWhatGivesItsFacesOne(int saved, int secondStyle, int element,
+        bool painted, bool taken)
+    {
+        const long finish = 1;
+        static int MaterialOf(GeoFace face) => face.RenderStyleId is 7 or 8 ? face.RenderStyleId.Value : face.GeometryStyle == 5 ? 9 : 0;
+        static GeoFace Face(int style) => new([0, 0, 0], [0, 0, 1]) { RenderStyleId = 7, GeometryStyle = style };
+        var types = new RvtFamilyTypes(0, [new("a", [new Parameter { Id = (int)finish, StorageType = StorageType.ElementId, Value = saved }])]);
+        var records = Records([], []) with
+        {
+            Associations = [new(element, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, finish)],
+            HasPaint = painted,
+        };
+
+        var finishes = ElementMeshes.Finishes(records, types, [],
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [10] = [Face(5), Face(secondStyle)] }, MaterialOf);
+
+        if (taken) Assert.Equal(finish, Assert.Single(finishes!).Value);
+        else Assert.Null(finishes);
+    }
+
+    // Element 10 combines 11, which is not drawn by itself; 12 is no member of it.
+    [Theory]
+    [InlineData(11, 1, true)]
+    [InlineData(11, 2, false)] // the combination takes its material from another parameter
+    [InlineData(12, 1, false)] // no combination draws it
+    public void AMemberOfACombinationIsDrawnWithTheMaterialOfTheCombination(int member, long memberParameter, bool taken)
+    {
+        static GeoFace Face() => new([0, 0, 0], [0, 0, 1]) { RenderStyleId = 7 };
+        static Parameter Material(int id) => new() { Id = id, StorageType = StorageType.ElementId, Value = 7 };
+        var types = new RvtFamilyTypes(0, [new("a", [Material(1), Material(2)])]);
+        var records = Records([], []) with
+        {
+            Associations = [new(10, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, 1),
+                new(member, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, memberParameter)],
+        };
+        FamilyElementFacts[] facts =
+        [
+            new(10, "FamilyGeomCombination", true, true, false, true, false, Members: [11]),
+            new(11, "ExtrusionElem", true, true, false, true, false, CombinationMember: true),
+            new(12, "ExtrusionElem", true, true, false, true, false),
+        ];
+
+        var finishes = ElementMeshes.Finishes(records, types, facts,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [10] = [Face()] }, face => face.RenderStyleId ?? 0);
+
+        if (taken) Assert.Equal((10, 1L), Assert.Single(finishes!.Select(pair => (pair.Key, pair.Value))));
+        else Assert.Null(finishes);
+    }
+
+    // 16 is a shared part of the instance 12. Whether Revit hides it with the instance is not established.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)] // the same parameter shows and hides both
+    public void AnInstanceWithASharedPartIsSwitchedOnlyWithIt(bool partTakesIt, bool switched)
+    {
+        var types = new RvtFamilyTypes(0, [new("a", [new Parameter { Id = 1, StorageType = StorageType.Integer, Value = 1 }])]);
+        FamilyElementFacts[] facts =
+        [
+            new(12, "FamilyInstance", true, true, false, true, false),
+            new(16, "FamilyInstance", true, true, false, true, false),
+        ];
+        var records = Records([], []) with
+        {
+            Associations = [.. (partTakesIt ? new[] { 12, 16 } : [12])
+                .Select(id => new FamilyAssociation(id, (long)BuiltIns.BuiltInParameter.IS_VISIBLE_PARAM, 1))],
+            Referrers = [new(16, "FamilyInstance", FamilyRules.SuperInstanceField, 12)],
+        };
+
+        var switches = ElementMeshes.Switches(records, types, facts, new HashSet<int> { 12, 16 }, new HashSet<int>());
+
+        Assert.Equal(switched, switches != null);
+    }
+
     // The fixture has a curve no type computes, and types that differ only in what a schedule lists.
     [SkippableFact]
     public void TypesThatDifferInDataOnlyAreTheSavedShape()

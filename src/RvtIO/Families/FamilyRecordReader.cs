@@ -236,13 +236,21 @@ internal static class FamilyRecordReader
     }
 
     /// <summary>The ids of the parameters that every one of the types has with the same value slots. A value of a kind that is
-    /// not established is not read, but one stored alike differs in no type.</summary>
+    /// not established is not read, but one stored alike differs in no type. Numbers that a formula gives differ in their last
+    /// digits from type to type, so they are alike within a billionth.</summary>
     internal static HashSet<long> StoredAlike(IReadOnlyList<FamilyTypeTable.StoredType> types) =>
         types.SelectMany(type => type.Values.Rows).GroupBy(row => row.Id)
-            .Where(rows => rows.Count() == types.Count && rows.Select(row => (
-                row.Value(StorageType.String).Text, BitConverter.DoubleToInt64Bits(row.Value(StorageType.Double).Real),
-                row.Value(StorageType.ElementId).Integer, row.Value(StorageType.Integer).Integer)).Distinct().Count() == 1)
+            .Where(rows => rows.Count() == types.Count && rows.All(row => Alike(row, rows.First())))
             .Select(rows => rows.Key).ToHashSet();
+
+    private static bool Alike(LoadedFamilyParameterWriter.NamedValue value, LoadedFamilyParameterWriter.NamedValue other)
+    {
+        double real = value.Value(StorageType.Double).Real, held = other.Value(StorageType.Double).Real;
+        return value.Value(StorageType.String).Text == other.Value(StorageType.String).Text
+            && (real.Equals(held) || Math.Abs(real - held) <= 1e-9 * Math.Max(1, Math.Abs(held)))
+            && value.Value(StorageType.ElementId).Integer == other.Value(StorageType.ElementId).Integer
+            && value.Value(StorageType.Integer).Integer == other.Value(StorageType.Integer).Integer;
+    }
 
     /// <summary>The kind of value a parameter of the document holds (none when its definition is not read exactly).</summary>
     internal static StorageType StorageOf(WideBlockWalker walker, Dictionary<long, byte[]?> bodies, ElementIdMap? ids, long id) =>

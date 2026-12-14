@@ -7008,7 +7008,7 @@ internal static partial class GRepParserV2
             Clear();
             foreach (var e in edges)
                 Add(Node(e.U1, e.V1, 0, null), Node(e.U2, e.V2, 0, null));
-            return FindRings(this, false, false);
+            return TouchingRings(this) ?? FindRings(this, false, false);
         }
 
         private int Node(double x, double y, double z, double[]? point)
@@ -7043,6 +7043,91 @@ internal static partial class GRepParserV2
         List<(double[] A, double[] B)> edges, bool includeContainingCycles = false,
         bool preferLargestCyclePerComponent = false) =>
         new RingGraph().OrderRings(edges, includeContainingCycles, preferLargestCyclePerComponent);
+
+    /// <summary>Every loop of a graph in which loops meet at points and share no side, as the loops of the cone of a chamfer do
+    /// where it meets the cap it cuts. Null for any other graph, which <see cref="FindRings"/> reads: one with no point on two
+    /// loops, with loops that share a side, with a loop that has no point of its own, or with a loop that meets another and
+    /// lies inside one.</summary>
+    private static List<List<double[]>>? TouchingRings(RingGraph graph)
+    {
+        var points = graph.Points;
+        // Most graphs are plain loops: they are told apart before anything is allocated, in a buffer FindRings clears itself.
+        if (graph.AdjacentStart.Length <= points.Count) graph.AdjacentStart = new int[points.Count + 1];
+        var degree = graph.AdjacentStart;
+        Array.Clear(degree, 0, points.Count);
+        bool branched = false;
+        foreach (var (a, b) in graph.Edges)
+            branched |= ++degree[a] > 2 | ++degree[b] > 2;
+        if (!branched) return null;
+
+        var adjacent = new List<(int Node, int Edge)>[points.Count];
+        for (int node = 0; node < points.Count; node++) adjacent[node] = [];
+        for (int edge = 0; edge < graph.Edges.Count; edge++)
+        {
+            var (a, b) = graph.Edges[edge];
+            adjacent[a].Add((b, edge));
+            adjacent[b].Add((a, edge));
+        }
+
+        // Each edge outside a depth-first tree closes one loop with the path of the tree between its ends. No two loops share a
+        // side exactly where no two of these paths share an edge.
+        var depth = new int[points.Count];
+        var up = new (int Node, int Edge)[points.Count];
+        var onLoop = new bool[graph.Edges.Count];
+        var loops = new List<List<int>>();
+        var stack = new Stack<(int Node, int Slot)>();
+        for (int root = 0; root < points.Count; root++)
+        {
+            if (depth[root] != 0) continue;
+            (depth[root], up[root]) = (1, (-1, -1));
+            stack.Push((root, 0));
+            while (stack.TryPop(out var at))
+            {
+                var (node, slot) = at;
+                if (slot == adjacent[node].Count) continue;
+                stack.Push((node, slot + 1));
+                var (other, edge) = adjacent[node][slot];
+                if (depth[other] == 0)
+                {
+                    (depth[other], up[other]) = (depth[node] + 1, (node, edge));
+                    stack.Push((other, 0));
+                }
+                else if (edge != up[node].Edge && depth[other] < depth[node])
+                {
+                    var loop = new List<int> { node };
+                    for (int step = node; step != other; step = up[step].Node)
+                    {
+                        if (onLoop[up[step].Edge]) return null;
+                        onLoop[up[step].Edge] = true;
+                        loop.Add(up[step].Node);
+                    }
+                    loops.Add(loop);
+                }
+            }
+        }
+
+        var uses = new int[points.Count];
+        foreach (var loop in loops)
+            foreach (int node in loop) uses[node]++;
+        if (uses.All(count => count < 2)) return null;
+        var rings = new List<List<double[]>>(loops.Count);
+        var meeting = new List<List<double[]>>(loops.Count);
+        foreach (var loop in loops)
+        {
+            // A ring starts at a point of its own: which ring lies inside which is read from the first points.
+            int first = loop.FindIndex(node => uses[node] == 1);
+            if (first < 0) return null;
+            var ring = loop.Skip(first).Concat(loop.Take(first)).Select(node => points[node]).ToList();
+            if (NewellNormalArea(ring).Area < 1e-8) continue;
+            rings.Add(ring);
+            if (loop.Any(node => uses[node] > 1)) meeting.Add(ring);
+        }
+        // shortcut: the trim triangulation takes no hole that touches the loop around it, so a graph with a loop that meets
+        // others and lies inside one is read as before; change that when a face with such a hole is met.
+        bool holds = meeting.Any(ring => rings.Any(other => other != ring && RvtIO.Geometry.Meshing.GeTess.InsideEvenOdd(
+            (ring[0][0], ring[0][1]), [[.. other.Select(point => (point[0], point[1]))]])));
+        return holds ? null : rings;
+    }
 
     private static List<List<double[]>> FindRings(RingGraph graph,
         bool includeContainingCycles, bool preferLargestCyclePerComponent)

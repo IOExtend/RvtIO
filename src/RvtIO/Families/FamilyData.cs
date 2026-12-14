@@ -53,6 +53,10 @@ internal sealed record NestedPlacementState(NestedShape Shape,
 internal sealed record CarriedInstance(IReadOnlyList<GeoFace> Faces, IReadOnlyDictionary<long, double?> Inputs, RvtFamilyRefusal Why,
     bool Cut = true)
 {
+    /// <summary>The parameter that gives the instance its material, where the types give it different ones; null where its
+    /// faces keep the materials the file stores.</summary>
+    public long? Material { get; init; }
+
     /// <summary>Whether a type gives the instance what the saved one does: its shape is then the stored one, moved to where
     /// the instance stands.</summary>
     public bool TakesTheSame(IReadOnlyDictionary<long, double> values) =>

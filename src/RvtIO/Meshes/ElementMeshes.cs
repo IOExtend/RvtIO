@@ -216,7 +216,8 @@ public static class ElementMeshes
     /// <summary>The shape of a family file in the type <paramref name="typeIndex"/> of <see cref="RvtDocument.FamilyTypes"/>,
     /// computed from the relations of the family, or why it is not computed. The relations are used only when they and the
     /// forms built from them reproduce what the file stores for the type it was saved at. Where they do not, and the types differ
-    /// in no parameter that the family reads, every type is the shape the file stores.</summary>
+    /// in no parameter that the family reads other than to show a form or give it a material, every type is the shape the file
+    /// stores, with what the type shows and the materials it gives.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The document has no family type of that index.</exception>
     public static RvtFamilyTypeMeshes ComputeFamilyType(RvtDocument document, int typeIndex) =>
@@ -324,7 +325,13 @@ public static class ElementMeshes
                     continue;
                 }
                 if (!carried.TakesTheSame(values)) return new(null, carried.Why);
-                var (kept, keptFailed) = CarriedMeshes(carried, materialOf, facetsPerTurn > 0);
+                var finished = materialOf;
+                if (carried.Material is long chosenBy)
+                {
+                    if (!values.TryGetValue(chosenBy, out double chosen)) return Refused("underdetermined", chosenBy);
+                    finished = face => materialOf(Finished(face, (int)chosen));
+                }
+                var (kept, keptFailed) = CarriedMeshes(carried, finished, facetsPerTurn > 0);
                 if (keptFailed > 0) return Refused("degenerate-geometry", id);
                 double[] moved = [.. placement.Origin.Select(variable => positions[variable] - model.Variables[variable].Stored)];
                 elements.Add(new ElementMesh
@@ -512,30 +519,119 @@ public static class ElementMeshes
     }
 
     /// <summary>A family whose types differ in nothing that shapes it, without a model of its relations: every type is the shape
-    /// the file stores, each element taken as it is. Null where the types are not such or the file does not hold that shape
-    /// whole.</summary>
+    /// the file stores, each element taken as it is, shown where the type shows it and with the materials the type gives. Null
+    /// where the types are not such, the file does not hold that shape whole or what is shown or takes a material is not known
+    /// to do so (<see cref="Switches"/>, <see cref="Finishes"/>).</summary>
     private static FamilyPreparation? AsSaved(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
         if (!family.ElementRecordsRead || family.Records is not { } records || !ShapeAlike(types, records)) return null;
         var (listed, hidden, gaps) = FamilyElements(document.RawData, family);
         if (gaps.Length > 0) return null;
+        if (Switches(records, types, family.Elements, listed.Select(item => item.Element.Id).ToHashSet(), hidden)
+            is not { } switches) return null;
         var carried = new Dictionary<int, CarriedInstance>();
         foreach (var (element, body) in listed)
         {
-            IReadOnlyList<GeoFace>? faces = hidden.Contains(element.Id) ? [] : WholeFaces(body);
-            if (faces == null) return null;
+            // What the saved type hides and another type can show is taken as what it shows is.
+            bool unhidden = hidden.Contains(element.Id) && switches.ContainsKey(element.Id);
+            IReadOnlyList<GeoFace>? faces = hidden.Contains(element.Id) && !unhidden ? [] : WholeFaces(body);
+            if (faces == null || unhidden && (faces.Count == 0
+                || FromSymbol(body) && family.Elements.Any(facts => facts.ElementId == element.Id && facts.CutByOwnStep)))
+                return null;
             // No type gives it anything, so none is refused with this. Faces read without the stored points of their circles
             // are not cut finer: the cut can open them, and the shape here has to stay the one of the file.
             carried[element.Id] = new(faces, new Dictionary<long, double?>(), new("unsupported-construct", $"element {element.Id}"),
                 Cut: document.RawData.FineCircularEdges && element.RootClassName != FamilyRules.ImportClass);
         }
+        if (Finishes(records, types, family.Elements, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
+                face => MaterialOf(document, face)) is not { } finishes) return null;
+        foreach (var (id, parameter) in finishes) carried[id] = carried[id] with { Material = parameter };
         int[] elements = [.. listed.Select(item => item.Element.Id)];
         // Each element stands where the file has it: the one variable is the place of them all, and nothing moves it.
         var model = new FamilyModel([new(0, true)], [], [])
         {
-            Placements = [.. elements.Select(id => new FamilyPlacement(id, 0, 0, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null))],
+            Placements = [.. elements.Select(id => new FamilyPlacement(id, 0, 0, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                switches.TryGetValue(id, out long shows) ? shows : null))],
         };
         return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null) { Carried = carried };
+    }
+
+    /// <summary>The parameter that shows and hides each element of <paramref name="listed"/>, for the parameters that the types
+    /// store differently. Null where one of them is not known to do that to the shape the file stores: the file does not have
+    /// the element shown or hidden as the saved type says, would not hold it whole if the type showed it, draws it only in
+    /// combinations that do not take the same parameter, or draws shared parts of it that do not take it.</summary>
+    internal static Dictionary<int, long>? Switches(FamilyRecords records, RvtFamilyTypes types,
+        IReadOnlyList<FamilyElementFacts> facts, IReadOnlySet<int> listed, IReadOnlySet<int> hidden)
+    {
+        var saved = ValuesOf(types.Types[types.CurrentIndex]);
+        var switches = new Dictionary<int, long>();
+        var shows = records.Associations.Where(association =>
+            association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM).ToList();
+        foreach (var association in shows.Where(association => !types.StoredAlike.Contains(association.FamilyParameterId)))
+        {
+            // What has no facts is nothing that draws.
+            if (facts.Where(fact => fact.ElementId == association.ElementId).ToList() is not [var element]) continue;
+            if (!listed.Contains(element.ElementId))
+            {
+                if (element.CombinationMember && !DrawnAsCombined(association, shows, facts)) return null;
+                continue;
+            }
+            if (!saved.TryGetValue(association.FamilyParameterId, out double value) || (value == 0) != hidden.Contains(element.ElementId)
+                || FamilyContent.Classify(element with { HiddenBySavedType = false }) is not (FamilyContentKind.Shown, null)) return null;
+            switches[element.ElementId] = association.FamilyParameterId;
+        }
+        // Whether Revit hides the shared parts of an instance with it is not established.
+        bool apart = records.Referrers.Any(referrer => referrer.Field == FamilyRules.SuperInstanceField
+            && listed.Contains(referrer.RecordId) && switches.TryGetValue(referrer.TargetId, out long whole)
+            && !(switches.TryGetValue(referrer.RecordId, out long part) && part == whole));
+        return apart ? null : switches;
+    }
+
+    /// <summary>Whether combinations list the element of <paramref name="member"/> and draw it, and each takes the same parameter
+    /// for the same property as it does, so that what it gives the member is what it gives them.</summary>
+    private static bool DrawnAsCombined(FamilyAssociation member, IReadOnlyList<FamilyAssociation> associations,
+        IReadOnlyList<FamilyElementFacts> facts)
+    {
+        var combinations = facts.Where(fact => fact.Members?.Contains(member.ElementId) == true).ToList();
+        return combinations.Count > 0
+            && facts.Any(fact => fact.ElementId == member.ElementId && fact is { CombinationMember: true, MemberShownAlways: false })
+            && combinations.All(combination => associations.Contains(member with { ElementId = combination.ElementId }));
+    }
+
+    /// <summary>A face that has nothing but what gives it its material: <paramref name="finish"/>, and where that is null or no
+    /// material, what gives <paramref name="face"/> one without a material of its own.</summary>
+    internal static GeoFace Finished(GeoFace face, int? finish) => new([0, 0, 0], [0, 0, 1])
+    {
+        RenderStyleId = finish, GeometryStyle = face.GeometryStyle, NestedRenderStyleId = face.NestedRenderStyleId,
+    };
+
+    /// <summary>The parameter that gives each element of <paramref name="drawn"/> its material, for the parameters that the types
+    /// store differently. Null where one of them is not known to be what gives all the faces of an element their material: the
+    /// element is neither drawn nor a member of combinations that take the same parameter, the family has paint, the faces of the
+    /// saved type do not have the material the parameter gives it, or they would have different ones without it.</summary>
+    internal static Dictionary<int, long>? Finishes(FamilyRecords records, RvtFamilyTypes types,
+        IReadOnlyList<FamilyElementFacts> facts, IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> drawn, Func<GeoFace, int> materialOf)
+    {
+        var saved = ValuesOf(types.Types[types.CurrentIndex]);
+        var finishes = new Dictionary<int, long>();
+        var materials = records.Associations.Where(association =>
+            association.ElementPropertyId == (long)BuiltInParameter.MATERIAL_ID_PARAM).ToList();
+        foreach (var association in materials.Where(association => !types.StoredAlike.Contains(association.FamilyParameterId)))
+        {
+            // Which faces the paint is on is not read here: paint on a part of a combination is in the record of the part.
+            if (records.HasPaint) return null;
+            if (!drawn.TryGetValue(association.ElementId, out var faces))
+            {
+                // The combinations that list the element draw it, each with a material of its own, checked as any other.
+                if (!DrawnAsCombined(association, materials, facts)) return null;
+                continue;
+            }
+            if (!saved.TryGetValue(association.FamilyParameterId, out double value)
+                || faces.Any(face => materialOf(face) != materialOf(Finished(face, (int)value)))
+                || faces.Select(face => materialOf(Finished(face, null))).Distinct().Count() > 1) return null;
+            finishes[association.ElementId] = association.FamilyParameterId;
+        }
+        return finishes;
     }
 
     /// <summary>The first plane held as saved (<see cref="FamilyHeldPlane"/>) one of whose inputs the numbers of the types do not
@@ -752,6 +848,8 @@ public static class ElementMeshes
         var classified = family.Elements.ToDictionary(facts => facts.ElementId, facts => FamilyContent.Classify(facts));
         var listed = new List<(Element, GeometryData?)>();
         var hidden = new HashSet<int>();
+        var cut = family.Elements.Where(facts => facts.CutByOwnStep).Select(facts => facts.ElementId).ToHashSet();
+        bool uncut = false;
         foreach (var element in info.ElementsWithLoadedFamilies)
         {
             if (element.IsBlockOnly || !classified.TryGetValue(element.Id, out var content)) continue;
@@ -761,10 +859,15 @@ public static class ElementMeshes
             // The reader draws a large imported drawing it places scaled as its box: here it is placed again, whole.
             if (body is { PlacedSymbolBox: true } && element.RootClassName == FamilyRules.ImportClass) body = PlacedWhole(info, body) ?? body;
             listed.Add((element, body));
+            uncut |= content.Kind == FamilyContentKind.Shown && cut.Contains(element.Id) && FromSymbol(body);
         }
-        return (listed, hidden, classified.Values.Select(content => content.Gap).OfType<string>().Distinct()
-            .Order(StringComparer.Ordinal).ToArray());
+        return (listed, hidden, classified.Values.Select(content => content.Gap).Append(uncut ? FamilyContent.VoidGap : null)
+            .OfType<string>().Distinct().Order(StringComparer.Ordinal).ToArray());
     }
+
+    // A body the symbol gives, placed or clipped, does not have a cut of the element's own.
+    private static bool FromSymbol(GeometryData? body) =>
+        body is { ExactMappedInstances.Count: > 0 } or { PlacedSymbolClipped: true };
 
     /// <summary>The faces of the drawings a body places, each placed whole, or null when one of them is not held whole.</summary>
     private static GeometryData? PlacedWhole(RevitFileInfo info, GeometryData body)

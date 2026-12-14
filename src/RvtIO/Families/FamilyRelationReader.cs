@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using OpenMcdf;
+using RvtIO.BuiltIns;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using RvtIO.Writing;
@@ -11,6 +12,14 @@ namespace RvtIO.Families;
 /// <see cref="FamilyRecords.UnsupportedContent"/>.</summary>
 internal static class FamilyRelationReader
 {
+    /// <summary>The parameters that the associations of one element give nothing but materials and, where it is one that
+    /// <paramref name="draws"/>, its visibility.</summary>
+    internal static HashSet<long> DrawnOnly(IEnumerable<FamilyAssociation> associations, bool draws) => associations
+        .GroupBy(association => association.FamilyParameterId)
+        .Where(group => group.All(association => association.ElementPropertyId == (long)BuiltInParameter.MATERIAL_ID_PARAM
+            || draws && association.ElementPropertyId == (long)BuiltInParameter.IS_VISIBLE_PARAM))
+        .Select(group => group.Key).ToHashSet();
+
     /// <summary>The records of the family <paramref name="ownerId"/> (its id in the file) among
     /// <paramref name="elements"/>; null when the records of the file cannot be read.</summary>
     internal static FamilyRecords? Read(RootStorage root, IReadOnlyDictionary<int, Element> elements, ElementIdMap? ids,
@@ -403,6 +412,7 @@ internal static class FamilyRelationReader
                 Connectors = Connectors(dimensions),
                 Arrays = arrays,
                 EllipseAngles = ellipseAngles,
+                HasPaint = _own.Values.Any(record => record.Slots.Any(slot => record.SlotClass(slot) == "GeomMaterialMarker")),
             };
         }
 
@@ -444,13 +454,24 @@ internal static class FamilyRelationReader
             var used = new HashSet<long>();
             foreach (var record in _own.Values)
             {
+                // A material changes no shape, and neither does showing or hiding a form: what takes either is drawn as the type
+                // says (ElementMeshes.Finishes and Switches).
+                var associations = new List<FamilyAssociation>();
+                Associations(record, associations);
+                var finishes = DrawnOnly(associations,
+                    record.ClassName is FamilyRules.ImportClass or FamilyRules.TextClass
+                    || FamilyRules.FormClasses.Any(name => TfClassNames.IsSubclassOf(record.ClassName, name)));
                 foreach (var (_, name, value) in record.Values)
                 {
                     string field = value.DeclaringClass + "." + value.Field;
+                    // What a record keeps of its own, and the list of the parameters of the family, read none of them.
                     if (value.Kind != WideBlockWalker.CaptureKind.Integer || name.EndsWith('#') || !references.Contains(field)
                         || OwnValues.Contains(field) || field == TrivialParameters
-                        || field == "ParamIdPair.m_famParamId" && NoShape.Contains(record.ClassName)) continue;
+                        || field == "FamilyDocument.m_coreIds" || value.DeclaringClass.StartsWith("ParamValue", StringComparison.Ordinal))
+                        continue;
                     long parameter = ParameterKey(value.Integer);
+                    if (field == "ParamIdPair.m_famParamId" && (NoShape.Contains(record.ClassName) || finishes.Contains(parameter)))
+                        continue;
                     if (parameter != record.Key) used.Add(parameter); // The definition of a parameter names itself.
                 }
             }

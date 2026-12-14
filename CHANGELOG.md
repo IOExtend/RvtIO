@@ -390,6 +390,22 @@ API between minor releases.
 - A type may give a labelled dimension no length also where the family is saved with one: Revit saves labelled dimensions
   of no length. Such a type was refused as `degenerate-geometry`; a form it collapses or turns inside out still is, and
   so is a labelled length below zero. The page computes the same.
+- More families whose types differ in nothing that shapes them take the shape the file stores in every type. Numbers that
+  differ only in their last digits, as those a formula gives do, are alike within a billionth, and a parameter that only the
+  list of the family's parameters or a value a record keeps of its own names is not read for the shape. The types that gain
+  a shape this way in our sample families were compared with types exported from Revit 2022.
+- Such a family whose types also differ in the materials given to its forms now switches them: each type has the stored
+  shape with its own materials, and the page does the same. The types stay as the model leaves them where it is not known
+  that the parameter is what gives all the faces of the form their material: the form is neither drawn nor a member of
+  combinations that take the same parameter, the family has paint, the faces of the saved type do not have the material the
+  parameter gives it, or they would have different ones without it. The materials of each type in our sample families were
+  compared with types exported from Revit 2022.
+- Such a family whose types also differ in which of its forms and nested instances they show now switches them: each type
+  has the stored faces of what it shows, also of what the saved type hides, and the page does the same. The types stay as
+  the model leaves them where the parameter is read for more than that, where the file does not have the form shown or
+  hidden as the saved type says or would not hold it whole if shown, where the form is drawn only in combinations that the
+  same parameter does not show, and where a nested instance has shared parts that it does not show. What each type of our
+  sample families shows was compared with types exported from Revit 2022.
 
 ### Fixed
 
@@ -404,8 +420,14 @@ API between minor releases.
 - The CSV of `rvtio info` and `rvtio sheets` puts an apostrophe in front of a field that starts like a spreadsheet formula
   (`=`, `+`, `-`, `@`, or a tab or line break), as the element CSV (`--csv`) already did. Metadata, sheet names and sheet
   parameters come from the file and were written unguarded, so a spreadsheet could evaluate them.
+- A family file in which an extrusion, a blend, a sweep or a nested instance has a cut of its own is no longer reported as
+  incomplete (`void` in `MeshSet.FamilyGaps`): the recorded faces of these include the cut, as compared with Revit 2022. Its
+  types that differ in nothing that shapes it can now take the stored shape.
 - Stop drawing faces of an earlier state of a solid, which a file keeps beside the current ones, also where an instance
   places them. Where a filled current face has the outline of an earlier one, the current one takes its place.
+- Draw all the parts of a curved face whose trim loop touches itself at points: only one of them was drawn. Most corners
+  of a chamfered hex nut or bolt head were left open this way, and parts of the pipe insulation at some fittings. The
+  areas of the families checked against Revit 2022 come within half a percent of Revit's.
 - Draw a thin ring face with its hole when a chord of the outer circle leaves a point of the inner one outside: it was
   drawn as two full discs. A loop the file walks as a hole is one, and that point is moved onto the outline; the loop as
   read stays as it was.

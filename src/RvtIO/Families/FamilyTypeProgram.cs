@@ -30,12 +30,14 @@ internal static class FamilyTypeProgram
             .Concat(model.Revolutions.Select(form => (form.ElementId, form.MaterialParameterId, form.VisibilityParameterId)))
             .Concat(model.Sweeps.Select(form => (form.ElementId, form.MaterialParameterId, form.VisibilityParameterId)))
             .ToList();
+        // The parameters that give instances taken from the file their material.
+        var finishing = (prepared.Carried?.Values.Select(instance => instance.Material) ?? []).OfType<long>().Distinct().ToList();
         // The parameters of the host a page reads.
         var read = model.Equations.Select(equation => equation.ParameterId)
             .Concat(forms.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
             .Concat(model.Placements.SelectMany(placement => new[] { placement.VisibilityParameterId, placement.Array?.CountParameterId }))
             .Concat(model.Revolutions.SelectMany(revolution => new[] { revolution.StartAngleParameterId, revolution.EndAngleParameterId }))
-            .OfType<long>().Distinct().Order().ToList();
+            .OfType<long>().Concat(finishing).Distinct().Order().ToList();
 
         // The stored face of each face of a form: the material it has without a parameter or the paint no parameter changes, and
         // what gives it one without its own.
@@ -49,22 +51,23 @@ internal static class FamilyTypeProgram
             bool painted = extruded && extrusion!.Paint?.TryGetValue(key, out paint) == true;
             int own = painted ? paint
                 : extruded ? extrusion!.Materials.GetValueOrDefault(key) : Math.Max(held.RenderStyleId ?? 0, 0);
-            int fallback = materialOf(new GeoFace([0, 0, 0], [0, 0, 1])
-            {
-                GeometryStyle = held.GeometryStyle, NestedRenderStyleId = held.NestedRenderStyleId,
-            });
+            int fallback = materialOf(ElementMeshes.Finished(held, null));
             return (Element: element, Key: key, Own: own, Fallback: fallback, Painted: painted,
                 Parameter: painted ? null : finishes[element]);
         }).ToList();
         var candidates = faces.SelectMany(face => face.Parameter is long parameter
                 ? types.Where(values => values.ContainsKey(parameter)).Select(values => (int)values[parameter])
                 : [face.Own])
+            .Concat(finishing.SelectMany(parameter => types.Where(values => values.ContainsKey(parameter))
+                .Select(values => (int)values[parameter])))
             .Distinct().Where(id => id > 0 && isMaterial(id)).Order().ToList();
         var constant = nested.ToDictionary(pair => pair.Key,
             pair => pair.Value.Stored.ToDictionary(face => face.Key, face => materialOf(face.Value)));
-        // An instance taken from the file has its triangles already: a page only moves them.
+        // An instance taken from the file has its triangles already: a page only moves them. One that takes a material has them
+        // by what gives its faces one without, in whose place a page puts that of the type.
         var carried = (prepared.Carried ?? new Dictionary<int, CarriedInstance>()).ToDictionary(pair => pair.Key,
-            pair => ElementMeshes.CarriedMeshes(pair.Value, materialOf, facetsPerTurn > 0));
+            pair => ElementMeshes.CarriedMeshes(pair.Value, pair.Value.Material == null ? materialOf
+                : face => materialOf(ElementMeshes.Finished(face, null)), facetsPerTurn > 0));
         var used = candidates.Concat(faces.Select(face => face.Fallback))
             .Concat(constant.Values.SelectMany(materials => materials.Values))
             .Concat(carried.Values.SelectMany(instance => instance.Meshes.Select(mesh => mesh.MaterialId)))
@@ -106,6 +109,7 @@ internal static class FamilyTypeProgram
             foreach (var (id, (meshes, failed)) in carried)
             {
                 json.WriteStartObject(Id(id));
+                if (prepared.Carried![id].Material is long finish) json.WriteNumber("material", finish);
                 if (failed > 0) json.WriteNull("meshes");
                 else Meshes(meshes);
                 json.WriteEndObject();
