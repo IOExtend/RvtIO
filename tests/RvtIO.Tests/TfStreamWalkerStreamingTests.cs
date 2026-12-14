@@ -520,6 +520,50 @@ public class TfStreamWalkerStreamingTests
         Assert.Equal(readsBlock, scratch.ReadOffsets.Contains((long)offset));
     }
 
+    [Fact]
+    public void TargetCurveScanBoundsEachSketchToItsOwnStoredBlock()
+    {
+        // The shorter block ends before the previous line. Its owner gets a valid line later.
+        static byte[] Curve(uint owner, int length, int style = 0, double end = 0)
+        {
+            var bytes = new byte[length];
+            BitConverter.GetBytes(owner).CopyTo(bytes, 0);
+            BitConverter.GetBytes(length - 16).CopyTo(bytes, 8);
+            BitConverter.GetBytes((ushort)0x0346).CopyTo(bytes, 12);
+            if (style != 0)
+            {
+                const int line = 79;
+                BitConverter.GetBytes(style).CopyTo(bytes, line + 8);
+                BitConverter.GetBytes(0x01080004u).CopyTo(bytes, line + 12);
+                BitConverter.GetBytes(end).CopyTo(bytes, line + 24);
+                BitConverter.GetBytes(1.0).CopyTo(bytes, line + 56);
+            }
+            return bytes;
+        }
+
+        var first = Curve(101, 180, 41, 3.0);
+        var last = Curve(102, 300, 42, 5.0);
+        using var scratch = new TargetReadCountingStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch))
+        {
+            new byte[32], first[..95], Array.Empty<byte>(), first[95..], Curve(102, 56), Curve(103, 56), last[..12], last[12..],
+        };
+        var state = new ParsingState { Chunks = chunks, AllKnownIds = [101, 102, 103] };
+        state.CurveGeometry[101] = default;
+
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Equal(3.0, state.SketchCurves[101].Length);
+        Assert.Equal(41, state.DetailCurveStyles[101]);
+        Assert.Equal(5.0, state.SketchCurves[102].Length);
+        Assert.Equal(42, state.DetailCurveStyles[102]);
+        Assert.False(state.SketchCurves.ContainsKey(103));
+        Assert.False(state.DetailCurveStyles.ContainsKey(103));
+        Assert.False(state.CurveGeometry.ContainsKey(103));
+        Assert.Contains(32L, scratch.ReadOffsets);
+        Assert.Contains(32L + first.Length, scratch.ReadOffsets);
+    }
+
     private sealed class TargetReadCountingStream : MemoryStream
     {
         private readonly List<(long Offset, int Count)> reads = [];

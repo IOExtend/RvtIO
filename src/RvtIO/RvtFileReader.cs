@@ -4338,6 +4338,7 @@ public partial class RvtFileReader
                 return;
             }
             int foundSketch = 0;
+            byte[] curveBuffer = [];
             var scanGReps = new List<RecoveryJob>();
             bool scanSlices = dumpGrepEids.Count == 0 && !GRepParserV2.IsDecodeTracingEnabled();
             if (paged && scanSlices)
@@ -4375,6 +4376,17 @@ public partial class RvtFileReader
                 if (cls == 0x0346 && state.SketchCurves.ContainsKey(id) && state.CurveGeometry.ContainsKey(id)) return;
                 if (cls == 0x0346 || state.RoomNameSource.ContainsKey(id))
                 {
+                    if (cls == 0x0346 && !TfBlockDeserializer.CaptureAllFields && size <= PartitionChunks.Backing.CacheLimit - 16)
+                    {
+                        // Both curve readers consume the block immediately and keep only decoded values.
+                        int length = (int)size + 16;
+                        if (curveBuffer.Length < length)
+                            curveBuffer = new byte[BitOperations.RoundUpToPowerOf2((uint)length)];
+                        block.CopyPrefixTo(curveBuffer.AsSpan(0, length));
+                        VisitTarget(curveBuffer, 0, size, cls, id, block);
+                        return;
+                    }
+
                     var (seg, start) = block.Read();
                     VisitTarget(seg, start, size, cls, id, block);
                 }
