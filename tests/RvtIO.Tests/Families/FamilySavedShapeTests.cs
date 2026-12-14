@@ -64,10 +64,39 @@ public class FamilySavedShapeTests
             HasPaint = painted,
         };
 
-        var finishes = ElementMeshes.Finishes(records, types, new Dictionary<int, IReadOnlyList<GeoFace>> { [10] = [Face(5), Face(secondStyle)] },
-            MaterialOf);
+        var finishes = ElementMeshes.Finishes(records, types, [],
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [10] = [Face(5), Face(secondStyle)] }, MaterialOf);
 
         if (taken) Assert.Equal(finish, Assert.Single(finishes!).Value);
+        else Assert.Null(finishes);
+    }
+
+    // Element 10 combines 11, which is not drawn by itself; 12 is no member of it.
+    [Theory]
+    [InlineData(11, 1, true)]
+    [InlineData(11, 2, false)] // the combination takes its material from another parameter
+    [InlineData(12, 1, false)] // no combination draws it
+    public void AMemberOfACombinationIsDrawnWithTheMaterialOfTheCombination(int member, long memberParameter, bool taken)
+    {
+        static GeoFace Face() => new([0, 0, 0], [0, 0, 1]) { RenderStyleId = 7 };
+        static Parameter Material(int id) => new() { Id = id, StorageType = StorageType.ElementId, Value = 7 };
+        var types = new RvtFamilyTypes(0, [new("a", [Material(1), Material(2)])]);
+        var records = Records([], []) with
+        {
+            Associations = [new(10, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, 1),
+                new(member, (long)BuiltIns.BuiltInParameter.MATERIAL_ID_PARAM, memberParameter)],
+        };
+        FamilyElementFacts[] facts =
+        [
+            new(10, "FamilyGeomCombination", true, true, false, true, false, Members: [11]),
+            new(11, "ExtrusionElem", true, true, false, true, false, CombinationMember: true),
+            new(12, "ExtrusionElem", true, true, false, true, false),
+        ];
+
+        var finishes = ElementMeshes.Finishes(records, types, facts,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [10] = [Face()] }, face => face.RenderStyleId ?? 0);
+
+        if (taken) Assert.Equal((10, 1L), Assert.Single(finishes!.Select(pair => (pair.Key, pair.Value))));
         else Assert.Null(finishes);
     }
 

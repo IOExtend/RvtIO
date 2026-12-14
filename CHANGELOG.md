@@ -396,13 +396,16 @@ API between minor releases.
   a shape this way in our sample families were compared with types exported from Revit 2022.
 - Such a family whose types also differ in the materials given to its forms now switches them: each type has the stored
   shape with its own materials, and the page does the same. The types stay as the model leaves them where it is not known
-  that the parameter is what gives all the faces of the form their material: the form is not drawn, the family has paint, the
-  faces of
-  the saved type do not have the material the parameter gives it, or they would have different ones without it. This was not
-  compared with Revit.
+  that the parameter is what gives all the faces of the form their material: the form is neither drawn nor a member of
+  combinations that take the same parameter, the family has paint, the faces of the saved type do not have the material the
+  parameter gives it, or they would have different ones without it. The materials of each type in our sample families were
+  compared with types exported from Revit 2022.
 
 ### Fixed
 
+- A family file in which an extrusion, a blend, a sweep or a nested instance has a cut of its own is no longer reported as
+  incomplete (`void` in `MeshSet.FamilyGaps`): the recorded faces of these include the cut, as compared with Revit 2022. Its
+  types that differ in nothing that shapes it can now take the stored shape.
 - Stop drawing faces of an earlier state of a solid, which a file keeps beside the current ones, also where an instance
   places them. Where a filled current face has the outline of an earlier one, the current one takes its place.
 - Draw a thin ring face with its hole when a chord of the outer circle leaves a point of the inner one outside: it was

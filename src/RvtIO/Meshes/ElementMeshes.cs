@@ -535,7 +535,7 @@ public static class ElementMeshes
             carried[element.Id] = new(faces, new Dictionary<long, double?>(), new("unsupported-construct", $"element {element.Id}"),
                 Cut: document.RawData.FineCircularEdges && element.RootClassName != FamilyRules.ImportClass);
         }
-        if (Finishes(records, types, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
+        if (Finishes(records, types, family.Elements, carried.ToDictionary(pair => pair.Key, pair => pair.Value.Faces),
                 face => MaterialOf(document, face)) is not { } finishes) return null;
         foreach (var (id, parameter) in finishes) carried[id] = carried[id] with { Material = parameter };
         int[] elements = [.. listed.Select(item => item.Element.Id)];
@@ -556,26 +556,39 @@ public static class ElementMeshes
 
     /// <summary>The parameter that gives each element of <paramref name="drawn"/> its material, for the parameters that the types
     /// store differently. Null where one of them is not known to be what gives all the faces of an element their material: the
-    /// element is not drawn, the family has paint, the faces of the saved type do not have the material the parameter gives it,
-    /// or they would have different ones without it.</summary>
+    /// element is neither drawn nor a member of combinations that take the same parameter, the family has paint, the faces of the
+    /// saved type do not have the material the parameter gives it, or they would have different ones without it.</summary>
     internal static Dictionary<int, long>? Finishes(FamilyRecords records, RvtFamilyTypes types,
-        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> drawn, Func<GeoFace, int> materialOf)
+        IReadOnlyList<FamilyElementFacts> facts, IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> drawn, Func<GeoFace, int> materialOf)
     {
         var saved = ValuesOf(types.Types[types.CurrentIndex]);
         var finishes = new Dictionary<int, long>();
-        foreach (var association in records.Associations.Where(association =>
-                     association.ElementPropertyId == (long)BuiltInParameter.MATERIAL_ID_PARAM
-                     && !types.StoredAlike.Contains(association.FamilyParameterId)))
+        var materials = records.Associations.Where(association =>
+            association.ElementPropertyId == (long)BuiltInParameter.MATERIAL_ID_PARAM).ToList();
+        foreach (var association in materials.Where(association => !types.StoredAlike.Contains(association.FamilyParameterId)))
         {
             // Which faces the paint is on is not read here: paint on a part of a combination is in the record of the part.
-            if (records.HasPaint
-                || !drawn.TryGetValue(association.ElementId, out var faces)
-                || !saved.TryGetValue(association.FamilyParameterId, out double value)
+            if (records.HasPaint) return null;
+            if (!drawn.TryGetValue(association.ElementId, out var faces))
+            {
+                if (!DrawnAsCombined(association)) return null;
+                continue;
+            }
+            if (!saved.TryGetValue(association.FamilyParameterId, out double value)
                 || faces.Any(face => materialOf(face) != materialOf(Finished(face, (int)value)))
                 || faces.Select(face => materialOf(Finished(face, null))).Distinct().Count() > 1) return null;
             finishes[association.ElementId] = association.FamilyParameterId;
         }
         return finishes;
+
+        // The combinations that list the element draw it, each with a material of its own, which is checked as any other.
+        bool DrawnAsCombined(FamilyAssociation member)
+        {
+            var combinations = facts.Where(fact => fact.Members?.Contains(member.ElementId) == true).ToList();
+            return combinations.Count > 0
+                && facts.Any(fact => fact.ElementId == member.ElementId && fact is { CombinationMember: true, MemberShownAlways: false })
+                && combinations.All(combination => materials.Contains(member with { ElementId = combination.ElementId }));
+        }
     }
 
     /// <summary>The first plane held as saved (<see cref="FamilyHeldPlane"/>) one of whose inputs the numbers of the types do not
@@ -792,6 +805,8 @@ public static class ElementMeshes
         var classified = family.Elements.ToDictionary(facts => facts.ElementId, facts => FamilyContent.Classify(facts));
         var listed = new List<(Element, GeometryData?)>();
         var hidden = new HashSet<int>();
+        var cut = family.Elements.Where(facts => facts.CutByOwnStep).Select(facts => facts.ElementId).ToHashSet();
+        bool uncut = false;
         foreach (var element in info.ElementsWithLoadedFamilies)
         {
             if (element.IsBlockOnly || !classified.TryGetValue(element.Id, out var content)) continue;
@@ -801,9 +816,12 @@ public static class ElementMeshes
             // The reader draws a large imported drawing it places scaled as its box: here it is placed again, whole.
             if (body is { PlacedSymbolBox: true } && element.RootClassName == FamilyRules.ImportClass) body = PlacedWhole(info, body) ?? body;
             listed.Add((element, body));
+            // A body the symbol gives, placed or clipped, does not have a cut of the element's own.
+            uncut |= content.Kind == FamilyContentKind.Shown && cut.Contains(element.Id)
+                && body is { ExactMappedInstances.Count: > 0 } or { PlacedSymbolClipped: true };
         }
-        return (listed, hidden, classified.Values.Select(content => content.Gap).OfType<string>().Distinct()
-            .Order(StringComparer.Ordinal).ToArray());
+        return (listed, hidden, classified.Values.Select(content => content.Gap).Append(uncut ? FamilyContent.VoidGap : null)
+            .OfType<string>().Distinct().Order(StringComparer.Ordinal).ToArray());
     }
 
     /// <summary>The faces of the drawings a body places, each placed whole, or null when one of them is not held whole.</summary>

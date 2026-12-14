@@ -17,7 +17,8 @@ public sealed class MeshSet
     public bool GeometryUndecoded { get; init; }
 
     /// <summary>For a family document: why the shape of the family at its saved type is incomplete, empty when it is not. Each
-    /// code is listed once: <c>void</c> (an element has a cut of its own that its faces may not include), <c>visibility</c>
+    /// code is listed once: <c>void</c> (the faces of an element may not include a cut of its own: it is no extrusion, blend,
+    /// sweep or nested instance, or its body is that of its symbol), <c>visibility</c>
     /// (what the file records about the visibility of an element is not recognised), <c>missing-geometry</c> (a shown form or
     /// nested instance has no geometry) and <c>unknown-geometry</c> (an element of a kind that is not recognised has
     /// geometry). A family file whose owner family is not found is read as a project, which leaves family content out: its only
