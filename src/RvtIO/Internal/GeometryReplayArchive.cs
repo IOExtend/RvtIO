@@ -12,6 +12,7 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
     private const int ArchiveLimit = 1024 * 1024 * 1024;
     private readonly ArchiveBuffer buffer = new();
     private BrowserGRepWire? codec;
+    private readonly BrowserGRepWire.ArchiveReader reader = new();
     private long bytes, records, reads, deferredRoots;
     private long sizeLimited, unsupported, sourceReplays, topologyPlacements;
 
@@ -72,7 +73,9 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
     internal GRepData Read(Record record)
     {
         var encoded = backing.ReadTemporaryMemory(record.Chunk);
-        var geometry = new BrowserGRepWire(encoded, record.Profiles, record.Surfaces).ReadRecord(0, encoded.Length);
+        var geometry = record.Profiles == null && record.Surfaces == null
+            ? reader.Read(encoded)
+            : new BrowserGRepWire(encoded, record.Profiles, record.Surfaces).ReadRecord(0, encoded.Length);
         Interlocked.Increment(ref reads);
         return geometry;
     }

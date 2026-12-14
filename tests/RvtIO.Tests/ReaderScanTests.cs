@@ -10,6 +10,63 @@ namespace RvtIO.Tests;
 public class ReaderScanTests
 {
     [Fact]
+    public void TransformScanPrefersTheLastValidReferencedCandidateAtTheRecordAlignment()
+    {
+        const int start = 3;
+        byte[] chunk = new byte[start + 201];
+        double[] matrix = [0, 1, 0, -1, 0, 0, 0, 0, 1, -1e6, 1e6, 9];
+        var state = new ParsingState();
+        state.Records[42] = new ElementRecord { ElemId = 42, References = [70_001, 70_002] };
+        Write(start, 70_001);
+        Write(start + 100, 70_002);
+        Assert.Equal(70_002, Scan(chunk.Length)!.SymbolId);
+        Write(start + 100, 70_003);
+        Assert.Equal(70_001, Scan(chunk.Length)!.SymbolId);
+        Assert.Null(Scan(start + 99));
+        Assert.Equal(matrix, Scan(start + 100)!.Trf);
+
+        for (int i = 0; i < matrix.Length; i++)
+        {
+            Write(start + 100, 70_002);
+            BinaryPrimitives.WriteDoubleLittleEndian(chunk.AsSpan(start + 100 + i * 8), double.NaN);
+            Assert.Equal(70_001, Scan(chunk.Length)!.SymbolId);
+        }
+
+        void Write(int offset, int symbol)
+        {
+            for (int i = 0; i < matrix.Length; i++)
+                BinaryPrimitives.WriteDoubleLittleEndian(chunk.AsSpan(offset + i * 8), matrix[i]);
+            BinaryPrimitives.WriteInt32LittleEndian(chunk.AsSpan(offset + 96), symbol);
+        }
+
+        FamilyInstanceData? Scan(int end)
+        {
+            state.FamilyInstanceTransforms.Clear();
+            BlockParser.ExtractFamilyInstanceTransform(chunk, start, end, 42, state.FamilyInstanceTransforms, state.Records);
+            return state.FamilyInstanceTransforms.GetValueOrDefault(42u);
+        }
+    }
+
+    [Fact]
+    public void TransformScanPrefersTheCompleteFourRowLayoutWhenBothSymbolOffsetsArePositive()
+    {
+        double[] matrix = [1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 3, BitConverter.Int64BitsToDouble(70_002), 0, 0, 1];
+        byte[] chunk = new byte[132];
+        for (int i = 0; i < matrix.Length; i++)
+            BinaryPrimitives.WriteDoubleLittleEndian(chunk.AsSpan(i * 8), matrix[i]);
+        BinaryPrimitives.WriteInt32LittleEndian(chunk.AsSpan(128), 70_001);
+        var transforms = new Dictionary<uint, FamilyInstanceData>();
+
+        BlockParser.ExtractFamilyInstanceTransform(chunk, 0, chunk.Length, 42, transforms);
+        BlockParser.ExtractFamilyInstanceTransform(chunk, 0, 100, 43, transforms);
+
+        Assert.Equal(70_001, transforms[42].SymbolId);
+        Assert.Equal([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 3], transforms[42].Trf);
+        Assert.Equal(70_002, transforms[43].SymbolId);
+        Assert.Equal(matrix[..12], transforms[43].Trf);
+    }
+
+    [Fact]
     public void FramedSceneScansReadEachStoredChunkOnceDuringClassification()
     {
         using var storage = new CountingScratch();

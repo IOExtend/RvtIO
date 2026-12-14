@@ -926,28 +926,19 @@ internal static class BlockParser
         // Use 2-byte alignment (variable-length fields can cause misalignment).
         int lastStart = end - TRF_BYTES - 4;
         lastStart -= (lastStart - start) % 2;
-        Span<double> trf = stackalloc double[12];
         for (int i = lastStart; i >= start; i -= 2)
         {
-            // Quick pre-check: first double of Col0 should be a reasonable rotation value [-1..1]
-            double r00 = BitConverter.ToDouble(d[i..]);
-            if (double.IsNaN(r00) || Math.Abs(r00) > 1.01) continue;
-
-            trf[0] = r00;
-            bool valid = true;
-            for (int k = 1; k < 12; k++)
-            {
-                trf[k] = BitConverter.ToDouble(d[(i + k * 8)..]);
-                if (double.IsNaN(trf[k])) { valid = false; break; }
-            }
-            if (!valid) continue;
+            // Check each column in place. Most offsets fail before the translation
+            // is needed. Positive range checks also reject NaNs in any component.
+            var trf = MemoryMarshal.Cast<byte, double>(d.Slice(i, TRF_BYTES));
+            if (!(Math.Abs(trf[0]) <= 1.01)) continue;
 
             bool colsOk = true;
             for (int col = 0; col < 3; col++)
             {
                 double x = trf[col * 3], y = trf[col * 3 + 1], z = trf[col * 3 + 2];
                 double len2 = x * x + y * y + z * z;
-                if (len2 < 0.81 || len2 > 1.21) { colsOk = false; break; } // ~ 0.9^2 to 1.1^2
+                if (!(len2 >= 0.81 && len2 <= 1.21)) { colsOk = false; break; } // ~ 0.9^2 to 1.1^2
             }
             if (!colsOk) continue;
 
@@ -957,7 +948,7 @@ internal static class BlockParser
             if (Math.Abs(dot01) > 0.01 || Math.Abs(dot02) > 0.01 || Math.Abs(dot12) > 0.01) continue;
 
             double tx = trf[9], ty = trf[10], tz = trf[11];
-            if (Math.Abs(tx) > 1e6 || Math.Abs(ty) > 1e6 || Math.Abs(tz) > 1e6) continue;
+            if (!(Math.Abs(tx) <= 1e6 && Math.Abs(ty) <= 1e6 && Math.Abs(tz) <= 1e6)) continue;
 
             // Try two layouts:
             // Layout A (column-major 3x4): SymbolId is int32 right after 12 doubles (96 bytes)
@@ -993,10 +984,10 @@ internal static class BlockParser
             if (symbolId <= 0) continue;
 
             // Validate: SymbolId should be in the element's reference list (if available)
-            if (records != null && records.TryGetValue(eid, out var rec) && rec.References.Count > 0)
+            if (records != null && records.TryGetValue(eid, out var rec) && rec.References is { Count: > 0 } references)
             {
                 bool found = false;
-                foreach (var r in rec.References)
+                foreach (var r in references)
                     if (r == (uint)symbolId) { found = true; break; }
                 if (!found) continue;
             }

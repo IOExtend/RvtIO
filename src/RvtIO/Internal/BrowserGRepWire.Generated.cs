@@ -17,8 +17,8 @@ internal sealed partial class BrowserGRepWire
         Writer.Write(value.Flags);
         WriteDoubles(value.BoundingBox);
         WriteDoubles(value.RootBoundingBox);
-        WriteList(value.Faces, item0 => { WriteRef(item0, WriteGRepFace); });
-        WriteList(value.InactiveFaces, item0 => { WriteRef(item0, WriteGRepFace); });
+        WriteList(value.Faces, item0 => { WriteRef(item0, _writeFace ??= WriteGRepFace); });
+        WriteList(value.InactiveFaces, item0 => { WriteRef(item0, _writeFace ??= WriteGRepFace); });
         WriteList(value.MeshNodes, item0 => { WriteRef(item0, WriteGeometryNode); });
         WriteList(value.NodeMeasures, item0 => { WriteRef(item0, WriteMeshNodeMeasure); });
         Writer.Write(value.CurvedSpaceBoundary);
@@ -54,8 +54,8 @@ internal sealed partial class BrowserGRepWire
             Flags = Reader.ReadUInt32(),
             BoundingBox = ReadDoubles(),
             RootBoundingBox = ReadDoubles(),
-            Faces = (ReadList(() => ReadRef(ReadGRepFace)!) as List<GRepFace>)!,
-            InactiveFaces = (ReadList(() => ReadRef(ReadGRepFace)!) as List<GRepFace>),
+            Faces = (ReadList(() => ReadRef(_readFace ??= ReadGRepFace)!) as List<GRepFace>)!,
+            InactiveFaces = (ReadList(() => ReadRef(_readFace ??= ReadGRepFace)!) as List<GRepFace>),
             MeshNodes = (ReadList(() => ReadRef(ReadGeometryNode)!) as List<GeometryNode>),
             NodeMeasures = (ReadList(() => ReadRef(ReadMeshNodeMeasure)!) as List<MeshNodeMeasure>),
             CurvedSpaceBoundary = Reader.ReadBoolean(),
@@ -118,32 +118,34 @@ internal sealed partial class BrowserGRepWire
                 Writer.Write(derive ? DerivedNormalPatch : RepeatedPatch);
                 WritePatchVector(value.OriginIfSet);
                 if (!derive) WritePatchVector(value.XVectorIfSet);
-                WritePatchList(value.Vertices, WritePatchVector);
+                WritePatchList(value.Vertices, _writePatchPoint ??= WritePatchVector);
                 if (derive) _written.Add(value.XVectorIfSet!, _written.Count + 1);
-                WritePatchList(value.MeshArcs, arc => WriteRef(arc, WriteParserArc));
+                WritePatchList(value.MeshArcs, _writeArcReference ??= WriteArcReference);
                 return;
             }
         }
-        WriteNullable(value.RenderStyleId, value => { Writer.Write(value); });
+        Writer.Write(value.RenderStyleId.HasValue);
+        if (value.RenderStyleId is { } renderStyleId) Writer.Write(renderStyleId);
         WriteDoubles(value.Envelope);
         Writer.Write(value.Orient);
         WriteDoubles(value.OriginIfSet);
         WriteDoubles(value.XVectorIfSet);
         WriteDoubles(value.YVectorIfSet);
-        WriteList(value.InnerLoopsIfSet, item0 => { WriteDoubles(item0); });
-        WriteList(value.Vertices, item0 => { WriteDoubles(item0); });
-        WriteList(value.InnerVertices, item1 => { WriteList(item1, item0 => { WriteDoubles(item0); }); });
-        WriteList(value.FirstSourceLoop, item0 => { WriteDoubles(item0); });
-        WriteList(value.SourceLoops, item1 => { WriteList(item1, item0 => { WriteDoubles(item0); }); });
-        WriteList(value.AlternativeOuterVertices, item0 => { WriteDoubles(item0); });
+        WriteRing(value.InnerLoopsIfSet);
+        WriteRing(value.Vertices);
+        WriteList(value.InnerVertices, _writeRing ??= WriteRing);
+        WriteRing(value.FirstSourceLoop);
+        WriteList(value.SourceLoops, _writeRing ??= WriteRing);
+        WriteRing(value.AlternativeOuterVertices);
         WriteDoubles(value.AnalyticCylinderOrigin);
         WriteDoubles(value.AnalyticCylinderAxis);
         WriteDoubles(value.AnalyticCylinderReferenceDirection);
         Writer.Write(value.AnalyticCylinderRadius);
         WriteDoubles(value.MeshEdgeBounds);
         WriteDoubles(value.MeshPlaneEnvelopeCorners);
-        WriteList(value.MeshArcs, item0 => { WriteRef(item0, WriteParserArc); });
-        WriteNullable(value.QuadratureArea, value => { Writer.Write(value); });
+        WriteList(value.MeshArcs, _writeArcReference ??= WriteArcReference);
+        Writer.Write(value.QuadratureArea.HasValue);
+        if (value.QuadratureArea is { } quadratureArea) Writer.Write(quadratureArea);
         Writer.Write(value.CurvedSurface);
         Writer.Write(value.PlaneSurface);
         WriteDoubles(value.PlaneX);
@@ -152,8 +154,10 @@ internal sealed partial class BrowserGRepWire
         Writer.Write(value.GeometryNode);
         Writer.Write(value.NodeOrder);
         Writer.Write(value.GeometryStyle);
-        WriteNullable(value.GInfoFlags, value => { Writer.Write(value); });
-        WriteNullable(value.GInfoTag, value => { Writer.Write(value); });
+        Writer.Write(value.GInfoFlags.HasValue);
+        if (value.GInfoFlags is { } gInfoFlags) Writer.Write(gInfoFlags);
+        Writer.Write(value.GInfoTag.HasValue);
+        if (value.GInfoTag is { } gInfoTag) Writer.Write(gInfoTag);
     }
 
     private GRepFace ReadGRepFace()
@@ -164,13 +168,13 @@ internal sealed partial class BrowserGRepWire
             var previous = _previousFace ?? throw new InvalidDataException("Missing geometry patch source.");
             var origin = ReadPatchVector();
             var normal = tag == RepeatedPatch ? ReadPatchVector() : null;
-            var vertices = ReadPatchList(ReadPatchVector) as List<double[]>;
+            var vertices = ReadPatchList(_readPatchPoint ??= ReadPatchVector) as List<double[]>;
             return _previousFace = previous with
             {
                 Origin = origin!,
                 XVector = tag == DerivedNormalPatch ? ReadDerivedNormal(vertices) : normal!,
                 Vertices = vertices,
-                MeshArcs = ReadPatchList(() => ReadRef(ReadParserArc)!),
+                MeshArcs = ReadPatchList(_readArcReference ??= ReadArcReference),
                 // ReadRef restores the surface from this face's archive slot.
                 Surface = null,
             };
@@ -184,20 +188,20 @@ internal sealed partial class BrowserGRepWire
             Origin = ReadDoubles()!,
             XVector = ReadDoubles()!,
             YVector = ReadDoubles()!,
-            InnerLoops = (ReadList(() => ReadDoubles()!) as List<double[]>)!,
-            Vertices = (ReadList(() => ReadDoubles()!) as List<double[]>),
-            InnerVertices = (ReadList(() => (ReadList(() => ReadDoubles()!) as List<double[]>)!) as List<List<double[]>>),
-            FirstSourceLoop = (ReadList(() => ReadDoubles()!) as List<double[]>),
-            SourceLoops = ReadList(() => (ReadList(() => ReadDoubles()!) as List<double[]>)!),
-            AlternativeOuterVertices = (ReadList(() => ReadDoubles()!) as List<double[]>),
+            InnerLoops = ReadRing()!,
+            Vertices = ReadRing(),
+            InnerVertices = ReadList(_readRing ??= () => ReadRing()!) as List<List<double[]>>,
+            FirstSourceLoop = ReadRing(),
+            SourceLoops = ReadList(_readRing ??= () => ReadRing()!),
+            AlternativeOuterVertices = ReadRing(),
             AnalyticCylinderOrigin = ReadDoubles(),
             AnalyticCylinderAxis = ReadDoubles(),
             AnalyticCylinderReferenceDirection = ReadDoubles(),
             AnalyticCylinderRadius = Reader.ReadDouble(),
             MeshEdgeBounds = ReadDoubles(),
             MeshPlaneEnvelopeCorners = ReadDoubles(),
-            MeshArcs = ReadList(() => ReadRef(ReadParserArc)!),
-            QuadratureArea = ReadNullable(() => Reader.ReadDouble()),
+            MeshArcs = ReadList(_readArcReference ??= ReadArcReference),
+            QuadratureArea = Reader.ReadBoolean() ? Reader.ReadDouble() : null,
             CurvedSurface = Reader.ReadBoolean(),
             PlaneSurface = Reader.ReadBoolean(),
             PlaneX = ReadDoubles(),
@@ -206,8 +210,8 @@ internal sealed partial class BrowserGRepWire
             GeometryNode = Reader.ReadInt32(),
             NodeOrder = Reader.ReadInt64(),
             GeometryStyle = Reader.ReadInt32(),
-            GInfoFlags = ReadNullable(() => Reader.ReadUInt32()),
-            GInfoTag = ReadNullable(() => Reader.ReadInt32()),
+            GInfoFlags = Reader.ReadBoolean() ? Reader.ReadUInt32() : null,
+            GInfoTag = Reader.ReadBoolean() ? Reader.ReadInt32() : null,
         };
     }
 

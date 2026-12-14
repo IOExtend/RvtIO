@@ -4,6 +4,7 @@ using System.Text;
 using RvtIO.Geometry.Meshing;
 using RvtIO.Internal;
 using RvtIO.Parsing;
+using ParserArc = RvtIO.Internal.Arc;
 
 namespace RvtIO;
 
@@ -124,6 +125,33 @@ internal sealed partial class BrowserGRepWire
         int body = Reader.Position;
         if (Reader.ReadInt32() != 1) throw new InvalidDataException("Missing geometry root.");
         return (geometry, rank, new(elements, styles), body);
+    }
+
+    // A scratch archive often restores thousands of small records. Borrow one
+    // decoder exclusively, even when several placements are being built in parallel.
+    internal sealed class ArchiveReader
+    {
+        private BrowserGRepWire? idle;
+
+        internal GRepData Read(ReadOnlyMemory<byte> encoded)
+        {
+            var wire = Interlocked.Exchange(ref idle, null);
+            if (wire == null) wire = new BrowserGRepWire(encoded);
+            else wire.Reader.Buffer = encoded;
+
+            // A failed read discards the decoder. Do not retain temporary scratch
+            // bytes, decoded objects or unusually large reference tables between reads.
+            var geometry = wire.ReadRecord(0, encoded.Length);
+            if (((long)wire._read.Capacity + wire._solidFaces.Capacity) * IntPtr.Size <= PartitionChunks.Backing.CacheLimit)
+            {
+                wire.Reader.Buffer = default;
+                wire._read.Clear();
+                wire._solidFaces.Clear();
+                wire._previousFace = null;
+                Interlocked.CompareExchange(ref idle, wire, null);
+            }
+            return geometry;
+        }
     }
 
     internal GRepData ReadRecord(int offset, int size)
@@ -251,6 +279,22 @@ internal sealed partial class BrowserGRepWire
     // The shared empty envelope means that a face has no envelope storage. A separately
     // allocated zero-length array still needs its own identity in the decoded graph.
     private const int SharedEmptyArray = int.MinValue;
+
+    // The same callbacks occur in every face of the record. Bind them once per
+    // reader/writer instead of once per field (including absent fields).
+    private Action<GRepFace>? _writeFace;
+    private Func<GRepFace>? _readFace;
+    private Action<double[]>? _writeCoordinates, _writePatchPoint;
+    private Func<double[]>? _readCoordinates, _readPatchPoint;
+    private Action<List<double[]>>? _writeRing;
+    private Func<List<double[]>>? _readRing;
+    private Action<ParserArc>? _writeArc, _writeArcReference;
+    private Func<ParserArc>? _readArc, _readArcReference;
+
+    private void WriteRing(List<double[]>? ring) => WriteList(ring, _writeCoordinates ??= WriteDoubles);
+    private List<double[]>? ReadRing() => ReadList(_readCoordinates ??= () => ReadDoubles()!) as List<double[]>;
+    private void WriteArcReference(ParserArc arc) => WriteRef(arc, _writeArc ??= WriteParserArc);
+    private ParserArc ReadArcReference() => ReadRef(_readArc ??= ReadParserArc)!;
 
     // A tessellated face can have many patches. Keep the reference order for every
     // array and list: only omit fields already written with the same identity or bits.
@@ -406,18 +450,18 @@ internal sealed partial class BrowserGRepWire
     private sealed class GeometryWireReader
     {
         private readonly BinaryReader? _stream;
-        private readonly ReadOnlyMemory<byte> _buffer;
+        internal ReadOnlyMemory<byte> Buffer;
         private int _position;
         private int _end;
         internal int Position => _position;
         internal int Remaining => _end - _position;
 
         internal GeometryWireReader(BinaryReader stream) => _stream = stream;
-        internal GeometryWireReader(ReadOnlyMemory<byte> buffer) => _buffer = buffer;
+        internal GeometryWireReader(ReadOnlyMemory<byte> buffer) => Buffer = buffer;
 
         internal void BeginRecord(int offset, int count)
         {
-            if ((uint)offset > (uint)_buffer.Length || (uint)count > (uint)(_buffer.Length - offset))
+            if ((uint)offset > (uint)Buffer.Length || (uint)count > (uint)(Buffer.Length - offset))
                 throw new InvalidDataException("Incomplete geometry record.");
             _position = offset;
             _end = offset + count;
@@ -431,7 +475,7 @@ internal sealed partial class BrowserGRepWire
         private ReadOnlySpan<byte> Take(int size)
         {
             if (size > _end - _position) throw new EndOfStreamException("Incomplete geometry record.");
-            var bytes = _buffer.Span.Slice(_position, size);
+            var bytes = Buffer.Span.Slice(_position, size);
             _position += size;
             return bytes;
         }

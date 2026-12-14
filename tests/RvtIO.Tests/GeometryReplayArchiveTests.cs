@@ -27,6 +27,34 @@ public class GeometryReplayArchiveTests
         Assert.Equal(2.75, vertex[2]);
     }
 
+    [Fact]
+    public void ConcurrentReplaysAndFailedRecordsDoNotShareFacesOrCoordinates()
+    {
+        using var scratch = new MemoryStream();
+        var archive = new GeometryReplayArchive(new PartitionChunks.Backing(scratch), sceneMeshFactsOnly: true);
+        var records = Enumerable.Range(0, 16).Select(i =>
+        {
+            var face = new GRepFace { Vertices = [[i, 2, 3]] };
+            var data = new GRepData { Faces = [face, face] };
+            return Assert.IsType<GeometryReplayArchive.Record>(archive.TryWrite(data));
+        }).ToArray();
+        var truncated = Assert.IsType<GeometryReplayArchive.Record>(archive.TryWriteEncoded([1, 0, 0, 0]));
+        var first = archive.Read(records[0]);
+        Assert.Throws<EndOfStreamException>(() => archive.Read(truncated));
+
+        Parallel.For(0, 128, i =>
+        {
+            int index = i % records.Length;
+            var data = archive.Read(records[index]);
+            Assert.Same(data.Faces[0], data.Faces[1]);
+            var point = Assert.Single(data.Faces[0].Vertices!);
+            Assert.Equal((double)index, point[0]);
+            point[0] = -1;
+        });
+        Assert.Equal(0, Assert.Single(first.Faces[0].Vertices!)[0]);
+        Assert.Equal(0, Assert.Single(archive.Read(records[0]).Faces[0].Vertices!)[0]);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -150,6 +178,47 @@ public class GeometryReplayArchiveTests
         Assert.Same(decoded.Faces[0].Origin, decoded.Faces[96].Vertices![1]);
         Assert.Null(decoded.Faces[^1].OriginIfSet);
         Assert.Null(decoded.Faces[^1].XVectorIfSet);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReusedWireRestartsFaceAndRingReferencesForEachRecord(bool scene)
+    {
+        double[] origin = [-0.0, 1, 2];
+        List<double[]> ring = [origin, [1, 2, 3], [0, 1, 0]];
+        var arc = new Internal.Arc(origin, [1, 0, 0], [0, 1, 0], 2, 0, Math.PI);
+        var face = new GRepFace
+        {
+            Origin = origin, Vertices = ring, FirstSourceLoop = ring, InnerVertices = [ring],
+            SourceLoops = [ring], MeshArcs = [arc], QuadratureArea = -0.0,
+            RenderStyleId = -1, GInfoFlags = uint.MaxValue, GInfoTag = int.MinValue,
+        };
+        var data = new GRepData { Faces = [face, face with { MeshArcs = [arc] }], InactiveFaces = [face] };
+        byte[] expected = Encode(data, scene);
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        var encoder = new BrowserGRepWire(writer: writer, sceneMeshFactsOnly: scene);
+        Assert.True(encoder.TryWrite(data));
+        Assert.True(encoder.TryWrite(data));
+        Assert.Equal(expected.Concat(expected), buffer.ToArray());
+
+        var decoder = new BrowserGRepWire(buffer.ToArray());
+        var first = decoder.ReadRecord(0, expected.Length);
+        Assert.Throws<EndOfStreamException>(() => decoder.ReadRecord(expected.Length, expected.Length - 1));
+        var second = decoder.ReadRecord(expected.Length, expected.Length);
+        var copy = second.Faces[0];
+        Assert.NotSame(first.Faces[0], copy);
+        Assert.NotSame(first.Faces[0].Vertices, copy.Vertices);
+        Assert.Same(copy, Assert.Single(second.InactiveFaces!));
+        Assert.Same(copy.Vertices, Assert.Single(copy.InnerVertices!));
+        Assert.Same(copy.Vertices, Assert.Single(copy.SourceLoops!));
+        Assert.Same(Assert.Single(copy.MeshArcs!), Assert.Single(second.Faces[1].MeshArcs!));
+        Assert.Equal(uint.MaxValue, copy.GInfoFlags);
+        Assert.Equal(int.MinValue, copy.GInfoTag);
+        Assert.Equal(-1, copy.RenderStyleId);
+        Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits(copy.QuadratureArea!.Value));
+        Assert.Equal(Encode(data, false), Encode(second, false));
     }
 
     private static byte[] Encode(GRepData geometry, bool scene)
