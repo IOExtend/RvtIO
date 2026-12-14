@@ -8590,24 +8590,48 @@ public partial class IfcExporter
     /// or side and cap faces that are split or triangulated (see TryGetTessellatedCircularExtrusion).
     /// </summary>
     internal static bool TryGetExactCircularExtrusion(
-        GeometryData geometry, out CircularExtrusion extrusion, bool allowTessellated = true) =>
-        TryGetQuadCircularExtrusion(geometry, out extrusion)
-        || (allowTessellated && TryGetTessellatedCircularExtrusion(geometry, out extrusion))
-        || (allowTessellated && TryGetTessellatedHollowCircularExtrusion(geometry, out extrusion));
-
-    private static bool TryGetQuadCircularExtrusion(
-        GeometryData geometry, out CircularExtrusion extrusion)
+        GeometryData geometry, out CircularExtrusion extrusion, bool allowTessellated = true)
     {
         extrusion = default;
-        if (geometry.BrepSolids is not { Count: 1 }
-            || !geometry.BrepSolids[0].IsClosed)
+        if (geometry.BrepSolids is not { Count: 1 } || !geometry.BrepSolids[0].IsClosed
+            || geometry.HasTooFewCylinderFaces)
             return false;
 
-        var faceIndices = geometry.BrepSolids[0].FaceIndices.Distinct().Order().ToList();
+        var indices = geometry.BrepSolids[0].FaceIndices;
         var faces = geometry.ReadFaces;
-        if (faceIndices.Count != faces.Count
-            || faceIndices.Where((faceIndex, index) => faceIndex != index).Any())
-            return false;
+        // Repeated indices are allowed, but the solid must cover every face.
+        if (faces.Count == 0 || indices.Count < faces.Count) return false;
+        if (indices.IsRun)
+        {
+            if (indices.Count != faces.Count || indices[0] != 0) return false;
+        }
+        else
+        {
+            int remaining = faces.Count;
+            var seen = new bool[remaining];
+            foreach (int index in indices)
+            {
+                if ((uint)index >= (uint)seen.Length) return false;
+                if (seen[index]) continue;
+                seen[index] = true;
+                remaining--;
+            }
+            if (remaining != 0) return false;
+        }
+
+        if (TryGetQuadCircularExtrusion(faces, out extrusion)) return true;
+        if (!allowTessellated) return false;
+        // The tessellated checks make multiple passes. Share a temporary snapshot
+        // without replacing the stored faces, even when neither check succeeds.
+        var snapshot = geometry.SnapshotFaces();
+        return TryGetTessellatedCircularExtrusion(snapshot, out extrusion)
+            || TryGetTessellatedHollowCircularExtrusion(snapshot, out extrusion);
+    }
+
+    private static bool TryGetQuadCircularExtrusion(
+        IReadOnlyList<GeoFace> faces, out CircularExtrusion extrusion)
+    {
+        extrusion = default;
 
         static bool HasAnyCylinderProvenance(GeoFace face) =>
             face.AnalyticCylinderOrigin != null

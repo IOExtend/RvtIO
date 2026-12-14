@@ -1,5 +1,6 @@
 using RvtIO.Ifc;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -64,12 +65,20 @@ public class IfcExporterCircularSegmentTests
         Assert.DoesNotContain("=IFCEXTRUDEDAREASOLID(", ifc);
     }
 
-    [Fact]
-    public void HollowTubeWithTwoCoaxialCylinders_ExportsHollowCircleExtrusion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HollowTubeWithTwoCoaxialCylinders_ExportsHollowCircleExtrusion(bool archiveFaces)
     {
         GeometryData tube = Tube(0.25, hollowRadius: 0.2, provenance: true);
 
+        using var scratch = new MemoryStream();
+        if (archiveFaces)
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = tube });
+        var sourceFaces = tube.ReadFaces;
+
         Assert.True(IfcExporter.TryGetExactCircularExtrusion(tube, out var extrusion));
+        Assert.Same(sourceFaces, tube.ReadFaces);
         Assert.Equal(0.25, extrusion.RadiusFt, 10);
         Assert.Equal(0.2, extrusion.InnerRadiusFt, 10);
         Assert.Equal(4, extrusion.LengthFt, 10);

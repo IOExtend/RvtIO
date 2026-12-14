@@ -27,7 +27,7 @@ namespace RvtIO.Model
         internal double[]? RootBoundingBox { get; set; }
 
         private IReadOnlyList<GeoFace>? storedFaces;
-        private (int BoundaryCount, bool Taken, bool Untaken, bool OnlyUnfilled) storedFaceFacts;
+        private (int BoundaryCount, bool Taken, bool Untaken, bool OnlyUnfilled, bool FewCylinderFaces) storedFaceFacts;
 
         /// <summary>List of geometry nodes (GGroups containing faces/edges).</summary>
         public List<GeoFace> Faces
@@ -146,6 +146,10 @@ namespace RvtIO.Model
             return snapshot;
         }
 
+        // A circular extrusion needs at least three sides with an analytic radius.
+        // Only reject a list whose original faces we counted when archiving it.
+        internal bool HasTooFewCylinderFaces => storedFaces != null && storedFaceFacts.FewCylinderFaces;
+
         internal int BoundaryFaceCount => storedFaces == null
             ? Faces?.Count(HasOuterBoundary) ?? 0
             : storedFaceFacts.BoundaryCount;
@@ -164,16 +168,17 @@ namespace RvtIO.Model
         {
             if (storedFaces != null || FacesOnDemand != null || _faces is not { Count: > 0 } faces) return;
             storedFaces = store(faces);
-            int boundaries = 0;
+            int boundaries = 0, cylinders = 0;
             bool taken = false, untaken = false, onlyUnfilled = true;
             foreach (var face in faces)
             {
                 if (HasOuterBoundary(face)) boundaries++;
+                if (face.AnalyticCylinderRadius > 0) cylinders++;
                 taken |= face.GeometryNode > 0;
                 untaken |= face.GeometryNode < 0;
                 onlyUnfilled = onlyUnfilled && ProductRules.IsUnfilledFace(face);
             }
-            storedFaceFacts = (boundaries, taken, untaken, onlyUnfilled);
+            storedFaceFacts = (boundaries, taken, untaken, onlyUnfilled, cylinders < 3);
             _faces = [];
         }
 
@@ -183,7 +188,7 @@ namespace RvtIO.Model
             if (storedFaces != null || FacesOnDemand != null || _faces.Count != 0 || pages.Count != facts.Count)
                 throw new InvalidOperationException("Invalid face list for an archived placement.");
             storedFaces = pages;
-            storedFaceFacts = (facts.Count, facts.AnyTakenNode, untaken, facts.OnlyUnfilled);
+            storedFaceFacts = (facts.Count, facts.AnyTakenNode, untaken, facts.OnlyUnfilled, false);
         }
 
         private static bool HasOuterBoundary(GeoFace face) => face.OuterVertices is { Count: >= 3 };
