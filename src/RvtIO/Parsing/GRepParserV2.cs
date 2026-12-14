@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using RvtIO.Internal;
 using Pt3 = RvtIO.Geometry.Meshing.Pt3;
 
@@ -3015,13 +3016,13 @@ internal static partial class GRepParserV2
             if (count > 100_000) throw Stop;
             var fields = TfBlockDeserializer.SerializationFields(1730) ?? throw Stop;
             for (uint index = 0; index < count; index++)
-                foreach (var field in fields) ReadField(c, field, depth + 1);
+                foreach (var field in CollectionsMarshal.AsSpan(fields)) ReadField(c, field, depth + 1);
             return true;
         }
         if (f.Declaring == 1730 && f.Name == "second")
         {
             var fields = TfBlockDeserializer.SerializationFields(1727) ?? throw Stop;
-            foreach (var field in fields) ReadField(c, field, depth + 1);
+            foreach (var field in CollectionsMarshal.AsSpan(fields)) ReadField(c, field, depth + 1);
             return true;
         }
         if (f.Declaring == 1758 && f.Name == "m_flags") { c.Take(3); return true; }
@@ -3282,7 +3283,7 @@ internal static partial class GRepParserV2
                 if (f.Ref.HasValue)
                 {
                     var sub = TfBlockDeserializer.SerializationFields(f.Ref.Value) ?? throw Stop;
-                    foreach (var sf in sub) ReadField(c, sf, depth + 1);
+                    foreach (var sf in CollectionsMarshal.AsSpan(sub)) ReadField(c, sf, depth + 1);
                     return;
                 }
                 ReadPoly(c, f.Name);

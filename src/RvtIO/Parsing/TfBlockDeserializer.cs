@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using RvtIO.BuiltIns;
 using RvtIO.Internal;
@@ -8032,7 +8033,7 @@ internal static partial class TfBlockDeserializer
                     var sink = capture != null && (CaptureAllFields || NativeFieldParameters.DeclaringClasses.Contains(f.Ref.Value)
                             || DerivedInputDeclaringClasses.Contains(f.Ref.Value))
                         ? new NativeParams() : null;
-                    foreach (var sf in sub) ReadField(c, sf, queue, depth + 1, sink);
+                    foreach (var sf in CollectionsMarshal.AsSpan(sub)) ReadField(c, sf, queue, depth + 1, sink);
                     if (sink != null) MergeKeyed(sink, capture!);
                     return;
                 }
@@ -8774,7 +8775,7 @@ internal static partial class TfBlockDeserializer
                 if (count == uint.MaxValue) return true;
                 if (count > 100_000 || count * 12L > c.End - c.Pos) throw Fail;
                 for (uint index = 0; index < count; index++)
-                    foreach (var record in records)
+                    foreach (var record in CollectionsMarshal.AsSpan(records))
                         ReadField(c, record, queue, depth + 1, null);
                 return true;
             }

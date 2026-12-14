@@ -7845,8 +7845,8 @@ internal static partial class ElementBuilder
     private static int DominantCreatedPhase(List<Element> elements)
     {
         var phaseVotes = new Dictionary<int, int>();
-        foreach (var e in elements)
-            foreach (var p in e.Parameters)
+        foreach (var e in CollectionsMarshal.AsSpan(elements))
+            foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
                 if (p.Id == -1012100 && p.Value is int ph && ph > 0)
                 { phaseVotes.TryGetValue(ph, out int n); phaseVotes[ph] = n + 1; break; }
         int domPhase = -1, domN = 0;
@@ -8552,7 +8552,7 @@ internal static partial class ElementBuilder
 
     private static Parameter? FindParameterById(List<Parameter> parameters, int id)
     {
-        foreach (var parameter in parameters)
+        foreach (var parameter in CollectionsMarshal.AsSpan(parameters))
             if (parameter.Id == id) return parameter;
         return null;
     }
