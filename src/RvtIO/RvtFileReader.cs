@@ -4994,6 +4994,20 @@ public partial class RvtFileReader
                     // Exclude a run of FF bytes in the GUID shared by every header layout.
                     uint guid = Vector128.Equals(Vector128.LoadUnsafe(ref start, (nuint)(next + 14)), ones).ExtractMostSignificantBits();
                     candidates &= ~(guid & (guid >> 1) & (guid >> 2) & (guid >> 3));
+                    if (candidates != 0 && BitConverter.IsLittleEndian)
+                    {
+                        // For each start one of six GUID layouts must end in 00 00 nn 00 00 00
+                        // (length 3..200). Two overlapping loads cover offsets 20..47 for
+                        // all 13 starts. The loop requires at least 39 + 13 bytes.
+                        var lo = Vector128.LoadUnsafe(ref start, (nuint)(next + 20));
+                        var hi = Vector128.LoadUnsafe(ref start, (nuint)(next + 32));
+                        uint zero = Vector128.Equals(lo, Vector128<byte>.Zero).ExtractMostSignificantBits()
+                            | (Vector128.Equals(hi, Vector128<byte>.Zero).ExtractMostSignificantBits() << 12);
+                        uint pair = zero & (zero >> 1);
+                        uint layout = pair & (~zero >> 2) & (pair >> 3) & (zero >> 5);
+                        uint three = layout | (layout >> 2) | (layout >> 4);
+                        candidates &= three | (three >> 6);
+                    }
                 }
                 next += startsPerVector;
             }

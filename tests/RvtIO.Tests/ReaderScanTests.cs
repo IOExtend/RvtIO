@@ -697,6 +697,34 @@ public class ReaderScanTests
         Assert.Null(recordChunkMatches);
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(200)]
+    [InlineData(201)]
+    public void CaptionLengthPrefilterPreservesEveryGuidLayoutAndAlignment(int length)
+    {
+        var guid = new Guid("08070605-0a09-0c0b-0d0e-0f1011121314");
+        string name = new('A', length);
+        for (int header = 4; header <= 14; header += 2)
+        for (int sentinel = 0; sentinel < 26; sentinel++)
+        {
+            int guidStart = sentinel + header;
+            int textStart = guidStart + 22;
+            byte[] chunk = new byte[Math.Max(65, textStart + length * 2)];
+            chunk.AsSpan(sentinel, 4).Fill(0xFF);
+            Assert.True(guid.TryWriteBytes(chunk.AsSpan(guidStart, 16)));
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(textStart - 4), (uint)length);
+            System.Text.Encoding.Unicode.GetBytes(name).CopyTo(chunk, textStart);
+
+            var captions = RvtFileReader.ScanRawParameterCaptions(chunk, null, out _);
+            if (length is 3 or 200)
+                Assert.Equal(new KeyValuePair<Guid, string>(guid, name), Assert.Single(captions!));
+            else
+                Assert.Null(captions);
+        }
+    }
+
     [Fact]
     public void RawCaptionScanPreservesOverlappingSentinelsAndTheFinalCandidate()
     {
@@ -955,6 +983,26 @@ public class ReaderScanTests
         Assert.True(index.Contains(uint.MaxValue - 1));
         Assert.True(index.Contains(uint.MaxValue));
         Assert.False(index.Contains(1));
+    }
+
+    [Fact]
+    public void ElementIdIndexChecksSparseKeysOutsideThePackedPrefix()
+    {
+        const uint denseEnd = 65_535;
+        var ids = new HashSet<uint> { 0x0107_0000, 0x0108_0001, uint.MaxValue };
+        for (uint i = 0; i <= denseEnd; i++) ids.Add(i);
+        var index = new StringScanner.ElementIdIndex(ids);
+        ids.Clear();
+
+        Assert.Equal(65_536, index.PackedCount);
+        Assert.True(index.Contains(denseEnd));
+        Assert.False(index.Contains(denseEnd + 1));
+        Assert.True(index.Contains(0x0107_0000));
+        Assert.False(index.Contains(0x0107_0001));
+        Assert.True(index.Contains(0x0108_0001));
+        Assert.False(index.Contains(0x0109_0001));
+        Assert.True(index.Contains(uint.MaxValue));
+        Assert.False(index.Contains(uint.MaxValue - 1));
     }
 
     [Fact]

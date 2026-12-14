@@ -114,6 +114,7 @@ internal static class StringScanner
         private readonly byte[]? bits;
         private readonly int[]? pageSlots;
         private readonly byte[]? pageBits;
+        private readonly byte[]? sparsePages;
 
         internal ElementIdIndex(HashSet<uint> ids)
         {
@@ -160,6 +161,11 @@ internal static class StringScanner
 
                 if (densePages != 0) pageBits = new byte[densePages * PageBytes];
             }
+            else if (sparseCount != 0 && Count >= PageCount)
+            {
+                // For a dense prefix with outliers, reject empty pages before probing the hash set.
+                sparsePages = new byte[PageBytes];
+            }
 
             if (packedLength == 0 && pageSlots == null)
             {
@@ -180,7 +186,15 @@ internal static class StringScanner
 
                 int slot = pageSlots?[id >> PageShift] ?? 0;
                 if (slot > 0) pageBits![PageOffset(slot, index)] |= mask;
-                else sparse!.Add(id);
+                else
+                {
+                    if (sparsePages != null)
+                    {
+                        int page = (int)(id >> PageShift);
+                        sparsePages[page >> 3] |= (byte)(1 << (page & 7));
+                    }
+                    sparse!.Add(id);
+                }
             }
         }
 
@@ -200,6 +214,11 @@ internal static class StringScanner
                 if (slot == 0) return false;
                 if (slot > 0)
                     return (pageBits![PageOffset(slot, index)] & (1 << (int)(id & 7))) != 0;
+            }
+            if (sparsePages != null)
+            {
+                int page = (int)(id >> PageShift);
+                if ((sparsePages[page >> 3] & (1 << (page & 7))) == 0) return false;
             }
             return sparse?.Contains(id) == true;
         }
