@@ -70,8 +70,8 @@ internal static class SharedParameterSwapCommand
         foreach (string raw in text.Split('\n'))
         {
             number++;
-            string line = raw.TrimEnd('\r').Trim();
-            if (line.Length == 0 || line.StartsWith('#'))
+            string line = raw.Split('#')[0].Trim();
+            if (line.Length == 0)
                 continue;
             string[] cells = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
             if (cells.Length is not (1 or 2) || !Guid.TryParse(cells[0], out var from)

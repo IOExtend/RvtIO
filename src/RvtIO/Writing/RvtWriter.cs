@@ -278,7 +278,7 @@ public static class RvtWriter
     /// <summary>Writes a new local project, template or family in which shared parameters the model holds have a new GUID, name
     /// or description. The output is published only if every swap is verified; the source is never changed.</summary>
     /// <exception cref="RvtWriteRefusedException">A parameter is missing, of another data type, would merge with or share a name with
-    /// another shared parameter, or its GUID is kept somewhere the writer does not revise.</exception>
+    /// another parameter, or its GUID is kept somewhere the writer does not revise.</exception>
     public static RvtWriteResult SwapSharedParameters(string sourcePath, string outputPath, IReadOnlyList<RvtSharedParameterSwap> swaps)
     {
         ArgumentNullException.ThrowIfNull(sourcePath);

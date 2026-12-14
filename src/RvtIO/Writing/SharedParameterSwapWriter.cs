@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
+using System.Xml;
+using System.Xml.Linq;
 using OpenMcdf;
 using RvtIO.Diagnostics;
 using RvtIO.Parsing;
@@ -11,21 +13,21 @@ namespace RvtIO.Writing;
 /// Every location is found through the file's own class schema: the definition element, the type identifier of its
 /// definition, the document's GUID-to-element table, and the name copies that other elements keep for the same
 /// parameter element. A copy is renamed only when it is bound to the parameter's element ID and holds the old name exactly.
-/// Anything that still holds the old GUID after planning, wherever it is, refuses the write.
+/// The parameter list of the project information or of the family metadata is revised with them. Parameter values are
+/// never rewritten. Anything that still holds an old GUID after planning, wherever it is, refuses the write.
 /// </summary>
 internal static class SharedParameterSwapWriter
 {
     internal sealed record Swap(Guid OldGuid, Guid NewGuid, string Name, string? Description, string? DataType, long? DataCategory);
 
-    internal const string ProhibitedNameCharacters = "\\:{}[]|;<>?`~\t\r\n\f\v";
+    internal const string ProhibitedNameCharacters = "\\:{}[]|;<>?`~";
 
-    // Name copies kept with an element ID that says which parameter they name.
+    // Name copies kept with an element ID that says which parameter they name. NamedParam.m_str and TableCellData.m_text
+    // are not names: they hold the parameter's value, which may read the same as its name.
     private static readonly (string Class, string Text, string Id)[] NameCopies =
     [
         ("ParamDef", "m_caption", "m_paramElemId"),
-        ("NamedParam", "m_str", "m_paramId"),
         ("ScheduleField", "m_columnHeading", "m_paramElemId"),
-        ("TableCellData", "m_text", "m_paramId"),
         ("TableCellCombinedParameterData", "m_name", "m_paramId"),
         ("SharedParameterApplicableRule", "m_parameterName", "m_parameter"),
         ("RbsSystemNavigatorColumn", "m_strCaption", "m_idParam"),
@@ -50,9 +52,9 @@ internal static class SharedParameterSwapWriter
             if (swap.OldGuid == Guid.Empty || swap.NewGuid == Guid.Empty)
                 throw new RvtWriteRefusedException("invalid-parameter-value", "A shared parameter GUID cannot be empty.");
             if (string.IsNullOrWhiteSpace(swap.Name) || swap.Name != swap.Name.Trim()
-                || swap.Name.AsSpan().IndexOfAny(ProhibitedNameCharacters) >= 0)
+                || swap.Name.AsSpan().IndexOfAny(ProhibitedNameCharacters) >= 0 || swap.Name.Any(char.IsControl))
                 throw new RvtWriteRefusedException("invalid-parameter-value",
-                    $"The name for {swap.NewGuid} must not be empty, must not start or end with a space, and must not contain {ProhibitedNameCharacters[..^5]} or a control character.");
+                    $"The name for {swap.NewGuid} must not be empty, must not start or end with a space, and must not contain {ProhibitedNameCharacters} or a control character.");
             if (swap.Description is { } description && description.IndexOf('\0') >= 0)
                 throw new RvtWriteRefusedException("invalid-parameter-value", $"The description for {swap.NewGuid} contains a null character.");
         }
@@ -73,15 +75,24 @@ internal static class SharedParameterSwapWriter
             throw ParameterWriter.Unverified("The class schema has no shared parameter storage.");
         var walker = CreateWalker(document, out var copies);
 
-        // Pass 1: the shared parameter definitions of the document.
+        // Pass 1: the shared parameter definitions of the document, and the names of its family parameters.
         var definitions = new Dictionary<long, (SharedParameterInventory.Definition? Definition, int Partition, int Copies)>();
+        var familyNames = new Dictionary<long, string?>();
         ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
         {
             if (record.Block != 0 || record.Channel != 102 || record.Body.Length < sizeof(ushort) || record.Owner > long.MaxValue)
                 return;
             int tag = BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span);
             if (!walker.IsA(tag, "ParamElemExternal"))
+            {
+                if (walker.IsA(tag, "ParamElemFamily"))
+                {
+                    byte[] data = record.Body.ToArray();
+                    familyNames[(long)record.Owner] = walker.Run(data, 0, data.Length, tag).Captures
+                        .Where(c => c.Key == "ParamDef.m_caption").ToArray() is [{ Text: var caption }] ? caption : null;
+                }
                 return;
+            }
             long id = (long)record.Owner;
             var definition = SharedParameterInventory.ReadDefinition(walker, id, tag, record.Body.ToArray());
             definitions[id] = definitions.TryGetValue(id, out var known)
@@ -122,15 +133,22 @@ internal static class SharedParameterSwapWriter
                 throw new RvtWriteRefusedException("parameter-name-collision",
                     $"After the swap more than one shared parameter would be named \"{name.Key}\".");
         }
+        var wanted = renamed.Values.Select(t => t.Swap.Name).ToHashSet(StringComparer.Ordinal);
+        var namesakes = familyNames.Where(p => p.Value is null ? renamed.Count > 0 : wanted.Contains(p.Value)).ToArray();
+        if (namesakes.Length > 0)
+            RequireNoNameClashInFamilies(root, tags, idWidth, document, renamed, namesakes, pending);
 
         var changes = targets.Where(t => t.Swap.NewGuid != t.Swap.OldGuid || t.Swap.Name != t.Definition.Name
             || t.Swap.Description is { } d && d != (t.Definition.Description ?? "")).ToArray();
         if (changes.Length == 0)
             return null;
 
-        var guidNeedles = changes.Where(t => t.Swap.NewGuid != t.Swap.OldGuid).SelectMany(t => GuidNeedles(t.Swap.OldGuid)).ToArray();
+        var moved = changes.Where(t => t.Swap.NewGuid != t.Swap.OldGuid).ToArray();
+        var guidNeedles = moved.SelectMany(t => GuidNeedles(t.Swap.OldGuid)).ToArray();
+        // A nested document is not revised: one that holds the GUID of a parameter to be changed refuses the write.
+        var nestedNeedles = changes.SelectMany(t => GuidNeedles(t.Swap.OldGuid)).ToArray();
         var nameNeedles = changes.Where(t => t.Swap.Name != t.Definition.Name)
-            .Select(t => (t, Bytes: ParameterWriter.EncodeText(t.Definition.Name))).ToArray();
+            .Select(t => ParameterWriter.EncodeText(t.Definition.Name)).ToArray();
         var byElement = changes.ToDictionary(t => t.Definition.ElementId);
 
         // Pass 2: every record that holds an old GUID or an old name.
@@ -139,20 +157,21 @@ internal static class SharedParameterSwapWriter
         ParameterWriter.ScanPartitions(root, tags, idWidth, (partition, record) =>
         {
             var memory = record.Body;
-            bool guidHit = guidNeedles.Any(n => memory.Span.IndexOf(n) >= 0);
-            var names = nameNeedles.Where(n => memory.Span.IndexOf(n.Bytes) >= 0).Select(n => n.t).ToArray();
             var span = memory.Span;
-            bool owned = record.Block == 0 && record.Channel == 102 && record.Owner <= long.MaxValue
-                && byElement.ContainsKey((long)record.Owner) && span.Length >= sizeof(ushort)
-                && walker.IsA(BinaryPrimitives.ReadUInt16LittleEndian(span), "ParamElemExternal");
-            if (!guidHit && names.Length == 0 && !owned)
-                return;
             if (record.Block != 0)
             {
-                if (guidHit)
-                    throw ParameterWriter.Unverified("A loaded family or other nested document holds the shared parameter GUID.");
+                foreach (var needle in nestedNeedles)
+                    if (span.IndexOf(needle) >= 0)
+                        throw ParameterWriter.Unverified("A nested document holds the GUID of a shared parameter to be swapped.");
                 return; // a name in another document belongs to that document's own parameters
             }
+            bool guidHit = guidNeedles.Any(n => memory.Span.IndexOf(n) >= 0);
+            bool nameHit = nameNeedles.Any(n => memory.Span.IndexOf(n) >= 0);
+            bool owned = record.Channel == 102 && record.Owner <= long.MaxValue
+                && byElement.ContainsKey((long)record.Owner) && span.Length >= sizeof(ushort)
+                && walker.IsA(BinaryPrimitives.ReadUInt16LittleEndian(span), "ParamElemExternal");
+            if (!guidHit && !nameHit && !owned)
+                return;
             if (span.Length < sizeof(ushort))
                 throw ParameterWriter.Unverified("A record that holds a shared parameter could not be read.");
 
@@ -175,9 +194,10 @@ internal static class SharedParameterSwapWriter
                 }
                 else if (capture.Key == TypeIdField && capture.Text is { } typeId && capture.ValueOffset >= 0)
                 {
-                    string updated = typeId;
-                    foreach (var t in changes.Where(t => t.Swap.NewGuid != t.Swap.OldGuid))
-                        updated = ReplaceHex(updated, t.Swap.OldGuid, t.Swap.NewGuid);
+                    // The whole string is blanked for the leftover search below, so another spelling in it is refused here.
+                    if (moved.Any(t => typeId.Contains(t.Swap.OldGuid.ToString("D"), StringComparison.OrdinalIgnoreCase)))
+                        throw ParameterWriter.Unverified("A type identifier holds a shared parameter GUID in an unexpected form.");
+                    string updated = ReplaceHex(typeId, moved.Select(t => (t.Swap.OldGuid, t.Swap.NewGuid)));
                     if (updated != typeId)
                         splices.Add(new(capture.ValueOffset, sizeof(uint) + 2 * typeId.Length, ParameterWriter.EncodeText(updated)));
                 }
@@ -199,7 +219,9 @@ internal static class SharedParameterSwapWriter
                 return;
             }
             byte[] updatedBody = Apply(body, splices);
-            if (guidNeedles.Any(n => updatedBody.AsSpan().IndexOf(n) >= 0))
+            // The written values are blanked for the search: in a trade a new GUID is another parameter's old one.
+            byte[] unrevised = Apply(body, splices.Distinct().Select(s => s with { Bytes = new byte[s.Bytes.Length] }).ToList());
+            if (guidNeedles.Any(n => unrevised.AsSpan().IndexOf(n) >= 0))
                 throw ParameterWriter.Unverified($"A record of {walker.Class(tag)?.Name} holds a shared parameter GUID outside a verified field.");
             var rewalk = walker.Run(updatedBody, 0, updatedBody.Length, tag);
             if (!rewalk.Exact || rewalk.Queue.Count != walk.Queue.Count)
@@ -225,11 +247,130 @@ internal static class SharedParameterSwapWriter
             throw ParameterWriter.Unverified("A shared parameter definition was not found where it was read.");
 
         (string Path, byte[] Bytes)? metadata = null;
-        var moved = changes.Where(t => t.Swap.NewGuid != t.Swap.OldGuid).ToArray();
         if (moved.Length > 0)
             metadata = ("Global/Latest", RewriteTracking(root, pending, document, schema, idWidth, moved, guidNeedles));
         RequireNoOtherCopies(root, guidNeedles);
+        ReviseParameterLists(root, pending, changes);
         return new(edits, metadata);
+    }
+
+    // A family, the file's own or a loaded one, lists its parameters by element ID, shared and family ones alike, and no two
+    // of them have one name. A list is read only where the record holds the ID of a renamed parameter and of a namesake.
+    private static void RequireNoNameClashInFamilies(RootStorage root, PartitionFraming.Tags tags, int idWidth,
+        SchemaDocument document, IReadOnlyDictionary<long, Target> renamed, KeyValuePair<long, string?>[] namesakes,
+        ParameterWriter.Pending pending)
+    {
+        var walker = new WideBlockWalker(document, LoadedFamilyParameterWriter.CaptureKey, ["ForgeTypeId"]);
+        byte[] Stored(long id) => idWidth == sizeof(int) ? BitConverter.GetBytes(checked((int)id)) : BitConverter.GetBytes(id);
+        var renamedIds = renamed.Keys.Select(Stored).ToArray();
+        var namesakeIds = namesakes.Select(p => Stored(p.Key)).ToArray();
+        ParameterWriter.ScanPartitions(root, tags, idWidth, (_, record) =>
+        {
+            if (record.Block != 0 || record.Channel != 102 || record.Body.Length < sizeof(ushort)
+                || !walker.IsA(BinaryPrimitives.ReadUInt16LittleEndian(record.Body.Span), "FamilyBase")
+                || !HoldsAny(record.Body.Span, renamedIds) || !HoldsAny(record.Body.Span, namesakeIds))
+                return;
+            byte[] body = record.Body.ToArray();
+            var walk = walker.Run(body, 0, body.Length, BinaryPrimitives.ReadUInt16LittleEndian(body));
+            if (!walk.Exact)
+                throw ParameterWriter.Unverified("A family that may have two parameters with one name could not be read exactly.");
+            // Every parameter row of the record, of the family's own list and of its types, names a parameter of this family.
+            var listed = walk.Captures.Where(c => c.DeclaringClass == "NamedParam" && c.Field == "m_paramId")
+                .Select(c => c.Integer).ToHashSet();
+            foreach (var (id, name) in namesakes)
+            {
+                if (!listed.Contains(id) || !renamed.Values.Any(t => listed.Contains(t.Definition.ElementId)
+                        && (name is null || t.Swap.Name == name)))
+                    continue;
+                if (name is null)
+                    throw ParameterWriter.Unverified("A family parameter name could not be read exactly.");
+                throw new RvtWriteRefusedException("parameter-name-collision",
+                    $"After the swap a family would have more than one parameter named \"{name}\".");
+            }
+        }, pending);
+
+        static bool HoldsAny(ReadOnlySpan<byte> body, byte[][] values)
+        {
+            foreach (var value in values)
+                if (body.IndexOf(value) >= 0)
+                    return true;
+            return false;
+        }
+    }
+
+    // The project information and the family metadata list shared parameters with their values.
+    private static void ReviseParameterLists(RootStorage root, ParameterWriter.Pending pending, Target[] changes)
+    {
+        var listed = changes.Select(t => new ListedChange(t.Swap.OldGuid, t.Swap.NewGuid, t.Definition.Name, t.Swap.Name)).ToArray();
+        if (Has("ProjectInformation")
+            && ParameterWriter.EditProjectInformationXml(root, pending, document => ReviseParameterList(document, listed)) is { } project)
+            pending.Metadata["ProjectInformation"] = project;
+        if (Has("PartAtom"))
+        {
+            var document = StandaloneFamilyParameterWriter.ReadPartAtom(root, pending);
+            if (ReviseParameterList(document, listed))
+                pending.Metadata["PartAtom"] = StandaloneFamilyParameterWriter.SerializePartAtom(document);
+        }
+
+        bool Has(string name)
+        {
+            bool found = root.TryOpenStream(name, out var stream);
+            stream?.Dispose();
+            return found;
+        }
+    }
+
+    internal readonly record struct ListedChange(Guid OldGuid, Guid NewGuid, string OldName, string Name);
+
+    /// <summary>Revises the shared parameter entries of a parameter list: an entry holds the GUID in its id attribute, and
+    /// the name in displayName, or in the element name where the two are equal. True when an entry was changed.</summary>
+    internal static bool ReviseParameterList(XDocument document, IReadOnlyList<ListedChange> changes)
+    {
+        var byGuid = changes.ToDictionary(c => c.OldGuid);
+        var entries = new Dictionary<XElement, ListedChange>();
+        foreach (var element in document.Descendants())
+            if ((string?)element.Attribute("type") == "shared" && Guid.TryParse((string?)element.Attribute("id"), out var id)
+                && byGuid.TryGetValue(id, out var change))
+                entries.Add(element, change);
+
+        var old = changes.Where(c => c.NewGuid != c.OldGuid)
+            .SelectMany(c => new[] { c.OldGuid.ToString("D"), c.OldGuid.ToString("N") }).ToArray();
+        bool Holds(string value) => old.Any(guid => value.Contains(guid, StringComparison.OrdinalIgnoreCase));
+        if (document.DescendantNodes().OfType<XText>().Any(text => Holds(text.Value))
+            || document.Descendants().Attributes().Any(a => Holds(a.Value)
+                && !(a.Name == "id" && a.Parent is { } parent && entries.ContainsKey(parent))))
+            throw ParameterWriter.Unverified("The file's parameter list holds a shared parameter GUID outside a parameter entry.");
+
+        bool changed = false;
+        foreach (var (entry, change) in entries)
+        {
+            if (change.NewGuid != change.OldGuid)
+            {
+                entry.SetAttributeValue("id", change.NewGuid.ToString());
+                changed = true;
+            }
+            if (change.Name == change.OldName)
+                continue;
+            if (((string?)entry.Attribute("displayName") ?? entry.Name.LocalName) != change.OldName)
+                throw ParameterWriter.Unverified($"The file's parameter list names {change.OldGuid} differently from the model.");
+            string element = StandaloneFamilyParameterWriter.PartAtomParameterName(change.Name);
+            try
+            {
+                XmlConvert.VerifyNCName(element);
+            }
+            catch (XmlException)
+            {
+                throw ParameterWriter.Unverified($"The name \"{change.Name}\" cannot be written to the file's parameter list.");
+            }
+            var attributes = entry.Attributes().Where(a => a.Name != "displayName").ToList();
+            // Revit writes displayName first, and only where the element name differs from the parameter's name.
+            if (element != change.Name)
+                attributes.Insert(0, new XAttribute("displayName", change.Name));
+            entry.Name = entry.Name.Namespace + element;
+            entry.ReplaceAttributes(attributes);
+            changed = true;
+        }
+        return changed;
     }
 
     private static WideBlockWalker CreateWalker(SchemaDocument document, out (string Class, string Text, string Id)[] copies)
@@ -371,7 +512,10 @@ internal static class SharedParameterSwapWriter
         byte[] revised = ParameterWriter.ReplaceValue(latest, first, table.Length, table);
         if (!ReadTracking(revised, document, schema, idWidth, out _).SequenceEqual(updated))
             throw ParameterWriter.Unverified("The revised document table could not be read back.");
-        if (guidNeedles.Any(n => revised.AsSpan().IndexOf(n) >= 0))
+        // The table was checked entry by entry; in a trade it holds old GUIDs as new ones.
+        byte[] outside = (byte[])revised.Clone();
+        outside.AsSpan(first, table.Length).Clear();
+        if (guidNeedles.Any(n => outside.AsSpan().IndexOf(n) >= 0))
             throw ParameterWriter.Unverified("Global/Latest holds a shared parameter GUID outside the document table.");
         return PagedStreamCodec.Reencode(stored, revised);
     }
@@ -423,7 +567,8 @@ internal static class SharedParameterSwapWriter
             foreach (var entry in storage.EnumerateEntries())
             {
                 if (entry.Type != EntryType.Stream || storageName == "Partitions"
-                    || storageName == "Global" && entry.Name == "Latest" || storageName == "Formats" && entry.Name == "Latest")
+                    || storageName == "Global" && entry.Name == "Latest" || storageName == "Formats" && entry.Name == "Latest"
+                    || storageName.Length == 0 && entry.Name is "ProjectInformation" or "PartAtom") // ReviseParameterLists
                     continue;
                 using var stream = storage.OpenStream(entry.Name);
                 byte[] raw = ReadAll(stream);
@@ -466,11 +611,25 @@ internal static class SharedParameterSwapWriter
         return needles.ToArray();
     }
 
-    // A type identifier names an external parameter by its GUID as 32 hexadecimal digits.
-    private static string ReplaceHex(string text, Guid from, Guid to)
+    // A type identifier names an external parameter by its GUID as 32 hexadecimal digits. All swaps are applied in one
+    // pass over the original text, so that two parameters that trade GUIDs do not undo each other.
+    internal static string ReplaceHex(string text, IEnumerable<(Guid From, Guid To)> moved)
     {
-        string lower = from.ToString("N"), upper = lower.ToUpperInvariant();
-        return text.Replace(lower, to.ToString("N"), StringComparison.Ordinal)
-            .Replace(upper, to.ToString("N").ToUpperInvariant(), StringComparison.Ordinal);
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (oldGuid, newGuid) in moved)
+        {
+            string from = oldGuid.ToString("N"), to = newGuid.ToString("N");
+            map[from] = to;
+            // A GUID of digits only reads the same in both cases, and keeps the lower case Revit writes.
+            map.TryAdd(from.ToUpperInvariant(), to.ToUpperInvariant());
+        }
+        char[] result = text.ToCharArray();
+        for (int i = 0; i + 32 <= text.Length; i++)
+            if (map.TryGetValue(text.Substring(i, 32), out var replacement))
+            {
+                replacement.CopyTo(0, result, i, 32);
+                i += 31;
+            }
+        return new string(result);
     }
 }

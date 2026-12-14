@@ -658,7 +658,24 @@ internal static class ParameterWriter
         return slot;
     }
 
-    private static byte[]? EditProjectInformation(RootStorage root, Pending pending, string field, string oldValue, string newValue)
+    private static byte[]? EditProjectInformation(RootStorage root, Pending pending, string field, string oldValue, string newValue) =>
+        EditProjectInformationXml(root, pending, doc =>
+        {
+            XNamespace atom = "http://www.w3.org/2005/Atom";
+            XNamespace partAtom = "urn:schemas-autodesk-com:partatom";
+            var values = doc.Elements(atom + "entry").Elements(partAtom + "features").Elements(partAtom + "feature")
+                .Elements(partAtom + "group").Elements(atom + field).Where(e => (string?)e.Attribute("type") == "system").ToArray();
+            if (values is not [var target] || target.HasElements || NormalizeXmlText(target.Value) != NormalizeXmlText(oldValue))
+                throw Unverified($"The stored parameter and its ProjectInformation XML field '{field}' do not match.");
+            if (oldValue == newValue)
+                return false;
+            target.Value = newValue;
+            return true;
+        });
+
+    /// <summary>The ProjectInformation archive with its one XML document changed by <paramref name="revise"/>; null when
+    /// that returns false.</summary>
+    internal static byte[]? EditProjectInformationXml(RootStorage root, Pending pending, Func<XDocument, bool> revise)
     {
         if (pending.OpenMetadata(root, "ProjectInformation") is not { } source)
             throw Unverified("The ProjectInformation stream is missing.");
@@ -672,16 +689,9 @@ internal static class ParameterWriter
                 var entry = zip.Entries[0];
                 using var xml = XmlReader.Create(entry.Open(), new XmlReaderSettings { CloseInput = true, MaxCharactersInDocument = 16 * 1024 * 1024 });
                 var doc = XDocument.Load(xml, LoadOptions.PreserveWhitespace);
-                XNamespace atom = "http://www.w3.org/2005/Atom";
-                XNamespace partAtom = "urn:schemas-autodesk-com:partatom";
-                var values = doc.Elements(atom + "entry").Elements(partAtom + "features").Elements(partAtom + "feature")
-                    .Elements(partAtom + "group").Elements(atom + field).Where(e => (string?)e.Attribute("type") == "system").ToArray();
-                if (values is not [var target] || target.HasElements || NormalizeXmlText(target.Value) != NormalizeXmlText(oldValue))
-                    throw Unverified($"The stored parameter and its ProjectInformation XML field '{field}' do not match.");
-                if (oldValue == newValue)
+                if (!revise(doc))
                     return null;
 
-                target.Value = newValue;
                 using var buffer = new MemoryStream();
                 using (var output = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
                 {
