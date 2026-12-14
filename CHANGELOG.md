@@ -393,6 +393,9 @@ API between minor releases.
 
 ### Fixed
 
+- The CSV of `rvtio info` and `rvtio sheets` puts an apostrophe in front of a field that starts like a spreadsheet formula
+  (`=`, `+`, `-`, `@`, or a tab or line break), as the element CSV (`--csv`) already did. Metadata, sheet names and sheet
+  parameters come from the file and were written unguarded, so a spreadsheet could evaluate them.
 - Stop drawing faces of an earlier state of a solid, which a file keeps beside the current ones, also where an instance
   places them. Where a filled current face has the outline of an earlier one, the current one takes its place.
 - Draw a thin ring face with its hole when a chord of the outer circle leaves a point of the inner one outside: it was

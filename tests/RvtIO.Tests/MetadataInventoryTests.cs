@@ -523,6 +523,29 @@ public class MetadataInventoryTests
     }
 
     [Fact]
+    public void InfoCsv_GuardsMetadataThatStartsLikeASpreadsheetFormula()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "rvtio-info-formula-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string input = Path.Combine(tempDir, "project.rvt");
+            CreateSyntheticRevitFile(input, isFamily: false,
+                basicFileInfoText: "Worksharing: Not enabled\r\nUsername: =1+2\r\nFormat: 2023\r\n");
+
+            var output = new StringWriter();
+            Assert.Equal(RvtExitCodes.Success, InfoCommand.Run([input, "--csv"], output, TextWriter.Null));
+
+            List<string[]> rows = ParseCsv(output.ToString());
+            Assert.Equal("'=1+2", rows[1][Array.IndexOf(rows[0], "username")]);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void CliInfo_FolderInventory_OutputsCsvAndJsonlWithErrorsRedactionAndNonZeroExit()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "rvtio-info-cli-" + Guid.NewGuid().ToString("N"));

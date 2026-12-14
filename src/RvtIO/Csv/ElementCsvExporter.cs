@@ -63,13 +63,13 @@ public static class ElementCsvExporter
 
             writer.WriteLine(string.Join(",",
                 element.Id.ToString(CultureInfo.InvariantCulture),
-                Escape(element.UniqueId),
+                CsvField.Escape(element.UniqueId),
                 IfcGuid.FromElement(element),
                 categoryId?.ToString(CultureInfo.InvariantCulture),
-                Escape(category),
-                Escape(element.Name),
+                CsvField.Escape(category),
+                CsvField.Escape(element.Name),
                 typeId?.ToString(CultureInfo.InvariantCulture),
-                Escape(document.GetTypeElement(element)?.Name),
+                CsvField.Escape(document.GetTypeElement(element)?.Name),
                 FormatQuantity(length, MetresPerFoot),
                 FormatQuantity(area, SquareMetresPerSquareFoot),
                 FormatQuantity(volume, CubicMetresPerCubicFoot)));
@@ -90,14 +90,4 @@ public static class ElementCsvExporter
 
     private static string? FormatQuantity(double? value, double factor) =>
         (value * factor)?.ToString("R", CultureInfo.InvariantCulture);
-
-    private static string? Escape(string? value)
-    {
-        if (string.IsNullOrEmpty(value)) return value;
-        var trimmed = value.AsSpan().TrimStart();
-        // Quotation alone does not prevent a spreadsheet from evaluating a formula.
-        if (value[0] is '\t' or '\r' or '\n' || (!trimmed.IsEmpty && trimmed[0] is '=' or '+' or '-' or '@'))
-            value = "'" + value;
-        return value.AsSpan().IndexOfAny(",\"\r\n") < 0 ? value : "\"" + value.Replace("\"", "\"\"") + "\"";
-    }
 }
