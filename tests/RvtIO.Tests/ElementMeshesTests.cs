@@ -135,6 +135,38 @@ public class ElementMeshesTests
 
     // ---- triangulation ----
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SingleRingPreservesProfileTriangleOrderAndWinding(bool reverse)
+    {
+        // Concavity, a repeated vertex and a closing edge of zero length.
+        double[][] ring = [[0, 0, 0], [4, 0, 0], [4, 3, 0], [4, 3, 0], [2, 1, 0], [0, 3, 0], [0, 0, 0]];
+        if (reverse) Array.Reverse(ring);
+        var face = Face(ring, [0, 0, 1]);
+        face.InnerVertices = [[[1, 0, 0], [2, 0, 0]]];
+        var mesh = new ElementMeshes.MeshBuilder(1);
+        mesh.AddVertex([0, 0, 1], 0, 0, 1);
+
+        Assert.True(ElementMeshes.AppendFace(face, mesh));
+
+        // For the +Z normal the in-plane axes are -Y and +X.
+        var points = ring.Select(p => (X: -p[1], Y: p[0])).ToArray();
+        var loop = Enumerable.Range(0, points.Length).ToArray();
+        var expected = new List<int>();
+        foreach (var (a, b, c) in Geometry.Meshing.GeTess.TriangulateProfile(points, [loop], [true]))
+        {
+            var (p, q, r) = (points[a], points[b], points[c]);
+            double cross = (q.X - p.X) * (r.Y - p.Y) - (q.Y - p.Y) * (r.X - p.X);
+            expected.Add(1 + a);
+            expected.Add(1 + (cross < 0 ? c : b));
+            expected.Add(1 + (cross < 0 ? b : c));
+        }
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected, mesh.Indices);
+        Assert.Equal(1 + ring.Length, mesh.VertexCount);
+    }
+
     [Fact]
     public void PlanarFaceWithHole_CoversTheRingAndLeavesTheHoleOpen()
     {

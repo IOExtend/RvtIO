@@ -878,31 +878,48 @@ public static class ElementMeshes
         ux /= uLength; uy /= uLength; uz /= uLength;
         double vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
 
-        var points = new List<(double X, double Y)>();
+        int pointCount = outer.Count;
+        for (int i = 1; i < rings.Count; i++) pointCount = checked(pointCount + rings[i].Count);
+        var points = new (double X, double Y)[pointCount];
         var loops = new List<int[]>(rings.Count);
-        var outerFlags = new bool[rings.Count];
+        int offset = 0;
         double expectedArea = 0, outerArea = 0;
         for (int ringIndex = 0; ringIndex < rings.Count; ringIndex++)
         {
             var ring = rings[ringIndex];
             var loop = new int[ring.Count];
-            var projected = new (double X, double Y)[ring.Count];
+            var projected = rings.Count == 1 ? points : new (double X, double Y)[ring.Count];
             for (int index = 0; index < ring.Count; index++)
             {
                 double dx = ring[index][0] - origin[0], dy = ring[index][1] - origin[1], dz = ring[index][2] - origin[2];
                 projected[index] = (dx * ux + dy * uy + dz * uz, dx * vx + dy * vy + dz * vz);
-                loop[index] = points.Count;
-                points.Add(projected[index]);
+                loop[index] = offset + index;
             }
+            if (rings.Count != 1) projected.CopyTo(points, offset);
+            offset += ring.Count;
             loops.Add(loop);
-            outerFlags[ringIndex] = ringIndex == 0;
             double ringArea = Math.Abs(GeTess.SignedArea(projected));
             expectedArea += ringIndex == 0 ? ringArea : -ringArea;
             // the points of the first loop are the projected points of the first ring
             if (ringIndex == 0) outerArea = ringArea;
         }
 
-        var triangles = GeTess.TriangulateProfile(points, loops, outerFlags);
+        List<(int A, int B, int C)> triangles;
+        if (rings.Count == 1)
+        {
+            // One explicit outer ring is already a region with consecutive local indices.
+            // Use the same convex decomposition and fan order without classifying or remapping it.
+            triangles = new(outer.Count - 2);
+            foreach (var piece in GeTess.ConvexPieces(points, loops))
+                for (int j = 1; j < piece.Length - 1; j++)
+                    triangles.Add((piece[0], piece[j], piece[j + 1]));
+        }
+        else
+        {
+            var outerFlags = new bool[rings.Count];
+            outerFlags[0] = true;
+            triangles = GeTess.TriangulateProfile(points, loops, outerFlags);
+        }
         double coveredArea = 0;
         if (triangles.Count > 0)
         {
