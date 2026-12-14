@@ -129,6 +129,51 @@ public class CliExitCodeTests
         finally { Directory.Delete(directory, recursive: true); }
     }
 
+    [Fact]
+    public void OutputsInMissingFolders_AreWrittenForEveryFormat()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string rvt = Path.Combine(directory, "intact.rvt");
+            WriteSyntheticRvt(rvt);
+            // GLB and CSV already created their folder; the other outputs and the report failed on a missing one.
+            string Output(string format, string file) => Path.Combine(directory, "missing-" + format, "nested", file);
+            string[] outputs =
+            [
+                Output("ifc", "model.ifc"), Output("glb", "model.glb"), Output("csv", "model.csv"), Output("scene", "model.json"),
+                Output("compact", "model.json"), Output("full", "model.json"), Output("report", "report.json"),
+            ];
+
+            var (exit, error) = RunWithOutput(rvt, "--ifc", outputs[0], "--glb", outputs[1], "--csv", outputs[2], "--scene", outputs[3],
+                "--compact-json", outputs[4], "--full-json", outputs[5], "--report", outputs[6]);
+
+            Assert.True(exit == RvtExitCodes.Success, $"exit code {exit}: {error}");
+            Assert.All(outputs, output => Assert.True(File.Exists(output), output));
+            using var json = JsonDocument.Parse(File.ReadAllText(outputs[6]));
+            Assert.Equal(RvtExitCodes.Success, json.RootElement.GetProperty("exitCode").GetInt32());
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public void AnUnreadableInput_CreatesNoOutputFolder()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "rvtio-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string rvt = Path.Combine(directory, "input.rvt");
+            File.WriteAllBytes(rvt, new byte[16]);
+            string ifc = Path.Combine(directory, "missing", "model.ifc");
+
+            Assert.Equal(RvtExitCodes.InputError, Run(rvt, "--ifc", ifc));
+            Assert.False(Directory.Exists(Path.GetDirectoryName(ifc)));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     [Theory]
     [InlineData(2147483648L)]
     [InlineData(4294967305L)]
