@@ -7426,17 +7426,17 @@ internal static partial class TfBlockDeserializer
     private static uint ReadU32(Cursor c)
     {
         if (c.Pos + 4 > c.End) throw Fail;
-        uint v = BitConverter.ToUInt32(c.D, c.Pos); c.Pos += 4; return v;
+        uint v = LittleEndianBytes.U32(c.D, c.Pos); c.Pos += 4; return v;
     }
     private static int ReadI32(Cursor c)
     {
         if (c.Pos + 4 > c.End) throw Fail;
-        int v = BitConverter.ToInt32(c.D, c.Pos); c.Pos += 4; return v;
+        int v = LittleEndianBytes.I32(c.D, c.Pos); c.Pos += 4; return v;
     }
     private static double ReadF64(Cursor c)
     {
         if (c.Pos + 8 > c.End) throw Fail;
-        double v = BitConverter.ToDouble(c.D, c.Pos); c.Pos += 8; return v;
+        double v = LittleEndianBytes.F64(c.D, c.Pos); c.Pos += 8; return v;
     }
     private static string ReadString(Cursor c) => System.Text.Encoding.Unicode.GetString(ReadStringBytes(c));
 
