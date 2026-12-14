@@ -185,63 +185,141 @@ internal static class RebarShapeSolver
 
     /// <summary>True when the start hook comes closer than a bar diameter to the end hook, or either hook to the straight edge at the other
     /// end (all in the plane: the centre lines are sampled at one degree).</summary>
+    /// <remarks>Only the yes/no answer is needed, so the pair loop stops at the first pair that is closer than a diameter. The chords are
+    /// kept in flat arrays and the distances are computed on scalars in the same order of operations as before, so the answer is the same
+    /// as taking the minimum over all pairs; when a chord end is not finite the full minimum (NaN included) is still taken.</remarks>
     private static bool Collide(List<RebarSegment> startPieces, List<RebarSegment> endPieces, List<RebarSegment> lines, int edges, double diameter)
     {
-        static List<(double[] A, double[] B)> Chords(IEnumerable<RebarSegment> pieces)
-        {
-            var chords = new List<(double[], double[])>();
-            foreach (var piece in pieces)
-            {
-                if (!piece.IsArc) { chords.Add((At(piece, piece.Start), At(piece, piece.End))); continue; }
-                int steps = Math.Max(1, (int)Math.Ceiling((piece.End - piece.Start) * 180 / Math.PI));
-                for (int i = 0; i < steps; i++)
-                    chords.Add((At(piece, piece.Start + (piece.End - piece.Start) * i / steps), At(piece, piece.Start + (piece.End - piece.Start) * (i + 1) / steps)));
-            }
-            return chords;
-        }
-        double Gap(IEnumerable<RebarSegment> a, IEnumerable<RebarSegment> b)
-        {
-            var second = Chords(b);
-            return Chords(a).Min(x => second.Min(y => SegmentDistance(x.A, x.B, y.A, y.B)));
-        }
-        double min = Gap(startPieces, endPieces);
+        double limit = diameter * (1 - 1e-9);
+        double[] start = Chords(startPieces, out int startCount, out bool startFinite);
+        double[] end = Chords(endPieces, out int endCount, out bool endFinite);
+        double[]? first = null, last = null;
+        int firstCount = 0, lastCount = 0;
+        bool finite = startFinite && endFinite;
         if (edges >= 2)
         {
             // the straight pieces that touch no arc of a hook are the first and the last piece of the polyline
-            min = Math.Min(min, Gap(startPieces, [lines[^1]]));
-            min = Math.Min(min, Gap(endPieces, [lines[0]]));
+            last = Chords([lines[^1]], out lastCount, out bool lastFinite);
+            first = Chords([lines[0]], out firstCount, out bool firstFinite);
+            finite &= lastFinite && firstFinite;
         }
-        return min < diameter * (1 - 1e-9);
+        if (finite)
+            return Closer(start, startCount, end, endCount, limit)
+                || (edges >= 2 && (Closer(start, startCount, last!, lastCount, limit) || Closer(end, endCount, first!, firstCount, limit)));
+        // NaN or infinite input: keep the old meaning (the minimum over all pairs, NaN propagating, compared once)
+        double min = MinDistance(start, startCount, end, endCount);
+        if (edges >= 2)
+        {
+            min = Math.Min(min, MinDistance(start, startCount, last!, lastCount));
+            min = Math.Min(min, MinDistance(end, endCount, first!, firstCount));
+        }
+        return min < limit;
     }
 
-    private static double[] At(RebarSegment piece, double t) => piece.IsArc
-        ? Add(piece.Origin, Scale(Add(Scale(piece.Axis, Math.Cos(t)), Scale(piece.Axis2, Math.Sin(t))), piece.Radius))
-        : Add(piece.Origin, Scale(piece.Axis, t));
-
-    /// <summary>The distance of two segments (Ericson, Real-Time Collision Detection, closest points of two segments).</summary>
-    private static double SegmentDistance(double[] p1, double[] q1, double[] p2, double[] q2)
+    /// <summary>The pieces sampled into chords (one per straight piece, one per degree of arc), six coordinates per chord.</summary>
+    private static double[] Chords(List<RebarSegment> pieces, out int count, out bool finite)
     {
-        double[] d1 = Sub(q1, p1), d2 = Sub(q2, p2), r = Sub(p1, p2);
-        double a = Dot(d1, d1), e = Dot(d2, d2), f = Dot(d2, r);
-        double s, t;
-        if (a <= 1e-24 && e <= 1e-24) return Math.Sqrt(Dot(r, r));
-        if (a <= 1e-24) { s = 0; t = Math.Clamp(f / e, 0, 1); }
-        else
+        count = 0;
+        foreach (var piece in pieces)
+            count += piece.IsArc ? Math.Max(1, (int)Math.Ceiling((piece.End - piece.Start) * 180 / Math.PI)) : 1;
+        var chords = new double[count * 6];
+        int at = 0;
+        foreach (var piece in pieces)
         {
-            double c = Dot(d1, r);
-            if (e <= 1e-24) { t = 0; s = Math.Clamp(-c / a, 0, 1); }
-            else
+            if (!piece.IsArc)
             {
-                double b = Dot(d1, d2), denominator = a * e - b * b;
-                s = denominator > 1e-24 ? Math.Clamp((b * f - c * e) / denominator, 0, 1) : 0;
-                t = (b * s + f) / e;
-                if (t < 0) { t = 0; s = Math.Clamp(-c / a, 0, 1); }
-                else if (t > 1) { t = 1; s = Math.Clamp((b - c) / a, 0, 1); }
+                Point(piece, piece.Start, chords, at);
+                Point(piece, piece.End, chords, at + 3);
+                at += 6;
+                continue;
+            }
+            int steps = Math.Max(1, (int)Math.Ceiling((piece.End - piece.Start) * 180 / Math.PI));
+            for (int i = 0; i < steps; i++, at += 6)
+            {
+                Point(piece, piece.Start + (piece.End - piece.Start) * i / steps, chords, at);
+                Point(piece, piece.Start + (piece.End - piece.Start) * (i + 1) / steps, chords, at + 3);
             }
         }
-        double[] closest1 = Add(p1, Scale(d1, s)), closest2 = Add(p2, Scale(d2, t));
-        double[] diff = Sub(closest1, closest2);
-        return Math.Sqrt(Dot(diff, diff));
+        finite = true;
+        foreach (double v in chords)
+            if (!double.IsFinite(v)) { finite = false; break; }
+        return chords;
+    }
+
+    /// <summary>The point of <paramref name="piece"/> at parameter <paramref name="t"/>, written into <paramref name="into"/> at
+    /// <paramref name="offset"/>.</summary>
+    private static void Point(RebarSegment piece, double t, double[] into, int offset)
+    {
+        double[] o = piece.Origin, x = piece.Axis;
+        if (piece.IsArc)
+        {
+            double[] y = piece.Axis2;
+            double c = Math.Cos(t), s = Math.Sin(t), r = piece.Radius;
+            into[offset] = o[0] + (x[0] * c + y[0] * s) * r;
+            into[offset + 1] = o[1] + (x[1] * c + y[1] * s) * r;
+            into[offset + 2] = o[2] + (x[2] * c + y[2] * s) * r;
+        }
+        else
+        {
+            into[offset] = o[0] + x[0] * t;
+            into[offset + 1] = o[1] + x[1] * t;
+            into[offset + 2] = o[2] + x[2] * t;
+        }
+    }
+
+    private static bool Closer(double[] a, int aCount, double[] b, int bCount, double limit)
+    {
+        for (int i = 0; i < aCount * 6; i += 6)
+            for (int j = 0; j < bCount * 6; j += 6)
+                if (ChordDistance(a, i, b, j) < limit) return true;
+        return false;
+    }
+
+    private static double MinDistance(double[] a, int aCount, double[] b, int bCount)
+    {
+        double min = double.PositiveInfinity;
+        for (int i = 0; i < aCount * 6; i += 6)
+        {
+            double inner = double.PositiveInfinity;
+            for (int j = 0; j < bCount * 6; j += 6)
+            {
+                double d = ChordDistance(a, i, b, j);
+                if (double.IsNaN(d)) return double.NaN;
+                if (d < inner) inner = d;
+            }
+            if (inner < min) min = inner;
+        }
+        return min;
+    }
+
+    /// <summary>The distance of the chords at <paramref name="i"/> in <paramref name="a"/> and <paramref name="j"/> in <paramref name="b"/>
+    /// (Ericson, Real-Time Collision Detection, closest points of two segments).</summary>
+    private static double ChordDistance(double[] a, int i, double[] b, int j)
+    {
+        double p1x = a[i], p1y = a[i + 1], p1z = a[i + 2];
+        double p2x = b[j], p2y = b[j + 1], p2z = b[j + 2];
+        double d1x = a[i + 3] - p1x, d1y = a[i + 4] - p1y, d1z = a[i + 5] - p1z;
+        double d2x = b[j + 3] - p2x, d2y = b[j + 4] - p2y, d2z = b[j + 5] - p2z;
+        double rx = p1x - p2x, ry = p1y - p2y, rz = p1z - p2z;
+        double aa = d1x * d1x + d1y * d1y + d1z * d1z, e = d2x * d2x + d2y * d2y + d2z * d2z, f = d2x * rx + d2y * ry + d2z * rz;
+        double s, t;
+        if (aa <= 1e-24 && e <= 1e-24) return Math.Sqrt(rx * rx + ry * ry + rz * rz);
+        if (aa <= 1e-24) { s = 0; t = Math.Clamp(f / e, 0, 1); }
+        else
+        {
+            double c = d1x * rx + d1y * ry + d1z * rz;
+            if (e <= 1e-24) { t = 0; s = Math.Clamp(-c / aa, 0, 1); }
+            else
+            {
+                double bb = d1x * d2x + d1y * d2y + d1z * d2z, denominator = aa * e - bb * bb;
+                s = denominator > 1e-24 ? Math.Clamp((bb * f - c * e) / denominator, 0, 1) : 0;
+                t = (bb * s + f) / e;
+                if (t < 0) { t = 0; s = Math.Clamp(-c / aa, 0, 1); }
+                else if (t > 1) { t = 1; s = Math.Clamp((bb - c) / aa, 0, 1); }
+            }
+        }
+        double dx = p1x + d1x * s - (p2x + d2x * t), dy = p1y + d1y * s - (p2y + d2y * t), dz = p1z + d1z * s - (p2z + d2z * t);
+        return Math.Sqrt(dx * dx + dy * dy + dz * dz);
     }
 
     private static RebarSegment Line(double[] from, double[] to)
