@@ -1092,6 +1092,7 @@ public class ElementBuilderGeometryTests
         source.Faces[0].Surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 1);
         source.Faces[0].SourceFace = 7;
         source.Faces[0].NodeOrder = 3;
+        source.Faces[0].Vertices = [[0, 0, 0], [1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 0]];
         for (int i = 1; i < 600; i++) source.Faces.Add(TriangleAt(i).Faces[0]);
         source.Faces[^1].GeometryNode = -2;
         foreach (var face in source.Faces) face.GInfoFlags = 0;
@@ -1138,6 +1139,9 @@ public class ElementBuilderGeometryTests
         var second = elements[1].Geometry!.ReadFaces;
         Assert.Equal(600, first.Count);
         Assert.Equal(7, first[0].QuadratureArea);
+        Assert.Equal(5, first[0].OuterVertices!.Count);
+        Assert.Equal(3, second[0].OuterVertices!.Count);
+        Assert.Equal(5, source.Faces[0].Vertices!.Count);
         Assert.True(scratch.BytesRead > 0);
         Assert.Equal(1, first[0].GeometryNode);
         Assert.Equal(-2, second[^1].GeometryNode);

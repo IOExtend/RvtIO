@@ -668,8 +668,8 @@ internal static partial class ElementBuilder
     private static FaceIndexList Exact(List<int> list) => FaceIndexList.Compact(list);
 
     // Placed faces are normally constructed, clipped, deduplicated and then dropped.
-    // Only defer the entire list if each outer ring survives untouched and the rings
-    // are all distinct in world coordinates. The same local corners can coincide
+    // Only defer the entire list if each outer ring survives and the rings
+    // are all distinct in world coordinates after clipping. The same local corners can coincide
     // after rounding the placement, even under an orthogonal transform.
     internal static GeometryData.FaceFacts? WholePlacementFacts(List<GeoFace> faces, double[] t, double[]? bounds) =>
         WholePlacementFacts(faces, t, bounds, out _, out _);
@@ -682,7 +682,7 @@ internal static partial class ElementBuilder
         if (bounds != null && (bounds.Length != 6 || bounds.Any(value => !double.IsFinite(value))
             || bounds[0] > bounds[3] || bounds[1] > bounds[4] || bounds[2] > bounds[5])) return null;
 
-        bool outside = false, faceOutside = false;
+        bool outside = false, faceOutside = false, shortened = false;
         bool TryMap(double[] p, out (double X, double Y, double Z) mapped)
         {
             mapped = default;
@@ -714,14 +714,31 @@ internal static partial class ElementBuilder
                     if (arc.Centre.Length < 2 || arc.X.Length < 3 || arc.Y.Length < 3) return null;
             if (!TryMap(outer[0], out var first)) return null;
             var previous = first;
-            ulong sum = unchecked((uint)outer.Count + CornerHash(first));
+            int count = outer.Count;
+            ulong sum = CornerHash(first);
             for (int i = 1; i < outer.Count; i++)
             {
-                if (!TryMap(outer[i], out var current) || current == previous) return null;
+                if (!TryMap(outer[i], out var current)) return null;
+                // Clipping keeps the first of adjacent equal points. Keep its exact
+                // bits for the ring hash even if the signs of zero differ.
+                if (current == previous)
+                {
+                    if (bounds == null) return null;
+                    count--;
+                    continue;
+                }
                 previous = current;
                 sum = unchecked(sum + CornerHash(current));
             }
-            if (previous == first) return null;
+            if (previous == first)
+            {
+                if (bounds == null) return null;
+                count--;
+                sum = unchecked(sum - CornerHash(previous));
+            }
+            if (count < 3) return null;
+            shortened |= count != outer.Count;
+            sum = unchecked(sum + (uint)count);
             // Equal faces necessarily have the same unordered outer corners. A
             // collision only sends this placement through the ordinary comparer.
             if (!rings.Add(sum)) return null;
@@ -744,7 +761,9 @@ internal static partial class ElementBuilder
             taken |= face.GeometryNode > 0;
             untaken |= face.GeometryNode < 0;
         }
-        if (outside && !bypass) return null;
+        // An out-of-bounds hole disables clipping for all faces, including the
+        // removal of repeated corners on earlier faces.
+        if (outside && (!bypass || shortened)) return null;
         // TransformGeometry does not copy GInfoFlags into a placed polygon.
         return new(faces.Count, taken, false, null) { ShellMeasured = false };
     }

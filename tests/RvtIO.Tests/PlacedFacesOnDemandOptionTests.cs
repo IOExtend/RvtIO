@@ -243,6 +243,36 @@ public class PlacedFacesOnDemandOptionTests
     }
 
     [Fact]
+    public void WholePlacementCountsTheCornersKeptByClipping()
+    {
+        double[] box = [0, 0, 0, 5, 1, 1];
+        List<GeoFace> faces = [Polygon(0), Polygon(2), Polygon(4)];
+        var transform = (double[])Identity.Clone();
+        transform[9] = -0.0;
+        faces[0].OuterVertices = [[0, 0, 0], [-0.0, -0.0, -0.0], [0, 0, 0], [1, 0, 0], [0, 1, 0], [-0.0, -0.0, -0.0]];
+        var facts = ElementBuilder.WholePlacementFacts(faces, transform, box);
+        Assert.Equal(3, facts!.Count);
+        var placed = ElementBuilder.TransformGeometry(new GeometryData { Faces = faces }, transform);
+        var ring = placed!.Faces[0].OuterVertices!;
+        Assert.False(double.IsNegative(ring[0][0]));
+        Assert.True(double.IsNegative(ring[^1][0]));
+        var kept = ElementBuilder.ClipGeometryToBounds(placed!, box, out bool clipped, ownsSource: true);
+        Assert.False(clipped);
+        Assert.Equal(3, kept!.Faces[0].OuterVertices!.Count);
+        Assert.Equal(6, faces[0].OuterVertices!.Count);
+
+        // A later hole can prevent even an earlier ring from being cleaned.
+        faces[2].InnerVertices = [[[4, 0, 0], [4, 1, 0], [6, 0, 0]]];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, box));
+        faces[2] = Polygon(0);
+        faces[2].OuterVertices!.Reverse();
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, transform, box));
+        faces[2] = Polygon(4);
+        faces[0].OuterVertices = [[0, 0, 0], [1, 0, 0], [1, 0, 0], [0, 0, 0]];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, box));
+    }
+
+    [Fact]
     public void WholePlacementChecksCyclicDuplicatesAndTheClosingEdge()
     {
         List<GeoFace> faces = [Polygon(0), Polygon(2), Polygon(4)];
