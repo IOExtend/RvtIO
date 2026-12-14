@@ -166,13 +166,125 @@ public class BrowserParameterBatchTests
     [Fact]
     public void CompactFormatRejectsUnrepresentedMetadataIncludingExplicitDefaults()
     {
-        Assert.False(RvtFileReader.RequiresLocalParameterDecode(new NativeParams { CellClasses = [2, 5] }));
-        Assert.True(RvtFileReader.RequiresLocalParameterDecode(new NativeParams { ModelClipBoxEnabled = false }));
-        Assert.True(RvtFileReader.RequiresLocalParameterDecode(new NativeParams { SitePropertyCurve = [] }));
-        Assert.True(RvtFileReader.RequiresLocalParameterDecode(new NativeParams { PlanViewRangeOffsets = new double[5] }));
-        Assert.True(RvtFileReader.RequiresLocalParameterDecode(new NativeParams { DimensionLine = ([0, 0, 0], [1, 0, 0]) }));
-        Assert.True(RvtFileReader.RequiresLocalParameterDecode(new NativeParams { ViewHiddenElements = [1] }));
-        Assert.True(RvtFileReader.RequiresLocalParameterDecode(new NativeParams { ExtensibleStorage = [] }));
+        static bool CanWrite(NativeParams values, ushort cls = 0)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            bool written = RvtFileReader.TryWriteBrowserParameterRow(writer, values, null, 0, true, false, cls);
+            Assert.Equal(written, stream.Length != 0);
+            return written;
+        }
+
+        Assert.True(CanWrite(new NativeParams { CellClasses = [2, 5] }));
+        Assert.False(CanWrite(new NativeParams { ModelClipBoxEnabled = false }));
+        Assert.False(CanWrite(new NativeParams { SitePropertyCurve = [] }));
+        Assert.False(CanWrite(new NativeParams { PlanViewRangeOffsets = new double[5] }));
+        Assert.False(CanWrite(new NativeParams { DimensionLine = ([0, 0, 0], [1, 0, 0]) }));
+        Assert.False(CanWrite(new NativeParams { ViewHiddenElements = [1] }));
+        Assert.False(CanWrite(new NativeParams { ExtensibleStorage = [] }));
+
+        var line = new NativeParams { DimensionLine = ([0, 0, 0], [1, 0, 0]), DimensionReferences = [], DimensionValues = [] };
+        Assert.False(CanWrite(line));
+        Assert.False(CanWrite(line, 174));
+        Assert.True(CanWrite(line, 2335));
+        line.DimensionLabels = [];
+        Assert.False(CanWrite(line, 2335));
+        line.DimensionLabels = null;
+        line.DimensionWitnessGaps = [];
+        Assert.False(CanWrite(line, 2335));
+        line.DimensionWitnessGaps = null;
+        line.DimensionReferences.Add([0, 0]);
+        Assert.False(CanWrite(line, 2335));
+        line.DimensionReferences.Clear();
+        line.DimensionAlternateFormat = Alternate;
+        Assert.False(CanWrite(line, 2335));
+        Assert.False(CanWrite(line, 174));
+        Assert.False(CanWrite(new NativeParams { DimensionAlternateFormat = Alternate }));
+    }
+
+    private static readonly UnitFormatOption Alternate = new("length", "", "m²", 0.125, -3, 0, 1, 2, 3, 4, 255);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void QueuedDimensionsRetainExactCoordinatesAndFormatAlongsideReplayedOwners(bool empty)
+    {
+        var style = new NativeParams { DimensionAlternateFormat = Alternate };
+        style.Fields.Add(Alternate.Spec, 17);
+        var line = new NativeParams
+        {
+            DimensionLine = ([-0.0, 1.5, 2], [0, 1, 0]),
+            DimensionReferences = empty ? [] : [[3, 4, 5], [6, 7, 8]],
+            DimensionValues = empty ? [] : [double.Epsilon, -0.0],
+        };
+        line.Fields.Add(Alternate.Unit, 9);
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        var strings = new Dictionary<string, int>(StringComparer.Ordinal);
+        writer.Write(~0);
+        Assert.True(RvtFileReader.TryWriteBrowserParameterRow(writer, style, strings, 1, true, false, 174));
+        Assert.True(RvtFileReader.TryWriteBrowserParameterRow(writer, line, strings, 2, true, false, 2335));
+
+        var state = ApplyReply(output.ToArray(), 814, 174, 2335);
+        Assert.Equal(1, state.NativeParams[1].Fields["308:m_enableAnalyticalModel"]);
+        Assert.Equal(Alternate, state.NativeParams[2].DimensionAlternateFormat);
+        Assert.Equal(17, state.NativeParams[2].Fields[Alternate.Spec]);
+        var received = state.NativeParams[3];
+        Assert.Equal(9, received.Fields[Alternate.Unit]);
+        Assert.Equal(line.DimensionLine.Value.Origin.Select(BitConverter.DoubleToInt64Bits),
+            received.DimensionLine!.Value.Origin.Select(BitConverter.DoubleToInt64Bits));
+        Assert.Equal(line.DimensionLine.Value.Direction, received.DimensionLine.Value.Direction);
+        Assert.Equal(line.DimensionReferences, received.DimensionReferences);
+        Assert.Equal(line.DimensionValues.Select(BitConverter.DoubleToInt64Bits),
+            received.DimensionValues!.Select(BitConverter.DoubleToInt64Bits));
+        Assert.True(state.NativeParamsFromRootClass.SetEquals([1, 2, 3]));
+    }
+
+    [Theory]
+    [InlineData("short")]
+    [InlineData("references")]
+    [InlineData("values")]
+    [InlineData("class")]
+    [InlineData("index")]
+    public void InvalidDimensionReplyReplaysEarlierRowsToo(string damage)
+    {
+        var line = new NativeParams { DimensionLine = ([0, 0, 0], [1, 0, 0]), DimensionReferences = [], DimensionValues = [] };
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        var first = new NativeParams();
+        first.Fields.Add("worker", 1);
+        Assert.True(RvtFileReader.TryWriteBrowserParameterRow(writer, first, null, 0, true, false, 814));
+        Assert.True(RvtFileReader.TryWriteBrowserParameterRow(writer, line, null, damage == "index" ? 2 : 1, true, false, 2335));
+        var body = output.ToArray();
+        if (damage == "short") body = body[..^1];
+        if (damage == "references") BitConverter.TryWriteBytes(body.AsSpan(^8), int.MaxValue);
+        if (damage == "values") BitConverter.TryWriteBytes(body.AsSpan(^4), -1);
+        var state = ApplyReply(body, 814, damage == "class" ? (ushort)814 : (ushort)2335);
+        Assert.Equal(1, state.NativeParams[1].Fields["308:m_enableAnalyticalModel"]);
+    }
+
+    // A single worker supplies predecoded rows. Only replay reads the local cell.
+    private static ParsingState ApplyReply(byte[] body, params ushort[] classes)
+    {
+        var state = new ParsingState();
+        using var queue = new ReplyQueue(body);
+        var batches = new RvtFileReader.TfNativeBlocks(state, new TfStreamWalker.SegmentSources(), queue);
+        uint owner = 0;
+        foreach (ushort cls in classes)
+        {
+            byte[] block = Block(++owner, 1);
+            batches.Add(block, 0, BitConverter.ToUInt32(block, 8), cls, owner, true);
+        }
+        batches.Flush();
+        return state;
+    }
+
+    private sealed class ReplyQueue(byte[] body) : BrowserSourceGeometry.IQueue
+    {
+        public int Capacity => 1;
+        public int Submit(Span<byte> packet) => 0;
+        public byte[] Collect(int ticket) => [.. BitConverter.GetBytes(body.Length), .. body, .. new byte[12]];
+        public void Dispose() { }
     }
 
     // ContentElemRecPointers with an AnalyticalSettingsCell in its deferred header.
@@ -221,7 +333,8 @@ public class BrowserParameterBatchTests
             // The second shard contains one cell. Change only the worker's copy of
             // its flag. The valid reply should win, a short row must use the original.
             if (ticket == 1 && mode is ("alternate" or "short-row")) packet[^5] = 0;
-            var body = RvtFileReader.DecodeBrowserParameterBatch(packet);
+            var body = RvtFileReader.DecodeQueuedBrowserParameters(packet);
+            Assert.Equal(RvtFileReader.DecodeBrowserParameterBatch(packet), body);
             pending.Remove(ticket);
             if (mode == "replay") return [];
             if (mode == "fields" || ticket == 1 && mode is ("duplicate" or "string-length"))

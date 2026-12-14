@@ -21,7 +21,14 @@ public partial class RvtFileReader
     public static Func<int, byte[]>? BrowserCollectDecoder { get; set; }
 
     /// <summary>Decodes one independent browser parameter batch.</summary>
-    public static byte[] DecodeBrowserParameterBatch(byte[] input)
+    public static byte[] DecodeBrowserParameterBatch(byte[] input) => DecodeBrowserParameterBatch(input, false);
+
+    internal static byte[] DecodeQueuedBrowserParameters(byte[] input) => DecodeBrowserParameterBatch(input, true);
+
+    // Non-negative packet indices fit in TfNativeBlocks.Capacity. Negative indices replay the owner.
+    private const int DimensionRow = 1 << 30;
+
+    private static byte[] DecodeBrowserParameterBatch(byte[] input, bool queued)
     {
         using var source = new MemoryStream(input, writable: false);
         using var reader = new BinaryReader(source);
@@ -46,8 +53,7 @@ public partial class RvtFileReader
                 if (hasNative && (!root || hasRoot) && !mergeDrive) continue;
                 var values = ExtractParams(input, start, size, cls);
                 if (values == null || (!mergeDrive && values.Count == 0)) continue;
-                // Complex entities are replayed through the regular decoder for this owner.
-                if (RequiresLocalParameterDecode(values))
+                if (!TryWriteBrowserParameterRow(writer, values, strings, index, root, mergeDrive, queued ? cls : (ushort)0))
                 {
                     writer.Write(~group);
                     continue;
@@ -57,27 +63,97 @@ public partial class RvtFileReader
                     hasNative = true;
                     hasRoot |= root;
                 }
-                writer.Write(index);
-                writer.Write(root && !mergeDrive);
-                writer.Write(mergeDrive);
-                WriteBrowserParameters(writer, values, strings);
             }
         }
         return output.ToArray();
     }
 
-    // These fields are not in the compact worker format. Replay the entire owner in
-    // stream order, including any earlier blocks that affected root precedence.
-    internal static bool RequiresLocalParameterDecode(NativeParams p) =>
+    // Only the source queue understands dimension rows. The public decoder keeps
+    // the original packet format and asks the coordinator to replay these owners.
+    internal static bool TryWriteBrowserParameterRow(BinaryWriter writer, NativeParams values,
+        Dictionary<string, int>? strings, int index, bool root, bool mergeDrive, ushort dimensionClass)
+    {
+        bool dimension = values.DimensionReferences != null || values.DimensionValues != null
+            || values.DimensionLine != null || values.DimensionAlternateFormat != null;
+        if (NeedsLocalMetadata(values) || (dimension && !CanSendDimension(dimensionClass, values)))
+            return false;
+
+        writer.Write(dimension ? index | DimensionRow : index);
+        writer.Write(root && !mergeDrive);
+        writer.Write(mergeDrive);
+        WriteBrowserParameters(writer, values, strings);
+        if (dimension) WriteDimension(writer, values, strings);
+        return true;
+    }
+
+    private static bool NeedsLocalMetadata(NativeParams p) =>
         p.ExtensibleStorage != null || p.DetailBreak != null || p.SitePropertyCurve != null
-        || p.SitePropertyArcCenter != null || p.RoomColors != null || p.DimensionReferences != null
-        || p.DimensionValues != null || p.DimensionLabels != null || p.DimensionWitnessGaps != null
-        || p.DimensionLine != null || p.DimensionAlternateFormat != null || p.PlanNoteText != null
+        || p.SitePropertyArcCenter != null || p.RoomColors != null || p.DimensionLabels != null
+        || p.DimensionWitnessGaps != null || p.PlanNoteText != null
         || p.PlanNoteUnderlined || p.PlanNoteLeaders != null || p.ViewHiddenElements != null
         || p.ViewHiddenCategories != null || p.ViewFilters != null || p.ParameterFilter != null
         || p.ViewDesignOptions != null || p.PhaseStatusPresentation != null || p.ModelClipBox != null
         || p.ModelClipBoxEnabled != null || p.SunStudyOutline != null || p.SiteContours != null
         || p.SiteContourLabels != null || p.PlanViewRangeOffsets != null || p.PlanViewRangeLevelIds != null;
+
+    private static bool CanSendDimension(ushort cls, NativeParams p) => cls switch
+    {
+        2335 => p.DimensionLine is { Origin.Length: 3, Direction.Length: 3 }
+            && p.DimensionReferences is { } points && points.TrueForAll(static x => x.Length == 3)
+            && p.DimensionValues != null && p.DimensionAlternateFormat == null,
+        174 => p.DimensionAlternateFormat != null && p.DimensionLine == null
+            && p.DimensionReferences == null && p.DimensionValues == null,
+        _ => false,
+    };
+
+    private static void WriteDimension(BinaryWriter writer, NativeParams p, Dictionary<string, int>? strings)
+    {
+        if (p.DimensionAlternateFormat is { } fmt)
+        {
+            WriteBrowserString(writer, fmt.Spec, strings);
+            WriteBrowserString(writer, fmt.Symbol, strings);
+            WriteBrowserString(writer, fmt.Unit, strings);
+            writer.Write(fmt.Accuracy);
+            writer.Write(fmt.RoundingMethod);
+            writer.Write(fmt.SuppressLeadingZeros);
+            writer.Write(fmt.SuppressSpaces);
+            writer.Write(fmt.SuppressTrailingZeros);
+            writer.Write(fmt.UseDefault);
+            writer.Write(fmt.UseGrouping);
+            writer.Write(fmt.UsePlusPrefix);
+            return;
+        }
+
+        var line = p.DimensionLine!.Value;
+        foreach (double x in line.Origin) writer.Write(x);
+        foreach (double x in line.Direction) writer.Write(x);
+        writer.Write(p.DimensionReferences!.Count);
+        foreach (var point in p.DimensionReferences)
+            foreach (double x in point) writer.Write(x);
+        writer.Write(p.DimensionValues!.Count);
+        foreach (double x in p.DimensionValues) writer.Write(x);
+    }
+
+    private static void ReadDimension(ushort cls, NativeParams p, ref ParameterArchiveReader reader, List<string>? strings)
+    {
+        if (cls == 174)
+        {
+            p.DimensionAlternateFormat = new(ReadBrowserString(ref reader, strings), ReadBrowserString(ref reader, strings),
+                ReadBrowserString(ref reader, strings), reader.ReadDouble(), reader.ReadInt32(),
+                reader.ReadByte(), reader.ReadByte(), reader.ReadByte(), reader.ReadByte(), reader.ReadByte(), reader.ReadByte());
+            return;
+        }
+        if (cls != 2335) throw new InvalidDataException("Invalid dimension row.");
+        static double[] Point(ref ParameterArchiveReader source) => [source.ReadDouble(), source.ReadDouble(), source.ReadDouble()];
+
+        p.DimensionLine = (Point(ref reader), Point(ref reader));
+        int count = ReadCount(ref reader, 3 * sizeof(double));
+        p.DimensionReferences = new(count);
+        for (int i = 0; i < count; i++) p.DimensionReferences.Add(Point(ref reader));
+        count = ReadCount(ref reader, sizeof(double));
+        p.DimensionValues = new(count);
+        for (int i = 0; i < count; i++) p.DimensionValues.Add(reader.ReadDouble());
+    }
 
     private static void WriteBrowserString(BinaryWriter writer, string value,
         Dictionary<string, int>? table = null)
@@ -157,7 +233,7 @@ public partial class RvtFileReader
     }
 
     private static NativeParams ReadBrowserParameters(ref ParameterArchiveReader reader, List<string>? strings,
-        NativeFieldLayouts? layouts, string[] fieldKeys)
+        NativeFieldLayouts? layouts, string[] fieldKeys, ushort? dimensionClass)
     {
         var values = new NativeParams
         {
@@ -210,18 +286,19 @@ public partial class RvtFileReader
         for (int i = 0; i < length; i++) values.DoubleFields.Add(ReadBrowserString(ref reader, strings), reader.ReadDouble());
         length = ReadCount(ref reader, 8);
         for (int i = 0; i < length; i++) values.StringFields.Add(ReadBrowserString(ref reader, strings), ReadBrowserString(ref reader, strings));
+        if (dimensionClass is { } cls) ReadDimension(cls, values, ref reader, strings);
         // Only intern a complete row. Worker keys arrive in enumeration order.
         if (layouts != null)
             values.Fields.Restore(layouts.LayoutOf(fieldKeys, fieldCount), fieldValues);
         return values;
+    }
 
-        // Bound allocations by the remaining reply bytes even for a damaged count.
-        static int ReadCount(ref ParameterArchiveReader reader, int minimumBytes, bool optional = false)
-        {
-            int count = reader.ReadInt32();
-            if (count < (optional ? -1 : 0) || count > reader.Remaining / minimumBytes)
-                throw new InvalidDataException("Invalid parameter row count.");
-            return count;
-        }
+    // Bound allocations by the remaining reply bytes even for a damaged count.
+    private static int ReadCount(ref ParameterArchiveReader reader, int minimumBytes, bool optional = false)
+    {
+        int count = reader.ReadInt32();
+        if (count < (optional ? -1 : 0) || count > reader.Remaining / minimumBytes)
+            throw new InvalidDataException("Invalid parameter row count.");
+        return count;
     }
 }

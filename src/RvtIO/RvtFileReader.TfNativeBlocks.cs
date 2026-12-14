@@ -390,6 +390,8 @@ public partial class RvtFileReader
                     while (reader.HasRemaining)
                     {
                         int index = reader.ReadInt32();
+                        bool dimension = queue != null && index >= DimensionRow;
+                        if (dimension) index &= ~DimensionRow;
                         if ((uint)(index < 0 ? ~index : index) >= (uint)blocks.Count)
                             throw new InvalidDataException("Invalid parameter block index.");
                         if (index < 0)
@@ -407,7 +409,7 @@ public partial class RvtFileReader
                         try
                         {
                             values = ReadBrowserParameters(ref reader, strings, mergeDrive ? null : state.NativeFieldLayouts,
-                                _fieldKeys ??= new string[NativeFieldLayouts.MaxKeys]);
+                                _fieldKeys ??= new string[NativeFieldLayouts.MaxKeys], dimension ? block.Class : null);
                         }
                         catch (ArgumentException error)
                         {
