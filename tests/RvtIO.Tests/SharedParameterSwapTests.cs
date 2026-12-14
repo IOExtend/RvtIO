@@ -371,6 +371,98 @@ public sealed class SharedParameterSwapTests : IDisposable
         Assert.Equal((target.Name + " CLI", "From the file"), (swapped.Name, swapped.Description));
     }
 
+    // Some models hold a shared parameter element whose GUID is empty. The sample holds none, so one of its parameters is made one.
+    [SkippableFact]
+    public void Swap_IsNotStoppedByAParameterWithAnEmptyGuid_AndStillCountsItsName()
+    {
+        string source = Local("rst_basic_sample_project.rvt");
+        var definitions = SharedParameterInventory.Read(source).Definitions;
+        var named = definitions.Where(d => d.DataType is not null && definitions.Count(o => o.Name == d.Name) == 1).Take(2).ToArray();
+        var (empty, target) = (named[0], named[1]);
+        string model = WithEmptyGuid(source, empty);
+        var before = SharedParameterInventory.Read(model);
+        Assert.Contains(new SharedParameterInventory.Issue(empty.ElementId, "unreadable-definition"), before.Issues);
+
+        string output = Path.Combine(_folder, "swapped.rvt");
+        var newGuid = Guid.NewGuid();
+        RvtWriter.SwapSharedParameters(model, output, [new(target.Guid, newGuid, target.Name + " New")]);
+
+        var after = SharedParameterInventory.Read(output);
+        Assert.Equal(target with { Guid = newGuid, Name = target.Name + " New" }, Assert.Single(after.Definitions, d => d.Guid == newGuid));
+        Assert.Equal(before.Definitions.Where(d => d.ElementId != target.ElementId), after.Definitions.Where(d => d.ElementId != target.ElementId));
+        Assert.Equal(before.Issues, after.Issues);
+        Assert.Equal("parameter-name-collision", Assert.Throws<RvtWriteRefusedException>(() => RvtWriter.SwapSharedParameters(model,
+            Path.Combine(_folder, "clash.rvt"), [new(target.Guid, target.Guid, empty.Name)])).Kind);
+    }
+
+    // The Japanese MEP sample of Revit keeps extensible storage entities on some of its shared parameters.
+    [SkippableFact]
+    public void Swap_ReadsAndRevisesAParameterThatCarriesAnExtensibleStorageEntity()
+    {
+        string source = Local("サンプル設備.rvt");
+        var inventory = SharedParameterInventory.Read(source);
+        Assert.Empty(inventory.Issues);
+        var carrying = ParameterElementsWithEntities(source);
+        var target = inventory.Definitions.First(d => d.DataType is not null && carrying.Contains(d.ElementId)
+            && inventory.Definitions.Count(o => o.Name == d.Name) == 1);
+
+        string output = Path.Combine(_folder, "swapped.rvt");
+        var newGuid = Guid.NewGuid();
+        RvtWriter.SwapSharedParameters(source, output, [new(target.Guid, newGuid, target.Name + " New")]);
+
+        var after = SharedParameterInventory.Read(output);
+        Assert.Empty(after.Issues);
+        Assert.Equal(target with { Guid = newGuid, Name = target.Name + " New" }, Assert.Single(after.Definitions, d => d.Guid == newGuid));
+        Assert.Equal(inventory.Definitions.Where(d => d.ElementId != target.ElementId), after.Definitions.Where(d => d.ElementId != target.ElementId));
+        Assert.Equal(carrying, ParameterElementsWithEntities(output));
+    }
+
+    // A copy of the model in which the external key of the parameter element is the empty GUID.
+    private string WithEmptyGuid(string source, SharedParameterInventory.Definition definition)
+    {
+        var edits = new List<RvtPartitionRecordEdit>();
+        ScanRecords(source, (partition, record, _) =>
+        {
+            if (record.Owner != (ulong)definition.ElementId) return;
+            byte[] body = record.Body.ToArray();
+            int at = body.AsSpan().IndexOf(definition.Guid.ToByteArray());
+            Assert.True(at >= 0);
+            body.AsSpan(at, 16).Clear();
+            edits.Add(new(partition, record.Channel, record.Owner, body));
+        });
+        Assert.Single(edits);
+        string copy = Path.Combine(_folder, "empty-guid.rvt");
+        RvtWriter.Rewrite(source, copy, new RvtWriteRequest { PartitionRecordEdits = edits });
+        return copy;
+    }
+
+    private static long[] ParameterElementsWithEntities(string path)
+    {
+        var found = new List<long>();
+        WideBlockWalker? walker = null;
+        ScanRecords(path, (_, record, document) =>
+        {
+            walker ??= new WideBlockWalker(document, (_, _) => null, ["ForgeTypeId"]);
+            byte[] body = record.Body.ToArray();
+            int tag = BitConverter.ToUInt16(body);
+            if (walker.IsA(tag, "ParamElemExternal") && walker.Run(body, 0, body.Length, tag).Queue.Any(id => walker.Class(id)?.Name == "ESEntityCell"))
+                found.Add((long)record.Owner);
+        });
+        return [.. found.Order()];
+    }
+
+    // The element records of the document itself.
+    private static void ScanRecords(string path, Action<int, PartitionFraming.Record, SchemaDocument> visit)
+    {
+        using var root = RootStorage.OpenRead(path);
+        var document = TfSchemaReader.Read(root)!;
+        var schema = new FormatsSchema(document);
+        ParameterWriter.ScanPartitions(root, PartitionFraming.TagsOf(schema)!.Value, ElemTableLayout.IdWidth(schema)!.Value, (partition, record) =>
+        {
+            if (record.Block == 0 && record.Channel == 102 && record.Body.Length >= 2) visit(partition, record, document);
+        }, new ParameterWriter.Pending());
+    }
+
     // Outputs are written beside their source: a model that links files by relative path cannot be saved to another folder.
     private string Local(string fixture)
     {

@@ -60,6 +60,8 @@ Exit code `2` reports an unreadable model, FOP or map, `3` a reader limit, and `
 - A family loaded into a model lists a shared parameter by the model's own parameter element, so the swap reaches it
   with no second copy to revise. The family file it was loaded from is not changed: swap that file too, or loading it
   again brings the old parameter back.
+- Some models hold a shared parameter whose GUID is empty. No map line can name it, so it stays as it is; it does not
+  stop the swap of other parameters, and its name still counts for a name clash.
 - Only the name copies listed above are revised. Text that merely equals the old name (a note, a label someone typed) is
   left alone.
 - The swap was run on the Revit 2022 sample projects. Other versions, templates and standalone families were not run

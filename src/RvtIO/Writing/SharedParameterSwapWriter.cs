@@ -74,6 +74,7 @@ internal static class SharedParameterSwapWriter
         if (schema.IdOf("ParamElemExternal") is null || schema.IdOf("ExternalParamTracking") is null || schema.IdOf("ADocument") is null)
             throw ParameterWriter.Unverified("The class schema has no shared parameter storage.");
         var walker = CreateWalker(document, out var copies);
+        walker.UseEntitySchemas(EntitySchemaReader.Read(root, document));
 
         // Pass 1: the shared parameter definitions of the document, and the names of its family parameters.
         var definitions = new Dictionary<long, (SharedParameterInventory.Definition? Definition, int Partition, int Copies)>();
@@ -94,7 +95,7 @@ internal static class SharedParameterSwapWriter
                 return;
             }
             long id = (long)record.Owner;
-            var definition = SharedParameterInventory.ReadDefinition(walker, id, tag, record.Body.ToArray());
+            var definition = SharedParameterInventory.ReadDefinition(walker, id, tag, record.Body.ToArray(), allowEmptyGuid: true);
             definitions[id] = definitions.TryGetValue(id, out var known)
                 ? (known.Definition, known.Partition, known.Copies + 1)
                 : (definition, partition, 1);
