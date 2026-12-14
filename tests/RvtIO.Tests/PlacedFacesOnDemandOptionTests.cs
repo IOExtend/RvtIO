@@ -151,6 +151,103 @@ public class PlacedFacesOnDemandOptionTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CachedPlacementPreservesWholeTopologyAndFacesBeforeAndAfterDetach(bool detach)
+    {
+        Element Read(bool defer)
+        {
+            var state = new ParsingState
+            {
+                KeepExportProvenance = false, PlacedFaces = defer ? new() : null,
+                GrepBlocks = new(new GeometryReplayArchive(new PartitionChunks.Backing(new MemoryStream()))),
+            };
+            var stored = new PartitionChunks.Block([], 0, 0, null);
+            var symbol = new GRepData
+            {
+                Faces = [Triangle(0).Faces[0], Triangle(2).Faces[0], Triangle(4).Faces[0], Triangle(6).Faces[0]],
+                Solids = [new GRepSolid { IsClosed = false, FaceIndices = [0, 1, 2, 3] }],
+            };
+            state.GrepBlocks.Set(SymbolId, symbol, stored);
+            state.GrepBlocks.Set(NestedId, Triangle(100), stored);
+            state.GrepBlocks.Set(InstanceId, new GRepData
+            {
+                BoundingBox = [0, 0, 0, 7, 1, 0],
+                Instances = [new GRepInstance { SymbolElemId = SymbolId, Transform = Identity }],
+            }, stored);
+            state.Records[InstanceId] = new ElementRecord { ElemId = InstanceId };
+            state.FamilyInstanceTransforms[InstanceId] = new FamilyInstanceData { SymbolId = NestedId, Trf = Identity };
+            state.GrepBlocks.BeginFinePlacementCache(block => ElementBuilder.BuildGeometryData(block));
+            var element = ElementBuilder.CreateElemTableElement(InstanceId, 0, state, []);
+            state.GrepBlocks.EndFinePlacementCache();
+            if (defer)
+            {
+                Assert.Equal(0, state.PlacedFaces!.Rebuilt.Value);
+                Assert.Equal(4, element.Geometry!.FacesOnDemand!.Count);
+                if (detach)
+                {
+                    state.PlacedFaces.Detach(state);
+                    state.ReleaseDecodedGeometry();
+                }
+            }
+            return element;
+        }
+
+        var ordinary = Read(false);
+        var deferred = Read(true);
+        Assert.Equal(Digest(ordinary, withFaces: false), Digest(deferred, withFaces: false));
+        Assert.NotNull(deferred.Geometry!.FacesOnDemand);
+        Assert.Equal(Digest(ordinary.Geometry!.Faces), Digest(deferred.Geometry.Faces));
+        Assert.Null(deferred.Geometry.FacesOnDemand);
+    }
+
+    [Fact]
+    public void WholePlacementChecksClippingAcrossAllFacesAfterDiscardingShortLoops()
+    {
+        double[] box = [0, 0, 0, 5, 1, 1];
+        List<GeoFace> faces = [Polygon(0), Polygon(2), Polygon(6)];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, box));
+
+        faces[0].InnerVertices = [[[0.1, 0.1, 0], [0.2, 0.1, 0], [0.1, 0.2, 0]], [[8, 0, 0]]];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, box));
+        var placed = ElementBuilder.TransformGeometry(new GeometryData { Faces = faces }, Identity);
+        Assert.Equal(2, ElementBuilder.ClipGeometryToBounds(placed!, box)!.Faces.Count);
+
+        faces[0].InnerVertices![1].AddRange([[9, 0, 0], [8, 1, 0]]);
+        var facts = ElementBuilder.WholePlacementFacts(faces, Identity, box);
+        Assert.Equal(3, facts!.Count);
+        placed = ElementBuilder.TransformGeometry(new GeometryData { Faces = faces }, Identity);
+        Assert.Same(placed, ElementBuilder.ClipGeometryToBounds(placed!, box));
+    }
+
+    [Fact]
+    public void WholePlacementRejectsDuplicateRingsCollapsedCornersAndNonFinitePoints()
+    {
+        List<GeoFace> faces = [Polygon(0), Polygon(2), Polygon(4)];
+        faces[1].GeometryNode = 2;
+        var facts = ElementBuilder.WholePlacementFacts(faces, Identity, null);
+        Assert.True(facts!.AnyTakenNode);
+        Assert.False(facts.OnlyUnfilled);
+        Assert.False(facts.ShellMeasured);
+        var shifted = (double[])Identity.Clone();
+        shifted[9] = 18014398509481984d;
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, shifted, null));
+        faces[2] = Polygon(0);
+        faces[2].OuterVertices!.Reverse();
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, null));
+        faces[2] = Polygon(double.NaN);
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, null));
+        faces[2] = Polygon(4);
+        faces[2].OuterVertices!.Add([4, -0.0, 0]);
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, null));
+    }
+
+    private static GeoFace Polygon(double x) => new()
+    {
+        OuterVertices = [[x, 0, 0], [x + 1, 0, 0], [x, 1, 0]],
+    };
+
+    [Theory]
     [InlineData(false, -2000170, true)]
     [InlineData(false, -2000171, true)]
     [InlineData(false, -2000080, false)]

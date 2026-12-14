@@ -27,7 +27,7 @@ internal static partial class ElementBuilder
     /// nest (compose transforms up to 4 levels).
     /// </summary>
     private static void ExpandInstanceGeometry(Element elem, GRepData grep, ParsingState state,
-        GeometryDetail detail = GeometryDetail.Fine, DirectSymbol? directSymbol = null)
+        GeometryDetail detail = GeometryDetail.Fine, DirectSymbol? directSymbol = null, uint? deferFor = null)
     {
         if (grep.Instances.Count == 0) return;
         elem.Geometry ??= new GeometryData();
@@ -41,7 +41,32 @@ internal static partial class ElementBuilder
         {
             // A direct scene symbol has no children. Its edges and instance links
             // are not read by the transform, so the local face list is sufficient.
-            var placed = directSymbol?.Local is { Faces.Count: > 0 } local
+            var direct = directSymbol?.Local;
+            if (deferFor is uint owner && detail == GeometryDetail.Fine && state.PlacedFaces != null
+                && !state.KeepExportProvenance
+                && grep.Instances.Count == 1 && ownFaceCount == 0 && grep.FaceCount == 0
+                && !FinalizationReadsFaces(elem.CategoryId) && !BuildReadsFacesOfTheBlock(elem.CategoryId)
+                && instance.SymbolElemId > 0 && instance.Transform.Length >= 12
+                && state.GrepBlocks.PlacementOf((uint)instance.SymbolElemId) is { Instances.Count: 0 }
+                && state.GrepBlocks.TryGetCachedFinePlacement((uint)instance.SymbolElemId, instance.Transform,
+                    ScaledComponentFaceBudget, out var cached)
+                && cached is { Local: { Faces.Count: >= 3 } single, Box: null, Instances.Count: 0 })
+            {
+                // A second, transform-only placement is never added to three or more faces.
+                // Reuse this local symbol even if the checks require ordinary placement.
+                direct = single;
+                if (WholePlacementFacts(single.Faces, instance.Transform, grep.BoundingBox) is { } facts)
+                {
+                    var topology = TransformGeometry(single, instance.Transform, areaOnly: false,
+                        omitUnassignedNodes: true, corners: null, topologyOnly: true)!;
+                    AppendPlacedGeometry(elem.Geometry, topology, ref lastNode, instance.NodeOrder);
+                    elem.Geometry.ExactMappedInstances =
+                        [new GeoInstance { SymbolId = instance.SymbolElemId, Transform = state.Placements.Share(instance.Transform) }];
+                    LeavePlacedFacesToDemand(elem, owner, grep, state, transformOnly: true, known: facts);
+                    return;
+                }
+            }
+            var placed = direct is { Faces.Count: > 0 } local
                 ? TransformGeometry(local, instance.Transform, areaOnly: false, omitUnassignedNodes: true,
                     corners: state.ScratchPlacementCorners?.Get(local))
                 : BuildPlacedSymbolGeometry(
@@ -84,13 +109,17 @@ internal static partial class ElementBuilder
     /// <see cref="GeometryData.Faces"/> is read; the facts kept are what the readers on the way to a scene ask of the faces.
     /// Symbols clipped to the box of the element are drawn from these faces, so they stay, unless the element is never drawn
     /// (see <see cref="FacesAreNeverRead"/>): the same placements clip them the same when they are read.</summary>
-    private static void LeavePlacedFacesToDemand(Element elem, uint elemId, GRepData? grep, ParsingState state, bool transformOnly)
+    private static void LeavePlacedFacesToDemand(Element elem, uint elemId, GRepData? grep, ParsingState state,
+        bool transformOnly, GeometryData.FaceFacts? known = null)
     {
         if (state.PlacedFaces is not { } source
             || elem.Geometry is not { ExactMappedInstances.Count: > 0, PlacedSymbolBox: false } geometry
             || geometry.PlacedSymbolClipped && !FacesAreNeverRead(elem, elemId, state)
-            || geometry.FacesOnDemand != null || geometry.Faces is not { Count: > 0 } faces)
+            || geometry.FacesOnDemand != null || known == null && geometry.Faces.Count == 0)
+        {
+            if (known != null) throw new InvalidOperationException("Missing source for a deferred placement.");
             return;
+        }
 
         // what the two placements read: the block of the element and, through every nested instance, the blocks of the symbols
         var roots = new List<uint>(2);
@@ -112,7 +141,7 @@ internal static partial class ElementBuilder
                     if (instance.SymbolElemId > 0) Count((uint)instance.SymbolElemId);
             }
             foreach (uint root in roots) Count(root);
-            if (held > faces.Count) return;
+            if (held > geometry.Faces.Count) return;
         }
         foreach (uint root in roots) Keep(root, state.GrepBlocks, source.Blocks);
         static void Keep(uint owner, GRepBlockStore decoded, System.Collections.Concurrent.ConcurrentDictionary<uint, GRepBlockStore.Kept> kept)
@@ -126,7 +155,7 @@ internal static partial class ElementBuilder
         // Only curtain members need the shell during scene finalization. If the category
         // is resolved later, OfSingleClosedShell can measure the restored faces then.
         bool measureShell = state.KeepExportProvenance || IsCurtainMember(elem.CategoryId);
-        geometry.LeaveFacesToDemand(FactsOf(geometry, faces, measureShell),
+        geometry.LeaveFacesToDemand(known ?? FactsOf(geometry, geometry.Faces, measureShell),
             PlacedFacesOf(source, ownBlock: grep != null, elemId, elem.Id, transformOnly));
     }
 
@@ -314,6 +343,11 @@ internal static partial class ElementBuilder
         SetGeometryBoundsFromFaces(geometry);
         return geometry;
     }
+
+    private static (double X, double Y, double Z) PlacedPoint(double x, double y, double z, double[] t) =>
+        (t[9]  + x * t[0] + y * t[1] + z * t[2],
+         t[10] + x * t[3] + y * t[4] + z * t[5],
+         t[11] + x * t[6] + y * t[7] + z * t[8]);
 
     internal static double[] TransformGeometryPoint(double[] point, ReadOnlySpan<double> t) =>
     [
@@ -616,6 +650,73 @@ internal static partial class ElementBuilder
     // Nearly every solid holds a run of faces: a run is kept as its first index and its length, anything else as a list with no spare room.
     private static FaceIndexList Exact(List<int> list) => FaceIndexList.Compact(list);
 
+    // Placed faces are normally constructed, clipped, deduplicated and then dropped.
+    // Only defer the entire list if each outer ring survives untouched and the rings
+    // are all distinct in world coordinates. The same local corners can coincide
+    // after rounding the placement, even under an orthogonal transform.
+    internal static GeometryData.FaceFacts? WholePlacementFacts(List<GeoFace> faces, double[] t, double[]? bounds)
+    {
+        if (faces.Count < 3 || !IsRigidPlacement(t)) return null;
+        if (bounds != null && (bounds.Length != 6 || bounds.Any(value => !double.IsFinite(value))
+            || bounds[0] > bounds[3] || bounds[1] > bounds[4] || bounds[2] > bounds[5])) return null;
+
+        bool outside = false, bypass = false, faceOutside = false;
+        bool TryMap(double[] p, out (double X, double Y, double Z) mapped)
+        {
+            mapped = default;
+            if (p.Length < 2) return false;
+            mapped = PlacedPoint(p[0], p[1], p.Length > 2 ? p[2] : 0, t);
+            var (x, y, z) = mapped;
+            if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)) return false;
+            if (bounds != null && !InsidePlacement(x, y, z, bounds)) faceOutside = true;
+            return true;
+        }
+
+        var rings = new HashSet<(int Count, int Sum)>(Math.Min(faces.Count, 65536));
+        bool taken = false;
+        foreach (var face in faces)
+        {
+            faceOutside = false;
+            if (face.OuterVertices is not { Count: >= 3 } outer || face.GeometryNode == int.MinValue || face.Normal.Length < 3) return null;
+            if (face.ModelPattern is { } pattern && (pattern.Origin.Length < 2 || pattern.U.Length < 3 || pattern.V.Length < 3)) return null;
+            if (face.MeshArcs != null)
+                foreach (var arc in face.MeshArcs)
+                    if (arc.Centre.Length < 2 || arc.X.Length < 3 || arc.Y.Length < 3) return null;
+            if (!TryMap(outer[^1], out var previous)) return null;
+            int sum = 0;
+            foreach (var point in outer)
+            {
+                if (!TryMap(point, out var current) || current == previous) return null;
+                previous = current;
+                sum = unchecked(sum + HashCode.Combine(BitConverter.DoubleToInt64Bits(current.X),
+                    BitConverter.DoubleToInt64Bits(current.Y), BitConverter.DoubleToInt64Bits(current.Z)));
+            }
+            // Equal faces necessarily have the same unordered outer corners. A
+            // collision only sends this placement through the ordinary comparer.
+            if (!rings.Add((outer.Count, sum))) return null;
+            if (face.InnerVertices != null)
+                foreach (var hole in face.InnerVertices)
+                {
+                    // TransformGeometry drops short loops before deciding whether
+                    // a hole prevents the whole placement from being clipped.
+                    if (hole.Count < 3) return null;
+                    foreach (var point in hole)
+                        if (!TryMap(point, out _)) return null;
+                }
+            if (faceOutside)
+            {
+                outside = true;
+                // As in ClipGeometryToBounds, a face with a hole reaching outside
+                // the box prevents clipping for the entire symbol.
+                if (face.InnerVertices is { Count: > 0 }) bypass = true;
+            }
+            taken |= face.GeometryNode > 0;
+        }
+        if (outside && !bypass) return null;
+        // TransformGeometry does not copy GInfoFlags into a placed polygon.
+        return new(faces.Count, taken, false, null) { ShellMeasured = false };
+    }
+
     private sealed class ExactFaceComparer : IEqualityComparer<GeoFace>
     {
         internal static readonly ExactFaceComparer Instance = new();
@@ -790,16 +891,14 @@ internal static partial class ElementBuilder
         bool omitUnassignedNodes = false) => TransformGeometry(sym, t, areaOnly, omitUnassignedNodes, null);
 
     private static GeometryData? TransformGeometry(GeometryData sym, double[] t, bool areaOnly,
-        bool omitUnassignedNodes, PlacementCornerCache.Index? corners)
+        bool omitUnassignedNodes, PlacementCornerCache.Index? corners, bool topologyOnly = false)
     {
         if (t.Length < 12) return null;
-        double[] MapCoordinates(double x, double y, double z) =>
-            new[]
-            {
-                t[9]  + x * t[0] + y * t[1] + z * t[2],
-                t[10] + x * t[3] + y * t[4] + z * t[5],
-                t[11] + x * t[6] + y * t[7] + z * t[8],
-            };
+        double[] MapCoordinates(double x, double y, double z)
+        {
+            var mapped = PlacedPoint(x, y, z, t);
+            return [mapped.X, mapped.Y, mapped.Z];
+        }
         double[] Map(double[] p) => MapCoordinates(p[0], p[1], p.Length > 2 ? p[2] : 0);
         double[] MapAxis(double[] axis) =>
         [
@@ -819,7 +918,8 @@ internal static partial class ElementBuilder
         var solids = sym.BrepSolids;
         var sourceFaces = sym.Faces;
         var placedFaces = outGeo.Faces;
-        placedFaces.EnsureCapacity(sourceFaces.Count);
+        int facesToPlace = topologyOnly ? 0 : sourceFaces.Count;
+        placedFaces.EnsureCapacity(facesToPlace);
         var slots = corners?.Slots;
         var points = corners == null ? null : new double[corners.Count][];
         int nextCorner = 0;
@@ -832,7 +932,7 @@ internal static partial class ElementBuilder
             for (int previous = 0; previous < index; previous++) faceMap[previous] = previous + 1;
         }
 
-        for (int sourceFaceIndex = 0; sourceFaceIndex < sourceFaces.Count; sourceFaceIndex++)
+        for (int sourceFaceIndex = 0; sourceFaceIndex < facesToPlace; sourceFaceIndex++)
         {
             var f = sourceFaces[sourceFaceIndex];
             if (f.OuterVertices is not { Count: >= 3 } ov) { DropFace(sourceFaceIndex); continue; }
@@ -883,7 +983,7 @@ internal static partial class ElementBuilder
             });
             if (faceMap != null) faceMap[sourceFaceIndex] = placedFaces.Count;
         }
-        if (placedFaces.Count == 0) return null;
+        if (!topologyOnly && placedFaces.Count == 0) return null;
         // the Revit face meshes of the nodes are made in the frame of the symbol and placed
         // with the transform of the instance (a rotation or a mirror image; a scaled instance keeps
         // the polygons)
@@ -946,6 +1046,14 @@ internal static partial class ElementBuilder
         return outGeo;
     }
 
+    // A stored corner within this distance of a plane, in feet, is on the plane.
+    private const double OnPlane = 1e-9;
+
+    private static bool InsidePlacement(double x, double y, double z, double[] box) =>
+        x >= box[0] - OnPlane && x <= box[3] + OnPlane
+        && y >= box[1] - OnPlane && y <= box[4] + OnPlane
+        && z >= box[2] - OnPlane && z <= box[5] + OnPlane;
+
     /// <summary>
     /// Intersects placed symbol polygons with the owning GRep's serialized m_tightbBox. Embedded
     /// symbol overrides can shorten the type geometry; using the declared box prevents the
@@ -968,15 +1076,8 @@ internal static partial class ElementBuilder
             || bounds[0] > bounds[3] || bounds[1] > bounds[4] || bounds[2] > bounds[5])
             return source;
 
-        // The stored box and the stored corners of what lies on it differ in their last bits: a corner this close to a plane, in
-        // feet, is on it.
-        const double OnPlane = 1e-9;
-
-        static bool Inside(double[] point, double[] box)
-            => point.Length >= 3
-                && point[0] >= box[0] - OnPlane && point[0] <= box[3] + OnPlane
-                && point[1] >= box[1] - OnPlane && point[1] <= box[4] + OnPlane
-                && point[2] >= box[2] - OnPlane && point[2] <= box[5] + OnPlane;
+        static bool Inside(double[] point, double[] box) =>
+            point.Length >= 3 && InsidePlacement(point[0], point[1], point[2], box);
 
         foreach (var face in source.Faces)
         {
@@ -2073,7 +2174,7 @@ internal static partial class ElementBuilder
             // header outline (ApplyHeaderBoundingBoxes).
             elem.Geometry = OwnGeometry(elemId, grepDataForElem, state);
             elem.LightSourceGeometry = BuildLightSourceGeometry(grepDataForElem, state);
-            ExpandInstanceGeometry(elem, grepDataForElem, state);
+            ExpandInstanceGeometry(elem, grepDataForElem, state, deferFor: elemId);
             if (timing != null) timing.GeometryCount++;
         }
         if (timing != null) timing.GeometryPlacement += TableElementTiming.Advance(ref started);
