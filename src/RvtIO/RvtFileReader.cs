@@ -1181,7 +1181,8 @@ public partial class RvtFileReader
         var tableTiming = traceBuild && onElementBuilt != null ? new ElementBuilder.TableElementTiming() : null;
         long tableStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
         var tableEntries = state.ElemTable.Where(x => familyContent?.ContainsKey(x.Key) != true).OrderBy(x => x.Key).ToArray();
-        if (state.ReadSourceSceneGeometry && state.WideSchema != null && state.GrepBlocks.SceneMeshFactsOnly)
+        if (state.ReadSourceSceneGeometry && state.WideSchema != null
+            && (state.GrepBlocks.SceneMeshFactsOnly || (_options.ArchiveExportGeometry != null && state.PartitionScratch != null)))
         {
             var elements = BuildSourceSceneTable(tableEntries, state, tableTiming, element =>
             {

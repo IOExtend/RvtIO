@@ -1074,16 +1074,18 @@ public class ElementBuilderGeometryTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DirectScenePlacementsShareOnlyTheStoredSymbolPages(bool compact)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void DirectScenePlacementsShareOnlyTheStoredSymbolPages(bool compact, bool export)
     {
         using var scratch = new PlacementReadStream();
         var store = new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact);
         var state = new ParsingState
         {
             WideSchema = new FileSchema(new SchemaDocument()),
-            ReadSourceSceneGeometry = true, KeepExportProvenance = false,
+            ReadSourceSceneGeometry = true, KeepExportProvenance = export,
         };
         var source = MeasuredTriangleAt(0, volume: 5);
         source.IsOpenSurface = true;
@@ -1094,6 +1096,10 @@ public class ElementBuilderGeometryTests
         source.Faces[0].NodeOrder = 3;
         source.Faces[0].Vertices = [[0, 0, 0], [1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 0]];
         for (int i = 1; i < 600; i++) source.Faces.Add(TriangleAt(i).Faces[0]);
+        var loop = source.Faces[0].Vertices!;
+        List<List<double[]>> loops = [loop];
+        source.Faces[0] = source.Faces[0] with { FirstSourceLoop = loop, SourceLoops = loops };
+        source.Faces[^1] = source.Faces[^1] with { FirstSourceLoop = loop, SourceLoops = loops };
         source.Faces[^1].GeometryNode = -2;
         foreach (var face in source.Faces) face.GInfoFlags = 0;
         // A hole outside the box prevents the whole instance being clipped,
@@ -1109,7 +1115,8 @@ public class ElementBuilderGeometryTests
         long symbolBytes = 0;
         var elements = RvtFileReader.BuildSourceSceneTable([new(1, 0), new(2, 0), new(3, 0)], state, null, element =>
         {
-            store.Archive(element);
+            if (export) store.ArchiveForExport(element);
+            else store.Archive(element);
             if (element.Id == 3) symbolBytes = scratch.Length;
         });
 
@@ -1161,6 +1168,15 @@ public class ElementBuilderGeometryTests
         Assert.Equal(20, second[0].OuterVertices![0][0]);
         Assert.Equal(Enumerable.Range(20, 600).Select(i => (double)i), second.Select(f => f.OuterVertices![0][0]));
         Assert.Throws<ArgumentOutOfRangeException>(() => second[600]);
+        Assert.Null(first[0].SourceLoops);
+        if (export)
+        {
+            var symbol = elements[2].Geometry!.ReadFaces;
+            Assert.Same(loops, symbol[0].SourceLoops);
+            Assert.Same(loops, symbol[^1].SourceLoops);
+            Assert.Same(loop, symbol[0].FirstSourceLoop);
+            Assert.Same(loop, symbol[^1].FirstSourceLoop);
+        }
     }
 
     [Fact]
