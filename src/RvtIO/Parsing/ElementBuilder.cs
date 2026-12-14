@@ -694,7 +694,15 @@ internal static partial class ElementBuilder
             return true;
         }
 
-        var rings = new HashSet<(int Count, int Sum)>(Math.Min(faces.Count, 65536));
+        // Accumulate in 64 bits so large symbols rarely fall back on a 32-bit sum collision.
+        static ulong CornerHash((double X, double Y, double Z) point)
+        {
+            uint hash = unchecked((uint)HashCode.Combine(BitConverter.DoubleToInt64Bits(point.X),
+                BitConverter.DoubleToInt64Bits(point.Y), BitConverter.DoubleToInt64Bits(point.Z)));
+            return (ulong)hash * hash;
+        }
+
+        var rings = new HashSet<ulong>(Math.Min(faces.Count, 65536));
         bool taken = false;
         foreach (var face in faces)
         {
@@ -704,18 +712,19 @@ internal static partial class ElementBuilder
             if (face.MeshArcs != null)
                 foreach (var arc in face.MeshArcs)
                     if (arc.Centre.Length < 2 || arc.X.Length < 3 || arc.Y.Length < 3) return null;
-            if (!TryMap(outer[^1], out var previous)) return null;
-            int sum = 0;
-            foreach (var point in outer)
+            if (!TryMap(outer[0], out var first)) return null;
+            var previous = first;
+            ulong sum = unchecked((uint)outer.Count + CornerHash(first));
+            for (int i = 1; i < outer.Count; i++)
             {
-                if (!TryMap(point, out var current) || current == previous) return null;
+                if (!TryMap(outer[i], out var current) || current == previous) return null;
                 previous = current;
-                sum = unchecked(sum + HashCode.Combine(BitConverter.DoubleToInt64Bits(current.X),
-                    BitConverter.DoubleToInt64Bits(current.Y), BitConverter.DoubleToInt64Bits(current.Z)));
+                sum = unchecked(sum + CornerHash(current));
             }
+            if (previous == first) return null;
             // Equal faces necessarily have the same unordered outer corners. A
             // collision only sends this placement through the ordinary comparer.
-            if (!rings.Add((outer.Count, sum))) return null;
+            if (!rings.Add(sum)) return null;
             if (face.InnerVertices != null)
                 foreach (var hole in face.InnerVertices)
                 {

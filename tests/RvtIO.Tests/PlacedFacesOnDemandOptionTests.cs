@@ -242,6 +242,18 @@ public class PlacedFacesOnDemandOptionTests
         Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, null));
     }
 
+    [Fact]
+    public void WholePlacementChecksCyclicDuplicatesAndTheClosingEdge()
+    {
+        List<GeoFace> faces = [Polygon(0), Polygon(2), Polygon(4)];
+        faces[2].OuterVertices = [[1, 0, 0], [0, 1, 0], [0, 0, 0]];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, null));
+        faces[2].OuterVertices = [[1, 0, 0], [0, 1, 0], [0, 0, 0], [1, 0, 0]];
+        Assert.Null(ElementBuilder.WholePlacementFacts(faces, Identity, null));
+        faces[2].OuterVertices = [[1, 1, 0], [-1, 0, 0], [1, 0, 0]];
+        Assert.Equal(3, ElementBuilder.WholePlacementFacts(faces, Identity, null)!.Count);
+    }
+
     private static GeoFace Polygon(double x) => new()
     {
         OuterVertices = [[x, 0, 0], [x + 1, 0, 0], [x, 1, 0]],
