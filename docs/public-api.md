@@ -232,10 +232,11 @@ decodes for them.
 
 | Type | Use |
 |---|---|
-| `RvtWriter` | Inspects write capabilities (`InspectCapabilities`), writes lossless copies (`SaveAs`), and persists targeted stream and partition-record edits (`Rewrite`). For supported parameters in local Revit 2020–2027 files it provides single assignments (`SetParameter`, `SetFamilyParameter`) and atomic batches (`SetParameters`, `SetFamilyParameters`). See [writing and save-as](writing.md) for edit records, `long` IDs and supported clears. |
+| `RvtWriter` | Inspects write capabilities (`InspectCapabilities`), writes lossless copies (`SaveAs`), and persists targeted stream and partition-record edits (`Rewrite`). For supported parameters in local Revit 2020–2027 files it provides single assignments (`SetParameter`, `SetFamilyParameter`) and atomic batches (`SetParameters`, `SetFamilyParameters`). `SwapSharedParameters` gives shared parameters a new GUID, name and description (see [shared parameter swap](shared-parameter-swap.md)). See [writing and save-as](writing.md) for edit records, `long` IDs and supported clears. |
 | `RvtWriteCapabilities`, `RvtOperationSupport`, `RvtFileKind`, `RvtWriteOperation` | Capability classification by file kind (`Project`, `Family`), release (`2020` to `2027`), element ID width (`4` or `8` bytes), worksharing/cloud flags, and operation (`SaveAs`, `PagedStreamRewrite`, `PartitionRecordRewrite`). |
 | `RvtWriteRequest`, `RvtPagedStreamEdit`, `RvtPartitionRecordEdit`, `RvtWriteResult` | Edit specifications for `Formats/Latest`, `Global/*`, and `Partitions/<n>` records, and the verified write summary. |
 | `RvtParameterEdit`, `RvtFamilyParameterEdit` | One entry of a `SetParameters` batch: the element ID, parameter ID and value (`null` clears), or the family type name, parameter ID and value for `SetFamilyParameters`. |
+| `RvtSharedParameterSwap` | One entry of a `SwapSharedParameters` batch: the model's GUID, the new GUID, name and description, and the data type and category the parameter must already have. |
 | `RvtWriteRefusedException` | Thrown with a stable `Kind` code when a file state or edit request is outside the supported write scope. |
 
 ## Diagnostics

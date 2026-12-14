@@ -8,6 +8,14 @@ API between minor releases.
 
 ### Added
 
+- `rvtio swap-shared-parameters` and `RvtWriter.SwapSharedParameters` replace the GUID, name and description of shared
+  parameters a project, template or standalone family already holds, into a new file. The FOP row of the new GUID gives the
+  name and description, and its data type must equal the model's. The parameter element, the document's GUID table, the
+  parameter list of the project information or family metadata and the name copies bound to the parameter's element ID
+  (schedule headings, combined parameters, filter rules) are revised. Parameter values are never rewritten, and a heading
+  changed by hand keeps its text. A missing GUID, another data type, two parameters under one GUID, a name clash and a
+  GUID kept anywhere else are refused. See [shared parameter swap](docs/shared-parameter-swap.md). This was run
+  on the Revit 2022 sample projects, not opened in Revit.
 - The types of a family with a sweep of a circle whose end faces the file cuts coarser than its sides, or stores looking
   different ways (one into the solid, one out of it), can now be computed. The direction of each end face is read by itself from the
   faces of the saved type, and every type keeps it. Coarser end faces are compared with the file at their own cut, where the rows of

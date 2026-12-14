@@ -110,6 +110,15 @@ rvtio audit-shared-parameters project.rvt shared-parameters.txt --report shared-
 The command reads both inputs and lists missing definitions, metadata differences, incompatible types and collisions.
 See the [audit report format](docs/shared-parameter-audit.md).
 
+Replace the GUID, name and description of shared parameters a model already holds, writing a new file:
+
+```sh
+rvtio swap-shared-parameters project.rvt project-swapped.rvt shared-parameters.txt map.txt
+```
+
+Each map line names a GUID of the model and the GUID it gets; the name and description come from the shared parameter file.
+See [shared parameter swap](docs/shared-parameter-swap.md).
+
 Inspect file metadata or inventory a folder recursively without reading geometry or `Partitions`:
 
 ```sh
