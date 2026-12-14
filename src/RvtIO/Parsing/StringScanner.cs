@@ -101,8 +101,9 @@ internal static class StringScanner
     }
 
     // After the first valid name, only these strings can affect the Forge ID/caption passes.
-    internal static bool UsedForParameterCaption(string value) => value.StartsWith('&')
-        || (value.Length <= 80 && value.Contains(" - ")) || value.StartsWith("autodesk.parameter.");
+    internal static bool UsedForParameterCaption(ReadOnlySpan<char> value) => value.StartsWith("&", StringComparison.Ordinal)
+        || (value.Length <= 80 && value.Contains(" - ", StringComparison.Ordinal))
+        || value.StartsWith("autodesk.parameter.", StringComparison.CurrentCulture);
 
     internal sealed class ElementIdIndex
     {
@@ -274,16 +275,25 @@ internal static class StringScanner
             int hi2 = Math.Min(d.Length - 4, j + 100);
             // Nearby captions have overlapping ID windows. Only scan the newly entered offsets.
             while (nearbyIds.TryPeek(out var oldest) && oldest.Offset < lo2) nearbyIds.Dequeue();
+            // Every ID retained from the preceding window already has a first string.
+            // Only captions (or the full scan) need to revisit those IDs.
+            bool firstOnly = namesAndCaptionsOnly && !UsedForParameterCaption(candidate);
+            string? name = null;
             for (int i = Math.Max(lo2, lastIdOffset + 1); i <= hi2; i++)
             {
                 uint eid = BitConverter.ToUInt32(d[i..]);
-                if (eid != 0 && elemSet.Contains(eid)) nearbyIds.Enqueue((i, eid));
+                if (eid == 0 || !elemSet.Contains(eid)) continue;
+                nearbyIds.Enqueue((i, eid));
+                if (!firstOnly) continue;
+                ref var target = ref CollectionsMarshal.GetValueRefOrAddDefault(elemStrings, eid, out bool exists);
+                if (exists) continue;
+                name ??= new string(candidate);
+                target = new List<string>(4) { name };
             }
             lastIdOffset = hi2;
-            if (nearbyIds.Count == 0) continue;
+            if (firstOnly || nearbyIds.Count == 0) continue;
 
             string s = new(candidate);
-            bool firstOnly = namesAndCaptionsOnly && !UsedForParameterCaption(s);
             foreach (var (_, eid) in nearbyIds)
             {
                 ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(elemStrings, eid, out bool exists);
@@ -292,7 +302,6 @@ internal static class StringScanner
                     list = new List<string>(4) { s };
                     continue;
                 }
-                if (firstOnly) continue;
 
                 var items = list!;
                 if (items.Count > 12 && seenPerEid.TryGetValue(eid, out var seen))

@@ -2675,7 +2675,11 @@ internal static partial class ElementBuilder
     {
         foreach (var e in ElementsWithParameterEdits(info.Elements, state.ArchiveSceneParameters))
         {
-            if (!state.NativeParams.TryGetValue((uint)e.Id, out var np)) continue;
+            // Family instances, ducts and pipes can contribute even without a system field.
+            ushort curveClass = state.ElemClassIdx.GetValueOrDefault((uint)e.Id);
+            var required = curveClass is 1794 or 3148 or 3210
+                ? NativeParameterStore.Features.None : NativeParameterStore.Features.MepSystem;
+            if (!state.NativeParams.TryGetValueHaving((uint)e.Id, required, out var np)) continue;
             if (np.Fields.TryGetValue("3190:m_basicSystemType", out int basicType))
             {
                 if (Lookup.RevitSystemFamilyNames.SystemClassification(basicType) is { } kind && names?.Get(kind) is string text)
@@ -2696,7 +2700,6 @@ internal static partial class ElementBuilder
                 if (e.CategoryId == -2008037 || e.RootClassName == "RbsElectricalSystem") e.SerializedCircuitBaseEquipmentId = CircuitBaseEquipmentId(e.Id, np);
                 continue;
             }
-            if (!state.ElemClassIdx.TryGetValue((uint)e.Id, out var curveClass)) continue;
             if (curveClass == 1794)
             {
                 ApplyFamilyInstanceConnectors(e, np);
@@ -2796,9 +2799,11 @@ internal static partial class ElementBuilder
             e.SerializedConnectorGraph = null;
             e.SerializedConnectorSystems = null;
             e.SerializedConnectorModes = null;
-            e.SerializedCurveSystemTypeId = state.NativeParams.TryGetValue((uint)e.Id, out var curveParams)
-                && curveParams.Fields.TryGetValue("1219:m_idSystemType", out int storedSystemType) ? storedSystemType : null;
-            if (!state.NativeParams.TryGetValue((uint)e.Id, out var np) || !np.Fields.ContainsKey("771#0:m_nIndex")) continue;
+            e.SerializedCurveSystemTypeId = null;
+            if (!state.NativeParams.TryGetValueHaving((uint)e.Id, NativeParameterStore.Features.ConnectorGraph, out var np)) continue;
+            if (np.Fields.TryGetValue("1219:m_idSystemType", out int storedSystemType))
+                e.SerializedCurveSystemTypeId = storedSystemType;
+            if (!np.Fields.ContainsKey("771#0:m_nIndex")) continue;
             var connectors = new List<(int Index, int Direction, IReadOnlyList<(int Id, int Index, int Type)> Refs)>();
             // The system of a connector sits in the same calculation as its direction: the segment
             // calculation of a curve, the hvac or piping one of a family instance (not read when
@@ -4243,11 +4248,10 @@ internal static partial class ElementBuilder
                 Add(-1006210, "BUILDING_CURVE_GSTYLE", StorageType.ElementId, cgeom.GStyle);
             else if (hasStyle) Add(-1006210, "BUILDING_CURVE_GSTYLE", StorageType.ElementId, style);
             // NOTE: m_detail is NOT the is-detail flag - keep the constant.
-            state.NativeParams.TryGetValue((uint)e.Id, out var cnp2);
             Add(-1004011, "CURVE_IS_DETAIL", StorageType.Integer, 1);
-            if (cnp2 != null && cnp2.Fields.TryGetValue("m_showCenterMark", out int cm))
+            if (cnp != null && cnp.Fields.TryGetValue("m_showCenterMark", out int cm))
                 Add(-1007900, "ARC_CURVE_CNTR_MRK_VISIBLE", StorageType.Integer, cm);
-            if (cnp2 != null && cnp2.Fields.TryGetValue("m_sketchPlaneId", out int sp) && sp > 0)
+            if (cnp != null && cnp.Fields.TryGetValue("m_sketchPlaneId", out int sp) && sp > 0)
                 Add(-1001380, "SKETCH_PLANE_PARAM", StorageType.ElementId, sp);
             // Length: schema walk covers arcs; Location is line-only fallback.
             if (hasGeom && cgeom.Length > 1e-9)

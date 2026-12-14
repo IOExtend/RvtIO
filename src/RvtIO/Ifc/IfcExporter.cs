@@ -6085,8 +6085,10 @@ public partial class IfcExporter
         //, by product entity: a host object styles
         // every item with the material of the first layer of its type, any other product gives each
         var bodyStyles = new BodyStyleSources();
-        // The best material of each Geometry node of a geometry
-        //, read once.
+        var serializedMaterials = new Dictionary<Element, bool>(ReferenceEqualityComparer.Instance);
+        // The assignment pass and body styles use the same source pieces. Per-product
+        // substitutions (ramps, host layers and structural materials) stay outside this cache.
+        var pieceIdsByGeometry = new Dictionary<GeometryData, List<(int Material, int Style, int Node)>>(ReferenceEqualityComparer.Instance);
         var nodeMaterialsByGeometry = new Dictionary<GeometryData, IReadOnlyDictionary<int, int>>(ReferenceEqualityComparer.Instance);
         IReadOnlyDictionary<int, int> NodeMaterials(GeometryData geometry)
         {
@@ -6094,8 +6096,9 @@ public partial class IfcExporter
             {
                 bool IsMaterialElement(int id) => elemById.TryGetValue(id, out var m) && IsSerializedMaterial(m);
                 int StyleMaterial(int style) => info.GraphicsStyles?.GetValueOrDefault(style).Material ?? 0;
-                var byNode = PieceMaterials(geometry, IsMaterialElement, StyleMaterial)
-                    .Where(piece => piece.Node > 0).ToDictionary(piece => piece.Node, piece => piece.Material);
+                if (!pieceIdsByGeometry.TryGetValue(geometry, out var pieces))
+                    pieces = PieceMaterials(geometry, IsMaterialElement, StyleMaterial);
+                var byNode = pieces.Where(piece => piece.Node > 0).ToDictionary(piece => piece.Node, piece => piece.Material);
                 // a ghost node written as triangles has no polygon, so its material is that of its
                 // ghost record: the material of its faces, else that of its graphics style, else
                 // none
@@ -6297,7 +6300,6 @@ public partial class IfcExporter
         var directMaterialProducts = new Dictionary<string,
             (List<int> MaterialElementIds, List<int> ProductIds)>();
         var firstMaterialTypes = new HashSet<(int TypeId, int SymbolId, string IfcType, int SystemTypeId)>();
-        var pieceIdsBySource = new Dictionary<Element, List<(int Material, int Style, int Node)>>(ReferenceEqualityComparer.Instance);
         var typeOnlyMaterialProducts = new Dictionary<string, List<int>>();
         foreach (var (elementId, product) in exportedIfcElements)
         {
@@ -6362,8 +6364,9 @@ public partial class IfcExporter
                 bool ownBody = !ReferenceEquals(geometrySource, element) && UsesInstanceGeometry(element, geometrySource);
                 if (ownBody) geometrySource = element;
                 // Instances of one type share the symbol body: its solids are read once.
-                if (!pieceIdsBySource.TryGetValue(geometrySource, out var pieces))
-                    pieceIdsBySource[geometrySource] = pieces = PieceMaterials(geometrySource.Geometry!,
+                var sourceGeometry = geometrySource.Geometry!;
+                if (!pieceIdsByGeometry.TryGetValue(sourceGeometry, out var pieces))
+                    pieceIdsByGeometry[sourceGeometry] = pieces = PieceMaterials(sourceGeometry,
                         id => elemById.TryGetValue(id, out var m) && IsSerializedMaterial(m),
                         style => info.GraphicsStyles?.GetValueOrDefault(style).Material ?? 0);
                 // The parts of a ramp made of its solids are written in the order of its solids, whatever the Geometry nodes group:
@@ -6652,16 +6655,19 @@ public partial class IfcExporter
 
         // A material decoded from its shading payload (Element.HasShadingAppearance); colors read
         // from other stored fields do not make a referenced material an authored assignment.
-        bool IsSerializedMaterial(Element candidate) =>
-            candidate.CategoryId == -2000700
-            && (candidate.HasShadingAppearance
-                && candidate.ReadParameters.Any(parameter =>
-                    parameter.DefinitionName == "MATERIAL_PARAM_COLOR"
-                    && parameter.Value is int)
-                && candidate.ReadParameters.Any(parameter =>
-                    parameter.DefinitionName == "MATERIAL_PARAM_SHININESS"
-                    && parameter.Value is int)
-                || CurrentProfile && candidate.SerializedMaterialName is { Length: > 0 });
+        bool IsSerializedMaterial(Element candidate)
+        {
+            if (candidate.CategoryId != -2000700) return false;
+            if (serializedMaterials.TryGetValue(candidate, out bool known)) return known;
+            bool authored = CurrentProfile && candidate.SerializedMaterialName is { Length: > 0 };
+            if (!authored && candidate.HasShadingAppearance)
+            {
+                var parameters = candidate.ReadParameters;
+                authored = parameters.Any(p => p.DefinitionName == "MATERIAL_PARAM_COLOR" && p.Value is int)
+                    && parameters.Any(p => p.DefinitionName == "MATERIAL_PARAM_SHININESS" && p.Value is int);
+            }
+            return serializedMaterials[candidate] = authored;
+        }
 
         // Other pairs keep the earlier rule: the CurveDriver references are the join graph and the
         // connection position follows from the two serialized location curves.

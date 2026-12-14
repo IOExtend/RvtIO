@@ -787,6 +787,43 @@ public class ReaderScanTests
     }
 
     [Fact]
+    public void NameOnlyScanKeepsFirstStringsAndCaptionsAcrossOverlappingWindows()
+    {
+        byte[] chunk = new byte[2_400];
+        chunk.AsSpan().Fill(0xFF);
+        WriteId(51, 70_001); // inclusive lower bound for the first name
+        WriteId(750, 70_002); // inclusive upper bound
+        WriteId(755, 70_003);
+        WriteId(760, 70_002);
+        WriteName(650, "First name");
+        WriteName(690, "Second name");
+        WriteName(820, "&Caption");
+        WriteName(850, "&Caption");
+        WriteName(900, "Length - Width");
+        WriteId(1_500, 70_003);
+        WriteId(1_504, 70_004);
+        WriteName(2_000, "Distant name");
+        WriteName(2_050, "&Last");
+        var strings = new Dictionary<uint, List<string>>();
+
+        StringScanner.ScanChunk(chunk, [70_001, 70_002, 70_003, 70_004], strings, namesAndCaptionsOnly: true);
+
+        Assert.Equal(new uint[] { 70_001, 70_002, 70_003, 70_004 }, strings.Keys);
+        Assert.Equal(["First name"], strings[70_001]);
+        Assert.Equal(["First name", "&Caption", "Length - Width"], strings[70_002]);
+        Assert.Equal(["Second name", "&Caption", "Length - Width", "&Last"], strings[70_003]);
+        Assert.Equal(["Distant name", "&Last"], strings[70_004]);
+
+        void WriteId(int offset, uint id) => BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(offset), id);
+
+        void WriteName(int offset, string value)
+        {
+            WriteId(offset, (uint)value.Length);
+            System.Text.Encoding.Unicode.GetBytes(value, chunk.AsSpan(offset + 4));
+        }
+    }
+
+    [Fact]
     public void NearbyNameWindowsKeepExactBoundariesAndStringOrder()
     {
         byte[] chunk = new byte[2_400];

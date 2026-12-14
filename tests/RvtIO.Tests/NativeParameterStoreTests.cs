@@ -7,6 +7,52 @@ namespace RvtIO.Tests;
 
 public class NativeParameterStoreTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SystemAndConnectorPassesKeepIndependentFieldsAndClearReplacedConnections(bool archived)
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState { NativeParams = new(archived ? new PartitionChunks.Backing(scratch) : null) };
+        var system = new Element { Id = 1 };
+        var zone = new Element { Id = 2 };
+        var space = new Element { Id = 3 };
+        var curve = new Element { Id = 4 };
+        var fitting = new Element { Id = 5 };
+        var info = new RevitFileInfo { Elements = [system, zone, space, curve, fitting] };
+        var store = state.NativeParams;
+        store[1] = new() { StringFields = { ["3170:m_strName"] = "Supply" } };
+        store[2] = new() { Fields = { ["4215:m_bDefault"] = 0 } };
+        store[3] = new() { Fields = { ["3471:m_zoneElementId"] = 2 } };
+        store[4] = new() { Fields = { ["1219:m_idSystemType"] = 9 } };
+        state.ElemClassIdx[5] = 1794;
+        store[5] = new() { Fields = { ["771#0:m_nIndex"] = 7, ["771#0:m_mode"] = 1, ["2381#0:m_eDirection"] = 2 } };
+
+        ElementBuilder.ApplyMepSystemParams(info, state, null);
+        ElementBuilder.ApplyConnectorGraph(info, state);
+
+        Assert.Equal(("Supply", 0), system.SerializedMepSystem);
+        Assert.False(zone.SerializedZoneIsDefault);
+        Assert.Equal(2, space.SerializedSpaceZoneId);
+        Assert.Equal(9, curve.SerializedCurveSystemTypeId);
+        Assert.Null(curve.SerializedConnectorGraph);
+        Assert.Equal(2, Assert.Single(fitting.SerializedMepConnectors!).Direction);
+        Assert.Equal(7, Assert.Single(fitting.SerializedConnectorGraph!).Index);
+        Assert.Equal(1, Assert.Single(fitting.SerializedConnectorModes!));
+        Assert.Single(fitting.SerializedConnectorSystems!);
+
+        store[4] = new() { Fields = { ["3190:m_basicSystemType"] = 1 } };
+        store[5] = new();
+        Assert.True(store.TryGetValueHaving(4, NativeParameterStore.Features.MepSystem, out _));
+        Assert.Equal(!archived, store.TryGetValueHaving(4, NativeParameterStore.Features.ConnectorGraph, out _));
+        Assert.Equal(!archived, store.TryGetValueHaving(5, NativeParameterStore.Features.MepSystem, out _));
+        ElementBuilder.ApplyConnectorGraph(info, state);
+        Assert.Null(curve.SerializedCurveSystemTypeId);
+        Assert.Null(fitting.SerializedConnectorGraph);
+        Assert.Null(fitting.SerializedConnectorSystems);
+        Assert.Null(fitting.SerializedConnectorModes);
+    }
+
     [Fact]
     public void ArchivedCompactFieldsReuseTheLayoutAndRestoreIndependentValues()
     {

@@ -328,7 +328,9 @@ public partial class RvtFileReader
             ElemRecOwningElementIds = elemRecOwners,
             R22View = r22View,
             ReadSourceSceneGeometry = _options.ReadSourceSceneGeometry && !r22View,
-            CollectPrintGraphics = !_options.SceneOnly,
+            // The scratch IFC export needs every geometry detail level and export provenance,
+            // but no drawing views. This lets the record scan collect block data in the same pass.
+            CollectPrintGraphics = !_options.SceneOnly && _options.ArchiveExportGeometry == null,
             StaleCopiesRemoved = staleCopiesRemoved,
             FramedPartitions = readFrames,
             IncrementRoutedPartitions = LocalPartitionRoutes(routing.Current, ids),

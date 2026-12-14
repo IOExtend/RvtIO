@@ -54,6 +54,8 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         Halftone = 1 << 14,
         FamilyMember = 1 << 15,
         PlanTag = 1 << 16,
+        MepSystem = 1 << 17,
+        ConnectorGraph = 1 << 18,
     }
 
     private readonly record struct Entry(NativeParams? Resident, PartitionChunks.Chunk? Stored,
@@ -75,7 +77,11 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         if (value.ViewFilters is { Count: > 0 }) features |= Features.ViewFilters;
         if (value.ParameterFilter != null) features |= Features.ParameterFilter;
         if (value.CapturedDoubleFields?.ContainsKey("3934:m_headLocation@0") == true) features |= Features.PlanTag;
+        if (value.CapturedStringFields?.ContainsKey("3170:m_strName") == true) features |= Features.MepSystem;
         if (fields.Count == 0) return features;
+        if (fields.ContainsKey("3190:m_basicSystemType") || fields.ContainsKey("4215:m_bDefault")
+            || fields.ContainsKey("3471:m_zoneElementId")) features |= Features.MepSystem;
+        if (fields.ContainsKey("1219:m_idSystemType") || fields.ContainsKey("771#0:m_nIndex")) features |= Features.ConnectorGraph;
         if (fields.ContainsKey("1990:m_attrId")) features |= Features.PlanTag;
         if (fields.ContainsKey("3702:m_stairsLinkElementId")) features |= Features.StairPath;
         if (fields.ContainsKey("693:m_roomColorScheme")) features |= Features.RoomColorScheme;
@@ -142,9 +148,14 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
                 yield return defining;
     }
 
-    public bool TryGetValue(uint id, [NotNullWhen(true)] out NativeParams? value)
+    public bool TryGetValue(uint id, [NotNullWhen(true)] out NativeParams? value) =>
+        TryGetValueHaving(id, Features.None, out value);
+
+    // As with Having, resident records can still change and must be tested by the caller.
+    internal bool TryGetValueHaving(uint id, Features required, [NotNullWhen(true)] out NativeParams? value)
     {
-        value = entries.TryGetValue(id, out var entry) ? Read(entry) : null;
+        value = entries.TryGetValue(id, out var entry) && (backing == null || (entry.Features & required) == required)
+            ? Read(entry) : null;
         return value != null;
     }
 

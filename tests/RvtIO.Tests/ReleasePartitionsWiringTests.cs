@@ -1,4 +1,5 @@
 using System.Text;
+using RvtIO.Parsing;
 using Xunit;
 using static RvtIO.Tests.SchemaStreamEditorTests;
 
@@ -12,27 +13,34 @@ public class ReleasePartitionsWiringTests
     private const int GridChainId = 30, GridTypeId = 31, WallTypeId = 40, NamedId = 41;
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void WhatTheReaderTakesFromThePartitionsReachesTheModel(bool releasePartitions, bool useScratch)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public void WhatTheReaderTakesFromThePartitionsReachesTheModel(bool releasePartitions, bool useScratch, bool archiveExport)
     {
         string path = TestFiles.Scratch($"release-partitions-wiring-{System.Guid.NewGuid():N}.rvt");
         try
         {
             WriteModel(path);
 
+            using var archive = new MemoryStream();
             int? wallFunction = null;
             int? chunkCount = null;
             var reader = new RvtFileReader(new RvtReaderOptions
             {
                 ReleasePartitions = releasePartitions,
                 CreatePartitionScratch = useScratch ? () => new MemoryStream() : null,
+                ReadSourceSceneGeometry = archiveExport,
+                ArchiveExportGeometry = archiveExport ? new GeometryFaceStore(new PartitionChunks.Backing(archive)).ArchiveForExport : null,
             })
             {
                 CaptureScratchExportFacts = state =>
                 {
+                    Assert.Equal(!archiveExport, state.CollectPrintGraphics);
+                    Assert.True(state.KeepExportProvenance);
+                    Assert.False(state.GrepBlocks.SceneMeshFactsOnly);
                     if (state.WallTypeFunctions.TryGetValue(WallTypeId, out int function)) wallFunction = function;
                     chunkCount = state.Chunks.Count;
                 },
