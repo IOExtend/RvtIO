@@ -312,7 +312,7 @@ internal static class FamilyTypeProgram
                 json.WriteEndArray();
                 // [[variables], element]
                 json.WriteStartArray("stays");
-                foreach (var stay in written.Stays)
+                foreach (var stay in written.Stays.Where(stay => !stay.Verified))
                 {
                     json.WriteStartArray();
                     json.WriteStartArray();

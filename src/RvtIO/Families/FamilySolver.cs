@@ -210,7 +210,7 @@ internal static class FamilySolver
                 .Select(end => (long)end.SourceElementId)).ToList();
         if (broken.Count > 0) return Refused("inconsistent", broken);
         // A group no element of a checked kind holds may not move: where it goes would depend on which element Revit holds.
-        if (!structureOnly && model.Stays.FirstOrDefault(stay => stay.Variables.Any(variable =>
+        if (!structureOnly && model.Stays.FirstOrDefault(stay => !stay.Verified && stay.Variables.Any(variable =>
                 !(Math.Abs(positions[variable] - model.Variables[variable].Stored) <= Tolerance))) is { } moved)
             return Refused("unverified-anchor", [moved.ElementId]);
         return new(positions, null);

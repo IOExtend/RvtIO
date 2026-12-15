@@ -23,6 +23,14 @@ API between minor releases.
   whose material parameter holds no material (-1) is also checked against the stored faces by the material its graphics
   style gives, which Revit draws them with; before, such a form was refused unless its stored faces had no material of
   their own. No type of our sample families changed shape or gained a switch.
+- A group of related positions that no level, pinned plane, centre or origin plane or host holds is now held, where the file
+  stores it, by its oldest element when that is a reference plane or a straight line of a sketch of its own that holds no form,
+  and a type may move the rest of the group instead of being refused (`unverified-anchor`). In the types of the families it
+  was compared with, Revit 2022 kept such planes and such a line (one its API calls a model line) where they were and moved
+  the other positions of the group exactly as the solver does; the extents of the solids of a family whose types move such a
+  group agree. A reference line is not told from a model line in the file and was not compared. The oldest element of any
+  other kind, a face splitter's line, a group of the profile family of a sweep (solved at the numbers of the host), an unlocked
+  alignment, an array and a plane a slanted dimension is measured on still refuse as before. The page computes the same.
 
 ### Changed
 

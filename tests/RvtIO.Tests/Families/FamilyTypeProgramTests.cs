@@ -51,7 +51,8 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyModel),
         "ArcEnds Combinations Equations Extrusions FaceMaterialParameters HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]
-    [InlineData(typeof(FamilyStay), "ElementId Variables")]
+    // A verified stay refuses no type, so the page is told of the others only.
+    [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
     [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingSteps Steps Turn VisibilityParameterId")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
@@ -678,6 +679,16 @@ public class FamilyTypeProgramTests
         var codes = AssertSame(Prepared(SyntheticSweep.Built(loose)), Angled(Math.PI / 4), Angled(Math.PI / 3));
 
         Assert.Equal(["", "unverified-anchor"], codes);
+    }
+
+    // A group held by its oldest element of a verified kind is moved by a type that changes its width, here with a model line
+    // holding the right side: the page is told no stay for it, as C# refuses none.
+    [SkippableFact]
+    public void AGroupHeldByAModelLineMovesAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(SyntheticFamily.HeldByModelLine())), [(Width, 3), (Height, 2)], [(Width, 4), (Height, 2)]);
+
+        Assert.Equal(["", ""], codes);
     }
 
     [SkippableFact]

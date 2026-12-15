@@ -120,8 +120,9 @@ internal static class FamilyModelBuilder
         // The arcs of any turn neither end of which the sketch holds at its angle (see KeepShapes).
         private readonly List<(FamilySketchLine Line, int Axis)> _looseArcs = [];
 
-        // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it.
-        private readonly List<(List<int> Nodes, int Oldest)> _stays = [];
+        // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it. A group whose
+        // oldest is of a kind Revit was seen to hold it (Verified) stays where it is stored all the same but refuses no type.
+        private readonly List<(List<int> Nodes, int Oldest, bool Verified)> _stays = [];
         // Those of the profiles of loaded families, laid into the model (see Lay); the sweep holds each.
         private readonly List<FamilyStay> _laidStays = [];
         private readonly Dictionary<int, FamilyHeldPlane> _heldPlanes = [];
@@ -346,7 +347,7 @@ internal static class FamilyModelBuilder
             {
                 _nodes[Root(node)].Anchored = true;
                 var members = array.Groups.Select(group => Root(origins[_arrayGroups[group].Instance.Id][axis])).ToList();
-                if (!_stays.Any(stay => stay.Oldest == array.Id && stay.Nodes.SequenceEqual(members))) _stays.Add((members, array.Id));
+                if (!_stays.Any(stay => stay.Oldest == array.Id && stay.Nodes.SequenceEqual(members))) _stays.Add((members, array.Id, false));
             }
             var model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
             // Only a model that would not be determined keeps the shapes of its loose arcs: whatever the relations place
@@ -677,7 +678,9 @@ internal static class FamilyModelBuilder
                     _profileFormulas.Add(new(sweep.Id, calculated, loaded.Parameters, loaded.Values, given, detail));
                 }
             }
-            var solved = FamilySolver.Solve(model, loaded.Values);
+            // The numbers of the host move the profile where nothing was compared with Revit, so every stay of it refuses, as
+            // the stays laid into the host below do.
+            var solved = FamilySolver.Solve(model with { Stays = [.. model.Stays.Select(stay => stay with { Verified = false })] }, loaded.Values);
             if (solved.Positions is not { } positions) throw Failed(solved.Refusal!);
             if (FamilyContourChecks.Check(model, positions, loaded.Values) is { } broken) throw Failed(broken);
             // Only the arcs of a profile are carried round an arc.
@@ -1284,7 +1287,7 @@ internal static class FamilyModelBuilder
                 var point = points[index];
                 // Where the plane is, the point is, and it stays there: the plane it is on may not move in a type.
                 int datum = Resolve(reference, across, dimension.Id);
-                if (!plane.Stays) _stays.Add((new List<int> { datum }, plane.ElementId));
+                if (!plane.Stays) _stays.Add((new List<int> { datum }, plane.ElementId, false));
                 return Add(Enumerable.Range(0, 3).Sum(axis => direction[axis] * point[axis]), anchored: true);
             }
             if (!_lines.TryGetValue(reference.ElementId, out var line) || reference is not { GeometryTag: 0, SubTag: -1 or 0 or 1 }
@@ -2671,7 +2674,7 @@ internal static class FamilyModelBuilder
                 // side, so what it holds is not known: both sides stay where they are, and a type that moves one is refused.
                 if (dimension.IsAlignment && dimension.SegmentFlags[i] == FamilyRules.UnlockedSegmentFlag)
                 {
-                    _stays.Add(([nodes[i], nodes[i + 1]], dimension.Id));
+                    _stays.Add(([nodes[i], nodes[i + 1]], dimension.Id, false));
                     continue;
                 }
                 (int, int)[] length = [(nodes[i + 1], 1), (nodes[i], -1)];
@@ -2740,7 +2743,8 @@ internal static class FamilyModelBuilder
         // A group of related coordinates without a level or a pinned plane is held by its oldest element, when that is a
         // centre or origin plane or a host. A host face a saved length placed holds its group as well, but takes that from
         // no such element: what moves one against the other is not computed. Any other group stays where it is stored, held by
-        // its oldest element, in the types that leave it so (see FamilyStay).
+        // its oldest element, in the types that leave it so; a type that moves it is refused unless that element is of a kind
+        // Revit was seen to hold it (see FamilyStay).
         private void Anchor(IEnumerable<int> shown)
         {
             // A loose element counts among the elements of the plane a left-out dimension places it on: older than what holds
@@ -2795,11 +2799,20 @@ internal static class FamilyModelBuilder
                     if (mixed.Terms.Select(term => Find(Root(term.Node))).Distinct().Where(key => !Settled(key)).ToList() is [var open])
                         changed |= settled.Add(open);
             }
+            // Revit held the oldest element of such a group where the file stores it, when that was an ordinary reference plane or a
+            // straight line of a sketch of its own that holds no form (the Revit API called the one compared a model line; the file
+            // does not tell it from a reference line, and none was compared), in every type of the families it was compared with,
+            // and moved the rest of the group. Any other oldest element, a face splitter's line among them, is not established to
+            // hold it.
+            var profiles = FormSketches();
+            bool Verified(int oldest) => _planes.ContainsKey(oldest)
+                || _lines.TryGetValue(oldest, out var line) && line.IsStraight && line.SketchId > 0 && !profiles.Contains(line.SketchId)
+                    && !_splitters.ContainsValue(line.Id);
             foreach (var (group, oldest) in held.Where(stay => !settled.Contains(Find(stay.Nodes[0]))))
             {
                 foreach (int node in group.Where(node => _nodes[node].Elements.Contains(oldest)))
                     _nodes[node].Anchored = true;
-                _stays.Add(([.. group], oldest));
+                _stays.Add(([.. group], oldest, Verified(oldest)));
             }
             // The host stays where it is.
             foreach (int node in hostFaces) _nodes[node].Anchored = true;
@@ -3008,8 +3021,8 @@ internal static class FamilyModelBuilder
                 UnseenSweeps = [.. sweeps.Where(form => !IsDrawn(form.ElementId))],
                 ArcEnds = [.. _arcEnds.Select(end => new FamilyArcEnd(Variable(end.U), Variable(end.V), Variable(end.CentreU),
                     Variable(end.CentreV), Variable(end.Radius), end.Angle, end.Source))],
-                Stays = [.. _stays.Select(stay => new FamilyStay([.. stay.Nodes.Concat(Shaping(stay.Nodes)).Select(Variable).Distinct().Order()],
-                    stay.Oldest)), .. _laidStays],
+                Stays = [.. _stays.Select(stay => new FamilyStay(
+                    [.. stay.Nodes.Concat(Shaping(stay.Nodes)).Select(Variable).Distinct().Order()], stay.Oldest, stay.Verified)), .. _laidStays],
                 HeldPlanes = [.. _heldPlanes.Values.OrderBy(plane => plane.ElementId).Select(plane => plane with
                 {
                     Offsets = [.. _equations.Select((equation, index) => (equation, index))
