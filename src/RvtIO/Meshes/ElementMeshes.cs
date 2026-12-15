@@ -284,22 +284,8 @@ public static class ElementMeshes
         RvtFamilyTypeMeshes Refused(string code, long id) => new(null, new(code, id.ToString(CultureInfo.InvariantCulture)));
         if ((prepared.MovedPlane(values) ?? movedText ?? prepared.UnstoredCount(values) ?? prepared.UnmadeTurn(values)) is { } untaken)
             return new(null, untaken);
-        foreach (long visibility in model.Extrusions.Select(extrusion => extrusion.VisibilityParameterId)
-            .Concat(model.Revolutions.Select(revolution => revolution.VisibilityParameterId))
-            .Concat(model.Sweeps.Select(sweep => sweep.VisibilityParameterId))
-            .Concat(model.Placements.Select(placement => placement.VisibilityParameterId)).OfType<long>())
-            if (!values.ContainsKey(visibility)) return Refused("underdetermined", visibility);
-        var shown = model with
-        {
-            Extrusions = [.. model.Extrusions.Where(extrusion => IsShown(extrusion.VisibilityParameterId, values))],
-            Revolutions = [.. model.Revolutions.Where(revolution => IsShown(revolution.VisibilityParameterId, values))
-                .Select(revolution => revolution.TurnedBy(values).Turned!)],
-            Sweeps = [.. model.Sweeps.Where(sweep => IsShown(sweep.VisibilityParameterId, values))],
-        };
-        foreach (long finish in shown.Extrusions.Select(extrusion => extrusion.MaterialParameterId)
-            .Concat(shown.Revolutions.Select(revolution => revolution.MaterialParameterId))
-            .Concat(shown.Sweeps.Select(sweep => sweep.MaterialParameterId)).OfType<long>())
-            if (!values.ContainsKey(finish)) return Refused("underdetermined", finish);
+        var (shown, unshown) = ShownModel(model, values);
+        if (shown == null) return new(null, unshown);
         var solution = FamilySolver.Solve(shown, values);
         if (solution.Positions is not { } positions) return new(null, solution.Refusal);
         if (FamilyContourChecks.Check(shown, positions, values) is { } degenerate) return new(null, degenerate);
@@ -360,10 +346,12 @@ public static class ElementMeshes
                 foreach (var (elementId, key, face) in FamilyNested.Faces(placed, placement, facetsPerTurn))
                 {
                     if (!instance.Stored.TryGetValue((elementId, key), out var held)) return Refused("degenerate-geometry", id);
-                    // The style of a face of the instance is that of the stored face it is computed for.
-                    face.RenderStyleId = held.RenderStyleId;
+                    // The style of a face of the instance is that of the stored face it is computed for, unless a parameter of
+                    // the loaded family gives its material.
+                    long? chosenBy = instance.FinishOf(elementId, key);
+                    face.RenderStyleId = chosenBy is long parameter ? (int)placed.Values[parameter] : held.RenderStyleId;
                     face.GeometryStyle = held.GeometryStyle;
-                    face.NestedRenderStyleId = held.NestedRenderStyleId;
+                    face.NestedRenderStyleId = chosenBy == null ? held.NestedRenderStyleId : null;
                     nestedFaces.Add(face);
                 }
                 var (nestedMeshes, nestedFailed) = Triangulate(nestedFaces, materialOf);
@@ -605,6 +593,13 @@ public static class ElementMeshes
         RenderStyleId = finish, GeometryStyle = face.GeometryStyle, NestedRenderStyleId = face.NestedRenderStyleId,
     };
 
+    /// <summary>A face of an instance whose material the host gives: <paramref name="material"/>, and where that is null or no
+    /// material, none of its own, not even that of the symbol face, which holds what the saved type gives.</summary>
+    internal static GeoFace Given(GeoFace face, int? material) => new([0, 0, 0], [0, 0, 1])
+    {
+        RenderStyleId = material, GeometryStyle = face.GeometryStyle,
+    };
+
     /// <summary>The parameter that gives each element of <paramref name="drawn"/> its material, for the parameters that the types
     /// store differently. Null where one of them is not known to be what gives all the faces of an element their material: the
     /// element is neither drawn nor a member of combinations that take the same parameter, the family has paint, the faces of the
@@ -702,7 +697,7 @@ public static class ElementMeshes
             // A type whose profile formulas are refused is refused as one whose text moves a held plane is: by C#, not by a page.
             MovedTexts = model.ProfileFormulas.Count == 0 ? texts
                 : [.. profile.Refusals.Select((refusal, index) => texts.ElementAtOrDefault(index) ?? refusal)],
-            ProfileValues = model.ProfileFormulas.Count == 0 ? [] : profile.Values,
+            ComputedValues = model.ProfileFormulas.Count == 0 ? [] : profile.Values,
         };
         return model.Placements.Count == 0 ? preparation : PrepareInstances(document, family, types, preparation, storedFaces);
     }
@@ -740,7 +735,7 @@ public static class ElementMeshes
             if (!shapes.TryGetValue(familyId, out var shape)) shapes[familyId] = shape = FamilyNested.Prepare(data, document.RawData);
             var held = storedFaces.GetValueOrDefault(placement.ElementId);
             var (state, refusal) = shape.Shape == null ? (null, shape.Refusal)
-                : Computed(shape.Shape, placement, records, saved, positions, held);
+                : Computed(shape.Shape, placement, records, saved, positions, held, face => MaterialOf(document, face));
             if (state != null) computed[placement.ElementId] = state;
             else if (held != null && FamilyNested.Carry(data, document.RawData, placement, records, types, positions, held, refusal!)
                          is { } kept) carried[placement.ElementId] = kept;
@@ -751,30 +746,50 @@ public static class ElementMeshes
                     new Dictionary<long, double?> { [shows] = saved.TryGetValue(shows, out double hides) ? hides : null }, refusal!);
             else return No(refusal!);
         }
-        return prepared with { Nested = computed, Carried = carried };
+        // What the loaded families place of the planes held as saved is calculated for each type.
+        return FamilyHeldPlaces.Calculate(prepared with { Nested = computed, Carried = carried }, family, types);
     }
 
     /// <summary>An instance computed from its loaded family, once the instance at the saved type is the faces the file stores for
     /// it (<paramref name="held"/>): each face the loaded family gives, placed, is one of those and no stored face is left. The
     /// stored face that each face of the loaded family is gives the style of that face in every type.</summary>
     private static (NestedPlacementState? State, RvtFamilyRefusal? Refusal) Computed(NestedShape shape, FamilyPlacement placement,
-        FamilyRecords records, IReadOnlyDictionary<long, double> saved, IReadOnlyList<double> positions, IReadOnlyList<GeoFace>? held)
+        FamilyRecords records, IReadOnlyDictionary<long, double> saved, IReadOnlyList<double> positions, IReadOnlyList<GeoFace>? held,
+        Func<GeoFace, int> materialOf)
     {
         (NestedPlacementState?, RvtFamilyRefusal?) Mismatch() => (null, new("saved-state-mismatch", $"element {placement.ElementId}"));
         var (solution, refusal) = FamilyNested.Solve(shape, placement, records, saved, positions);
         if (solution == null) return (null, refusal);
         if (held == null) return Mismatch();
+        // The faces the loaded family builds are one for one those the host holds; else, when the loaded family is solved as it is
+        // saved, those its document stores are.
+        if ((BuiltFaces(solution, placement, held) ?? FamilyNested.SavedFaces(solution, placement, held)) is not { } stored)
+            return Mismatch();
+        // A face that takes its material from a parameter is drawn in the one the saved type gives it.
+        var state = new NestedPlacementState(shape, stored) { Given = FamilyNested.GivenByHost(shape, placement, records) };
+        foreach (var ((element, key), face) in stored)
+            if (state.FinishOf(element, key) is long parameter
+                && materialOf(face) != materialOf(Given(face, (int)solution.Values[parameter])))
+                return Mismatch();
+        return (state, null);
+    }
+
+    /// <summary>The face of <paramref name="held"/> that each face the loaded family builds is, placed; null when they are not one
+    /// for one.</summary>
+    private static Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? BuiltFaces(NestedSolution solution,
+        FamilyPlacement placement, IReadOnlyList<GeoFace> held)
+    {
         var left = held.ToList();
         var stored = new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>();
         foreach (var (elementId, key, face) in FamilyNested.Faces(solution, placement))
         {
             int found = left.FindIndex(candidate => FamilySavedState.SameShape(face, candidate));
-            if (found < 0) return Mismatch();
+            if (found < 0) return null;
             // The flat faces of one curved side share a key: the first gives the style.
             stored.TryAdd((elementId, key), left[found]);
             left.RemoveAt(found);
         }
-        return left.Count > 0 ? Mismatch() : (new(shape, stored), null);
+        return left.Count > 0 ? null : stored;
     }
 
     private static (Element Element, GeometryData? Body) Held(Element element) =>
@@ -804,11 +819,11 @@ public static class ElementMeshes
     }
 
     /// <summary>The numbers of the type <paramref name="index"/> that a prepared family computes it from: its own
-    /// (<see cref="ValuesOf"/>) and the lengths the formulas of loaded profile families give it (<see cref="FamilyProfileValues"/>).</summary>
+    /// (<see cref="ValuesOf"/>) and those calculated for it (<see cref="FamilyPreparation.ComputedValues"/>).</summary>
     internal static Dictionary<long, double> ValuesIn(FamilyPreparation prepared, RvtFamilyTypes types, int index)
     {
         var values = ValuesOf(types.Types[index]);
-        if (prepared.ProfileValues.ElementAtOrDefault(index) is { } calculated)
+        if (prepared.ComputedValues.ElementAtOrDefault(index) is { } calculated)
             foreach (var (id, length) in calculated) values[id] = length;
         return values;
     }
@@ -833,9 +848,40 @@ public static class ElementMeshes
     internal static bool IsShown(FamilyPlacement placement, IReadOnlyDictionary<long, double> values) =>
         IsShown(placement.VisibilityParameterId, values) && placement.Array?.Shows(values) != false;
 
+    /// <summary>The model of what the values of a type show: the forms they do not hide, each revolution turned to the angles they
+    /// give; or why one cannot be taken: a visibility or material parameter without a value, or a turn that cannot be made.</summary>
+    internal static (FamilyModel? Shown, RvtFamilyRefusal? Refusal) ShownModel(FamilyModel model, IReadOnlyDictionary<long, double> values)
+    {
+        static (FamilyModel?, RvtFamilyRefusal?) Missing(long parameter) =>
+            (null, new("underdetermined", parameter.ToString(CultureInfo.InvariantCulture)));
+        foreach (long visibility in model.Extrusions.Select(extrusion => extrusion.VisibilityParameterId)
+            .Concat(model.Revolutions.Select(revolution => revolution.VisibilityParameterId))
+            .Concat(model.Sweeps.Select(sweep => sweep.VisibilityParameterId))
+            .Concat(model.Placements.Select(placement => placement.VisibilityParameterId)).OfType<long>())
+            if (!values.ContainsKey(visibility)) return Missing(visibility);
+        var revolutions = new List<FamilyRevolution>();
+        foreach (var revolution in model.Revolutions.Where(revolution => IsShown(revolution.VisibilityParameterId, values)))
+        {
+            var (turned, untaken) = revolution.TurnedBy(values);
+            if (turned == null) return (null, untaken);
+            revolutions.Add(turned);
+        }
+        var shown = model with
+        {
+            Extrusions = [.. model.Extrusions.Where(extrusion => IsShown(extrusion.VisibilityParameterId, values))],
+            Revolutions = revolutions,
+            Sweeps = [.. model.Sweeps.Where(sweep => IsShown(sweep.VisibilityParameterId, values))],
+        };
+        foreach (long finish in shown.Extrusions.Select(extrusion => extrusion.MaterialParameterId)
+            .Concat(shown.Revolutions.Select(revolution => revolution.MaterialParameterId))
+            .Concat(shown.Sweeps.Select(sweep => sweep.MaterialParameterId)).OfType<long>())
+            if (!values.ContainsKey(finish)) return Missing(finish);
+        return (shown, null);
+    }
+
     /// <summary>The material of each face in a type: that of the parameter that gives it, unless the face is painted, else
     /// the stored one.</summary>
-    private static Func<FamilyExtrusion, FamilyFaceKey, int> MaterialIn(IReadOnlyDictionary<long, double> values) =>
+    internal static Func<FamilyExtrusion, FamilyFaceKey, int> MaterialIn(IReadOnlyDictionary<long, double> values) =>
         (extrusion, key) => extrusion.MaterialParameterId is not long parameter ? extrusion.Materials.GetValueOrDefault(key)
             : extrusion.Paint != null && extrusion.Paint.TryGetValue(key, out int paint) ? paint
             : values.TryGetValue(parameter, out double material) ? (int)material : 0;
@@ -1103,8 +1149,8 @@ public static class ElementMeshes
         if (face.OuterVertices is not { Count: >= 3 } outer) return false;
         var rings = new List<List<double[]>> { outer };
         if (face.InnerVertices != null) rings.AddRange(face.InnerVertices.Where(ring => ring is { Count: >= 3 }));
-        foreach (var ring in rings)
-            foreach (var point in ring)
+        foreach (var ring in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rings))
+            foreach (var point in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ring))
                 if (point.Length < 3 || !double.IsFinite(point[0]) || !double.IsFinite(point[1]) || !double.IsFinite(point[2]))
                     return false;
 
@@ -1169,8 +1215,8 @@ public static class ElementMeshes
         if (triangles.Count > 0)
         {
             int first = target.VertexCount;
-            foreach (var ring in rings)
-                foreach (var point in ring)
+            foreach (var ring in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rings))
+                foreach (var point in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ring))
                     // The normal of a curved surface at the point, turned to the side of the face; at a point with none, that of the face.
                     if (surface?.NormalAt(point) is { } own)
                     {
@@ -1178,7 +1224,7 @@ public static class ElementMeshes
                         target.AddVertex(point, side * own[0], side * own[1], side * own[2]);
                     }
                     else target.AddVertex(point, nx, ny, nz);
-            foreach (var (a, b, c) in triangles)
+            foreach (var (a, b, c) in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(triangles))
             {
                 var (pa, pb, pc) = (points[a], points[b], points[c]);
                 double cross = (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);

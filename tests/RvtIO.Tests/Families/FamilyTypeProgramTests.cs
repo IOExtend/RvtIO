@@ -40,14 +40,15 @@ public class FamilyTypeProgramTests
     [Theory]
     // The saved values tell a type that moves a plane of an instance or the profile of a sweep (FamilyHeldPlane); C# writes that
     // refusal for each type, as it does for a type that gives another text to one of them (MovedTexts).
-    [InlineData(typeof(FamilyPreparation), "Carried Elements Faces Model MovedTexts Nested ProfileValues Refusal SavedValues")]
+    [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces Model MovedTexts Nested Refusal SavedValues")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
     [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Material Why")]
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
     // instances and the profiles of sweeps held as saved are checked in C#, which writes the refusal of each type that moves one;
-    // the formulas of loaded profile families are calculated in C#, which gives each type the lengths they give it (ProfileValues).
+    // the formulas of loaded profile families are calculated in C#, which gives each type the lengths they give it (ComputedValues). Where the planes of a model are (Places) is read in C#
+    // only, for the model of a loaded family (FamilyHeldPlaces).
     [InlineData(typeof(FamilyModel),
-        "ArcEnds Combinations Equations Extrusions HeldPlanes Placements ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
+        "ArcEnds Combinations Equations Extrusions HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]
     [InlineData(typeof(FamilyStay), "ElementId Variables")]
     [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingSteps Steps Turn VisibilityParameterId")]
@@ -71,9 +72,10 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyArrayPlace), "ArrayId CountParameterId Index LastHeld Stored")]
     [InlineData(typeof(FamilyFaceKey), "Kind Loop Segment")]
     [InlineData(typeof(FamilyFaceKind), "EndCap Side StartCap")]
-    [InlineData(typeof(NestedPlacementState), "Shape Stored")]
+    // Given says which materials the host gives: the program writes the parameter of only those faces.
+    [InlineData(typeof(NestedPlacementState), "Given Shape Stored")]
     // Link, formulas and type values of a loaded family are read in C# only.
-    [InlineData(typeof(NestedShape), "Formulas Link Model TypeValues")]
+    [InlineData(typeof(NestedShape), "Formulas Link Matched Model Stored TypeValues")]
     public void TheModelHasNoMemberThePageWasNotToldOf(Type type, string members)
     {
         var found = (type.IsEnum ? Enum.GetNames(type) : type
@@ -1164,6 +1166,36 @@ public class FamilyTypeProgramTests
 
         Assert.Equal(1, Compare([expected], Run(before.ToJsonString()), "synthetic", prepared));
         Assert.Contains(expected.Elements!, element => element.ElementId == 80 && element.Meshes.Count > 0);
+    }
+
+    // A loaded family of revolutions or sweeps, shown and given its material by parameters, is computed by the page too.
+    [SkippableFact]
+    public void ALoadedFamilyOfRevolutionsOrSweepsIsComputedAsInCSharp()
+    {
+        const int Steel = 31;
+        var cylinder = FamilyNestedFormTests.Host(FamilyNestedFormTests.Cylinder(visibility: true, material: true),
+            FamilyNestedFormTests.Type(1), FamilyNestedFormTests.Type(2, shows: 0), FamilyNestedFormTests.Type(2, finish: Steel),
+            FamilyNestedFormTests.Type(2));
+        var sweep = FamilyNestedFormTests.Host(FamilyNestedFormTests.Sweep(),
+            FamilyNestedFormTests.Type(2), FamilyNestedFormTests.Type(3));
+
+        // A plane of an instance that the loaded family places: C# gives the page where each type has it, and refuses the last.
+        var aligned = FamilyNestedFormTests.AlignedHost(turned: true, numbered: true, FamilyNestedFormTests.Type(3),
+            FamilyNestedFormTests.Type(5), FamilyNestedFormTests.Type(3, width: 5), FamilyNestedFormTests.Type(0));
+
+        // The material of the symbol of an instance gives way to that of each type, to none where a type gives none.
+        var ofSymbol = FamilyNestedFormTests.OfSymbol(FamilyNestedFormTests.Host(FamilyNestedFormTests.Cylinder(material: true),
+            FamilyNestedFormTests.Type(1), FamilyNestedFormTests.Type(1, finish: Steel), FamilyNestedFormTests.Type(1, finish: -1)));
+
+        foreach (var (document, types, computed) in new[] { (cylinder, 4, 4), (sweep, 2, 2), (aligned, 4, 3), (ofSymbol, 3, 3) })
+        {
+            var indexes = Enumerable.Range(0, types).ToList();
+            var expected = indexes.Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToList();
+            var program = ElementMeshes.BuildFamilyTypeProgram(document, indexes, Scale);
+            Assert.True(program.Data != null, program.Refusal?.Detail);
+
+            Assert.Equal(computed, Compare(expected, Run(program.Data!), "synthetic", new FamilyPreparation(null, null, [], null)));
+        }
     }
 
     // An imported drawing is hundreds of thousands of triangles: a page holds them compressed.

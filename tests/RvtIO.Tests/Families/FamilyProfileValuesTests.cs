@@ -141,7 +141,7 @@ public class FamilyProfileValuesTests
     {
         var model = Model();
         var types = new RvtFamilyTypes(0, [Deep(0.2), Deep(0.4)]);
-        var prepared = new FamilyPreparation(model, null, [], null) { ProfileValues = FamilyProfileValues.Of(model, types).Values };
+        var prepared = new FamilyPreparation(model, null, [], null) { ComputedValues = FamilyProfileValues.Of(model, types).Values };
 
         var values = ElementMeshes.ValuesIn(prepared, types, 1);
 

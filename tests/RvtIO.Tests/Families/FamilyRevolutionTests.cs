@@ -811,6 +811,73 @@ public class FamilyRevolutionTests
         Assert.Equal(["inconsistent", "inconsistent", "inconsistent"], codes);
     }
 
+    // Where locked alignments hold the centre on planes that something else places, the arc goes with them in the shape it is
+    // drawn, as Revit 2022 moved it in every type of a family exported from it.
+    [Fact]
+    public void AnArcWithUnheldEndsMovesWithThePlanesItsCentreIsAlignedTo()
+    {
+        var model = Model(Centred(placed: true));
+
+        Assert.Equal(Turned(RoundedSide(3, 4, 0.5, 5)), Volume(Faces(model, Solved(model, 3, 4))), 1e-9);
+    }
+
+    // Planes that only the arc would place could stay as well, the arc taking another shape: which Revit does is not known.
+    [Fact]
+    public void AnArcDoesNotMoveThePlanesThatNothingElsePlaces()
+    {
+        var model = Model(Centred(placed: false));
+
+        var refusal = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Radius] = 3, [Height] = 4, [TopRadius] = 0.5 }).Refusal;
+
+        Assert.Equal("inconsistent", refusal?.Code);
+    }
+
+    // The top of the side hangs from the plane 5 and from the end of the arc: where nothing else places that plane, the arc
+    // would, though Revit could as well leave it and change the arc.
+    [Fact]
+    public void AnArcDoesNotCarryAPlaneThatNothingElsePlaces()
+    {
+        var records = Centred(placed: true);
+        var model = Model(records with
+        {
+            Dimensions =
+            [
+                .. records.Dimensions.Where(dimension => dimension.Id is not (21 or 23)),
+                SyntheticFamily.Linear(23, 2, 8, [(4, 0, -1), (8, 0, -1)], [0], [Height], [1.5]),
+            ],
+        });
+
+        var refusal = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Radius] = 2, [Height] = 2.5, [TopRadius] = 0.5 }).Refusal;
+
+        Assert.Equal("inconsistent", refusal?.Code);
+    }
+
+    // The planes 7 and 8 are where the centre of the arc is drawn, a half foot off the side and the top: placed there by a
+    // locked length each, or by nothing.
+    private static FamilyRecords Centred(bool placed)
+    {
+        var rounded = SyntheticRevolution.Rounded(heldEnds: 0);
+        return rounded with
+        {
+            Planes = [.. rounded.Planes, new(7, "RefPlane", 12, [1.5, 0, 0], [1, 0, 0]), new(8, "RefPlane", 12, [0, 0, 1.5], [0, 0, 1])],
+            Dimensions =
+            [
+                .. rounded.Dimensions,
+                .. placed
+                    ? new[]
+                    {
+                        SyntheticFamily.Linear(22, 0, 12, [(7, 0, -1), (2, 0, -1)], [1], [-1], [0.5]),
+                        SyntheticFamily.Linear(23, 2, 12, [(8, 0, -1), (5, 0, -1)], [1], [-1], [0.5]),
+                    }
+                    : [],
+                SyntheticFamily.Alignment(37, 0, (7, 0, -1), (43, 1, -1)), SyntheticFamily.Alignment(38, 2, (8, 0, -1), (43, 1, -1)),
+            ],
+            RadialDimensions = [],
+        };
+    }
+
     // The side of a ball of the radius R about the origin: the half of its circle, a quarter cut into five pieces.
     private static (double R, double Z)[] BallSide(double radius) =>
     [
