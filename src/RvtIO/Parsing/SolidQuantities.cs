@@ -150,25 +150,44 @@ internal static class SolidQuantities
     private static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
     /// <summary>Numbers the points of a shell, one number per position within <see cref="VertexTolerance"/>.</summary>
+    /// <remarks>A point is matched against the known points of its own tolerance cell and the 26 around it. Among several
+    /// matches it takes the one in the first cell in (x, y, z) order from (-1, -1, -1), and in that cell the one numbered
+    /// first. The points are stored in blocks of 2 x 2 x 2 tolerance cells, so a point looks in 8 blocks rather than 27 cells.</remarks>
     private sealed class VertexIndex
     {
-        private readonly FastMap<LongTriple, List<(double[] Point, int Id)>> _cells = new();
+        private readonly FastMap<LongTriple, List<Entry>> _blocks = new();
         private int _count;
+
+        private readonly record struct Entry(double[] Point, int Id, long Cx, long Cy, long Cz);
 
         public int Id(double[] point)
         {
             long cx = (long)Math.Floor(point[0] / VertexTolerance), cy = (long)Math.Floor(point[1] / VertexTolerance), cz = (long)Math.Floor(point[2] / VertexTolerance);
-            for (long dx = -1; dx <= 1; dx++)
-                for (long dy = -1; dy <= 1; dy++)
-                    for (long dz = -1; dz <= 1; dz++)
-                        if (_cells.TryGetValue(new LongTriple(cx + dx, cy + dy, cz + dz), out var known))
-                            foreach (var (other, id) in CollectionsMarshal.AsSpan(known))
-                                if (Math.Abs(other[0] - point[0]) <= VertexTolerance && Math.Abs(other[1] - point[1]) <= VertexTolerance
-                                    && Math.Abs(other[2] - point[2]) <= VertexTolerance)
-                                    return id;
-            ref var cell = ref _cells.GetValueRefOrAddDefault(new LongTriple(cx, cy, cz), out _);
-            cell ??= new();
-            cell.Add((point, _count));
+            int best = -1;
+            long bestX = 0, bestY = 0, bestZ = 0;
+            // The cells cx - 1 .. cx + 1 lie in two blocks: (cx - 1) >> 1 and the next.
+            long x0 = (cx - 1) >> 1, y0 = (cy - 1) >> 1, z0 = (cz - 1) >> 1;
+            for (long bx = x0; bx <= x0 + 1; bx++)
+                for (long by = y0; by <= y0 + 1; by++)
+                    for (long bz = z0; bz <= z0 + 1; bz++)
+                    {
+                        if (!_blocks.TryGetValue(new LongTriple(bx, by, bz), out var known)) continue;
+                        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(known))
+                        {
+                            long ox = entry.Cx - cx, oy = entry.Cy - cy, oz = entry.Cz - cz;
+                            if (ox is < -1 or > 1 || oy is < -1 or > 1 || oz is < -1 or > 1) continue;
+                            var other = entry.Point;
+                            if (!(Math.Abs(other[0] - point[0]) <= VertexTolerance && Math.Abs(other[1] - point[1]) <= VertexTolerance
+                                && Math.Abs(other[2] - point[2]) <= VertexTolerance)) continue;
+                            if (best >= 0 && !(ox < bestX || ox == bestX && (oy < bestY || oy == bestY
+                                    && (oz < bestZ || oz == bestZ && entry.Id < best)))) continue;
+                            (best, bestX, bestY, bestZ) = (entry.Id, ox, oy, oz);
+                        }
+                    }
+            if (best >= 0) return best;
+            ref var block = ref _blocks.GetValueRefOrAddDefault(new LongTriple(cx >> 1, cy >> 1, cz >> 1), out _);
+            block ??= new();
+            block.Add(new Entry(point, _count, cx, cy, cz));
             return _count++;
         }
     }
