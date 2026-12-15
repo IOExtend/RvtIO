@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 
 namespace RvtIO.Parsing;
@@ -256,15 +257,35 @@ internal static class RecordRouting
                 chunkStart = chunkEnd;
                 continue;
             }
-            byte[] chunk = chunks[i];
-            // The ranges of the chunk are walked twice, for the length that stays and for the copy: no buffer in between.
-            byte[]? kept = null;
-            int written = 0;
-            for (int pass = 0; pass < 2; pass++)
+            if (stored?.Store is { } backing && stored.Reference(i) is { Memory: null } source
+                && PartitionChunks.Backing.IsCacheable(source.Length))
+            {
+                // Survivors only move towards the start. Compact a private copy in one pass
+                // so the framing and the scratch cache still see the original bytes.
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(source.Length);
+                try
+                {
+                    backing.ReadSlice(source, 0, buffer.AsSpan(0, source.Length));
+                    int length = CopyKept(buffer, buffer);
+                    result.AddBorrowed(buffer.AsSpan(0, length));
+                }
+                finally { ArrayPool<byte>.Shared.Return(buffer); }
+            }
+            else
+            {
+                // Count first when the input is shared or too large to borrow a buffer.
+                byte[] chunk = chunks[i];
+                byte[] kept = new byte[CopyKept(chunk, null)];
+                CopyKept(chunk, kept);
+                result.Add(kept);
+            }
+            chunkStart = chunkEnd;
+
+            int CopyKept(byte[] chunk, byte[]? kept)
             {
                 int at = next;
                 long position = chunkStart;
-                written = 0;
+                int written = 0;
                 while (at < ranges.Count && ranges[at].Start < chunkEnd)
                 {
                     var (start, length) = ranges[at];
@@ -274,17 +295,15 @@ internal static class RecordRouting
                     if (start + length <= chunkEnd) at++; else break; // a range that continues into the next chunk stays current
                 }
                 if (position < chunkEnd) Keep(position, chunkEnd);
-                if (pass == 0) kept = new byte[written];
-                else next = at;
-            }
-            result.Add(kept!);
-            chunkStart = chunkEnd;
+                if (kept != null) next = at;
+                return written;
 
-            void Keep(long from, long to)
-            {
-                int count = (int)(to - from);
-                if (kept != null) Array.Copy(chunk, (int)(from - chunkStart), kept, written, count);
-                written += count;
+                void Keep(long from, long to)
+                {
+                    int count = (int)(to - from);
+                    if (kept != null) Array.Copy(chunk, (int)(from - chunkStart), kept, written, count);
+                    written += count;
+                }
             }
         }
         return result;

@@ -342,6 +342,63 @@ public class RecordRoutingTests
         Assert.Null(RecordRouting.Prune(chunks, [10, 10, 10, 9], [(2, 3)]));
     }
 
+    [Fact]
+    public void PrunePartition_CompactsScratchWithoutChangingOriginalSegments()
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        chunks.Add([0, 1, 2, 3, 4, 5, 6, 7]);
+        chunks.Add([8, 9, 10]);
+        chunks.Add([11, 12, 13, 14, 15]);
+        chunks.Add([16, 17]);
+        chunks.Add([18, 19]);
+        byte[] original = chunks[0]; // Also keep a cached copy alive across the overlapping move.
+
+        var pruned = RecordRouting.PrunePartition(chunks, [8, 3, 5, 2, 2], [(1, 1), (7, 5), (14, 2), (16, 2)]);
+
+        Assert.NotNull(pruned);
+        Assert.Same(chunks.Store, pruned.Store);
+        Assert.Equal(5, pruned.Count);
+        Assert.Equal(new byte[] { 0, 2, 3, 4, 5, 6 }, pruned[0]);
+        Assert.Empty(pruned[1]);
+        Assert.Equal(new byte[] { 12, 13 }, pruned[2]);
+        Assert.Empty(pruned[3]);
+        Assert.Same(chunks.Reference(4), pruned.Reference(4));
+        Assert.Equal(28, scratch.Length);
+        Assert.Equal(new byte[] { 0, 1, 2, 3, 4, 5, 6, 7 }, original);
+        Assert.Equal(Enumerable.Range(0, 20).Select(i => (byte)i), chunks.SelectMany(c => c));
+    }
+
+    [Fact]
+    public void PrunePartition_UsesResidentBytesEvenWhenThePartitionHasScratch()
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        chunks.Add([1, 2, 3]);
+        byte[] resident = [4, 5, 6];
+        chunks.Add(new PartitionChunks.Chunk(resident.Length, resident, 0));
+
+        var pruned = RecordRouting.PrunePartition(chunks, [3, 3], [(2, 2)]);
+
+        Assert.NotNull(pruned);
+        Assert.Equal(new byte[] { 1, 2 }, pruned[0]);
+        Assert.Equal(new byte[] { 5, 6 }, pruned[1]);
+        Assert.Equal(new byte[] { 4, 5, 6 }, resident);
+    }
+
+    [Fact]
+    public void PrunePartition_ChecksLengthsBeforeReadingAndPropagatesScratchFailures()
+    {
+        using var scratch = new MemoryStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        chunks.Add([1, 2, 3]);
+        scratch.SetLength(1);
+
+        Assert.Null(RecordRouting.PrunePartition(chunks, [2], [(1, 1)]));
+        Assert.Throws<PartitionChunks.StorageFailure>(() => RecordRouting.PrunePartition(chunks, [3], [(1, 1)]));
+        Assert.Equal(1, scratch.Length);
+    }
+
     /// <summary>After the pruning the framing reads every record that stays from the pruned chunks, at the offset it has there:
     /// a record behind removed ones, one that runs from a chunk into the next, a record of a family document, and a record
     /// behind a chunk that was removed whole.</summary>
