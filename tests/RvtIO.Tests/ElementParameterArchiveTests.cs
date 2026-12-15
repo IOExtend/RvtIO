@@ -303,6 +303,193 @@ public class ElementParameterArchiveTests
     }
 
     [Fact]
+    public void NativeMetadataLeavesArchivedParametersUnread()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        var element = new Element { Id = 10, Parameters = [new() { Id = 20, Value = "Keep" }] };
+        var native = state.NativeParams[10] = new TfBlockDeserializer.NativeParams();
+        native.Fields["3471:m_bIsLocationless"] = 1;
+        native.Fields["1286:m_idRoom"] = 71;
+        archive.Archive(element);
+        var stored = element.ReadParameters;
+        int writes = scratch.Writes;
+
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [element] }, state,
+            deferZeroElementIds: true, sceneOnly: true);
+
+        Assert.True(element.SerializedRoomIsLocationless);
+        Assert.Equal(71, element.SerializedRoomId);
+        Assert.Same(stored, element.ReadParameters);
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(writes, scratch.Writes);
+        Assert.Equal("Keep", Assert.Single(element.ReadParameters).Value);
+
+        element.Parameters[0].Value = "Edited";
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [element] }, state,
+            deferZeroElementIds: true, sceneOnly: true);
+        Assert.IsAssignableFrom<Element.IArchivedParameters>(element.ReadParameters);
+        Assert.Equal("Edited", Assert.Single(element.ReadParameters).Value);
+    }
+
+    [Fact]
+    public void NativeParameterIndexesBelongToTheCurrentElementAfterMetadataOnlyRecords()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        const int phase = -1012100, named = 100001;
+        var first = new Element
+        {
+            Id = 1, Parameters =
+            [
+                new() { Id = phase, StorageType = StorageType.ElementId, Value = 28 },
+                new() { Id = named, StorageType = StorageType.Integer, Value = 8 },
+            ],
+        };
+        var metadata = new Element { Id = 2, Parameters = [new() { Id = 41, Value = 17 }] };
+        var absent = new Element { Id = 3, Parameters = [new() { Id = 42, Value = 19 }] };
+        var unset = new Element { Id = 4, Parameters = [new() { Id = phase, StorageType = StorageType.ElementId }] };
+        var duplicate = new Element
+        {
+            Id = 5, Parameters =
+            [
+                new() { Id = named, StorageType = StorageType.Double, Value = 2.25 },
+                new() { Id = named, StorageType = StorageType.Integer, Value = 4 },
+            ],
+        };
+        var info = new RevitFileInfo { Elements = [first, metadata, absent, unset, duplicate] };
+        foreach (var e in info.Elements)
+        {
+            archive.Archive(e);
+            state.NativeParams[(uint)e.Id] = new TfBlockDeserializer.NativeParams();
+        }
+        state.NativeParams[1].Ints.Add((101, 1));
+        state.NativeParams[2].Fields["1286:m_idRoom"] = 71;
+        state.NativeParams[3].Fields["37:m_createdPhaseId"] = -1;
+        state.NativeParams[4].Fields["37:m_createdPhaseId"] = -1;
+        state.NativeParams[5].NamedParams.Add(new(named, null, 3.125, 0, 0, false, false));
+
+        ElementBuilder.ApplyNativeParams(info, state, deferZeroElementIds: true, sceneOnly: true);
+
+        Assert.Equal(28, first.ReadParameters[0].Value);
+        Assert.Equal(8, first.ReadParameters[1].Value);
+        Assert.Equal(17, Assert.Single(metadata.ReadParameters).Value);
+        Assert.Equal(42, Assert.Single(absent.ReadParameters).Id);
+        var updated = Assert.Single(unset.ReadParameters);
+        Assert.Equal(-1, updated.Value);
+        Assert.True(updated.FromNativeFields);
+        Assert.True(updated.HasNoRevitValue);
+        Assert.Equal(new object?[] { 3.125, 4 }, duplicate.ReadParameters.Select(p => p.Value));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EnrichmentWritesFamilyPlaceholdersAndDefaultsTogether(bool existing)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        const int id = 100001;
+        state.FamilyParamMaps[20] = new() { [1] = id, [2] = id };
+        state.ForgeParamDefs[id] = ("autodesk.spec.bool", "Switch");
+        state.ForgeParamSpecs["autodesk.spec.bool"] = "autodesk.spec.bool";
+        var instance = new Element
+        {
+            Id = 10, CategoryId = -2000014, TypeId = 20,
+            Parameters = [new() { Id = -20, StorageType = StorageType.Integer, Value = 1 }],
+        };
+        if (existing) instance.Parameters.Add(new() { Id = id, StorageType = StorageType.Integer, Value = 7 });
+        var byId = new Dictionary<int, Element> { [10] = instance, [20] = new() { Id = 20 } };
+        archive.Archive(instance);
+        int writes = scratch.Writes;
+
+        ElementBuilder.ApplyFamilyParameterRules(new RevitFileInfo { Elements = [instance] }, state, byId,
+            enrichTypeLevels: true);
+
+        Assert.Equal(1, scratch.Reads);
+        Assert.Equal(writes + 1, scratch.Writes);
+        var parameters = Assert.IsAssignableFrom<Element.IArchivedParameters>(instance.ReadParameters);
+        var field = Assert.Single(parameters, p => p.Id == id);
+        Assert.Equal("Switch", field.DefinitionName);
+        if (existing) Assert.Equal(7, parameters[1].Value);
+        else Assert.Equal(id, parameters[^1].Id);
+        Assert.Contains(parameters, p => p.Id == -1001205);
+    }
+
+    [Fact]
+    public void CommonTypeDefaultsKeepWarmReadsAndWorksetTailsInOrder()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        const int description = -1010103, cost = -1001205;
+        // Occupy the template slot with a different value before encoding the first defaults.
+        archive.Archive(new Element { Parameters = [new() { Id = description, StorageType = StorageType.String, Value = "Stored" }] });
+        foreach (var (existing, workset) in new[] { (0, false), (cost, false), (description, true), (0, true), (0, false) })
+        {
+            var resident = Make();
+            var stored = Make();
+            var info = new RevitFileInfo { Elements = [stored] };
+            archive.Archive(stored);
+            if (workset)
+            {
+                resident.Parameters.Add(ElementBuilder.WorksetParameter(7));
+                Assert.True(stored.TryAppendArchivedWorkset(7));
+            }
+            ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [resident] }, new ParsingState(), new());
+            int previous = stored.ReadParameters.ToArray().Length;
+            int writes = scratch.Writes;
+            ElementBuilder.EnrichTypeLevelBips(info, state, new());
+            if (!workset) Assert.Equal(writes, scratch.Writes);
+            var list = Assert.IsAssignableFrom<Element.IArchivedParameters>(stored.ReadParameters);
+            Assert.True(list.Count > previous);
+            Assert.Equal(resident.ReadParameters.Select(Fields), list.Select(Fields));
+            var positions = new Dictionary<int, int>();
+            Assert.True(list.TryIndexBuiltIns(positions));
+            foreach (var (id, index) in positions) Assert.Equal(id, list[index].Id);
+            Assert.Equal(list.Count, positions.Count);
+            Assert.True(list.NeedsValueFinalization);
+
+            // No duplicate defaults on a second pass. A later edit may re-encode the list.
+            ElementBuilder.EnrichTypeLevelBips(info, state, new());
+            Assert.Equal(resident.ReadParameters.Select(Fields), stored.ReadParameters.Select(Fields));
+            if (!workset)
+            {
+                Assert.True(stored.TryAppendArchivedWorkset(8));
+                resident.Parameters.Add(ElementBuilder.WorksetParameter(8));
+                Assert.Equal(resident.ReadParameters.Select(Fields), stored.ReadParameters.Select(Fields));
+            }
+            stored.Parameters.Single(p => p.Id == description).Value = "Changed";
+            archive.Archive(stored);
+            Assert.Equal("Changed", stored.ReadParameters.Single(p => p.Id == description).Value);
+
+            Element Make()
+            {
+                var e = new Element
+                {
+                    Id = 10, CategoryId = -2000014,
+                    Parameters =
+                    [
+                        new() { Id = -1001352, StorageType = StorageType.ElementId, Value = -1 },
+                        new() { Id = -1012100, StorageType = StorageType.ElementId, Value = -1 },
+                        new() { Id = -1002108, StorageType = StorageType.ElementId, Value = -1 },
+                        new() { Id = -1001370, StorageType = StorageType.Integer, Value = 0 },
+                        new() { Id = -1154647, StorageType = StorageType.Double, Value = 0.0 },
+                    ],
+                };
+                if (existing == cost) e.Parameters.Add(new() { Id = cost, StorageType = StorageType.Double, Value = 1.5 });
+                if (existing == description) e.Parameters.Add(new() { Id = description, StorageType = StorageType.String, Value = "From file" });
+                return e;
+            }
+        }
+
+        static object Fields(Parameter p) => (p.Id, p.StorageType, p.Value, p.DefinitionName, p.HasNoRevitValue, p.IsReadOnly);
+    }
+
+    [Fact]
     public void DefinitionsOfALargeModelStaySharedAcrossLists()
     {
         using var scratch = new CountedScratch();

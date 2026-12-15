@@ -3143,7 +3143,8 @@ namespace RvtIO.Model
             ProductParameterValues ProductParameters { get; }
             void ApplyMainModelDesignOptionName();
             bool HasFamilyParameter { get; }
-            void AppendTypeParameters(List<Parameter> additions);
+            // Set bits identify the final additions in CommonTypeLevelDefaults order.
+            void AppendTypeParameters(List<Parameter> additions, uint commonDefaults = 0);
             void ApplyCategoryAndFamilyDefaults(int? category, List<Parameter> additions);
             void ApplyEditedByDefault(string user);
             void AppendWorkset(int value);

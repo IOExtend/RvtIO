@@ -4741,7 +4741,16 @@ internal static partial class ElementBuilder
             if (e.CategoryId == -2000011 && np.Fields.TryGetValue("362:m_isFlipped", out int wallFlipped))
                 e.SerializedWallFlipped = wallFlipped != 0;
             byId.Clear();
-            foreach (var p in e.Parameters) byId.TryAdd(p.Id, p);
+            // Metadata-only records can leave an archived parameter list untouched.
+            bool indexed = false;
+            void EnsureParameterIndex()
+            {
+                if (indexed) return;
+                foreach (var parameter in CollectionsMarshal.AsSpan(e.Parameters))
+                    byId.TryAdd(parameter.Id, parameter);
+                indexed = true;
+            }
+
             e.ExtensibleStorage = np.ExtensibleStorage;
             // The scene projection consumes the parameter values, but has no use for the
             // source lists, room rules and store provenance used by document exports.
@@ -4809,6 +4818,7 @@ internal static partial class ElementBuilder
                 // An explicit rule that sets the parameter takes it over from the field table's
                 // domain bookkeeping.
                 if (!fromTable && originals.Count != 0) originals.Remove(pid);
+                EnsureParameterIndex();
                 ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(byId, pid, out _);
                 if (slot is { } existing)
                 {
@@ -4987,6 +4997,7 @@ internal static partial class ElementBuilder
             foreach (var named in np.NamedParams)
             {
                 if (named.ParamId <= 0) continue;
+                EnsureParameterIndex();
                 byId.TryGetValue(named.ParamId, out var existing);
                 var namedStorage = FamilyParamStorageFromSpec(state, named.ParamId);
                 if (namedStorage == StorageType.None && existing is { StorageType: not StorageType.None })
@@ -5041,6 +5052,7 @@ internal static partial class ElementBuilder
                 // semantics mark the value as unset, such as 0 or an unhosted m_hostId sentinel); where it is the raw sentinel,
                 // the row's UnsetDomains (null: an older row, whose "not set" value has always been created, is not checked).
                 string[]? checkedDomains = tableSet ? (entry.Domains.Length > 0 ? entry.Domains : null) : entry.UnsetDomains;
+                EnsureParameterIndex();
                 if (checkedDomains != null)
                 {
                     rows.Add(new(entry.ParamId, checkedDomains, entry.Storage, tableValue, !hasRevitValue));
@@ -10127,7 +10139,11 @@ internal static partial class ElementBuilder
             int cat = e.CategoryId.Value;
             bool isWall = cat == -2000011;
             pendingParameters.Clear();
-            var archived = !isWall && state.ArchiveSceneParameters != null
+            // PropagateChainPlaceholders always opens the list for a nonempty family map.
+            // Keep the additions resident until Finish to avoid an intermediate archive write.
+            bool needsFamilyList = familyEdits != null && e.TypeId > 0
+                && state.FamilyParamMaps.TryGetValue((uint)e.TypeId, out var familyMap) && familyMap.Count != 0;
+            var archived = !isWall && !needsFamilyList && state.ArchiveSceneParameters != null
                 ? e.ReadParameters as Element.IArchivedParameters : null;
             firstIndex.Clear();
             if (archived == null || !archived.TryIndexBuiltIns(firstIndex))
@@ -10338,10 +10354,15 @@ internal static partial class ElementBuilder
             {
                 // The archive serializes these immediately. Only resident lists need fresh mutable parameters.
                 archiveDefaults ??= Array.ConvertAll(CommonTypeLevelDefaults, static item => item.Create());
-                foreach (var parameter in archiveDefaults)
-                    if (!firstIndex.ContainsKey(parameter.Id))
-                        pendingParameters.Add(parameter);
-                archived.AppendTypeParameters(pendingParameters);
+                uint mask = 0;
+                for (int i = 0; i < archiveDefaults.Length; i++)
+                {
+                    var parameter = archiveDefaults[i];
+                    if (firstIndex.ContainsKey(parameter.Id)) continue;
+                    pendingParameters.Add(parameter);
+                    mask |= 1u << i;
+                }
+                archived.AppendTypeParameters(pendingParameters, archiveDefaults.Length <= 32 ? mask : 0);
             }
             else
             {

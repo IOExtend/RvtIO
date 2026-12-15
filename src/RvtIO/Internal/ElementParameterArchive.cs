@@ -163,6 +163,22 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         return tail;
     }
 
+    // A mask selects an ordered subset of the fixed common defaults. Its encoded bytes
+    // can only be reused in this archive, which owns the template and definition tables.
+    private readonly Dictionary<uint, DefaultTail> typeDefaults = new();
+
+    private DefaultTail? ShareTypeDefaults(uint mask, ReadOnlySpan<Parameter> additions)
+    {
+        if (typeDefaults.TryGetValue(mask, out var tail)) return tail;
+        if (typeDefaults.Count >= 4096) return null;
+        int count = BitOperations.PopCount(mask);
+        foreach (var parameter in additions[^count..]) WriteParameter(output, parameter);
+        tail = new DefaultTail(count, output.Written.ToArray());
+        output.Reset();
+        typeDefaults.Add(mask, tail);
+        return tail;
+    }
+
     private readonly ParameterArchiveWriter output = new();
     private readonly PartitionChunks.Backing backing = storage;
     private readonly object readLock = new();
@@ -820,23 +836,28 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
             AppendDefaults(additions);
         }
 
-        public void AppendTypeParameters(List<Parameter> additions) => AppendDefaults(additions);
+        public void AppendTypeParameters(List<Parameter> additions, uint commonDefaults) =>
+            AppendDefaults(additions, commonDefaults);
 
-        private void AppendDefaults(List<Parameter> additions)
+        private void AppendDefaults(List<Parameter> additions, uint commonDefaults = 0)
         {
             if (additions.Count == 0) return;
 
             try
             {
+                var all = CollectionsMarshal.AsSpan(additions);
+                var shared = commonDefaults == 0 ? null : store.ShareTypeDefaults(commonDefaults, all);
                 if (Tail != null) store.output.Write(Tail.Bytes);
-                foreach (var parameter in additions) store.WriteParameter(store.output, parameter);
-                AppendEncoded();
-                Tail = null;
+                foreach (var parameter in all[..(all.Length - (shared?.Count ?? 0))])
+                    store.WriteParameter(store.output, parameter);
+                if (store.output.Length != 0) AppendEncoded();
+                else InvalidateCache();
+                Tail = shared;
 
                 // These passes append only missing IDs. Named references may already
                 // exist under a different ID and retain their original precedence.
                 var values = facts.Values;
-                foreach (var parameter in additions)
+                foreach (var parameter in all)
                 {
                     values.ZeroReferences |= parameter.ClassifyZeroReference();
                     values.NeedsValueFinalization |= NeedsFinalization(parameter);
