@@ -36,7 +36,7 @@ internal static class PagedGzipStream
     /// or null when the stream is missing or does not decode exactly.</summary>
     internal static byte[]? Read(RootStorage root, string storageName, string streamName, out long rawLength)
     {
-        if (ReadCache.Current is { } cache && ReferenceEquals(cache.Root, root))
+        if (ReadCache.Current is { } cache && ReferenceEquals(cache.Root, root) && ReadCache.Keeps(storageName, streamName))
             return cache.Read(storageName, streamName, out rawLength);
         return ReadUncached(root, storageName, streamName, out rawLength);
     }
@@ -60,9 +60,11 @@ internal static class PagedGzipStream
         }
     }
 
-    /// <summary>Keeps every stream that <see cref="PagedGzipStream.Read(RootStorage, string, string, out long)"/> decodes from one file while a
-    /// read of that file runs, because the reader asks for Formats/Latest and Global/Latest several times. Each call gets its own
-    /// copy, so a caller that changes its bytes changes nobody else's. The scope flows into the parallel work of the read.</summary>
+    /// <summary>Keeps Formats/Latest and Global/Latest, which <see cref="PagedGzipStream.Read(RootStorage, string, string, out long)"/>
+    /// decodes from one file while a read of that file runs, because the reader asks for these two several times. Every other stream
+    /// is asked for once or twice and can be large (the content documents), so it is decoded as before and not held until the read
+    /// ends. Each call gets its own copy, so a caller that changes its bytes changes nobody else's. The scope flows into the
+    /// parallel work of the read.</summary>
     internal sealed class ReadCache : IDisposable
     {
         private static readonly AsyncLocal<ReadCache?> current = new();
@@ -82,6 +84,10 @@ internal static class PagedGzipStream
 
         /// <summary>Starts keeping the streams decoded from <paramref name="root"/> until the result is disposed.</summary>
         internal static ReadCache Use(RootStorage root) => new(root);
+
+        /// <summary>Whether a read keeps this stream: the two schema and global streams that the reader decodes again and again.</summary>
+        internal static bool Keeps(string storageName, string streamName) =>
+            streamName == "Latest" && (storageName == "Formats" || storageName == "Global");
 
         internal byte[]? Read(string storageName, string streamName, out long rawLength)
         {
