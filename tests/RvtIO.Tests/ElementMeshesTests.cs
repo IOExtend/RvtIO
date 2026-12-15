@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using RvtIO.BuiltIns;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -165,6 +166,68 @@ public class ElementMeshesTests
         Assert.NotEmpty(expected);
         Assert.Equal(expected, mesh.Indices);
         Assert.Equal(1 + ring.Length, mesh.VertexCount);
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, -1)]
+    [InlineData(true, 1)]
+    [InlineData(true, -1)]
+    public void SmallFacesKeepContourOrderAndIndexBase(bool reverse, int normal)
+    {
+        double[][][] rings =
+        [
+            [[0, 0, 0], [2, 0, 0], [1, 1, 0]],
+            [[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]],
+            [[0, 0, 0], [2, 0, 0], [0.25, 0.25, 0], [0, 1, 0]],
+            [[0, 0, 0], [2, 0, 0], [2, 0, 0], [0, 1, 0]],
+            [[0, 0, 0], [1e-10, 0, 0], [1, 1, 0], [0, 1, 0]],
+        ];
+        var mesh = new ElementMeshes.MeshBuilder(0);
+        var expected = new List<int>();
+        int first = 0;
+        foreach (var ring in rings)
+        {
+            if (reverse) Array.Reverse(ring);
+            var face = Face(ring, [0, 0, normal]);
+            face.InnerVertices = [[[0, 0, 0], [1, 0, 0]]];
+            Assert.True(ElementMeshes.AppendFace(face, mesh));
+
+            var points = ring.Select(p => (X: normal * (ring[0][1] - p[1]), Y: p[0] - ring[0][0])).ToArray();
+            var loop = Enumerable.Range(0, ring.Length).ToArray();
+            foreach (var piece in GeTess.ConvexPieces(points, [loop]))
+                for (int i = 1; i + 1 < piece.Length; i++)
+                {
+                    int a = piece[0], b = piece[i], c = piece[i + 1];
+                    var (p, q, r) = (points[a], points[b], points[c]);
+                    if ((q.X - p.X) * (r.Y - p.Y) < (q.Y - p.Y) * (r.X - p.X)) (b, c) = (c, b);
+                    expected.AddRange([first + a, first + b, first + c]);
+                }
+            first += ring.Length;
+        }
+        Assert.Equal(expected, mesh.Indices);
+        Assert.Equal(first, mesh.VertexCount);
+    }
+
+    [Fact]
+    public void SimpleFansRequireAnUnchangedContour()
+    {
+        const double limit = -GeTess.RendererTolerance;
+        Assert.True(GeTess.TrySimpleFan([(0, 0), (Math.BitIncrement(limit), 0), (1, 1), (0, 1)], out _));
+        Assert.False(GeTess.TrySimpleFan([(0, 0), (limit, 0), (1, 1), (0, 1)], out _));
+        Assert.False(GeTess.TrySimpleFan([(0, 0), (2, 0), (0.25, 0.25), (0, 1)], out _));
+        Assert.False(GeTess.TrySimpleFan([(0, 0), (2, 0), (1, 0)], out _));
+        Assert.False(GeTess.TrySimpleFan([(0, 0), (2, 0), (double.NaN, 1)], out _));
+    }
+
+    [Fact]
+    public void SmallCurvedFaceKeepsIndividualNormals()
+    {
+        var surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2)!;
+        var face = Face([[2, 0, 0], [0, 2, 0], [0, 2, 1], [2, 0, 1]], [-1, -1, 0]);
+        var builder = new ElementMeshes.MeshBuilder(0);
+        Assert.True(ElementMeshes.AppendFace(face, builder, surface));
+        Assert.Equal([-1, 0, 0, 0, -1, 0, 0, -1, 0, -1, 0, 0], builder.ToMesh().Normals);
     }
 
     [Fact]
@@ -348,6 +411,37 @@ public class ElementMeshesTests
     }
 
     // ---- materials ----
+
+    [Fact]
+    public void ExtractKeepsMaterialsAndIndicesSeparateAcrossEmptyAndFailedElements()
+    {
+        static GeoFace At(double z, int material)
+        {
+            var face = Face([[0, 0, z], [1, 0, z], [0, 1, z]], [0, 0, 1]);
+            face.RenderStyleId = material;
+            return face;
+        }
+        var document = Document(
+            Product(10, new() { Faces = [At(0, 901), At(1, 902), At(2, 901)] }),
+            Product(11, new() { Faces = [] }),
+            Product(12, new() { Faces = [new GeoFace()] }),
+            Product(13, new() { Faces = [At(3, 902)] }),
+            new Element { Id = 901, CategoryId = -2000700 },
+            new Element { Id = 902, CategoryId = -2000700 });
+
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(e => e.ElementId);
+
+        Assert.Equal([901, 902], elements[10].Meshes.Select(m => m.MaterialId));
+        Assert.Equal([0, 1, 2, 3, 4, 5], elements[10].Meshes[0].Indices);
+        Assert.Equal(2, elements[10].Meshes[0].Positions[^1]);
+        Assert.Empty(elements[11].Meshes);
+        Assert.Empty(elements[12].Meshes);
+        Assert.Equal(1, elements[12].UntriangulatedFaces);
+        var last = Assert.Single(elements[13].Meshes);
+        Assert.Equal(902, last.MaterialId);
+        Assert.Equal([0, 1, 2], last.Indices);
+        Assert.Equal([0, 0, 3, 1, 0, 3, 0, 1, 3], last.Positions);
+    }
 
     [Fact]
     public void FaceMaterial_FollowsOwnThenNestedThenGraphicsStyle_OneMeshPerMaterial()
