@@ -296,7 +296,7 @@ namespace RvtIO.Model
             if (info.SerializedProjectPhaseIds is { } serializedPhases && Array.IndexOf(serializedPhases, 0) >= 0)
                 return true;
 
-            foreach (var element in info.Elements)
+            foreach (var element in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(info.Elements))
             {
                 if ((element.Id == 0 && IsProjectPhaseElement(element)) || element.SerializedRoomPhaseId == 0)
                     return true;
@@ -323,7 +323,7 @@ namespace RvtIO.Model
             if (state == null && info.SerializedHasZeroDimensionStyle)
                 return true;
 
-            foreach (var element in info.Elements)
+            foreach (var element in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(info.Elements))
             {
                 if (element.Id == 0 && (element.RootClassIs("DimensionStyle") || element.NativeRecordClass == 174))
                     return true;
@@ -363,8 +363,8 @@ namespace RvtIO.Model
         internal static void ResolveZeroElementIds(RevitFileInfo info, RvtIO.Internal.ParsingState? state = null)
         {
             var (hasZeroPhase, hasZeroDimStyle) = ResolveZeroElementIdDomains(info, state);
-            foreach (var element in info.Elements)
-                foreach (var parameter in element.Parameters)
+            foreach (var element in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(info.Elements))
+                foreach (var parameter in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(element.Parameters))
                     parameter.ResolveZeroElementId(element, hasZeroPhase, hasZeroDimStyle);
         }
 

@@ -1398,7 +1398,7 @@ namespace RvtIO.Model
         /// </summary>
         public Parameter? LookupParameter(string name)
         {
-            foreach (var p in Parameters)
+            foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 if (p.DefinitionName == name) return p;
             return null;
         }
@@ -1409,7 +1409,7 @@ namespace RvtIO.Model
         public Parameter? LookupParameter(BuiltIns.BuiltInParameter bip)
         {
             int bipId = (int)bip;
-            foreach (var p in Parameters)
+            foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 if (p.DefinitionId == bipId) return p;
             return null;
         }
@@ -1420,7 +1420,7 @@ namespace RvtIO.Model
         public IReadOnlyList<Parameter> GetParameters(string name)
         {
             var result = new List<Parameter>();
-            foreach (var p in Parameters)
+            foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 if (p.DefinitionName == name) result.Add(p);
             return result;
         }
@@ -1434,7 +1434,7 @@ namespace RvtIO.Model
         {
             get
             {
-                foreach (var p in Parameters)
+                foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 {
                     if (p.DefinitionName is "ELEM_TYPE_PARAM" && p.Value is int id && id > 0)
                         return id;
