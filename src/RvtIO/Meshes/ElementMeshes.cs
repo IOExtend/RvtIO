@@ -701,7 +701,7 @@ public static class ElementMeshes
         if (UntoldHeldPlane(model, types) is { } untold) return No(untold.Code, untold.Detail);
         // A material a type gives a parameter that takes the faces of a combination is not read: which faces get it is not.
         RvtFamilyRefusal? FaceMaterial(IReadOnlyDictionary<long, double> values) =>
-            model.FaceMaterialParameters.Any(parameter => values.TryGetValue(parameter, out double material) && material != -1)
+            model.FaceMaterialParameters.Any(parameter => !values.TryGetValue(parameter, out double material) || material != -1)
                 ? new("unsupported-construct", "material of the faces of a combination") : null;
 
         // The forms of the model are those the saved type lists, and its values show and hide them as the file does. The members

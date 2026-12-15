@@ -167,12 +167,15 @@ public sealed class FamilySceneTests
     private static RvtFamilyType Type(string name, double width, params Parameter[] more) =>
         new(name, [Value(100, StorageType.Double, width), Value(101, StorageType.Double, 2.0), .. more]);
 
-    [Fact]
-    public void OnlyTheTypeAssigningACombinationFaceMaterialIsRefused()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnlyAnExplicitlyUnsetCombinationFaceMaterialAllowsComputation(bool unread)
     {
         const int combination = 60;
         Parameter FinishOf(int id) => Value(300, StorageType.ElementId, id);
-        var info = Computed([Type("saved", 3, FinishOf(-1)), Type("wide", 4, FinishOf(-1)), Type("painted", 4, FinishOf(7))],
+        var finish = unread ? new Parameter { Id = 300, StorageType = StorageType.None } : FinishOf(7);
+        var info = Computed([Type("saved", 3, FinishOf(-1)), Type("wide", 4, FinishOf(-1)), Type("other", 4, finish)],
             SyntheticFamily.Leaf() with { Combinations = [new(combination, [Extrusion])], Associations = [new(combination, -1, 300)] });
         var family = info.Family!;
         info.Elements.Add(new Element { Id = combination, Geometry = info.Elements.Single(e => e.Id == Extrusion).Geometry });
