@@ -2230,6 +2230,7 @@ internal static partial class ElementBuilder
         if (timing != null) timing.Identity += TableElementTiming.Advance(ref started);
 
         GRepData? grepDataForElem = null;
+        Dictionary<int, Parameter>? pendingDoubles = null;
         if (state.Records.TryGetValue(elemId, out var rec))
         {
             if (rec.CategoryId.HasValue)
@@ -2261,7 +2262,7 @@ internal static partial class ElementBuilder
                 }
             }
 
-            AddBodyBipParams(elem, rec, elemId, state, parameterIds);
+            pendingDoubles = AddBodyBipParams(elem, rec, elemId, state, parameterIds);
             AddUserParams(elem, rec, elemId, state, parameterIds);
         }
 
@@ -2288,7 +2289,7 @@ internal static partial class ElementBuilder
 
         AddBipDoubles(elem, elemId, state, parameterIds);
         AddBipInts(elem, elemId, state, parameterIds);
-        AddPropagatedBipDoubles(elem, elemId, state, parameterIds);
+        AddPropagatedBipDoubles(elem, elemId, state, parameterIds, pendingDoubles);
         AddBaseFields(elem, elemId, state, parameterIds);
         AddComputedElementParams(elem, parameterIds);
 
@@ -2449,10 +2450,10 @@ internal static partial class ElementBuilder
             {
                 int C = e.CategoryId.Value;
                 int bestScore = -1;
-                seenRefs.Clear();
+                // Votes are fixed. A repeated candidate has the same score and cannot win a tie.
                 foreach (var r in references)
                 {
-                    if (r <= 1000 || r == e.Id || !seenRefs.Add(r)) continue;
+                    if (r <= 1000 || r == e.Id) continue;
                     // candidate's own category must be compatible (null or same) - excludes
                     // levels/phases.
                     if (byId.TryGetValue(r, out var re) && re.CategoryId.HasValue && re.CategoryId != C) continue;
@@ -10778,9 +10779,11 @@ internal static partial class ElementBuilder
     private static Parameter CreateUserParameter(uint id, ParsingState state) =>
         new(DefinitionOf(id, state)) { Id = (int)id };
 
-    private static void AddBodyBipParams(Element elem, ElementRecord rec, uint elemId, ParsingState state, HashSet<int> seenIds)
+    private static Dictionary<int, Parameter>? AddBodyBipParams(Element elem, ElementRecord rec, uint elemId,
+        ParsingState state, HashSet<int> seenIds)
     {
-        if (rec.BipParams.Count == 0) return;
+        if (rec.BipParams.Count == 0) return null;
+        Dictionary<int, Parameter>? pendingDoubles = null;
         foreach (var b in rec.BipParams)
         {
             if (b.BipId == 0 || !seenIds.Add(b.BipId)) continue;
@@ -10808,23 +10811,11 @@ internal static partial class ElementBuilder
                 }
                 else
                 {
-                    if (param.Value == null && rec.References.Count > 0
-                        && (param.StorageType == StorageType.Double || param.StorageType == StorageType.None))
-                    {
-                        foreach (var refId in rec.References)
-                        {
-                            if (refId == elemId) continue;
-                            if (state.TryReadBipDoubles(refId, out var refBipDbls)
-                                && refBipDbls.TryGetValue(b.BipId, out double refDv))
-                            {
-                                if (param.StorageType == StorageType.None) param.StorageType = StorageType.Double;
-                                param.Value = refDv;
-                                resolvedStored = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (param.Value == null && rec.References.Count > 0
+                    // Keep the body fallback in its original slot until propagation finds a stored value.
+                    if (param.Value == null && (param.StorageType is StorageType.Double or StorageType.None)
+                        && rec.References.Count > 0)
+                        (pendingDoubles ??= new()).Add(b.BipId, param);
+                    else if (param.Value == null && rec.References.Count > 0
                         && (param.StorageType == StorageType.Integer || param.StorageType == StorageType.ElementId))
                     {
                         foreach (var refId in rec.References)
@@ -10866,6 +10857,7 @@ internal static partial class ElementBuilder
             }
             elem.Parameters.Add(param);
         }
+        return pendingDoubles;
     }
 
     private static void AddUserParams(Element elem, ElementRecord rec, uint elemId, ParsingState state, HashSet<int> existingIds)
@@ -10924,7 +10916,8 @@ internal static partial class ElementBuilder
         }
     }
 
-    private static void AddPropagatedBipDoubles(Element elem, uint elemId, ParsingState state, HashSet<int> existing)
+    private static void AddPropagatedBipDoubles(Element elem, uint elemId, ParsingState state, HashSet<int> existing,
+        Dictionary<int, Parameter>? pendingDoubles = null)
     {
         if (!state.Records.TryGetValue(elemId, out var rec) || rec.References.Count == 0) return;
         foreach (var refId in rec.References)
@@ -10933,17 +10926,18 @@ internal static partial class ElementBuilder
             if (!state.TryReadBipDoubles(refId, out var refBipDbls)) continue;
             foreach (var (bipKey, bipVal) in refBipDbls)
             {
-                if (bipKey < 0)
+                // User parameters belong only to their own element.
+                if (bipKey >= 0) continue;
+                if (existing.Add(bipKey))
                 {
-                    if (!existing.Add(bipKey)) continue;
                     BipNames.Lookup.TryGetValue(bipKey, out string? bipName);
                     elem.Parameters.Add(BipHelpers.MakeBipParam(bipKey, bipName, StorageType.Double, bipVal));
                 }
-                else
+                else if (pendingDoubles != null && pendingDoubles.Remove(bipKey, out var parameter))
                 {
-                    // Don't propagate user params (positive IDs) from referenced elements - they
-                    // belong to the referenced element, not the current one. User params are only
-                    // valid when extracted directly from 0x0702 blocks.
+                    // Only the first referenced owner with this key replaces the body fallback.
+                    parameter.StorageType = StorageType.Double;
+                    parameter.Value = bipVal;
                 }
             }
         }

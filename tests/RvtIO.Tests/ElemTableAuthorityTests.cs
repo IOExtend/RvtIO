@@ -151,6 +151,83 @@ public class ElemTableAuthorityTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BodyDoublesUseTheFirstReferencedValueForEachMissingKey(bool archived)
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState { KeepExportProvenance = !archived };
+        var record = state.Records[100] = new ElementRecord
+        {
+            ElemId = 100,
+            References = [100, 400, 300, 300, 200],
+            BipParams =
+            [
+                new(-11, "TEST_LENGTH", 4, -1), new(-12, null, 4, 7), new(-13, null, 4, null),
+                new(-11, "TEST_COUNT", 4, 9), new(-14, "TEST_LEVEL_PARAM", 4, -1),
+            ],
+        };
+        state.ElemBipDoubles[100] = new() { [-13] = 1.5 };
+        state.ElemBipDoubles[300] = new() { [-11] = 0, [-13] = 2.5, [-14] = 3, [-15] = 4, [501] = 5 };
+        state.ElemBipDoubles[200] = new() { [-11] = 6, [-12] = 7.5, [-15] = 8 };
+        state.ElemBipInts[200] = new() { [-14] = 42 };
+        if (archived)
+        {
+            var backing = new PartitionChunks.Backing(scratch);
+            state.Chunks = new PartitionChunks(backing);
+            var fields = new ElementRecordFieldStore(backing);
+            record.ArchiveFields(fields);
+            fields.Seal();
+            state.ArchiveElementValues();
+        }
+
+        var parameters = ElementBuilder.CreateElemTableElement(100, 0, state, new()).Parameters;
+
+        Assert.Equal([-11, -12, -13, -14, -15], parameters.Take(5).Select(p => p.Id));
+        Assert.Equal("TEST_LENGTH", parameters[0].DefinitionName);
+        Assert.Equal(0.0, parameters[0].Value);
+        Assert.Equal(7.5, parameters[1].Value);
+        Assert.Equal(1.5, parameters[2].Value);
+        Assert.All(parameters.Take(3), p =>
+        {
+            Assert.Equal(StorageType.Double, p.StorageType);
+            Assert.True(p.HasRevitValue);
+        });
+        Assert.Equal(StorageType.ElementId, parameters[3].StorageType);
+        Assert.Equal(42, parameters[3].Value);
+        Assert.Equal(4.0, Assert.Single(parameters, p => p.Id == -15).Value);
+        Assert.DoesNotContain(parameters, p => p.Id == 501);
+    }
+
+    [Fact]
+    public void MissingReferencedDoublesKeepTheBodyValuesAndFlags()
+    {
+        var state = new ParsingState();
+        state.Records[100] = new ElementRecord
+        {
+            ElemId = 100,
+            References = [200],
+            BipParams =
+            [
+                new(-11, "TEST_LENGTH", 4, -1), new(-12, null, 4, 7),
+                new(-13, "TEST_WIDTH", 4, null), new(-14, "TEST_HEIGHT", 4, 8),
+            ],
+        };
+        state.ElemBipDoubles[200] = new() { [-15] = 1 };
+
+        var parameters = ElementBuilder.CreateElemTableElement(100, 0, state, new()).Parameters;
+
+        Assert.Equal(-1, parameters[0].Value);
+        Assert.Equal(StorageType.None, parameters[1].StorageType);
+        Assert.Equal(7, parameters[1].Value);
+        Assert.Null(parameters[2].Value);
+        Assert.All(parameters.Take(3), p => Assert.True(p.HasNoRevitValue));
+        Assert.Equal(StorageType.Double, parameters[3].StorageType);
+        Assert.Equal(8, parameters[3].Value);
+        Assert.False(parameters[3].HasNoRevitValue);
+    }
+
+    [Theory]
     [InlineData((ushort)2870, 1, true)] [InlineData((ushort)2873, 1, true)]
     [InlineData((ushort)2876, 1, true)] [InlineData((ushort)512, 1, false)]
     [InlineData((ushort)2870, 2, false)] [InlineData((ushort)0, 1, false)]
