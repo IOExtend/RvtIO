@@ -1650,9 +1650,9 @@ internal static partial class ElementBuilder
                     elem.Name = widePhaseName;
                 if (elemId == 0 && resolvedHeader == -2000112)
                 {
-                    if (!elem.Parameters.Any(p => p.Id == -1140362))
+                    if (elem.ParameterById(-1140362) == null)
                         elem.Parameters.Add(BipHelpers.MakeBipParam(-1140362, "ELEM_CATEGORY_PARAM", StorageType.ElementId, resolvedHeader));
-                    if (!elem.Parameters.Any(p => p.Id == -1140363))
+                    if (elem.ParameterById(-1140363) == null)
                         elem.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, resolvedHeader));
                 }
             }
@@ -1778,7 +1778,7 @@ internal static partial class ElementBuilder
     /// </summary>
     private static int TypeParamOf(Element e)
     {
-        foreach (var p in e.Parameters)
+        foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
             if (p.Id is -1002050 or -1002052 or -1002000 && p.Value is int v && v > 1000)
                 return v;
         return -1;
@@ -1805,7 +1805,7 @@ internal static partial class ElementBuilder
 
         // Weak (automatic) dimensions reference their dim style FIRST - a small built-in element id
         // (e.g. 277), below the >1000 cutoff of the voting heuristic underneath.
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.CategoryId != -2000261 || e.References is not { Count: > 0 }) continue;
             int t = e.References[0];
@@ -1826,7 +1826,7 @@ internal static partial class ElementBuilder
         var refCat = new Dictionary<int, (int Category, int Count, int Total)>();
         var otherCategories = new Dictionary<(int Reference, int Category), int>();
         var seenRefs = new HashSet<int>();
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             int t = TypeParamOf(e);
             if (t > 0) seed.Add(t);
@@ -1893,10 +1893,10 @@ internal static partial class ElementBuilder
     /// </summary>
     private static void ApplyDerivedDesignOptionName(RevitFileInfo info)
     {
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
-            if (e.Parameters.Any(p => p.Id == -1013200)) continue;
-            var option = e.Parameters.FirstOrDefault(p => p.Id == -1013201);
+            if (e.ParameterById(-1013200) != null) continue;
+            var option = e.ParameterById(-1013201);
             if (option?.Value is int id && id is -1 or -4)
                 e.Parameters.Add(BipHelpers.MakeBipParam(-1013200, "DESIGN_OPTION_PARAM", StorageType.String, "Main Model"));
         }
@@ -1959,7 +1959,7 @@ internal static partial class ElementBuilder
                 && byId.TryGetValue(plane, out var sketchPlane) && sketchPlane.SketchPlaneDatumId is int datum
                 && byId.TryGetValue(datum, out var datumElement) && datumElement.IsNativeLevel)
                 level = datum;
-            var reference = e.Parameters.FirstOrDefault(p => p.Id == -1001383);
+            var reference = e.ParameterById(-1001383);
             if (level <= 0)
             {
                 if (reference is { Value: int unknown } && unknown <= 0) e.Parameters.Remove(reference);
@@ -1968,7 +1968,7 @@ internal static partial class ElementBuilder
             if (reference != null) { reference.Value = level; reference.StorageType = StorageType.ElementId; }
             else e.Parameters.Add(BipHelpers.MakeBipParam(-1001383, "INSTANCE_REFERENCE_LEVEL_PARAM", StorageType.ElementId, level));
             if (!byId.TryGetValue(level, out var levelElement)
-                || levelElement.Parameters.FirstOrDefault(p => p.Id == -1007102)?.Value is not double elevation)
+                || levelElement.ParameterById(-1007102)?.Value is not double elevation)
                 continue;
             SetDouble(e, -1001653, "STRUCTURAL_REFERENCE_LEVEL_ELEVATION", elevation);
             if (e.CurveDriverLineZ is { } z)
@@ -1980,7 +1980,7 @@ internal static partial class ElementBuilder
 
         static void SetDouble(Element e, int id, string name, double value)
         {
-            var existing = e.Parameters.FirstOrDefault(p => p.Id == id);
+            var existing = e.ParameterById(id);
             if (existing != null) { existing.Value = value; existing.StorageType = StorageType.Double; }
             else e.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.Double, value));
         }
@@ -2010,7 +2010,7 @@ internal static partial class ElementBuilder
                 value = hostBased && !workPlane ? host : -1;
             }
             if (value is not int hostId) continue;
-            var existing = e.Parameters.FirstOrDefault(p => p.Id == -1002108);
+            var existing = e.ParameterById(-1002108);
             if (existing != null) { existing.Value = hostId; existing.StorageType = StorageType.ElementId; }
             else e.Parameters.Add(BipHelpers.MakeBipParam(-1002108, "HOST_ID_PARAM", StorageType.ElementId, hostId));
         }
@@ -2029,12 +2029,12 @@ internal static partial class ElementBuilder
             if (e.CategoryId == -2001300) // OST_StructuralFoundation
             {
                 e.Parameters.RemoveAll(p => p.Id is -1001364 or -1001360);
-                var height = e.Parameters.FirstOrDefault(p => p.Id == -1001951);
+                var height = e.ParameterById(-1001951);
                 if (height != null) { height.Value = z; height.StorageType = StorageType.Double; }
                 else e.Parameters.Add(BipHelpers.MakeBipParam(-1001951, "FLOOR_HEIGHTABOVELEVEL_PARAM", StorageType.Double, z));
                 continue;
             }
-            var offset = e.Parameters.FirstOrDefault(p => p.Id == -1001364);
+            var offset = e.ParameterById(-1001364);
             if (offset != null) { offset.Value = z; offset.StorageType = StorageType.Double; }
         }
     }
@@ -2062,7 +2062,7 @@ internal static partial class ElementBuilder
         }
 
         double? LevelElevation(int id) =>
-            byId.TryGetValue(id, out var level) && level.Parameters.FirstOrDefault(p => p.Id == -1007102)?.Value is double elevation
+            byId.TryGetValue(id, out var level) && level.ParameterById(-1007102)?.Value is double elevation
                 ? elevation : null;
     }
 
@@ -2083,11 +2083,11 @@ internal static partial class ElementBuilder
         foreach (var e in info.Elements)
         {
             if (e.CategoryId is not (-2000014 or -2000023) || e.NativeMasterSymbolId is not int typeId) continue;
-            if (e.Parameters.FirstOrDefault(p => p.Id == -1001361)?.Value is not double sill) continue;
+            if (e.ParameterById(-1001361)?.Value is not double sill) continue;
             bool estimated = e.BoundingBoxDimensionParamIds?.Contains(-1001300) == true;
-            object? height = (estimated ? null : e.Parameters.FirstOrDefault(p => p.Id == -1001300)?.Value)
+            object? height = (estimated ? null : e.ParameterById(-1001300)?.Value)
                 ?? (byId.TryGetValue(typeId, out var type) && type.BoundingBoxDimensionParamIds?.Contains(-1001300) != true
-                    ? type.Parameters.FirstOrDefault(p => p.Id == -1001300)?.Value : null);
+                    ? type.ParameterById(-1001300)?.Value : null);
             if (height is double h)
                 SetParam(e, -1001362, "INSTANCE_HEAD_HEIGHT_PARAM", StorageType.Double, sill + h);
         }
@@ -2111,13 +2111,13 @@ internal static partial class ElementBuilder
         byId ??= IndexElements(info.Elements);
         foreach (var e in info.Elements)
         {
-            var host = e.Parameters.FirstOrDefault(p => p.Id == -1001363);
+            var host = e.ParameterById(-1001363);
             if (host == null)
             {
                 // An instance placed on the face of an element (Host Id -1, the host stored) shows
                 // that element as its Host.
                 if (e.CategoryId is -2001330 or -2001320 or -2000100 || e.NativeMasterSymbolId == null || e.SerializedHostId is not > 0
-                    || e.Parameters.FirstOrDefault(p => p.Id == -1002108)?.Value is not -1)
+                    || e.ParameterById(-1002108)?.Value is not -1)
                     continue;
                 host = BipHelpers.MakeBipParam(-1001363, "INSTANCE_FREE_HOST_PARAM", StorageType.String, "");
                 e.Parameters.Add(host);
@@ -2133,7 +2133,7 @@ internal static partial class ElementBuilder
                         ? Lookup.RevitUiText.Subregion : Lookup.RevitUiText.TopographySurface);
                 else if (byId.TryGetValue(hostId, out hostElement) && hostElement.CategoryId == -2005301) // OST_BoundaryConditions
                     label = names.Get(Lookup.RevitUiText.BoundaryConditions);
-                else if (e.Parameters.FirstOrDefault(p => p.Id == -1002108)?.Value is -1 && hostElement != null)
+                else if (e.ParameterById(-1002108)?.Value is -1 && hostElement != null)
                 {
                     // On a work plane the host is the element whose face the plane lies on (GeomRef
                     // of the plane reference); a plane on a level or a reference plane has none.
@@ -2145,9 +2145,9 @@ internal static partial class ElementBuilder
                 }
             }
             else if (e.NativeMasterSymbolId != null
-                && e.Parameters.FirstOrDefault(p => p.Id == -1001352)?.Value is int levelId && levelId > 0
+                && e.ParameterById(-1001352)?.Value is int levelId && levelId > 0
                 && byId.TryGetValue(levelId, out var level) && level.IsNativeLevel
-                && level.Parameters.FirstOrDefault(p => p.Id == -1007101)?.Value is string levelName && levelName.Length > 0
+                && level.ParameterById(-1007101)?.Value is string levelName && levelName.Length > 0
                 && names.Get(Lookup.RevitUiText.LevelFamily) is string levelFamily)
                 label = levelFamily + " : " + levelName;
             if (label != null) { host.Value = label; host.StorageType = StorageType.String; }
@@ -2167,7 +2167,7 @@ internal static partial class ElementBuilder
         string? DatumLabel(Element datum)
         {
             if (datum.IsNativeLevel)
-                return datum.Parameters.FirstOrDefault(p => p.Id == -1007101)?.Value is string { Length: > 0 } levelName
+                return datum.ParameterById(-1007101)?.Value is string { Length: > 0 } levelName
                     && names.Get(Lookup.RevitUiText.LevelFamily) is string levelFamily ? levelFamily + " : " + levelName : null;
             return datum.CategoryId == ReferencePlaneCategoryId && !string.IsNullOrEmpty(datum.Name)
                 && names.Get(Lookup.RevitUiText.ReferencePlane) is string planeFamily ? planeFamily + " : " + datum.Name : null;
@@ -2204,15 +2204,15 @@ internal static partial class ElementBuilder
         // The name of an electrical panel is its Panel Name (RBS_ELEC_PANEL_NAME, the element name
         // of electrical equipment), not the name of its type; the name of any other element is not
         // read here (the stored element name is not reliable for floors).
-        string? ownName = NonEmpty(type.Parameters.FirstOrDefault(p => p.Id == -1002001)?.Value as string) ?? NonEmpty(type.Name);
-        string? panelName = NonEmpty(element.Parameters.FirstOrDefault(p => p.Id == -1140078)?.Value as string)
+        string? ownName = NonEmpty(type.ParameterById(-1002001)?.Value as string) ?? NonEmpty(type.Name);
+        string? panelName = NonEmpty(element.ParameterById(-1140078)?.Value as string)
             ?? (element.CategoryId == -2001040 && NonEmpty(element.Name) is { } instanceName && instanceName != ownName ? instanceName : null);
         // Electrical equipment is named by its panel name; where the file gives none that is known
         // here, the type name would be wrong.
         if (panelName == null && element.CategoryId == -2001040) return null;
         string? typeName = panelName ?? ownName;
         string? family = NonEmpty(type.ValidatedSystemFamilyName)
-            ?? NonEmpty(type.Parameters.FirstOrDefault(p => p.Id == -1002002)?.Value as string)
+            ?? NonEmpty(type.ParameterById(-1002002)?.Value as string)
             ?? NonEmpty(type.FamilyName) ?? NonEmpty(element.FamilyName);
         return typeName == null || family == null ? null : family + " : " + typeName;
     }
@@ -2727,7 +2727,7 @@ internal static partial class ElementBuilder
     internal static void ApplyDetailCurveFlag(RevitFileInfo info, FastMap<uint, ushort>? classByElement)
     {
         if (classByElement == null) return;
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.SerializedOwnerDbViewId is not int ownerView
                 || !classByElement.TryGetValue((uint)e.Id, out var cls) || cls != 838) continue; // CurveElem
@@ -2759,14 +2759,14 @@ internal static partial class ElementBuilder
         // A phase is a ProjectPhase element or an entry of the project's single phase-order record.
         bool IsPhase(int id) => id >= 0 && ((classByElement.TryGetValue((uint)id, out var cls) && cls == 3065)
             || projectPhaseOrder?.Contains(id) == true);
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             int? created = e.SerializedCreatedPhaseId;
             int? demolished = e.SerializedDemolishedPhaseId;
             bool setCreated = created is int cp && IsPhase(cp);
             bool setDemolished = demolished is int dp && (dp == -1 || IsPhase(dp));
             if (!setCreated && !setDemolished) continue;
-            foreach (var parameter in e.Parameters)
+            foreach (var parameter in CollectionsMarshal.AsSpan(e.Parameters))
             {
                 if (parameter.Id == -1012100 && setCreated)
                 {
@@ -2800,7 +2800,7 @@ internal static partial class ElementBuilder
             if (e.StructuralConnectionTypes is not { } connections || e.NativeMasterSymbolId is not int symbolId
                 || !byId.TryGetValue(symbolId, out var symbol) || symbol.SymbolFamilyId is not int familyId
                 || !byId.TryGetValue(familyId, out var family)
-                || family.Parameters.FirstOrDefault(p => p.Id == -1005197)?.Value is not int symbolicRepresentation
+                || family.ParameterById(-1005197)?.Value is not int symbolicRepresentation
                 || symbolicRepresentation != 1) continue;
             if (e.CategoryId == -2001320)
             {
@@ -2833,7 +2833,7 @@ internal static partial class ElementBuilder
         if (buildingType == null) return;
         var values = new Dictionary<int, double>();
         foreach (int id in RoomBuildingTypeLoadParams)
-            if (buildingType.Parameters.FirstOrDefault(p => p.Id == id)?.Value is double value) values[id] = value;
+            if (buildingType.ParameterById(id)?.Value is double value) values[id] = value;
         foreach (var room in info.Elements)
         {
             if (room.CategoryId != -2000160) continue; // OST_Rooms
@@ -2853,11 +2853,11 @@ internal static partial class ElementBuilder
         foreach (var e in info.Elements)
         {
             if (e.CategoryId is not (-2000160 or -2003200)) continue; // OST_Rooms, OST_Areas
-            if (e.Parameters.FirstOrDefault(p => p.Id == -1006916)?.Value is not int levelId || levelId <= 0
+            if (e.ParameterById(-1006916)?.Value is not int levelId || levelId <= 0
                 || !byId.TryGetValue(levelId, out var level) || !level.IsNativeLevel) continue;
-            if (level.Parameters.FirstOrDefault(p => p.Id == -1007101)?.Value is string levelName && levelName.Length > 0)
+            if (level.ParameterById(-1007101)?.Value is string levelName && levelName.Length > 0)
                 SetParam(e, -1007101, "LEVEL_NAME", StorageType.String, levelName);
-            if (level.Parameters.FirstOrDefault(p => p.Id == -1006939)?.Value is double computationHeight)
+            if (level.ParameterById(-1006939)?.Value is double computationHeight)
                 SetParam(e, -1006928, "ROOM_COMPUTATION_HEIGHT", StorageType.Double, computationHeight);
         }
     }
@@ -2875,7 +2875,7 @@ internal static partial class ElementBuilder
 
     private static void SetParam(Element e, int id, string name, StorageType storage, object value)
     {
-        var existing = e.Parameters.FirstOrDefault(p => p.Id == id);
+        var existing = e.ParameterById(id);
         if (existing != null) { existing.Value = value; existing.StorageType = storage; }
         else e.Parameters.Add(BipHelpers.MakeBipParam(id, name, storage, value));
         e.BoundingBoxDimensionParamIds?.Remove(id);
@@ -2888,12 +2888,12 @@ internal static partial class ElementBuilder
         foreach (var e in info.Elements)
         {
             if (e.NativeMasterSymbolId == null || e.Transform?.Origin is not { Length: 3 } origin) continue;
-            var elevationParam = e.Parameters.FirstOrDefault(p => p.Id == -1001360);
+            var elevationParam = e.ParameterById(-1001360);
             if (elevationParam == null) continue;
-            if (e.Parameters.FirstOrDefault(p => p.Id == -1002108)?.Value is not int host || host != -1) continue;
-            if (e.Parameters.FirstOrDefault(p => p.Id == -1001352)?.Value is not int level || level <= 0
+            if (e.ParameterById(-1002108)?.Value is not int host || host != -1) continue;
+            if (e.ParameterById(-1001352)?.Value is not int level || level <= 0
                 || !byId.TryGetValue(level, out var levelElement)
-                || levelElement.Parameters.FirstOrDefault(p => p.Id == -1007102)?.Value is not double levelElevation)
+                || levelElement.ParameterById(-1007102)?.Value is not double levelElevation)
                 continue;
             elevationParam.Value = origin[2] - levelElevation;
             elevationParam.StorageType = StorageType.Double;
@@ -2902,7 +2902,7 @@ internal static partial class ElementBuilder
 
     private static void AddBipIfMissing(Element e, int id, string name, int value)
     {
-        foreach (var p in e.Parameters) if (p.Id == id) return;
+        foreach (var p in CollectionsMarshal.AsSpan(e.Parameters)) if (p.Id == id) return;
         e.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.ElementId, value));
     }
 
@@ -2962,12 +2962,12 @@ internal static partial class ElementBuilder
     /// </summary>
     private static void AddCategoryAndFamilyParams(RevitFileInfo info)
     {
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             bool hasCat = false, hasCatMt = false, hasFam = false;
             bool hasHost = false, hasOffset = false, hasDesignOption = false, hasPhaseDemolished = false;
             int typeVal = -1;
-            foreach (var p in e.Parameters)
+            foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
             {
                 switch (p.Id)
                 {
@@ -3776,9 +3776,9 @@ internal static partial class ElementBuilder
     {
         if (state == null || state.ElemWorksets.Count == 0) return;
         bool nonWorkshared2027 = state.WideSchema?.Release == 2027 && info.SerializedIsWorkshared == false;
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
-            var existing = e.Parameters.FirstOrDefault(p => p.Id == -1002053);
+            var existing = e.ParameterById(-1002053);
             if (state.ElemWorksets.TryGetValue((uint)e.Id, out uint ws))
             {
                 e.WorksetId = (int)ws;
@@ -4743,11 +4743,11 @@ internal static partial class ElementBuilder
         // parameter; b) the [elev][-0.0][-1.0] block-signature candidate; c) wall votes: for a wall
         // based on level L, bboxMinZ - baseOffset == elev(L).
         var wallVotes = new Dictionary<int, List<double>>();
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.CategoryId != -2000011 || GeometryBox(e) is not { Length: 6 } wb) continue;
             int baseId = -1; double bo = 0;
-            foreach (var p in e.Parameters)
+            foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
             {
                 if (p.Id == -1001107 && p.Value is int b && b > 0) baseId = b;
                 else if (p.Id == -1001108 && p.Value is double o1) bo = o1;
@@ -4758,10 +4758,10 @@ internal static partial class ElementBuilder
         }
 
         var levelElev = new Dictionary<int, double>();
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.CategoryId != -2000240) continue;
-            var p = e.Parameters.FirstOrDefault(p => p.Id == -1007102);
+            var p = e.ParameterById(-1007102);
             if (p?.Value is double d0) { levelElev[e.Id] = d0; continue; }
 
             double? cand = null;
@@ -4779,7 +4779,7 @@ internal static partial class ElementBuilder
             }
         }
 
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.CategoryId is not (-2000011 or -2000170 or -2000032 or -2001320 or -2001330 or -2001300)) continue;
             void Add(int id, string name, double val)
@@ -4793,7 +4793,7 @@ internal static partial class ElementBuilder
             {
                 int baseId = -1, topId = -1; double bo = 0, to = 0;
                 Parameter? hp = null; double? hAlt = null;
-                foreach (var p in e.Parameters)
+                foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
                 {
                     switch (p.Id)
                     {
@@ -4849,10 +4849,17 @@ internal static partial class ElementBuilder
 
         // Sanitize computed-quantity placeholders: Revit never reports non-positive
         // HOST_AREA/VOLUME/PERIMETER; a - here is a binary placeholder, not a value.
-        foreach (var e in info.Elements)
-            e.Parameters.RemoveAll(p =>
-                p.Id is -1012805 or -1012806 or -1012807 &&
-                ((p.Value is double dv && dv <= 0) || (p.Value is int iv && iv <= 0)));
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
+            foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
+                if (IsQuantityPlaceholder(p))
+                {
+                    e.Parameters.RemoveAll(IsQuantityPlaceholder);
+                    break;
+                }
+
+        static bool IsQuantityPlaceholder(Parameter p) =>
+            p.Id is -1012805 or -1012806 or -1012807 &&
+            ((p.Value is double dv && dv <= 0) || (p.Value is int iv && iv <= 0));
     }
 
     /// <summary>
@@ -4907,7 +4914,7 @@ internal static partial class ElementBuilder
         int? domPhase = null;
 
         var existing = new HashSet<int>();
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.CategoryId is not int c) continue;
             bool view = ViewCategories.Contains(c);
@@ -4915,7 +4922,7 @@ internal static partial class ElementBuilder
             bool dimension = c is -2000260 or -2000261 or -2000262 || e.Dimension != null;
             if (!view && !datum && !dimension && c is not (-2009645 or -2000045)) continue;
             existing.Clear();
-            foreach (var p in e.Parameters) existing.Add(p.Id);
+            foreach (var p in CollectionsMarshal.AsSpan(e.Parameters)) existing.Add(p.Id);
             void Add(int id, string name, StorageType st, object val)
             {
                 if (!existing.Contains(id)) e.Parameters.Add(BipHelpers.MakeBipParam(id, name, st, val));
@@ -6860,7 +6867,7 @@ internal static partial class ElementBuilder
             }
 
             // ELEM_TYPE_PARAM from record body
-            var typeParam = e.Parameters.FirstOrDefault(p => p.Id == -1002050);
+            var typeParam = e.ParameterById(-1002050);
             if (typeParam?.Value is int tpId && elemByIdLookup.TryGetValue(tpId, out type) && type.CategoryId.HasValue)
             {
                 e.CategoryId = type.CategoryId;
@@ -6965,7 +6972,7 @@ internal static partial class ElementBuilder
                 }
 
                 // Width from WALL_ATTR_WIDTH_PARAM (in feet -> mm)
-                var widthParam = e.Parameters.FirstOrDefault(p => p.Id == -1001000);
+                var widthParam = e.ParameterById(-1001000);
                 double widthFt = widthParam?.Value is double dw ? dw : 0;
                 int widthMm = (int)Math.Round(widthFt * 304.8);
 
@@ -7003,7 +7010,7 @@ internal static partial class ElementBuilder
             {
                 if (e.Layers != null && e.Layers.Count > 0) continue;
                 if (e.Category != null && !layerHostCats.Contains(e.Category)) continue;
-                var tp = e.Parameters.FirstOrDefault(p => p.Id == -1002050);
+                var tp = e.ParameterById(-1002050);
                 if (tp?.Value is int typeId && layersByElemId.TryGetValue(typeId, out var typeLayers))
                 { e.Layers = typeLayers; continue; }
                 // An element whose own record names its type takes the layers of that type only: its References also
@@ -7110,7 +7117,7 @@ internal static partial class ElementBuilder
             }
             else if (string.IsNullOrEmpty(e.Name))
             {
-                var typeParam = e.Parameters.FirstOrDefault(p => p.Id == -1002050);
+                var typeParam = e.ParameterById(-1002050);
                 if (typeParam?.Value is int tpId && idToName.TryGetValue(tpId, out var tpName))
                     e.Name = tpName;
             }
@@ -7141,8 +7148,8 @@ internal static partial class ElementBuilder
         foreach (var e in rvtInfo.Elements)
         {
             if (e.Category != "OST_Walls" || GeometryBox(e) is not { Length: 6 }) continue;
-            var hp = e.Parameters.FirstOrDefault(p => p.Id == -1001105); // WALL_USER_HEIGHT_PARAM
-            var wp = e.Parameters.FirstOrDefault(p => p.Id == -1001000); // WALL_ATTR_WIDTH_PARAM
+            var hp = e.ParameterById(-1001105); // WALL_USER_HEIGHT_PARAM
+            var wp = e.ParameterById(-1001000); // WALL_ATTR_WIDTH_PARAM
             if (hp?.Value is double storedH && wp?.Value is double storedW && storedW > 0)
             {
                 double dz = GeometryBox(e)![5] - GeometryBox(e)![2];
@@ -7185,7 +7192,7 @@ internal static partial class ElementBuilder
             if (isReal) realTotal++;
             // Symbol id: the element's own id if IT has a name entry with a parent, otherwise its
             // ELEM_TYPE_PARAM target.
-            var typeParam = e.Parameters.FirstOrDefault(p => p.Id == -1002050);
+            var typeParam = e.ParameterById(-1002050);
             bool hasTypeParam = typeParam?.Value is int htp && htp > 0;
             int symbolId = typeParam?.Value is int tid && tid > 0 ? tid : e.Id;
             if (isReal && hasTypeParam) realHasTypeParam++;
@@ -7234,7 +7241,7 @@ internal static partial class ElementBuilder
                 continue;
             }
 
-            var famParam = e.Parameters.FirstOrDefault(p => p.Id == -1002051);
+            var famParam = e.ParameterById(-1002051);
             if (famParam?.Value is int famId && famId > 0)
             {
                 if (state.ElementNameTable.TryGetValue((uint)famId, out var tblName))
@@ -7253,7 +7260,7 @@ internal static partial class ElementBuilder
             // Fallback: look at type element's ELEM_FAMILY_PARAM
             if (typeParam?.Value is int typeId && typeId > 0 && elemByIdLookup.TryGetValue(typeId, out var typeElem))
             {
-                var typeFam = typeElem.Parameters.FirstOrDefault(p => p.Id == -1002051);
+                var typeFam = typeElem.ParameterById(-1002051);
                 if (typeFam?.Value is int typeFamId && typeFamId > 0 && idToName.TryGetValue(typeFamId, out var typeFamName))
                 {
                     e.FamilyName = typeFamName; viaTypeElement++;
@@ -7346,7 +7353,7 @@ internal static partial class ElementBuilder
         {
             if (e.CategoryId == -2000220 || state.StoresNoType((uint)e.Id)) continue;
             if (state.ElementNameTable.ContainsKey((uint)e.Id)) continue; // has own name
-            var tp = e.Parameters.FirstOrDefault(p => p.Id == -1002050);
+            var tp = e.ParameterById(-1002050);
             if (tp?.Value is int tid && tid > 0 && tid != e.Id
                 && state.ElementNameTable.TryGetValue((uint)tid, out var typeName))
                 e.Name = typeName;
@@ -7397,9 +7404,9 @@ internal static partial class ElementBuilder
         // should always equal ELEM_TYPE_PARAM for FamilyInstances.
         foreach (var e in rvtInfo.Elements)
         {
-            var symParam = e.Parameters.FirstOrDefault(p => p.Id == -1002000);
+            var symParam = e.ParameterById(-1002000);
             if (symParam?.Value is not int sv || sv > 0) continue; // already valid
-            var typeParam = e.Parameters.FirstOrDefault(p => p.Id == -1002050);
+            var typeParam = e.ParameterById(-1002050);
             if (typeParam?.Value is int tv && tv > 0)
                 symParam.Value = tv;
         }
@@ -7421,7 +7428,7 @@ internal static partial class ElementBuilder
 
                 foreach (var e in rvtInfo.Elements)
                 {
-                    var le = e.Parameters.FirstOrDefault(p => p.Id == BIP_LEVEL_ELEV);
+                    var le = e.ParameterById(BIP_LEVEL_ELEV);
                     if (le?.Value is not double elev) continue;
                     if (e.References == null) continue;
 
@@ -7439,7 +7446,7 @@ internal static partial class ElementBuilder
                 {
                     if (!inferredLevelElevs.TryGetValue(levelId, out double elev)) continue;
                     if (!elemByIdLookup.TryGetValue(levelId, out var levelElem)) continue;
-                    if (levelElem.Parameters.Any(p => p.Id == BIP_LEVEL_ELEV)) continue; // already set
+                    if (levelElem.ParameterById(BIP_LEVEL_ELEV) != null) continue; // already set
 
                     BipNames.Lookup.TryGetValue(BIP_LEVEL_ELEV, out string? bipName);
                     levelElem.Parameters.Add(new Parameter
@@ -7464,10 +7471,10 @@ internal static partial class ElementBuilder
 
             foreach (var e in rvtInfo.Elements)
             {
-                var existing = e.Parameters.FirstOrDefault(p => p.Id == BIP_INST_ELEV);
+                var existing = e.ParameterById(BIP_INST_ELEV);
                 if (existing?.Value is double) continue; // already a real double value
 
-                var le = e.Parameters.FirstOrDefault(p => p.Id == BIP_LEVEL_ELEV2);
+                var le = e.ParameterById(BIP_LEVEL_ELEV2);
                 if (le?.Value is not double levelElev) continue;
                 if (GeometryBox(e) is not double[] bb || bb.Length < 6) continue;
 
@@ -7836,8 +7843,8 @@ internal static partial class ElementBuilder
         if (domPhase <= 0) return;
         object? phaseValue = Parameter.BoxParsedValue(domPhase);
 
-        foreach (var e in info.Elements)
-            foreach (var p in e.Parameters)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
+            foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
                 if (p.Id == -1012100 && p.Value is int pv && pv < 0)
                 { p.Value = phaseValue; p.StorageType = StorageType.ElementId; break; }
     }
@@ -7849,9 +7856,15 @@ internal static partial class ElementBuilder
             foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
                 if (p.Id == -1012100 && p.Value is int ph && ph > 0)
                 { phaseVotes.TryGetValue(ph, out int n); phaseVotes[ph] = n + 1; break; }
-        int domPhase = -1, domN = 0;
-        foreach (var (ph, n) in phaseVotes) if (n > domN) { domPhase = ph; domN = n; }
-        return domPhase;
+        return MostVoted(phaseVotes);
+
+        // apart: an enumerator's finally keeps the browser build from inlining in the method that holds it
+        static int MostVoted(Dictionary<int, int> votes)
+        {
+            int domPhase = -1, domN = 0;
+            foreach (var (ph, n) in votes) if (n > domN) { domPhase = ph; domN = n; }
+            return domPhase;
+        }
     }
 
     /// <summary>
@@ -7861,10 +7874,10 @@ internal static partial class ElementBuilder
     /// </summary>
     internal static void FixWallStructuralUsage(RevitFileInfo info)
     {
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             int? sig = null; Parameter? usage = null;
-            foreach (var p in e.Parameters)
+            foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
             {
                 if (p.Id == -1001596 && p.Value is int sv && (sv == 0 || sv == 1)) sig = sv;
                 else if (p.Id == -1001119) usage = p;
@@ -7890,13 +7903,13 @@ internal static partial class ElementBuilder
         foreach (var e in info.Elements)
         {
             if (CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) is not int cat) continue;
-            if (e.CategoryId == cat && (e.Id != 0 || e.Parameters.Any(p => p.Id == -1140362))) continue;
+            if (e.CategoryId == cat && (e.Id != 0 || e.ParameterById(-1140362) != null)) continue;
             e.CategoryId = cat;
             if (nameByCat.TryGetValue(cat, out var nm) || BuiltInCategoryNames.Lookup.TryGetValue(cat, out nm)) e.Category = nm;
-            var cp = e.Parameters.FirstOrDefault(p => p.Id == -1140362);
+            var cp = e.ParameterById(-1140362);
             if (cp != null) { cp.Value = cat; cp.StorageType = StorageType.ElementId; }
             else e.Parameters.Add(BipHelpers.MakeBipParam(-1140362, "ELEM_CATEGORY_PARAM", StorageType.ElementId, cat));
-            var cpm = e.Parameters.FirstOrDefault(p => p.Id == -1140363);
+            var cpm = e.ParameterById(-1140363);
             if (cpm != null) { cpm.Value = cat; cpm.StorageType = StorageType.ElementId; }
             else e.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, cat));
         }
@@ -7926,10 +7939,10 @@ internal static partial class ElementBuilder
                     || type.CategoryId is not int category || category == -1) continue;
                 e.CategoryId = category;
                 e.Category = type.Category;
-                var cp = e.Parameters.FirstOrDefault(p => p.Id == -1140362);
+                var cp = e.ParameterById(-1140362);
                 if (cp != null) { cp.Value = category; cp.StorageType = StorageType.ElementId; }
                 else e.Parameters.Add(BipHelpers.MakeBipParam(-1140362, "ELEM_CATEGORY_PARAM", StorageType.ElementId, category));
-                var cpm = e.Parameters.FirstOrDefault(p => p.Id == -1140363);
+                var cpm = e.ParameterById(-1140363);
                 if (cpm != null) { cpm.Value = category; cpm.StorageType = StorageType.ElementId; }
                 else e.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, category));
                 added++;
@@ -8009,7 +8022,7 @@ internal static partial class ElementBuilder
         if (floor is not { CategoryId: -2000032, RootClassName: "Floor", SerializedSystemTypeId: > 0 }
             || floor.CuttingElementIds is { Count: > 0 }
             || floor.CutOutSteps?.Any(step => step.Cutout) == true
-            || floor.Parameters.Any(p => p.Id == -1012805)
+            || floor.ParameterById(-1012805) != null
             || BrepMeasures.MeasuredPlanarPrism(floor.Geometry) is not ({ InnerPerimeter: 0 } prism, _)) return;
 
         floor.Parameters.Add(BipHelpers.MakeBipParam(-1012805, "HOST_AREA_COMPUTED", StorageType.Double, prism.ProfileArea));
@@ -8070,7 +8083,7 @@ internal static partial class ElementBuilder
     private static void ApplyCapturedCurveStyles(RevitFileInfo info, ParsingState? state)
     {
         if (state == null) return;
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.Id <= 0) continue;
             uint eid = (uint)e.Id;
@@ -8099,7 +8112,7 @@ internal static partial class ElementBuilder
             if (e.Parameters.All(p => p.Id != id))
                 e.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.Integer, val));
         }
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             bool curveOwner = state != null && e.Id > 0
                 && (state.CurveBlockOwners.Contains((uint)e.Id) || state.CurveGeometry.ContainsKey((uint)e.Id));
@@ -8154,7 +8167,7 @@ internal static partial class ElementBuilder
                 // Also DIM_LEADER=1, ref-count=2.
                 if (!e.TypeFromNativePointer)
                 {
-                    foreach (var p in e.Parameters)
+                    foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
                         if (p.Id is -1002050 or -1002000 or -1002051 or -1002052)
                         { p.Value = 1412; p.StorageType = StorageType.ElementId; }
                     foreach (int pid in new[] { -1002050, -1002000, -1002051, -1002052 })
@@ -8193,14 +8206,14 @@ internal static partial class ElementBuilder
     {
         if (state == null || state.ElemClassIdx.Count == 0) return;
         var incoming = new Dictionary<int, int>();
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
             if (e.CategoryId == -2009645 && e.Id > 0
                 && state.ElemClassIdx.GetValueOrDefault((uint)e.Id) == 0x0884
                 && FindParameterById(e.Parameters, -1001597) == null)
                 incoming.TryAdd(e.Id, 0);
         if (incoming.Count != 0)
         {
-            foreach (var e in info.Elements)
+            foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
             {
                 if (e.References == null) continue;
                 foreach (var r in e.References)
@@ -8210,11 +8223,11 @@ internal static partial class ElementBuilder
                 }
             }
         }
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.CategoryId != -2009645 || e.Id <= 0) continue;
             if (!state.ElemClassIdx.TryGetValue((uint)e.Id, out var cls)) continue;
-            if (e.Parameters.Any(p => p.Id == -1001597)) continue;
+            if (e.ParameterById(-1001597) != null) continue;
             int outd = e.References?.Count ?? 0;
             incoming.TryGetValue(e.Id, out int ind);
             int? status = null;
@@ -8298,7 +8311,7 @@ internal static partial class ElementBuilder
         // owner candidate -> the sketch lines it references (a sketch owner lists all its lines;
         // dimensions/constraints reference only the 1-2 lines they measure, so require >=3).
         var ownerLines = new Dictionary<int, HashSet<int>>();
-        foreach (var e in info.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
             if (e.References == null || sketchLineIds.Contains(e.Id)) continue;
             HashSet<int>? set = null;
@@ -8512,7 +8525,7 @@ internal static partial class ElementBuilder
 
         var candidates = new List<uint>();
         var seen = new HashSet<uint>();
-        foreach (var e in rvtInfo.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(rvtInfo.Elements))
         {
             CollectFamilySymbolCandidates(e, symToVals, candidates, seen, typeFirst: false);
 
@@ -8564,9 +8577,9 @@ internal static partial class ElementBuilder
     private static void CoerceParamStorageByForge(RevitFileInfo rvtInfo, ParsingState? state)
     {
         var byForgeId = new Dictionary<string, (bool Text, bool Boolean, bool Numeric)>(StringComparer.Ordinal);
-        foreach (var e in rvtInfo.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(rvtInfo.Elements))
         {
-            foreach (var p in e.Parameters)
+            foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
             {
                 if (string.IsNullOrEmpty(p.ForgeId) && p.Id > 0 && state != null
                     && state.ForgeParamDefs.TryGetValue((uint)p.Id, out var def))
@@ -8633,7 +8646,7 @@ internal static partial class ElementBuilder
         var candidates = new List<uint>();
         var seen = new HashSet<uint>();
         var valuesBySymbol = new Dictionary<uint, (uint Id, object Value)[]>();
-        foreach (var e in rvtInfo.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(rvtInfo.Elements))
         {
             // A shadow's instance value fills the slot before the type default.
             CollectFamilySymbolCandidates(e, state.FamilySymbolBlockDoubles, candidates, seen, typeFirst: false);
@@ -8689,7 +8702,7 @@ internal static partial class ElementBuilder
         if (state == null || state.FamilySymbolBlockInts.Count == 0) return;
         var candidates = new List<uint>();
         var seen = new HashSet<uint>();
-        foreach (var e in rvtInfo.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(rvtInfo.Elements))
         {
             uint typeCandidate = CollectFamilySymbolCandidates(e, state.FamilySymbolBlockInts, candidates, seen, typeFirst: true);
             foreach (var symId in candidates)
@@ -8720,7 +8733,7 @@ internal static partial class ElementBuilder
         if (state == null || state.FamilySymbolBlockStrings.Count == 0) return;
         var candidates = new List<uint>();
         var seen = new HashSet<uint>();
-        foreach (var e in rvtInfo.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(rvtInfo.Elements))
         {
             uint typeCandidate = CollectFamilySymbolCandidates(e, state.FamilySymbolBlockStrings, candidates, seen, typeFirst: true);
             foreach (var symId in candidates)
@@ -8779,7 +8792,7 @@ internal static partial class ElementBuilder
         var existing = new HashSet<int>();
         var definitionsByType = new Dictionary<int, List<InheritedTypeParameter>?>();
         var definitionsById = new Dictionary<int, InheritedTypeParameter?>();
-        foreach (var e in rvtInfo.Elements)
+        foreach (var e in CollectionsMarshal.AsSpan(rvtInfo.Elements))
         {
             if (e.TypeId <= 0 || !elemById.TryGetValue(e.TypeId, out var typeElem)
                 || typeElem.References is not { Count: > 0 } references) continue;
@@ -8801,7 +8814,7 @@ internal static partial class ElementBuilder
             if (definitions == null) continue;
 
             existing.Clear();
-            foreach (var parameter in e.Parameters)
+            foreach (var parameter in CollectionsMarshal.AsSpan(e.Parameters))
                 if (parameter.Id > 0) existing.Add(parameter.Id);
             foreach (var definition in definitions)
             {
@@ -8932,7 +8945,7 @@ internal static partial class ElementBuilder
                 uint projKey = binToProj != null && binToProj.TryGetValue(binKey, out uint pk) ? pk : binKey;
                 int pid = (int)projKey;
 
-                var existingParam = e.Parameters.FirstOrDefault(p => p.Id == pid);
+                var existingParam = e.ParameterById(pid);
                 if (existingParam != null)
                 {
                     // Only fill in if existing value is a sentinel (null / -1 / "" / 0.0)
@@ -9023,7 +9036,7 @@ internal static partial class ElementBuilder
         var levelElevations = new Dictionary<int, double>();
         foreach (var (id, element) in elemById)
             if (element.CategoryId == -2000240
-                && element.Parameters.FirstOrDefault(p => p.Id == -1007102)?.Value is double elevation)
+                && element.ParameterById(-1007102)?.Value is double elevation)
                 levelElevations.Add(id, elevation);
         Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, rvtInfo.Elements.Count),
             range => EnrichTypeLevelBipRange(rvtInfo.Elements, range.Item1, range.Item2, state, elemById, levelElevations));
@@ -9128,7 +9141,7 @@ internal static partial class ElementBuilder
             bool isWall = cat == -2000011;
             parametersById.Clear();
             pendingParameters.Clear();
-            foreach (var parameter in e.Parameters)
+            foreach (var parameter in CollectionsMarshal.AsSpan(e.Parameters))
                 parametersById.TryAdd(parameter.Id, parameter);
 
             // Fix type-related BIPs to use the resolved TypeId (set during PostProcess).
@@ -9958,7 +9971,7 @@ internal static partial class ElementBuilder
         {
             if (!existing.Contains(-1001107))
             {
-                var levelParam = elem.Parameters.FirstOrDefault(p => p.Id == -1001952);
+                var levelParam = elem.ParameterById(-1001952);
                 if (levelParam?.Value is int levelId && levelId > 0)
                     elem.Parameters.Add(BipHelpers.MakeBipParam(-1001107, "WALL_BASE_CONSTRAINT", StorageType.ElementId, levelId));
             }

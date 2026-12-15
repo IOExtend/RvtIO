@@ -1392,6 +1392,14 @@ namespace RvtIO.Model
         /// </summary>
         public InstanceTransform? Transform { get; set; }
 
+        /// <summary>The first parameter with the given id (<see cref="Parameter.Id"/>), or null.</summary>
+        internal Parameter? ParameterById(int id)
+        {
+            foreach (var parameter in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
+                if (parameter.Id == id) return parameter;
+            return null;
+        }
+
         /// <summary>
         /// Find the first parameter with the given name.
         /// Matches against Definition.Name (display name).
