@@ -20,6 +20,28 @@ API between minor releases.
   integers directly. A face orders its rings, and picks the larger outer cycle, with a loop and a stable insertion sort
   instead of LINQ, and a ring of up to 64 points tests its sides for a repeat pairwise instead of through a set. The maps
   enumerate in the order a `Dictionary` does and the sort keeps equal areas in ring order, so what is read is unchanged.
+- The search of a block for a view's crop box jumps with a vectorized search to the next byte that can be the top byte
+  of a unit basis row, checks the top bytes of the first row before it reads any double, and takes the square root of a
+  row only when its squared length is near 1. The boxes found are unchanged.
+- The classification of coplanar rings into outer rings and holes collects and sorts the rings with loops and a stable
+  insertion sort instead of LINQ, and finds the parent of a ring by walking back to the smallest larger ring that holds
+  it, so it tests fewer pairs. The regions found are unchanged; only a ring with infinite coordinates may no longer make
+  the test of an unrelated pair throw.
+- A read of a file keeps the decoded schema stream (`Formats/Latest`) and the decoded global stream (`Global/Latest`)
+  until the read ends and gives each caller its own copy, instead of inflating and checking the same stream again for
+  every caller. The other streams are decoded as before, and what is read is unchanged.
+- The vertices of a closed shell, which its volume and face areas are measured from, are looked up in blocks of eight
+  tolerance cells instead of in 27 single cells. The vertex a point gets is unchanged, also where a coordinate is so
+  large that its cell index runs past the range of a `long`.
+- The slot of a named record field is found in a table of its layout's own, an open-addressing array of slots indexed by
+  a hash of the key's length, first eight and last four characters, instead of in a `Dictionary<string, int>`. A match
+  is still a full ordinal comparison of the key, so every lookup gives the answer it gave before.
+- The view settings of a file (hidden elements and categories, draw order, view filters, shaded, opaque and section
+  views, halftone and MEP hidden-line settings) are read from the native parameters in one pass with loops instead of
+  about 25 LINQ pipelines, and the lists of a record's double and string fields are created with
+  `Interlocked.CompareExchange` instead of `LazyInitializer`. What is read is unchanged.
+- The faces the geometry reader drops as repeats are matched by a key that holds their quantized corners, and those of
+  their openings, as numbers, instead of by a Base64 string built for each face. The same faces are merged as before.
 
 ## [0.9.0] - 2026-12-15
 

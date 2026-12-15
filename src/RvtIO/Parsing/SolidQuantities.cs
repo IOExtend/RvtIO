@@ -150,25 +150,46 @@ internal static class SolidQuantities
     private static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
     /// <summary>Numbers the points of a shell, one number per position within <see cref="VertexTolerance"/>.</summary>
+    /// <remarks>A point is matched against the known points of its own tolerance cell and the 26 around it. Among several
+    /// matches it takes the one in the first cell in (x, y, z) order from (-1, -1, -1), and in that cell the one numbered
+    /// first. The points are stored in blocks of 2 x 2 x 2 tolerance cells, so a point looks in 8 blocks rather than 27 cells.</remarks>
     private sealed class VertexIndex
     {
-        private readonly FastMap<LongTriple, List<(double[] Point, int Id)>> _cells = new();
+        private readonly FastMap<LongTriple, List<Entry>> _blocks = new();
         private int _count;
+
+        private readonly record struct Entry(double[] Point, int Id, long Cx, long Cy, long Cz);
 
         public int Id(double[] point)
         {
             long cx = (long)Math.Floor(point[0] / VertexTolerance), cy = (long)Math.Floor(point[1] / VertexTolerance), cz = (long)Math.Floor(point[2] / VertexTolerance);
-            for (long dx = -1; dx <= 1; dx++)
-                for (long dy = -1; dy <= 1; dy++)
-                    for (long dz = -1; dz <= 1; dz++)
-                        if (_cells.TryGetValue(new LongTriple(cx + dx, cy + dy, cz + dz), out var known))
-                            foreach (var (other, id) in CollectionsMarshal.AsSpan(known))
-                                if (Math.Abs(other[0] - point[0]) <= VertexTolerance && Math.Abs(other[1] - point[1]) <= VertexTolerance
-                                    && Math.Abs(other[2] - point[2]) <= VertexTolerance)
-                                    return id;
-            ref var cell = ref _cells.GetValueRefOrAddDefault(new LongTriple(cx, cy, cz), out _);
-            cell ??= new();
-            cell.Add((point, _count));
+            int best = -1;
+            long bestX = 0, bestY = 0, bestZ = 0;
+            // The cells cx - 1 .. cx + 1 lie in two blocks: those of cx - 1 and of cx + 1, which hold cx too. Where a cell index
+            // has run beyond the range of a long, cx - 1 and cx + 1 wrap around as they did when the cells were looked up one
+            // by one, and their blocks are not neighbours.
+            long xl = (cx - 1) >> 1, xh = (cx + 1) >> 1, yl = (cy - 1) >> 1, yh = (cy + 1) >> 1, zl = (cz - 1) >> 1, zh = (cz + 1) >> 1;
+            for (int ix = 0; ix < 2; ix++)
+                for (int iy = 0; iy < 2; iy++)
+                    for (int iz = 0; iz < 2; iz++)
+                    {
+                        if (!_blocks.TryGetValue(new LongTriple(ix == 0 ? xl : xh, iy == 0 ? yl : yh, iz == 0 ? zl : zh), out var known)) continue;
+                        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(known))
+                        {
+                            long ox = entry.Cx - cx, oy = entry.Cy - cy, oz = entry.Cz - cz;
+                            if (ox is < -1 or > 1 || oy is < -1 or > 1 || oz is < -1 or > 1) continue;
+                            var other = entry.Point;
+                            if (!(Math.Abs(other[0] - point[0]) <= VertexTolerance && Math.Abs(other[1] - point[1]) <= VertexTolerance
+                                && Math.Abs(other[2] - point[2]) <= VertexTolerance)) continue;
+                            if (best >= 0 && !(ox < bestX || ox == bestX && (oy < bestY || oy == bestY
+                                    && (oz < bestZ || oz == bestZ && entry.Id < best)))) continue;
+                            (best, bestX, bestY, bestZ) = (entry.Id, ox, oy, oz);
+                        }
+                    }
+            if (best >= 0) return best;
+            ref var block = ref _blocks.GetValueRefOrAddDefault(new LongTriple(cx >> 1, cy >> 1, cz >> 1), out _);
+            block ??= new();
+            block.Add(new Entry(point, _count, cx, cy, cz));
             return _count++;
         }
     }

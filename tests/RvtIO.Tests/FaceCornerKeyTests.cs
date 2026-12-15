@@ -35,13 +35,36 @@ public class FaceCornerKeyTests
         }
     }
 
+    private static string OldWithOpenings(List<double[]> outline, List<List<double[]>> openings) =>
+        Old(outline) + "#" + string.Join("|", openings.Select(Old).Order(StringComparer.Ordinal));
+
+    [Fact]
+    public void Faces_with_openings_share_a_key_exactly_when_their_outlines_and_opening_sets_are_equal()
+    {
+        var random = new Random(5);
+        List<double[]> Ring() => Corners(random, random.Next(0, 4));
+        for (int iteration = 0; iteration < 20_000; iteration++)
+        {
+            var outline = Ring();
+            var openings = Enumerable.Range(0, random.Next(1, 4)).Select(_ => Ring()).ToList();
+            var reordered = openings.OrderBy(_ => random.Next()).Select(ring => ring.OrderBy(_ => random.Next()).ToList()).ToList();
+            Assert.Equal(ElementBuilder.FaceCornerKey(outline, openings), ElementBuilder.FaceCornerKey(outline, reordered));
+            var otherOutline = random.Next(2) == 0 ? outline : Ring();
+            var otherOpenings = Enumerable.Range(0, random.Next(1, 4)).Select(_ => Ring()).ToList();
+            Assert.Equal(OldWithOpenings(outline, openings) == OldWithOpenings(otherOutline, otherOpenings),
+                ElementBuilder.FaceCornerKey(outline, openings) == ElementBuilder.FaceCornerKey(otherOutline, otherOpenings));
+            // a face without openings in its key never shares the key of one with openings
+            Assert.NotEqual(ElementBuilder.FaceCornerKey(outline), ElementBuilder.FaceCornerKey(outline, openings));
+        }
+    }
+
     [Theory]
     [InlineData(32)]
     [InlineData(33)]
     public void Repeated_corners_and_quantization_boundaries_survive_reordering(int count)
     {
         var ring = Enumerable.Range(0, count).Select(i => new[] { (i % 3 - 1) * 0.00005, -2d, 0d }).ToList();
-        string key = ElementBuilder.FaceCornerKey(ring);
+        var key = ElementBuilder.FaceCornerKey(ring);
         ring.Reverse();
         Assert.Equal(key, ElementBuilder.FaceCornerKey(ring));
         ring[0][0] = 0.000051;
