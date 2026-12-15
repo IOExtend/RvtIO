@@ -94,12 +94,15 @@ internal static class FamilySolver
         FamilySolution? PlaceOnLine(FamilyArcEnd end, (int Free, double U0, double U1, double V0, double V1) line)
         {
             double radius = Value(end.Radius), du = line.U0 - Value(end.CenterU), dv = line.V0 - Value(end.CenterV);
-            double a = line.U1 * line.U1 + line.V1 * line.V1, b = line.U1 * du + line.V1 * dv, c = du * du + dv * dv - radius * radius;
+            double length = Math.Sqrt(line.U1 * line.U1 + line.V1 * line.V1);
+            double distance = Math.Abs(du * line.V1 - dv * line.U1) / length;
             // False for a value that is not a number too: the line misses the circle.
-            if (!(Math.Abs(du * line.V1 - dv * line.U1) / Math.Sqrt(a) <= radius + Tolerance) && !structureOnly)
+            if (!(distance <= radius + Tolerance) && !structureOnly)
                 return Refused("inconsistent", [end.SourceElementId]);
-            double root = Math.Sqrt(Math.Max(0, b * b - a * c));
-            double first = (-b - root) / a, second = (-b + root) / a;
+            // Measure from the closest point so a distant intercept cannot cancel the chord in the discriminant.
+            double closest = -(line.U1 * du + line.V1 * dv) / length;
+            double halfChord = Math.Sqrt(Math.Max(0, (radius - distance) * (radius + distance)));
+            double first = (closest - halfChord) / length, second = (closest + halfChord) / length;
             double savedU = model.Variables[end.U].Stored - model.Variables[end.CenterU].Stored;
             double savedV = model.Variables[end.V].Stored - model.Variables[end.CenterV].Stored;
             double Away(double t)
@@ -108,8 +111,7 @@ internal static class FamilySolver
                 return Math.Sqrt(fromU * fromU + fromV * fromV);
             }
             double near = Away(first), far = Away(second);
-            // root is the half chord times the length of the direction of the line (a is its square).
-            if (Math.Abs(near - far) <= Tolerance && root / Math.Sqrt(a) > Tolerance && !structureOnly)
+            if (Math.Abs(near - far) <= Tolerance && halfChord > Tolerance && !structureOnly)
                 return Refused("underdetermined", [end.SourceElementId]);
             Place(line.Free, near <= far ? first : second);
             return null;

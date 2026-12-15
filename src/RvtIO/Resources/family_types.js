@@ -184,16 +184,17 @@
       const radius = valueOf(radiusOf);
       const du = line.u0 - valueOf(centreU);
       const dv = line.v0 - valueOf(centreV);
-      const a = line.u1 * line.u1 + line.v1 * line.v1;
-      const b = line.u1 * du + line.v1 * dv;
-      const c = du * du + dv * dv - radius * radius;
+      const length = Math.sqrt(line.u1 * line.u1 + line.v1 * line.v1);
+      const distance = Math.abs(du * line.v1 - dv * line.u1) / length;
       // False for a value that is not a number too: the line misses the circle.
-      if (!(Math.abs(du * line.v1 - dv * line.u1) / Math.sqrt(a) <= radius + TOLERANCE)) {
+      if (!(distance <= radius + TOLERANCE)) {
         return refusalOfIds('inconsistent', [source]);
       }
-      const root = Math.sqrt(Math.max(0, b * b - a * c));
-      const first = (-b - root) / a;
-      const second = (-b + root) / a;
+      // Measure from the closest point so a distant intercept cannot cancel the chord in the discriminant.
+      const closest = -(line.u1 * du + line.v1 * dv) / length;
+      const halfChord = Math.sqrt(Math.max(0, (radius - distance) * (radius + distance)));
+      const first = (closest - halfChord) / length;
+      const second = (closest + halfChord) / length;
       const savedU = model.stored[u] - model.stored[centreU];
       const savedV = model.stored[v] - model.stored[centreV];
       const away = (t) => {
@@ -203,8 +204,7 @@
       };
       const near = away(first);
       const far = away(second);
-      // root is the half chord times the length of the direction of the line (a is its square).
-      if (Math.abs(near - far) <= TOLERANCE && root / Math.sqrt(a) > TOLERANCE) return refusalOfIds('underdetermined', [source]);
+      if (Math.abs(near - far) <= TOLERANCE && halfChord > TOLERANCE) return refusalOfIds('underdetermined', [source]);
       place(line.free, near <= far ? first : second);
       return null;
     };

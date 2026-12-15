@@ -335,6 +335,26 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", ""], moved);
     }
 
+    [SkippableTheory]
+    [InlineData(3, 4)]
+    [InlineData(4, 3)]
+    public void AnArcEndOnANearlyHorizontalLineIsIndependentOfPivotOrder(int u, int v)
+    {
+        FamilyVariable[] variables = [new(0, true), new(10, true), new(1, true), default, default, new(0, true), new(0.1, true)];
+        variables[u] = new(0.8, false);
+        variables[v] = new(10.6, false);
+        var plate = new FamilyModel(variables, [new([new(u, 0.00001), new(v, 1)], null, 1, 10.600008, 71)],
+            [new FamilyExtrusion(50, [[new(0, 1, -1), new(u, 1, -1), new(u, v, -1)]], 2, 5, 6,
+                new Dictionary<FamilyFaceKey, int>(), null, null)])
+        { ArcEnds = [new(u, v, 0, 1, 2, null, 60)] };
+
+        var solution = FamilySolver.Solve(plate, new Dictionary<long, double>());
+        Assert.Null(solution.Refusal);
+        Assert.Equal(0.8, solution.Positions![u], 1e-6);
+        Assert.Equal(10.6, solution.Positions[v], 1e-6);
+        Assert.Equal([""], AssertSame(Prepared(plate), [[]]));
+    }
+
     // Arcs of no whole quarters, whose ends lie where lines meet their circles: a plate cut by them, and a turn of a profile with one.
     [SkippableFact]
     public void ArcsOfAnyTurnAreComputedAsInCSharp()
