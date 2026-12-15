@@ -45,7 +45,7 @@ internal sealed partial class WideBlockWalker
         public int Position;
         public readonly List<int> Queue = [];
         internal List<ArchiveKey>? ArchiveKeys;
-        public readonly List<Capture> Captures = [];
+        public readonly List<Capture> Captures;
         internal List<ArchiveReference>? ArchiveReferences;
         public Dictionary<string, int>? RootPointers;
         /// <summary>Per queued object (same index as <see cref="Queue"/>) the first position of its fields, -1 when not reached.</summary>
@@ -65,6 +65,9 @@ internal sealed partial class WideBlockWalker
         public int StopQueueIndex = -1;
         /// <summary>For a walk that stopped with an error: the name of the class of the object that was being read (the root class at the root).</summary>
         public string? StopClass;
+
+        /// <param name="captureCapacity">The room the list of captures starts with.</param>
+        internal Walk(int captureCapacity = 0) => Captures = new(captureCapacity);
 
         /// <summary>For a walk that stopped with an error behind an extensible storage entity (<see cref="EmptyEntityAt"/>): the walk cut to the
         /// objects that were queued when that object started. The payloads of its entities lie in the stream before the objects queued
@@ -100,6 +103,10 @@ internal sealed partial class WideBlockWalker
     private readonly HashSet<int> _recordClasses;
     private readonly ConcurrentDictionary<(int, string), string?> _keys = new();
     private readonly bool[] _isIdentifier;
+    // The number of captures of the last walk of each root class. A walk of the class starts its list at that size: grown from
+    // empty, the list copied its captures about twice over, the largest share of what the walks allocate. The threads that
+    // walk share it, and a count another thread wrote only sizes a list.
+    private readonly int[] _capturesOfClass;
     private readonly int _idWidth;
     private readonly bool _captureRootPointers;
     private readonly SchemaClass _entityBlob;
@@ -128,6 +135,7 @@ internal sealed partial class WideBlockWalker
         _recordClasses = _classes.Values.Where(c => names.Contains(c.Name)).Select(c => c.Id).ToHashSet();
         int max = _classes.Keys.Max();
         _isIdentifier = new bool[max + 1];
+        _capturesOfClass = new int[max + 1];
         foreach (var c in _classes.Values) _isIdentifier[c.Id] = c.Name == "ElementId";
         // Identifier.m_id is 4 bytes up to Revit 2023 and Identifier.m_id64 8 bytes from Revit 2024
         _idWidth = _classes.Values.FirstOrDefault(c => c.Name == "Identifier") is { Fields: [{ Type: 4 or 11 } idField] }
@@ -207,7 +215,8 @@ internal sealed partial class WideBlockWalker
     internal Walk Run(byte[] data, int offset, int size, int classId, Func<Walk, int, bool>? tailValid = null,
         bool rootOnly = false, bool captureArchiveKeys = false, bool traceArchiveReferences = false)
     {
-        var walk = new Walk { ArchiveKeys = captureArchiveKeys ? [] : null, ArchiveReferences = traceArchiveReferences ? [] : null };
+        bool known = (uint)classId < (uint)_capturesOfClass.Length;
+        var walk = new Walk(known ? _capturesOfClass[classId] : 0) { ArchiveKeys = captureArchiveKeys ? [] : null, ArchiveReferences = traceArchiveReferences ? [] : null };
         var ctx = new Context(data, offset + 2, offset + size, walk);
         int failedAt = -1;
         try
@@ -238,6 +247,7 @@ internal sealed partial class WideBlockWalker
             }
         }
         walk.Position = ctx.Pos;
+        if (known) _capturesOfClass[classId] = walk.Captures.Count;
         return walk;
     }
 

@@ -39,7 +39,13 @@ internal static partial class TfBlockDeserializer
         return true;
     }
 
-    private static bool HasOriginalWallAuxiliarySchemas()
+    // The shipped schema table does not change, so neither does the answer; checked on each map of a wall it made an array
+    // of the twelve classes every time.
+    private static readonly Lazy<bool> s_originalWallAuxiliarySchemas = new(ReadOriginalWallAuxiliarySchemas);
+
+    private static bool HasOriginalWallAuxiliarySchemas() => s_originalWallAuxiliarySchemas.Value;
+
+    private static bool ReadOriginalWallAuxiliarySchemas()
     {
         foreach (var (id, name) in new (int, string)[]
         {
