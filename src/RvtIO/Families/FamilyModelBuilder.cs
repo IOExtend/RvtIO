@@ -287,7 +287,8 @@ internal static class FamilyModelBuilder
             RelateSlopes();
             foreach (var (measuring, across) in _measuredAcross.Where(measured => !_heldSlopes.Contains(measured.Line)))
                 throw Unsupported($"slanted dimension {Text(measuring)} measured to line {across}");
-            var referencedLines = records.Dimensions.SelectMany(d => d.References).Select(r => r.ElementId)
+            var referencedLines = records.Dimensions.SelectMany(d => d.References)
+                .Select(r => _splitters.GetValueOrDefault(r.ElementId, r.ElementId))
                 .Where(id => _lines.ContainsKey(id) && !_apartLines.Contains(id)).ToHashSet();
             var modelLines = _extrusions.Values
                 .SelectMany(e => e.Loops.SelectMany(loop => loop).Select(key => e.ProfileCurves[key].LineId))

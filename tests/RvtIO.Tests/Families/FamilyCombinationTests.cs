@@ -463,6 +463,16 @@ public class FamilyCombinationTests
         Assert.Contains(model!.Equations, equation => equation.SourceElementId == 35);
     }
 
+    [Fact]
+    public void ASplitterLineHeldByAnEdgeOfTheExtrusionIsRefused()
+    {
+        var split = Split();
+        AssertRefused(split with
+        {
+            Referrers = [.. split.Referrers, new(SplitterLine, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", Extrusion)],
+        }, "unrecognized-reference", $"CurveElem {SplitterLine}");
+    }
+
     // A splitter makes regions of a face, which are not drawn: where the file holds a mark that paints a face, one of the regions
     // may be what it paints, so the family is refused.
     [Fact]
