@@ -165,13 +165,15 @@ internal static class SolidQuantities
             long cx = (long)Math.Floor(point[0] / VertexTolerance), cy = (long)Math.Floor(point[1] / VertexTolerance), cz = (long)Math.Floor(point[2] / VertexTolerance);
             int best = -1;
             long bestX = 0, bestY = 0, bestZ = 0;
-            // The cells cx - 1 .. cx + 1 lie in two blocks: (cx - 1) >> 1 and the next.
-            long x0 = (cx - 1) >> 1, y0 = (cy - 1) >> 1, z0 = (cz - 1) >> 1;
-            for (long bx = x0; bx <= x0 + 1; bx++)
-                for (long by = y0; by <= y0 + 1; by++)
-                    for (long bz = z0; bz <= z0 + 1; bz++)
+            // The cells cx - 1 .. cx + 1 lie in two blocks: those of cx - 1 and of cx + 1, which hold cx too. Where a cell index
+            // has run beyond the range of a long, cx - 1 and cx + 1 wrap around as they did when the cells were looked up one
+            // by one, and their blocks are not neighbours.
+            long xl = (cx - 1) >> 1, xh = (cx + 1) >> 1, yl = (cy - 1) >> 1, yh = (cy + 1) >> 1, zl = (cz - 1) >> 1, zh = (cz + 1) >> 1;
+            for (int ix = 0; ix < 2; ix++)
+                for (int iy = 0; iy < 2; iy++)
+                    for (int iz = 0; iz < 2; iz++)
                     {
-                        if (!_blocks.TryGetValue(new LongTriple(bx, by, bz), out var known)) continue;
+                        if (!_blocks.TryGetValue(new LongTriple(ix == 0 ? xl : xh, iy == 0 ? yl : yh, iz == 0 ? zl : zh), out var known)) continue;
                         foreach (ref readonly var entry in CollectionsMarshal.AsSpan(known))
                         {
                             long ox = entry.Cx - cx, oy = entry.Cy - cy, oz = entry.Cz - cz;
