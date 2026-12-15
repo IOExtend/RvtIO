@@ -208,8 +208,8 @@ internal static partial class GRepParserV2
         public Dictionary<uint, bool> FaceHasFirstLoop = new();
         public HashSet<int> LastLoops = new();
 
-        public int U32() { if (Pos + 4 > End) throw Stop; int v = BitConverter.ToInt32(D, Pos); Pos += 4; return v; }
-        public double F64() { if (Pos + 8 > End) throw Stop; double v = BitConverter.ToDouble(D, Pos); Pos += 8; return v; }
+        public int U32() { if (Pos + 4 > End) throw Stop; int v = LittleEndianBytes.I32(D, Pos); Pos += 4; return v; }
+        public double F64() { if (Pos + 8 > End) throw Stop; double v = LittleEndianBytes.F64(D, Pos); Pos += 8; return v; }
         public void Take(int n) { if (Pos + n > End) throw Stop; Pos += n; }
         public bool CanRead(int n) => Pos + n <= End;
     }
@@ -999,6 +999,36 @@ internal static partial class GRepParserV2
         finally { t_detailLevel = previousDetailLevel; }
     };
 
+    private static bool TryReadRootFields(Cur c, List<TfBlockDeserializer.TfField> rootFields)
+    {
+        try
+        {
+            foreach (var f in rootFields) ReadField(c, f, 0);
+            return true;
+        }
+        catch (DecodeStop) { return false; }
+    }
+
+    private static bool TryWalkQueueItem(Cur c, int qi, int itemStart, int resyncs, List<StyledModelLine>? analyticalLines, bool detailGraphics)
+    {
+        try
+        {
+            WalkQueueItem(c, qi);
+            if (c.ImportedCad != null)
+                CaptureImportedCadNode(c, qi, itemStart);
+            if (analyticalLines != null)
+                CaptureAnalyticalLine(c, qi, itemStart, analyticalLines);
+            if (resyncs == 0 && c.Queue[qi].Cls == 2014)
+                CaptureFacePattern(c, qi, itemStart);
+            if (detailGraphics && resyncs == 0 && c.Queue[qi].Cls == 1975)
+                CaptureDetailArray(c, qi, itemStart);
+            if (c.CollectPretagged && c.Queue[qi].Cls == RichTextClass)
+                CapturePretaggedLabel(c, qi, itemStart);
+            return true;
+        }
+        catch (DecodeStop) { return false; }
+    }
+
     private static GRepData? ParseCore(byte[] d, int blockStart, uint dataSize, bool nativeWallBody, bool includeNonVisible = false,
         bool requireCompleteWalk = false, bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false,
         BodyMeasure bodyMeasure = BodyMeasure.None, bool includeDetailLevels = false, bool requireCylinderEdgeBounds = false,
@@ -1043,31 +1073,22 @@ internal static partial class GRepParserV2
         }
         var analyticalLines = collectAnalyticalGraphics == null ? null : new List<StyledModelLine>();
         int resyncs = 0;
+        // The walk stops with DecodeStop. Each catch sits in a small helper: in the browser's AOT build a method that
+        // catches an exception goes on in the interpreter from its handler to its end, so a catch here would run the
+        // rest of this walk, and everything after it, interpreted.
+        bool stopped = false;
         try
         {
-            foreach (var f in rootFields) ReadField(c, f, 0);
-            if (dbg)
-                DiagnosticSink.WriteLine($"  V2 eid={elementId} root bbox=[{string.Join(',', c.RootBoundingBox ?? [])}] tight=[{string.Join(',', c.RootTightBoundingBox ?? [])}]");
-            for (int qi = 0; qi < c.Queue.Count; qi++)
+            if (!TryReadRootFields(c, rootFields)) stopped = true;
+            else
             {
-                int itemStart = c.Pos;
-                if (targeted) c.DebugItemStarts.Add(itemStart);
-                try
+                if (dbg)
+                    DiagnosticSink.WriteLine($"  V2 eid={elementId} root bbox=[{string.Join(',', c.RootBoundingBox ?? [])}] tight=[{string.Join(',', c.RootTightBoundingBox ?? [])}]");
+                for (int qi = 0; qi < c.Queue.Count; qi++)
                 {
-                    WalkQueueItem(c, qi);
-                    if (c.ImportedCad != null)
-                        CaptureImportedCadNode(c, qi, itemStart);
-                    if (analyticalLines != null)
-                        CaptureAnalyticalLine(c, qi, itemStart, analyticalLines);
-                    if (resyncs == 0 && c.Queue[qi].Cls == 2014)
-                        CaptureFacePattern(c, qi, itemStart);
-                    if (collectDetailGraphics != null && resyncs == 0 && c.Queue[qi].Cls == 1975)
-                        CaptureDetailArray(c, qi, itemStart);
-                    if (c.CollectPretagged && c.Queue[qi].Cls == RichTextClass)
-                        CapturePretaggedLabel(c, qi, itemStart);
-                }
-                catch (DecodeStop)
-                {
+                    int itemStart = c.Pos;
+                    if (targeted) c.DebugItemStarts.Add(itemStart);
+                    if (TryWalkQueueItem(c, qi, itemStart, resyncs, analyticalLines, collectDetailGraphics != null)) continue;
                     if (requireCompleteWalk) return null;
                     if (dbg)
                     {
@@ -1087,12 +1108,17 @@ internal static partial class GRepParserV2
                             + $"({R22ClassDefs.Names.GetValueOrDefault(c.Queue[qi].Cls)}) pos={itemStart - c.BlockStart}";
                     // Format-variant boundary or a zero gap left by desync recovery: scan forward
                     // for the next GInfoBlob anchor and relock the queue there.
-                    if (++resyncs > 64 || !TryResync(c, ref qi)) throw;
+                    if (++resyncs > 64 || !TryResync(c, ref qi)) { stopped = true; break; }
                 }
             }
         }
-        catch (DecodeStop) { if (requireCompleteWalk) return null; if (dbg) DiagnosticSink.WriteLine($"  V2 stop at pos={c.Pos}/{c.End} faces={c.FaceCount} edges={c.Edges.Count} queue={c.Queue.Count}"); }
+        catch (DecodeStop) { stopped = true; }
         catch (Exception ex) { if (requireCompleteWalk) return null; if (dbg) DiagnosticSink.WriteLine($"  V2 exc {ex.GetType().Name}: {ex.Message} at pos={c.Pos} faces={c.FaceCount} edges={c.Edges.Count}"); }
+        if (stopped)
+        {
+            if (requireCompleteWalk) return null;
+            if (dbg) DiagnosticSink.WriteLine($"  V2 stop at pos={c.Pos}/{c.End} faces={c.FaceCount} edges={c.Edges.Count} queue={c.Queue.Count}");
+        }
         if (sheetImages != null && c.Pos != c.End) sheetImages.Clear();
 
         if (requireCompleteWalk && c.Pos != c.End) return null;

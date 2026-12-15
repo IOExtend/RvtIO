@@ -844,90 +844,97 @@ internal static partial class TfBlockDeserializer
             diagRootQueue = queue;
             diagQueueOrigins = new List<string>();
         }
-        try
+        // In the browser AOT build a method that catches an exception goes on in the interpreter from the handler to its end.
+        // Each catch of a failed walk therefore sits in a small local function, and this method stays compiled.
+        bool ReadRoot()
         {
-            if (modelView || draftingView || classId is 1829 or 3070 or 837 or 2335 or 174 or 173 or 3971 or 3927)
+            try
             {
-                foreach (var f in fields)
+                if (modelView || draftingView || classId is 1829 or 3070 or 837 or 2335 or 174 or 173 or 3971 or 3927)
                 {
-                    int next = queue.Count;
-                    if ((modelView || draftingView)
-                        && f is { Declaring: 108, Name: "m_explicitlyHiddenElements", Type: 14, Mods: 80, Ref: 20 })
-                        res.ViewHiddenElements = ReadViewIdSet(cur);
-                    else
-                        ReadField(cur, f, queue, 0, res);
-                    if (classId == 1829 && f is { Declaring: 1829, Name: "m_refFaces", Type: 14, Mods: 81 }
-                        && queue.Count - next == BreakReferenceCount
-                        && queue.Skip(next).All(entry => entry.Cls == 1589))
-                        breakFaces = next;
-                    if (classId == 3070 && f is { Declaring: 3070, Name: "m_curve", Type: 14, Mods: 1 }
-                        && queue.Count == next + 1 && queue[next].Cls is 1736 or 1974)
-                        propertyCurve = next;
-                    if (classId == 837 && f is { Declaring: 838, Name: "m_data" }
-                        && next < queue.Count && queue[next].Cls == 840)
-                        contourLabels = next;
-                    if (classId == 2335 && f is { Declaring: 158, Name: "m_pDimLine", Type: 14, Mods: 2 }
-                        && queue.Count == next + 1 && queue[next].Cls == 1736)
-                        dimensionLine = next;
-                    // a dimension type, or the type of a spot dimension
-                    if (classId is 174 or 173 && f is { Declaring: 174, Type: 14, Mods: 2 }
-                        && queue.Count == next + 1 && queue[next].Cls == 84)
+                    foreach (var f in fields)
                     {
-                        if (f.Name == "m_oLinFormatOptions") linearFormat = next;
-                        if (f.Name == "m_oLinFormatOptionsAlternate") alternateLinearFormat = next;
-                    }
-                    if (classId is 3971 or 3927 && f is { Declaring: 3928, Name: "m_oSavedRtfData", Type: 14, Mods: 1 }
-                        && queue.Count == next + 1 && queue[next].Cls == 3487)
-                        noteRtf = next;
-                    if (classId == 3971 && f is { Declaring: 3971, Name: "m_leaders", Type: 14, Mods: 81 }
-                        && queue.Count > next && queue.Skip(next).All(entry => entry.Cls == 622))
-                    {
-                        noteLeaderStart = next;
-                        noteLeaderEnd = queue.Count;
-                    }
-                    if ((modelView || draftingView) && queue.Count == next + 1
-                        && f is { Declaring: 108, Name: "m_oHiddenElementsViewSettings" } && queue[next].Cls == 2160)
-                        viewHiddenElements = next;
-                    if (draftingView && queue.Count == next + 1 && queue[next].Cls == 1216
-                        && f is { Declaring: 108, Name: "m_pDetailDrawOrderMgr" })
-                        viewDrawOrder = next;
-                    if (modelView && queue.Count == next + 1)
-                    {
-                        if (f is { Declaring: 108, Name: "m_oDesignOptionViewSettings" } && queue[next].Cls == 1083)
-                            viewDesignOptions = next;
-                        if (f is { Declaring: 108, Name: "m_oFilterOverrides" } && queue[next].Cls == 1886)
-                            viewFilterOverrides = next;
-                        if (f is { Declaring: 108, Name: "m_pViewDisplayMgr" } && queue[next].Cls == 4107)
-                            viewDisplay = next;
-                        if (f is { Declaring: 1005, Name: "m_pPlanViewRange2", Type: 14, Mods: 2 }
-                            && queue[next].Cls == 2974)
-                            planRange = next;
-                    }
-                    if ((modelView || draftingView)
-                        && f is { Declaring: 108, Name: "m_oaDrawFilters", Type: 14, Mods: 81 })
-                    {
-                        for (int i = next; i < queue.Count; i++)
-                            if (queue[i].Cls == 2190)
-                            {
-                                viewHiddenCategories = i;
-                                break;
-                            }
+                        int next = queue.Count;
+                        if ((modelView || draftingView)
+                            && f is { Declaring: 108, Name: "m_explicitlyHiddenElements", Type: 14, Mods: 80, Ref: 20 })
+                            res.ViewHiddenElements = ReadViewIdSet(cur);
+                        else
+                            ReadField(cur, f, queue, 0, res);
+                        if (classId == 1829 && f is { Declaring: 1829, Name: "m_refFaces", Type: 14, Mods: 81 }
+                            && queue.Count - next == BreakReferenceCount
+                            && queue.Skip(next).All(entry => entry.Cls == 1589))
+                            breakFaces = next;
+                        if (classId == 3070 && f is { Declaring: 3070, Name: "m_curve", Type: 14, Mods: 1 }
+                            && queue.Count == next + 1 && queue[next].Cls is 1736 or 1974)
+                            propertyCurve = next;
+                        if (classId == 837 && f is { Declaring: 838, Name: "m_data" }
+                            && next < queue.Count && queue[next].Cls == 840)
+                            contourLabels = next;
+                        if (classId == 2335 && f is { Declaring: 158, Name: "m_pDimLine", Type: 14, Mods: 2 }
+                            && queue.Count == next + 1 && queue[next].Cls == 1736)
+                            dimensionLine = next;
+                        // a dimension type, or the type of a spot dimension
+                        if (classId is 174 or 173 && f is { Declaring: 174, Type: 14, Mods: 2 }
+                            && queue.Count == next + 1 && queue[next].Cls == 84)
+                        {
+                            if (f.Name == "m_oLinFormatOptions") linearFormat = next;
+                            if (f.Name == "m_oLinFormatOptionsAlternate") alternateLinearFormat = next;
+                        }
+                        if (classId is 3971 or 3927 && f is { Declaring: 3928, Name: "m_oSavedRtfData", Type: 14, Mods: 1 }
+                            && queue.Count == next + 1 && queue[next].Cls == 3487)
+                            noteRtf = next;
+                        if (classId == 3971 && f is { Declaring: 3971, Name: "m_leaders", Type: 14, Mods: 81 }
+                            && queue.Count > next && queue.Skip(next).All(entry => entry.Cls == 622))
+                        {
+                            noteLeaderStart = next;
+                            noteLeaderEnd = queue.Count;
+                        }
+                        if ((modelView || draftingView) && queue.Count == next + 1
+                            && f is { Declaring: 108, Name: "m_oHiddenElementsViewSettings" } && queue[next].Cls == 2160)
+                            viewHiddenElements = next;
+                        if (draftingView && queue.Count == next + 1 && queue[next].Cls == 1216
+                            && f is { Declaring: 108, Name: "m_pDetailDrawOrderMgr" })
+                            viewDrawOrder = next;
+                        if (modelView && queue.Count == next + 1)
+                        {
+                            if (f is { Declaring: 108, Name: "m_oDesignOptionViewSettings" } && queue[next].Cls == 1083)
+                                viewDesignOptions = next;
+                            if (f is { Declaring: 108, Name: "m_oFilterOverrides" } && queue[next].Cls == 1886)
+                                viewFilterOverrides = next;
+                            if (f is { Declaring: 108, Name: "m_pViewDisplayMgr" } && queue[next].Cls == 4107)
+                                viewDisplay = next;
+                            if (f is { Declaring: 1005, Name: "m_pPlanViewRange2", Type: 14, Mods: 2 }
+                                && queue[next].Cls == 2974)
+                                planRange = next;
+                        }
+                        if ((modelView || draftingView)
+                            && f is { Declaring: 108, Name: "m_oaDrawFilters", Type: 14, Mods: 81 })
+                        {
+                            for (int i = next; i < queue.Count; i++)
+                                if (queue[i].Cls == 2190)
+                                {
+                                    viewHiddenCategories = i;
+                                    break;
+                                }
+                        }
                     }
                 }
-            }
-            else
-            {
-                ReadParameterRoot(cur, fields, queue, res);
-                // The leaders of a placed annotation symbol are the only leader objects a family instance queues.
-                if (classId == 1794 && queue.FindIndex(entry => entry.Item1 == 622) is >= 0 and int first)
+                else
                 {
-                    noteLeaderStart = first;
-                    noteLeaderEnd = queue.FindIndex(first, entry => entry.Item1 != 622) is >= 0 and int after
-                        ? after : queue.Count;
+                    ReadParameterRoot(cur, fields, queue, res);
+                    // The leaders of a placed annotation symbol are the only leader objects a family instance queues.
+                    if (classId == 1794 && queue.FindIndex(entry => entry.Item1 == 622) is >= 0 and int first)
+                    {
+                        noteLeaderStart = first;
+                        noteLeaderEnd = queue.FindIndex(first, entry => entry.Item1 != 622) is >= 0 and int after
+                            ? after : queue.Count;
+                    }
                 }
+                return true;
             }
+            catch (DecodeFail) { return false; }
         }
-        catch (DecodeFail)
+        if (!ReadRoot())
         {
             if (CaptureAllFields && Environment.GetEnvironmentVariable("RVTIO_ROOTFAIL") is { } watched
                 && watched.Split(',').Contains(BitConverter.ToUInt32(d, blockStart).ToString(System.Globalization.CultureInfo.InvariantCulture)))
@@ -999,252 +1006,257 @@ internal static partial class TfBlockDeserializer
                 Dictionary<ushort, int>? refOccurrences = null;
                 NativeParams? namedScratch = null;
                 bool tailDone = false;
-                try
+                bool WalkTail()
                 {
-                    for (; qi < queue.Count; qi++)
+                    try
                     {
-                        var qf = SerializationFields(queue[qi].Cls);
-                        string origin = walked != null && diagQueueOrigins != null && qi < diagQueueOrigins.Count ? diagQueueOrigins[qi] : "";
-                        walked?.Append(queue[qi].Cls).Append("<").Append(origin).Append("@").Append(cur.Pos).Append(qf == null ? "!," : ",");
-                        if (walked != null && WalkHexClasses.Contains(queue[qi].Cls)) walked.Append("[").Append(Convert.ToHexString(cur.D, cur.Pos, Math.Min(800, cur.End - cur.Pos))).Append("]");
-                        if (qf == null) break;
-                        if (qi == breakPlanes)
-                            res.DetailBreak = ReadBreakReferencePlanes(cur.D.AsSpan(cur.Pos, cur.End - cur.Pos));
-                        if (qi == propertyCurve)
+                        for (; qi < queue.Count; qi++)
                         {
-                            res.SitePropertyCurve = ReadSitePropertyCurve(cur, queue[qi].Cls, out var center);
-                            res.SitePropertyArcCenter = center;
-                            continue;
-                        }
-                        if (qi == contourLabels)
-                        {
-                            res.SiteContourLabels = ReadSiteContourLabels(cur, qf, queue);
-                            continue;
-                        }
-                        if (qi == viewDisplay)
-                        {
-                            if (!TryReadViewDisplayMgr(cur, queue, out _, tail)) throw Fail;
-                            continue;
-                        }
-                        if (qi == viewHiddenElements)
-                        {
-                            foreach (var field in qf)
+                            var qf = SerializationFields(queue[qi].Cls);
+                            string origin = walked != null && diagQueueOrigins != null && qi < diagQueueOrigins.Count ? diagQueueOrigins[qi] : "";
+                            walked?.Append(queue[qi].Cls).Append("<").Append(origin).Append("@").Append(cur.Pos).Append(qf == null ? "!," : ",");
+                            if (walked != null && WalkHexClasses.Contains(queue[qi].Cls)) walked.Append("[").Append(Convert.ToHexString(cur.D, cur.Pos, Math.Min(800, cur.End - cur.Pos))).Append("]");
+                            if (qf == null) break;
+                            if (qi == breakPlanes)
+                                res.DetailBreak = ReadBreakReferencePlanes(cur.D.AsSpan(cur.Pos, cur.End - cur.Pos));
+                            if (qi == propertyCurve)
                             {
-                                if (field is { Declaring: 2160, Name: "m_hiddenElements", Type: 14, Mods: 80, Ref: 20 })
-                                    (res.ViewHiddenElements ??= []).UnionWith(ReadViewIdSet(cur));
-                                else
-                                    ReadField(cur, field, queue, 1, null);
+                                res.SitePropertyCurve = ReadSitePropertyCurve(cur, queue[qi].Cls, out var center);
+                                res.SitePropertyArcCenter = center;
+                                continue;
                             }
-                            continue;
-                        }
-                        if (qi == viewDrawOrder)
-                        {
-                            foreach (var field in qf)
+                            if (qi == contourLabels)
                             {
-                                if (field is { Declaring: 1216, Name: "m_aDrawOrder", Type: 14, Mods: 80, Ref: 20 })
-                                    res.ViewDrawOrder = ReadViewIdList(cur);
-                                else
-                                    ReadField(cur, field, queue, 1, null);
+                                res.SiteContourLabels = ReadSiteContourLabels(cur, qf, queue);
+                                continue;
                             }
-                            continue;
-                        }
-                        if (qi == viewDesignOptions)
-                        {
-                            foreach (var field in qf)
+                            if (qi == viewDisplay)
                             {
-                                if (field is { Declaring: 1083, Name: "m_mOverridingOptions2", Type: 14, Mods: 80, Ref: 24 })
-                                    res.ViewDesignOptions = ReadViewIdPairs(cur);
-                                else
-                                    ReadField(cur, field, queue, 1, null);
+                                if (!TryReadViewDisplayMgr(cur, queue, out _, tail)) throw Fail;
+                                continue;
                             }
-                            continue;
-                        }
-                        if (qi == viewHiddenCategories)
-                        {
-                            foreach (var field in qf)
+                            if (qi == viewHiddenElements)
                             {
-                                if (field is { Declaring: 2190, Name: "m_categoryIds", Type: 14, Mods: 80, Ref: 20 })
-                                    res.ViewHiddenCategories = ReadViewIdSet(cur);
-                                else
-                                    ReadField(cur, field, queue, 1, null);
+                                foreach (var field in qf)
+                                {
+                                    if (field is { Declaring: 2160, Name: "m_hiddenElements", Type: 14, Mods: 80, Ref: 20 })
+                                        (res.ViewHiddenElements ??= []).UnionWith(ReadViewIdSet(cur));
+                                    else
+                                        ReadField(cur, field, queue, 1, null);
+                                }
+                                continue;
                             }
-                            continue;
-                        }
-                        if (qi == viewFilterOverrides)
-                        {
-                            int firstSetting = queue.Count;
-                            foreach (var field in qf) ReadField(cur, field, queue, 1, null);
-                            for (int i = firstSetting; i < queue.Count; i++)
-                                if (queue[i].Cls == 1877) (viewFilterSettings ??= []).Add(i);
-                            continue;
-                        }
-                        if (viewFilterSettings?.Contains(qi) == true)
-                        {
-                            if (ReadViewFilterSetting(cur, qf, queue) is { } setting) (res.ViewFilters ??= []).Add(setting);
-                            continue;
-                        }
-                        if (parameterFilter != null)
-                        {
-                            // The filter takes what it needs; the walk then reads the object as it reads every other one,
-                            // so that the element keeps the fields it has without the filter.
-                            int start = cur.Pos, queued = queue.Count;
-                            parameterFilter.Read(cur, qf, queue, qi);
-                            cur.Pos = start;
-                            queue.RemoveRange(queued, queue.Count - queued);
-                        }
-                        if (qi == noteRtf)
-                        {
-                            res.PlanNoteText = ReadPlanNoteRtf(cur, qf, out bool underlined);
-                            res.PlanNoteUnderlined = underlined;
-                            continue;
-                        }
-                        if (qi >= noteLeaderStart && qi < noteLeaderEnd)
-                        {
-                            if (ReadPlanNoteLeader(cur, qf, queue) is { } leader)
-                                (res.PlanNoteLeaders ??= new()).Add(leader);
-                            continue;
-                        }
-                        if (qi == dimensionLine)
-                        {
-                            res.DimensionLine = ReadDimensionLine(cur, qf, queue);
-                            continue;
-                        }
-                        if (cur.DimensionTextQueue?.TryGetValue(qi, out int segment) == true)
-                        {
-                            ReadDimensionBelowText(cur, qf, queue, res, segment);
-                            cur.DimensionTextQueue.Remove(qi);
-                            continue;
-                        }
-                        if (qi == alternateLinearFormat)
-                        {
-                            int start = cur.Pos;
-                            foreach (var field in qf) ReadField(cur, field, queue, 1, null);
-                            var option = ReadUnitFormatOption(cur.D, ref start, cur.Pos, "");
-                            if (start == cur.Pos) res.DimensionAlternateFormat = option;
-                            continue;
-                        }
-                        if (qi == linearFormat)
-                        {
-                            var format = new NativeParams();
-                            foreach (var field in qf) ReadField(cur, field, queue, 1, format);
-                            if (format.Fields.TryGetValue("84:m_bUseDefault", out int useDefault))
-                                res.Fields["174:linearFormatUsesDefault"] = useDefault;
-                            continue;
-                        }
-                        if (qi == planRange)
-                        {
-                            // PlanViewRange2: two five-element arrays of the view's own block. Keeping its
-                            // offsets and level ids lets a plan decide which elements below the level it shows.
-                            var offsets = new double[5];
-                            var levelIds = new int[5];
-                            int offsetCount = 0, levelCount = 0;
+                            if (qi == viewDrawOrder)
+                            {
+                                foreach (var field in qf)
+                                {
+                                    if (field is { Declaring: 1216, Name: "m_aDrawOrder", Type: 14, Mods: 80, Ref: 20 })
+                                        res.ViewDrawOrder = ReadViewIdList(cur);
+                                    else
+                                        ReadField(cur, field, queue, 1, null);
+                                }
+                                continue;
+                            }
+                            if (qi == viewDesignOptions)
+                            {
+                                foreach (var field in qf)
+                                {
+                                    if (field is { Declaring: 1083, Name: "m_mOverridingOptions2", Type: 14, Mods: 80, Ref: 24 })
+                                        res.ViewDesignOptions = ReadViewIdPairs(cur);
+                                    else
+                                        ReadField(cur, field, queue, 1, null);
+                                }
+                                continue;
+                            }
+                            if (qi == viewHiddenCategories)
+                            {
+                                foreach (var field in qf)
+                                {
+                                    if (field is { Declaring: 2190, Name: "m_categoryIds", Type: 14, Mods: 80, Ref: 20 })
+                                        res.ViewHiddenCategories = ReadViewIdSet(cur);
+                                    else
+                                        ReadField(cur, field, queue, 1, null);
+                                }
+                                continue;
+                            }
+                            if (qi == viewFilterOverrides)
+                            {
+                                int firstSetting = queue.Count;
+                                foreach (var field in qf) ReadField(cur, field, queue, 1, null);
+                                for (int i = firstSetting; i < queue.Count; i++)
+                                    if (queue[i].Cls == 1877) (viewFilterSettings ??= []).Add(i);
+                                continue;
+                            }
+                            if (viewFilterSettings?.Contains(qi) == true)
+                            {
+                                if (ReadViewFilterSetting(cur, qf, queue) is { } setting) (res.ViewFilters ??= []).Add(setting);
+                                continue;
+                            }
+                            if (parameterFilter != null)
+                            {
+                                // The filter takes what it needs; the walk then reads the object as it reads every other one,
+                                // so that the element keeps the fields it has without the filter.
+                                int start = cur.Pos, queued = queue.Count;
+                                parameterFilter.Read(cur, qf, queue, qi);
+                                cur.Pos = start;
+                                queue.RemoveRange(queued, queue.Count - queued);
+                            }
+                            if (qi == noteRtf)
+                            {
+                                res.PlanNoteText = ReadPlanNoteRtf(cur, qf, out bool underlined);
+                                res.PlanNoteUnderlined = underlined;
+                                continue;
+                            }
+                            if (qi >= noteLeaderStart && qi < noteLeaderEnd)
+                            {
+                                if (ReadPlanNoteLeader(cur, qf, queue) is { } leader)
+                                    (res.PlanNoteLeaders ??= new()).Add(leader);
+                                continue;
+                            }
+                            if (qi == dimensionLine)
+                            {
+                                res.DimensionLine = ReadDimensionLine(cur, qf, queue);
+                                continue;
+                            }
+                            if (cur.DimensionTextQueue?.TryGetValue(qi, out int segment) == true)
+                            {
+                                ReadDimensionBelowText(cur, qf, queue, res, segment);
+                                cur.DimensionTextQueue.Remove(qi);
+                                continue;
+                            }
+                            if (qi == alternateLinearFormat)
+                            {
+                                int start = cur.Pos;
+                                foreach (var field in qf) ReadField(cur, field, queue, 1, null);
+                                var option = ReadUnitFormatOption(cur.D, ref start, cur.Pos, "");
+                                if (start == cur.Pos) res.DimensionAlternateFormat = option;
+                                continue;
+                            }
+                            if (qi == linearFormat)
+                            {
+                                var format = new NativeParams();
+                                foreach (var field in qf) ReadField(cur, field, queue, 1, format);
+                                if (format.Fields.TryGetValue("84:m_bUseDefault", out int useDefault))
+                                    res.Fields["174:linearFormatUsesDefault"] = useDefault;
+                                continue;
+                            }
+                            if (qi == planRange)
+                            {
+                                // PlanViewRange2: two five-element arrays of the view's own block. Keeping its
+                                // offsets and level ids lets a plan decide which elements below the level it shows.
+                                var offsets = new double[5];
+                                var levelIds = new int[5];
+                                int offsetCount = 0, levelCount = 0;
+                                foreach (var sf in qf)
+                                {
+                                    if (sf is { Declaring: 2974, Name: "m_offsets", Type: 7, Mods: 16 })
+                                    {
+                                        for (int i = 0; i < 5; i++) offsets[offsetCount++] = ReadF64(cur);
+                                    }
+                                    else if (sf is { Declaring: 2974, Name: "m_levelIds", Type: 14, Mods: 16 })
+                                    {
+                                        for (int i = 0; i < 5; i++) levelIds[levelCount++] = ReadI32(cur);
+                                    }
+                                    else ReadField(cur, sf, queue, 1, tail);
+                                }
+                                if (offsetCount == 5 && levelCount == 5)
+                                {
+                                    res.PlanViewRangeOffsets = offsets;
+                                    res.PlanViewRangeLevelIds = levelIds;
+                                }
+                                continue;
+                            }
+                            if (queue[qi].Cls == 715)
+                            {
+                                var item = namedScratch ??= new NativeParams();
+                                capturingNamedParam = true;
+                                try { foreach (var sf in qf) ReadField(cur, sf, queue, 1, item); }
+                                finally { capturingNamedParam = false; }
+                                tail.NamedParams.Add(NamedParamOf(item));
+                                ClearNamedParamFields(item);
+                                continue;
+                            }
+                            cur.TailClassId = queue[qi].Cls;
+                            // Geometry steps carry persisted history tables: read them with the tracked layouts of the
+                            // host cut-topology walk (count / terminated / prefixed, validated against the step tail).
+                            cur.CurrentDeferredClassId = queue[qi].Cls;
+                            cur.CurrentDeferredQueueIndex = qi;
+                            cur.CurrentGeomStepQueueIndex = IsSubclassOf(queue[qi].Cls, 96) ? qi : -1;
+                            // The FamInstCurveDriver drive curve, when it is a GLine: origin, direction, end params.
+                            bool mullionLine = qi == cur.MullionCurveQueueIndex && queue[qi].Cls == 1736;
+                            bool driveLine = (qi == cur.CurveDriverCurveQueueIndex || mullionLine) && queue[qi].Cls == 1736;
+                            // the class of that curve is a list fact (CompactFamilyInstanceFacts, getMemberIndexToTagMap); the root queue only,
+                            // as for the capture of the line itself
+                            if (qi == cur.CurveDriverCurveQueueIndex && ReferenceEquals(queue, cur.RootQueue)) tail.Fields["87:m_pCrv"] = (int)queue[qi].Cls;
+                            if (driveLine)
+                            {
+                                cur.FamilyLineCapture = new Dictionary<string, double[]>();
+                                cur.Ep0 = cur.Ep1 = double.NaN;
+                            }
+                            diagLastOwnerReference = null;
+                            int attachedTopBefore = AttachTopBefore(tail, queue[qi].Cls);
+                            // The drive curve of a flexible pipe or duct is a GHermiteSpline: keep its nodes.
+                            bool driveSpline = qi == cur.CurveDriverCurveQueueIndex && queue[qi].Cls == 2020;
+                            if (driveSpline) cur.HermiteNodes = new List<double[]>();
+                            int cellsBefore = queue[qi].Cls == 653 ? queue.Count : -1;
+                            int nextObject = queue.Count;
                             foreach (var sf in qf)
                             {
-                                if (sf is { Declaring: 2974, Name: "m_offsets", Type: 7, Mods: 16 })
-                                {
-                                    for (int i = 0; i < 5; i++) offsets[offsetCount++] = ReadF64(cur);
-                                }
-                                else if (sf is { Declaring: 2974, Name: "m_levelIds", Type: 14, Mods: 16 })
-                                {
-                                    for (int i = 0; i < 5; i++) levelIds[levelCount++] = ReadI32(cur);
-                                }
-                                else ReadField(cur, sf, queue, 1, tail);
+                                if (walked != null) lastField = FieldKey(sf) + "/" + sf.Type + "/" + sf.Mods + "/" + sf.Ref;
+                                ReadField(cur, sf, queue, 1, tail);
                             }
-                            if (offsetCount == 5 && levelCount == 5)
+                            if (breakFaces >= 0 && qi >= breakFaces && qi < breakFaces + BreakReferenceCount)
                             {
-                                res.PlanViewRangeOffsets = offsets;
-                                res.PlanViewRangeLevelIds = levelIds;
-                            }
-                            continue;
-                        }
-                        if (queue[qi].Cls == 715)
-                        {
-                            var item = namedScratch ??= new NativeParams();
-                            capturingNamedParam = true;
-                            try { foreach (var sf in qf) ReadField(cur, sf, queue, 1, item); }
-                            finally { capturingNamedParam = false; }
-                            tail.NamedParams.Add(NamedParamOf(item));
-                            ClearNamedParamFields(item);
-                            continue;
-                        }
-                        cur.TailClassId = queue[qi].Cls;
-                        // Geometry steps carry persisted history tables: read them with the tracked layouts of the
-                        // host cut-topology walk (count / terminated / prefixed, validated against the step tail).
-                        cur.CurrentDeferredClassId = queue[qi].Cls;
-                        cur.CurrentDeferredQueueIndex = qi;
-                        cur.CurrentGeomStepQueueIndex = IsSubclassOf(queue[qi].Cls, 96) ? qi : -1;
-                        // The FamInstCurveDriver drive curve, when it is a GLine: origin, direction, end params.
-                        bool mullionLine = qi == cur.MullionCurveQueueIndex && queue[qi].Cls == 1736;
-                        bool driveLine = (qi == cur.CurveDriverCurveQueueIndex || mullionLine) && queue[qi].Cls == 1736;
-                        // the class of that curve is a list fact (CompactFamilyInstanceFacts, getMemberIndexToTagMap); the root queue only,
-                        // as for the capture of the line itself
-                        if (qi == cur.CurveDriverCurveQueueIndex && ReferenceEquals(queue, cur.RootQueue)) tail.Fields["87:m_pCrv"] = (int)queue[qi].Cls;
-                        if (driveLine)
-                        {
-                            cur.FamilyLineCapture = new Dictionary<string, double[]>();
-                            cur.Ep0 = cur.Ep1 = double.NaN;
-                        }
-                        diagLastOwnerReference = null;
-                        int attachedTopBefore = AttachTopBefore(tail, queue[qi].Cls);
-                        // The drive curve of a flexible pipe or duct is a GHermiteSpline: keep its nodes.
-                        bool driveSpline = qi == cur.CurveDriverCurveQueueIndex && queue[qi].Cls == 2020;
-                        if (driveSpline) cur.HermiteNodes = new List<double[]>();
-                        int cellsBefore = queue[qi].Cls == 653 ? queue.Count : -1;
-                        int nextObject = queue.Count;
-                        foreach (var sf in qf)
-                        {
-                            if (walked != null) lastField = FieldKey(sf) + "/" + sf.Type + "/" + sf.Mods + "/" + sf.Ref;
-                            ReadField(cur, sf, queue, 1, tail);
-                        }
-                        if (breakFaces >= 0 && qi >= breakFaces && qi < breakFaces + BreakReferenceCount)
-                        {
-                            if (queue.Count != nextObject + 1 || queue[nextObject].Cls != 522
-                                || (qi != breakFaces && nextObject != breakPlanes + qi - breakFaces))
-                            {
-                                breakFaces = -1;
-                                breakPlanes = -1;
-                            }
-                            else if (qi == breakFaces) breakPlanes = nextObject;
-                        }
-                        if (cellsBefore >= 0 && ReferenceEquals(queue, cur.RootQueue))
-                            tail.CellClasses = ReadQueuedClasses(queue, cellsBefore);
-                        KeepAnyAttachTop(tail, queue[qi].Cls, attachedTopBefore);
-                        if (driveSpline)
-                        {
-                            for (int node = 0; node < cur.HermiteNodes!.Count; node++)
-                                for (int k = 0; k < 7; k++)
-                                    tail.DoubleFields[$"87:m_pCrv.node{node}@{k}"] = cur.HermiteNodes[node][k];
-                            tail.DoubleFields["87:m_pCrv.nodes"] = cur.HermiteNodes.Count;
-                            cur.HermiteNodes = null;
-                        }
-                        if (walked != null && diagLastOwnerReference is { } ownerReference)
-                            walked.Append("{pe=").Append(ownerReference)
-                                .Append(",id=").Append(tail.Fields.GetValueOrDefault("97:m_id"))
-                                .Append(",v=").Append(tail.Fields.GetValueOrDefault("96:m_version"))
-                                .Append(",f=").Append(tail.Fields.GetValueOrDefault("96:m_flags")).Append("},");
-                        // Repeated reference objects in stored order: FamilyInstance.m_refs FamilyLevelRef (column
-                        // base, then top) and FamilySymbol.m_refs StructSetbackSymFamRef (framing start, then end).
-                        if (ReferenceEquals(queue, cur.RootQueue)) CopyOccurrence(tail, qf, queue[qi].Cls, ref refOccurrences);
-                        if (driveLine)
-                        {
-                            string curveKey = mullionLine ? "2520:m_pCurve" : "87:m_pCrv";
-                            if (cur.FamilyLineCapture!.TryGetValue("m_origin", out var lineOrigin)
-                                && cur.FamilyLineCapture.TryGetValue("m_dirVec", out var lineDirection))
-                            {
-                                for (int i = 0; i < 3; i++)
+                                if (queue.Count != nextObject + 1 || queue[nextObject].Cls != 522
+                                    || (qi != breakFaces && nextObject != breakPlanes + qi - breakFaces))
                                 {
-                                    tail.DoubleFields[curveKey + ".origin@" + i] = lineOrigin[i];
-                                    tail.DoubleFields[curveKey + ".dirVec@" + i] = lineDirection[i];
+                                    breakFaces = -1;
+                                    breakPlanes = -1;
                                 }
-                                tail.DoubleFields[curveKey + ".endParams@0"] = cur.Ep0;
-                                tail.DoubleFields[curveKey + ".endParams@1"] = cur.Ep1;
+                                else if (qi == breakFaces) breakPlanes = nextObject;
                             }
-                            cur.FamilyLineCapture = null;
+                            if (cellsBefore >= 0 && ReferenceEquals(queue, cur.RootQueue))
+                                tail.CellClasses = ReadQueuedClasses(queue, cellsBefore);
+                            KeepAnyAttachTop(tail, queue[qi].Cls, attachedTopBefore);
+                            if (driveSpline)
+                            {
+                                for (int node = 0; node < cur.HermiteNodes!.Count; node++)
+                                    for (int k = 0; k < 7; k++)
+                                        tail.DoubleFields[$"87:m_pCrv.node{node}@{k}"] = cur.HermiteNodes[node][k];
+                                tail.DoubleFields["87:m_pCrv.nodes"] = cur.HermiteNodes.Count;
+                                cur.HermiteNodes = null;
+                            }
+                            if (walked != null && diagLastOwnerReference is { } ownerReference)
+                                walked.Append("{pe=").Append(ownerReference)
+                                    .Append(",id=").Append(tail.Fields.GetValueOrDefault("97:m_id"))
+                                    .Append(",v=").Append(tail.Fields.GetValueOrDefault("96:m_version"))
+                                    .Append(",f=").Append(tail.Fields.GetValueOrDefault("96:m_flags")).Append("},");
+                            // Repeated reference objects in stored order: FamilyInstance.m_refs FamilyLevelRef (column
+                            // base, then top) and FamilySymbol.m_refs StructSetbackSymFamRef (framing start, then end).
+                            if (ReferenceEquals(queue, cur.RootQueue)) CopyOccurrence(tail, qf, queue[qi].Cls, ref refOccurrences);
+                            if (driveLine)
+                            {
+                                string curveKey = mullionLine ? "2520:m_pCurve" : "87:m_pCrv";
+                                if (cur.FamilyLineCapture!.TryGetValue("m_origin", out var lineOrigin)
+                                    && cur.FamilyLineCapture.TryGetValue("m_dirVec", out var lineDirection))
+                                {
+                                    for (int i = 0; i < 3; i++)
+                                    {
+                                        tail.DoubleFields[curveKey + ".origin@" + i] = lineOrigin[i];
+                                        tail.DoubleFields[curveKey + ".dirVec@" + i] = lineDirection[i];
+                                    }
+                                    tail.DoubleFields[curveKey + ".endParams@0"] = cur.Ep0;
+                                    tail.DoubleFields[curveKey + ".endParams@1"] = cur.Ep1;
+                                }
+                                cur.FamilyLineCapture = null;
+                            }
                         }
+                        tailDone = qi >= queue.Count;
+                        return true;
                     }
-                    tailDone = qi >= queue.Count;
+                    catch (DecodeFail) { return false; }
                 }
-                catch (DecodeFail)
+                if (!WalkTail())
                 {
                     walked?.Append("FAIL@").Append(lastField).Append(" inner=").Append(lastReadField).Append(" trail=").Append(string.Join(">", readTrail ?? new()));
                     if (walked != null && cur.CutTopologyTrace is { Count: > 0 } trace) walked.Append(" cand=").Append(string.Join("|", trace.TakeLast(6)));
@@ -7426,17 +7438,17 @@ internal static partial class TfBlockDeserializer
     private static uint ReadU32(Cursor c)
     {
         if (c.Pos + 4 > c.End) throw Fail;
-        uint v = BitConverter.ToUInt32(c.D, c.Pos); c.Pos += 4; return v;
+        uint v = LittleEndianBytes.U32(c.D, c.Pos); c.Pos += 4; return v;
     }
     private static int ReadI32(Cursor c)
     {
         if (c.Pos + 4 > c.End) throw Fail;
-        int v = BitConverter.ToInt32(c.D, c.Pos); c.Pos += 4; return v;
+        int v = LittleEndianBytes.I32(c.D, c.Pos); c.Pos += 4; return v;
     }
     private static double ReadF64(Cursor c)
     {
         if (c.Pos + 8 > c.End) throw Fail;
-        double v = BitConverter.ToDouble(c.D, c.Pos); c.Pos += 8; return v;
+        double v = LittleEndianBytes.F64(c.D, c.Pos); c.Pos += 8; return v;
     }
     private static string ReadString(Cursor c) => System.Text.Encoding.Unicode.GetString(ReadStringBytes(c));
 

@@ -38,11 +38,11 @@ internal static class FamilyRelationReader
         return faces.Where(face => face.GInfoFlags != null && (!dropUntaken || face.GeometryNode >= 0));
     }
 
-    // A form no type draws that is computed all the same when a relation names it: a void, or one not shown at the Fine
-    // detail level, of a kind whose faces are computed.
+    // A form no type draws that is computed all the same when a relation names it: a void that no combination holds, or a
+    // form not shown at the Fine detail level, of a kind whose faces are computed.
     internal static bool IsUnseenForm(in FamilyElementFacts fact) =>
-        fact is { ClassName: "ExtrusionElem" or "RevolutionElem" or "SweepElem" or "BlendElem", IsForm: true, CombinationMember: false,
-            DrawnInViewsOnly: false, CutByOwnStep: false } && (fact.Cutting || fact.ShownInFine == false);
+        fact is { ClassName: "ExtrusionElem" or "RevolutionElem" or "SweepElem" or "BlendElem", IsForm: true,
+            DrawnInViewsOnly: false, CutByOwnStep: false } && (fact.ShownInFine == false || fact.Cutting && !fact.CombinationMember);
 
     // The forms whose records are read: those that make up the shape, with the voids cut out of it (<c>cuts</c>), and those no
     // type draws that a relation which holds something names, so that they take part in it.
@@ -308,7 +308,7 @@ internal static class FamilyRelationReader
             }
 
             if (familyBody == null) return null;
-            var (driven, formulas) = Family(schema, entities, familyBody);
+            var (driven, formulas, numbered) = Family(schema, entities, familyBody);
             var factsById = facts.ToDictionary(fact => fact.ElementId);
             AddShownContent(facts, factsById);
 
@@ -352,6 +352,15 @@ internal static class FamilyRelationReader
                     }
                 }
                 catch (Unread unread) { _unsupported.Add(unread.Message); }
+            }
+            // A sketch that no form is drawn from has its plane read too: a line of it can be what a host holds an instance by.
+            var sketchPlanes = new Dictionary<int, FamilySketchPlane>();
+            foreach (int key in lines.Select(line => line.SketchId).Where(id => id > 0).Distinct())
+            {
+                if (_own.GetValueOrDefault(key) is not { } sketch || !TfClassNames.IsSubclassOf(sketch.ClassName, "Sketch")) continue;
+                try { sketchPlanes.Add(key, new(Surface(sketch, sketch.Pointer("Sketch.m_pPlane")).Normal, Host(sketch))); }
+                // Left out, not refused: its lines are then not known to stay, and no form needs this plane.
+                catch (Unread) { continue; }
             }
             var spacings = arrays.SelectMany(array => array.DimensionIds).ToHashSet();
             dimensions = [.. dimensions.Select(dimension => spacings.Contains(dimension.Id)
@@ -404,13 +413,15 @@ internal static class FamilyRelationReader
                 formulas, _unsupported, radials, angles,
                 _own.Values.Where(record => record.ClassName == "ControlIconElem").Select(record => record.Key).ToHashSet(),
                 revolutions, combinations, instances, symbols, turns,
-                facts.Where(fact => FamilyContent.IsUndrawnForm(fact)).Select(fact => fact.ElementId).ToHashSet(),
+                facts.Where(fact => FamilyContent.IsUndrawnForm(fact, cuts.Contains(fact.ElementId))).Select(fact => fact.ElementId).ToHashSet(),
                 facts.Where(IsImport).Select(fact => fact.ElementId).ToHashSet(), sweeps)
             {
                 UsedParameters = UsedParameters(references),
                 HiddenTexts = HiddenTexts(facts, dimensions),
                 Connectors = Connectors(dimensions),
                 Arrays = arrays,
+                Numbered = numbered,
+                SketchPlanes = sketchPlanes,
                 EllipseAngles = ellipseAngles,
                 HasPaint = _own.Values.Any(record => record.Slots.Any(slot => record.SlotClass(slot) == "GeomMaterialMarker")),
             };
@@ -491,12 +502,13 @@ internal static class FamilyRelationReader
 
         private long ParameterKey(long id) => id <= 0 ? id : Referenced(id);
 
-        /// <summary>The segments the dimension manager computes from others, by dimension, and the parameters a formula
-        /// or a measurement sets.</summary>
-        private (Dictionary<int, HashSet<int>> Driven, HashSet<long> Formulas) Family(SchemaDocument schema,
-            IReadOnlyDictionary<Guid, SchemaField[]?> entities, byte[] body)
+        /// <summary>The segments the dimension manager computes from others, by dimension, the parameters a formula
+        /// or a measurement sets, and the elements by the numbers of the family table (<see cref="FamilyRecords.Numbered"/>).</summary>
+        private (Dictionary<int, HashSet<int>> Driven, HashSet<long> Formulas, Dictionary<long, int> Numbered) Family(
+            SchemaDocument schema, IReadOnlyDictionary<Guid, SchemaField[]?> entities, byte[] body)
         {
             var walker = new WideBlockWalker(schema, (c, f) => c.Name is "FamDimConstrMgrImpl" or "ElementIdIntPair"
+                    or "ElementIdPlusIndex" or "ElementIdIndexPairSet"
                 ? c.Name + "." + f.Name : StandaloneFamilyParameterWriter.CaptureKey(c, f),
                 ["ForgeTypeId", "FormatOptions", "AUnits"]);
             walker.UseEntitySchemas(entities);
@@ -509,7 +521,8 @@ internal static class FamilyRelationReader
             var driven = new Dictionary<int, HashSet<int>>();
             var manager = walk.Captures.Where(c => c.DeclaringClass is "FamDimConstrMgrImpl" or "ElementIdIntPair")
                 .SkipWhile(c => c.Key != "FamDimConstrMgrImpl.m_drivenDimSegs#").ToArray();
-            if (manager.Length == 0) return (driven, formulas);
+            var numbered = NumberedElements(walk);
+            if (manager.Length == 0) return (driven, formulas, numbered);
             var pairs = manager.Skip(1).TakeWhile(c => c.DeclaringClass == "ElementIdIntPair").ToArray();
             long? element = null;
             int read = 0;
@@ -526,7 +539,21 @@ internal static class FamilyRelationReader
                 }
             }
             if (read != manager[0].Integer) throw new Unread("driven dimension segments");
-            return (driven, formulas);
+            return (driven, formulas, numbered);
+        }
+
+        /// <summary>The elements of the family by the numbers of its table; none when the record does not hold one set of pairs
+        /// of an element and a number, or that set gives a number twice.</summary>
+        private Dictionary<long, int> NumberedElements(WideBlockWalker.Walk walk)
+        {
+            var sets = walk.Captures.Where(c => c.Key == "ElementIdIndexPairSet.m_data#").ToList();
+            var found = walk.Captures.Where(c => c.Key == "ElementIdPlusIndex.m_elementId").Select(c => c.Integer).ToList();
+            var numbers = walk.Captures.Where(c => c.Key == "ElementIdPlusIndex.m_index").Select(c => c.Integer).ToList();
+            var numbered = new Dictionary<long, int>();
+            if (sets is not [var set] || set.Integer != found.Count || found.Count != numbers.Count) return numbered;
+            for (int i = 0; i < found.Count; i++)
+                if (!numbered.TryAdd(numbers[i], Referenced(found[i]))) return [];
+            return numbered;
         }
 
         /// <summary>An extrusion, a revolution, a sweep or a blend whose faces are computed: a solid one the family shows in a 3D
@@ -560,8 +587,9 @@ internal static class FamilyRelationReader
                     || fact.DrawnInViewsOnly || fact.PlacesOwnFormsOnly || IsRecomputed(fact) || IsJoinedShape(fact, byId)
                     || IsImport(fact) && !fact.CutByOwnStep) continue;
                 if (fact.CutByOwnStep) _unsupported.Add($"cut of {fact.ElementId}");
-                // A void is not drawn by itself.
-                else if (!fact.Cutting && (fact.ShownInFine != false || fact.CombinationMember))
+                // A void is not drawn by itself, and a form off at Fine in no type: a combination that joins such a form is
+                // either off with all its solid forms or leaves the shape incomplete, which refuses the family elsewhere.
+                else if (!fact.Cutting && fact.ShownInFine != false)
                     _unsupported.Add($"{fact.ClassName} {fact.ElementId}");
             }
         }
@@ -708,7 +736,38 @@ internal static class FamilyRelationReader
                             && Math.Abs(Enumerable.Range(0, 3).Sum(i => first.Normal[i] * (face.Origin[i] - first.Origin[i]))) <= 1e-9))
                         faces.Add(tagged.Key, new(first.Origin, first.Normal));
                 }
-            return SymbolPlanes(record) with { Faces = faces, Lines = lines };
+            var (planeNumbers, lineNumbers) = Numbers(record);
+            return SymbolPlanes(record) with { Faces = faces, Lines = lines, PlaneNumbers = planeNumbers, LineNumbers = lineNumbers };
+        }
+
+        /// <summary>By geometry tag, the number of the element of the loaded family that the history of a symbol names for a
+        /// reference plane (a face, <c>[5, 0, number]</c>) and for a reference line (a curve, <c>[1, number]</c>). A tag given
+        /// two numbers of a kind is given none of it.</summary>
+        private static (Dictionary<int, long> Planes, Dictionary<int, long> Lines) Numbers(Record symbol)
+        {
+            var (planes, lines) = (new Dictionary<int, long>(), new Dictionary<int, long>());
+            var twice = new HashSet<(bool Curve, int Tag)>();
+            foreach (int slot in symbol.Slots)
+            {
+                var entries = new List<(bool Curve, int Tag, List<long> Keys)>();
+                foreach (var (name, value) in symbol.In(slot))
+                {
+                    if (name is "CurveHistEntry.m_id" or "FaceHistEntry.m_id")
+                        entries.Add((name[0] == 'C', (int)value.Integer, []));
+                    else if (entries.Count > 0 && value.Integer != -1
+                        && (name.StartsWith("CurveHist.m_keys@", StringComparison.Ordinal)
+                            || name.StartsWith("FaceHist.m_keys@", StringComparison.Ordinal)))
+                        entries[^1].Keys.Add(value.Integer);
+                }
+                foreach (var (curve, tag, keys) in entries)
+                {
+                    var numbers = curve ? lines : planes;
+                    if ((curve ? keys is [1, _] : keys is [5, 0, _]) && !numbers.TryAdd(tag, keys[^1]) && numbers[tag] != keys[^1])
+                        twice.Add((curve, tag));
+                }
+            }
+            foreach (var (curve, tag) in twice) (curve ? lines : planes).Remove(tag);
+            return (planes, lines);
         }
 
         private FamilySymbolRecord SymbolPlanes(Record record)

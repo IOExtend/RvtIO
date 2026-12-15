@@ -21,6 +21,14 @@
   const isShown = (parameter, values) => parameter === null || (values.has(parameter) && values.get(parameter) !== 0);
   // A placed instance: its visibility parameter, and the count of the array it is a member of (data written before there were
   // arrays has none). A count the file does not store the members for is refused in C#.
+  // The forms of a model that a type shows: those it does not hide, each revolution turned to the angles it gives.
+  const shownOf = (model, values) => ({
+    ...model,
+    extrusions: model.extrusions.filter((extrusion) => isShown(extrusion.visibility, values)),
+    revolutions: model.revolutions.filter((revolution) => isShown(revolution.visibility, values))
+      .map((revolution) => turnedBy(revolution, values)),
+    sweeps: model.sweeps.filter((sweep) => isShown(sweep.visibility, values)),
+  });
   const placementShown = (placement, values) => isShown(placement.visibility, values)
     && (placement.array === undefined || values.get(placement.array.count) > placement.array.index);
 
@@ -1161,14 +1169,17 @@
       return placed;
     };
     const faces = [];
-    for (const extrusion of shape.extrusions) {
-      for (const face of extrusionFaces(extrusion, positions, facetsPerTurn)) {
+    const place = (id, built) => {
+      for (const face of built) {
         faces.push({
-          key: `${extrusion.id} ${face.key}`, outer: ring(face.outer),
+          key: `${id} ${face.key}`, outer: ring(face.outer),
           inner: face.inner === null ? null : face.inner.map(ring), normal: direction(face.normal),
         });
       }
-    }
+    };
+    for (const extrusion of shape.extrusions) place(extrusion.id, extrusionFaces(extrusion, positions, facetsPerTurn));
+    for (const revolution of shape.revolutions) place(revolution.id, revolutionFaces(revolution, positions, facetsPerTurn));
+    for (const sweep of shape.sweeps) place(sweep.id, sweepFaces(sweep, positions, facetsPerTurn));
     return faces;
   };
 
@@ -2605,13 +2616,7 @@
       for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.sweeps, ...model.placements]) {
         if (visibility !== null && !values.has(visibility)) return refusal('underdetermined', visibility);
       }
-      const shown = {
-        ...model,
-        extrusions: model.extrusions.filter((extrusion) => isShown(extrusion.visibility, values)),
-        revolutions: model.revolutions.filter((revolution) => isShown(revolution.visibility, values))
-          .map((revolution) => turnedBy(revolution, values)),
-        sweeps: model.sweeps.filter((sweep) => isShown(sweep.visibility, values)),
-      };
+      const shown = shownOf(model, values);
       const revolutions = new Map(shown.revolutions.map((revolution) => [revolution.id, revolution]));
       for (const { material } of [...shown.extrusions, ...shown.revolutions, ...shown.sweeps]) {
         if (material !== null && !values.has(material)) return refusal('underdetermined', material);
@@ -2652,15 +2657,22 @@
             });
             continue;
           }
-          const shape = shapes[instance.shape];
           const own = mapOf(given.values);
+          const shape = shownOf(shapes[instance.shape], own);
           const solved = solve(shape, own);
           if (solved.refusal) return solved;
           const wrong = check(shape, solved.positions, own);
           if (wrong !== null) return wrong;
           const faces = placedFaces(shape, solved.positions, placement.origin.map((variable) => positions[variable]), placement, facets);
           if (faces.some((face) => instance.faces[face.key] === undefined)) return refusal('degenerate-geometry', id);
-          const meshes = meshesOf(faces, (face) => instance.faces[face.key], scale);
+          // A face whose material a parameter of the loaded family gives names it, with what the face has without one.
+          const finished = (face) => {
+            const entry = instance.faces[face.key];
+            if (!Array.isArray(entry)) return entry;
+            const material = Math.trunc(own.get(entry[0]));
+            return material > 0 && materials.has(material) ? material : entry[1];
+          };
+          const meshes = meshesOf(faces, finished, scale);
           if (meshes === null) return refusal('degenerate-geometry', id);
           elements.push({ id, meshes });
           continue;

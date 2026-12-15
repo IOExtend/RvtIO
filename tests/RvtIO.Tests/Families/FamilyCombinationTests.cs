@@ -305,6 +305,87 @@ public class FamilyCombinationTests
             FamilyRecordReader.Combined(1, records, new[] { 2, 3 }.ToLookup(_ => 1), elements, []));
     }
 
+    // Revit places no combination whose solid forms are all off at the Fine detail level, in any type: compared with the
+    // types of families exported from it. 1 is the combination, 2 and 3 its solid forms, 4 a void that is shown.
+    [Theory]
+    [InlineData(0, false, false, false, false)]
+    [InlineData(7, false, false, false, false)]
+    // One form is shown at Fine and the other is not: what the combination then shows is not established.
+    [InlineData(0, true, false, null, null)]
+    [InlineData(0, false, true, null, null)]
+    public void ACombinationWhoseSolidFormsAreAllOffAtFineIsNotShown(int parameter, bool firstFine, bool secondFine,
+        bool? shown, bool? hidden)
+    {
+        var records = new Dictionary<int, FamilyRecordReader.ElementRecord>
+        {
+            [1] = JoinRecord(parameter), [2] = FormRecord(parameter, firstFine), [3] = FormRecord(parameter, secondFine),
+            [4] = FormRecord(0) with { Cutting = true },
+        };
+        var elements = new Dictionary<int, Element> { [2] = Form(2, parameter, true), [3] = Form(3, parameter, true) };
+
+        Assert.Equal((shown, hidden),
+            FamilyRecordReader.Combined(1, records, new[] { 2, 3, 4 }.ToLookup(_ => 1), elements, []));
+    }
+
+    // 1 joins the combination 2 with the form 4; 2 joins the form 3.
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, true, null, null)]
+    [InlineData(true, false, null, null)]
+    public void ACombinationOfACombinationThatIsOffAtFineFollowsItsForms(bool innerFine, bool outerFine, bool? shown, bool? hidden)
+    {
+        var records = new Dictionary<int, FamilyRecordReader.ElementRecord>
+        {
+            [1] = JoinRecord(0), [2] = JoinRecord(0), [3] = FormRecord(0, innerFine), [4] = FormRecord(0, outerFine),
+        };
+        var membersOf = new[] { (Holder: 1, Member: 2), (Holder: 1, Member: 4), (Holder: 2, Member: 3) }
+            .ToLookup(pair => pair.Holder, pair => pair.Member);
+        var elements = new Dictionary<int, Element> { [3] = Form(3, 0, true), [4] = Form(4, 0, true) };
+
+        Assert.Equal((shown, hidden), FamilyRecordReader.Combined(1, records, membersOf, elements, []));
+    }
+
+    // A combination that no type draws is not read: that it refers to its forms moves none of them. One that is drawn and is
+    // not read is content the model does not have.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACombinationThatIsNotReadMayReferToFormsWhenNoTypeDrawsIt(bool undrawn)
+    {
+        const int Other = 61;
+        var records = (SyntheticFamily.Leaf() with { UndrawnForms = undrawn ? new HashSet<int> { Other } : [] })
+            .Add(new FamilyReferrer(Other, "FamilyGeomCombination", "AddGeomToCombinationGStep.m_memberId", Extrusion));
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        if (undrawn) Assert.Null(refusal);
+        else
+        {
+            Assert.Null(model);
+            Assert.Equal("unrecognized-reference", refusal!.Code);
+        }
+    }
+
+    // The fixture joins a form that is off at the Fine detail level with a void: nothing of that combination is in an instance
+    // Revit places, so every type is computed without it and without its forms.
+    [SkippableFact]
+    public void ACombinationOffAtFineLeavesEveryTypeComputedWithoutIt()
+    {
+        var document = RvtDocument.Open(TestFiles.FindRelative("families/combination-off-at-fine.rfa"),
+            new RvtReaderOptions { R22Layout = true });
+        var family = document.RawData.Family!;
+        var combination = Assert.Single(family.Elements, fact => fact.Members != null && fact.ShownInFine == false);
+
+        Assert.All(Enumerable.Range(0, family.Types!.Types.Count), index =>
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, index);
+            Assert.True(computed.Elements != null, $"type {index}: {computed.Refusal?.Code} {computed.Refusal?.Detail}");
+            Assert.NotEmpty(computed.Elements!);
+            Assert.DoesNotContain(computed.Elements!,
+                mesh => mesh.ElementId == combination.ElementId || combination.Members!.Contains(mesh.ElementId));
+        });
+    }
+
     [Theory]
     [InlineData(7, true, true)]
     [InlineData(0, null, null)]
@@ -323,8 +404,9 @@ public class FamilyCombinationTests
     private static FamilyRecordReader.ElementRecord JoinRecord(int parameter) => new("FamilyGeomCombination", true, true, true, 1,
         false, null, parameter != 0, null, false, false, false, [], parameter == 0 ? null : parameter);
 
-    private static FamilyRecordReader.ElementRecord FormRecord(int parameter) => new("SweepElem", true, false, true, 1,
-        false, FamilyRules.ShownInFineFlag, parameter != 0, null, true, false, false, [], parameter == 0 ? null : parameter);
+    private static FamilyRecordReader.ElementRecord FormRecord(int parameter, bool fine = true) => new("SweepElem", true, false,
+        true, 1, false, fine ? FamilyRules.ShownInFineFlag : 0, parameter != 0, null, true, false, false, [],
+        parameter == 0 ? null : parameter);
 
     // A form without a parameter is hidden by its own checkbox only, which then does not count as hidden by the type.
     private static Element Form(int id, int parameter, bool visible) => new()
