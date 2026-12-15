@@ -733,7 +733,7 @@ internal static class BlockParser
         ReadOnlySpan<char> value = chars[..length].Trim();
         if (value.Length < 2) return false;
         if (strings == null) elemStrings[eid] = strings = new List<string>();
-        foreach (string previous in strings)
+        foreach (string previous in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(strings))
             if (value.SequenceEqual(previous.AsSpan())) return false;
         strings.Add(value.ToString());
         return strings.Count == MaxBlockStrings;
@@ -980,7 +980,7 @@ internal static class BlockParser
             if (records != null && records.TryGetValue(eid, out var rec) && rec.References.Count > 0)
             {
                 bool found = false;
-                foreach (var r in rec.References)
+                foreach (var r in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rec.References))
                     if (r == (uint)symbolId) { found = true; break; }
                 if (!found) continue;
             }

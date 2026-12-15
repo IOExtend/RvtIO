@@ -22,9 +22,12 @@ internal static class FamilyContent
     internal const string VoidGap = "void", VisibilityGap = "visibility", MissingGeometryGap = "missing-geometry",
         UnknownGeometryGap = "unknown-geometry";
 
-    /// <summary>Whether the element is a form no type draws. A member of a combination is drawn as part of it.</summary>
-    internal static bool IsUndrawnForm(in FamilyElementFacts facts) =>
-        facts.IsForm && !facts.CombinationMember && Classify(facts).Kind == FamilyContentKind.Excluded;
+    /// <summary>Whether the element is a form no type draws. A member of a combination is drawn as part of it: a solid one
+    /// unless it is off at the Fine detail level, which leaves its combination not shown, and a void one when a combination
+    /// whose shape is computed cuts it out (<paramref name="cuts"/>).</summary>
+    internal static bool IsUndrawnForm(in FamilyElementFacts facts, bool cuts) =>
+        facts.IsForm && (!facts.CombinationMember || (facts.Cutting ? !cuts : facts.ShownInFine == false))
+        && Classify(facts).Kind == FamilyContentKind.Excluded;
 
     /// <summary>What the element is for the shape, and why the shape is incomplete because of it (null: it is not). A shown
     /// element can leave the shape incomplete too.</summary>

@@ -322,7 +322,7 @@ public partial class RvtFileReader
         // geometry recovery only read that set; neither consumes the scanned strings.
         // Snapshot the ID set: the background geometry decode still runs while the scan reads it.
         bool releasePartitions = ReleasesPartitionsOf(wideSchema, r22View);
-        var scanIds = new HashSet<uint>(state.AllKnownIds);
+        var scanIds = new KnownIdSet(state.AllKnownIds);
         var stringScan = blockGeometry != null ? Task.Run(ScanElementStrings) : null;
         // The anchored walk reaches blocks spanning chunks and decodes the native parameter stores.
         try
@@ -3988,14 +3988,28 @@ public partial class RvtFileReader
         return set;
     }
 
+    /// <summary>A bit for the low 16 bits of each prefix. It is built here and not in the scan, because the
+    /// set enumerator's try/finally would stop the browser build from inlining anything in the scan loop.</summary>
+    private static ulong[] LowBitFilter(HashSet<ulong> prefixes)
+    {
+        var lowBits = new ulong[1024];
+        foreach (ulong prefix in prefixes) lowBits[(int)(prefix >> 6) & 1023] |= 1UL << (int)(prefix & 63);
+        return lowBits;
+    }
+
     /// <summary>Scans one record chunk at every even offset for [GUID:16][elemId:4] where the GUID has a caption; the last match wins.
     /// No allocation per offset: a GUID can be a key only if its first 8 bytes are in <paramref name="prefixes"/>.</summary>
     internal static void MapRecordChunkGuids(byte[] chunk, Dictionary<Guid, string> guidToCaption, HashSet<ulong> prefixes,
         HashSet<uint> knownIds, Dictionary<Guid, uint> guidToElemId)
     {
         if (prefixes.Count == 0) return;
+        // Every even offset is tested. A bit per low 16 bits of the known prefixes rejects
+        // nearly all of them before the hash set lookup.
+        var lowBits = LowBitFilter(prefixes);
         for (int i = 0; i + 20 <= chunk.Length; i += 2)
         {
+            int low = chunk[i] | chunk[i + 1] << 8;
+            if ((lowBits[low >> 6] & (1UL << (low & 63))) == 0) continue;
             if (!prefixes.Contains(System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(chunk.AsSpan(i, 8)))) continue;
             var g = new Guid(chunk.AsSpan(i, 16));
             if (!guidToCaption.ContainsKey(g)) continue;
@@ -4012,7 +4026,7 @@ public partial class RvtFileReader
     {
         int found = 0;
 
-        foreach (var chunk in state.NonRecordChunks)
+        foreach (var chunk in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(state.NonRecordChunks))
         {
             int pos = 0;
             while (pos + 16 <= chunk.Length)
@@ -4089,7 +4103,7 @@ public partial class RvtFileReader
 
         // Scan raw (non-block) portions of chunks for GUID+name pattern:
         // [FFFFFFFF][header][GUID:16][00 00][nameLen:4][name with U+2026 or & prefix]
-        foreach (var chunk in state.NonRecordChunks)
+        foreach (var chunk in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(state.NonRecordChunks))
         {
             for (int s = 0; s + 40 <= chunk.Length; s++)
             {
