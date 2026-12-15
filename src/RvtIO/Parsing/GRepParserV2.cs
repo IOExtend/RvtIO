@@ -756,7 +756,7 @@ internal static partial class GRepParserV2
         static (long X, long Y, long Z) Key(double[] p) =>
             ((long)Math.Round(p[0] / Tol), (long)Math.Round(p[1] / Tol), (long)Math.Round(p[2] / Tol));
         var rings = new List<List<double[]>>(loopIndices.Count);
-        var used = new HashSet<uint>();
+        var used = new FastSet<uint>();
         var edgeEnds = new List<int>();
         foreach (int index in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(loopIndices))
         {
@@ -809,21 +809,43 @@ internal static partial class GRepParserV2
             // Consecutive lattice vertices already differ, including across the closing side.
             // A triangle therefore has three distinct sides. A quad repeats a side only at a folded corner.
             if (ring.Count == 4 && (Key(ring[0]) == Key(ring[2]) || Key(ring[1]) == Key(ring[3]))) return null;
-            if (ring.Count > 4)
-            {
-                var distinct = new HashSet<((long, long, long), (long, long, long))>(ring.Count);
-                var ka = Key(ring[^1]);
-                foreach (var point in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ring))
-                {
-                    var kb = Key(point);
-                    if (!distinct.Add(ka.CompareTo(kb) < 0 ? (ka, kb) : (kb, ka))) return null;
-                    ka = kb;
-                }
-            }
+            if (ring.Count > 4 && RepeatsLatticeSide(ring)) return null;
             rings.Add(ring);
         }
         foreach (uint edge in used) loopEdges.Add(edge);
         return rings;
+
+        // Whether two sides of the ring join the same two lattice vertices, in either direction.
+        // A short ring compares its sides pairwise instead of hashing them.
+        static bool RepeatsLatticeSide(List<double[]> ring)
+        {
+            var points = CollectionsMarshal.AsSpan(ring);
+            if (points.Length > 64)
+            {
+                var distinct = new HashSet<((long, long, long), (long, long, long))>(points.Length);
+                var ka = Key(points[^1]);
+                foreach (var point in points)
+                {
+                    var kb = Key(point);
+                    if (!distinct.Add(ka.CompareTo(kb) < 0 ? (ka, kb) : (kb, ka))) return true;
+                    ka = kb;
+                }
+                return false;
+            }
+            Span<long> sides = stackalloc long[points.Length * 6];
+            var previous = Key(points[^1]);
+            for (int i = 0; i < points.Length; i++)
+            {
+                var next = Key(points[i]);
+                var (lo, hi) = previous.CompareTo(next) < 0 ? (previous, next) : (next, previous);
+                var side = sides.Slice(i * 6, 6);
+                side[0] = lo.X; side[1] = lo.Y; side[2] = lo.Z; side[3] = hi.X; side[4] = hi.Y; side[5] = hi.Z;
+                for (int j = 0; j < i; j++)
+                    if (sides.Slice(j * 6, 6).SequenceEqual(side)) return true;
+                previous = next;
+            }
+            return false;
+        }
 
         // Points of one OrderRingsW lattice bin that follow each other collapse into one vertex; a
         // ring needs three.
@@ -4171,21 +4193,19 @@ internal static partial class GRepParserV2
                         segs.Add(c.WeldFeet > 0 ? (c.Weld(a), c.Weld(b)) : (a, b));
                 }
             if (segs.Count < 3) continue;
-            var rings = (loopRings ?? c.RingGraph.OrderRings(segs))
-                .Select(r => (Ring: r, Shape: NewellNormalArea(r)))
-                .Where(x => x.Shape.Area >= 1e-6)
-                .OrderByDescending(x => x.Shape.Area)
-                .ToList();
+            var rings = RingsByArea(loopRings ?? c.RingGraph.OrderRings(segs));
             if (c.Debug)
                 DiagnosticSink.WriteLine($"    face {kv.Key}: segments={segs.Count}, rings={rings.Count}, loops=[{string.Join(',', rings.Select(r => $"{r.Ring.Count}:{r.Shape.Area:G6}"))}]");
             if (rings.Count == 0) continue;
 
-            var alternativeOuter = c.RingGraph.OrderRings(segs, includeContainingCycles: true)
-                .Select(ring => (Ring: ring, Shape: NewellNormalArea(ring)))
-                .Where(candidate => candidate.Shape.Area > rings[0].Shape.Area)
-                .OrderByDescending(candidate => candidate.Shape.Area)
-                .Select(candidate => candidate.Ring)
-                .FirstOrDefault();
+            // The largest cycle that holds more than the outer ring; the first of equal ones.
+            List<double[]>? alternativeOuter = null;
+            double alternativeArea = rings[0].Shape.Area;
+            foreach (var ring in c.RingGraph.OrderRings(segs, includeContainingCycles: true))
+            {
+                double area = NewellNormalArea(ring).Area;
+                if (area > alternativeArea) (alternativeOuter, alternativeArea) = (ring, area);
+            }
 
             List<List<double[]>>? spaceSourceLoops = null;
             if (spaceLoopsByFace != null && spaceLoopsByFace.TryGetValue(kv.Key, out var spaceFaceLoops))
@@ -4624,9 +4644,10 @@ internal static partial class GRepParserV2
         static (long X, long Y, long Z) Key(double[] point) =>
             (BitConverter.DoubleToInt64Bits(point[0]), BitConverter.DoubleToInt64Bits(point[1]),
                 BitConverter.DoubleToInt64Bits(point[2]));
-        static ((long X, long Y, long Z) A, (long X, long Y, long Z) B) EdgeKey(
-            (long X, long Y, long Z) a, (long X, long Y, long Z) b)
-            => a.CompareTo(b) <= 0 ? (a, b) : (b, a);
+        static LatticeSide EdgeKey((long X, long Y, long Z) a, (long X, long Y, long Z) b)
+            => a.CompareTo(b) <= 0
+                ? new(new(a.X, a.Y, a.Z), new(b.X, b.Y, b.Z))
+                : new(new(b.X, b.Y, b.Z), new(a.X, a.Y, a.Z));
 
         // A closed shell has half as many edges as ring corners. The count only sizes the table, so a face that the
         // loop below rejects may stop it early.
@@ -4640,9 +4661,7 @@ internal static partial class GRepParserV2
             if (counted.InnerVertices is { } countedHoles)
                 foreach (var hole in countedHoles) corners += hole.Count;
         }
-        var edgeUses = new Dictionary<
-            ((long X, long Y, long Z) A, (long X, long Y, long Z) B),
-            (int Count, int DirectionBalance)>(corners / 2);
+        var edgeUses = new FastMap<LatticeSide, (int Count, int DirectionBalance)>(corners / 2);
         foreach (int faceIndex in faceIndices)
         {
             if ((uint)faceIndex >= faces.Count) return false;
@@ -4660,14 +4679,16 @@ internal static partial class GRepParserV2
                     var b = Key(ring[(index + 1) % ring.Count]);
                     if (a == b) return false;
                     var edge = EdgeKey(a, b);
-                    var use = edgeUses.GetValueOrDefault(edge);
+                    ref var use = ref edgeUses.GetValueRefOrAddDefault(edge, out _);
                     int direction = a.CompareTo(b) <= 0 ? 1 : -1;
-                    edgeUses[edge] = (use.Count + 1, use.DirectionBalance + direction);
+                    use = (use.Count + 1, use.DirectionBalance + direction);
                 }
             }
         }
-        return edgeUses.Count > 0
-            && edgeUses.Values.All(use => use.Count == 2 && use.DirectionBalance == 0);
+        if (edgeUses.Count == 0) return false;
+        foreach (var use in edgeUses.Values)
+            if (use.Count != 2 || use.DirectionBalance != 0) return false;
+        return true;
     }
 
     /// <summary>
@@ -5808,15 +5829,14 @@ internal static partial class GRepParserV2
         const double keyResolution = 1e-9;
         static long Key(double value) => (long)Math.Round(value / keyResolution);
         // A closed trim loop has one node per edge; a loop of another shape only grows the tables, as before.
-        var nodeByKey = new Dictionary<(long Cos, long Sin, long V), int>(edges.Count);
+        var nodeByKey = new FastMap<LatticeKey, int>(edges.Count);
         var raw = new List<(double U, double V)>(edges.Count);
         int Node(double u, double v)
         {
             double angle = u * (2 * Math.PI / period);
-            var key = (Key(Math.Cos(angle)), Key(Math.Sin(angle)), Key(v));
-            if (nodeByKey.TryGetValue(key, out int index)) return index;
+            ref int index = ref nodeByKey.GetValueRefOrAddDefault(new(Key(Math.Cos(angle)), Key(Math.Sin(angle)), Key(v)), out bool exists);
+            if (exists) return index;
             index = raw.Count;
-            nodeByKey[key] = index;
             raw.Add((u, v));
             return index;
         }
@@ -7013,10 +7033,41 @@ internal static partial class GRepParserV2
     }
 
     // Each decoder reuses these buffers across faces. Returned rings own their lists and point references.
+    /// <summary>A point binned on a lattice, or a pair of node indices: integers compared and hashed directly.</summary>
+    internal readonly struct LatticeKey(long x, long y, long z) : IEquatable<LatticeKey>
+    {
+        private readonly long _x = x, _y = y, _z = z;
+
+        public bool Equals(LatticeKey other) => _x == other._x && _y == other._y && _z == other._z;
+
+        public override bool Equals(object? obj) => obj is LatticeKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            const ulong Golden = 0x9E3779B97F4A7C15UL;
+            ulong h = (ulong)_x * Golden;
+            h = (h ^ (ulong)_y) * Golden;
+            h = (h ^ (ulong)_z) * Golden;
+            return (int)(h >> 32);
+        }
+    }
+
+    /// <summary>Two lattice points in a fixed order: the side of a ring that joins them.</summary>
+    internal readonly struct LatticeSide(LatticeKey a, LatticeKey b) : IEquatable<LatticeSide>
+    {
+        private readonly LatticeKey _a = a, _b = b;
+
+        public bool Equals(LatticeSide other) => _a.Equals(other._a) && _b.Equals(other._b);
+
+        public override bool Equals(object? obj) => obj is LatticeSide other && Equals(other);
+
+        public override int GetHashCode() => (int)((uint)_a.GetHashCode() * 0x9E3779B9u ^ (uint)_b.GetHashCode());
+    }
+
     internal sealed class RingGraph
     {
-        private readonly Dictionary<(long, long, long), int> nodeByKey = new();
-        private readonly HashSet<(int, int)> seenEdges = new();
+        private readonly FastMap<LatticeKey, int> nodeByKey = new();
+        private readonly FastSet<LatticeKey> seenEdges = new();
         public readonly List<double[]> Points = new();
         public readonly List<(int A, int B)> Edges = new();
         public int[] AdjacentStart = [];
@@ -7043,8 +7094,8 @@ internal static partial class GRepParserV2
         {
             // Keep the first representative of each bin on the IFC writer's 0.01 mm lattice.
             const double Tol = 1e-5 / 0.3048;
-            var key = ((long)Math.Round(x / Tol), (long)Math.Round(y / Tol), (long)Math.Round(z / Tol));
-            ref int n = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(nodeByKey, key, out bool exists);
+            var key = new LatticeKey((long)Math.Round(x / Tol), (long)Math.Round(y / Tol), (long)Math.Round(z / Tol));
+            ref int n = ref nodeByKey.GetValueRefOrAddDefault(key, out bool exists);
             if (!exists)
             {
                 n = Points.Count;
@@ -7055,7 +7106,7 @@ internal static partial class GRepParserV2
 
         private void Add(int a, int b)
         {
-            if (a != b && seenEdges.Add(a < b ? (a, b) : (b, a))) Edges.Add((a, b));
+            if (a != b && seenEdges.Add(a < b ? new(a, b, 0) : new(b, a, 0))) Edges.Add((a, b));
         }
 
         private void Clear()
@@ -7688,6 +7739,28 @@ internal static partial class GRepParserV2
             result.Add((outer, holes, normal));
         }
         return result;
+    }
+
+    // The rings of at least 1e-6 square feet with their Newell normal and area, the largest first
+    // and equal areas in ring order, as a stable OrderByDescending of the area gives them.
+    private static List<(List<double[]> Ring, (double[] Normal, double Area) Shape)> RingsByArea(List<List<double[]>> source)
+    {
+        var rings = new List<(List<double[]> Ring, (double[] Normal, double Area) Shape)>(source.Count);
+        foreach (var ring in CollectionsMarshal.AsSpan(source))
+        {
+            var shape = NewellNormalArea(ring);
+            if (shape.Area >= 1e-6) rings.Add((ring, shape));
+        }
+        // Insertion sort is stable; a face has few rings.
+        var span = CollectionsMarshal.AsSpan(rings);
+        for (int i = 1; i < span.Length; i++)
+        {
+            var item = span[i];
+            int j = i - 1;
+            while (j >= 0 && span[j].Shape.Area < item.Shape.Area) { span[j + 1] = span[j]; j--; }
+            span[j + 1] = item;
+        }
+        return rings;
     }
 
     private static (double[] Normal, double Area) NewellNormalArea(List<double[]> ring)
