@@ -68,6 +68,14 @@ API between minor releases.
   `Interlocked.CompareExchange` instead of `LazyInitializer`. What is read is unchanged.
 - The faces the geometry reader drops as repeats are matched by a key that holds their quantized corners, and those of
   their openings, as numbers, instead of by a Base64 string built for each face. The same faces are merged as before.
+- The arc of a sweep's path is now cut the way Revit cuts it: an edge that is an arc gets as many equal divisions as keep each
+  chord within 1.5945 mm of it, two at least, and a facet of the profile runs between the lines of both of its edges, a corner
+  of one edge on a line of the other lying on the chord of its own division. Cut smooth, as a viewer shows it, every corner is on
+  the surface, in the divisions of the finest edge. Before, the cut was one step per arc read from the stored faces, so a sweep
+  whose edges are cut differently (a bend whose circle splits nearest to and furthest from the centre) was refused
+  (`unsupported-construct`), and a type with another radius or angle kept the saved step. The page computes the same, and its
+  data names `ringsByRule` instead of `ringSteps`. The divisions were read from swept tubes made by Revit 2022; other releases
+  were not checked.
 
 ## [0.9.0] - 2026-12-15
 

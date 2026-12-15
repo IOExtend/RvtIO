@@ -53,7 +53,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]
     // A verified stay refuses no type, so the page is told of the others only.
     [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
-    [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingSteps Steps Turn VisibilityParameterId")]
+    [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingsByRule Steps Turn VisibilityParameterId")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
@@ -561,7 +561,7 @@ public class FamilyTypeProgramTests
         var arcModel = SyntheticSweep.Built(SyntheticSweep.Turned());
         var arcTurned = AssertSame(Prepared(arcModel with
             {
-                Sweeps = [SyntheticSweep.CutAs(Assert.Single(arcModel.Sweeps), [Math.PI / 6], 9) with { CapsTurned = FamilyEnds.Both }],
+                Sweeps = [SyntheticSweep.CutAs(Assert.Single(arcModel.Sweeps), 9) with { CapsTurned = FamilyEnds.Both }],
             }), Angled(Math.PI / 2), Angled(Math.PI / 3), Angled(0.2));
         Assert.Equal(["", "", "degenerate-geometry"], roundTurned);
         // Data written before the ends were told apart says true where both are turned: the script reads it so.
@@ -579,23 +579,34 @@ public class FamilyTypeProgramTests
             [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.Reach, 0.7)],
             [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.Reach, 1.5)]);
         Assert.Equal(["", "degenerate-geometry"], folded);
-        // Arcs cut as their faces in the file say: each arc of the path in divisions of a step of its own, the circle in nine facets to a
-        // half. A type that turns the arc through another angle cuts it in as many of the step as it takes.
+        // Arcs cut as their faces in the file say, by the chords of the edges of the profile, the circle in nine facets to a half. A type
+        // that turns the arc through another angle, or gives it another radius, cuts it anew.
         var turnModel = SyntheticSweep.Built(SyntheticSweep.Turned());
-        var cutTurn = AssertSame(Prepared(turnModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(turnModel.Sweeps), [Math.PI / 6], 9)] }),
+        var cutTurn = AssertSame(Prepared(turnModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(turnModel.Sweeps), 9)] }),
             Angled(Math.PI / 2), Angled(Math.PI / 3), Angled(1), Angled(Math.PI), Angled(0.2));
         Assert.Equal(["", "", "", "", ""], cutTurn);
         var foldModel = SyntheticSweep.Folded();
-        var cutFold = AssertSame(Prepared(foldModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(foldModel.Sweeps), [Math.PI / 4, Math.PI / 6, Math.PI / 2], 9)] }),
+        var cutFold = AssertSame(Prepared(foldModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(foldModel.Sweeps), 9)] }),
             [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.Reach, 0.7)]);
         Assert.Equal([""], cutFold);
-        // The arc the file cuts in 7 divisions of an angle that is no tidy part of a turn: 7 divisions of the step, not 8 for the float
-        // error of the quotient of the angle by it.
-        double odd = 13 * Math.PI / 180;
-        var oddModel = SyntheticSweep.Built(SyntheticSweep.Turned(odd));
-        var cutOdd = AssertSame(Prepared(oddModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(oddModel.Sweeps), [odd / 7], 9)] }),
-            Angled(odd));
-        Assert.Equal([""], cutOdd);
+        // A profile whose halves meet nearest to and furthest from the centre: each edge is cut in divisions of its own, and the
+        // corners of one on a line of the other are on its chords.
+        var poleModel = SyntheticSweep.Oriented(2, new FamilyStep(0, 1), 1);
+        var cutPoles = AssertSame(Prepared(poleModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(poleModel.Sweeps), 9)] }),
+            [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 1)], [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 2)],
+            [(SyntheticSweep.Bend, 1.3), (SyntheticSweep.SweepAngle, 3)], [(SyntheticSweep.Bend, 0.15), (SyntheticSweep.SweepAngle, 0.2)]);
+        Assert.Equal(["", "", "", ""], cutPoles);
+        // Asked for no facets of its own, the script cuts the arc by the chords too.
+        var flat = Prepared(poleModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(poleModel.Sweeps), 9)] });
+        var asSaved = new Dictionary<long, double> { [SyntheticSweep.Bend] = 0.6, [SyntheticSweep.SweepAngle] = 1 };
+        var (flatData, _) = FamilyTypeProgram.Describe(flat, null, [asSaved], MaterialOf, IsMaterial, Scale, 0);
+        Assert.Equal(1, Compare([ElementMeshes.ComputeShape(flat, null, asSaved, MaterialOf, 0)], Run(flatData), "synthetic", flat));
+        // Data written before the arcs were cut by the chords names a step for each arc: the script cuts it so.
+        var (uncut, _) = FamilyTypeProgram.Describe(Prepared(turnModel), null,
+            [Angled(Math.PI / 2).ToDictionary(value => value.Item1, value => value.Item2)], MaterialOf, IsMaterial, Scale, ElementMeshes.SmoothFacets);
+        Assert.Contains("\"ringsByRule\":false", uncut);
+        int Triangles(string data) => Run(data)[0].Elements!.Sum(element => element.Meshes.Sum(mesh => mesh.Indices.Length / 3));
+        Assert.True(Triangles(uncut.Replace("\"ringsByRule\":false", "\"ringSteps\":[0.5235987755982988]")) < Triangles(uncut));
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], bent);
         Assert.Equal(["", "", "degenerate-geometry"], elbow);
 
@@ -1153,7 +1164,7 @@ public class FamilyTypeProgramTests
     {
         var model = SyntheticSweep.Oriented(1, new FamilyStep(0, 1), 1);
         var round = Assert.Single(model.Sweeps);
-        round = SyntheticSweep.CutAs(round, round.RingSteps, facets);
+        round = SyntheticSweep.CutAs(round, facets) with { RingsByRule = false };
         // The same profile along a leg that turns a right angle after the length of a parameter.
         int far = model.Variables.Count;
         var start = round.Path[0];

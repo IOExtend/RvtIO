@@ -853,28 +853,91 @@ public class FamilySweepTests
         Assert.Equal(Faces(turned, TurnedBy(angle)).Count, Faces(counted, TurnedBy(angle)).Count);
     }
 
-    // The file cuts an arc of the path in divisions of one step and the circle of the profile in facets of its own, and its faces say
-    // so: the corners of the faces round the arc stand at the angles of the divisions, and each half of the circle has a face for every
-    // facet in every division.
+    // Revit cuts an edge that is an arc into as many equal divisions as keep each chord within 1.5945 mm of it, and two at least; the
+    // cases of 31 and 22 divisions are those of tubes Revit 2022 swept that bound that distance most closely.
     [Theory]
-    [InlineData(90, 2, 12)]
-    [InlineData(90, 4, 12)]
-    [InlineData(90, 1, 8)]
-    [InlineData(60, 3, 9)]
-    [InlineData(180, 5, 12)]
-    [InlineData(45, 1, 6)]
-    public void TheCutOfAnArcIsReadFromTheFacesTheFileStoresForIt(double degrees, int divisions, int facets)
+    [InlineData(180, 1240, 31)]
+    [InlineData(120, 1285, 22)]
+    [InlineData(90, 121.92, 5)]
+    [InlineData(90, 182.88, 6)]
+    [InlineData(30, 15, 2)]
+    [InlineData(90, 0.5, 2)]
+    public void AnArcEdgeIsCutByHowFarItsChordsMayBeFromIt(double degrees, double millimetres, int divisions) =>
+        Assert.Equal(divisions, FamilySweepBuilder.ArcDivisions(degrees * Math.PI / 180, millimetres / 304.8));
+
+    // The two edges of an arc of the profile are cut each in its own divisions; the facets run between the lines of both, and a corner
+    // of an edge on a line of the other is on the chord of its own division there. The halves of this profile meet nearest to and
+    // furthest from the centre of the arc: 0.5 ft and 0.7 ft, which a turn of a radian cuts in 4 and in 5.
+    [Fact]
+    public void AnArcOfTheProfileIsCutInTheDivisionsOfBothItsEdges()
+    {
+        var model = SyntheticSweep.Oriented(2, new FamilyStep(0, 1), 1);
+        var sweep = SyntheticSweep.CutAs(Assert.Single(model.Sweeps), 6);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+
+        var faces = FamilySweepBuilder.Faces(sweep, positions);
+
+        // The point at the angle along the arc about (0.3, 0.4, 0.1), which starts towards -y and turns to +x.
+        static double[] At(double angle, double radius) => [0.3 + radius * Math.Sin(angle), 0.4 - radius * Math.Cos(angle), 0.1];
+        static double[] Chord(double[] from, double[] to, double part) => [.. from.Select((c, i) => c + part * (to[i] - c))];
+        // Lines at 0, .2, .25, .4, .5, .6, .75, .8 and 1: eight divisions of twelve facets, and the two ends.
+        Assert.Equal(2 + 12 * 8, faces.Count);
+        var corners = faces.Where(face => face.OuterVertices!.Count == 4).SelectMany(face => face.OuterVertices!).ToList();
+        void Has(double[] point) => Assert.Contains(corners, corner => Enumerable.Range(0, 3).All(i => Math.Abs(corner[i] - point[i]) < 1e-9));
+        Has(Chord(At(0, 0.5), At(0.25, 0.5), 0.8));
+        Has(Chord(At(0.2, 0.7), At(0.4, 0.7), 0.25));
+        Has(At(0.25, 0.5));
+    }
+
+    // The corners of the edge nearest the centre lie on chords, inside its circle, which is outside the circle of the profile: the
+    // faces with them are faces of the arc of the profile all the same. A corner nearer the centre than the chord is not.
+    [Fact]
+    public void FacesWithCornersOnTheChordsOfAnEdgeAreOfItsArcOfTheProfile()
+    {
+        var model = SyntheticSweep.Oriented(2, new FamilyStep(0, 1), 1);
+        var sweep = Assert.Single(model.Sweeps);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var stored = FamilySweepBuilder.Faces(SyntheticSweep.CutAs(sweep, 6), positions);
+        var torus = RvtIO.Internal.ExactSurface.RevolvedCircle([0.3, 0.4, 0.1], [0, -1, 0], [1, 0, 0], [0, 0, 1], 0.6, 0, 0.1)!;
+        foreach (var face in stored) face.RenderStyleId = 7;
+        foreach (var face in stored.Where(face => face.OuterVertices!.Count == 4)) face.Surface = torus;
+        (long, double)[] values = [(Bend, 0.6), (SweepAngle, 1)];
+
+        var (cut, refusal) = FamilySweepBuilder.Cut(sweep, positions, stored);
+
+        Assert.Null(refusal);
+        Assert.All(cut!.Arcs!.SelectMany(loop => loop).OfType<FamilyArcSegment>(), arc => Assert.Equal(6, arc.Facets));
+        Assert.Null(MatchedBy(model with { Sweeps = [cut] }, stored, values));
+        // The corner on the inner chord at 0.2 of one face, moved on towards the centre.
+        double[] on = [0.3 + 0.8 * 0.5 * Math.Sin(0.25), 0.4 - 0.5 * (0.2 + 0.8 * Math.Cos(0.25)), 0.1];
+        bool Moved(double[] corner) => Enumerable.Range(0, 3).All(i => Math.Abs(corner[i] - on[i]) < 1e-9);
+        var moved = stored.First(face => face.OuterVertices!.Any(Moved));
+        moved.OuterVertices = [.. moved.OuterVertices!.Select(corner => Moved(corner)
+            ? new[] { corner[0] - 0.01 * (corner[0] - 0.3), corner[1] - 0.03 * (corner[1] - 0.4), corner[2] } : corner)];
+
+        Assert.Contains("sweep 50", FamilySweepBuilder.Cut(sweep, positions, stored).Refusal!.Detail);
+    }
+
+    // The file cuts an arc of the path by the chords of the edges of the arcs of the profile, and the circle of the profile in facets
+    // of its own: its faces say how many facets, and that the arc is cut so.
+    [Theory]
+    [InlineData(90, 12)]
+    [InlineData(90, 8)]
+    [InlineData(60, 9)]
+    [InlineData(180, 12)]
+    [InlineData(45, 6)]
+    public void TheCutOfAnArcIsReadFromTheFacesTheFileStoresForIt(double degrees, int facets)
     {
         double angle = degrees * Math.PI / 180;
         var model = Built(Turned(angle));
         var sweep = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, [angle / divisions], facets), positions);
+        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, facets), positions);
 
         var (cut, refusal) = FamilySweepBuilder.Cut(sweep, positions, stored);
 
         Assert.Null(refusal);
-        Assert.Equal(angle / divisions, Assert.Single(cut!.RingSteps), 1e-9);
+        Assert.True(cut!.RingsByRule);
         Assert.All(cut.Arcs!.SelectMany(loop => loop).OfType<FamilyArcSegment>(), arc => Assert.Equal(facets, arc.Facets));
         // The sweep cut so is the stored one, face for face; cut as the model has it (three facets to a quarter, at most 22.5 degrees
         // to a division) it is not.
@@ -893,7 +956,7 @@ public class FamilySweepTests
     public void AFaceWithACornerMovedOnItsSurfaceIsNotTheStoredFace()
     {
         var model = Built(Turned(Math.PI / 2));
-        var sweep = SyntheticSweep.CutAs(Assert.Single(model.Sweeps), [Math.PI / 4], 12);
+        var sweep = SyntheticSweep.CutAs(Assert.Single(model.Sweeps), 12);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         var stored = StoredOnTorus(sweep, positions);
         var held = model with { Sweeps = [sweep] };
@@ -919,7 +982,7 @@ public class FamilySweepTests
         var model = Built(Turned(Math.PI));
         var sweep = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, [Math.PI / 4], 12), positions);
+        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, 12), positions);
         // The arc ends at x = 0 on the level, where it looks down: a corner past it is lower.
         foreach (var face in stored.Where(face => face.OuterVertices!.Count == 4))
             face.OuterVertices = [.. face.OuterVertices!.Select(corner =>
@@ -928,7 +991,7 @@ public class FamilySweepTests
         var (cut, refusal) = FamilySweepBuilder.Cut(sweep, positions, stored);
 
         Assert.Null(refusal);
-        Assert.Equal(Math.PI / 4, Assert.Single(cut!.RingSteps), 1e-9);
+        Assert.True(cut!.RingsByRule);
     }
 
     // The circle is cut in the same facets round every arc of the path: arcs whose faces say otherwise are refused.
@@ -938,12 +1001,11 @@ public class FamilySweepTests
         var model = SyntheticSweep.Folded();
         var sweep = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        double[] steps = [Math.PI / 4, Math.PI / 6, Math.PI / 2];
         // The arc that leaves the left leg in twelve facets to a half, the others in eight.
         static bool First(GeoFace face) =>
             face.OuterVertices!.Average(corner => corner[0]) < -0.5 && face.OuterVertices!.Average(corner => corner[2]) > 1.5;
-        var twelve = StoredOnTorus(SyntheticSweep.CutAs(sweep, steps, 12), positions, [-0.5, 0, 1.5]);
-        var eight = StoredOnTorus(SyntheticSweep.CutAs(sweep, steps, 8), positions, [-0.5, 0, 1.5]);
+        var twelve = StoredOnTorus(SyntheticSweep.CutAs(sweep, 12), positions, [-0.5, 0, 1.5]);
+        var eight = StoredOnTorus(SyntheticSweep.CutAs(sweep, 8), positions, [-0.5, 0, 1.5]);
         Assert.Null(FamilySweepBuilder.Cut(sweep, positions, twelve).Refusal);
 
         var (cut, refusal) = FamilySweepBuilder.Cut(sweep, positions,
@@ -953,51 +1015,60 @@ public class FamilySweepTests
         Assert.Contains("sweep 50", refusal!.Detail);
     }
 
-    // A type that turns the arc through another angle cuts it in as many divisions of that step as it takes.
+    // A type that turns the arc through another angle cuts it anew by the chords of its edges. The halves of this profile meet above
+    // and below the path, so both edges are as far from the centre as the path, 0.6 ft.
     [Theory]
-    [InlineData(90, 3)]
-    [InlineData(60, 2)]
-    [InlineData(61, 3)]
-    [InlineData(30, 1)]
-    public void AnArcCutByItsFacesIsCutInAsManyDivisionsOfTheirStepAsItsAngleTakes(double degrees, int divisions)
+    [InlineData(90, 6)]
+    [InlineData(60, 4)]
+    [InlineData(30, 2)]
+    [InlineData(180, 12)]
+    public void AnArcCutByItsFacesIsCutByTheChordsForTheAngleOfTheType(double degrees, int divisions)
     {
-        var model = Built(Turned(Math.PI / 2));
-        var sweep = SyntheticSweep.CutAs(Assert.Single(model.Sweeps), [Math.PI / 6], 9);
-        var solution = FamilySolver.Solve(model, TurnedBy(degrees * Math.PI / 180).ToDictionary(value => value.Item1, value => value.Item2));
+        var model = SyntheticSweep.Oriented(1, new FamilyStep(0, 1), 1);
+        var sweep = SyntheticSweep.CutAs(Assert.Single(model.Sweeps), 6);
+        var solution = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Bend] = 0.6, [SweepAngle] = degrees * Math.PI / 180 });
         Assert.Null(solution.Refusal);
 
         var faces = FamilySweepBuilder.Faces(sweep, solution.Positions!);
 
-        Assert.Equal(2 + 2 * 9 * divisions, faces.Count);
+        Assert.Equal(2 + 12 * divisions, faces.Count);
     }
 
-    // The angle over a step that is the angle over d is d, and not the next whole number for the float error of the quotient (these are
-    // angles and counts for which the double quotient comes out above d).
+    // Cut smooth, every corner is on the surface: corners on the chords of an edge, beside those that are on it, would show as a
+    // groove along the edge. All the arcs of the profile are cut in the divisions of the finest edge.
     [Theory]
-    [InlineData(13, 7)]
-    [InlineData(93, 11)]
-    [InlineData(90, 2)]
-    [InlineData(60, 3)]
-    [InlineData(180, 8)]
-    public void TheDivisionsOfAnArcAreTheCountItsStepWasReadFrom(double degrees, int divisions)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASmoothArcCutByItsFacesIsOnItsSurface(bool hollow)
     {
-        double angle = degrees * Math.PI / 180;
+        var model = SyntheticSweep.Oriented(2, new FamilyStep(0, 1), 1, hollow: hollow);
+        var sweep = SyntheticSweep.CutAs(Assert.Single(model.Sweeps), 6);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
 
-        Assert.Equal(divisions, FamilySweepBuilder.Divisions(angle, angle / divisions));
+        var faces = FamilySweepBuilder.Faces(sweep, positions, 720);
+
+        // The arc of 0.6 ft turns about (0.3, 0.4) in the plane z = 0.1; the profile is a circle of 0.1 about it, and one of 0.05
+        // within that.
+        Assert.All(faces.SelectMany(face => face.OuterVertices!), corner =>
+        {
+            double radial = Math.Sqrt(Math.Pow(corner[0] - 0.3, 2) + Math.Pow(corner[1] - 0.4, 2)) - 0.6;
+            double tube = Math.Sqrt(radial * radial + Math.Pow(corner[2] - 0.1, 2));
+            Assert.True(Math.Abs(tube - 0.1) < 1e-9 || hollow && Math.Abs(tube - 0.05) < 1e-9, $"{tube}");
+        });
+        // The edge furthest from the centre, of 0.7 ft, is cut in five: so is every arc of the profile.
+        Assert.Equal(2 + (hollow ? 2 : 1) * 720 * 5, faces.Count);
     }
 
-    // An arc the file cuts in divisions of different sizes has no step to cut it by: it is refused, and not cut by a step it lacks.
+    // Faces cut in other divisions than the chords of the edges give are not a cut of the arc: it is refused.
     [Fact]
-    public void AnArcWhoseFacesAreCutUnevenlyIsRefused()
+    public void AnArcWhoseFacesAreNotCutByTheChordsOfItsEdgesIsRefused()
     {
         var model = Built(Turned(Math.PI / 2));
         var sweep = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, [Math.PI / 6], 12), positions);
-        Assert.Null(FamilySweepBuilder.Cut(sweep, positions, stored).Refusal);
-        // The corners at 60 degrees of the arc stand at 45 instead: divisions of 30, 15 and 45 degrees.
-        foreach (var face in stored.Where(face => face.OuterVertices!.Count == 4))
-            face.OuterVertices = [.. face.OuterVertices!.Select(corner => MovedCorner(corner, 60, 45))];
+        // Four divisions of 22.5 degrees.
+        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, 12) with { RingsByRule = false }, positions);
 
         var (cut, refusal) = FamilySweepBuilder.Cut(sweep, positions, stored);
 
@@ -1006,56 +1077,34 @@ public class FamilySweepTests
         Assert.Contains("sweep 50", refusal.Detail);
     }
 
-    // An arc is cut in a division at least, however little it turns.
+    // An arc the file says nothing of is cut in a division at least, however little it turns.
     [Fact]
     public void AnArcIsCutInOneDivisionAtLeast() => Assert.Equal(1, FamilySweepBuilder.Divisions(1e-12));
 
-    // Two corners on one line of the cut that are less than the tolerance apart along the circle they are on stand at angles that
-    // differ by the tolerance over their distance from the centre at most: here 1.5e-6 radians, which is 0.6e-6 to 0.9e-6 feet at
-    // the 0.4 to 0.6 feet the corners of the arc are from its centre. They are one line, not two.
-    [Fact]
-    public void CornersLessThanTheToleranceApartAreOnOneLineOfTheCut()
-    {
-        var model = Built(Turned(Math.PI / 2));
-        var sweep = Assert.Single(model.Sweeps);
-        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, [Math.PI / 4], 12), positions);
-        foreach (var face in stored.Where(face => face.Surface != null && AngleAbout(face, -0.5, 0) < 45))
-            face.OuterVertices = [.. face.OuterVertices!.Select(corner => MovedCorner(corner, 45, 45 + 1.5e-6 * 180 / Math.PI))];
-
-        var (cut, refusal) = FamilySweepBuilder.Cut(sweep, positions, stored);
-
-        Assert.Null(refusal);
-        Assert.Equal(Math.PI / 4, Assert.Single(cut!.RingSteps), 1e-9);
-    }
-
     // The file may store no face of a ring, or none on one of the arcs of the profile: nothing is read of what is not there (the
-    // faces that are missing are why the sweep is not the stored one, where its faces are compared). The ring keeps the step it
-    // has, and the arc the facets it has.
+    // faces that are missing are why the sweep is not the stored one, where its faces are compared). The ring is cut as the others
+    // are, and the arc keeps the facets it has.
     [Fact]
-    public void ARingTheFileStoresNoFaceOfKeepsItsStepAndAnArcOfTheProfileItsFacets()
+    public void ARingTheFileStoresNoFaceOfIsCutAsTheOthersAndAnArcOfTheProfileKeepsItsFacets()
     {
         var folded = SyntheticSweep.Folded();
         var sweep = Assert.Single(folded.Sweeps);
         var positions = folded.Variables.Select(variable => variable.Stored).ToArray();
-        double[] steps = [Math.PI / 4, Math.PI / 6, Math.PI / 2];
-        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, steps, 12), positions, [-0.5, 0, 1.5]);
+        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, 12), positions, [-0.5, 0, 1.5]);
 
         // The second arc of the path runs from 90 to 180 degrees about the centre, the third from 180 to 270 (which comes out negative).
         var (cut, refusal) = FamilySweepBuilder.Cut(sweep, positions,
             [.. stored.Where(face => face.Surface == null || AngleAbout(face, -0.5, 1.5) <= 90)]);
 
         Assert.Null(refusal);
-        Assert.Equal(steps[0], cut!.RingSteps[0], 1e-9);
-        Assert.Equal(FamilySweepBuilder.DefaultStep, cut.RingSteps[1], 1e-9);
-        Assert.Equal(steps[2], cut.RingSteps[2], 1e-9);
+        Assert.True(cut!.RingsByRule);
 
         // The elbow with the faces of one half of its circle only: the other half has no face to say how many facets it is cut in.
         var model = Built(Turned(Math.PI / 2));
         var elbow = Assert.Single(model.Sweeps);
         positions = [.. model.Variables.Select(variable => variable.Stored)];
         int own = elbow.Arcs![0].OfType<FamilyArcSegment>().First().Facets;
-        var half = StoredOnTorus(SyntheticSweep.CutAs(elbow, [Math.PI / 4], 12), positions);
+        var half = StoredOnTorus(SyntheticSweep.CutAs(elbow, 12), positions);
         (cut, refusal) = FamilySweepBuilder.Cut(elbow, positions,
             [.. half.Where(face => face.Surface == null || face.OuterVertices!.Average(corner => corner[1]) < 0)]);
 
@@ -1079,23 +1128,6 @@ public class FamilySweepTests
         return [-0.5 - radial * Math.Cos(angle), corner[1], radial * Math.Sin(angle)];
     }
 
-    // Each arc of a path has its own cut: three quarter arcs in a row, in 2, 3 and 1 divisions, about one centre.
-    [Fact]
-    public void EachArcOfAPathIsCutAsItsOwnFacesAre()
-    {
-        var model = SyntheticSweep.Folded();
-        var sweep = Assert.Single(model.Sweeps);
-        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        double[] steps = [Math.PI / 4, Math.PI / 6, Math.PI / 2];
-        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, steps, 12), positions, [-0.5, 0, 1.5]);
-
-        var (cut, refusal) = FamilySweepBuilder.Cut(sweep, positions, stored);
-
-        Assert.Null(refusal);
-        Assert.Equal(steps.Length, cut!.RingSteps.Count);
-        for (int ring = 0; ring < steps.Length; ring++) Assert.Equal(steps[ring], cut.RingSteps[ring], 1e-9);
-    }
-
     // Along the legs of a path the circle is cut in as many facets as round its arcs, and the legs themselves have faces that the arc
     // need not match: where they do not, the sweep is not the stored one.
     [Fact]
@@ -1104,16 +1136,16 @@ public class FamilySweepTests
         var model = Built(Bent());
         var sweep = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        var stored = StoredBent(SyntheticSweep.CutAs(sweep, [Math.PI / 6], 8), positions);
+        var stored = StoredBent(SyntheticSweep.CutAs(sweep, 8), positions);
 
         var (cut, refusal) = FamilySweepBuilder.Cut(sweep, positions, stored);
 
         Assert.Null(refusal);
-        Assert.Equal(Math.PI / 6, Assert.Single(cut!.RingSteps), 1e-9);
+        Assert.True(cut!.RingsByRule);
         Assert.All(cut.Arcs!.SelectMany(loop => loop).OfType<FamilyArcSegment>(), arc => Assert.Equal(8, arc.Facets));
         Assert.Null(MatchedBy(model with { Sweeps = [cut] }, stored, BendValues));
         // The same arc with legs of twelve facets to a half: the arc is read from its own faces, and the legs are not the stored ones.
-        var legs = StoredBent(SyntheticSweep.CutAs(sweep, [Math.PI / 6], 12), positions).Where(face => !OnArc(face));
+        var legs = StoredBent(SyntheticSweep.CutAs(sweep, 12), positions).Where(face => !OnArc(face));
         List<GeoFace> mixed = [.. stored.Where(OnArc), .. legs];
         var (again, why) = FamilySweepBuilder.Cut(sweep, positions, mixed);
         Assert.Null(why);
@@ -1128,14 +1160,14 @@ public class FamilySweepTests
         var model = Built(Turned(Math.PI / 2));
         var sweep = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, [Math.PI / 6], 12), positions);
+        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, 12), positions);
 
         var (cut, refusal) = FamilySweepBuilder.Cut(model,
             new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = stored });
         var (same, none) = FamilySweepBuilder.Cut(model, new Dictionary<int, IReadOnlyList<GeoFace>>());
 
         Assert.Null(refusal);
-        Assert.Equal(Math.PI / 6, Assert.Single(Assert.Single(cut!.Sweeps).RingSteps), 1e-9);
+        Assert.True(Assert.Single(cut!.Sweeps).RingsByRule);
         Assert.Null(none);
         Assert.Same(model, same);
     }
@@ -1150,14 +1182,14 @@ public class FamilySweepTests
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         var stored = new Dictionary<int, IReadOnlyList<GeoFace>>
         {
-            [Sweep] = StoredOnTorus(SyntheticSweep.CutAs(sweep, [Math.PI / 6], 12), positions),
+            [Sweep] = StoredOnTorus(SyntheticSweep.CutAs(sweep, 12), positions),
         };
         var values = new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2, [Bend] = 0.5, [SweepAngle] = Math.PI / 2 };
 
         var (cut, faces, refusal) = FamilySavedState.Reproduce(model, values, (_, _) => 0, stored);
 
         Assert.Null(refusal);
-        Assert.Equal(Math.PI / 6, Assert.Single(Assert.Single(cut!.Sweeps).RingSteps), 1e-9);
+        Assert.True(Assert.Single(cut!.Sweeps).RingsByRule);
         Assert.Contains((Sweep, FamilySweepBuilder.SideKey), faces!.Keys);
         Assert.NotNull(FamilySavedState.Match(model, values, (_, _) => 0, stored).Refusal);
         // A cut that is no cut is why it is not reproduced.
@@ -1169,7 +1201,7 @@ public class FamilySweepTests
     }
 
     // A family document is computed from the model cut as the faces of its file cut it, in the saved type and in every other: the
-    // saved type is the stored faces, and one that turns the arc through another angle is cut in as many of the same divisions. The
+    // saved type is the stored faces, and one that turns the arc through another angle is cut by the same chords. The
     // end faces the file stores looking into the solid are so in every type too.
     [Theory]
     [InlineData(false)]
@@ -1180,7 +1212,7 @@ public class FamilySweepTests
         var model = Built(records);
         var uncut = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        var plain = SyntheticSweep.CutAs(uncut, [Math.PI / 6], 12);
+        var plain = SyntheticSweep.CutAs(uncut, 12);
         var cut = plain with { CapsTurned = capsTurned ? FamilyEnds.Both : FamilyEnds.None };
         var faces = StoredOnTorus(plain, positions);
         if (capsTurned) foreach (var cap in faces.Take(2)) FamilySavedState.TurnedOver(cap);
@@ -1233,7 +1265,7 @@ public class FamilySweepTests
         var sweep = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         var values = new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2, [Bend] = 0.5, [SweepAngle] = Math.PI / 2 };
-        var stored = onAnArc ? StoredOnTorus(SyntheticSweep.CutAs(sweep, [Math.PI / 6], 12), positions) : Stored(model);
+        var stored = onAnArc ? StoredOnTorus(SyntheticSweep.CutAs(sweep, 12), positions) : Stored(model);
         Assert.All(stored.Take(2), cap => Assert.Null(cap.Surface));
         var held = new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = stored };
 
@@ -1391,7 +1423,7 @@ public class FamilySweepTests
         var sweep = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         var values = new Dictionary<long, double> { [Bend] = 0.6, [SweepAngle] = 1 };
-        var sides = SyntheticSweep.CutAs(sweep, [0.25], 24);
+        var sides = SyntheticSweep.CutAs(sweep, 24);
         // The torus of the outside and that of the hole, about the circle the middle of the profile goes round.
         double[] n = Unit(1, 1), t = Unit(2, 1), c = Unit(0, -1), middle = Combine(SyntheticSweep.Start, 0.6, c);
         double core = 0.6 - CentreSide(1, 2, 1, -1) * 0.15;
@@ -1405,7 +1437,7 @@ public class FamilySweepTests
             double tube = Math.Sqrt(Math.Pow(Math.Sqrt(Dot(flat, flat)) - core, 2) + Dot(d, n) * Dot(d, n));
             face.Surface = Torus(tube > 0.075 ? 0.1 : 0.05);
         }
-        List<GeoFace> stored = [.. FamilySweepBuilder.Faces(SyntheticSweep.CutAs(sweep, [0.25], 12), positions).Take(2), .. facets];
+        List<GeoFace> stored = [.. FamilySweepBuilder.Faces(SyntheticSweep.CutAs(sweep, 12), positions).Take(2), .. facets];
         foreach (var face in stored) face.RenderStyleId = 7;
 
         var (cut, _, refusal) = FamilySavedState.Reproduce(model with { Sweeps = [sides] }, values, (_, _) => 0,
@@ -1446,7 +1478,7 @@ public class FamilySweepTests
         var model = Built(Turned(Math.PI / 2));
         var sweep = Assert.Single(model.Sweeps);
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, [Math.PI / 6], 12), positions);
+        var stored = StoredOnTorus(SyntheticSweep.CutAs(sweep, 12), positions);
         stored.Remove(stored.First(face => face.Surface != null));
 
         var (cut, refusal) = FamilySweepBuilder.Cut(sweep, positions, stored);
@@ -2835,14 +2867,14 @@ internal static class SyntheticSweep
         return model!;
     }
 
-    /// <summary>The sweep cut as a file cuts it: the arcs of its path (in the order the builder takes them) in divisions of
-    /// <paramref name="steps"/> (radians), and each arc of its profile in <paramref name="facets"/> facets.</summary>
-    public static FamilySweep CutAs(FamilySweep sweep, IReadOnlyList<double> steps, int facets)
+    /// <summary>The sweep cut as a file cuts it: the arcs of its path by the chords of the edges of the arcs of its profile, and
+    /// each arc of its profile in <paramref name="facets"/> facets.</summary>
+    public static FamilySweep CutAs(FamilySweep sweep, int facets)
     {
         FamilyArcSegment? Cut(FamilyArcSegment? arc) => arc is { } own ? own with { Facets = facets } : null;
         return sweep with
         {
-            RingSteps = steps,
+            RingsByRule = true,
             Arcs = [.. sweep.Arcs!.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(Cut)])],
         };
     }

@@ -574,10 +574,22 @@
     return point;
   };
 
-  // The flat facets an arc of the path that turns through angle is cut into: as many as it takes of at most step each, which is
-  // 22.5 degrees when the file has told none (FamilySweepBuilder.Divisions).
+  // The flat facets an arc of the path that turns through angle is cut into when the file says nothing of its cut: as many as it
+  // takes of at most step each, which is 22.5 degrees (FamilySweepBuilder.Divisions). Data written before the arcs were cut by
+  // their chords names a step for each arc.
   const DEFAULT_STEP = Math.PI / 8;
   const ringDivisions = (angle, step) => Math.max(1, Math.ceil(angle / step - 1e-9));
+
+  // The equal divisions of an edge that is an arc of a radius (feet) through angle: as many as keep each chord within 1.5945 mm of
+  // it, and two at least (FamilySweepBuilder.ArcDivisions).
+  const CHORD_DEVIATION = 1.5945 / 304.8;
+  const arcDivisions = (angle, radius) =>
+    Math.max(2, Math.ceil(angle / (2 * Math.acos(Math.max(-1, 1 - CHORD_DEVIATION / radius))) - 1e-9));
+
+  // The lines of both of two cuts of an arc, in order (FamilySweepBuilder.Lines).
+  const cutLines = (angle, first, second) => [...new Set([
+    ...Array.from({ length: first + 1 }, (_, i) => i * second), ...Array.from({ length: second + 1 }, (_, j) => j * first),
+  ])].sort((a, b) => a - b).map((k) => angle * k / (first * second));
 
   // The quarter arc that rounds a corner of the path, as the circle its centre line is on (FamilySweepBuilder.Ring), or null: the
   // corner is where the legs would meet. The unit vectors start and stop run from the centre to where the arc starts and stops, and
@@ -617,8 +629,8 @@
     };
   };
 
-  // The arcs of the path whose profile is carried round: the one that is the whole path, then one for each corner a quarter rounds,
-  // each cut in divisions of the step the sweep has for it (FamilySweepBuilder.Rings).
+  // The arcs of the path whose profile is carried round: the one that is the whole path, then one for each corner a quarter rounds
+  // (FamilySweepBuilder.Rings).
   const ringsOf = (sweep, positions) => {
     const rings = [];
     const turned = turnOf(sweep, positions);
@@ -642,6 +654,24 @@
       ring.centre[axis] + radial * (Math.cos(theta) * ring.start[axis] + Math.sin(theta) * ring.stop[axis]));
     point[ring.normal] = b;
     return point;
+  };
+
+  // The corners of a loop where one arc of the profile ends and the next starts, which are swept into edges
+  // (FamilySweepBuilder.Joints).
+  const joints = (segments) => segments.map((_, i) => i)
+    .filter((i) => segments[i] !== segments[(i + segments.length - 1) % segments.length]);
+
+  // The corner of a facet at the angle theta for a point of the profile: on an edge cut in divisions of its own (0 for no edge) it
+  // is on the chord of the division the angle is in (FamilySweepBuilder.Ring.Corner).
+  const ringCorner = (ring, theta, point, divisions) => {
+    if (divisions === 0) return ringPoint(ring, theta, point);
+    const at = theta / ring.angle * divisions;
+    const whole = Math.round(at);
+    if (Math.abs(at - whole) <= 1e-9) return ringPoint(ring, ring.angle * whole / divisions, point);
+    const below = Math.floor(at);
+    const from = ringPoint(ring, ring.angle * below / divisions, point);
+    const to = ringPoint(ring, ring.angle * (below + 1) / divisions, point);
+    return from.map((c, axis) => c + (at - below) * (to[axis] - c));
   };
 
   // The direction out of the solid at the angle theta of a side of the profile whose outward normal in its plane is [a, b].
@@ -1186,23 +1216,39 @@
       });
     }
     // Round each corner an arc of the path rounds the profile is carried on a quarter turn, in flat facets; along an arc that is the
-    // whole path, as far as it turns, in as many as it takes of at most the step of the arc each.
+    // whole path, as far as it turns. Cut as the file cuts it, each arc of the profile has its own divisions. Cut smooth, every
+    // corner is on the surface and all the arcs have the divisions of the finest edge.
+    const chords = sweep.ringsByRule && !(facetsPerTurn > 0);
     for (const ring of ringsOf(sweep, positions)) {
-      const divisions = ringDivisions(ring.angle, ring.step);
+      // The edge swept from a corner of the profile is cut by its radius.
+      const edge = (point) => arcDivisions(ring.angle, ring.radius - ring.q * point[0]);
+      const divisions = sweep.ringsByRule && !chords
+        ? Math.max(...shapes.flatMap(({ points, segments }) => joints(segments).map((corner) => edge(points[corner]))))
+        : ringDivisions(ring.angle, ring.step);
+      const even = Array.from({ length: divisions + 1 }, (_, division) => ring.angle * division / divisions);
       shapes.forEach(({ points, segments }, loop) => {
-        for (let i = 0; i < points.length; i++) {
+        const count = points.length;
+        const starts = chords ? joints(segments) : [];
+        const own = new Array(count).fill(0);
+        for (const corner of starts) own[corner] = edge(points[corner]);
+        const cuts = new Map(starts.map((corner, at) =>
+          [segments[corner], cutLines(ring.angle, own[corner], own[starts[(at + 1) % starts.length]])]));
+        for (let i = 0; i < count; i++) {
+          const next = (i + 1) % count;
           const p = points[i];
-          const q = points[(i + 1) % points.length];
+          const q = points[next];
           const a = q[0] - p[0];
           const b = q[1] - p[1];
           const length = Math.sqrt(a * a + b * b);
           // Only the arcs of a profile are carried round an arc: a plane would have to bend with the path.
           if (sweep.arcs === null || sweep.arcs[loop][segments[i]] === null) throw new Error('A line of a profile along an arc.');
-          for (let division = 0; division < divisions; division++) {
-            const from = ring.angle * division / divisions;
-            const to = ring.angle * (division + 1) / divisions;
-            const quad = [ringPoint(ring, from, p), ringPoint(ring, from, q), ringPoint(ring, to, q), ringPoint(ring, to, p)];
-            // The facet is flat: its normal is the one across its diagonals, turned out of the solid.
+          const lines = chords ? cuts.get(segments[i]) : even;
+          for (let division = 0; division + 1 < lines.length; division++) {
+            const from = lines[division];
+            const to = lines[division + 1];
+            const quad = [ringCorner(ring, from, p, own[i]), ringCorner(ring, from, q, own[next]),
+              ringCorner(ring, to, q, own[next]), ringCorner(ring, to, p, own[i])];
+            // The normal is the one across the diagonals (on chords of two divisions a facet is not quite flat), turned out of the solid.
             const across = vectorCross(vectorMinus(quad[2], quad[0]), vectorMinus(quad[3], quad[1]));
             const outward = ringOutward(ring, (from + to) / 2, b / length, -a / length);
             const sign = Math.sign(across[0] * outward[0] + across[1] * outward[1] + across[2] * outward[2]);

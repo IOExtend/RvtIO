@@ -402,9 +402,7 @@ internal static class FamilyTypeProgram
                     foreach (var gap in sweep.Gaps) Corners([gap.First, gap.Second]);
                     json.WriteEndArray();
                     Integers("bends", sweep.Bends.Select(radius => (long)radius));
-                    json.WriteStartArray("ringSteps");
-                    foreach (double step in sweep.RingSteps) Number(null, step);
-                    json.WriteEndArray();
+                    json.WriteBoolean("ringsByRule", sweep.RingsByRule);
                     json.WriteNumber("capsTurned", (int)sweep.CapsTurned);
                     if (sweep.Turn is { } turn)
                     {

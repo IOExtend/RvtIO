@@ -170,10 +170,10 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
     /// <summary>Set for a path that is one arc of any angle (<c>Path</c> and <c>Steps</c> then hold its one corner and one step).</summary>
     public FamilyTurn? Turn { get; init; }
 
-    /// <summary>How far each arc of the path turns in one division, in radians: the arc that is the whole path first, then the arcs
-    /// round the corners in order. An arc is cut in as many divisions of its step as it takes to turn through its angle; the file says
-    /// the step (see <see cref="FamilySweepBuilder"/>), and an arc that has none is cut in divisions of 22.5 degrees.</summary>
-    public IReadOnlyList<double> RingSteps { get; init; } = [];
+    /// <summary>Whether the arcs of the path are cut as the file cuts them: each arc of the profile in the lines of the divisions of
+    /// both its edges, which are as many as keep their chords near enough (see <see cref="FamilySweepBuilder.ArcDivisions"/>). Its
+    /// faces say so (see <see cref="FamilySweepBuilder"/>); without them an arc of the path is cut in divisions of 22.5 degrees.</summary>
+    public bool RingsByRule { get; init; }
 
     /// <summary>The end faces of an open path that the file stores looking into the solid (see
     /// <see cref="FamilySweepBuilder"/>); they are then built so, in every type.</summary>
