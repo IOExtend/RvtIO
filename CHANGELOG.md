@@ -427,6 +427,10 @@ API between minor releases.
 - The geometry and parameter decoders catch their stops in small methods. In a browser (WebAssembly) AOT build, Mono
   runs the rest of a method that caught an exception in its interpreter, and these catches were inside large loops. What
   is read is unchanged.
+- The hottest loops of the decoders and of the mesh and bounds code go over the span of a list (or by index) instead of
+  `foreach`. That compiles to a `try`/`finally` that disposes the enumerator, and a browser (WebAssembly) AOT build
+  compiles a method with such a clause without inlining it. A loop over a dictionary or a queue that cannot go that way
+  is in a small method of its own. What is read is unchanged, and CoreCLR is not affected.
 
 ### Fixed
 
