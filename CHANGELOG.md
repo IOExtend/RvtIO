@@ -6,6 +6,8 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
 ### Added
 
 - `rvtio swap-shared-parameters` and `RvtWriter.SwapSharedParameters` replace the GUID, name and description of shared
@@ -16,6 +18,11 @@ API between minor releases.
   changed by hand keeps its text. A missing GUID, another data type, two parameters under one GUID, a name clash and a
   GUID kept anywhere else are refused. See [shared parameter swap](docs/shared-parameter-swap.md). This was run
   on the Revit 2022 sample projects, not opened in Revit.
+- A family that is not computed from its relations (for a curve, a constraint or a form that is not read) now gives the types
+  that differ from the saved type in no parameter the family reads: each has the shape the file stores, as the saved type
+  does, and the other types keep the refusal. Before, all the types had to be alike in those parameters, so one type that
+  differed refused every type, the saved one too. That stored shape is taken on the same conditions as before: it is whole,
+  and what is shown or takes a material is known to do so. The page computes the same.
 - More types of a family with loaded families placed in it can now be computed. A loaded family may hold revolutions, sweeps,
   visibility and material parameters. A plane or a line of an instance that the host holds (an alignment or a dimension to it) is
   placed for each type where the solve of the loaded family puts it, using the numbers the symbol gives its geometry tags; a line

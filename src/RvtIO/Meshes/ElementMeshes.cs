@@ -215,9 +215,9 @@ public static class ElementMeshes
 
     /// <summary>The shape of a family file in the type <paramref name="typeIndex"/> of <see cref="RvtDocument.FamilyTypes"/>,
     /// computed from the relations of the family, or why it is not computed. The relations are used only when they and the
-    /// forms built from them reproduce what the file stores for the type it was saved at. Where they do not, and the types differ
-    /// in no parameter that the family reads other than to show a form or give it a material, every type is the shape the file
-    /// stores, with what the type shows and the materials it gives.</summary>
+    /// forms built from them reproduce what the file stores for the type it was saved at. Where they do not, the types that differ
+    /// from the saved type in no parameter that the family reads, other than to show a form or give it a material, are the shape
+    /// the file stores, with what each shows and the materials it gives; the other types are refused.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The document has no family type of that index.</exception>
     public static RvtFamilyTypeMeshes ComputeFamilyType(RvtDocument document, int typeIndex) =>
@@ -490,7 +490,8 @@ public static class ElementMeshes
         if (modelled.Refusal == null && !(ShapeAlike(types, family.Records!) && ComputeShape(modelled, family.Records,
                 ValuesIn(modelled, types, types.CurrentIndex), face => MaterialOf(document, face), 0).Refusal != null))
             return modelled;
-        return AsSaved(document, family, types) ?? modelled;
+        // Where the types are not all alike, the refusal of the model stays that of the types that differ from the saved one.
+        return AsSaved(document, family, types, modelled.Refusal) ?? modelled;
     }
 
     /// <summary>Whether there are types to switch between that differ in nothing the family reads: each parameter that its
@@ -499,20 +500,46 @@ public static class ElementMeshes
     /// same count in every type.</summary>
     internal static bool ShapeAlike(RvtFamilyTypes types, FamilyRecords records)
     {
-        if (types.Types.Count < 2 || records.UsedParameters is not { } used) return false;
-        var followed = (records.Symbols ?? []).SelectMany(symbol => symbol.Associations)
-            .Select(association => association.FamilyParameterId).ToHashSet();
+        if (types.Types.Count < 2 || records.UsedParameters is not { } used || Followed(records) is not { } followed)
+            return false;
         return types.Types.SelectMany(type => type.Parameters).All(parameter => types.StoredAlike.Contains(parameter.Id)
             || !used.Contains(parameter.Id) && !followed.Contains(parameter.Id));
     }
 
-    /// <summary>A family whose types differ in nothing that shapes it, without a model of its relations: every type is the shape
-    /// the file stores, each element taken as it is, shown where the type shows it and with the materials the type gives. Null
-    /// where the types are not such, the file does not hold that shape whole or what is shown or takes a material is not known
-    /// to do so (<see cref="Switches"/>, <see cref="Finishes"/>).</summary>
-    private static FamilyPreparation? AsSaved(RvtDocument document, FamilyData family, RvtFamilyTypes types)
+    /// <summary>Whether the type at <paramref name="index"/> differs from the saved type in nothing the family reads (see
+    /// <see cref="ShapeAlike"/>): its shape is then the one the file stores.</summary>
+    internal static bool ShapedAsSaved(RvtFamilyTypes types, FamilyRecords records, int index)
     {
-        if (!family.ElementRecordsRead || family.Records is not { } records || !ShapeAlike(types, records)) return null;
+        if (records.UsedParameters is not { } used || Followed(records) is not { } followed
+            || types.AlikeSaved.ElementAtOrDefault(index) is not { } alike) return false;
+        return types.Types[index].Parameters.Concat(types.Types[types.CurrentIndex].Parameters)
+            .All(parameter => alike.Contains(parameter.Id) || !used.Contains(parameter.Id) && !followed.Contains(parameter.Id));
+    }
+
+    // The parameters that the loaded families follow; null while a symbol of a drawn instance is not read, which could
+    // follow any.
+    private static HashSet<long>? Followed(FamilyRecords records)
+    {
+        var symbols = records.Symbols ?? [];
+        if ((records.Instances ?? []).Any(instance => instance.Shown
+                && new[] { instance.SymbolId, instance.MasterSymbolId }.Any(id => symbols.All(symbol => symbol.Id != id))))
+            return null;
+        return symbols.SelectMany(symbol => symbol.Associations).Select(association => association.FamilyParameterId)
+            .ToHashSet();
+    }
+
+    /// <summary>A family without a model of its relations: the types that differ in nothing that shapes it are the shape the
+    /// file stores, each element taken as it is, shown where the type shows it and with the materials the type gives. The
+    /// other types are refused with <paramref name="other"/>; with none, all types have to be alike (<see cref="ShapeAlike"/>).
+    /// Null where the types are not such, the file does not hold that shape whole or what is shown or takes a material is not
+    /// known to do so (<see cref="Switches"/>, <see cref="Finishes"/>).</summary>
+    private static FamilyPreparation? AsSaved(RvtDocument document, FamilyData family, RvtFamilyTypes types,
+        RvtFamilyRefusal? other)
+    {
+        if (!family.ElementRecordsRead || family.Records is not { } records) return null;
+        // There have to be types to switch between; the saved type is not shaped as saved where what the family reads is unknown.
+        if (types.Types.Count < 2 || !ShapedAsSaved(types, records, types.CurrentIndex)
+            || other == null && !ShapeAlike(types, records)) return null;
         var (listed, hidden, gaps) = FamilyElements(document.RawData, family);
         if (gaps.Length > 0) return null;
         if (Switches(records, types, family.Elements, listed.Select(item => item.Element.Id).ToHashSet(), hidden)
@@ -541,7 +568,12 @@ public static class ElementMeshes
             Placements = [.. elements.Select(id => new FamilyPlacement(id, 0, 0, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                 switches.TryGetValue(id, out long shows) ? shows : null))],
         };
-        return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null) { Carried = carried };
+        return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null)
+        {
+            Carried = carried,
+            MovedTexts = other == null ? []
+                : [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index) ? null : other)],
+        };
     }
 
     /// <summary>The parameter that shows and hides each element of <paramref name="listed"/>, for the parameters that the types
