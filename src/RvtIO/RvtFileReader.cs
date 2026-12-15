@@ -1750,6 +1750,11 @@ public partial class RvtFileReader
     /// <summary>Header category and root class of every ElemTable element of a 64-bit-id file (no-op for the other layouts).</summary>
     private sealed record WideRootRead(int Class, int? Partition, int[]? PhaseOrder = null)
     {
+        // Only repeated owners need a per-partition history, and only for phase routing.
+        public List<(int Class, int? Partition, int[]? PhaseOrder)>? Copies { get; private set; }
+        public void AddCopy(int cls, int? partition, int[]? phaseOrder = null) =>
+            (Copies ??= [(Class, Partition, PhaseOrder)]).Add((cls, partition, phaseOrder));
+
         public bool HasParameters { get; init; }
         public bool OwnRoot { get; init; }
         public bool Exact { get; init; }
@@ -1776,7 +1781,7 @@ public partial class RvtFileReader
         public List<(string Class, Dictionary<string, object?> Values)>? UnitsRecords { get; init; }
     }
 
-    private static void ReadWideElementIndex(RootStorage root, ParsingState state,
+    internal static void ReadWideElementIndex(RootStorage root, ParsingState state,
         IReadOnlyList<IReadOnlyList<byte[]>> partitionStreams, IReadOnlyList<PartitionFraming.Framed?> framedStreams,
         FileSchema? schema, TextWriter? diag, bool readSceneGeometry = false, bool sceneOnly = false,
         bool captureCurveLengths = false,
@@ -1785,6 +1790,28 @@ public partial class RvtFileReader
     {
         if (schema == null) return;
         state.WideSchema = schema;
+        if (ReadWideHeaders(root, state, partitionStreams, framedStreams, schema, diag,
+                readSceneGeometry, sceneOnly, captureCurveLengths, trace, previewOwnGeometry) is not { } summary) return;
+        trace?.Invoke("element headers and fields");
+        if (readSceneGeometry)
+        {
+            // Scene consumers use the visible body. Detached detail levels supply IFC quantities.
+            ReadSourceSceneGeometry(state, schema.Document, framedStreams, diag, includeDetailLevels: !sceneOnly,
+                summary.PreviewShown ? null : previewOwnGeometry, advanceRecords);
+            trace?.Invoke("geometry from source schema");
+        }
+        if (summary.Grids != null) state.GridAxes = summary.Grids.Build();
+        diag?.WriteLine($"Wide element records: {summary.Records} headers, {summary.Blocks} blocks, "
+            + $"categories={summary.Categories}, root classes={summary.RootClasses} of {state.AllKnownIds.Count} elements");
+    }
+
+    // Drop the source index, field walker and per-owner facts before starting the geometry pass.
+    private static (int Records, int Blocks, int Categories, int RootClasses, GridAxisReader? Grids, bool PreviewShown)?
+        ReadWideHeaders(RootStorage root, ParsingState state, IReadOnlyList<IReadOnlyList<byte[]>> partitionStreams,
+            IReadOnlyList<PartitionFraming.Framed?> framedStreams, FileSchema schema, TextWriter? diag,
+            bool readSceneGeometry, bool sceneOnly, bool captureCurveLengths, Action<string>? trace,
+            Func<int, int, GRepData, bool>? previewOwnGeometry)
+    {
         var ids = state.ElementIds;
         // Use the same validated document that describes the record headers and classes.
         var schemaDocument = schema.Document;
@@ -1802,28 +1829,29 @@ public partial class RvtFileReader
         }
         catch (FormatException) { diag?.WriteLine("Wide element records: could not read entity schemas for the field walk"); }
         trace?.Invoke("reader setup");
-        var roots = new Dictionary<uint, List<WideRootRead>>();
-        var gridBlocks = new Dictionary<uint, (byte[] Data, int Offset, int Size)>();
+        var roots = new Dictionary<uint, WideRootRead>();
+        var gridBlocks = new Dictionary<uint, byte[]>();
         var drivers = new Dictionary<uint, List<CurveDriverData>>();
         var wallShim = new Dictionary<uint, ElementRecord>();
         uint Key(long sourceId) => ids == null ? (uint)sourceId : (uint)ids.Key(sourceId);
         long SourceId(uint key) => ids == null ? key : ids.SourceId((int)key);
         bool Wanted(long id) => ids == null ? id is >= 0 and <= uint.MaxValue && state.AllKnownIds.Contains((uint)id)
             : ids.TryGetKey(id, out int key) && state.AllKnownIds.Contains((uint)key);
+        bool previewShown = false;
         void Preview(WideElementRecords.Index prepared)
         {
             if (previewOwnGeometry != null
                 && ShowIndexedPreview(partitionStreams, framedStreams, schema, state, Wanted, !sceneOnly, previewOwnGeometry, prepared))
-                previewOwnGeometry = null;
+                previewShown = true;
         }
         var index = WideElementRecords.BuildIndexWithPartitions(partitionStreams, schema, Wanted,
             (sourceId, data, offset, size, cls, partition) =>
             {
                 uint id = Key(sourceId);
-                if (!roots.TryGetValue(id, out var list)) roots[id] = list = [];
-                bool first = list.Count == 0;
-                if (first && gridReader?.IsGrid(cls) == true)
-                    gridBlocks.Add(id, (data, offset, size));
+                roots.TryGetValue(id, out var prior);
+                // Grid decoding waits for copy resolution. No other root keeps the borrowed bytes.
+                if (prior == null && gridReader?.IsGrid(cls) == true)
+                    gridBlocks.Add(id, data.AsSpan(offset, size).ToArray());
                 // the roots of a straight or an arc wall: the block of the drive curve (the classes the Revit 2022 reader names)
                 if (state.StaleCopiesRemoved && fields.R22Id(cls) is 3524 or 361)
                 {
@@ -1831,9 +1859,9 @@ public partial class RvtFileReader
                     if (!drivers.TryGetValue(id, out var found)) drivers[id] = found = [];
                     BlockParser.ExtractCurveDriverFromBlock(data, offset, offset + size, id, drivers, wallShim);
                 }
-                if (!first && !fields.Walker.IsA(cls, "AllProjectPhases"))
+                if (prior != null && !fields.Walker.IsA(cls, "AllProjectPhases"))
                 {
-                    list.Add(new(cls, partition));
+                    prior.AddCopy(cls, partition);
                     return;
                 }
                 bool curveElement = captureCurveLengths && schema.Get(cls)?.Name == "CurveElem";
@@ -1844,9 +1872,14 @@ public partial class RvtFileReader
                         || fields.Walker.IsA(cls, "FamilySymbol") || fields.Walker.Class(cls)?.Name == "FamilyInstance"),
                     reusable: rental.Value);
                 var phaseOrder = fields.ProjectPhaseOrder(walk, cls);
-                if (!first || fields.Build(walk, cls) is not { } np)
+                if (prior != null)
                 {
-                    list.Add(new(cls, partition, phaseOrder));
+                    prior.AddCopy(cls, partition, phaseOrder);
+                    return;
+                }
+                if (fields.Build(walk, cls) is not { } np)
+                {
+                    roots.Add(id, new(cls, partition, phaseOrder));
                     return;
                 }
 
@@ -1875,7 +1908,7 @@ public partial class RvtFileReader
                         : fields.SystemDiscriminator(walk, cls);
                 var placement = captureIfcHosts && own ? fields.IfcInstancePlacement(walk, cls) : null;
                 var layers = !state.R22View && own ? fields.HostTypeLayers(walk, cls) : null;
-                list.Add(new(cls, partition, phaseOrder)
+                roots.Add(id, new(cls, partition, phaseOrder)
                 {
                     HasParameters = true,
                     OwnRoot = own,
@@ -1905,12 +1938,13 @@ public partial class RvtFileReader
                         ? walk.Records.Select(record => (fields.Walker.Class(record.ClassId)!.Name, record.Values)).ToList() : null,
                 });
             }, framedStreams, beforeFramedRoots:
-                readSceneGeometry && previewOwnGeometry != null && schema.ByName("Symbol") != null ? Preview : null);
+                readSceneGeometry && previewOwnGeometry != null && schema.ByName("Symbol") != null ? Preview : null,
+                borrowRootBuffer: true);
         if (index == null)
         {
             foreach (uint id in roots.Keys) state.NativeParams.Remove(id);
             diag?.WriteLine("Wide element records: the file's schema does not declare the expected ElementHeader");
-            return;
+            return null;
         }
         foreach (var (id, category) in index.HeaderCategories) state.HeaderCategories[Key(id)] = category;
         foreach (var (id, option) in index.HeaderDesignOptions)
@@ -1921,13 +1955,13 @@ public partial class RvtFileReader
         int walked = 0, exact = 0;
         var walkFailures = new Dictionary<string, int>();
         if (fields != null)
-            foreach (var (id, list) in roots)
+            foreach (var (id, source) in roots)
             {
-                if (list.Count > 1
+                if (source.Copies is { } copies
                     && index.RootClasses.TryGetValue(SourceId(id), out int multiRootClass)
                     && state.IncrementRoutedPartitions != null
                     && state.IncrementRoutedPartitions.TryGetValue(id, out int routedPartition)
-                    && list.Where(w => w.Partition == routedPartition).ToList() is [{ } routed]
+                    && copies.Where(w => w.Partition == routedPartition).ToList() is [var routed]
                     && routed.Class == multiRootClass
                     && routed.PhaseOrder is { } routedPhaseOrder)
                 {
@@ -1937,15 +1971,14 @@ public partial class RvtFileReader
                     continue;
                 }
                 // a copy of the element in two streams is decoded only when it is one record
-                if (list.Count != 1 || !index.RootClasses.TryGetValue(SourceId(id), out int rootClass) || list[0].Class != rootClass)
+                if (source.Copies != null || !index.RootClasses.TryGetValue(SourceId(id), out int rootClass) || source.Class != rootClass)
                 {
                     state.NativeParams.Remove(id);
                     continue;
                 }
                 if (gridBlocks.TryGetValue(id, out var grid))
-                    gridReader!.Read(id, grid.Data, grid.Offset, grid.Size, rootClass);
+                    gridReader!.Read(id, grid, 0, grid.Length, rootClass);
                 if (drivers.TryGetValue(id, out var exactDrivers) && exactDrivers.Count > 0) state.ExactCurveDrivers[id] = exactDrivers;
-                var source = list[0];
                 if (!source.HasParameters) continue;
                 if (source.CurveLength is double length) (state.SourceCurveLengths ??= new())[id] = length;
                 if (source.Name is { } ownName) state.WideNames[id] = ownName;
@@ -2054,17 +2087,8 @@ public partial class RvtFileReader
         foreach (var (reason, count) in walkFailures.OrderByDescending(f => f.Value).Take(15))
             diag?.WriteLine($"  walk stopped x{count}: {reason}");
         ReadWideDocumentUnits(root, state, schemaDocument, roots, diag);
-        trace?.Invoke("element headers and fields");
-        if (readSceneGeometry)
-        {
-            // Scene consumers use the visible body. Detached detail levels supply IFC quantities.
-            ReadSourceSceneGeometry(state, schemaDocument, framedStreams, diag, includeDetailLevels: !sceneOnly,
-                previewOwnGeometry, advanceRecords);
-            trace?.Invoke("geometry from source schema");
-        }
-        if (gridBlocks.Count > 0) state.GridAxes = gridReader!.Build();
-        diag?.WriteLine($"Wide element records: {index.Records} headers, {index.Blocks} blocks, "
-            + $"categories={index.HeaderCategories.Count}, root classes={index.RootClasses.Count} of {state.AllKnownIds.Count} elements");
+        return (index.Records, index.Blocks, index.HeaderCategories.Count, index.RootClasses.Count,
+            gridBlocks.Count > 0 ? gridReader : null, previewShown);
     }
 
     internal static void ReadSourceSceneGeometry(ParsingState state, SchemaDocument schema,
@@ -2211,7 +2235,7 @@ public partial class RvtFileReader
     /// persisted schema maps (see <see cref="WideDocument"/>), recorded where the Revit 2022 reader records the same facts. A file of the
     /// Revit 2020 layout has no schema maps; its Length option is the first display unit of the units element.</summary>
     private static void ReadWideDocumentUnits(RootStorage root, ParsingState state, SchemaDocument schemaDocument,
-        Dictionary<uint, List<WideRootRead>> roots, TextWriter? diag)
+        Dictionary<uint, WideRootRead> roots, TextWriter? diag)
     {
         void Fail(string reason)
         {
@@ -2228,10 +2252,11 @@ public partial class RvtFileReader
         state.OwnDocumentUnitsElemId = document.UnitsElemId;
         if (document.Units != null && document.Parameters != null)
             RecordOwnDocumentSchemas(state, new TfBlockDeserializer.DocumentSchemaPrefix(0, 0, 0, document.Units, document.Parameters, [], [], []), diag);
-        if (!roots.TryGetValue(document.UnitsElemId, out var blocks) || blocks.Count != 1
-            || blocks[0].UnitsRecords is not { } records || !state.NativeParams.TryGetValue(document.UnitsElemId, out var np))
+        if (!roots.TryGetValue(document.UnitsElemId, out var block) || block.Copies != null
+            || block.UnitsRecords is not { } records || !state.NativeParams.TryGetValue(document.UnitsElemId, out var np))
         {
-            Fail($"no unique decoded UnitsElem block for id {document.UnitsElemId} (blocks {blocks?.Count ?? 0})");
+            int count = block == null ? 0 : block.Copies?.Count ?? 1;
+            Fail($"no unique decoded UnitsElem block for id {document.UnitsElemId} (blocks {count})");
             return;
         }
         if (!np.Fields.TryGetValue("m_id", out int owner) || (uint)owner != document.UnitsElemId
