@@ -11,7 +11,7 @@ internal static partial class GRepParserV2
         if (c.DetailFillCandidates == null) return null;
 
         Dictionary<uint, List<int>>? loopsByFace = null;
-        Dictionary<uint, EdgeRec?>? edges = null;
+        FastMap<uint, EdgeRec?>? edges = null;
         List<DetailSymbolFill>? result = null;
         foreach (var (index, pattern, color, masking) in c.DetailFillCandidates)
         {
@@ -41,7 +41,7 @@ internal static partial class GRepParserV2
         if (c.DetailFillCandidates == null) return null;
 
         Dictionary<uint, List<int>>? loopsByFace = null;
-        Dictionary<uint, EdgeRec?>? edges = null;
+        FastMap<uint, EdgeRec?>? edges = null;
         List<DetailSymbolFill>? result = null;
         foreach (var (index, pattern, color, masking) in c.DetailFillCandidates)
         {
@@ -61,7 +61,7 @@ internal static partial class GRepParserV2
 
     // The loops of a face on the symbol's own plane (z = 0), in the order of the file.
     private static List<List<double[]>>? FlatRings(Cur c, int index, ref Dictionary<uint, List<int>>? loopsByFace,
-        ref Dictionary<uint, EdgeRec?>? edges, List<StyledModelLine>? outline)
+        ref FastMap<uint, EdgeRec?>? edges, List<StyledModelLine>? outline)
     {
         uint face = (uint)c.Queue[index].V;
         return !c.DirectSurfaceByFace.TryGetValue(face, out var surface) || surface.Kind != SurfKind.Plane

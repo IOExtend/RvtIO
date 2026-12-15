@@ -75,7 +75,7 @@ internal static partial class GRepParserV2
     // The bounding box of a geometry is computed per face: only authored Edge samples,
     // evaluated on the Edge's first active Face; neither a surface envelope nor analytic extrema.
     private static Dictionary<uint, double[]> ReadFaceEdgeBounds(Cur c, Dictionary<uint, List<int>> loops,
-        Dictionary<uint, EdgeRec?> edges)
+        FastMap<uint, EdgeRec?> edges)
     {
         var result = new Dictionary<uint, double[]>();
         foreach (var (face, indices) in loops)
@@ -127,7 +127,7 @@ internal static partial class GRepParserV2
     }
 
     private static List<EdgeRec>? TryGetFaceLoopEdges(Cur c, uint face, List<int> indices,
-        Dictionary<uint, EdgeRec?> edges)
+        FastMap<uint, EdgeRec?> edges)
     {
         var result = new List<EdgeRec>();
         var used = new HashSet<uint>();

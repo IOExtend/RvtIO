@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using ICSharpCode.SharpZipLib.Checksum;
@@ -20,9 +21,9 @@ internal static partial class PartitionFraming
         private long _start, _bytes, _count, _bodyBytes;
         private bool _omit;
         private string _key = "";
-        private HashSet<ulong> _owners = null!;
+        private FastSet<ulong> _owners = null!;
 
-        internal void Begin(int block, string key, int channel, HashSet<ulong> owners, long start)
+        internal void Begin(int block, string key, int channel, FastSet<ulong> owners, long start)
         {
             _block = block;
             _key = key;
