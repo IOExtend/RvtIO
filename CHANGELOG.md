@@ -15,6 +15,11 @@ API between minor releases.
   keep their id maps and sets in the internal map and in a matching internal set, which call the key's `Equals` and
   `GetHashCode` directly, instead of in a `Dictionary` and a `HashSet`. Both enumerate in the order the library's
   collections do, so what is read is unchanged.
+- The geometry reader keeps its id-keyed maps in the same internal map, and the maps and sets of lattice points and node
+  pairs of its ring graph, of its check for a closed shell and of its periodic edges in structs that compare and hash their
+  integers directly. A face orders its rings, and picks the larger outer cycle, with a loop and a stable insertion sort
+  instead of LINQ, and a ring of up to 64 points tests its sides for a repeat pairwise instead of through a set. The maps
+  enumerate in the order a `Dictionary` does and the sort keeps equal areas in ring order, so what is read is unchanged.
 
 ## [0.9.0] - 2026-12-15
 
