@@ -36,6 +36,10 @@ API between minor releases.
 - The slot of a named record field is found in a table of its layout's own, an open-addressing array of slots indexed by
   a hash of the key's length, first eight and last four characters, instead of in a `Dictionary<string, int>`. A match
   is still a full ordinal comparison of the key, so every lookup gives the answer it gave before.
+- The view settings of a file (hidden elements and categories, draw order, view filters, shaded, opaque and section
+  views, halftone and MEP hidden-line settings) are read from the native parameters in one pass with loops instead of
+  about 25 LINQ pipelines, and the lists of a record's double and string fields are created with
+  `Interlocked.CompareExchange` instead of `LazyInitializer`. What is read is unchanged.
 
 ## [0.9.0] - 2026-12-15
 
