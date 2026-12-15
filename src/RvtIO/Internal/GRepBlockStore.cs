@@ -54,7 +54,8 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         internal PlacementBox? Box = archive != null && deferredSceneRank == null
             && decoded.FaceCount > ElementBuilder.ScaledComponentFaceBudget ? PlacementBox.From(decoded) : null;
         internal readonly List<GRepInstance> Instances = decoded.Instances;
-        private readonly DetailAlternatives visibleAlternatives = GetVisibleAlternatives(decoded);
+        private readonly DetailAlternatives visibleAlternatives =
+            deferredSceneRank?.Alternatives ?? GetVisibleAlternatives(decoded);
         private int quantityAvailability = decoded.CoarseQuantityAvailability switch
         {
             true => HasQuantity, false => NoQuantity, null => DeferredQuantity,
@@ -139,6 +140,10 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
                 DiagnosticSink.WriteLine($"Replaying source geometry: {error.Message}");
                 geometry = ReadSource();
             }
+            // A different mask may have already affected which quantities were requested.
+            // Replaying the source cannot repair decisions made with an invalid header.
+            if (deferredSceneRank != null && GetVisibleAlternatives(geometry) != visibleAlternatives)
+                throw new InvalidDataException("Geometry detail levels differ from their header.");
             if (archived is not null && quantitySource != null)
                 geometry.SetCoarseQuantityFactory(ReadDeferredQuantities);
             geometry.Instances = Instances;
@@ -169,12 +174,14 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
 
     internal readonly record struct Rank(int VertexCount, int FaceCount, bool Transformed, bool Angled, bool Mapped)
     {
+        internal DetailAlternatives Alternatives { get; init; }
+
         internal static Rank From(GRepData geometry) => new(
             geometry.Faces.Sum(face => face.Vertices?.Count ?? 0),
             geometry.Faces.Count,
             geometry.Transform != null,
             geometry.Faces.Any(face => Math.Abs(face.XVector[0]) > 0.01 && Math.Abs(face.XVector[1]) > 0.01),
-            geometry.Instances.Count != 0);
+            geometry.Instances.Count != 0) { Alternatives = GetVisibleAlternatives(geometry) };
     }
 
     internal GRepData this[uint id]
@@ -404,7 +411,7 @@ internal sealed class GRepBlockStore(GeometryReplayArchive? archive = null, bool
         return found;
     }
 
-    private static DetailAlternatives GetVisibleAlternatives(GRepData geometry)
+    internal static DetailAlternatives GetVisibleAlternatives(GRepData geometry)
     {
         DetailAlternatives alternatives = 0;
         if (geometry.Coarse != null) alternatives |= DetailAlternatives.Coarse;

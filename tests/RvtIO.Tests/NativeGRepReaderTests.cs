@@ -227,6 +227,15 @@ public class NativeGRepReaderTests
                         source: new(new NativeGRepReader(schema, captureSceneGraph: true, includeDetailLevels: false),
                             id => (int)id, 19), encoded: new byte[sizeof(int)], deferredSceneRank: decoded.DeferredSceneRank);
                     Assert.Equal(rendered.Vertices[2], Assert.Single(archived[20].Faces).Vertices![2]);
+                    var mismatch = savedRank with { Alternatives = GRepBlockStore.DetailAlternatives.Medium };
+                    foreach (var bytes in new[] { decoded.Encoding, ReadOnlyMemory<byte>.Empty })
+                    {
+                        BlockParser.ApplyGRepBlock(archived, 21, geometryFromWorker, raw, (uint)stored.Length,
+                            source: new(new NativeGRepReader(schema, captureSceneGraph: true, includeDetailLevels: false),
+                                id => (int)id, 19), encoded: bytes, deferredSceneRank: mismatch);
+                        Assert.Throws<InvalidDataException>(() => archived[21]);
+                        archived.Remove(21);
+                    }
                     geometryFromWorker = archived[19];
                 }
                 var face = Assert.Single(geometryFromWorker.Faces);
@@ -308,14 +317,142 @@ public class NativeGRepReaderTests
         Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits(vertices[1][0]));
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void DetailHeadersPreserveAlternativeLookupAndMergedPlacements(bool coarse, bool medium)
+    {
+        var detail = new GRepData { Instances = [new() { SymbolElemId = 31 }] };
+        var geometry = new GRepData
+        {
+            Instances = [new() { SymbolElemId = 21 }],
+            Faces = [new() { RenderStyleId = 12, Vertices = [[0, 1, 2]] }],
+            Coarse = coarse ? detail : null,
+            Medium = medium ? detail with { } : null,
+        };
+        using var scratch = new MemoryStream();
+        var backing = new PartitionChunks.Backing(scratch);
+        var blocks = new GRepBlockStore(new GeometryReplayArchive(backing, largeSourceRecords: true));
+        byte[]? reply = null;
+        using var batch = new BrowserSourceGeometry.Batch(packet => reply = SourceWorkerReply(
+            BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, codec) =>
+            {
+                output.Write(1);
+                output.Write(19);
+                return BrowserSourceGeometry.WriteGeometryReply(output, codec, geometry);
+            })), ids: null, (_, result) =>
+        {
+            var accepted = Assert.IsType<BrowserSourceGeometry.Result>(result);
+            Assert.False(accepted.Encoding.IsEmpty);
+            Assert.Equal(GRepBlockStore.Rank.From(geometry), accepted.DeferredSceneRank);
+            var header = Assert.IsType<GRepData>(accepted.Geometry);
+            Assert.Empty(header.Faces);
+            var stored = new PartitionChunks.Block([42], 0, 1, backing);
+            BlockParser.ApplyGRepBlock(blocks, 19, header, stored, 1,
+                encoded: accepted.Encoding, deferredSceneRank: accepted.DeferredSceneRank);
+        }, archiveGeometry: true);
+        batch.Add(new(19, [], 0, 0, null));
+        batch.Flush();
+        Array.Clear(reply!);
+        Assert.Equal(1, batch.Deferred);
+        Assert.Equal(coarse, blocks.HasDetailAlternative(19, GRepBlockStore.DetailAlternatives.Coarse, []));
+        Assert.Equal(medium, blocks.HasDetailAlternative(19, GRepBlockStore.DetailAlternatives.Medium, []));
+        Assert.False(blocks.HasDetailAlternative(19, GRepBlockStore.DetailAlternatives.CoarseQuantities, []));
+        BlockParser.ApplyGRepBlock(blocks, 19, new() { Instances = [new() { SymbolElemId = 22 }] }, null, 0);
+        var replay = blocks[19];
+        Assert.Equal(12, Assert.Single(replay.Faces).RenderStyleId);
+        Assert.Equal(new[] { 21, 22 }, replay.Instances.Select(i => i.SymbolElemId));
+        if (coarse) Assert.Equal(31, Assert.Single(replay.Coarse!.Instances).SymbolElemId);
+        if (medium) Assert.Equal(31, Assert.Single(replay.Medium!.Instances).SymbolElemId);
+        if (coarse && medium) Assert.Same(replay.Coarse!.Instances, replay.Medium!.Instances);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    [InlineData(255)]
+    public void InvalidDetailMaskFallsBackBeforeUsingTheBody(byte mask)
+    {
+        using var batch = new BrowserSourceGeometry.Batch(packet => SourceWorkerReply(
+            BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, codec) =>
+            {
+                output.Write(1);
+                output.Write(19);
+                output.Write((byte)4);
+                output.Write(mask);
+                codec.WriteSceneHeader(new GRepData());
+                return codec.TryWrite(new GRepData());
+            })), ids: null, (_, result) => Assert.Null(result), archiveGeometry: true);
+        batch.Add(new(19, [], 0, 0, null));
+        batch.Flush();
+        Assert.Equal(0, batch.Accepted);
+    }
+
     [Fact]
-    public void SourceWorkerKeepsDetailGeometriesWhenArchiveIsAvailable()
+    public void DetailOverflowDiscardsOnlyItsFrameInABatch()
+    {
+        int written = 0;
+        using var batch = new BrowserSourceGeometry.Batch(packet => SourceWorkerReply(
+            BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, codec) =>
+            {
+                output.Write(1);
+                output.Write(19 + written);
+                var geometry = written++ == 0
+                    ? new GRepData { Medium = new() { Transform = new double[BrowserPendingGeometry.SingleResultBytes / sizeof(double)] } }
+                    : new GRepData { Coarse = new() { SymbolElemId = 31 } };
+                return BrowserSourceGeometry.WriteGeometryReply(output, codec, geometry);
+            }, boundOutput: true, compactPatches: true)), ids: null, (job, result) =>
+        {
+            if (job.Owner == 19) Assert.Null(result);
+            else
+            {
+                Assert.Equal(20, job.Owner);
+                var accepted = Assert.IsType<BrowserSourceGeometry.Result>(result);
+                Assert.Equal(31, accepted.Geometry?.Coarse?.SymbolElemId);
+            }
+        });
+        batch.Add(new(19, [], 0, 0, null));
+        batch.Add(new(20, [], 0, 0, null));
+        batch.Flush();
+        Assert.Equal(2, written);
+        Assert.Equal(1, batch.Accepted);
+    }
+
+    [Fact]
+    public void LargeDetailReplyKeepsOnlyTheHeaderWhenItsOwnSlotOverflows()
+    {
+        using var queue = new RecordingGeometryQueue(false, packet =>
+            BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, codec) =>
+            {
+                output.Write(1);
+                output.Write(19);
+                var large = new GRepData { Medium = new() { Transform = new double[BrowserPendingGeometry.SingleResultBytes / sizeof(double)] } };
+                return BrowserSourceGeometry.WriteGeometryReply(output, codec, large, allowSourceReplay: true);
+            }, boundOutput: true, singleSource: true));
+        using var batch = new BrowserSourceGeometry.Batch(null, null, (_, result) =>
+        {
+            var accepted = Assert.IsType<BrowserSourceGeometry.Result>(result);
+            Assert.True(accepted.Encoding.IsEmpty);
+            Assert.Equal(GRepBlockStore.DetailAlternatives.Medium, accepted.DeferredSceneRank!.Value.Alternatives);
+        }, archiveGeometry: true, pipeline: queue);
+        byte[] data = new byte[BrowserPendingGeometry.MaxPacketBytes];
+        batch.Add(new(19, data, 0, data.Length, null));
+        batch.Flush();
+        Assert.Equal(1, batch.Deferred);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void SourceWorkerDecodesResidentOrSharedDetailGeometriesBeforeMerging(bool archiveGeometry, bool shared)
     {
         var geometry = new GRepData
         {
             Coarse = new GRepData { SymbolElemId = 20 },
             Medium = new GRepData { SymbolElemId = 21 },
         };
+        if (shared) geometry.Coarse.Instances = geometry.Instances;
         BrowserSourceGeometry.Result? accepted = null;
         using var batch = new BrowserSourceGeometry.Batch(packet => SourceWorkerReply(
             BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, codec) =>
@@ -323,7 +460,7 @@ public class NativeGRepReaderTests
                 output.Write(1);
                 output.Write(19);
                 return BrowserSourceGeometry.WriteGeometryReply(output, codec, geometry);
-            })), ids: null, (_, result) => accepted = result, archiveGeometry: true);
+            })), ids: null, (_, result) => accepted = result, archiveGeometry);
 
         batch.Add(new(19, [], 0, 0, null));
         batch.Flush();
@@ -334,6 +471,7 @@ public class NativeGRepReaderTests
         Assert.True(decoded.Encoding.IsEmpty);
         Assert.Equal(20, decoded.Geometry?.Coarse?.SymbolElemId);
         Assert.Equal(21, decoded.Geometry?.Medium?.SymbolElemId);
+        if (shared) Assert.Same(decoded.Geometry!.Instances, decoded.Geometry.Coarse!.Instances);
     }
 
     [Theory]

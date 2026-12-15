@@ -315,7 +315,7 @@ internal static class BrowserPendingGeometry
     }
 
     internal static byte[] EncodeWorkerBatch(byte[] packet, Func<int, uint, BinaryWriter, BrowserGRepWire, bool> writeResult,
-        bool boundOutput = false, bool singleSource = false)
+        bool boundOutput = false, bool singleSource = false, bool compactPatches = false)
     {
         if (packet.Length > MaxSinglePacketBytes) throw new InvalidDataException("The geometry packet is too large.");
         bool sceneMeshFactsOnly = IsScenePacket(packet);
@@ -323,7 +323,7 @@ internal static class BrowserPendingGeometry
         var bounded = boundOutput ? new GeometryResultStream() : null;
         using var output = bounded ?? new MemoryStream();
         using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
-        var codec = new BrowserGRepWire(writer: writer, sceneMeshFactsOnly: sceneMeshFactsOnly);
+        var codec = new BrowserGRepWire(writer: writer, sceneMeshFactsOnly: sceneMeshFactsOnly, compactPatches: compactPatches);
         for (int position = 0; position < packet.Length;)
         {
             if (boundOutput && !sceneMeshFactsOnly && output.Length + FrameHeaderSize >= 2L * MaxRecordBytes) break;

@@ -14,6 +14,7 @@ internal sealed partial class BrowserGRepWire
     private readonly List<object?> _read = [];
     private readonly List<BrFace> _solidFaces = [];
     private readonly bool _sceneMeshFactsOnly;
+    private readonly bool _compactPatches;
     internal bool SceneMeshFactsOnly => _sceneMeshFactsOnly;
     private static readonly BrFace EmptyMeshDetails = new() { SurfaceKind = SurfaceKind.Plane, Loops = [] };
     private GRepFace? _previousFace;
@@ -33,10 +34,12 @@ internal sealed partial class BrowserGRepWire
     private sealed class UnsupportedShapeException : Exception;
     private static UnsupportedShapeException Unsupported => new();
 
-    internal BrowserGRepWire(BinaryWriter? writer = null, BinaryReader? reader = null, bool sceneMeshFactsOnly = false)
+    internal BrowserGRepWire(BinaryWriter? writer = null, BinaryReader? reader = null, bool sceneMeshFactsOnly = false,
+        bool compactPatches = false)
     {
         (Writer, Reader) = (writer!, reader == null ? null! : new GeometryWireReader(reader));
         _sceneMeshFactsOnly = sceneMeshFactsOnly;
+        _compactPatches = sceneMeshFactsOnly || compactPatches;
     }
 
     internal BrowserGRepWire(ReadOnlyMemory<byte> encoded, IReadOnlyDictionary<int, Func<double, double[]>>? archivedProfiles = null,

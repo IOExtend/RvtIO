@@ -221,6 +221,31 @@ public class GeometryReplayArchiveTests
         Assert.Equal(Encode(data, false), Encode(second, false));
     }
 
+    [Fact]
+    public void FullArchiveCompactsPatchesWithoutDroppingMeshOrDetailData()
+    {
+        double[] point = [-0.0, 1, 2];
+        var source = new GRepFace { Origin = point, Vertices = [point], SourceLoops = [[point]] };
+        var face = new BrFace { SurfaceKind = SurfaceKind.Plane, Loops = [], Envelope = [1, 2, 3, 4] };
+        var geometry = new GRepData
+        {
+            Faces = [source, source with { Vertices = [point, [0, 1, 2]] }],
+            MeshNodes = [new(1, 1, [face], 1)],
+            Coarse = new() { Faces = [source with { Origin = [1, 2, 3] }] },
+            Medium = new() { Faces = [source] },
+        };
+        var expected = Encode(geometry, false);
+        using var scratch = new MemoryStream();
+        var archive = new GeometryReplayArchive(new PartitionChunks.Backing(scratch), largeSourceRecords: true);
+        var record = Assert.IsType<GeometryReplayArchive.Record>(archive.TryWrite(geometry));
+        Assert.True(record.Chunk.Length < expected.Length);
+        var copy = archive.Read(record);
+        Assert.Equal(expected, Encode(copy, false));
+        Assert.Same(copy.Faces[0], Assert.Single(copy.Medium!.Faces));
+        Assert.Same(copy.Faces[0].Origin, copy.Coarse!.Faces[0].Vertices![0]);
+        Assert.Equal(face.Envelope, Assert.Single(Assert.Single(copy.MeshNodes!).Faces).Envelope);
+    }
+
     private static byte[] Encode(GRepData geometry, bool scene)
     {
         using var bytes = new MemoryStream();

@@ -54,19 +54,20 @@ internal static class BrowserSourceGeometry
         GRepBlockStore.Rank? DeferredSceneRank = null);
 
     private const int HeaderBytes = BrowserPendingGeometry.FrameHeaderSize + BrowserPendingGeometry.BlockHeaderSize;
-    private const byte SourceOnly = 2;
+    private const byte FullGraph = 1, SourceOnly = 2, WithDetails = 4, SourceWithDetails = 5;
 
     private static bool Oversize(int length) => length > BrowserPendingGeometry.MaxPacketBytes - HeaderBytes;
 
     internal static bool WriteGeometryReply(BinaryWriter output, BrowserGRepWire codec, GRepData geometry,
         bool allowSourceReplay = false)
     {
-        // Merging placements can change the lists used by detail alternatives.
-        bool hasDetailGeometries = geometry.Coarse != null || geometry.Medium != null;
-        if (hasDetailGeometries || !allowSourceReplay)
+        // Replay replaces the top-level placements after merging blocks. Keep a shared list
+        // attached to its alternatives by merging the decoded graph before archiving it.
+        var alternatives = GRepBlockStore.GetVisibleAlternatives(geometry);
+        if (alternatives != 0 && (ReferenceEquals(geometry.Instances, geometry.Coarse?.Instances)
+            || ReferenceEquals(geometry.Instances, geometry.Medium?.Instances)))
         {
-            output.Write(hasDetailGeometries);
-            if (!hasDetailGeometries) codec.WriteSceneHeader(geometry);
+            output.Write(FullGraph);
             return codec.TryWrite(geometry);
         }
 
@@ -75,7 +76,7 @@ internal static class BrowserSourceGeometry
         // Profile evaluators cannot cross the worker boundary. Detect them before serializing
         // the tessellated faces, which precede their mesh nodes in the record.
         // Scene archives retain only the surface kind and marker of each mesh face.
-        if (!codec.SceneMeshFactsOnly && geometry.MeshNodes != null)
+        if (allowSourceReplay && alternatives == 0 && !codec.SceneMeshFactsOnly && geometry.MeshNodes != null)
             foreach (var node in geometry.MeshNodes)
                 foreach (var face in node.Faces)
                     if (face.Revolved?.ProfileAt != null)
@@ -87,18 +88,22 @@ internal static class BrowserSourceGeometry
 
         // A large scene record travels alone. Share bit-identical corners on the worker
         // before the bounded write so repeated tessellation vertices use reference slots.
-        if (codec.SceneMeshFactsOnly) GRepParserV2.ShareEqualVertices(geometry);
+        if (allowSourceReplay && codec.SceneMeshFactsOnly) GRepParserV2.ShareEqualVertices(geometry);
 
         var stream = output.BaseStream;
         long marker = stream.Position;
-        output.Write(false);
+        output.Write(alternatives == 0 ? (byte)0 : WithDetails);
+        if (alternatives != 0) output.Write((byte)alternatives);
         codec.WriteSceneHeader(geometry);
+        // In a batch the frame writer must discard just this record on overflow.
+        // Keep the single-record recovery separate to avoid a WASM AOT exception filter.
+        if (!allowSourceReplay) return codec.TryWrite(geometry);
         long body = stream.Position;
         try { return codec.TryWrite(geometry); }
         catch (BrowserPendingGeometry.GeometryResultTooLarge)
         {
             stream.Position = marker;
-            output.Write(SourceOnly);
+            output.Write(alternatives == 0 ? SourceOnly : SourceWithDetails);
             stream.SetLength(body);
             stream.Position = body;
             return true;
@@ -262,16 +267,30 @@ internal static class BrowserSourceGeometry
                 else
                 {
                     byte kind = reply.Span[geometryOffset++];
-                    if (kind == 0 || (kind == SourceOnly && single))
+                    bool headerOnly = kind is SourceOnly or SourceWithDetails;
+                    if (kind is 0 or WithDetails || (headerOnly && single))
                     {
-                        var (header, rank, payloadOffset) = wire!.ReadSceneHeader(geometryOffset, end - geometryOffset,
-                            headerOnly: kind == SourceOnly);
+                        GRepBlockStore.DetailAlternatives alternatives = 0;
+                        if (kind is WithDetails or SourceWithDetails)
+                        {
+                            if (geometryOffset == end) return null;
+                            alternatives = (GRepBlockStore.DetailAlternatives)reply.Span[geometryOffset++];
+                            const GRepBlockStore.DetailAlternatives visible =
+                                GRepBlockStore.DetailAlternatives.Coarse | GRepBlockStore.DetailAlternatives.Medium;
+                            if (alternatives == 0 || (alternatives & ~visible) != 0) return null;
+                        }
+                        var (header, rank, payloadOffset) = wire!.ReadSceneHeader(geometryOffset, end - geometryOffset, headerOnly);
                         var encoding = reply.Slice(payloadOffset, end - payloadOffset);
-                        result = archiveGeometry
-                            ? new Result(header, encoding, rank)
-                            : new Result(wire.ReadRecord(payloadOffset, encoding.Length), default);
+                        if (archiveGeometry)
+                            result = new Result(header, encoding, rank with { Alternatives = alternatives });
+                        else
+                        {
+                            var geometry = wire.ReadRecord(payloadOffset, encoding.Length);
+                            if (GRepBlockStore.GetVisibleAlternatives(geometry) != alternatives) return null;
+                            result = new Result(geometry, default);
+                        }
                     }
-                    else if (kind == 1)
+                    else if (kind == FullGraph)
                         result = new Result(wire!.ReadRecord(geometryOffset, end - geometryOffset), default);
                     else return null;
                 }
@@ -298,7 +317,7 @@ internal static class BrowserSourceGeometry
 
         internal byte[] Decode(byte[] packet) => BrowserPendingGeometry.EncodeWorkerBatch(packet,
             (header, size, output, codec) => WriteResult(packet, header, size, output, codec), boundOutput: true,
-            singleSource: packet.Length > BrowserPendingGeometry.MaxPacketBytes);
+            singleSource: packet.Length > BrowserPendingGeometry.MaxPacketBytes, compactPatches: includeDetailLevels);
 
         private bool WriteResult(byte[] packet, int header, uint size, BinaryWriter output, BrowserGRepWire codec)
         {

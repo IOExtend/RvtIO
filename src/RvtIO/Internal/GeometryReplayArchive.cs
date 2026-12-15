@@ -26,7 +26,8 @@ internal sealed class GeometryReplayArchive(PartitionChunks.Backing backing, boo
             if (bytes == ArchiveLimit) return null;
             buffer.Clear();
             buffer.Limit = (int)Math.Min(largeSourceRecords ? LargeRecordLimit : RecordLimit, ArchiveLimit - bytes);
-            codec ??= new BrowserGRepWire(writer: new BinaryWriter(buffer), sceneMeshFactsOnly: sceneMeshFactsOnly);
+            codec ??= new BrowserGRepWire(writer: new BinaryWriter(buffer),
+                sceneMeshFactsOnly: sceneMeshFactsOnly, compactPatches: largeSourceRecords);
             try
             {
                 if (!codec.TryWriteArchive(geometry, allowDeferredRootQuantities, out var profiles, out var surfaces))

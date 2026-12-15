@@ -103,12 +103,12 @@ internal sealed partial class BrowserGRepWire
     }
 
     // Full faces start with a nullable style flag (0 or 1). Tag 2 reuses
-    // the previous face's source fields within the same scene archive record.
+    // the previous face's source fields within the same geometry record.
     private const byte RepeatedPatch = 2, DerivedNormalPatch = 3;
 
     private void WriteGRepFace(GRepFace value)
     {
-        if (_sceneMeshFactsOnly)
+        if (_compactPatches)
         {
             var previous = _previousFace;
             _previousFace = value;
