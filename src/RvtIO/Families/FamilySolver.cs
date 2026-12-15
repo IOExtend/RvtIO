@@ -17,7 +17,9 @@ internal static class FamilySolver
 
     /// <param name="structureOnly">Whether only what the relations determine is asked: an end of an arc is then placed whatever
     /// the values give it, not refused for a line that misses its circle or a side it has none of.</param>
-    public static FamilySolution Solve(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly = false)
+    /// <param name="asked">Variables the relations have to determine besides those the forms use.</param>
+    public static FamilySolution Solve(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly = false,
+        IReadOnlyList<int>? asked = null)
     {
         var targets = new double[model.Equations.Count];
         for (int e = 0; e < model.Equations.Count; e++)
@@ -136,6 +138,7 @@ internal static class FamilySolver
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
             .Concat(model.Sweeps.Where(sweep => !UsedBy(sweep).All(Determined)).Select(sweep => (long)sweep.ElementId))
             .Concat(model.Placements.Where(placement => !placement.Origin.All(Determined)).Select(placement => (long)placement.ElementId))
+            .Concat((asked ?? []).Where(variable => !Determined(variable)).Select(variable => (long)variable))
             .ToList();
         if (undetermined.Count > 0) return Refused("underdetermined", undetermined);
 

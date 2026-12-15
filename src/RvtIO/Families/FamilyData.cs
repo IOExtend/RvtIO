@@ -44,7 +44,17 @@ internal sealed record NestedFamilyData(LoadedFamily Link, FamilyData Data, Fami
 /// <summary>What one placed instance of a loaded family needs to be computed: the model of the loaded family and the stored face
 /// each face of it is in the instance at the saved type, by the element of the loaded family and the face of its model.</summary>
 internal sealed record NestedPlacementState(NestedShape Shape,
-    IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace> Stored);
+    IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace> Stored)
+{
+    /// <summary>The parameters of the loaded family that parameters of the host give the instance.</summary>
+    public IReadOnlySet<long> Given { get; init; } = new HashSet<long>();
+
+    /// <summary>The parameter whose value gives a face of the instance its material in each type: one the host gives. The value
+    /// of any other names an element of the loaded family's document, so the face keeps the material the file stores for
+    /// it.</summary>
+    internal long? FinishOf(int form, FamilyFaceKey key) =>
+        Shape.FinishOf(form, key) is long parameter && Given.Contains(parameter) ? parameter : null;
+}
 
 /// <summary>One placed instance of a loaded family that is not computed, as the file stores it: its faces at the saved type,
 /// the number that type gives it through each parameter it takes (null for none), and why the loaded family is not
@@ -81,14 +91,16 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
 
     /// <summary>For each type of the family, by its index, the refusal of a type that gives another text than the saved type to an
     /// input of a plane held as saved (<see cref="FamilyHeldPlane"/>), and of a type whose profile formulas are refused
-    /// (<see cref="FamilyProfileValues"/>); null for a type that is neither. Empty for a model with neither. The numbers of the
+    /// (<see cref="FamilyProfileValues"/>) or for which a loaded family does not place a plane it places for others
+    /// (<see cref="FamilyHeldPlaces"/>); null for a type that is none of these. Empty for a model without them. The numbers of the
     /// inputs are compared by <see cref="MovedPlane"/>.</summary>
     public IReadOnlyList<RvtFamilyRefusal?> MovedTexts { get; init; } = [];
 
-    /// <summary>For each type of the family, by its index, what its calculated profile lengths are: the number of each parameter of
-    /// the model that stands for a length the formulas of a loaded profile family give (<see cref="FamilyProfileFormulas"/>). Empty
-    /// for a model with none. A type is given them in addition to its own numbers (<c>ElementMeshes.ValuesIn</c>).</summary>
-    public IReadOnlyList<IReadOnlyDictionary<long, double>> ProfileValues { get; init; } = [];
+    /// <summary>For each type of the family, by its index, what is calculated for it: the number of each parameter of the model
+    /// that stands for a length the formulas of a loaded profile family give (<see cref="FamilyProfileFormulas"/>) or for where a
+    /// loaded family places a held plane (<see cref="FamilyHeldPlaces"/>). Empty for a model with none. A type is given them in
+    /// addition to its own numbers (<c>ElementMeshes.ValuesIn</c>).</summary>
+    public IReadOnlyList<IReadOnlyDictionary<long, double>> ComputedValues { get; init; } = [];
 
     /// <summary>The plane held as saved (<see cref="FamilyHeldPlane"/>) that the values of a type move, as the refusal of the
     /// type; null when they move none.</summary>
