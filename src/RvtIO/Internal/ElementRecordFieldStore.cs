@@ -11,6 +11,7 @@ internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
 {
     private const int PageBytes = 64 * 1024;
     private readonly MemoryStream output = new(PageBytes);
+    private BinaryWriter? pageWriter;
     private readonly object readLock = new();
     private Page current = new();
     private Slice last;
@@ -29,7 +30,7 @@ internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
     internal Slice Add(ElementRecord.ParsedFields fields)
     {
         int start = checked((int)output.Position);
-        using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
+        var writer = pageWriter ??= new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
         writer.Write(fields.References.Count);
         foreach (uint reference in fields.References) writer.Write(reference);
         writer.Write(fields.BipParams.Count);
@@ -87,6 +88,39 @@ internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
         if (count < 0 || 4 * sizeof(int) + (long)count * sizeof(uint) > bytes.Length)
             throw new InvalidDataException("Invalid reference count in archived element fields.");
         return MemoryMarshal.Cast<byte, uint>(bytes.Slice(sizeof(int), count * sizeof(uint)));
+    }
+
+    // Dependency walks jump between pages in element order. Read just this record
+    // without creating the four field collections or decoding parameter names.
+    internal void VisitProjectReferences(Slice slice, Action<long> visit)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(slice.Length);
+        try
+        {
+            var bytes = buffer.AsSpan(0, slice.Length);
+            backing.ReadSlice(slice.Page.Chunk!, slice.Start, bytes);
+            var reader = new ParameterArchiveReader(bytes);
+            int references = reader.ReadInt32();
+            if (references < 0 || (long)references * sizeof(uint) + 3 * sizeof(int) > reader.Remaining)
+                throw new InvalidDataException("Invalid reference count in archived element fields.");
+            for (int i = 0; i < references; i++) visit(unchecked((uint)reader.ReadInt32()));
+
+            int parameters = reader.ReadInt32();
+            const int header = 2 * sizeof(int) + 2 * sizeof(byte);
+            if (parameters < 0 || (long)parameters * header + 2 * sizeof(int) > reader.Remaining)
+                throw new InvalidDataException("Invalid parameter count in archived element fields.");
+            for (int i = 0; i < parameters; i++)
+            {
+                reader.Take(sizeof(int));
+                if (reader.ReadBoolean()) reader.Take(reader.Read7BitEncodedInt());
+                reader.Take(sizeof(int));
+                visit(reader.ReadBoolean() ? reader.ReadInt32() : 0);
+            }
+            // Validate the skipped writable IDs and entry values against this slice.
+            reader.Take(checked(reader.ReadInt32() * sizeof(int)));
+            reader.Take(checked(reader.ReadInt32() * sizeof(int)));
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
     internal ElementRecord.ParsedFields Read(Slice slice)

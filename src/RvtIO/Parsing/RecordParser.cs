@@ -81,6 +81,8 @@ internal static class RecordParser
     {
         ReadOnlySpan<byte> chunk = data.Span;
         int pos = FindAnchoredR22Record(chunk, state.AllKnownIds, firstRecord);
+        // Attach the buffer only on the first write so empty records need no archive entry.
+        var buffer = fieldStore != null && pos >= 0 ? new ElementRecord.ParsedFields() : null;
         while (pos >= 0 && pos + 12 <= chunk.Length)
         {
             if (TryReadR22Header(chunk, pos, out uint elemId, out int recordSize))
@@ -93,15 +95,20 @@ internal static class RecordParser
                     int bodyStart = pos + 12;
                     var body = data.Slice(bodyStart, (int)bodySize);
                     var rec = new ElementRecord { ElemId = elemId, Body = body, Subclass = subclass };
-                    ExtractReferences(rec);
-                    ExtractBodyParams(rec);
+                    ExtractReferences(rec, buffer);
+                    ExtractBodyParams(rec, buffer);
                     BlockParser.ExtractBlockStrings(chunk, bodyStart, next, elemId, state.ElemStrings);
                     state.Records[elemId] = rec;
                     // Extract after storing record (needs references for SymbolId validation)
                     BlockParser.ExtractFamilyInstanceTransform(chunk, bodyStart, next, elemId, state.FamilyInstanceTransforms, state.Records);
                     if (source?.StoredBlock(segment, pos + 12, body.Length) is { } stored)
                         rec.RetainBodyInScratch(stored);
-                    if (fieldStore != null) rec.ArchiveFields(fieldStore);
+                    if (fieldStore != null)
+                    {
+                        // Transform validation has consumed the references and the archive owns a copy.
+                        rec.ArchiveFields(fieldStore);
+                        buffer!.Clear();
+                    }
                 }
                 pos = next;
                 continue;
@@ -289,7 +296,7 @@ internal static class RecordParser
         }
     }
 
-    public static void ExtractReferences(ElementRecord rec)
+    public static void ExtractReferences(ElementRecord rec, ElementRecord.ParsedFields? buffer = null)
     {
         var body = rec.Body.Span;
         int markerPos = -1;
@@ -330,7 +337,7 @@ internal static class RecordParser
             for (int i = 0; i < count; i++)
             {
                 uint refId = BitConverter.ToUInt32(body.Slice(refStart + i * 4));
-                if (refId > 0 && refId < 0xFFFFFF00) rec.EditFields().References.Add(refId);
+                if (refId > 0 && refId < 0xFFFFFF00) rec.EditFields(buffer).References.Add(refId);
             }
             refStart += count * 4;
             if (refStart + 4 > body.Length) break;
@@ -363,7 +370,7 @@ internal static class RecordParser
         return -1;
     }
 
-    public static void ExtractBodyParams(ElementRecord rec)
+    public static void ExtractBodyParams(ElementRecord rec, ElementRecord.ParsedFields? buffer = null)
     {
         var body = rec.Body.Span;
         if (body.Length < 4) return;
@@ -390,7 +397,7 @@ internal static class RecordParser
                 break;
             }
 
-            var fields = rec.EditFields();
+            var fields = rec.EditFields(buffer);
             fields.EntryValues.Add(rawValue);
 
             if (paramKey == -1)

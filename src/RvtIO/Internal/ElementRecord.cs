@@ -20,6 +20,14 @@ internal record ElementRecord
         internal List<BipEntry> BipParams = new();
         internal HashSet<int> WritableParamIds = new();
         internal List<int> EntryValues = new();
+
+        internal void Clear()
+        {
+            References.Clear();
+            BipParams.Clear();
+            WritableParamIds.Clear();
+            EntryValues.Clear();
+        }
     }
 
     // R25 bodies supply references only. Inspecting other fields must not fetch the body.
@@ -31,8 +39,8 @@ internal record ElementRecord
         _deferredR25Base = elemBasePos;
     }
 
-    internal ParsedFields EditFields() => _fieldStore == null
-        ? _fields ??= new()
+    internal ParsedFields EditFields(ParsedFields? buffer = null) => _fieldStore == null
+        ? _fields ??= buffer ?? new()
         : throw new InvalidOperationException("Archived record fields are read-only.");
 
     internal void ArchiveFields(ElementRecordFieldStore store)
@@ -59,6 +67,19 @@ internal record ElementRecord
         ? CollectionsMarshal.AsSpan(_fieldStore!.ReadR25References(this, pos))
         : _fieldStore != null ? _fieldStore.ReadReferenceIds(_storedFields)
         : CollectionsMarshal.AsSpan(_fields?.References);
+
+    internal void VisitProjectReferences(Action<long> visit)
+    {
+        if (_deferredR25Base == null && _fieldStore != null && _storedFields.Page.Chunk != null)
+        {
+            _fieldStore.VisitProjectReferences(_storedFields, visit);
+            return;
+        }
+
+        foreach (uint reference in ReferenceIds) visit(reference);
+        if (Fields is { } fields)
+            foreach (var entry in fields.BipParams) visit(entry.Value ?? 0);
+    }
 
     public IReadOnlyList<uint> References
     {

@@ -114,14 +114,14 @@ public partial class RvtFileReader
         var pending = new Queue<uint>();
         foreach (uint id in leftOut)
             if (id == 0 || id > int.MaxValue || OfATable(id)
-                || state.NativeParams.TryGetValue(id, out var native)
-                    && (native.Fields.ContainsKey("1333:m_definingGroupInstId") || native.Fields.ContainsKey("2870:m_pParamDef.class")))
+                || state.NativeParams.IsProjectDefinition(id))
             {
                 stays.Add(id);
                 pending.Enqueue(id);
             }
         // An id of the two tables that got no element gets an empty one at the end, whether it is among the records left out
         // or not; for one that has an element this follows what the reach already built.
+        Action<long> stay = Stay;
         foreach (uint id in state.ElemTable.Keys) Follow(id);
         foreach (uint id in state.ElemWorksets.Keys) Follow(id);
         foreach (var element in elements)
@@ -136,17 +136,11 @@ public partial class RvtFileReader
         state.NativeParams.TrimExcess();
         return dropped.Count;
 
-        void Follow(uint owner)
-        {
-            if (!state.NativeParams.TryGetValue(owner, out var native)) return;
-            foreach (var (_, id) in native.ElementIds) Stay(id);
-            foreach (var (_, value) in native.Ints) Stay(value);
-            foreach (var (_, value) in native.Fields) Stay(value);
-        }
+        void Follow(uint owner) => state.NativeParams.VisitProjectReferences(owner, stay);
 
-        void Stay(int id)
+        void Stay(long id)
         {
-            if (id > 0 && leftOut.Contains((uint)id) && stays.Add((uint)id)) pending.Enqueue((uint)id);
+            if (id is > 0 and <= int.MaxValue && leftOut.Contains((uint)id) && stays.Add((uint)id)) pending.Enqueue((uint)id);
         }
     }
 
@@ -210,10 +204,7 @@ public partial class RvtFileReader
             // The references of an element are those of its record, and the integer parameters it is created with are those of
             // its record, of its blocks and its base fields: followed here, they are known before the elements are built.
             if (state.Records.TryGetValue(owner, out var record))
-            {
-                foreach (uint reference in record.References) Reach(reference);
-                foreach (var entry in record.BipParams) Reach(entry.Value ?? 0);
-            }
+                record.VisitProjectReferences(reachElement);
             if (state.TryReadBipInts(owner, out var integers))
                 foreach (int value in integers.Values) Reach(value);
             if (state.ElemBaseFields.TryGetValue(owner, out var fields))

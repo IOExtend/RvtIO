@@ -56,6 +56,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         PlanTag = 1 << 16,
         MepSystem = 1 << 17,
         ConnectorGraph = 1 << 18,
+        ProjectDefinition = 1 << 19,
     }
 
     private readonly record struct Entry(NativeParams? Resident, PartitionChunks.Chunk? Stored,
@@ -79,6 +80,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         if (value.CapturedDoubleFields?.ContainsKey("3934:m_headLocation@0") == true) features |= Features.PlanTag;
         if (value.CapturedStringFields?.ContainsKey("3170:m_strName") == true) features |= Features.MepSystem;
         if (fields.Count == 0) return features;
+        if (IsProjectDefinition(value)) features |= Features.ProjectDefinition;
         if (fields.ContainsKey("3190:m_basicSystemType") || fields.ContainsKey("4215:m_bDefault")
             || fields.ContainsKey("3471:m_zoneElementId")) features |= Features.MepSystem;
         if (fields.ContainsKey("1219:m_idSystemType") || fields.ContainsKey("771#0:m_nIndex")) features |= Features.ConnectorGraph;
@@ -158,6 +160,14 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
             ? Read(entry) : null;
         return value != null;
     }
+
+    // Either field keeps this record alive, even with a zero or negative value.
+    // Resident fields can still change after insertion.
+    private static bool IsProjectDefinition(NativeParams value) =>
+        value.Fields.ContainsKey(DefiningGroupInstanceField) || value.Fields.ContainsKey("2870:m_pParamDef.class");
+
+    internal bool IsProjectDefinition(uint id) => entries.TryGetValue(id, out var entry)
+        && (entry.Resident is { } value ? IsProjectDefinition(value) : (entry.Features & Features.ProjectDefinition) != 0);
 
     internal void VisitProjectReferences(uint owner, Action<long> visit)
     {

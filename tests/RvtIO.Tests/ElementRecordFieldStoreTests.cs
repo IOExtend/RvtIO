@@ -43,6 +43,69 @@ public class ElementRecordFieldStoreTests
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(8000)]
+    public void ArchivedR22RecordsKeepIndependentFieldsAcrossEmptyAndRepeatedEntries(int count)
+    {
+        using var input = new MemoryStream();
+        using var writer = new BinaryWriter(input);
+        WriteRecord(101, count, 42, 205, [13, 17, 13]);
+        WriteRecord(102, 0, 0, 0, []);
+        WriteRecord(103, 1, -1001101, 3, [23]);
+        WriteRecord(104, 0, 0, 0, [31]);
+        byte[] chunk = input.ToArray();
+
+        var resident = new ParsingState();
+        RecordParser.ParseChunk(chunk, resident);
+        using var scratch = new MemoryStream();
+        var store = new ElementRecordFieldStore(new PartitionChunks.Backing(scratch));
+        var archived = new ParsingState();
+        RecordParser.ParseChunk(chunk, archived, fieldStore: store);
+        store.Seal();
+
+        Assert.Equal(4, archived.Records.Count);
+        Assert.Equal(new uint[] { 13, 17, 13 }, archived.Records[101].References);
+        Assert.Equal(count, archived.Records[101].BipParams.Count);
+        Assert.True(archived.Records[101].IsWritable(42));
+        Assert.False(archived.Records[103].IsWritable(42));
+        Assert.Empty(archived.Records[104].EntryValues);
+        Assert.Throws<InvalidOperationException>(() => archived.Records[104].EditFields());
+        Assert.Empty(archived.Records[102].EditFields().References);
+
+        using var expected = new MemoryStream();
+        var control = new ElementRecordFieldStore(new PartitionChunks.Backing(expected));
+        foreach (var (id, record) in resident.Records)
+        {
+            Assert.Equal(record.References, archived.Records[id].References);
+            Assert.Equal(record.EntryValues, archived.Records[id].EntryValues);
+            Assert.Equal(record.BipParams, archived.Records[id].BipParams);
+            record.ArchiveFields(control);
+        }
+        control.Seal();
+        Assert.Equal(expected.ToArray(), scratch.ToArray());
+
+        void WriteRecord(uint id, int entries, int key, ushort type, uint[] references)
+        {
+            writer.Write(id);
+            writer.Write(2 + entries * 14 + 6 + references.Length * 4);
+            writer.Write((ushort)0x053C);
+            writer.Write((ushort)1);
+            writer.Write((ushort)0);
+            for (int i = 0; i < entries; i++)
+            {
+                writer.Write(123);
+                writer.Write(key);
+                writer.Write(type);
+                writer.Write((ushort)1);
+                writer.Write((ushort)0);
+            }
+            writer.Write((ushort)0x0548);
+            writer.Write(references.Length);
+            foreach (uint reference in references) writer.Write(reference);
+        }
+    }
+
+    [Theory]
     [InlineData(-1)]
     [InlineData(1)]
     [InlineData(int.MaxValue)]
@@ -58,6 +121,55 @@ public class ElementRecordFieldStoreTests
         scratch.Write(BitConverter.GetBytes(count));
 
         Assert.Throws<InvalidDataException>(() => record.ReferenceIds.ToArray());
+        Assert.Throws<InvalidDataException>(() => record.VisitProjectReferences(_ => { }));
+    }
+
+    [Fact]
+    public void ProjectReferenceWalkPreservesOrderAndUnsignedIdsWithoutReadingTheWholePage()
+    {
+        using var scratch = new MeasuredScratch();
+        var store = new ElementRecordFieldStore(new PartitionChunks.Backing(scratch));
+        var record = new ElementRecord
+        {
+            References = [uint.MaxValue, 0, 17, 17],
+            BipParams = [new(-5, new string('я', 90), 6, -1), new(1, null, 2, null), new(3, "", 4, int.MaxValue)],
+        };
+        record.EditFields().EntryValues.Add(53);
+        record.EditFields().WritableParamIds.Add(17);
+        Check();
+        record.ArchiveFields(store);
+        Check();
+        var other = new ElementRecord { References = [4, 5] };
+        other.EditFields().EntryValues.AddRange(Enumerable.Range(0, 5000));
+        other.ArchiveFields(store);
+        store.Seal();
+        Check();
+        Assert.InRange(scratch.BytesRead, 1, 512);
+
+        void Check()
+        {
+            var ids = new List<long>();
+            record.VisitProjectReferences(ids.Add);
+            Assert.Equal(new long[] { uint.MaxValue, 0, 17, 17, -1, 0, int.MaxValue }, ids);
+        }
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    [InlineData(int.MaxValue)]
+    public void ProjectReferenceWalkRejectsParameterCountsBeyondTheRecord(int count)
+    {
+        using var scratch = new MemoryStream();
+        var store = new ElementRecordFieldStore(new PartitionChunks.Backing(scratch));
+        var record = new ElementRecord { References = [] };
+        record.ArchiveFields(store);
+        store.Seal();
+        scratch.Position = sizeof(int);
+        using (var writer = new BinaryWriter(scratch, System.Text.Encoding.UTF8, leaveOpen: true))
+            writer.Write(count);
+
+        Assert.Throws<InvalidDataException>(() => record.VisitProjectReferences(_ => { }));
     }
 
     [Fact]
@@ -169,6 +281,9 @@ public class ElementRecordFieldStoreTests
         Assert.Equal(100008u, Assert.Single(b.References));
         Assert.Equal(expected, a.References);
         if (deferred) Assert.Equal(2 * first.Length + second.Length, scratch.BytesRead);
+        var visited = new List<long>();
+        a.VisitProjectReferences(visited.Add);
+        Assert.Equal(expected.Select(id => (long)id), visited);
 
         void Parse(uint id, byte[] body)
         {
