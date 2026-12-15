@@ -5982,17 +5982,19 @@ internal static partial class GRepParserV2
         Func<double, double, double[]> evaluate,
         IReadOnlyList<(double[] First, double[] Second)>? worldBoundary = null)
     {
+        // The chord test runs for every vertex of every cell: it reads the edges from an array, not through the interface.
+        var edges = authoredEdges as (double U1, double V1, double U2, double V2)[] ?? [.. authoredEdges];
         double edgeScale = 1.0;
-        foreach (var edge in authoredEdges)
+        foreach (var edge in edges)
             edgeScale = Math.Max(edgeScale, MaxAbsIgnoringNaN(edge.U1, edge.V1, edge.U2, edge.V2, 0, 0));
         // The two ends of a trim edge are the same two points for every vertex that lies on the edge, and a strip of a pipe
         // has every corner of every cell on one: each end is evaluated when it is first asked for, and only read after.
-        var ends = worldBoundary == null ? new (double[]? First, double[]? Second)[authoredEdges.Count] : null;
-        return (u, v) => EvaluateTrimBoundaryChord(u, v, authoredEdges, evaluate, worldBoundary, edgeScale, ends);
+        var ends = worldBoundary == null ? new (double[]? First, double[]? Second)[edges.Length] : null;
+        return (u, v) => EvaluateTrimBoundaryChord(u, v, edges, evaluate, worldBoundary, edgeScale, ends);
     }
 
     private static double[] EvaluateTrimBoundaryChord(double u, double v,
-        IReadOnlyList<(double U1, double V1, double U2, double V2)> authoredEdges,
+        (double U1, double V1, double U2, double V2)[] authoredEdges,
         Func<double, double, double[]> evaluate, IReadOnlyList<(double[] First, double[] Second)>? worldBoundary,
         double edgeScale, (double[]? First, double[]? Second)[]? ends)
     {
@@ -6003,9 +6005,9 @@ internal static partial class GRepParserV2
         double maxDistanceSquared = maxTolerance * maxTolerance;
         int bestEdge = -1;
         double bestDistanceSquared = double.PositiveInfinity;
-        for (int edgeIndex = 0; edgeIndex < authoredEdges.Count; edgeIndex++)
+        for (int edgeIndex = 0; edgeIndex < authoredEdges.Length; edgeIndex++)
         {
-            var edge = authoredEdges[edgeIndex];
+            ref readonly var edge = ref authoredEdges[edgeIndex];
             double du = edge.U2 - edge.U1, dv = edge.V2 - edge.V1;
             if (useBounds && (Outside(u, edge.U1, du, maxDistanceSquared) || Outside(v, edge.V1, dv, maxDistanceSquared)))
                 continue;
