@@ -1835,7 +1835,8 @@ public partial class RvtFileReader
                     return;
                 }
                 bool curveElement = captureCurveLengths && schema.Get(cls)?.Name == "CurveElem";
-                using var rental = fields.Walker.RentWalk();
+                bool keepUnits = fields.Walker.Class(cls)?.Name == "UnitsElem";
+                using var rental = fields.Walker.RentWalk(recycleRecordValues: !keepUnits);
                 var walk = fields.Walker.Run(data, offset, size, cls,
                     trackQueueLinks: curveElement || captureIfcHosts && (fields.Walker.IsA(cls, "HostObj")
                         || fields.Walker.IsA(cls, "FamilySymbol") || fields.Walker.Class(cls)?.Name == "FamilyInstance"),
@@ -1898,7 +1899,7 @@ public partial class RvtFileReader
                     WallCrossSection = captureIfcHosts && own ? fields.IfcWallCrossSection(walk, cls) : null,
                     BasicWallWidth = captureIfcHosts && own ? fields.IfcBasicWallWidth(walk, cls, layers) : null,
                     CurveLength = curveElement && own ? fields.CurveElementLength(walk) : null,
-                    UnitsRecords = fields.Walker.Class(cls)?.Name == "UnitsElem"
+                    UnitsRecords = keepUnits
                         ? walk.Records.Select(record => (fields.Walker.Class(record.ClassId)!.Name, record.Values)).ToList() : null,
                 });
             }, framedStreams, beforeFramedRoots:

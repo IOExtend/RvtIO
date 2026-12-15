@@ -73,7 +73,12 @@ internal sealed partial class WideBlockWalker
             return captureStarts.AsSpan(0, count);
         }
 
-        internal void Reset()
+        private Stack<Dictionary<string, object?>>? spareRecords;
+
+        internal Dictionary<string, object?> RecordValues() =>
+            spareRecords != null && spareRecords.TryPop(out var values) ? values : new();
+
+        internal void Reset(bool recycleRecordValues)
         {
             RootRead = Exact = false;
             Error = StopField = StopClass = null;
@@ -84,6 +89,17 @@ internal sealed partial class WideBlockWalker
             ArchiveKeys?.Clear();
             Captures.Clear();
             QueueStart.Clear();
+            if (recycleRecordValues)
+            {
+                // Keep a bounded supply of small parameter records on this walk only.
+                foreach (var (_, _, values) in Records)
+                {
+                    if (spareRecords is { Count: >= 256 }) break;
+                    if (values.Count > 16) continue;
+                    values.Clear();
+                    (spareRecords ??= new()).Push(values);
+                }
+            }
             Records.Clear();
             QueueEnd.Clear();
             QueueCountAtStart.Clear();
@@ -136,10 +152,11 @@ internal sealed partial class WideBlockWalker
     private SchemaField[]?[] _entityLayouts = [];
     private bool _passUnknownEntities;
 
-    internal WalkRental RentWalk() =>
-        new(this, Interlocked.Exchange(ref spareWalk, null) ?? new());
+    /// <param name="recycleRecordValues">Only when no record dictionary escapes the rental.</param>
+    internal WalkRental RentWalk(bool recycleRecordValues = false) =>
+        new(this, Interlocked.Exchange(ref spareWalk, null) ?? new(), recycleRecordValues);
 
-    internal readonly struct WalkRental(WideBlockWalker owner, Walk walk) : IDisposable
+    internal readonly struct WalkRental(WideBlockWalker owner, Walk walk, bool recycleRecordValues) : IDisposable
     {
         internal Walk Value { get; } = walk;
 
@@ -149,7 +166,7 @@ internal sealed partial class WideBlockWalker
             if (Value.Captures.Capacity > 16_384 || Value.Queue.Capacity > 16_384
                 || Value.Records.Capacity > 16_384)
                 return;
-            Value.Reset();
+            Value.Reset(recycleRecordValues);
             Interlocked.CompareExchange(ref owner.spareWalk, Value, null);
         }
     }
@@ -402,7 +419,7 @@ internal sealed partial class WideBlockWalker
         if (classId < 0) { ReadEntityPayload(c, classId, depth); return; }
         bool entityCell = _publicEntityNames is { Count: > 0 } && depth == 1 && _classes[classId].Name == "ESEntityCell";
         Dictionary<string, object?>? record = entityCell ? new EntityFields() : entityFields;
-        if (record == null && _recordClasses.Contains(classId)) record = new();
+        if (record == null && _recordClasses.Contains(classId)) record = c.Walk.RecordValues();
         if (record != null && c.AtRoot) record[RootFieldKey] = c.RootField;
         foreach (var field in Chain(classId)) ReadField(c, field.Declaring, field.Field, field.Key(this), depth, record, field.FixedKeys);
         if (entityCell)

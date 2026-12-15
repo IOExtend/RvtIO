@@ -88,6 +88,42 @@ public class WideBlockWalkerTests
         Assert.Equal(fresh.Captures, restored.Captures);
     }
 
+    [Fact]
+    public void WalkRental_RecyclesOnlyTransientRecordValuesAcrossBlocks()
+    {
+        var schema = Schema();
+        schema.Classes.Add(new(6, "Inline", 0, 1, [Field("m_stores", 14, 80, StoreId)], []));
+        var walker = new WideBlockWalker(schema, (_, _) => null, ["Store"]);
+        var inline = Block(6, w => { w.Write(2u); w.Write(11); w.Write(12); });
+        var queued = DerivedBlock(withStore: true);
+
+        Dictionary<string, object?> transient;
+        using (var rental = walker.RentWalk(recycleRecordValues: true))
+        {
+            var partial = walker.Run(inline, 0, inline.Length - 1, 6, reusable: rental.Value);
+            Assert.NotNull(partial.Error);
+            transient = Assert.Single(partial.Records).Values;
+            Assert.Equal("Inline.m_stores", transient[WideBlockWalker.RootFieldKey]);
+        }
+
+        Dictionary<string, object?> retained;
+        using (var rental = walker.RentWalk())
+        {
+            var walk = walker.Run(queued, 0, queued.Length, DerivedId, reusable: rental.Value);
+            Assert.True(walk.Exact, walk.Error);
+            retained = Assert.Single(walk.Records).Values;
+            Assert.Same(transient, retained);
+            Assert.False(retained.ContainsKey(WideBlockWalker.RootFieldKey));
+        }
+
+        using var next = walker.RentWalk(recycleRecordValues: true);
+        var full = walker.Run(inline, 0, inline.Length, 6, reusable: next.Value);
+        Assert.True(full.Exact, full.Error);
+        Assert.Equal(11L, full.Records[0].Values["m_value"]);
+        Assert.Equal(12L, full.Records[1].Values["m_value"]);
+        Assert.Equal(42L, retained["m_value"]);
+    }
+
     [Theory]
     [InlineData(4, 9d, 2d, 7d)]
     [InlineData(5, 0.5d, 1d, 2d)]
