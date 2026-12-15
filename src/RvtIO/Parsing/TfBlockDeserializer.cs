@@ -3465,6 +3465,11 @@ internal static partial class TfBlockDeserializer
                 {
                     uint count = ReadU32(cur);
                     if (count > 100_000) throw Fail;
+                    if (!collectDiagnostic && !CaptureAllFields)
+                    {
+                        SkipParameterStoreRows(cur, parameterStore.Kind, count);
+                        continue;
+                    }
                     var recordFields = SerializationFields(parameterStore.RecordClass)
                         ?? throw Fail;
                     for (uint index = 0; index < count; index++)

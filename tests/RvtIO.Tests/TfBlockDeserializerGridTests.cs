@@ -38,6 +38,37 @@ public class TfBlockDeserializerGridTests
     }
 
     [Fact]
+    public void GeomStepList_SkipsAllFourParameterStoresBeforeTheCutters()
+    {
+        var (block, size) = CreateHostCutOutBlock(new string('Д', 10_000));
+
+        var traced = TfBlockDeserializer.ExtractCuttingElementIds(block, 0, size, 363, out var diagnostic);
+        Assert.True(traced != null, diagnostic);
+        Assert.Equal([1001u, 1002u, 1003u], traced);
+        Assert.Equal(traced, TfBlockDeserializer.ExtractCuttingElementIdsAndSteps(block, 0, size, 363, out var steps));
+        Assert.NotNull(steps);
+        Assert.Equal([1001, 1002, 1003], steps.Select(step => step.ElementId));
+        Assert.Equal(steps, TfBlockDeserializer.ExtractCutOutStepsWithLayoutSearch(block, 0, size, 363));
+    }
+
+    [Theory]
+    [InlineData(10_001, 1u, "queue[2] param[1] 2882.m_value")]
+    [InlineData(0, 100_000u, "queue[0] param[")]
+    [InlineData(0, 100_001u, "queue[0] class 2887")]
+    public void GeomStepList_RejectsInvalidParameterStoresAndKeepsFieldDiagnostics(
+        int length, uint doubleCount, string context)
+    {
+        var (block, size) = CreateHostCutOutBlock(new string('Д', length), doubleCount);
+
+        Assert.Null(TfBlockDeserializer.ExtractCuttingElementIds(block, 0, size, 363, out var diagnostic));
+        Assert.StartsWith(context, diagnostic);
+        Assert.Null(TfBlockDeserializer.ExtractCuttingElementIds(block, 0, size, 363));
+        Assert.Null(TfBlockDeserializer.ExtractCuttingElementIdsAndSteps(block, 0, size, 363, out var steps));
+        Assert.Null(steps);
+        Assert.Null(TfBlockDeserializer.ExtractCutOutStepsWithLayoutSearch(block, 0, size, 363));
+    }
+
+    [Fact]
     public void GeomStepList_DecodesAllCachedWallHistoryLayoutsAndIgnoresJoinPairs()
     {
         var (block, dataSize) = CreateCachedHostCutOutBlock();
@@ -373,13 +404,18 @@ public class TfBlockDeserializerGridTests
         return (block, dataSize);
     }
 
-    private static (byte[] Block, uint DataSize) CreateHostCutOutBlock()
+    private static (byte[] Block, uint DataSize) CreateHostCutOutBlock(
+        string? parameterText = null, uint doubleCount = 1)
     {
         using var payload = new MemoryStream();
         using var writer = new BinaryWriter(payload, System.Text.Encoding.Unicode,
             leaveOpen: true);
 
-        for (int i = 0; i < 4; i++) writer.Write(0u); // parameter stores
+        foreach (ushort tag in new ushort[] { 0xB47, 0xB49, 0xB46, 0xB48 })
+        {
+            writer.Write(parameterText == null ? 0u : 1u);
+            if (parameterText != null) writer.Write(tag);
+        }
         writer.Write(1u);                            // m_geomSteps
         writer.Write((ushort)2086);                  // GeomStepList
         writer.Write(0u);                            // m_pGeomTable
@@ -394,6 +430,16 @@ public class TfBlockDeserializerGridTests
         writer.Write(0u);                            // m_hostObjMiscData
         writer.Write(0u);                            // m_oGeomToElemMap
         writer.Write((byte)1);                       // m_roomBounding
+
+        if (parameterText != null)
+        {
+            writer.Write(doubleCount); writer.Write(3.5); writer.Write(11);
+            writer.Write(1u); writer.Write(12); writer.Write(-1);
+            writer.Write(2u);
+            writer.Write(13); WriteString(writer, "");
+            writer.Write(14); WriteString(writer, parameterText);
+            writer.Write(1u); writer.Write(15); writer.Write(23);
+        }
 
         // Deferred GeomStepList. Only the two cut phases contain steps.
         writer.Write(0u); // m_nonBRepGList
