@@ -2544,6 +2544,11 @@ internal static partial class ElementBuilder
         return double.IsFinite(z.StartZ) && double.IsFinite(z.EndZ);
     }
 
+    // An archived null includes a missing or malformed first LEVEL_ELEV. Later duplicates never replace it.
+    private static double? FirstLevelElevation(Element level) =>
+        level.ArchivedParameterNameFacts is { } facts ? facts.FirstElevation
+            : level.ReadParameters.FirstOrDefault(p => p.Id == -1007102)?.Value as double?;
+
     /// <summary>
     /// Curve-driven family instances (FamInstCurveDriver: beams, braces): Reference Level
     /// (INSTANCE_REFERENCE_LEVEL_PARAM) is the driver's stored m_refLevelId, else the Level the
@@ -2568,8 +2573,7 @@ internal static partial class ElementBuilder
             }
             if (reference != null) { reference.Value = level; reference.StorageType = StorageType.ElementId; }
             else e.Parameters.Add(BipHelpers.MakeBipParam(-1001383, "INSTANCE_REFERENCE_LEVEL_PARAM", StorageType.ElementId, level));
-            if (!byId.TryGetValue(level, out var levelElement)
-                || levelElement.Parameters.FirstOrDefault(p => p.Id == -1007102)?.Value is not double elevation)
+            if (!byId.TryGetValue(level, out var levelElement) || FirstLevelElevation(levelElement) is not double elevation)
                 continue;
             SetDouble(e, -1001653, "STRUCTURAL_REFERENCE_LEVEL_ELEVATION", elevation);
             if (e.CurveDriverLineZ is { } z)
@@ -2597,8 +2601,7 @@ internal static partial class ElementBuilder
         foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
         {
             ApplyHostId(e);
-            ApplyOriginOffset(e);
-            ApplyElevationFromLevel(e);
+            ApplyOffsets(e);
         }
 
         void ApplyHostId(Element e)
@@ -2622,10 +2625,11 @@ internal static partial class ElementBuilder
             else e.Parameters.Add(BipHelpers.MakeBipParam(-1002108, "HOST_ID_PARAM", StorageType.ElementId, hostId));
         }
 
-        static void ApplyOriginOffset(Element e)
+        void ApplyOffsets(Element e)
         {
-            if (e.InstanceOriginZ is not double z || e.NativeMasterSymbolId == null) return;
-            if (e.CategoryId == -2001300) // OST_StructuralFoundation
+            if (e.NativeMasterSymbolId == null) return;
+            var originZ = e.InstanceOriginZ;
+            if (originZ is double z && e.CategoryId == -2001300) // OST_StructuralFoundation
             {
                 e.Parameters.RemoveAll(p => p.Id is -1001364 or -1001360);
                 var height = e.Parameters.FirstOrDefault(p => p.Id == -1001951);
@@ -2633,20 +2637,34 @@ internal static partial class ElementBuilder
                 else e.Parameters.Add(BipHelpers.MakeBipParam(-1001951, "FLOOR_HEIGHTABOVELEVEL_PARAM", StorageType.Double, z));
                 return;
             }
-            var offset = e.Parameters.FirstOrDefault(p => p.Id == -1001364);
-            if (offset != null) { offset.Value = z; offset.StorageType = StorageType.Double; }
-        }
+            var origin = e.Transform?.Origin;
+            if (originZ == null && origin is not { Length: 3 }) return;
 
-        void ApplyElevationFromLevel(Element e)
-        {
-            if (e.NativeMasterSymbolId == null || e.Transform?.Origin is not { Length: 3 } origin) return;
-            var elevationParam = e.Parameters.FirstOrDefault(p => p.Id == -1001360);
-            if (elevationParam == null) return;
-            if (e.Parameters.FirstOrDefault(p => p.Id == -1002108)?.Value is not int host || host != -1) return;
-            if (e.Parameters.FirstOrDefault(p => p.Id == -1001352)?.Value is not int level || level <= 0
-                || !byId.TryGetValue(level, out var levelElement)
-                || levelElement.ReadParameters.FirstOrDefault(p => p.Id == -1007102)?.Value is not double levelElevation)
+            // Read the first occurrence of each field together. Copy an archived list only for an edit.
+            int offsetIndex = -1, elevationIndex = -1, index = 0;
+            Parameter? host = null, level = null;
+            foreach (var parameter in e.ReadParameters)
+            {
+                switch (parameter.Id)
+                {
+                    case -1001364 when offsetIndex < 0: offsetIndex = index; break;
+                    case -1001360 when elevationIndex < 0: elevationIndex = index; break;
+                    case -1002108: host ??= parameter; break;
+                    case -1001352: level ??= parameter; break;
+                }
+                index++;
+            }
+            if (offsetIndex >= 0 && originZ is double offsetZ)
+            {
+                var offset = e.Parameters[offsetIndex];
+                offset.Value = offsetZ;
+                offset.StorageType = StorageType.Double;
+            }
+            if (elevationIndex < 0 || origin is not { Length: 3 } || host?.Value is not -1
+                || level?.Value is not int levelId || levelId <= 0
+                || !byId.TryGetValue(levelId, out var levelElement) || FirstLevelElevation(levelElement) is not double levelElevation)
                 return;
+            var elevationParam = e.Parameters[elevationIndex];
             elevationParam.Value = origin[2] - levelElevation;
             elevationParam.StorageType = StorageType.Double;
         }
@@ -2675,8 +2693,7 @@ internal static partial class ElementBuilder
         }
 
         double? LevelElevation(int id) =>
-            byId.TryGetValue(id, out var level) && level.Parameters.FirstOrDefault(p => p.Id == -1007102)?.Value is double elevation
-                ? elevation : null;
+            byId.TryGetValue(id, out var level) ? FirstLevelElevation(level) : null;
     }
 
     internal static void ApplyFramingSymbolLength(RevitFileInfo info, IReadOnlyDictionary<int, Element>? byId = null, Action<Element>? archiveParameters = null)
@@ -9972,9 +9989,7 @@ internal static partial class ElementBuilder
         // Other elements only read a level's existing elevation during this pass.
         var levelElevations = new Dictionary<int, double>();
         foreach (var (id, element) in elemById)
-            if (element.CategoryId == -2000240
-                && (element.ArchivedParameterNameFacts is { } facts ? facts.FirstElevation
-                    : element.ReadParameters.FirstOrDefault(p => p.Id == -1007102)?.Value as double?) is double elevation)
+            if (element.CategoryId == -2000240 && FirstLevelElevation(element) is double elevation)
                 levelElevations.Add(id, elevation);
         if (state.ArchiveSceneParameters != null)
         {

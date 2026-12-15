@@ -737,6 +737,88 @@ public class DerivedInstanceParamsTests
         };
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlacementPassesUseFirstElevationWithoutReadingArchivedLevels(bool archiveLevels)
+    {
+        var level = Level(10, -0.0);
+        level.Parameters.Add(P(-1007102, StorageType.Double, 5.0));
+        var top = Level(11, 12.0);
+        var invalid = Level(12, 3.0);
+        invalid.Parameters.Insert(0, P(-1007102, StorageType.Integer, 2));
+        var missing = Level(13, 4.0);
+        missing.Parameters.RemoveAt(0);
+        if (archiveLevels)
+        {
+            // Close the level pages before any placement pass can read them.
+            using var scratch = new MemoryStream();
+            var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+            foreach (var item in new[] { level, top, invalid, missing }) archive.Archive(item);
+        }
+
+        var beam = new Element { Id = 20, CurveDriverRefLevelId = 10, CurveDriverLineZ = (8, 9) };
+        var column = new Element { Id = 21, CategoryId = -2001330, NativeMasterSymbolId = 5,
+            FamilyLevelRefs = (10, 0.5, 11, -0.25), InstanceIsVertical = true };
+        var first = Instance(30, 10);
+        var second = Instance(31, 10);
+        var wrongType = Instance(32, 12);
+        var absent = Instance(33, 13);
+        var info = new RevitFileInfo { Elements = [level, top, invalid, missing, beam, column, first, second, wrongType, absent] };
+
+        ElementBuilder.ApplyCurveDriverLevelParams(info);
+        ElementBuilder.ApplyInstancePlacementParameters(info, null);
+        ElementBuilder.ApplyStructuralColumnParams(info);
+
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0), BitConverter.DoubleToInt64Bits(Assert.IsType<double>(Value(beam, -1001653))));
+        Assert.Equal(8.0, Value(beam, -1001571));
+        Assert.Equal(11.25, Value(column, -1001375));
+        Assert.Equal(7.0, Value(first, -1001360));
+        Assert.Equal(7.0, Value(second, -1001360));
+        Assert.Equal(99.0, Value(wrongType, -1001360));
+        Assert.Equal(99.0, Value(absent, -1001360));
+
+        static Element Instance(int id, int levelId) => new()
+        {
+            Id = id, NativeMasterSymbolId = 5, Transform = new InstanceTransform { Origin = [0, 0, 7] },
+            Parameters = [P(-1001360, StorageType.Double, 99.0), P(-1002108, StorageType.ElementId, -1),
+                P(-1001352, StorageType.ElementId, levelId)],
+        };
+    }
+
+    [Fact]
+    public void PlacementEditsFirstOffsetsAndKeepsUnaffectedInstancesArchived()
+    {
+        var instance = new Element
+        {
+            Id = 1, NativeMasterSymbolId = 5, InstanceOriginZ = 3.0,
+            Transform = new InstanceTransform { Origin = [0, 0, 9] },
+            Parameters = [P(-1001364, StorageType.Integer, 0), P(-1001364, StorageType.Double, 5.0),
+                P(-1001360, StorageType.Integer, 0), P(-1001360, StorageType.Double, 11.0),
+                P(-1002108, StorageType.ElementId, -1), P(-1001352, StorageType.ElementId, 10)],
+        };
+        var hosted = new Element
+        {
+            Id = 2, NativeMasterSymbolId = 5, InstanceOriginZ = 4.0,
+            Transform = new InstanceTransform { Origin = [0, 0, 9] },
+            Parameters = [P(-1002108, StorageType.ElementId, 20), P(-1002108, StorageType.ElementId, -1),
+                P(-1001352, StorageType.ElementId, 10), P(-1001360, StorageType.Double, 8.0)],
+        };
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        archive.Archive(instance);
+        archive.Archive(hosted);
+        var original = Assert.IsAssignableFrom<Element.IArchivedParameters>(hosted.ReadParameters);
+        var info = new RevitFileInfo { Elements = [instance, hosted, Level(10, 2.0)] };
+
+        ElementBuilder.ApplyInstancePlacementParameters(info, null);
+
+        Assert.Same(original, hosted.ReadParameters);
+        Assert.Equal(8.0, hosted.ReadParameters[3].Value);
+        Assert.Equal(new object?[] { 3.0, 5.0, 7.0, 11.0 }, instance.ReadParameters.Take(4).Select(p => p.Value));
+        Assert.All(instance.ReadParameters.Take(4), p => Assert.Equal(StorageType.Double, p.StorageType));
+    }
+
     [Fact]
     public void StructuralColumn_BaseOffsetStyleAndLength()
     {
