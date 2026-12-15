@@ -9210,6 +9210,9 @@ public partial class IfcExporter
         bool CollapsesAtIfcPrecision(GeoFace face)
             => FaceCollapsesAtIfcPrecision(face);
 
+        Func<double[], int> resolvePoint = CartesianPoint;
+        int WritePolyLoop(List<double[]> ring) => w.Add("IFCPOLYLOOP", StepWriter.RefList(ring, resolvePoint));
+
         int CreateFaceEntity(GeoFace face)
         {
             if (face.OuterVertices == null || face.OuterVertices.Count < 3) return 0;
@@ -9221,32 +9224,20 @@ public partial class IfcExporter
             var outerVertices = CleanLoop(face.OuterVertices);
             if (!NonDegenerate(outerVertices)) return 0;
 
-            var outerPtIds = new List<int>();
-            foreach (var v in outerVertices)
-                outerPtIds.Add(CartesianPoint(v));
-
-            // Close the loop (repeat first point)
-            outerPtIds.Add(outerPtIds[0]);
-
-            int polyLoopId = w.Add("IFCPOLYLOOP", StepWriter.List(outerPtIds.SkipLast(1).Select(R)));
-            int boundId = w.Add("IFCFACEOUTERBOUND", $"{R(polyLoopId)},.T.");
+            int polyLoopId = WritePolyLoop(outerVertices);
+            int boundId = w.Add("IFCFACEOUTERBOUND", $"#{polyLoopId},.T.");
+            if (face.InnerVertices is not { Count: > 0 } holes)
+                return w.Add("IFCFACE", StepWriter.RefList(boundId));
 
             var boundIds = new List<int> { boundId };
-
-            if (face.InnerVertices != null)
+            foreach (var innerVerts in holes)
             {
-                foreach (var innerVerts in face.InnerVertices)
-                {
-                    if (innerVerts.Count < 3 || innerVerts.Any(v => !SaneVertex(v))) continue;
-                    var cleanInner = CleanLoop(innerVerts);
-                    if (!NonDegenerate(cleanInner)) continue;
-                    var innerPtIds = new List<int>();
-                    foreach (var v in cleanInner)
-                        innerPtIds.Add(CartesianPoint(v));
-                    int innerLoopId = w.Add("IFCPOLYLOOP", StepWriter.List(innerPtIds.Select(R)));
-                    int innerBoundId = w.Add("IFCFACEBOUND", $"{R(innerLoopId)},.T.");
-                    boundIds.Add(innerBoundId);
-                }
+                if (innerVerts.Count < 3 || innerVerts.Any(v => !SaneVertex(v))) continue;
+                var cleanInner = CleanLoop(innerVerts);
+                if (!NonDegenerate(cleanInner)) continue;
+                int innerLoopId = WritePolyLoop(cleanInner);
+                int innerBoundId = w.Add("IFCFACEBOUND", $"#{innerLoopId},.T.");
+                boundIds.Add(innerBoundId);
             }
 
             return w.Add("IFCFACE", StepWriter.List(boundIds.Select(R)));
@@ -9333,10 +9324,10 @@ public partial class IfcExporter
             var boundIds = new List<int>();
             for (int index = 0; index < loops.Count; index++)
             {
-                int loopId = w.Add("IFCPOLYLOOP", StepWriter.List(loops[index].Select(vertex => R(CartesianPoint(vertex)))));
-                boundIds.Add(w.Add(bounds[index].IsOuter ? "IFCFACEOUTERBOUND" : "IFCFACEBOUND", $"{R(loopId)},.T."));
+                int loopId = WritePolyLoop(loops[index]);
+                boundIds.Add(w.Add(bounds[index].IsOuter ? "IFCFACEOUTERBOUND" : "IFCFACEBOUND", $"#{loopId},.T."));
             }
-            return w.Add("IFCFACE", StepWriter.List(boundIds.Select(R)));
+            return w.Add("IFCFACE", StepWriter.RefList(boundIds, static id => id));
         }
         // The current profile lists the items in the order of its depth-first walk of the nodes,
         // nested symbols where their GInstance stands (see GRepParserV2.ComputeNodeOrders); a node

@@ -88,11 +88,12 @@ public partial class IfcExporter
             foreach (var mesh in meshes)
             {
                 var ids = mesh.Vertices.Select(v => PointId(Place(v))).ToArray();
+                Func<int, int> pointId = index => ids[index];
                 foreach (var triangle in mesh.Triangles)
                 {
-                    int loopId = w.Add("IFCPOLYLOOP", StepWriter.List(triangle.Select(index => R(ids[index]))));
-                    int boundId = w.Add("IFCFACEOUTERBOUND", $"{R(loopId)},.T.");
-                    faceIds.Add(w.Add("IFCFACE", StepWriter.List(new[] { R(boundId) })));
+                    int loopId = w.Add("IFCPOLYLOOP", StepWriter.RefList(triangle, pointId));
+                    int boundId = w.Add("IFCFACEOUTERBOUND", $"#{loopId},.T.");
+                    faceIds.Add(w.Add("IFCFACE", StepWriter.RefList(boundId)));
                 }
             }
             int shellId = w.Add("IFCCLOSEDSHELL", StepWriter.List(faceIds.Select(R)));
