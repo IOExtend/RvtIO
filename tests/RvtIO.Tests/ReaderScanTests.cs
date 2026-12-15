@@ -874,6 +874,8 @@ public class ReaderScanTests
 
     [Theory]
     [InlineData(31, 2, 0)]
+    [InlineData(15, 255, 0)]
+    [InlineData(16, 256, 0)]
     [InlineData(7, 500, 40)]
     public void BlockStringsReadUnalignedLengthsAtBothEndsOfTheScan(int offset, int length, int trailingBytes)
     {
@@ -887,6 +889,28 @@ public class ReaderScanTests
         BlockParser.ExtractBlockStrings(data, 0, data.Length, 42, strings);
 
         Assert.Equal(value, Assert.Single(strings[42]));
+    }
+
+    [Fact]
+    public void BlockStringsRejectOversizedAndTruncatedValuesWithinASlice()
+    {
+        const int origin = 5;
+        byte[] data = new byte[1200];
+        Array.Fill(data, byte.MaxValue);
+        int start = Write(0, "Before");
+        int next = Write(start + 15, new string('Д', 501));
+        int end = Write(Write(next, "Keep"), "Truncated");
+        var strings = new Dictionary<uint, List<string>>();
+
+        BlockParser.ExtractBlockStrings(data.AsSpan(origin), start, end - 1, 42, strings);
+
+        Assert.Equal(["Keep"], strings[42]);
+
+        int Write(int offset, string value)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(origin + offset), (uint)value.Length);
+            return offset + 4 + System.Text.Encoding.Unicode.GetBytes(value, data.AsSpan(origin + offset + 4));
+        }
     }
 
     [Fact]
