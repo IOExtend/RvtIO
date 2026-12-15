@@ -807,7 +807,20 @@ internal static partial class TfBlockDeserializer
     public static NativeParams? ExtractParams(byte[] d, int blockStart, uint dataSize, ushort classId)
         => ExtractParams(d, blockStart, dataSize, classId, rootOnly: false);
 
+    // The number of named fields of the last full read of each class. The read of a block of the class makes its map of fields
+    // that large at once: grown from empty, the map's dictionary was the largest share of what the reads of the blocks allocate.
+    // The threads that read blocks share it, and a count another thread wrote only sizes a map.
+    private static readonly int[] s_namedFieldsOfClass = new int[ushort.MaxValue + 1];
+
     private static NativeParams? ExtractParams(byte[] d, int blockStart, uint dataSize, ushort classId, bool rootOnly)
+    {
+        if (rootOnly) return ExtractParamsCore(d, blockStart, dataSize, classId, rootOnly, 0);
+        var res = ExtractParamsCore(d, blockStart, dataSize, classId, rootOnly, s_namedFieldsOfClass[classId]);
+        if (res != null) s_namedFieldsOfClass[classId] = res.Fields.Count;
+        return res;
+    }
+
+    private static NativeParams? ExtractParamsCore(byte[] d, int blockStart, uint dataSize, ushort classId, bool rootOnly, int namedFields)
     {
         var fields = SerializationFields(classId);
         if (fields == null) return null;
@@ -830,6 +843,7 @@ internal static partial class TfBlockDeserializer
         var queue = new List<(ushort Cls, uint Id)>();
         cur.RootQueue = queue;
         var res = new NativeParams();
+        if (namedFields > 0) res.Fields.EnsureCapacity(namedFields);
         // A sheet is a drafting view; neither it nor a legend has model graphics of its own.
         bool modelView = classId is 986 or 1005 or 1016, draftingView = classId is 993 or 995 or 1004;
         int breakFaces = -1, breakPlanes = -1;

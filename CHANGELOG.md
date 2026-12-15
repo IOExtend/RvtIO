@@ -430,6 +430,9 @@ API between minor releases.
   hidden as the saved type says or would not hold it whole if shown, where the form is drawn only in combinations that the
   same parameter does not show, and where a nested instance has shared parts that it does not show. What each type of our
   sample families shows was compared with types exported from Revit 2022.
+- The capture lists of the rebar and block readers and the field maps of block reads are sized once instead of grown: each
+  starts at the count of the last read of the same class, or at the exact count where it is known beforehand, and the
+  check for the original wall schemas is made once. A read allocates a little less, and what is read is unchanged.
 - The geometry and parameter decoders catch their stops in small methods. In a browser (WebAssembly) AOT build, Mono
   runs the rest of a method that caught an exception in its interpreter, and these catches were inside large loops. What
   is read is unchanged.

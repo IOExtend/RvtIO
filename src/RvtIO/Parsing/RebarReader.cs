@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using RvtIO.BuiltIns;
 using RvtIO.Model;
 
@@ -663,13 +664,31 @@ internal static partial class RebarReader
         return value is double v && v > 0 && method == 0 && millimetres is double scale ? v * scale : 0;
     }
 
+    // The captures of each queued object (-1: the root), each list in walk order and the objects in the order of their first
+    // capture. The lists are made at their final size: grown one capture at a time they copied every capture of the walk
+    // about twice over, the largest share of what the rebar read allocates.
     private static Dictionary<int, List<WideBlockWalker.Capture>> ByQueue(WideBlockWalker.Walk walk)
     {
-        var byQueue = new Dictionary<int, List<WideBlockWalker.Capture>>();
-        foreach (var c in walk.Captures)
+        var captures = CollectionsMarshal.AsSpan(walk.Captures);
+        int min = 0, max = -1;
+        for (int i = 0; i < captures.Length; i++)
         {
-            if (!byQueue.TryGetValue(c.QueueIndex, out var list)) byQueue[c.QueueIndex] = list = [];
-            list.Add(c);
+            int queueIndex = captures[i].QueueIndex;
+            if (i == 0 || queueIndex < min) min = queueIndex;
+            if (i == 0 || queueIndex > max) max = queueIndex;
+        }
+        var counts = new int[max - min + 1];
+        int objects = 0;
+        for (int i = 0; i < captures.Length; i++)
+            if (counts[captures[i].QueueIndex - min]++ == 0) objects++;
+        var byQueue = new Dictionary<int, List<WideBlockWalker.Capture>>(objects);
+        var lists = new List<WideBlockWalker.Capture>?[counts.Length];
+        for (int i = 0; i < captures.Length; i++)
+        {
+            ref readonly var capture = ref captures[i];
+            ref var list = ref lists[capture.QueueIndex - min];
+            if (list == null) byQueue.Add(capture.QueueIndex, list = new(counts[capture.QueueIndex - min]));
+            list.Add(capture);
         }
         return byQueue;
     }
