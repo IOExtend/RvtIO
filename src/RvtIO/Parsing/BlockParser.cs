@@ -2392,9 +2392,13 @@ internal static class BlockParser
     private static void TryFindViewCrop(byte[] d, int start, int end, uint eid,
         Dictionary<uint, (double[] Origin, double[][] Basis, double[] Offsets, bool[] BoundActive, int RawViewId)> crops)
     {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         static bool Unit(double x, double y, double z)
         {
-            double n = Math.Sqrt(x * x + y * y + z * z);
+            // A square outside [0.99, 1.01] has its root outside [0.999, 1.001], so the root is taken only near 1.
+            double squared = x * x + y * y + z * z;
+            if (squared is < 0.99 or > 1.01) return false;
+            double n = Math.Sqrt(squared);
             return n is >= 0.999 and <= 1.001;
         }
         for (int i = start; i + 151 <= end; i++)
@@ -2404,6 +2408,9 @@ internal static class BlockParser
             int bad = 6;
             while (bad >= 0 && d[i + 144 + bad] <= 1) bad--;
             if (bad >= 0) { i += bad; continue; }
+            // A unit row has a component of magnitude in [0.5, 2) (at least 1/sqrt(3), at most 1.001): its
+            // top byte, sign aside, is 0x3F. Testing the three top bytes of the first row rules out most starts.
+            if ((d[i + 31] & 0x7F) != 0x3F && (d[i + 39] & 0x7F) != 0x3F && (d[i + 47] & 0x7F) != 0x3F) continue;
             double ox = LittleEndianBytes.F64(d, i), oy = LittleEndianBytes.F64(d, i + 8),
                 oz = LittleEndianBytes.F64(d, i + 16);
             if (!double.IsFinite(ox) || !double.IsFinite(oy) || !double.IsFinite(oz)
