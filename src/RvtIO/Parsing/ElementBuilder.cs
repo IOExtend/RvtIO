@@ -9379,7 +9379,7 @@ internal static partial class ElementBuilder
 
     private static Parameter? FindParameterById(List<Parameter> parameters, int id)
     {
-        foreach (var parameter in parameters)
+        foreach (var parameter in CollectionsMarshal.AsSpan(parameters))
             if (parameter.Id == id) return parameter;
         return null;
     }
