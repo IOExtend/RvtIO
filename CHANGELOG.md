@@ -399,6 +399,8 @@ API between minor releases.
   set; the few IDs far above the others are kept in a small hash set behind a filter on their top 16 bits. The GUID
   prefixes of a record chunk are rejected by their low 16 bits before the hash lookup. Both are exact filters in front of
   the same lookups, so what is read is unchanged.
+- The scan for the length prefix of a string steps over a run of zero bytes at once instead of testing each offset. A
+  length byte of zero was rejected anyway, so what is read is unchanged.
 - A file with several partition streams has each stream read and inflated once. The census that finds the current copy
   of an element several streams hold was a walk of its own over every stream before the streams were cut; it is now
   taken from the cut streams, and the copies that are not current are removed after it. The chunks, records and routes
