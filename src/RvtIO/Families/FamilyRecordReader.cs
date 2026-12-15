@@ -226,8 +226,12 @@ internal static class FamilyRecordReader
                     return ToParameter(definition, row, ids);
                 }).ToArray());
             }).ToArray();
-            var alike = StoredAlike(stored).Select(id => (long)definitions[id].Key).ToHashSet();
-            return (new RvtFamilyTypes(saved, types) { StoredAlike = alike }, null);
+            HashSet<long> Keys(IReadOnlyList<FamilyTypeTable.StoredType> of) =>
+                StoredAlike(of).Select(id => (long)definitions[id].Key).ToHashSet();
+            return (new RvtFamilyTypes(saved, types)
+            {
+                StoredAlike = Keys(stored), AlikeSaved = [.. stored.Select(type => Keys([stored[saved], type]))],
+            }, null);
         }
         catch (Exception ex) when (ex is RvtWriteRefusedException || MalformedInput.Is(ex))
         {
