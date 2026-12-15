@@ -98,6 +98,15 @@ public class IfcExporterExportPhaseTests
     }
 
     [Fact]
+    public void ElementOutsideTheExportPhase_WithANullParameterList_StillFailsTheExport()
+    {
+        // the zero element id pass reads every parameter list before the phase filter drops the element
+        var outside = Floor(100, First, Second);
+        outside.Parameters = null!;
+        Assert.Throws<NullReferenceException>(() => Export(Info(outside)));
+    }
+
+    [Fact]
     public void ExportPhase_MustBeInTheProvenOrder()
     {
         var info = Info(Floor(100, First, -1));

@@ -15,4 +15,11 @@ public class ElementParameterLookupTests
         Assert.Throws<NullReferenceException>(() => element.GetParameters("ELEM_TYPE_PARAM"));
         Assert.Throws<NullReferenceException>(() => element.FamilyTypeId);
     }
+
+    [Fact]
+    public void NullParameterListThrowsWhenResolvingZeroElementIds()
+    {
+        var info = new RevitFileInfo { Elements = [new Element { Id = 1, Parameters = null! }] };
+        Assert.Throws<NullReferenceException>(() => Parameter.ResolveZeroElementIds(info));
+    }
 }

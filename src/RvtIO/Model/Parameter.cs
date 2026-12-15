@@ -364,7 +364,8 @@ namespace RvtIO.Model
         {
             var (hasZeroPhase, hasZeroDimStyle) = ResolveZeroElementIdDomains(info, state);
             foreach (var element in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(info.Elements))
-                foreach (var parameter in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(element.Parameters))
+                // Keep failing on a null list as the List enumerator did; AsSpan(null) is empty.
+                foreach (var parameter in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(element.Parameters ?? throw new NullReferenceException()))
                     parameter.ResolveZeroElementId(element, hasZeroPhase, hasZeroDimStyle);
         }
 
