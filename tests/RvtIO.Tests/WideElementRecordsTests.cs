@@ -1121,7 +1121,7 @@ public class WideElementRecordsTests
         {
             WideSchema = new FileSchema(new SchemaDocument()),
             R22View = r22View,
-            ElemTable = new Dictionary<uint, uint> { [0] = uint.MaxValue },
+            ElemTable = new FastMap<uint, uint> { [0] = uint.MaxValue },
             ElemRecOwningElementIds = new Dictionary<uint, int> { [0] = -1 },
         };
         state.HeaderCategories[0] = headerCategory;

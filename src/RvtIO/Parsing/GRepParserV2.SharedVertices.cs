@@ -27,7 +27,7 @@ internal static partial class GRepParserV2
     {
         if (level.Faces.Count < 2) return;
         // by the bits of the three coordinates: a zero and a negative zero stay two vertices
-        var first = new Dictionary<(long, long, long), double[]>(LongTripleComparer.Instance);
+        var first = new FastMap<LongTriple, double[]>();
         foreach (var face in level.Faces)
         {
             if (face.Vertices is { } outer) Share(outer, face);
@@ -41,7 +41,7 @@ internal static partial class GRepParserV2
             {
                 var vertex = ring[i];
                 if (vertex is not { Length: 3 }) continue;
-                var bits = (BitConverter.DoubleToInt64Bits(vertex[0]), BitConverter.DoubleToInt64Bits(vertex[1]),
+                var bits = new LongTriple(BitConverter.DoubleToInt64Bits(vertex[0]), BitConverter.DoubleToInt64Bits(vertex[1]),
                     BitConverter.DoubleToInt64Bits(vertex[2]));
                 if (!first.TryGetValue(bits, out var shared)) first.Add(bits, vertex);
                 else if (!ReferenceEquals(shared, vertex))

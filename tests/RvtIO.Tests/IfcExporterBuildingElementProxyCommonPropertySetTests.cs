@@ -112,7 +112,7 @@ public class IfcExporterBuildingElementProxyCommonPropertySetTests
 
         ElementBuilder.ApplySerializedHostParentIds(
             [proxy, floor],
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [300] = proxyParams,
                 [200] = wrapperParams,
@@ -185,7 +185,7 @@ public class IfcExporterBuildingElementProxyCommonPropertySetTests
 
         ElementBuilder.ApplySerializedHostParentIds(
             [proxy],
-            new Dictionary<uint, TfBlockDeserializer.NativeParams>
+            new FastMap<uint, TfBlockDeserializer.NativeParams>
             {
                 [300] = proxyParams,
                 [200] = wrapperParams,

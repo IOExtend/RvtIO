@@ -443,6 +443,10 @@ API between minor releases.
   `foreach`. That compiles to a `try`/`finally` that disposes the enumerator, and a browser (WebAssembly) AOT build
   compiles a method with such a clause without inlining it. A loop over a dictionary or a queue that cannot go that way
   is in a small method of its own. What is read is unchanged, and CoreCLR is not affected.
+- The hottest id tables of the read (the element table, the records, the native parameters, the definitions of the built-in
+  parameters) and the shared vertices of solids are kept in an internal map that calls the key's `Equals` and `GetHashCode`
+  directly instead of in a `Dictionary`, whose default comparer a browser (WebAssembly) AOT build does not devirtualize. It
+  enumerates in the order a `Dictionary` does, so what is read is unchanged.
 
 ### Fixed
 

@@ -6,7 +6,7 @@ namespace RvtIO.Internal;
 internal class JsonReadFacts
 {
     /// <summary>First block class ID (low 16 bits) seen per element in the continuous walk.</summary>
-    public Dictionary<uint, ushort> ElemClassIdx { get; } = new();
+    public FastMap<uint, ushort> ElemClassIdx { get; } = new();
     /// <summary>The element is a GStyleElem (class 2050). Its schema chain stores no name and no type, so a name found in its
     /// blocks, near its id or behind a type link belongs to something else.</summary>
     internal bool IsGraphicStyle(uint eid) => ElemClassIdx.GetValueOrDefault(eid) == 2050;
@@ -31,7 +31,7 @@ internal class JsonReadFacts
     public Dictionary<uint, (int BlockCount, ushort ClassId, RawCompoundStructureLayer[]? Layers, string? TypeName)>
         HostTypeCompoundStructures { get; } = new();
     /// <summary>Native m_pParamValueSet stores and captured fields by element.</summary>
-    public Dictionary<uint, TfBlockDeserializer.NativeParams> NativeParams { get; set; } = new();
+    public FastMap<uint, TfBlockDeserializer.NativeParams> NativeParams { get; set; } = new();
 
     internal readonly record struct JsonStores(
         TfBlockDeserializer.NativeRows<(int ParamId, double Value)> Doubles,

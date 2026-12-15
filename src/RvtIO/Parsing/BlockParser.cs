@@ -799,7 +799,7 @@ internal static class BlockParser
     // +48: IsFlipped(bool), +49: IsStructuralSignificant(bool)
     private static void ExtractWallIntBipsFromBlock(byte[] d, int start, int end, uint eid,
         Dictionary<uint, Dictionary<int, int>> elemBipInts,
-        Dictionary<uint, ElementRecord> records)
+        FastMap<uint, ElementRecord> records)
     {
         if (!records.TryGetValue(eid, out var rec) || rec.CategoryId != -2000011) return;
 
@@ -899,7 +899,7 @@ internal static class BlockParser
     /// </summary>
     public static void ExtractFamilyInstanceTransform(byte[] d, int start, int end, uint eid,
         Dictionary<uint, FamilyInstanceData> familyInstanceTransforms,
-        Dictionary<uint, ElementRecord>? records = null)
+        FastMap<uint, ElementRecord>? records = null)
     {
         if (familyInstanceTransforms.ContainsKey(eid)) return;
 
@@ -1007,7 +1007,7 @@ internal static class BlockParser
     //   GArc:  XDirection(3d) + YDirection(3d) + Radius(double) + Center(3d) + IsFilled(bool)
     internal static void ExtractCurveDriverFromBlock(byte[] d, int start, int end, uint eid,
         Dictionary<uint, List<CurveDriverData>> curveDriverCandidates,
-        Dictionary<uint, ElementRecord> records)
+        FastMap<uint, ElementRecord> records)
     {
         if (!records.TryGetValue(eid, out var rec) || rec.CategoryId != -2000011) return;
 
@@ -1582,7 +1582,7 @@ internal static class BlockParser
     private static void ExtractBipIntsFrom0702Block(byte[] d, int start, int end, uint eid,
         HashSet<uint> elemSet,
         Dictionary<uint, Dictionary<int, int>> elemBipInts,
-        Dictionary<uint, ElementRecord> records)
+        FastMap<uint, ElementRecord> records)
     {
         if (!records.TryGetValue(eid, out var rec)) return;
         var body = rec.Body.Span;

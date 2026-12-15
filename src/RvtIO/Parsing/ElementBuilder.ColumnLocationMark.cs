@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using System.Globalization;
 using RvtIO.Model;
 
@@ -33,7 +34,7 @@ internal static partial class ElementBuilder
     /// grids whose intersection is nearest to the column's location point.
     /// </summary>
     internal static void ApplyColumnLocationMarks(RevitFileInfo info, TfBlockDeserializer.UnitOptions? units,
-        IReadOnlyDictionary<uint, ushort>? classByElement)
+        FastMap<uint, ushort>? classByElement)
     {
         var lengthOptions = units?.Options
             .Where(option => UnitSchemaEvaluator.DisplayNameKey(option.Spec) == ProjectLengthUnits.LengthSpecName).ToArray();

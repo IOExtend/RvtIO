@@ -108,19 +108,19 @@ internal class ParsingState : JsonReadFacts
         internal void Detach(ParsingState read) => State = new ParsingState
         {
             SeparateFacesWithDistinctOpenings = read.SeparateFacesWithDistinctOpenings,
-            GrepBlocks = new Dictionary<uint, GRepData>(Blocks),
+            GrepBlocks = new FastMap<uint, GRepData>(Blocks),
             FamilyInstanceTransforms = read.FamilyInstanceTransforms,
         };
     }
     public HashSet<uint> OwnCurrentWallRoots { get; } = new();
     public Dictionary<uint, IReadOnlyDictionary<uint, uint>> OwnCurrentWallFaceGroups { get; } = new();
     /// <summary>Element-table membership. Values are zero: ElemRec has no type/class column.</summary>
-    public Dictionary<uint, uint> ElemTable { get; set; } = new();
+    public FastMap<uint, uint> ElemTable { get; set; } = new();
     internal ElementIdMap? ElementIds { get; set; }
 
     /// <summary>Per-element workset ids from ElemTable offset-20 (workshared files only).</summary>
     public Dictionary<uint, uint> ElemWorksets { get; set; } = new();
-    public Dictionary<uint, ElementRecord> Records { get; set; } = new();
+    public FastMap<uint, ElementRecord> Records { get; set; } = new();
 
     /// <summary>Complete own UnitsElem roots, retaining family/document ownership and
     /// every format option. Duplicates or malformed roots clear the value. This is not
@@ -251,7 +251,7 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, Dictionary<uint, string>> ElemParamStrings { get; set; } = new();
     public Dictionary<uint, Dictionary<int, int>> ElemBipInts { get; set; } = new();
     public Dictionary<uint, BaseElementFields> ElemBaseFields { get; set; } = new();
-    public Dictionary<uint, GRepData> GrepBlocks { get; set; } = new();
+    public FastMap<uint, GRepData> GrepBlocks { get; set; } = new();
     /// <summary>With <see cref="RvtReaderOptions.ProjectElementsOnly"/>: the ids that nothing kept refers to so far, of the
     /// records outside the element table and, once the walk has read the family ids, of <see cref="FamilyDocumentElements"/>.
     /// Their geometry blocks are not decoded and no element is built for them. Null when every record is read.</summary>
@@ -260,7 +260,7 @@ internal class ParsingState : JsonReadFacts
     /// document of a loaded family, each with the id of that family: the family id of its own record (m_famId above zero).
     /// They are no elements of the project: like a record outside the table, one is read only when something kept, other
     /// than its family, refers to it. Null until the walk has read the family ids, and when every record is read.</summary>
-    public Dictionary<uint, int>? FamilyDocumentElements { get; set; }
+    public FastMap<uint, int>? FamilyDocumentElements { get; set; }
     /// <summary>The geometry blocks the block scan collected in its two passes, when <see cref="RecordsNotReferredTo"/> is set.
     /// The scan decodes none of them: the walk decodes from here, in their order, the blocks of the owners that do not wait,
     /// and then those of an owner that is referred to after all.</summary>

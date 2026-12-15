@@ -9,9 +9,9 @@ public partial class RvtFileReader
     /// their own record names it (m_famId above zero), the value an element gets as its family id. The content of a family
     /// modelled in place is not among them: its forms are the body of its one instance, a part of the model and not a
     /// definition loaded into it. A family counts as loaded when its own record says that it is not in place.</summary>
-    internal static Dictionary<uint, int> FamilyDocumentElementsOf(ParsingState state)
+    internal static FastMap<uint, int> FamilyDocumentElementsOf(ParsingState state)
     {
-        var family = new Dictionary<uint, int>();
+        var family = new FastMap<uint, int>();
         foreach (var (id, native) in state.NativeParams)
             if (native.Fields.TryGetValue("m_famId", out int familyId) && familyId > 0 && state.ElemTable.ContainsKey(id)
                 && state.NativeParams.TryGetValue((uint)familyId, out var owner)
