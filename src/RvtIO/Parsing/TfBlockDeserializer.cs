@@ -577,7 +577,9 @@ internal static partial class TfBlockDeserializer
     private static readonly HashSet<string> CapturedStringFields = new() { "m_viewName", "m_text", "m_placeName" };
 
     private static readonly Lazy<Dictionary<int, TfClass>> _schemas = new(LoadSchemas);
+    // Only for class ids outside the table, which the shipped schemas do not have.
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, List<TfField>> _chainCache = new();
+    private static ClassTable? s_classTable;
     private static readonly Lazy<int[]?[]> _ancestors = new(BuildAncestors);
 
     public static Dictionary<int, TfClass> Schemas => _schemas.Value;
@@ -594,16 +596,78 @@ internal static partial class TfBlockDeserializer
         return result;
     }
 
+    /// <summary>The shipped classes in an array indexed by class id, with a slot per class for its field list.</summary>
+    /// <remarks>Class ids are small (the 2022 table ends near 4,300), and the readers look classes up by id for every
+    /// pointer, item and block they visit. An array answers those without hashing, which matters most in the browser
+    /// runtime, where a dictionary lookup costs about three times what it costs natively.</remarks>
+    private sealed class ClassTable
+    {
+        internal readonly TfClass?[] Classes;
+        internal readonly List<TfField>?[] Chains;
+        // Whether every class id is an index of the arrays, so an id outside them names no class.
+        internal readonly bool Complete = true;
+
+        internal ClassTable(Dictionary<int, TfClass> schemas)
+        {
+            int max = -1;
+            foreach (int id in schemas.Keys)
+            {
+                if (id < 0) Complete = false;
+                else if (id > max) max = id;
+            }
+            Classes = new TfClass?[max + 1];
+            Chains = new List<TfField>?[max + 1];
+            foreach (var (id, schema) in schemas)
+                if (id >= 0) Classes[id] = schema;
+        }
+    }
+
+    private static ClassTable Table
+    {
+        get
+        {
+            var table = Volatile.Read(ref s_classTable);
+            if (table != null) return table;
+            table = new ClassTable(Schemas);
+            return Interlocked.CompareExchange(ref s_classTable, table, null) ?? table;
+        }
+    }
+
+    /// <summary>The shipped class with this id, as <see cref="Schemas"/> holds it.</summary>
+    internal static bool TryGetClass(int classId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out TfClass? schema)
+    {
+        var table = Table;
+        if ((uint)classId < (uint)table.Classes.Length)
+        {
+            schema = table.Classes[classId];
+            return schema != null;
+        }
+        if (table.Complete)
+        {
+            schema = null;
+            return false;
+        }
+        return Schemas.TryGetValue(classId, out schema);
+    }
+
+    /// <summary>Whether <see cref="Schemas"/> holds a class with this id.</summary>
+    internal static bool HasClass(int classId) => TryGetClass(classId, out _);
+
     /// <summary>Field list for a class in serialization order (root base first). Cached.</summary>
     public static List<TfField>? SerializationFields(int classId)
     {
-        if (_chainCache.TryGetValue(classId, out var cached)) return cached;
-        var schemas = Schemas;
-        if (!schemas.ContainsKey(classId)) return null;
+        var table = Table;
+        bool indexed = (uint)classId < (uint)table.Chains.Length;
+        if (indexed)
+        {
+            if (Volatile.Read(ref table.Chains[classId]) is { } cached) return cached;
+        }
+        else if (_chainCache.TryGetValue(classId, out var cached)) return cached;
+        if (!TryGetClass(classId, out _)) return null;
         Span<int> chain = stackalloc int[32];
         int? cur = classId;
         int count = 0, fieldCount = 0;
-        while (cur is int id && count < chain.Length && schemas.TryGetValue(id, out var c))
+        while (cur is int id && count < chain.Length && TryGetClass(id, out var c))
         {
             chain[count++] = id;
             fieldCount += c.Fields.Count;
@@ -613,9 +677,12 @@ internal static partial class TfBlockDeserializer
         for (int index = count - 1; index >= 0; index--)
         {
             int declaring = chain[index];
-            foreach (var field in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(schemas[declaring].Fields)) fields.Add(field with { Declaring = declaring });
+            TryGetClass(declaring, out var declared);
+            foreach (var field in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(declared!.Fields)) fields.Add(field with { Declaring = declaring });
         }
-        return _chainCache.GetOrAdd(classId, fields);
+        return indexed
+            ? Interlocked.CompareExchange(ref table.Chains[classId], fields, null) ?? fields
+            : _chainCache.GetOrAdd(classId, fields);
     }
 
     // The contiguous ElementId and flag fields at the end of Element use fixed offsets.
@@ -1621,7 +1688,7 @@ internal static partial class TfBlockDeserializer
             || (long)blockStart + 16 + dataSize > data.Length
             || BitConverter.ToUInt32(data, blockStart + 8) != dataSize
             || BitConverter.ToUInt32(data, blockStart + 12) != stairElementClassId
-            || !Schemas.TryGetValue(stairElementClassId, out TfClass? schema)
+            || !TryGetClass(stairElementClassId, out TfClass? schema)
             || schema.Name != "StairsElement"
             || schema.Base != 37)
             return false;
@@ -1674,7 +1741,7 @@ internal static partial class TfBlockDeserializer
             || (long)blockStart + 16 + dataSize > data.Length
             || BitConverter.ToUInt32(data, blockStart + 8) != dataSize
             || BitConverter.ToUInt32(data, blockStart + 12) != stairsTypeClassId
-            || !Schemas.TryGetValue(stairsTypeClassId, out TfClass? schema)
+            || !TryGetClass(stairsTypeClassId, out TfClass? schema)
             || schema.Name != "StairsType"
             || schema.Base != 106)
             return false;
@@ -1808,10 +1875,10 @@ internal static partial class TfBlockDeserializer
             || end > data.Length || BitConverter.ToUInt32(data, start + 8) != size
             || BitConverter.ToUInt16(data, start + 12) != classId
             || BitConverter.ToUInt32(data, (int)end - 4) != size
-            || !Schemas.TryGetValue(3681, out var stair) || stair.Name != "StairsElement" || stair.Base != 37
-            || !Schemas.TryGetValue(653, out var cells) || cells.Name != "CellList" || cells.Base != null
-            || !Schemas.TryGetValue(3682, out var helper) || helper.Name != "StairsElementGroupHelper" || helper.Base != 348
-            || !Schemas.TryGetValue(348, out var group) || group.Name != "GroupHelper" || group.Base != 70)
+            || !TryGetClass(3681, out var stair) || stair.Name != "StairsElement" || stair.Base != 37
+            || !TryGetClass(653, out var cells) || cells.Name != "CellList" || cells.Base != null
+            || !TryGetClass(3682, out var helper) || helper.Name != "StairsElementGroupHelper" || helper.Base != 348
+            || !TryGetClass(348, out var group) || group.Name != "GroupHelper" || group.Base != 70)
             return null;
         if (!TryExtractOwnElementClass(data, start, size, classId, out _)) return null;
         var fields = SerializationFields(3681);
@@ -1837,7 +1904,7 @@ internal static partial class TfBlockDeserializer
         int cellIndex = -1, helperIndex = -1, dataCellIndex = -1, multistoryLevel = 0;
         int[]? registeredRailings = null;
         StairComponentIds? result = null;
-        bool dataCellSchema = Schemas.TryGetValue(2536, out var dataCell) && dataCell.Name == "MultistoryStairsDataCell"
+        bool dataCellSchema = TryGetClass(2536, out var dataCell) && dataCell.Name == "MultistoryStairsDataCell"
             && SerializationFields(2536) is { Count: 3 } dataFields
             && dataFields[0] is { Declaring: 2536, Name: "m_levelIdIndexPairSet", Type: 14, Mods: 0, Ref: 90 }
             && dataFields[1] is { Declaring: 2536, Name: "m_instancesUpToLevelId", Type: 14, Mods: 0, Ref: 20 }
@@ -1924,7 +1991,7 @@ internal static partial class TfBlockDeserializer
                     ushort step = queue[index].Cls;
                     string name = step switch { 3678 => "StairsCopyGeomGStep", 3685 => "StairsElementRefGStep", _ => "CleanPairGStep" };
                     var stepFields = SerializationFields(step);
-                    if (!Schemas.TryGetValue(step, out var schema) || schema.Name != name
+                    if (!TryGetClass(step, out var schema) || schema.Name != name
                         || (step == 677 ? schema.Base != 678 : schema.Base != 96 || schema.Fields.Count != 0)
                         || !HasExactCurrentStepFields(step, stepFields)
                         || !StairGraphLayout.TryCurrentHistoryEnd(data, cursor.Pos, cursor.End, out int finish)) return result;
@@ -1969,7 +2036,7 @@ internal static partial class TfBlockDeserializer
                 || fields[6] is not { Declaring: 96, Name: "m_flags", Type: 4, Mods: 0, Ref: null }
                 || fields[7] is not { Declaring: 96, Name: "m_pElem", Type: 14, Mods: 3, Ref: null }) return false;
             if (step != 677) return true;
-            return Schemas.TryGetValue(678, out var pair) && pair.Name == "PairBaseGStep" && pair.Base == 96
+            return TryGetClass(678, out var pair) && pair.Name == "PairBaseGStep" && pair.Base == 96
                 && fields[8] is { Declaring: 678, Name: "m_otherId", Type: 14, Mods: 0, Ref: 20 }
                 && fields[9] is { Declaring: 678, Name: "m_userSet", Type: 1, Mods: 0, Ref: null }
                 && fields[10] is { Declaring: 678, Name: "m_allowUserUnjoin", Type: 1, Mods: 0, Ref: null }
@@ -2361,7 +2428,7 @@ internal static partial class TfBlockDeserializer
         bool Matches(int cls, string name, params (string Name, byte Type, byte Mods, int? Ref)[] expected)
         {
             var fields = SerializationFields(cls);
-            return Schemas.TryGetValue(cls, out var schema) && schema.Name == name
+            return TryGetClass(cls, out var schema) && schema.Name == name
                 && fields != null && fields.Count == expected.Length
                 && fields.Select((field, index) => field.Declaring == cls
                     && field.Name == expected[index].Name && field.Type == expected[index].Type
@@ -2661,7 +2728,7 @@ internal static partial class TfBlockDeserializer
             || size > int.MaxValue || (long)start + 16 + size > data.Length
             || BitConverter.ToUInt32(data, start + 8) != size
             || BitConverter.ToUInt16(data, start + 12) != classId
-            || !Schemas.TryGetValue(512, out TfClass? schema)
+            || !TryGetClass(512, out TfClass? schema)
             || schema.Name != "BasicWallType" || schema.Base != 513)
             return false;
         var fields = SerializationFields(512);
@@ -2684,7 +2751,7 @@ internal static partial class TfBlockDeserializer
             || size > int.MaxValue || (long)start + 16 + size > data.Length
             || BitConverter.ToUInt32(data, start + 8) != size
             || BitConverter.ToUInt16(data, start + 12) != classId
-            || !Schemas.TryGetValue(classId, out TfClass? schema)
+            || !TryGetClass(classId, out TfClass? schema)
             || schema.Name != "StackedWallType" || schema.Base != 513)
             return false;
         var root = ExtractParams(data, start, size, classId);
@@ -7530,8 +7597,8 @@ internal static partial class TfBlockDeserializer
         if (c.ExactFamilyCutInputs
             && f is { Declaring: 1722, Name: "m_rows", Type: 14, Mods: 80, Ref: null, Cnt: null })
         {
-            if (!Schemas.TryGetValue(1722, out var matrix) || matrix.Name != "Matrix"
-                || !Schemas.TryGetValue(1723, out var row) || row.Name != "MatrixRow"
+            if (!TryGetClass(1722, out var matrix) || matrix.Name != "Matrix"
+                || !TryGetClass(1723, out var row) || row.Name != "MatrixRow"
                 || row.Fields.Count != 1
                 || row.Fields[0] is not { Name: "m_arr", Type: 7, Mods: 80, Ref: 1721, Cnt: null }) throw Fail;
             f = f with { Ref = 1723 };
@@ -7587,24 +7654,24 @@ internal static partial class TfBlockDeserializer
             or { Declaring: 1313, Name: "m_history", Type: 14, Mods: 0, Ref: 1313, Cnt: null }
             or { Declaring: 819, Name: "m_lastUserModificationDate", Type: 14, Mods: 0, Ref: 819, Cnt: null })
         {
-            if (!Schemas.TryGetValue(1312, out var table) || table.Name != "ElemTable" || table.Base != null
+            if (!TryGetClass(1312, out var table) || table.Name != "ElemTable" || table.Base != null
                 || table.Fields.Count != 4
                 || table.Fields[0] is not { Name: "m_elemArr", Type: 14, Mods: 80, Ref: 1308, Cnt: null }
                 || table.Fields[1] is not { Name: "m_graveyardRecs", Type: 14, Mods: 80, Ref: null, Cnt: null }
                 || table.Fields[2] is not { Name: "m_pSource", Type: 14, Mods: 2, Ref: null, Cnt: null }
                 || table.Fields[3] is not { Name: "m_bExpandAllOnLoad", Type: 1, Mods: 0, Ref: null, Cnt: null }
-                || !Schemas.TryGetValue(1313, out var graveyard) || graveyard.Name != "GraveyardRec" || graveyard.Base != null
+                || !TryGetClass(1313, out var graveyard) || graveyard.Name != "GraveyardRec" || graveyard.Base != null
                 || graveyard.Fields.Count != 3
                 || graveyard.Fields[0] is not { Name: "m_id", Type: 14, Mods: 0, Ref: 20, Cnt: null }
                 || graveyard.Fields[1] is not { Name: "m_partitionId", Type: 14, Mods: 0, Ref: 1270, Cnt: null }
                 || graveyard.Fields[2] is not { Name: "m_history", Type: 14, Mods: 0, Ref: 1313, Cnt: null }
-                || !Schemas.TryGetValue(819, out var history) || history.Name != "ElementHistory" || history.Base != null
+                || !TryGetClass(819, out var history) || history.Name != "ElementHistory" || history.Base != null
                 || history.Fields.Count != 4
                 || history.Fields[0] is not { Name: "m_originalElementId", Type: 14, Mods: 0, Ref: 546, Cnt: null }
                 || history.Fields[1] is not { Name: "m_creationDate", Type: 14, Mods: 0, Ref: 504, Cnt: null }
                 || history.Fields[2] is not { Name: "m_lastModificationDate", Type: 14, Mods: 0, Ref: 504, Cnt: null }
                 || history.Fields[3] is not { Name: "m_lastUserModificationDate", Type: 14, Mods: 0, Ref: 819, Cnt: null }
-                || !Schemas.TryGetValue(504, out var date) || date.Name != "EpisodeId" || date.Base != null
+                || !TryGetClass(504, out var date) || date.Name != "EpisodeId" || date.Base != null
                 || date.Fields.Count != 1
                 || date.Fields[0] is not { Name: "m_id", Type: 4, Mods: 0, Ref: 504, Cnt: null }) throw Fail;
             f = f with { Ref = f.Declaring == 1312 ? 1313 : f.Declaring == 1313 ? 819 : 504 };
@@ -7613,18 +7680,18 @@ internal static partial class TfBlockDeserializer
         if (f.Declaring == 814 && f.Type == 14 && f.Mods == 0 && f.Cnt == null
             && f.Name is "m_compactElement" or "m_compactGRep" or "m_elemId" or "m_epKingId")
         {
-            if (depth > 40 || !Schemas.TryGetValue(814, out var content) || content.Name != "ContentElemRecPointers"
+            if (depth > 40 || !TryGetClass(814, out var content) || content.Name != "ContentElemRecPointers"
                 || content.Base != null || content.Fields.Count != 5
                 || content.Fields[0] is not { Name: "m_oElementHeader", Type: 14, Mods: 1, Ref: null, Cnt: null }
                 || content.Fields[1] is not { Name: "m_compactElement", Type: 14, Mods: 0, Ref: null, Cnt: null }
                 || content.Fields[2] is not { Name: "m_compactGRep", Type: 14, Mods: 0, Ref: 815, Cnt: null }
                 || content.Fields[3] is not { Name: "m_elemId", Type: 14, Mods: 0, Ref: 20, Cnt: null }
                 || content.Fields[4] is not { Name: "m_epKingId", Type: 14, Mods: 0, Ref: 504, Cnt: null }
-                || !Schemas.TryGetValue(815, out var compact) || compact.Name != "SerializableCompactMemoryPointer"
+                || !TryGetClass(815, out var compact) || compact.Name != "SerializableCompactMemoryPointer"
                 || compact.Base != null || compact.Fields.Count != 2
                 || compact.Fields[0] is not { Name: "m_pointerPart1", Type: 4, Mods: 0, Ref: null, Cnt: null }
                 || compact.Fields[1] is not { Name: "m_pointerPart2", Type: 4, Mods: 0, Ref: 815, Cnt: null }
-                || !Schemas.TryGetValue(504, out var episode) || episode.Name != "EpisodeId"
+                || !TryGetClass(504, out var episode) || episode.Name != "EpisodeId"
                 || episode.Base != null || episode.Fields.Count != 1
                 || episode.Fields[0] is not { Name: "m_id", Type: 4, Mods: 0, Ref: 504, Cnt: null }) throw Fail;
             int first = ReadI32(c);
@@ -7640,9 +7707,9 @@ internal static partial class TfBlockDeserializer
         // The native declaration has inline ElementAndGRep; the recovered R22 ref is missing.
         if (f is { Declaring: 1309, Name: "m_eag", Type: 14, Mods: 0, Ref: null, Cnt: null })
         {
-            if (!Schemas.TryGetValue(1309, out var pointers) || pointers.Name != "ElemRecPointers"
+            if (!TryGetClass(1309, out var pointers) || pointers.Name != "ElemRecPointers"
                 || pointers.Base != null || pointers.Fields.Count != 1
-                || !Schemas.TryGetValue(1310, out var value) || value.Name != "ElementAndGRep"
+                || !TryGetClass(1310, out var value) || value.Name != "ElementAndGRep"
                 || value.Base != null || value.Fields.Count != 3
                 || value.Fields[0] is not { Name: "m_id", Type: 14, Mods: 0, Ref: 20, Cnt: null }
                 || value.Fields[1] is not { Name: "m_pElement", Type: 14, Mods: 1, Ref: null, Cnt: null }
@@ -7657,9 +7724,9 @@ internal static partial class TfBlockDeserializer
         if (f.Declaring is 34 or 1229 && f.Name == "m_value"
             && f.Type == 14 && f.Mods == 0 && f.Ref == f.Declaring && f.Cnt == null)
         {
-            if (!Schemas.TryGetValue(f.Declaring, out var wrapper)
+            if (!TryGetClass(f.Declaring, out var wrapper)
                 || wrapper.Name != (f.Declaring == 34 ? "AddInId" : "UpdaterId")
-                || !Schemas.TryGetValue(30, out var guid) || guid.Name != "GUIDvalue" || guid.Base != null
+                || !TryGetClass(30, out var guid) || guid.Name != "GUIDvalue" || guid.Base != null
                 || guid.Fields is not { Count: 1 }
                 || guid.Fields[0] is not { Name: "m_guid", Type: 9, Mods: 0, Ref: 30, Cnt: null })
                 throw Fail;
@@ -7671,8 +7738,8 @@ internal static partial class TfBlockDeserializer
         // never mutated.
         if (f is { Declaring: 1763, Name: "second", Type: 14, Mods: 0, Ref: 1763 })
         {
-            if (!Schemas.TryGetValue(1763, out var pair) || pair.Name != "std::pair< int, FamSubInstDescriptor >"
-                || !Schemas.TryGetValue(1724, out var descriptor) || descriptor.Name != "FamSubInstDescriptor")
+            if (!TryGetClass(1763, out var pair) || pair.Name != "std::pair< int, FamSubInstDescriptor >"
+                || !TryGetClass(1724, out var descriptor) || descriptor.Name != "FamSubInstDescriptor")
                 throw Fail;
             f = f with { Ref = 1724 };
         }
@@ -7681,8 +7748,8 @@ internal static partial class TfBlockDeserializer
         // connection type is an int32 although the metadata makes it a self reference (see TryFieldOverride).
         if (f is { Declaring: 771, Name: "m_arrRefs", Type: 14, Mods: 80, Ref: null, Cnt: null })
         {
-            if (!Schemas.TryGetValue(771, out var connector) || connector.Name != "Connector"
-                || !Schemas.TryGetValue(772, out var connectorId) || connectorId.Name != "ConnectorId"
+            if (!TryGetClass(771, out var connector) || connector.Name != "Connector"
+                || !TryGetClass(772, out var connectorId) || connectorId.Name != "ConnectorId"
                 || connectorId.Fields.Count != 3
                 || connectorId.Fields[0] is not { Name: "m_id", Type: 14, Mods: 0, Ref: 20 }
                 || connectorId.Fields[1] is not { Name: "m_nIndex", Type: 4, Mods: 0 }
@@ -8230,7 +8297,7 @@ internal static partial class TfBlockDeserializer
             // following cell of mitred beams.
             case (521, "m_miterPlane") when f.Type == 14 && f.Mods == 0 && f.Ref == null && f.Cnt == null:
             {
-                if (!Schemas.TryGetValue(522, out var plane) || plane.Name != "Plane") throw Fail;
+                if (!TryGetClass(522, out var plane) || plane.Name != "Plane") throw Fail;
                 ReadInlineStruct(c, 522, queue, depth, null);
                 return true;
             }
@@ -8804,7 +8871,7 @@ internal static partial class TfBlockDeserializer
                 && f.Mods == 0x50 && f.Ref == null:
             {
                 var records = SerializationFields(739);
-                if (!Schemas.TryGetValue(739, out var recordClass)
+                if (!TryGetClass(739, out var recordClass)
                     || recordClass.Name != "SegmentIdAndRefFaceKey"
                     || records is not { Count: 3 }
                     || !HasExactSchemaField(records, 739, "m_id", 0x04, 0, null)
@@ -8902,7 +8969,7 @@ internal static partial class TfBlockDeserializer
                 {
                     if (c.Pos + 2 > c.End) throw Fail;
                     ushort tag = BitConverter.ToUInt16(c.D, c.Pos); c.Pos += 2;
-                    if (!Schemas.ContainsKey(tag)) throw Fail;
+                    if (!HasClass(tag)) throw Fail;
                     queue.Add((tag, 0xFFFFFFFF));
                 }
                 else if (hdr > 1000) throw Fail;
@@ -9514,7 +9581,7 @@ internal static partial class TfBlockDeserializer
     }
 
     private static bool HasGeomRefSchema() =>
-        Schemas.TryGetValue(140, out var geomRef) && geomRef.Name == "GeomRef" && geomRef.Fields.Count == 9
+        TryGetClass(140, out var geomRef) && geomRef.Name == "GeomRef" && geomRef.Fields.Count == 9
         && geomRef.Fields[0] is { Name: "m_intermediateTags", Type: 4, Mods: 80, Ref: null }
         && geomRef.Fields[1] is { Name: "m_oNextRef", Type: 14, Mods: 1, Ref: null }
         && geomRef.Fields[2] is { Name: "m_elemId", Type: 14, Mods: 0, Ref: 20 }
@@ -9526,66 +9593,66 @@ internal static partial class TfBlockDeserializer
         && geomRef.Fields[8] is { Name: "m_isLazyRef", Type: 1, Mods: 0 };
 
     private static bool HasStairsSupportGeomRefSchema() =>
-        Schemas.TryGetValue(3728, out var reference) && reference.Name == "StairsSupportGeomRef" && reference.Fields.Count == 5
+        TryGetClass(3728, out var reference) && reference.Name == "StairsSupportGeomRef" && reference.Fields.Count == 5
         && reference.Fields.Take(4).All(field => field is { Type: 7, Mods: 0 })
         && reference.Fields[4] is { Name: "m_geomRef", Type: 14, Mods: 0, Ref: 3728 };
 
     private static bool HasConnectorIdSchema() =>
-        Schemas.TryGetValue(772, out var id) && id.Name == "ConnectorId" && id.Fields.Count == 3
+        TryGetClass(772, out var id) && id.Name == "ConnectorId" && id.Fields.Count == 3
         && id.Fields[0] is { Name: "m_id", Type: 14, Mods: 0, Ref: 20 }
         && id.Fields[1] is { Name: "m_nIndex", Type: 4, Mods: 0 }
         && id.Fields[2] is { Name: "m_connType", Type: 4, Mods: 0 };
 
     private static bool HasCellMapSchema() =>
-        Schemas.TryGetValue(591, out var pair) && pair.Name == "std::pair< CGCellCoords, CGCellContents >" && pair.Fields.Count == 2
+        TryGetClass(591, out var pair) && pair.Name == "std::pair< CGCellCoords, CGCellContents >" && pair.Fields.Count == 2
         && pair.Fields[0] is { Name: "first", Type: 14, Mods: 0, Ref: 584 }
         && pair.Fields[1] is { Name: "second", Type: 14, Mods: 0, Ref: 591 }
-        && Schemas.TryGetValue(584, out var coords) && coords.Fields.Count == 2
+        && TryGetClass(584, out var coords) && coords.Fields.Count == 2
         && coords.Fields[0] is { Name: "m_u", Type: 4, Mods: 0 } && coords.Fields[1] is { Name: "m_v", Type: 4, Mods: 0 }
-        && Schemas.TryGetValue(583, out var contents) && contents.Name == "CGCellContents" && contents.Fields.Count == 7
+        && TryGetClass(583, out var contents) && contents.Name == "CGCellContents" && contents.Fields.Count == 7
         && contents.Fields[0] is { Name: "m_edgeTags", Type: 4, Mods: 80 }
         && contents.Fields[1] is { Name: "m_faceTag", Type: 4, Mods: 0 }
         && contents.Fields.Skip(2).All(field => field is { Type: 14, Mods: 0, Ref: 20 });
 
     private static bool HasEdgeSegMapSchema() =>
-        Schemas.TryGetValue(592, out var pair) && pair.Name == "std::pair< int, CEdgeSegSetWrapper >" && pair.Fields.Count == 2
+        TryGetClass(592, out var pair) && pair.Name == "std::pair< int, CEdgeSegSetWrapper >" && pair.Fields.Count == 2
         && pair.Fields[0] is { Name: "first", Type: 4, Mods: 0 }
         && pair.Fields[1] is { Name: "second", Type: 14, Mods: 0, Ref: 592 }
-        && Schemas.TryGetValue(582, out var wrapper) && wrapper.Name == "CEdgeSegSetWrapper" && wrapper.Fields.Count == 1
+        && TryGetClass(582, out var wrapper) && wrapper.Name == "CEdgeSegSetWrapper" && wrapper.Fields.Count == 1
         && wrapper.Fields[0] is { Name: "m_edgeSegs", Type: 14, Mods: 80, Ref: 581 }
-        && Schemas.TryGetValue(581, out var seg) && seg.Name == "CEdgeSeg" && seg.Fields.Count == 3
+        && TryGetClass(581, out var seg) && seg.Name == "CEdgeSeg" && seg.Fields.Count == 3
         && seg.Fields[0] is { Name: "m_start", Type: 7, Mods: 0 } && seg.Fields[1] is { Name: "m_end", Type: 7, Mods: 0 }
         && seg.Fields[2] is { Name: "m_edgeTag", Type: 4, Mods: 0 };
 
     private static bool HasTweakEffectedTagSetSchema() =>
-        Schemas.TryGetValue(679, out var pair) && pair.Name == "std::pair< ElementId, TweakEffectedTagSetWrapper >" && pair.Fields.Count == 2
+        TryGetClass(679, out var pair) && pair.Name == "std::pair< ElementId, TweakEffectedTagSetWrapper >" && pair.Fields.Count == 2
         && pair.Fields[0] is { Name: "first", Type: 14, Mods: 0, Ref: 20 }
         && pair.Fields[1] is { Name: "second", Type: 14, Mods: 0, Ref: null }
-        && Schemas.TryGetValue(680, out var wrapper) && wrapper.Name == "TweakEffectedTagSetWrapper" && wrapper.Fields.Count == 1
+        && TryGetClass(680, out var wrapper) && wrapper.Name == "TweakEffectedTagSetWrapper" && wrapper.Fields.Count == 1
         && wrapper.Fields[0] is { Name: "m_tags", Type: 4, Mods: 80 };
 
     private static bool HasRoomFaceOffsetSchema() =>
-        Schemas.TryGetValue(3469, out var pair) && pair.Name == "std::pair< int, RoomFaceOffsets >" && pair.Fields.Count == 2
+        TryGetClass(3469, out var pair) && pair.Name == "std::pair< int, RoomFaceOffsets >" && pair.Fields.Count == 2
         && pair.Fields[0] is { Name: "first", Type: 4, Mods: 0 }
         && pair.Fields[1] is { Name: "second", Type: 14, Mods: 0, Ref: null }
-        && Schemas.TryGetValue(3470, out var offsets) && offsets.Name == "RoomFaceOffsets" && offsets.Fields.Count == 1
+        && TryGetClass(3470, out var offsets) && offsets.Name == "RoomFaceOffsets" && offsets.Fields.Count == 1
         && offsets.Fields[0] is { Name: "m_offsets", Type: 7, Mods: 16, Cnt: 4 };
 
     private static bool HasLargestMotorPairSchema() =>
-        Schemas.TryGetValue(1289, out var pair) && pair.Fields.Count == 2
+        TryGetClass(1289, out var pair) && pair.Fields.Count == 2
         && pair.Fields[0] is { Name: "first", Type: 14, Mods: 0, Ref: 20 }
         && pair.Fields[1] is { Name: "second", Type: 14, Mods: 0, Ref: 1289 }
-        && Schemas.TryGetValue(22, out var scalar) && scalar.Fields.Count == 2
+        && TryGetClass(22, out var scalar) && scalar.Fields.Count == 2
         && scalar.Fields[0] is { Name: "first", Type: 14, Mods: 0, Ref: 20 }
         && scalar.Fields[1] is { Name: "second", Type: 7, Mods: 0 };
 
     private static bool HasElementIdPairSchema() =>
-        Schemas.TryGetValue(24, out var pair) && pair.Name == "std::pair< ElementId, ElementId >" && pair.Fields.Count == 2
+        TryGetClass(24, out var pair) && pair.Name == "std::pair< ElementId, ElementId >" && pair.Fields.Count == 2
         && pair.Fields[0] is { Name: "first", Type: 14, Mods: 0, Ref: 20 }
         && pair.Fields[1] is { Name: "second", Type: 14, Mods: 0, Ref: 24 };
 
     private static bool HasLocationLineOffsetDataSchema() =>
-        Schemas.TryGetValue(2081, out var data) && data.Name == "LocationLineOffsetData" && data.Fields.Count == 7
+        TryGetClass(2081, out var data) && data.Name == "LocationLineOffsetData" && data.Fields.Count == 7
         && data.Fields[0] is { Name: "m_pOwnerCell", Type: 14, Mods: 3 }
         && data.Fields[1] is { Name: "m_offset", Type: 14, Mods: 16 }
         && data.Fields[2] is { Name: "m_offsetType", Type: 4, Mods: 16 }
@@ -9610,7 +9677,7 @@ internal static partial class TfBlockDeserializer
         if (count > 4096 || position + 4 + 6 > c.End) return false;
         uint first = BitConverter.ToUInt32(c.D, position + 4);
         if (first == 0) return true;
-        return Schemas.ContainsKey(BitConverter.ToUInt16(c.D, position + 8));
+        return HasClass(BitConverter.ToUInt16(c.D, position + 8));
     }
 
     private static void ReadPtr(Cursor c, List<(ushort, uint)> queue)
@@ -9625,7 +9692,7 @@ internal static partial class TfBlockDeserializer
         // deferred payload in this block, but the explicit tag is still serialized.
         if (cls == 0) return;
         if (cls == 4) { ReadGInfo(c); return; }
-        if (!Schemas.ContainsKey(cls)) throw Fail;
+        if (!HasClass(cls)) throw Fail;
         queue.Add((cls, v));
         DiagNoteQueued(queue);
     }
@@ -9642,7 +9709,7 @@ internal static partial class TfBlockDeserializer
         ushort cls = BitConverter.ToUInt16(c.D, c.Pos); c.Pos += 2;
         lastPolyClass = cls;
         if (cls == 4) { ReadGInfo(c); return v; }
-        if (!Schemas.ContainsKey(cls)) throw Fail;
+        if (!HasClass(cls)) throw Fail;
         queue.Add((cls, v));
         DiagNoteQueued(queue);
         return v;

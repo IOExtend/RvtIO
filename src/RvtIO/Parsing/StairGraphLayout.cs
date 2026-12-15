@@ -122,7 +122,7 @@ internal static class StairGraphLayout
             Need(2); ushort cls = BitConverter.ToUInt16(bytes, pos); pos += 2;
             if (cls != 0)
             {
-                if (!RvtIO.Parsing.TfBlockDeserializer.Schemas.ContainsKey(cls))
+                if (!RvtIO.Parsing.TfBlockDeserializer.HasClass(cls))
                     throw new InvalidDataException("Unsupported stair layout pointer tag");
                 pointers.Add((cls, handle));
             }
