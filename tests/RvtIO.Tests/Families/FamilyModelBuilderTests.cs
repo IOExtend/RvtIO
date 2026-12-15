@@ -762,6 +762,33 @@ public class FamilyModelBuilderTests
         Assert.Equal((anchoredStart, anchoredEnd), (start, end));
     }
 
+    [Fact]
+    public void WideElementIdsKeepTheCentrePlaneAsTheOldest()
+    {
+        var leaf = Unanchored();
+        var ids = new Parsing.ElementIdMap([]);
+        // Allocate descending keys for the sketch lines, then the three planes in source order.
+        var keys = new[] { 41, 42, 43, 44, 1, 2, 3 }.ToDictionary(id => id, id => ids.Key((long)int.MaxValue + id));
+        int Key(int id) => keys.GetValueOrDefault(id, id);
+        var form = Assert.Single(leaf.Extrusions);
+        var wide = leaf with
+        {
+            SourceIds = keys.Values.ToDictionary(key => key, ids.SourceId),
+            Planes = [.. leaf.Planes.Select(p => p with { ElementId = Key(p.ElementId) })],
+            Dimensions = [.. leaf.Dimensions.Select(d => d with
+            {
+                References = [.. d.References.Select(r => r with { ElementId = Key(r.ElementId) })],
+            })],
+            Lines = [.. leaf.Lines.Select(l => l with { Id = Key(l.Id) })],
+            Joints = [.. leaf.Joints.Select(j => j with { LineId = Key(j.LineId), OtherLineId = Key(j.OtherLineId) })],
+            Extrusions = [form with { ProfileCurves = form.ProfileCurves.ToDictionary(p => p.Key,
+                p => p.Value with { LineId = Key(p.Value.LineId) }) }],
+            Referrers = [.. leaf.Referrers.Select(r => r with { RecordId = Key(r.RecordId), TargetId = Key(r.TargetId) })],
+        };
+
+        Assert.Equal(Shape(leaf, 4).Corners, Shape(wide, 4).Corners);
+    }
+
     // The oldest element is a line of a sketch that holds no form (a model line), aligned with the right side: it holds the
     // group in Revit as well, so a wider type moves the centre and the left side and leaves the line and the right side.
     [Fact]

@@ -2781,7 +2781,8 @@ internal static class FamilyModelBuilder
                 if (group.Any(node => _nodes[node].Anchored)) continue;
                 var elements = group.SelectMany(node => _nodes[node].Elements).ToList();
                 if (elements.Count == 0) continue;
-                int oldest = elements.Min();
+                // Wide IDs get descending local keys, not creation order.
+                int oldest = elements.MinBy(key => records.SourceIds.GetValueOrDefault(key, (long)key));
                 bool holds = _planes.TryGetValue(oldest, out var plane) && (plane.Origin.Length == 0
                     || FamilyRules.IsCentreReferenceName(plane.ReferenceName) || plane.DefinesOrigin);
                 if (!holds && group.Any(hostFaces.Contains)) continue;

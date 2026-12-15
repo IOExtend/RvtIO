@@ -290,6 +290,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null, IReadOnlySet<int>? UndrawnForms = null,
     IReadOnlySet<int>? Imports = null, IReadOnlyList<FamilySweepRecord>? Sweeps = null)
 {
+    /// <summary>Source IDs of elements whose local keys do not preserve their identity.</summary>
+    public IReadOnlyDictionary<int, long> SourceIds { get; init; } = new Dictionary<int, long>();
+
     /// <summary>The elements of the family by the numbers its table gives them, which the symbols of a family it is loaded into
     /// name them by (<see cref="FamilySymbolRecord.PlaneNumbers"/>).</summary>
     public IReadOnlyDictionary<long, int> Numbered { get; init; } = new Dictionary<long, int>();
