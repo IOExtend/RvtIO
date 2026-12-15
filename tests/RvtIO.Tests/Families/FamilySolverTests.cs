@@ -157,12 +157,12 @@ public class FamilySolverTests
     // An arc about the anchored point (0, 0) of the radius the type gives (2), whose end (3, 4) is cut by a line that the
     // height the type gives holds: the end lies where the line meets the circle, (0.8, 0.6) as saved. 5 and 6 are the anchored
     // ends of the extrusion; 7 is a point that a relation places from the end, half a foot further along U.
-    private static FamilyModel ArcModel(double storedU = 0.8, double? angle = null, bool height = true,
+    private static FamilyModel ArcModel(double storedU = 0.8, double? angle = null, bool height = true, double storedV = 0.6,
         params FamilyEquation[] more)
     {
         FamilyVariable[] variables =
         [
-            new(0, true), new(0, true), new(1, false), new(storedU, false), new(0.6, false), new(0, true), new(0.1, true),
+            new(0, true), new(0, true), new(1, false), new(storedU, false), new(storedV, false), new(0, true), new(0.1, true),
             new(storedU + 0.5, false),
         ];
         FamilyEquation[] equations =
@@ -243,6 +243,63 @@ public class FamilySolverTests
 
         Assert.Null(FamilySolver.Solve(model, ArcValues(1)).Refusal);
         Assert.Equal(new RvtFamilyRefusal("inconsistent", "30"), FamilySolver.Solve(model, ArcValues(1.3)).Refusal);
+    }
+
+    // An end that only a slanted line holds (u + v = 1.4, which the end saved at (0.8, 0.6) is on).
+    private static FamilyModel SlantedModel(double storedU, double storedV) =>
+        ArcModel(storedU, height: false, storedV: storedV, more: Constant(1.4, 14, (3, 1), (4, 1)));
+
+    [Fact]
+    public void AnEndThatOnlyASlantedLineHoldsIsWhereTheLineMeetsTheCircle()
+    {
+        double far = (2.8 + Math.Sqrt(5.68)) / 4; // u + v = 1.4 and u² + v² = 1.3²: (far, 1.4 - far) and (1.4 - far, far)
+
+        var saved = FamilySolver.Solve(SlantedModel(0.8, 0.6), ArcValues(1));
+        var wider = FamilySolver.Solve(SlantedModel(0.8, 0.6), ArcValues(1.3));
+        var other = FamilySolver.Solve(SlantedModel(0.6, 0.8), ArcValues(1.3)); // saved at the other meeting
+
+        Assert.Null(saved.Refusal);
+        Assert.Equal(0.8, saved.Positions![3], 1e-12);
+        Assert.Equal(0.6, saved.Positions[4], 1e-12);
+        Assert.Null(wider.Refusal);
+        Assert.Equal(far, wider.Positions![3], 1e-12);
+        Assert.Equal(1.4 - far, wider.Positions[4], 1e-12);
+        Assert.Equal(far + 0.5, wider.Positions[7], 1e-12); // what the end places follows it
+        Assert.Null(other.Refusal);
+        Assert.Equal(1.4 - far, other.Positions![3], 1e-12);
+        Assert.Equal(far, other.Positions[4], 1e-12);
+    }
+
+    // The side is the one the end is on from the centre, as for an end a line cuts: the centre (variable 0) moves with the type,
+    // and the line (u + v - centre = 1.4) with it, so the end stays at (0.8, 0.6) from the centre.
+    [Fact]
+    public void AnEndOnASlantedLineKeepsTheSideItHasFromAMovedCentre()
+    {
+        const long shift = 103;
+        var model = SlantedModel(0.8, 0.6);
+        model = model with
+        {
+            Variables = [new(0, false), .. model.Variables.Skip(1)],
+            Equations = [.. model.Equations.Where(equation => equation.SourceElementId != 14), new([new(0, 1)], shift, 1, 0, 15),
+                Constant(1.4, 14, (3, 1), (4, 1), (0, -1))],
+        };
+
+        var moved = FamilySolver.Solve(model, new Dictionary<long, double> { [Radius] = 1, [shift] = 0.3 });
+
+        Assert.Null(moved.Refusal);
+        Assert.Equal(1.1, moved.Positions![3], 1e-12); // not (0.9, 0.8), the meeting that is nearer the end in the plane
+        Assert.Equal(0.6, moved.Positions[4], 1e-12);
+    }
+
+    [Fact]
+    public void AnEndOnASlantedLineThatMissesTheCircleOrIsNearerNeitherMeetingIsRefused()
+    {
+        Assert.Equal(new RvtFamilyRefusal("inconsistent", "30"), FamilySolver.Solve(SlantedModel(0.8, 0.6), ArcValues(0.5)).Refusal);
+        // Saved midway between the two meetings, the end has no side of the line to go to.
+        Assert.Equal(new RvtFamilyRefusal("underdetermined", "30"), FamilySolver.Solve(SlantedModel(0.7, 0.7), ArcValues(1.3)).Refusal);
+        // Asked only what the relations determine, the line that misses the circle still places the end.
+        Assert.NotEqual("underdetermined",
+            FamilySolver.Solve(SlantedModel(0.8, 0.6), ArcValues(0.5), structureOnly: true).Refusal?.Code);
     }
 
     [Fact]

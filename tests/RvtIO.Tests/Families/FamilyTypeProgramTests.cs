@@ -302,6 +302,37 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", ""], held);
     }
 
+    // The same plate with the end only a slanted line holds (u + v = 1.4), which the circle meets twice: on the side of the line the
+    // saved end is on, the third type with a circle that does not reach the line, the fourth with the end saved between the meetings.
+    [SkippableFact]
+    public void AnEndOnASlantedLineIsPlacedAsInCSharp()
+    {
+        FamilyModel Plate(double storedU, double storedV) => new(
+            [new(0, true), new(0, true), new(1, false), new(storedU, false), new(storedV, false), new(0, true), new(0.1, true),
+                new(storedU + 0.5, false)],
+            [new([new(2, 1)], Radius, 1, 0, 70), new([new(3, 1), new(4, 1)], null, 1, 1.4, 71), new([new(7, 1), new(3, -1)], null, 1, 0.5, 72)],
+            [new FamilyExtrusion(50, [[new(0, 1, -1), new(7, 1, -1), new(3, 4, -1)]], 2, 5, 6, new Dictionary<FamilyFaceKey, int>(),
+                null, null)])
+        { ArcEnds = [new(3, 4, 0, 1, 2, null, 60)] };
+
+        var near = AssertSame(Prepared(Plate(0.8, 0.6)), [(Radius, 1)], [(Radius, 1.3)], [(Radius, 0.5)]);
+        var other = AssertSame(Prepared(Plate(0.6, 0.8)), [(Radius, 1.3)]);
+        var midway = AssertSame(Prepared(Plate(0.7, 0.7)), [(Radius, 1.3)]);
+        // The centre moves with the second parameter and the line with it: the end keeps the side it has from the centre.
+        var plate = Plate(0.8, 0.6);
+        var moved = AssertSame(Prepared(plate with
+        {
+            Variables = [new(0, false), .. plate.Variables.Skip(1)],
+            Equations = [.. plate.Equations.Where(equation => equation.SourceElementId != 71), new([new(0, 1)], Height, 1, 0, 73),
+                new([new(3, 1), new(4, 1), new(0, -1)], null, 1, 1.4, 71)],
+        }), [(Radius, 1), (Height, 0)], [(Radius, 1), (Height, 0.3)]);
+
+        Assert.Equal(["", "", "inconsistent"], near);
+        Assert.Equal([""], other);
+        Assert.Equal(["underdetermined"], midway);
+        Assert.Equal(["", ""], moved);
+    }
+
     // Arcs of no whole quarters, whose ends lie where lines meet their circles: a plate cut by them, and a turn of a profile with one.
     [SkippableFact]
     public void ArcsOfAnyTurnAreComputedAsInCSharp()

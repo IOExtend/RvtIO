@@ -152,8 +152,64 @@
     const valueOf = (variable) => (model.anchored[variable] ? model.stored[variable] : pivots.get(variable).right);
     const place = (variable, value) => hold(reduce({ coefficients: new Map([[variable, fraction(1n, 1n)]]), right: value }));
     const arcEnds = model.arcEnds ?? [];
+    // The line the relations hold an end of an arc on, when they leave its two coordinates one variable t to move with:
+    // u = u0 + u1*t and v = v0 + v1*t. A variable no relation places is its own t.
+    const lineOf = (u, v) => {
+      let free = null;
+      const along = (variable) => {
+        let own = variable;
+        let constant = 0;
+        let slope = 1;
+        const row = pivots.get(variable);
+        if (row !== undefined) {
+          const rest = [...row.coefficients].filter(([key]) => key !== variable);
+          if (rest.length !== 1) return null;
+          own = rest[0][0];
+          constant = row.right;
+          slope = -numberOf(rest[0][1]);
+        }
+        if (free !== null && free !== own) return null;
+        free = own;
+        return { constant, slope };
+      };
+      const alongU = along(u);
+      if (alongU === null) return null;
+      const alongV = along(v);
+      if (alongV === null) return null;
+      return { free, u0: alongU.constant, u1: alongU.slope, v0: alongV.constant, v1: alongV.slope };
+    };
+    // An end that only a line holds is where the line meets its circle: the meeting nearest to where the end was from the centre
+    // as saved (as for an end a line cuts), which has no side to go to when both are as near.
+    const placeOnLine = (line, u, v, centreU, centreV, radiusOf, source) => {
+      const radius = valueOf(radiusOf);
+      const du = line.u0 - valueOf(centreU);
+      const dv = line.v0 - valueOf(centreV);
+      const a = line.u1 * line.u1 + line.v1 * line.v1;
+      const b = line.u1 * du + line.v1 * dv;
+      const c = du * du + dv * dv - radius * radius;
+      // False for a value that is not a number too: the line misses the circle.
+      if (!(Math.abs(du * line.v1 - dv * line.u1) / Math.sqrt(a) <= radius + TOLERANCE)) {
+        return refusalOfIds('inconsistent', [source]);
+      }
+      const root = Math.sqrt(Math.max(0, b * b - a * c));
+      const first = (-b - root) / a;
+      const second = (-b + root) / a;
+      const savedU = model.stored[u] - model.stored[centreU];
+      const savedV = model.stored[v] - model.stored[centreV];
+      const away = (t) => {
+        const fromU = du + line.u1 * t - savedU;
+        const fromV = dv + line.v1 * t - savedV;
+        return Math.sqrt(fromU * fromU + fromV * fromV);
+      };
+      const near = away(first);
+      const far = away(second);
+      // root is the half chord times the length of the direction of the line (a is its square).
+      if (Math.abs(near - far) <= TOLERANCE && root / Math.sqrt(a) > TOLERANCE) return refusalOfIds('underdetermined', [source]);
+      place(line.free, near <= far ? first : second);
+      return null;
+    };
     // Places the ends of arcs whose circle is known and that the relations leave free on one coordinate, or on both when the
-    // sketch holds them at their angle, as long as that places more: what an end places follows it. When the relations leave
+    // sketch holds them at their angle, or on a slanted line (lineOf), as long as that places more: what an end places follows it. When the relations leave
     // the radius of an arc free, and place both its ends, one of them held at its angle, the circle is the one through them
     // that has that direction at the held end: from the centre c = held - r*(cos, sin) and |other - c| = r, so that
     // r = -|d|^2 / (2*d*(cos, sin)) for d = other - held. It is looked for only once the weak relations have held what they
@@ -180,7 +236,15 @@
           if (!determined(centreU) || !determined(centreV) || !determined(radiusOf)) continue;
           const knowsU = determined(u);
           const knowsV = determined(v);
-          if ((knowsU && knowsV) || (angle === null && !knowsU && !knowsV)) continue;
+          if (knowsU && knowsV) continue;
+          if (angle === null && !knowsU && !knowsV) {
+            const line = lineOf(u, v);
+            if (line === null) continue;
+            const miss = placeOnLine(line, u, v, centreU, centreV, radiusOf, source);
+            if (miss !== null) return miss;
+            placed = true;
+            continue;
+          }
           const radius = valueOf(radiusOf);
           if (angle !== null) {
             if (!knowsU) place(u, valueOf(centreU) + radius * Math.cos(angle));

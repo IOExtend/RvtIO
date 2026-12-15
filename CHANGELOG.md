@@ -6,6 +6,15 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- The types of a family with an arc whose end only a slanted line holds (the sketch holds neither end at an angle, and the
+  relations leave the end one variable to move with) can now be computed when the radius changes: the end is where that line
+  meets the circle, the meeting nearer to the end as saved. A line that misses the circle is refused (`inconsistent`), and so is
+  an end saved as far from one meeting as from the other (`underdetermined`). Before, such an end kept its saved offset from the
+  centre, which contradicted a new radius and refused the type. The page computes the same. The points of types of one
+  such family were compared with types exported from Revit 2022 and agree to 0.001 mm.
+
 ### Changed
 
 - The shipped schema classes are looked up by their class ID in an array instead of a hash table, and the field chain of

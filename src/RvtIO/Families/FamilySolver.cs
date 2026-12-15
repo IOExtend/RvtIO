@@ -8,8 +8,8 @@ namespace RvtIO.Families;
 /// a power of two, so which variables the relations determine is found exactly: the coefficients are eliminated as
 /// fractions, and the right sides go through the same operations in double. A weak relation holds only what the others leave free; weak ones that disagree are a
 /// contradiction. A variable the relations leave free keeps its stored value. The end of an arc that lies on its circle where
-/// the relations leave it a coordinate (<see cref="FamilyArcEnd"/>) takes it from the circle once its centre and radius are
-/// known, and the relations go on from there.
+/// the relations leave it a coordinate, or a line to move along (<see cref="FamilyArcEnd"/>), takes it from the circle once its
+/// centre and radius are known, and the relations go on from there.
 /// </summary>
 internal static class FamilySolver
 {
@@ -67,8 +67,55 @@ internal static class FamilySolver
             row.Add(variable, new Fraction(1));
             Hold(Reduce(row));
         }
+        // The line the relations hold an end of an arc on, when they leave its two coordinates one variable t to move with:
+        // u = u0 + u1·t and v = v0 + v1·t. A variable no relation places is its own t.
+        (int Free, double U0, double U1, double V0, double V1)? LineOf(FamilyArcEnd end)
+        {
+            int? free = null;
+            bool Along(int variable, out double constant, out double slope)
+            {
+                int own = variable;
+                (constant, slope) = (0, 1);
+                if (pivots.TryGetValue(variable, out var row))
+                {
+                    var rest = row.Coefficients.Where(term => term.Key != variable).ToList();
+                    if (rest.Count != 1) return false;
+                    (own, constant, slope) = (rest[0].Key, row.Right, -rest[0].Value.Value);
+                }
+                if (free is int other && other != own) return false;
+                free = own;
+                return true;
+            }
+            return Along(end.U, out double u0, out double u1) && Along(end.V, out double v0, out double v1) && free is int t
+                ? (t, u0, u1, v0, v1) : null;
+        }
+        // An end that only a line holds is where the line meets its circle: the meeting nearest to where the end was from the
+        // centre as saved (as for an end a line cuts), which has no side to go to when both are as near.
+        FamilySolution? PlaceOnLine(FamilyArcEnd end, (int Free, double U0, double U1, double V0, double V1) line)
+        {
+            double radius = Value(end.Radius), du = line.U0 - Value(end.CenterU), dv = line.V0 - Value(end.CenterV);
+            double a = line.U1 * line.U1 + line.V1 * line.V1, b = line.U1 * du + line.V1 * dv, c = du * du + dv * dv - radius * radius;
+            // False for a value that is not a number too: the line misses the circle.
+            if (!(Math.Abs(du * line.V1 - dv * line.U1) / Math.Sqrt(a) <= radius + Tolerance) && !structureOnly)
+                return Refused("inconsistent", [end.SourceElementId]);
+            double root = Math.Sqrt(Math.Max(0, b * b - a * c));
+            double first = (-b - root) / a, second = (-b + root) / a;
+            double savedU = model.Variables[end.U].Stored - model.Variables[end.CenterU].Stored;
+            double savedV = model.Variables[end.V].Stored - model.Variables[end.CenterV].Stored;
+            double Away(double t)
+            {
+                double fromU = du + line.U1 * t - savedU, fromV = dv + line.V1 * t - savedV;
+                return Math.Sqrt(fromU * fromU + fromV * fromV);
+            }
+            double near = Away(first), far = Away(second);
+            // root is the half chord times the length of the direction of the line (a is its square).
+            if (Math.Abs(near - far) <= Tolerance && root / Math.Sqrt(a) > Tolerance && !structureOnly)
+                return Refused("underdetermined", [end.SourceElementId]);
+            Place(line.Free, near <= far ? first : second);
+            return null;
+        }
         // Places the ends of arcs whose circle is known and that the relations leave free on one coordinate, or on both when the
-        // sketch holds them at their angle, as long as that places more: what an end places follows it. When the relations leave
+        // sketch holds them at their angle, or on a slanted line (LineOf), as long as that places more: what an end places follows it. When the relations leave
         // the radius of an arc free, and place both its ends, one of them held at its angle, the circle is the one through them
         // that has that direction at the held end: from the centre c = held − r·(cos, sin) and |other − c| = r, so that
         // r = −|d|² / (2·d·(cos, sin)) for d = other − held. It is looked for only once the weak relations have held what they
@@ -98,7 +145,14 @@ internal static class FamilySolver
                     }
                     if (!Determined(end.CenterU) || !Determined(end.CenterV) || !Determined(end.Radius)) continue;
                     var (knowsU, knowsV) = (Determined(end.U), Determined(end.V));
-                    if (knowsU && knowsV || end.Angle == null && !knowsU && !knowsV) continue;
+                    if (knowsU && knowsV) continue;
+                    if (end.Angle == null && !knowsU && !knowsV)
+                    {
+                        if (LineOf(end) is not { } line) continue;
+                        if (PlaceOnLine(end, line) is { } miss) return miss;
+                        placed = true;
+                        continue;
+                    }
                     double radius = Value(end.Radius);
                     if (end.Angle is double angle)
                     {
