@@ -501,7 +501,7 @@ public class FramedElementTypesTests
             IReadOnlyDictionary<ulong, int>? typePartitions = null, bool recoverUnanchoredTypes = false, bool anchored = false)
         {
             var ids = new ElementIdMap(_ids.Select(id => new ElemTableLayout.Row(id, id, 0, 0, 0)).ToArray());
-            var state = new ParsingState { ElementIds = ids, ElemTable = _ids.ToDictionary(id => (uint)ids.Key(id), _ => 0u) };
+            var state = new ParsingState { ElementIds = ids, ElemTable = new(_ids.ToDictionary(id => (uint)ids.Key(id), _ => 0u)) };
             if (wasRouted) state.IncrementRoutedPartitions = new Dictionary<ulong, int> { [(uint)element.Id] = 1 };
             if (stairOwner is int stair) state.ElemRecOwningElementIds = new Dictionary<uint, int> { [(uint)element.Id] = stair };
             if (anchored) state.NativeParamsFromRootClass.Add((uint)element.Id);

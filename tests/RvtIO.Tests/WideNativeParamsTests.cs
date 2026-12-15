@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using System.Text;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -306,7 +307,7 @@ public class StoredPhasesTests
     {
         var info = new RevitFileInfo();
         info.Elements.Add(e);
-        ElementBuilder.ApplyStoredPhases(info, new Dictionary<uint, ushort> { [86961] = ProjectPhaseClass, [5] = 100 }, order);
+        ElementBuilder.ApplyStoredPhases(info, new FastMap<uint, ushort> { [86961] = ProjectPhaseClass, [5] = 100 }, order);
     }
 
     [Fact]

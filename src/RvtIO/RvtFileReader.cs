@@ -272,7 +272,7 @@ public partial class RvtFileReader
             // Without the measures at the other detail levels nothing but the placements reads a block again.
             UndrawnFaces = _options.UndrawnFacesOnDemand ? new() { LeaveBlocks = !_options.DetailLevelQuantities } : null,
             CollectBlockClassInventory = false,
-            ElemTable = elemTable,
+            ElemTable = new(elemTable),
             ElementIds = ids,
             ElemWorksets = elemWorksets,
             AllKnownIds = new HashSet<uint>(elemTable.Keys),
@@ -1291,7 +1291,7 @@ public partial class RvtFileReader
         var state = new ParsingState
         {
             SeparateFacesWithDistinctOpenings = _options.SeparateFacesWithDistinctOpenings,
-            ElemTable = elemTable,
+            ElemTable = new(elemTable),
             ElementIds = ids,
             ElemWorksets = elemWorksets,
             AllKnownIds = new HashSet<uint>(elemTable.Keys),
@@ -1449,7 +1449,7 @@ public partial class RvtFileReader
         var walks = new Dictionary<uint, List<(WideBlockWalker.Walk Walk, int Class, int? Partition)>>();
         var gridBlocks = new Dictionary<uint, (byte[] Data, int Offset, int Size)>();
         var drivers = new Dictionary<uint, List<CurveDriverData>>();
-        var wallShim = new Dictionary<uint, ElementRecord>();
+        var wallShim = new FastMap<uint, ElementRecord>();
         uint Key(long sourceId) => ids == null ? (uint)sourceId : (uint)ids.Key(sourceId);
         long SourceId(uint key) => ids == null ? key : ids.SourceId((int)key);
         var index = WideElementRecords.BuildIndexWithPartitions(partitionStreams, schema,

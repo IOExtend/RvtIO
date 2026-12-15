@@ -172,7 +172,7 @@ public class ElementBuilderWallTypeNameTests
         {
             [(uint)type.Id] = (1, "Unvalidated replacement"),
         };
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)instance.Id] = WallNativeParams(type.Id),
         };
@@ -230,7 +230,7 @@ public class ElementBuilderWallTypeNameTests
             [(uint)serializedType.Id] = (1, "Serialized wall type"),
             [(uint)postProcessedType.Id] = (1, "Wrong inferred wall type"),
         };
-        var nativeParams = new Dictionary<uint, TfBlockDeserializer.NativeParams>
+        var nativeParams = new FastMap<uint, TfBlockDeserializer.NativeParams>
         {
             [(uint)instance.Id] = WallNativeParams(serializedType.Id),
         };

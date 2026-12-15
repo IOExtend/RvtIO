@@ -144,7 +144,7 @@ public class DerivedInstanceParamsTests
         var onPlane = new Element { Id = 23, SerializedHostId = 30, NativeMasterSymbolId = 4 };
         var info = new RevitFileInfo { Elements = [family, hostedFamily, symbol, hostedSymbol, floor, wall, onFloor, inWall, panel, onPlane] };
 
-        ElementBuilder.ApplyHostIdParam(info, new Dictionary<uint, ushort> { [30] = 3607 });
+        ElementBuilder.ApplyHostIdParam(info, new FastMap<uint, ushort> { [30] = 3607 });
 
         Assert.Equal(-1, Value(onFloor, -1002108));
         Assert.Equal(11, Value(inWall, -1002108));
@@ -267,13 +267,13 @@ public class DerivedInstanceParamsTests
         var onFloor = Instance(33, 22);
         var info = new RevitFileInfo { Elements = [level, surface, subregion, floor, free, onSurface, onSubregion, onFloor] };
 
-        ElementBuilder.ApplyHostLabels(info, names, new Dictionary<uint, ushort> { [20] = 3595, [21] = 3595 });
+        ElementBuilder.ApplyHostLabels(info, names, new FastMap<uint, ushort> { [20] = 3595, [21] = 3595 });
 
         Assert.Equal("Уровень : L1", Value(free, -1001363));
         var floorOnLevel = new Element { Id = 34 };
         floorOnLevel.Parameters.Add(P(-1001352, StorageType.ElementId, 10));
         floorOnLevel.Parameters.Add(P(-1001363, StorageType.String, "legacy"));
-        ElementBuilder.ApplyHostLabels(new RevitFileInfo { Elements = [level, floorOnLevel] }, names, new Dictionary<uint, ushort>());
+        ElementBuilder.ApplyHostLabels(new RevitFileInfo { Elements = [level, floorOnLevel] }, names, new FastMap<uint, ushort>());
         Assert.Null(Value(floorOnLevel, -1001363)); // not a family instance: no Host
         Assert.Equal("Поверхность", Value(onSurface, -1001363));
         Assert.Equal("Область поверхности", Value(onSubregion, -1001363));
@@ -347,7 +347,7 @@ public class DerivedInstanceParamsTests
         var inWall = Instance(52, 41, 41); // hosted for real: Host Id names the host, no Host text
         var info = new RevitFileInfo { Elements = [floorType, floor, loadableType, sink, panelType, panel, namedPanel, unnamedPanel, onFloor, onSink, onPanel, onNamedPanel, onUnnamedPanel, inWall] };
 
-        ElementBuilder.ApplyHostLabels(info, names, new Dictionary<uint, ushort>());
+        ElementBuilder.ApplyHostLabels(info, names, new FastMap<uint, ushort>());
 
         Assert.Equal("Floor : Generic 150mm", Value(onFloor, -1001363));
         Assert.Equal("Sink : Steel", Value(onSink, -1001363));
@@ -409,8 +409,8 @@ public class DerivedInstanceParamsTests
     private static TfBlockDeserializer.UnitOptions LengthUnits(string unit, double accuracy, byte suppressTrailingZeros = 0) =>
         new([new("autodesk.spec.aec:length-1.0.0", "", unit, accuracy, 0, 0, 0, suppressTrailingZeros, 0, 0, 0)], 1, 0, 1, 1);
 
-    private static readonly Dictionary<uint, ushort> NoClasses = new();
-    private static readonly Dictionary<uint, ushort> GridClasses = new() { [9] = 2108, [374] = 632 };
+    private static readonly FastMap<uint, ushort> NoClasses = new();
+    private static readonly FastMap<uint, ushort> GridClasses = new() { [9] = 2108, [374] = 632 };
 
     private static Element Grid(int id, string name, double x1, double y1, double x2, double y2) =>
         new() { Id = id, CategoryId = -2000220, Name = name, Location = new LocationCurve { CurveType = "Line", StartPoint = [x1, y1, 0], EndPoint = [x2, y2, 0] } };
@@ -622,7 +622,7 @@ public class DerivedInstanceParamsTests
         var inWall = new Element { Id = 51, NativeMasterSymbolId = 5, SerializedHostId = 41, CategoryId = -2000023 };
         inWall.Parameters.Add(P(-1002108, StorageType.ElementId, 41));
 
-        ElementBuilder.ApplyHostLabels(new RevitFileInfo { Elements = [wallType, wall, onFace, inWall] }, names, new Dictionary<uint, ushort>());
+        ElementBuilder.ApplyHostLabels(new RevitFileInfo { Elements = [wallType, wall, onFace, inWall] }, names, new FastMap<uint, ushort>());
 
         Assert.Equal("Basic Wall : Generic - 200mm", Value(onFace, -1001363));
         Assert.Null(Value(inWall, -1001363));
@@ -649,7 +649,7 @@ public class DerivedInstanceParamsTests
         var onLevelPlane = Instance(51, 61);
 
         ElementBuilder.ApplyHostLabels(new RevitFileInfo { Elements = [floorType, floor, level, faceOfFloor, planeOfLevel, onFloorFace, onLevelPlane] },
-            names, new Dictionary<uint, ushort> { [60] = 3607, [61] = 3607 });
+            names, new FastMap<uint, ushort> { [60] = 3607, [61] = 3607 });
 
         Assert.Equal("Floor : Concrete 220", Value(onFloorFace, -1001363));
         Assert.Null(Value(onLevelPlane, -1001363));
@@ -703,7 +703,7 @@ public class DerivedInstanceParamsTests
         };
         var uncertified = new Element { Id = 5, CategoryId = -2001330, NativeMasterSymbolId = 5, LevelSolidCounts = [1, 1, 1], LevelShells = new SolidQuantities.Shell?[3] };
         var door = new Element { Id = 6, CategoryId = -2000023, NativeMasterSymbolId = 5, LevelSolidCounts = [1, 1, 1], LevelShells = shells };
-        var classes = new Dictionary<uint, ushort> { [1] = 1794, [2] = 1794, [3] = 1829, [4] = 1794, [5] = 1794, [6] = 1794 };
+        var classes = new FastMap<uint, ushort> { [1] = 1794, [2] = 1794, [3] = 1829, [4] = 1794, [5] = 1794, [6] = 1794 };
 
         ElementBuilder.ApplyInstanceQuantities(new RevitFileInfo { Elements = [column, fixture, symbol, coped, uncertified, door] }, classes);
 
@@ -729,7 +729,7 @@ public class DerivedInstanceParamsTests
 
         var archCol = new Element { Id = 10, CategoryId = -2000100, NativeMasterSymbolId = 5, LevelSolidCounts = [0, 1, 1], LevelShells = shells };
         var plumbing = new Element { Id = 11, CategoryId = -2001040, NativeMasterSymbolId = 5, LevelSolidCounts = [0, 1, 1], LevelShells = shells };
-        var classes = new Dictionary<uint, ushort> { [10] = 1794, [11] = 1794 };
+        var classes = new FastMap<uint, ushort> { [10] = 1794, [11] = 1794 };
 
         ElementBuilder.ApplyInstanceQuantities(new RevitFileInfo { Elements = [archCol, plumbing] }, classes);
 

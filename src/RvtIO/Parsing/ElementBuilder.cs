@@ -131,7 +131,7 @@ internal static partial class ElementBuilder
             if (held > faces.Count) return;
         }
         foreach (uint root in roots) Keep(root, state.GrepBlocks, source.Blocks);
-        static void Keep(uint owner, Dictionary<uint, GRepData> decoded, System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> kept)
+        static void Keep(uint owner, FastMap<uint, GRepData> decoded, System.Collections.Concurrent.ConcurrentDictionary<uint, GRepData> kept)
         {
             if (!decoded.TryGetValue(owner, out var block) || !kept.TryAdd(owner, block)) return;
             foreach (var instance in block.Instances)
@@ -1990,7 +1990,7 @@ internal static partial class ElementBuilder
     /// HOST_ID_PARAM of a family instance from the stored InsertableInst.m_hostId: curtain cells
     /// and mullions report their curtain host, beams their beam system or truss.
     /// </summary>
-    internal static void ApplyHostIdParam(RevitFileInfo info, IReadOnlyDictionary<uint, ushort>? classByElement,
+    internal static void ApplyHostIdParam(RevitFileInfo info, FastMap<uint, ushort>? classByElement,
         IReadOnlyDictionary<int, Element>? byId = null)
     {
         byId ??= IndexElements(info.Elements);
@@ -2099,7 +2099,7 @@ internal static partial class ElementBuilder
     /// topography surface/subregion.
     /// </summary>
     internal static void ApplyHostLabels(RevitFileInfo info, Lookup.RevitSystemFamilyNames? names,
-        IReadOnlyDictionary<uint, ushort>? classByElement, IReadOnlyDictionary<int, Element>? byId = null)
+        FastMap<uint, ushort>? classByElement, IReadOnlyDictionary<int, Element>? byId = null)
     {
         if (names == null) return;
         foreach (var group in info.Elements)
@@ -2502,7 +2502,7 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>Runs after categories are final.</summary>
-    internal static void PruneNativeFieldTableOutsideDomains(RevitFileInfo info, IReadOnlyDictionary<uint, ushort>? classByElement)
+    internal static void PruneNativeFieldTableOutsideDomains(RevitFileInfo info, FastMap<uint, ushort>? classByElement)
     {
         if (classByElement == null) return;
         var byParameter = new Dictionary<int, (int First, int Last, int Matching)>();
@@ -2724,7 +2724,7 @@ internal static partial class ElementBuilder
     /// "Detail Line" (CURVE_IS_DETAIL) of a curve element is 1 exactly when the curve is owned by a
     /// view (Element.m_ownerDBViewId set).
     /// </summary>
-    internal static void ApplyDetailCurveFlag(RevitFileInfo info, IReadOnlyDictionary<uint, ushort>? classByElement)
+    internal static void ApplyDetailCurveFlag(RevitFileInfo info, FastMap<uint, ushort>? classByElement)
     {
         if (classByElement == null) return;
         foreach (var e in info.Elements)
@@ -2752,7 +2752,7 @@ internal static partial class ElementBuilder
     /// Phase Created / Phase Demolished are the stored phase ids whenever they name a ProjectPhase
     /// element, including id 0 (phases of older files keep low ids such as 0 and 2).
     /// </summary>
-    internal static void ApplyStoredPhases(RevitFileInfo info, IReadOnlyDictionary<uint, ushort>? classByElement,
+    internal static void ApplyStoredPhases(RevitFileInfo info, FastMap<uint, ushort>? classByElement,
         IReadOnlyCollection<int>? projectPhaseOrder = null)
     {
         if (classByElement == null) return;
@@ -3814,7 +3814,7 @@ internal static partial class ElementBuilder
     /// <summary>The MEP hidden-line settings of the document, from its one MEPHiddenLineSettingsElem record (class
     /// 2391). Null when there is no such record or more than one, or when a field is missing or out of range.</summary>
     internal static RevitFileInfo.MepHiddenLineSettings? MepHiddenLineSettings(
-        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams)
+        FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams)
     {
         var records = nativeParams.Where(entry => entry.Value.Fields.GetValueOrDefault("m_id") == (int)entry.Key
                 && entry.Value.Fields.ContainsKey("2391:m_drawHiddenLine"))
@@ -4501,8 +4501,8 @@ internal static partial class ElementBuilder
     /// </summary>
     internal static void ApplySerializedCeilingTypeLinks(
         IReadOnlyList<Element> elements,
-        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams,
-        IReadOnlyDictionary<uint, ushort> classIds,
+        FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams,
+        FastMap<uint, ushort> classIds,
         IReadOnlyDictionary<int, Element>? uniqueElementsById = null)
     {
         uniqueElementsById ??= BuildUniqueElementIndex(elements);
@@ -4536,7 +4536,7 @@ internal static partial class ElementBuilder
     /// <summary>Carry one exact serialized host hop onto materialized occurrences.</summary>
     internal static void ApplySerializedHostParentIds(
         IReadOnlyList<Element> elements,
-        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams)
+        FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams)
     {
         foreach (Element element in elements)
         {
@@ -4569,8 +4569,8 @@ internal static partial class ElementBuilder
     /// </summary>
     internal static void ApplySerializedRailingData(
         IReadOnlyList<Element> elements,
-        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams,
-        IReadOnlyDictionary<uint, ushort> classIds)
+        FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams,
+        FastMap<uint, ushort> classIds)
     {
         foreach (Element element in elements)
         {
@@ -5267,7 +5267,7 @@ internal static partial class ElementBuilder
         IReadOnlyList<Element> elements,
         IReadOnlyDictionary<int, Element> elementsById,
         IReadOnlyDictionary<uint, (int BlockCount, string? TerminalName)> source,
-        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams)
+        FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams)
     {
         const int WallsCategoryId = -2000011;
         var validatedTypeNames = new Dictionary<int, string>();
@@ -5307,7 +5307,7 @@ internal static partial class ElementBuilder
         IReadOnlyList<Element> elements,
         IReadOnlyDictionary<int, Element> elementsById,
         IReadOnlyDictionary<uint, (int BlockCount, string? TerminalName)> source,
-        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams,
+        FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams,
         ParsingState? hostState = null)
     {
         const int FloorsCategoryId = -2000032;
@@ -5370,7 +5370,7 @@ internal static partial class ElementBuilder
     internal static void ApplyValidatedMemberTypeNames(
         IReadOnlyList<Element> elements,
         IReadOnlyDictionary<int, Element> elementsById,
-        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams,
+        FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams,
         IReadOnlyDictionary<uint, string> elementNameTable,
         IReadOnlyDictionary<uint, string> nativeElementNames)
     {
@@ -5464,8 +5464,8 @@ internal static partial class ElementBuilder
     internal static void ApplyValidatedCeilingTypeReferenceNames(
         IReadOnlyList<Element> elements,
         IReadOnlyDictionary<uint, (int BlockCount, string? TerminalName)> source,
-        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams,
-        IReadOnlyDictionary<uint, ushort> classIds,
+        FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams,
+        FastMap<uint, ushort> classIds,
         IReadOnlyDictionary<int, Element>? uniqueElementsById = null)
     {
         const int CeilingsCategoryId = -2000038;
@@ -5532,7 +5532,7 @@ internal static partial class ElementBuilder
     internal static void ApplyValidatedWindowTypeReferenceNames(
         IReadOnlyList<Element> elements,
         IReadOnlyDictionary<int, Element> elementsById,
-        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams,
+        FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams,
         IReadOnlyDictionary<uint, string> elementNameTable)
     {
         const int WindowsCategoryId = -2000014;
@@ -5606,7 +5606,7 @@ internal static partial class ElementBuilder
     internal static void ApplyValidatedProxyTypeReferenceNames(
         IReadOnlyList<Element> elements,
         IReadOnlyDictionary<int, Element> elementsById,
-        IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams,
+        FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams,
         IReadOnlyDictionary<uint, string> elementNameTable)
     {
         foreach (Element element in elements)

@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Model;
 
 namespace RvtIO.Parsing;
@@ -6,7 +7,7 @@ internal static partial class ElementBuilder
 {
     // shortcut: curved axes retain the geometry fallback until their own symbol curve metrics are decoded.
     internal static void ApplyMullionSymbolLength(
-        IReadOnlyList<Element> elements, IReadOnlyDictionary<uint, TfBlockDeserializer.NativeParams> nativeParams)
+        IReadOnlyList<Element> elements, FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams)
     {
         foreach (var element in elements)
         {

@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using Xunit;
@@ -352,7 +353,7 @@ public class DeferredTailGraphicsFieldTests
     private static void Prune(Element element, ushort rootClass)
     {
         var info = new RevitFileInfo { Elements = { element } };
-        ElementBuilder.PruneNativeFieldTableOutsideDomains(info, new Dictionary<uint, ushort> { [10] = rootClass });
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(info, new FastMap<uint, ushort> { [10] = rootClass });
     }
 
     /// <summary>Root = GeomStepList: m_nonBRepGList queues the object under test and the cell; the other five lists

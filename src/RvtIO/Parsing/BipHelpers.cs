@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Lookup;
 using RvtIO.Model;
 
@@ -5,10 +6,16 @@ namespace RvtIO.Parsing;
 
 internal static class BipHelpers
 {
-    private static readonly Dictionary<int, (Parameter.DefinitionData Definition, bool IsReadOnly, StorageType Storage)> Definitions =
-        BipNames.Lookup.ToDictionary(pair => pair.Key,
-            pair => (new Parameter.DefinitionData(pair.Key, pair.Value, pair.Value),
-                IsBipReadOnly(pair.Value), BipStorageType(pair.Value)));
+    private static readonly FastMap<int, (Parameter.DefinitionData Definition, bool IsReadOnly, StorageType Storage)> Definitions =
+        BuildDefinitions();
+
+    private static FastMap<int, (Parameter.DefinitionData Definition, bool IsReadOnly, StorageType Storage)> BuildDefinitions()
+    {
+        var definitions = new FastMap<int, (Parameter.DefinitionData Definition, bool IsReadOnly, StorageType Storage)>(BipNames.Lookup.Count);
+        foreach (var (id, name) in BipNames.Lookup)
+            definitions.Add(id, (new Parameter.DefinitionData(id, name, name), IsBipReadOnly(name), BipStorageType(name)));
+        return definitions;
+    }
 
     internal static Parameter MakeBipParam<T>(int bipId, string? bipName, StorageType? storageType, T value, bool hasNoRevitValue = false) =>
         MakeBipParam(bipId, bipName, storageType, Parameter.BoxParsedValue(value), hasNoRevitValue);

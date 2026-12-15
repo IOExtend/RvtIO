@@ -151,7 +151,7 @@ internal static class SolidQuantities
     /// <summary>Numbers the points of a shell, one number per position within <see cref="VertexTolerance"/>.</summary>
     private sealed class VertexIndex
     {
-        private readonly Dictionary<(long, long, long), List<(double[] Point, int Id)>> _cells = new(LongTripleComparer.Instance);
+        private readonly FastMap<LongTriple, List<(double[] Point, int Id)>> _cells = new();
         private int _count;
 
         public int Id(double[] point)
@@ -160,12 +160,13 @@ internal static class SolidQuantities
             for (long dx = -1; dx <= 1; dx++)
                 for (long dy = -1; dy <= 1; dy++)
                     for (long dz = -1; dz <= 1; dz++)
-                        if (_cells.TryGetValue((cx + dx, cy + dy, cz + dz), out var known))
+                        if (_cells.TryGetValue(new LongTriple(cx + dx, cy + dy, cz + dz), out var known))
                             foreach (var (other, id) in known)
                                 if (Math.Abs(other[0] - point[0]) <= VertexTolerance && Math.Abs(other[1] - point[1]) <= VertexTolerance
                                     && Math.Abs(other[2] - point[2]) <= VertexTolerance)
                                     return id;
-            if (!_cells.TryGetValue((cx, cy, cz), out var cell)) _cells[(cx, cy, cz)] = cell = new();
+            ref var cell = ref _cells.GetValueRefOrAddDefault(new LongTriple(cx, cy, cz), out _);
+            cell ??= new();
             cell.Add((point, _count));
             return _count++;
         }

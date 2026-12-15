@@ -11,7 +11,7 @@ public class NativeFieldDomainTests
     private static Parameter P(int id, StorageType storage, object value) => BipHelpers.MakeBipParam(id, id.ToString(), storage, value);
     private static object? Value(Element e, int id) => e.Parameters.FirstOrDefault(p => p.Id == id)?.Value;
 
-    private static Dictionary<uint, ushort> Classes(params (uint Id, ushort Class)[] items) => items.ToDictionary(i => i.Id, i => i.Class);
+    private static FastMap<uint, ushort> Classes(params (uint Id, ushort Class)[] items) => new(items.ToDictionary(i => i.Id, i => i.Class));
 
     [Theory]
     [InlineData(false)]
