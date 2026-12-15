@@ -6,6 +6,8 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
 ### Added
 
 - `rvtio swap-shared-parameters` and `RvtWriter.SwapSharedParameters` replace the GUID, name and description of shared
