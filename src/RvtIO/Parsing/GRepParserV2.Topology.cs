@@ -12,7 +12,7 @@ internal static partial class GRepParserV2
     /// topology the Revit face mesher needs: surface, loops in file order, and per coedge the
     /// Edge handle, side.
     /// </summary>
-    private static void DumpTopology(Cur c, Dictionary<uint, SurfaceRec> surfaces, IEnumerable<uint> bodyFaces,
+    private static void DumpTopology(Cur c, FastMap<uint, SurfaceRec> surfaces, IEnumerable<uint> bodyFaces,
         Dictionary<uint, List<int>> loopsByFace, string path)
     {
         var edges = EdgesByHandle(c);

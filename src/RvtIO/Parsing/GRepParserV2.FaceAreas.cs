@@ -1,10 +1,11 @@
+using RvtIO.Internal;
 using RvtIO.Geometry.Meshing;
 
 namespace RvtIO.Parsing;
 
 internal static partial class GRepParserV2
 {
-    private static double? MeasureFilledFaces(Cur c, Dictionary<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace)
+    private static double? MeasureFilledFaces(Cur c, FastMap<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace)
     {
         var edges = EdgesByHandle(c);
         double area = 0;
@@ -25,8 +26,8 @@ internal static partial class GRepParserV2
     /// quadrature of <see cref="FaceArea"/> over the coedges of its loops in file order, with the Edge points as the file stores them.
     /// A planar Face of straight Edges has no entry: the quadrature of a line is its exact value, the polygon area. A Face with an open loop or
     /// an Edge that is not known on both sides has none either.</summary>
-    private static Dictionary<uint, double> ComputeFaceAreas(Cur c, Dictionary<uint, SurfaceRec> surfaces, IEnumerable<uint> faces,
-        Dictionary<uint, List<int>> loopsByFace, Dictionary<uint, EdgeRec?> edges)
+    private static Dictionary<uint, double> ComputeFaceAreas(Cur c, FastMap<uint, SurfaceRec> surfaces, IEnumerable<uint> faces,
+        Dictionary<uint, List<int>> loopsByFace, FastMap<uint, EdgeRec?> edges)
     {
         var result = new Dictionary<uint, double>();
         var facesWithCurvedEdges = new HashSet<uint>();
@@ -53,7 +54,7 @@ internal static partial class GRepParserV2
     }
 
     private static List<FaceArea.Coedge>? SurfaceCoedges(Cur c, uint face, List<int> indices,
-        Dictionary<uint, EdgeRec?> edges, bool rawOnly = false, bool closeEndPole = false)
+        FastMap<uint, EdgeRec?> edges, bool rawOnly = false, bool closeEndPole = false)
     {
         var coedges = new List<FaceArea.Coedge>();
         foreach (int index in indices)

@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -94,6 +95,16 @@ internal static class StringScanner
     public static void ScanChunk(byte[] d, KnownIdSet elemSet, Dictionary<uint, List<string>> elemStrings,
         bool namesAndCaptionsOnly = false)
     {
+        var found = new FastMap<uint, List<string>>(elemStrings);
+        ScanChunk(d, elemSet, found, namesAndCaptionsOnly);
+        // a list already in elemStrings was grown in place; the new owners follow in the order they were found
+        foreach (var (eid, strings) in found) elemStrings.TryAdd(eid, strings);
+    }
+
+    /// <summary>Scan a chunk for element name strings near element IDs.</summary>
+    internal static void ScanChunk(byte[] d, KnownIdSet elemSet, FastMap<uint, List<string>> elemStrings,
+        bool namesAndCaptionsOnly = false)
+    {
         // Each string is found once in a linear pass and attributed to the known ids at i in (j-600, j+100],
         // the positions whose window [i-100, i+600) contains the string at j. Scanning a window per id would
         // revalidate the same bytes many times, because id arrays pack known ids back to back.
@@ -101,7 +112,7 @@ internal static class StringScanner
         // In little-endian uint32, sLen in [3, 100] always has bytes [j+1..j+3] == 0x00, 0x00, 0x00.
         if (d.Length < 10) return;
 
-        var seenPerEid = new Dictionary<uint, HashSet<string>>();
+        var seenPerEid = new FastMap<uint, HashSet<string>>();
         var nearbyIds = new Queue<(int Offset, uint Id)>();
         int lastIdOffset = -1;
         Span<char> text = stackalloc char[100];
@@ -174,11 +185,11 @@ internal static class StringScanner
     // Kept apart from ScanChunk: enumerating the queue needs a try/finally, and in the browser AOT build
     // a method with one runs without inlining, which would slow the per-byte loop above.
     private static void AttributeString(string s, bool firstOnly, Queue<(int Offset, uint Id)> nearbyIds,
-        Dictionary<uint, List<string>> elemStrings, Dictionary<uint, HashSet<string>> seenPerEid)
+        FastMap<uint, List<string>> elemStrings, FastMap<uint, HashSet<string>> seenPerEid)
     {
         foreach (var (_, eid) in nearbyIds)
         {
-            ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(elemStrings, eid, out bool exists);
+            ref var list = ref elemStrings.GetValueRefOrAddDefault(eid, out bool exists);
             if (!exists)
             {
                 list = new List<string>(4) { s };
