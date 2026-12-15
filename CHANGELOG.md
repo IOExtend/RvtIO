@@ -42,6 +42,9 @@ API between minor releases.
   `Interlocked.CompareExchange` instead of `LazyInitializer`. What is read is unchanged.
 - The faces the geometry reader drops as repeats are matched by a key that holds their quantized corners, and those of
   their openings, as numbers, instead of by a Base64 string built for each face. The same faces are merged as before.
+- The passes at the end of a read look up a parameter by its id with a scan of the element's parameter list, and walk
+  elements and parameters as spans, instead of with LINQ and list enumerators. A lookup still gives the first parameter
+  with the id, so what is read is unchanged.
 
 ## [0.9.0] - 2026-12-15
 

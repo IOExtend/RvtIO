@@ -216,7 +216,7 @@ internal static class ViewPhaseVisibility
     // The reader fills a view without a stored value with a default; only the view's own value counts.
     private static int? Stored(Element? view, BuiltInParameter parameter) =>
         view?.NativeStoredParameterIds?.Contains((int)parameter) == true
-            ? view.Parameters.FirstOrDefault(p => p.Id == (int)parameter)?.Value as int?
+            ? view.ParameterById((int)parameter)?.Value as int?
             : null;
 }
 
