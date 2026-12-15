@@ -56,7 +56,8 @@ public partial class RvtFileReader
         private readonly record struct Block(byte[] Data, int Start, uint Size, ushort Class, uint Owner, bool Root);
         private readonly record struct Update(TfBlockDeserializer.NativeParams? Values, GridDatumData? Grid,
             bool Root, bool MergeDrive = false, Model.GridPlaneData? Level = null,
-            (double[] Offsets, int[] LevelIds)? PlanRange = null, (double[] Offsets, int[] LevelIds)? ScannedPlanRange = null);
+            (double[] Offsets, int[] LevelIds)? PlanRange = null, (double[] Offsets, int[] LevelIds)? ScannedPlanRange = null,
+            HostData? Host = null);
 
         // A plan view's block: its PlanViewRange2 is read from the block when the block is decoded, or found by its shape.
         private static bool IsPlanViewBlock(ushort cls) => cls == 1005 || TfBlockDeserializer.IsSubclassOf(cls, 1005);
@@ -172,6 +173,13 @@ public partial class RvtFileReader
                         var (data, offset, size, cls, owner, _) = block;
                         RecordSystemTypeRoot(state, data, offset, size, cls, owner, updates[i].Values);
                         RecordSystemOccurrenceTypeId(state, data, offset, size, cls, owner, updates[i].Values);
+                        if (TfBlockDeserializer.IsSubclassOf(cls, 363))
+                        {
+                            var host = updates[i].Host;
+                            RecordWallJoinedToTop(state, data, offset, size, cls, owner, host);
+                            RecordWallEndJoins(state, data, offset, size, cls, owner, host);
+                            RecordHostCuts(state, data, offset, size, cls, owner, host);
+                        }
                     }
                     Apply(block.Owner, updates[i]);
                 }
@@ -390,13 +398,22 @@ public partial class RvtFileReader
                     while (reader.HasRemaining)
                     {
                         int index = reader.ReadInt32();
-                        bool dimension = queue != null && index >= DimensionRow;
-                        if (dimension) index &= ~DimensionRow;
+                        bool dimension = queue != null && index >= 0 && (index & DimensionRow) != 0;
+                        bool host = queue != null && index >= 0 && (index & HostRow) != 0;
+                        if (dimension || host) index &= ~(DimensionRow | HostRow);
                         if ((uint)(index < 0 ? ~index : index) >= (uint)blocks.Count)
                             throw new InvalidDataException("Invalid parameter block index.");
                         if (index < 0)
                         {
                             fallback.Add(~index);
+                            continue;
+                        }
+                        if (host)
+                        {
+                            ushort cls = blocks[index].Class;
+                            if (dimension || !TfBlockDeserializer.IsSubclassOf(cls, 363) || updates[index].Host != null)
+                                throw new InvalidDataException("Invalid host row.");
+                            updates[index] = updates[index] with { Host = ReadHost(ref reader, cls, strings) };
                             continue;
                         }
                         bool root = reader.ReadBoolean();
@@ -417,7 +434,7 @@ public partial class RvtFileReader
                             // dictionary insertion or construction of a shared layout.
                             throw new InvalidDataException("Invalid parameter fields.", error);
                         }
-                        updates[index] = new Update(values, null, root, mergeDrive);
+                        updates[index] = new Update(values, null, root, mergeDrive, Host: updates[index].Host);
                     }
                 }
             }

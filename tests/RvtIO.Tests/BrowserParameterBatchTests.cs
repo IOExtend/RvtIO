@@ -15,7 +15,7 @@ public class BrowserParameterBatchTests
     {
         var state = new ParsingState();
         var scalar = new ParsingState();
-        using var queue = new Queue(mode);
+        using var queue = new Queue(mode, hostRows: true);
         var batches = new RvtFileReader.TfNativeBlocks(state, new TfStreamWalker.SegmentSources(), queue);
         void Add(byte[] block, uint? walkerOwner = null)
         {
@@ -61,6 +61,81 @@ public class BrowserParameterBatchTests
         Assert.Null(state.SystemOccurrenceTypeIds[725949].TypeId);
         Assert.Null(state.MepTypeNames[553634].Name);
         Assert.True(queue.Sent > 1);
+        Assert.Equal(queue.Accepted, queue.Collected);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(4, false)]
+    [InlineData(0, true)]
+    [InlineData(4, true)]
+    public void HostRowsKeepCuttersSeparateFromTheOptionalStepSequence(int count, bool damagedPair)
+    {
+        var (block, size) = TfBlockDeserializerGridTests.CreateCachedHostCutOutBlock(count);
+        if (damagedPair)
+        {
+            size -= 16;
+            BitConverter.GetBytes(size).CopyTo(block, 8);
+            BitConverter.GetBytes(size).CopyTo(block, 12 + (int)size);
+        }
+        var state = new ParsingState();
+        using var queue = new Queue("ok", hostRows: true);
+        var batches = new RvtFileReader.TfNativeBlocks(state, new TfStreamWalker.SegmentSources(), queue);
+        batches.Add(block, 0, size, 363, 42, true);
+        Array.Clear(block);
+        batches.Flush();
+
+        Assert.True(queue.WroteValues);
+        Assert.Equal(Enumerable.Range(2001, count).Select(id => (uint)id), state.HostCuttingElementIds[42]);
+        if (damagedPair) Assert.False(state.HostCutOutSteps.ContainsKey(42));
+        else
+        {
+            var steps = state.HostCutOutSteps[42];
+            Assert.Equal(count + 1, steps.Count);
+            Assert.False(steps[^1].Cutout);
+            Assert.Equal(2005, steps[^1].ElementId);
+        }
+    }
+
+    [Theory]
+    [InlineData("ok")]
+    [InlineData("short-host")]
+    [InlineData("host-count")]
+    [InlineData("submit")]
+    [InlineData("truncated")]
+    public void WallAttachmentsFollowTheWholeBatchAndCountSkippedRoots(string mode)
+    {
+        var state = new ParsingState();
+        using var queue = new Queue(mode, hostRows: true, editWall: true);
+        var batches = new RvtFileReader.TfNativeBlocks(state, new TfStreamWalker.SegmentSources(), queue);
+        void Add(byte[] block, uint owner)
+        {
+            batches.Add(block, 0, BitConverter.ToUInt32(block, 8), BitConverter.ToUInt16(block, 12), owner, true);
+            Array.Clear(block);
+        }
+
+        const uint id = 506386;
+        Add(Block(1200, 1), 1200);
+        Add(Convert.FromBase64String(WallTopAttachmentTests.TopAttachedWall), id);
+        batches.Flush();
+        var top = state.WallJoinedToTop[id];
+        Assert.Equal(1, top.BlockCount);
+        Assert.Equal(mode != "ok", top.JoinedToTop);
+        if (mode == "ok") Assert.Null(top.Targets);
+        else Assert.Equal(new[] { 243274 }, top.Targets);
+        Assert.Empty(state.WallEndJoins[id].Joins!);
+
+        Add(Convert.FromBase64String(WallTopAttachmentTests.TopAttachedWall), id);
+        Add(Convert.FromBase64String(WallTopAttachmentTests.TopAttachedWall), id + 1);
+        batches.Flush();
+        Assert.Equal(2, state.WallJoinedToTop[id].BlockCount);
+        Assert.Null(state.WallJoinedToTop[id].Targets);
+        Assert.Null(state.WallJoinedToTop[id].JoinedToTop);
+        Assert.Equal(2, state.WallEndJoins[id].BlockCount);
+        Assert.Null(state.WallEndJoins[id].Joins);
+        Assert.Null(state.WallJoinedToTop[id + 1].JoinedToTop);
+        Assert.Null(state.WallEndJoins[id + 1].Joins);
+        Assert.Equal(1, state.WallEndJoinFailures["owner"]);
         Assert.Equal(queue.Accepted, queue.Collected);
     }
 
@@ -309,7 +384,7 @@ public class BrowserParameterBatchTests
         return stream.ToArray();
     }
 
-    private sealed class Queue(string mode, int fieldCount = 0) : BrowserSourceGeometry.IQueue
+    private sealed class Queue(string mode, int fieldCount = 0, bool hostRows = false, bool editWall = false) : BrowserSourceGeometry.IQueue
     {
         private readonly Dictionary<int, byte[]> pending = [];
         public int Capacity => 2;
@@ -333,8 +408,19 @@ public class BrowserParameterBatchTests
             // The second shard contains one cell. Change only the worker's copy of
             // its flag. The valid reply should win, a short row must use the original.
             if (ticket == 1 && mode is ("alternate" or "short-row")) packet[^5] = 0;
+            if (editWall && ticket == 0)
+            {
+                // Change only the worker's wall. A damaged sibling reply must
+                // invalidate this result and re-read the retained original.
+                const int start = 11 + 11; // owner group and block headers
+                Assert.Equal(506386u, BitConverter.ToUInt32(packet, start));
+                BitConverter.TryWriteBytes(packet.AsSpan(start + WallTopAttachmentTests.JoinToRoofBaseOrTopOffset), 0);
+            }
             var body = RvtFileReader.DecodeQueuedBrowserParameters(packet);
-            Assert.Equal(RvtFileReader.DecodeBrowserParameterBatch(packet), body);
+            if (!hostRows) Assert.Equal(RvtFileReader.DecodeBrowserParameterBatch(packet), body);
+            if (editWall && ticket == 0 && mode == "short-host") body = body[..7];
+            if (editWall && ticket == 0 && mode == "host-count")
+                BitConverter.TryWriteBytes(body.AsSpan(4), int.MaxValue);
             pending.Remove(ticket);
             if (mode == "replay") return [];
             if (mode == "fields" || ticket == 1 && mode is ("duplicate" or "string-length"))

@@ -520,7 +520,7 @@ public class TfBlockDeserializerGridTests
         writer.Write(0u); // m_bIsTrueBooleanArr
     }
 
-    private static (byte[] Block, uint DataSize) CreateCachedHostCutOutBlock(
+    internal static (byte[] Block, uint DataSize) CreateCachedHostCutOutBlock(
         int wallCutoutCount = 4, uint coincidentCurveCount = 0,
         uint coincidentOwner = 2)
     {

@@ -27,6 +27,10 @@ public partial class RvtFileReader
 
     // Non-negative packet indices fit in TfNativeBlocks.Capacity. Negative indices replay the owner.
     private const int DimensionRow = 1 << 30;
+    private const int HostRow = 1 << 29;
+
+    internal sealed record HostData(List<uint>? Cutters, List<(ushort ClassId, int ElementId, bool Cutout)>? Steps,
+        bool? JoinedToTop, int[]? Targets, List<WallEndJoin>? Joins, string? JoinFailure);
 
     private static byte[] DecodeBrowserParameterBatch(byte[] input, bool queued)
     {
@@ -49,6 +53,13 @@ public partial class RvtFileReader
                 int start = checked((int)source.Position);
                 source.Seek(checked((int)size + 16), SeekOrigin.Current);
                 if (source.Position > source.Length) throw new InvalidDataException("Incomplete parameter block.");
+                // Host topology belongs to the block, even when parameter precedence
+                // keeps a different root or the parameter list is empty.
+                if (queued && IsSubclassOf(cls, 363))
+                {
+                    writer.Write(index | HostRow);
+                    WriteHost(writer, input, start, size, cls, strings);
+                }
                 bool mergeDrive = hasNative && root && hasRoot && r22View && IsSubclassOf(cls, 1794);
                 if (hasNative && (!root || hasRoot) && !mergeDrive) continue;
                 var values = ExtractParams(input, start, size, cls);
@@ -66,6 +77,86 @@ public partial class RvtFileReader
             }
         }
         return output.ToArray();
+    }
+
+    // Keep the two cutter results separate. A valid ID list can survive a broken
+    // trailing pair, and an empty list is authoritative for a host with no openings.
+    private static void WriteHost(BinaryWriter writer, byte[] data, int start, uint size, ushort cls,
+        Dictionary<string, int>? strings)
+    {
+        var ids = ExtractCuttingElementIdsAndSteps(data, start, size, cls, out var steps)
+            ?? ExtractCuttingElementIds(data, start, size, cls);
+        writer.Write(ids?.Count ?? -1);
+        if (ids != null)
+            foreach (uint id in ids) writer.Write(id);
+        writer.Write(steps?.Count ?? -1);
+        if (steps != null)
+            foreach (var step in steps)
+            {
+                writer.Write((int)step.ClassId);
+                writer.Write(step.ElementId);
+            }
+        if (cls is not (3524 or 361)) return;
+        var top = ExtractWallJoinedToTop(data, start, size, cls, out _, out var targets);
+        writer.Write((byte)(top == null ? 0 : top.Value ? 2 : 1));
+        writer.Write(targets?.Length ?? -1);
+        if (targets != null)
+            foreach (int id in targets) writer.Write(id);
+        var joins = ExtractWallEndJoins(data, start, size, cls, out var failure);
+        writer.Write(joins?.Count ?? -1);
+        if (joins == null) WriteBrowserString(writer, failure ?? "", strings);
+        else
+            foreach (var join in joins)
+            {
+                writer.Write(join.End);
+                writer.Write(join.ElementId);
+                writer.Write(join.JoinedEnd);
+                writer.Write(join.JoinType);
+            }
+    }
+
+    private static HostData ReadHost(ref ParameterArchiveReader reader, ushort cls, List<string>? strings)
+    {
+        int count = ReadCount(ref reader, 4, optional: true);
+        List<uint>? ids = count < 0 ? null : new(count);
+        for (int i = 0; i < count; i++)
+        {
+            int id = reader.ReadInt32();
+            if (id <= 0) throw new InvalidDataException("Invalid host cutter.");
+            ids!.Add((uint)id);
+        }
+        count = ReadCount(ref reader, 8, optional: true);
+        if (count >= 0 && ids == null) throw new InvalidDataException("Missing host cutters.");
+        List<(ushort, int, bool)>? steps = count < 0 ? null : new(count);
+        for (int i = 0; i < count; i++)
+        {
+            int kind = reader.ReadInt32();
+            bool cutout = IsSubclassOf(kind, 1793);
+            if ((uint)kind > ushort.MaxValue || (!cutout && !IsSubclassOf(kind, 678)))
+                throw new InvalidDataException("Invalid host step.");
+            steps!.Add(((ushort)kind, reader.ReadInt32(), cutout));
+        }
+        if (cls is not (3524 or 361)) return new(ids, steps, null, null, null, null);
+        bool? top = reader.ReadByte() switch
+        {
+            0 => null, 1 => false, 2 => true,
+            _ => throw new InvalidDataException("Invalid wall attachment."),
+        };
+        count = ReadCount(ref reader, 4, optional: true);
+        if (count >= 0 && top != true) throw new InvalidDataException("Unexpected wall targets.");
+        int[]? targets = count < 0 ? null : new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            int id = reader.ReadInt32();
+            if (id <= 0) throw new InvalidDataException("Invalid wall target.");
+            targets![i] = id;
+        }
+        count = ReadCount(ref reader, 16, optional: true);
+        List<WallEndJoin>? joins = count < 0 ? null : new(count);
+        for (int i = 0; i < count; i++)
+            joins!.Add(new(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32()));
+        string? failure = joins == null ? ReadBrowserString(ref reader, strings) : null;
+        return new(ids, steps, top, targets, joins, failure is "" ? null : failure);
     }
 
     // Only the source queue understands dimension rows. The public decoder keeps

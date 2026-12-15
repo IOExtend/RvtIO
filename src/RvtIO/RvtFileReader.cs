@@ -3420,29 +3420,58 @@ public partial class RvtFileReader
             : (1, name);
     }
 
+    private static void RecordHostCuts(ParsingState state, byte[] data, int start, uint size,
+        ushort cls, uint owner, HostData? host = null)
+    {
+        if (!state.HostCuttingElementIds.ContainsKey(owner))
+        {
+            List<(ushort ClassId, int ElementId, bool Cutout)>? steps;
+            List<uint>? ids;
+            if (host != null) (ids, steps) = (host.Cutters, host.Steps);
+            else ids = TfBlockDeserializer.ExtractCuttingElementIdsAndSteps(data, start, size, cls, out steps)
+                ?? TfBlockDeserializer.ExtractCuttingElementIds(data, start, size, cls);
+            if (ids != null)
+            {
+                state.HostCuttingElementIds[owner] = ids;
+                if (steps != null) state.HostCutOutSteps[owner] = steps;
+            }
+        }
+        // A later root can still supply the layout when the first one supplied only IDs.
+        if (!state.HostCutOutSteps.ContainsKey(owner)
+            && TfBlockDeserializer.ExtractCutOutStepsWithLayoutSearch(data, start, size, cls) is { } searchedSteps)
+        {
+            state.HostCutOutSteps[owner] = searchedSteps;
+            state.HostCutOutStepsFromLayoutSearch.Add(owner);
+        }
+    }
+
     internal static void RecordWallJoinedToTop(
-        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner, HostData? host = null)
     {
         if (classId is not (3524 or 361)) return;
         int[]? targets = null;
-        bool? joinedToTop = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
-                ? TfBlockDeserializer.ExtractWallJoinedToTop(data, start, size, classId, out _, out targets)
-                : null;
+        bool? joinedToTop = null;
+        if (start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner)
+        {
+            if (host != null) (joinedToTop, targets) = (host.JoinedToTop, host.Targets);
+            else joinedToTop = TfBlockDeserializer.ExtractWallJoinedToTop(data, start, size, classId, out _, out targets);
+        }
         state.WallJoinedToTop[owner] = state.WallJoinedToTop.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null, null)
             : (1, joinedToTop, targets);
     }
 
     internal static void RecordWallEndJoins(
-        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+        ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner, HostData? host = null)
     {
         if (classId is not (3524 or 361)) return;
         string? failure = "owner";
-        var joins = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
-                ? TfBlockDeserializer.ExtractWallEndJoins(data, start, size, classId, out failure)
-                : null;
+        List<TfBlockDeserializer.WallEndJoin>? joins = null;
+        if (start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner)
+        {
+            if (host != null) (joins, failure) = (host.Joins, host.JoinFailure);
+            else joins = TfBlockDeserializer.ExtractWallEndJoins(data, start, size, classId, out failure);
+        }
         if (joins == null && failure != null)
             state.WallEndJoinFailures[failure] = state.WallEndJoinFailures.GetValueOrDefault(failure) + 1;
         state.WallEndJoins[owner] = state.WallEndJoins.TryGetValue(owner, out var old)
@@ -4118,9 +4147,12 @@ public partial class RvtFileReader
             if (parameterQueue == null) RecordSystemTypeRoot(state, seg, bs, ds, cls, eid);
             RecordHostTypeCompoundStructure(state, seg, bs, ds, cls, eid);
             RecordOwnUnitOptions(state, seg, bs, ds, cls, eid);
-            if (parameterQueue == null) RecordSystemOccurrenceTypeId(state, seg, bs, ds, cls, eid);
-            RecordWallJoinedToTop(state, seg, bs, ds, cls, eid);
-            RecordWallEndJoins(state, seg, bs, ds, cls, eid);
+            if (parameterQueue == null)
+            {
+                RecordSystemOccurrenceTypeId(state, seg, bs, ds, cls, eid);
+                RecordWallJoinedToTop(state, seg, bs, ds, cls, eid);
+                RecordWallEndJoins(state, seg, bs, ds, cls, eid);
+            }
             if (cls == 4007)
             {
                 if (TfBlockDeserializer.ExtractSiteCutGraphics(seg, bs, ds, cls, out var bearing) is { } siteCut)
@@ -4183,24 +4215,8 @@ public partial class RvtFileReader
                 if (cutLoopCount is int count)
                     state.FamilySymbolCutLoopCounts.TryAdd(eid, count);
             }
-            List<(ushort ClassId, int ElementId, bool Cutout)>? cutOutSteps = null;
-            if (TfBlockDeserializer.IsSubclassOf(cls, 363)
-                && !state.HostCuttingElementIds.ContainsKey(eid)
-                && (TfBlockDeserializer.ExtractCuttingElementIdsAndSteps(
-                        seg, bs, (uint)ds, cls, out cutOutSteps)
-                    ?? TfBlockDeserializer.ExtractCuttingElementIds(
-                        seg, bs, (uint)ds, cls)) is { } cuttingElementIds)
-            {
-                state.HostCuttingElementIds[eid] = cuttingElementIds;
-                if (cutOutSteps != null) state.HostCutOutSteps[eid] = cutOutSteps;
-            }
-            if (cutOutSteps == null && TfBlockDeserializer.IsSubclassOf(cls, 363)
-                && !state.HostCutOutSteps.ContainsKey(eid)
-                && TfBlockDeserializer.ExtractCutOutStepsWithLayoutSearch(seg, bs, (uint)ds, cls) is { } searchedSteps)
-            {
-                state.HostCutOutSteps[eid] = searchedSteps;
-                state.HostCutOutStepsFromLayoutSearch.Add(eid);
-            }
+            if (parameterQueue == null && TfBlockDeserializer.IsSubclassOf(cls, 363))
+                RecordHostCuts(state, seg, bs, ds, cls, eid);
             // GRep geometry blocks (0x07D7 R22 / 0x07D6 R20): the per-chunk BlockParser
             // scan misses most blocks that cross chunk boundaries, so decode them here at
             // full coverage. Prefer the result with more real world faces (or an instance
