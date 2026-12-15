@@ -4017,10 +4017,10 @@ public partial class RvtFileReader
             int pos = 0;
             while (pos + 16 <= chunk.Length)
             {
-                uint beid = BitConverter.ToUInt32(chunk, pos);
-                uint bhash = BitConverter.ToUInt32(chunk, pos + 4);
-                int bsz = BitConverter.ToInt32(chunk, pos + 8);
-                uint bci = BitConverter.ToUInt32(chunk, pos + 12);
+                uint beid = LittleEndianBytes.U32(chunk, pos);
+                uint bhash = LittleEndianBytes.U32(chunk, pos + 4);
+                int bsz = LittleEndianBytes.I32(chunk, pos + 8);
+                uint bci = LittleEndianBytes.U32(chunk, pos + 12);
                 if (bsz < 0 || bsz > chunk.Length - pos - 16) break;
 
                 if ((bci & 0xFFFF) == 0x0B39 && bsz >= 40 && beid > 0 && state.AllKnownIds.Contains(beid))
@@ -4032,7 +4032,7 @@ public partial class RvtFileReader
                     bool foundGuidInBlock = false;
                     for (int s = dataStart; s + 4 <= dataEnd - 30 && !foundGuidInBlock; s++)
                     {
-                        if (BitConverter.ToUInt32(chunk, s) != 0xFFFFFFFF) continue;
+                        if (LittleEndianBytes.U32(chunk, s) != 0xFFFFFFFF) continue;
                         // Try multiple header sizes (4-12 bytes after sentinel including the FFFFFFFF)
                         for (int hdrSize = 4; hdrSize <= 14 && !foundGuidInBlock; hdrSize += 2)
                         {
@@ -4040,7 +4040,7 @@ public partial class RvtFileReader
                             if (guidOff + 16 + 6 > dataEnd) continue;
                             int afterGuid = guidOff + 16;
                             if (chunk[afterGuid] != 0 || chunk[afterGuid + 1] != 0) continue;
-                            uint nameLen = BitConverter.ToUInt32(chunk, afterGuid + 2);
+                            uint nameLen = LittleEndianBytes.U32(chunk, afterGuid + 2);
                             if (nameLen < 3 || nameLen > 200) continue;
                             if (afterGuid + 6 + nameLen * 2 > dataEnd) continue;
                             byte nhi = chunk[afterGuid + 7];
@@ -4093,7 +4093,7 @@ public partial class RvtFileReader
         {
             for (int s = 0; s + 40 <= chunk.Length; s++)
             {
-                if (BitConverter.ToUInt32(chunk, s) != 0xFFFFFFFF) continue;
+                if (LittleEndianBytes.U32(chunk, s) != 0xFFFFFFFF) continue;
                 // Try various header sizes after sentinel
                 for (int hdrOff = 4; hdrOff <= 14; hdrOff += 2)
                 {
@@ -4101,7 +4101,7 @@ public partial class RvtFileReader
                     if (guidOff + 22 > chunk.Length) continue;
                     int afterGuid = guidOff + 16;
                     if (chunk[afterGuid] != 0 || chunk[afterGuid + 1] != 0) continue;
-                    uint nameLen = BitConverter.ToUInt32(chunk, afterGuid + 2);
+                    uint nameLen = LittleEndianBytes.U32(chunk, afterGuid + 2);
                     if (nameLen < 3 || nameLen > 200) continue;
                     if (afterGuid + 6 + nameLen * 2 > chunk.Length) continue;
                     byte nlo = chunk[afterGuid + 6], nhi = chunk[afterGuid + 7];
@@ -4138,7 +4138,7 @@ public partial class RvtFileReader
                     uint ownerEid = 0;
                     for (int back = s - 4; back >= Math.Max(0, s - 600); back -= 2)
                     {
-                        uint candidateId = BitConverter.ToUInt32(chunk, back);
+                        uint candidateId = LittleEndianBytes.U32(chunk, back);
                         if (candidateId > 200000 && candidateId < 400000 && state.AllKnownIds.Contains(candidateId))
                         {
                             // A history date is not a parameter-definition class.
