@@ -89,15 +89,17 @@ internal static class FamilySavedState
         }
         foreach (var revolution in model.Revolutions.Where(form => !cuts.Contains(form.ElementId)))
         {
-            // A parameter that gives the material gives it to every face; its value in the saved type must be a value it has.
+            if (!stored.TryGetValue(revolution.ElementId, out var faces)) return Mismatch($"element {revolution.ElementId}");
             int? finish = null;
             if (revolution.MaterialParameterId is long parameter)
             {
                 if (!values.TryGetValue(parameter, out double chosen)) return Mismatch($"element {revolution.ElementId}");
-                finish = Chosen((int)chosen, revolution.ElementId);
+                // Without an explicit material each surface falls back to its own style.
+                if (chosen > 0) finish = (int)chosen;
+                else if (faces.Any(face => face.RenderStyleId is > 0 && face.RenderStyleId != styled?.Invoke(face)))
+                    return Mismatch($"element {revolution.ElementId}");
             }
-            if (!stored.TryGetValue(revolution.ElementId, out var faces)
-                || FamilyRevolutionBuilder.Match(revolution, positions, faces, finish) is not { } surfaces)
+            if (FamilyRevolutionBuilder.Match(revolution, positions, faces, finish) is not { } surfaces)
                 return Mismatch($"element {revolution.ElementId}");
             foreach (var (key, face) in surfaces) matched.Add((revolution.ElementId, key), face);
         }

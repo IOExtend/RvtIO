@@ -334,6 +334,24 @@ public class FamilyRevolutionTests
         Assert.Equal("unrecognized-reference", refusal!.Code);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EachRevolutionFaceMustMatchItsOwnStyleWhenTheMaterialIsUnset(bool capsFirst)
+    {
+        var model = Model(SyntheticRevolution.Cylinder() with { Associations = [new(50, -1002107, 200)] });
+        var values = new Dictionary<long, double> { [Radius] = 1, [Height] = 2, [200] = -1 };
+        var faces = Faces(model, Stored(model)).OrderBy(face => (face.OuterVertices!.Count == 4) == capsFirst).ToList();
+        foreach (var face in faces) face.RenderStyleId = 7;
+        int Style(GeoFace face) => face.OuterVertices!.Count == 4 ? 7 : 9;
+        RvtFamilyRefusal? Check() => FamilySavedState.Match(model, values, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = faces }, Style).Refusal;
+
+        Assert.Equal("saved-state-mismatch", Check()?.Code);
+        foreach (var face in faces) face.RenderStyleId = Style(face);
+        Assert.Null(Check());
+    }
+
     [Fact]
     public void AMaterialAndAVisibilityParameterAreCarried()
     {
