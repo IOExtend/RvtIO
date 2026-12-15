@@ -700,13 +700,14 @@ public static class ElementMeshes
         model = profile.Release(model);
         if (UntoldHeldPlane(model, types) is { } untold) return No(untold.Code, untold.Detail);
         // A material a type gives a parameter that takes the faces of a combination is not read: which faces get it is not.
-        if (model.FaceMaterialParameters.Count > 0 && types.Types.Select(ValuesOf).Any(values =>
-                model.FaceMaterialParameters.Any(parameter => values.TryGetValue(parameter, out double material) && material != -1)))
-            return No("unsupported-construct", "material of the faces of a combination");
+        RvtFamilyRefusal? FaceMaterial(IReadOnlyDictionary<long, double> values) =>
+            model.FaceMaterialParameters.Any(parameter => values.TryGetValue(parameter, out double material) && material != -1)
+                ? new("unsupported-construct", "material of the faces of a combination") : null;
 
         // The forms of the model are those the saved type lists, and its values show and hide them as the file does. The members
         // of a combination are not listed: the combination is.
         var saved = ValuesOf(types.Types[types.CurrentIndex]);
+        if (FaceMaterial(saved) is { } unsupported) return No(unsupported.Code, unsupported.Detail);
         foreach (var (id, length) in profile.Values[types.CurrentIndex]) saved[id] = length;
         var joined = CombinationOf(model);
         bool Differs(int id, long? visibility) => IsShown(visibility, saved) == hidden.Contains(joined.GetValueOrDefault(id, id));
@@ -728,6 +729,8 @@ public static class ElementMeshes
         if (cut == null) return No(mismatch!.Code, mismatch.Detail);
         model = cut;
         IReadOnlyList<RvtFamilyRefusal?> texts = model.HeldPlanes.Count == 0 ? [] : MovedTexts(model, types);
+        if (model.FaceMaterialParameters.Count > 0)
+            texts = [.. types.Types.Select((type, index) => texts.ElementAtOrDefault(index) ?? FaceMaterial(ValuesOf(type)))];
         var preparation = new FamilyPreparation(model, matched!, listed.Select(item => item.Element.Id).ToArray(), null)
         {
             SavedValues = saved,
