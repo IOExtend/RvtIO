@@ -36,6 +36,13 @@ internal static class PagedGzipStream
     /// or null when the stream is missing or does not decode exactly.</summary>
     internal static byte[]? Read(RootStorage root, string storageName, string streamName, out long rawLength)
     {
+        if (ReadCache.Current is { } cache && ReferenceEquals(cache.Root, root))
+            return cache.Read(storageName, streamName, out rawLength);
+        return ReadUncached(root, storageName, streamName, out rawLength);
+    }
+
+    private static byte[]? ReadUncached(RootStorage root, string storageName, string streamName, out long rawLength)
+    {
         rawLength = 0;
         try
         {
@@ -51,6 +58,47 @@ internal static class PagedGzipStream
         {
             return null;
         }
+    }
+
+    /// <summary>Keeps every stream that <see cref="PagedGzipStream.Read(RootStorage, string, string, out long)"/> decodes from one file while a
+    /// read of that file runs, because the reader asks for Formats/Latest and Global/Latest several times. Each call gets its own
+    /// copy, so a caller that changes its bytes changes nobody else's. The scope flows into the parallel work of the read.</summary>
+    internal sealed class ReadCache : IDisposable
+    {
+        private static readonly AsyncLocal<ReadCache?> current = new();
+        private readonly ReadCache? outer;
+        private readonly Dictionary<(string Storage, string Stream), (byte[]? Bytes, long RawLength)> streams = new();
+
+        private ReadCache(RootStorage root)
+        {
+            Root = root;
+            outer = current.Value;
+            current.Value = this;
+        }
+
+        internal static ReadCache? Current => current.Value;
+
+        internal RootStorage Root { get; }
+
+        /// <summary>Starts keeping the streams decoded from <paramref name="root"/> until the result is disposed.</summary>
+        internal static ReadCache Use(RootStorage root) => new(root);
+
+        internal byte[]? Read(string storageName, string streamName, out long rawLength)
+        {
+            (byte[]? Bytes, long RawLength) entry;
+            lock (streams)
+            {
+                if (!streams.TryGetValue((storageName, streamName), out entry))
+                {
+                    byte[]? bytes = ReadUncached(Root, storageName, streamName, out long length);
+                    streams[(storageName, streamName)] = entry = (bytes, length);
+                }
+            }
+            rawLength = entry.RawLength;
+            return (byte[]?)entry.Bytes?.Clone();
+        }
+
+        public void Dispose() => current.Value = outer;
     }
 
     /// <summary>Inflates the gzip member once every page segment is removed. Null when a

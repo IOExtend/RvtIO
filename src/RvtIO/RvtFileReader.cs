@@ -85,6 +85,7 @@ public partial class RvtFileReader
         progress?.Report(new("metadata"));
         var diag = _options.DiagnosticOutput;
         using var diagnosticScope = DiagnosticSink.Use(diag);
+        using var gzipCache = PagedGzipStream.ReadCache.Use(root);
         var sw = System.Diagnostics.Stopwatch.StartNew();
         void LogPhase(string name) { diag?.WriteLine($"[{sw.Elapsed.TotalSeconds:F1}s] {name}"); }
 
@@ -1257,6 +1258,7 @@ public partial class RvtFileReader
         void LogPhase(string name) { diag?.WriteLine($"[{sw.Elapsed.TotalSeconds:F1}s] {name}"); }
 
         using var root = RootStorage.OpenRead(rvtPath);
+        using var gzipCache = PagedGzipStream.ReadCache.Use(root);
 
         var elemTable = ElemTableReader.Read(root, out var elemWorksets, out _, out bool elemTableIsExact, out var ids,
             allowWideIds: root.TryOpenStorage("Partitions", out _),
