@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace RvtIO.Parsing;
@@ -71,8 +73,14 @@ internal static class StringScanner
     internal static bool UsedForParameterCaption(string value) => value.StartsWith('&')
         || (value.Length <= 80 && value.Contains(" - ")) || value.StartsWith("autodesk.parameter.");
 
-    /// <summary>Scan a chunk for element name strings near element IDs.</summary>
+    /// <summary>Scan a chunk for element name strings near element IDs. Builds the ID set for this call only;
+    /// callers that scan many chunks pass a <see cref="KnownIdSet"/> instead.</summary>
     public static void ScanChunk(byte[] d, HashSet<uint> elemSet, Dictionary<uint, List<string>> elemStrings,
+        bool namesAndCaptionsOnly = false) =>
+        ScanChunk(d, new KnownIdSet(elemSet), elemStrings, namesAndCaptionsOnly);
+
+    /// <summary>Scan a chunk for element name strings near element IDs.</summary>
+    public static void ScanChunk(byte[] d, KnownIdSet elemSet, Dictionary<uint, List<string>> elemStrings,
         bool namesAndCaptionsOnly = false)
     {
         // Each string is found once in a linear pass and attributed to the known ids at i in (j-600, j+100],
@@ -142,11 +150,7 @@ internal static class StringScanner
             int hi2 = Math.Min(d.Length - 4, j + 100);
             // Nearby captions have overlapping ID windows. Only scan the newly entered offsets.
             while (nearbyIds.TryPeek(out var oldest) && oldest.Offset < lo2) nearbyIds.Dequeue();
-            for (int i = Math.Max(lo2, lastIdOffset + 1); i <= hi2; i++)
-            {
-                uint eid = BitConverter.ToUInt32(d, i);
-                if (eid != 0 && elemSet.Contains(eid)) nearbyIds.Enqueue((i, eid));
-            }
+            elemSet.CollectIds(d, Math.Max(lo2, lastIdOffset + 1), hi2, nearbyIds);
             lastIdOffset = hi2;
             if (nearbyIds.Count == 0) continue;
 
@@ -196,5 +200,84 @@ internal static class StringScanner
             }
             items.Add(s);
         }
+    }
+}
+
+/// <summary>Read-only element ID set for byte scans that test every offset of a chunk.
+/// Nearly all of those four-byte values are not IDs, so a range check settles most of them,
+/// and a bitmap answers the rest without hashing. The few IDs far above the others (a model's
+/// largest values sit near 2^32) stay in a small hash set behind a filter on their top 16 bits.</summary>
+internal sealed class KnownIdSet
+{
+    // 2^26 bits is 8 MB; the bulk of a model's element IDs stays far below that.
+    private const uint MaxBitmapSpan = 1u << 26;
+
+    private readonly uint _min;
+    private readonly uint _span;
+    private readonly ulong[] _bits;
+    // IDs outside the bitmap, with one bit per value of their top 16 bits.
+    private readonly HashSet<uint>? _outliers;
+    private readonly ulong[]? _outlierHigh;
+
+    public KnownIdSet(HashSet<uint> ids)
+    {
+        uint min = uint.MaxValue;
+        foreach (uint id in ids)
+            if (id < min) min = id;
+        if (ids.Count == 0) min = 1;
+        uint max = min;
+        foreach (uint id in ids)
+        {
+            if (id - min < MaxBitmapSpan) { if (id > max) max = id; }
+            else (_outliers ??= []).Add(id);
+        }
+        // Any ID maps outside an empty set's range except _min itself, whose bit is clear.
+        _min = min;
+        _span = max - min;
+        _bits = new ulong[(_span >> 6) + 1];
+        foreach (uint id in ids)
+        {
+            uint offset = id - min;
+            if (offset <= _span) _bits[offset >> 6] |= 1UL << (int)(offset & 63);
+        }
+        if (_outliers != null)
+        {
+            _outlierHigh = new ulong[1024];
+            foreach (uint id in _outliers) _outlierHigh[id >> 22] |= 1UL << (int)((id >> 16) & 63);
+        }
+    }
+
+    /// <summary>Queues every nonzero known ID read as a little-endian uint32 at offsets
+    /// <paramref name="from"/> through <paramref name="to"/> of <paramref name="d"/>.</summary>
+    public void CollectIds(byte[] d, int from, int to, Queue<(int Offset, uint Id)> found)
+    {
+        if (from > to) return;
+        // One test per offset, so keep the loop free of calls: shift the four-byte window
+        // along one byte at a time and test the bitmap directly.
+        uint min = _min, span = _span;
+        ulong[] bits = _bits;
+        ulong[]? high = _outlierHigh;
+        uint window = (uint)d[from] << 8 | (uint)d[from + 1] << 16 | (uint)d[from + 2] << 24;
+        for (int i = from; i <= to; i++)
+        {
+            window = window >> 8 | (uint)d[i + 3] << 24;
+            if (window == 0) continue;
+            uint offset = window - min;
+            if (offset <= span)
+            {
+                if ((bits[offset >> 6] & (1UL << (int)(offset & 63))) != 0) found.Enqueue((i, window));
+            }
+            else if (high != null && (high[window >> 22] & (1UL << (int)((window >> 16) & 63))) != 0
+                && _outliers!.Contains(window))
+                found.Enqueue((i, window));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Contains(uint id)
+    {
+        uint offset = id - _min;
+        if (offset <= _span) return (_bits[offset >> 6] & (1UL << (int)(offset & 63))) != 0;
+        return _outliers != null && _outliers.Contains(id);
     }
 }
