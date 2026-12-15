@@ -17,6 +17,9 @@ public class ReleasePartitionsWiringTests
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]
     [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
     [InlineData(true, true, true)]
     public void WhatTheReaderTakesFromThePartitionsReachesTheModel(bool releasePartitions, bool useScratch, bool archiveExport)
     {
@@ -41,6 +44,16 @@ public class ReleasePartitionsWiringTests
                     Assert.Equal(!archiveExport, state.CollectPrintGraphics);
                     Assert.True(state.KeepExportProvenance);
                     Assert.False(state.GrepBlocks.SceneMeshFactsOnly);
+                    if (releasePartitions) Assert.Empty(state.ElemScanStrings);
+                    else
+                    {
+                        var names = state.ElemScanStrings[NamedId];
+                        Assert.Equal("Scanned Name", names[0]);
+                        Assert.Contains("&Caption", names);
+                        Assert.Contains("Group - Label", names);
+                        if (useScratch && archiveExport) Assert.DoesNotContain("Later Name", names);
+                        else Assert.Contains("Later Name", names);
+                    }
                     if (state.WallTypeFunctions.TryGetValue(WallTypeId, out int function)) wallFunction = function;
                     chunkCount = state.Chunks.Count;
                 },
@@ -109,11 +122,12 @@ public class ReleasePartitionsWiringTests
             0, 0, .. BitConverter.GetBytes(WallTypeId), .. new byte[4], .. BitConverter.GetBytes(0x1C),
             .. BitConverter.GetBytes(0x00012100), .. new byte[0x18], .. BitConverter.GetBytes(1),
         ];
-        // A name stored behind an element id, which only the string scan of the partitions reads.
-        const string name = "Scanned Name";
+        // Only the partition string scan reads these names and captions.
+        static byte[] Text(string value) => [.. BitConverter.GetBytes(value.Length), .. Encoding.Unicode.GetBytes(value)];
         byte[] namedElement =
         [
-            0, 0, .. BitConverter.GetBytes(NamedId), .. BitConverter.GetBytes(name.Length), .. Encoding.Unicode.GetBytes(name),
+            0, 0, .. BitConverter.GetBytes(NamedId), .. Text("Scanned Name"), .. Text("Later Name"),
+            .. Text("&Caption"), .. Text("Group - Label"),
         ];
         static byte[] Block(string hex) => Convert.FromHexString(hex)[12..^4];
         static byte[] Root(int classId, params int[] values) =>

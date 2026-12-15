@@ -411,7 +411,9 @@ public partial class RvtFileReader
             && Environment.GetEnvironmentVariable("RVTIO_COMBINED_PROPERTY_SCAN") != "0")
             scanAlongsideNames = ScanChunkProperties;
 
-        bool namesAndCaptionsOnly = releasePartitions || !state.KeepExportProvenance;
+        // Scratch IFC retains export provenance but only uses the first scanned name and caption candidates.
+        bool namesAndCaptionsOnly = releasePartitions || !state.KeepExportProvenance
+            || (_options.ArchiveExportGeometry != null && state.PartitionScratch != null);
         var captionKeys = earlyCaptions?.Captions is { Count: > 0 and <= BrowserNameScan.MaxCaptionGuids } known
             ? known : null;
         var captionMatches = captionKeys == null ? null
