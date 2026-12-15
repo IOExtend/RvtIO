@@ -19,24 +19,30 @@ internal static class FamilySavedState
     /// positions is; or why the stored state is not reproduced.</summary>
     internal static (FamilyModel? Model, Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal) Reproduce(
         FamilyModel model, IReadOnlyDictionary<long, double> values, Func<FamilyExtrusion, FamilyFaceKey, int> material,
-        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored)
+        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored, Func<GeoFace, int>? styled = null)
     {
         var (cut, refusal) = FamilySweepBuilder.Cut(model, stored);
         if (cut == null) return (null, null, refusal);
-        var (faces, mismatch, read) = Match(cut, values, material, stored);
+        var (faces, mismatch, read) = Match(cut, values, material, stored, styled);
         return faces == null ? (null, null, mismatch) : (read, faces, null);
     }
 
     /// <summary>The stored face that each face built at the stored positions is, by the element and the face of the model, and
     /// the model with the caps of the circles of its extrusions looking as the stored faces do (see
     /// <see cref="FamilyExtrusionBuilder.WithCaps"/>); or why the stored state is not reproduced. <paramref name="values"/> are
-    /// those of the saved type, and <paramref name="material"/> gives the material of a face in it.</summary>
+    /// those of the saved type, and <paramref name="material"/> gives the material of a face in it. A face that a form gives no
+    /// material (a parameter that holds none) is drawn with the material its graphics style gives (<paramref name="styled"/>),
+    /// which is then what the stored face must have; without <paramref name="styled"/>, none.</summary>
     internal static (Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal, FamilyModel Model) Match(
         FamilyModel model, IReadOnlyDictionary<long, double> values, Func<FamilyExtrusion, FamilyFaceKey, int> material,
-        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored)
+        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored, Func<GeoFace, int>? styled = null)
     {
         (Dictionary<(int, FamilyFaceKey), GeoFace>?, RvtFamilyRefusal?, FamilyModel) Mismatch(string detail) =>
             (null, new("saved-state-mismatch", detail), model);
+        // The material a parameter gives the faces of a form; where it holds none, faces that store none keep the value, and
+        // faces that store a material must hold the one their graphics style gives.
+        int Chosen(int value, int element) => value > 0 || styled == null || !stored.TryGetValue(element, out var held) || held.Count == 0
+            || held.All(face => Math.Max(face.RenderStyleId ?? 0, 0) == 0) ? value : styled(held[0]);
 
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
         foreach (var equation in model.Equations)
@@ -72,7 +78,7 @@ internal static class FamilySavedState
             var left = faces.ToList();
             foreach (var (face, key) in built.Zip(keys))
             {
-                int found = left.FindIndex(candidate => Same(face, candidate));
+                int found = left.FindIndex(candidate => Same(face, candidate, styled));
                 if (found < 0) return Mismatch($"element {extrusion.ElementId}");
                 // The flat faces of one curved side share a key: each is compared for its material above, and the first gives
                 // the style the faces computed for the key take.
@@ -88,7 +94,7 @@ internal static class FamilySavedState
             if (revolution.MaterialParameterId is long parameter)
             {
                 if (!values.TryGetValue(parameter, out double chosen)) return Mismatch($"element {revolution.ElementId}");
-                finish = (int)chosen;
+                finish = Chosen((int)chosen, revolution.ElementId);
             }
             if (!stored.TryGetValue(revolution.ElementId, out var faces)
                 || FamilyRevolutionBuilder.Match(revolution, positions, faces, finish) is not { } surfaces)
@@ -101,7 +107,7 @@ internal static class FamilySavedState
             if (sweep.MaterialParameterId is long parameter)
             {
                 if (!values.TryGetValue(parameter, out double chosen)) return Mismatch($"element {sweep.ElementId}");
-                finish = (int)chosen;
+                finish = Chosen((int)chosen, sweep.ElementId);
             }
             if (!stored.TryGetValue(sweep.ElementId, out var faces)
                 || FamilySweepBuilder.Match(sweep, positions, faces, finish) is not { } style)
@@ -253,8 +259,11 @@ internal static class FamilySavedState
     }
 
     // No material is stored as nothing or as an id that is not one.
-    private static bool Same(GeoFace built, GeoFace stored) =>
-        Math.Max(built.RenderStyleId ?? 0, 0) == Math.Max(stored.RenderStyleId ?? 0, 0) && SameShape(built, stored);
+    private static bool Same(GeoFace built, GeoFace stored, Func<GeoFace, int>? styled) =>
+        (Math.Max(built.RenderStyleId ?? 0, 0) == Math.Max(stored.RenderStyleId ?? 0, 0)
+            // A built face with no material is drawn with the one its graphics style gives, which the stored face may hold itself.
+            || built.RenderStyleId is null or <= 0 && styled != null && styled(stored) == Math.Max(stored.RenderStyleId ?? 0, 0))
+        && SameShape(built, stored);
 
     /// <summary>Whether two faces have the same normal and the same corners, with the same holes; their styles are not compared.</summary>
     internal static bool SameShape(GeoFace built, GeoFace stored)

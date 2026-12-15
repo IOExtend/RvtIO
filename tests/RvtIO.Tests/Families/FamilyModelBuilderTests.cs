@@ -878,6 +878,38 @@ public class FamilyModelBuilderTests
         Assert.Equal((0, 5), (start, end));
     }
 
+    // Revit 2022 writes the flags of an array's spacing (76) on one locked unlabelled length too, which holds a reference plane at a
+    // face of the host (the frame of a window): it holds its length as any locked one, in every type.
+    [Fact]
+    public void ALockedUnlabelledLengthWithTheFlags76HoldsItsLength()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24 ? d with { Flags = 76, SegmentFlags = [1], ParameterIds = [-1] } : d).ToList(),
+        };
+
+        var (_, start, end) = Shape(records, 3, 5);
+
+        Assert.Equal((0, 2), (start, end));
+    }
+
+    // Any other length with them is not recognised, as one that no array lists always was.
+    [Theory]
+    [InlineData(0, -1)] // unlocked
+    [InlineData(1, Height)] // labelled
+    public void AnyOtherLengthWithTheFlags76Refuses(long segment, long parameter)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24
+                ? d with { Flags = 76, SegmentFlags = [segment], ParameterIds = [parameter] } : d).ToList(),
+        };
+
+        AssertRefused(records, "unrecognized-reference", "flags 76 of dimension 24");
+    }
+
     // The length of a beam or of a line-based family is the length of its instance: Revit labels the dimension that sets it with
     // that built-in parameter and adds the bit 0x20 to its flags. Each type stores a value for it, as for any label.
     [Theory]

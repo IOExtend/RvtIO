@@ -699,6 +699,10 @@ public static class ElementMeshes
         var profile = FamilyProfileValues.Of(model, types);
         model = profile.Release(model);
         if (UntoldHeldPlane(model, types) is { } untold) return No(untold.Code, untold.Detail);
+        // A material a type gives a parameter that takes the faces of a combination is not read: which faces get it is not.
+        if (model.FaceMaterialParameters.Count > 0 && types.Types.Select(ValuesOf).Any(values =>
+                model.FaceMaterialParameters.Any(parameter => values.TryGetValue(parameter, out double material) && material != -1)))
+            return No("unsupported-construct", "material of the faces of a combination");
 
         // The forms of the model are those the saved type lists, and its values show and hide them as the file does. The members
         // of a combination are not listed: the combination is.
@@ -719,7 +723,8 @@ public static class ElementMeshes
 
         var storedFaces = StoredFaces(document.RawData, listed, model);
         // The arcs of the path of a sweep are cut as the file cuts them, which its faces say.
-        var (cut, matched, mismatch) = FamilySavedState.Reproduce(model, saved, MaterialIn(saved), storedFaces);
+        var (cut, matched, mismatch) = FamilySavedState.Reproduce(model, saved, MaterialIn(saved), storedFaces,
+            face => MaterialOf(document, Finished(face, null)));
         if (cut == null) return No(mismatch!.Code, mismatch.Detail);
         model = cut;
         IReadOnlyList<RvtFamilyRefusal?> texts = model.HeldPlanes.Count == 0 ? [] : MovedTexts(model, types);

@@ -46,9 +46,10 @@ public class FamilyTypeProgramTests
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
     // instances and the profiles of sweeps held as saved are checked in C#, which writes the refusal of each type that moves one;
     // the formulas of loaded profile families are calculated in C#, which gives each type the lengths they give it (ComputedValues). Where the planes of a model are (Places) is read in C#
-    // only, for the model of a loaded family (FamilyHeldPlaces).
+    // only, for the model of a loaded family (FamilyHeldPlaces). The parameters that give the faces of a combination a material
+    // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one.
     [InlineData(typeof(FamilyModel),
-        "ArcEnds Combinations Equations Extrusions HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
+        "ArcEnds Combinations Equations Extrusions FaceMaterialParameters HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]
     [InlineData(typeof(FamilyStay), "ElementId Variables")]
     [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingSteps Steps Turn VisibilityParameterId")]

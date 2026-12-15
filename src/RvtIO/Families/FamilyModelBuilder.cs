@@ -185,6 +185,11 @@ internal static class FamilyModelBuilder
             (records.Revolutions ?? []).ToDictionary(revolution => revolution.Id);
         private readonly Dictionary<int, FamilyCombinationRecord> _combinations =
             (records.Combinations ?? []).ToDictionary(combination => combination.Id);
+        // A face splitter, by the one straight line its sketch holds: a dimension or an alignment that names the splitter
+        // measures that line.
+        private readonly Dictionary<int, int> _splitters = [];
+        // The parameters that give the faces of a combination their material (the association of a face tag, property -1).
+        private readonly HashSet<long> _faceMaterials = [];
         // Lines of the profiles that run along no axis: their ends are places the joins of the profile fix.
         private HashSet<int> _slanted = [];
         private readonly List<Node> _nodes = [];
@@ -237,7 +242,13 @@ internal static class FamilyModelBuilder
                 throw Unsupported(string.Join(", ", records.UnsupportedContent.Distinct()));
             foreach (var instance in _instances.Values.Where(instance => instance.Shown)) CheckInstance(instance);
             CheckArrays();
-            var axes = _extrusions.Values.ToDictionary(extrusion => extrusion.Id, CheckProfile);
+            foreach (var splitter in records.Referrers.Where(r => r is { ClassName: "FaceSplitter", Field: "FaceSplitter.m_sketchId" }))
+                if (_lines.Values.Where(line => line.SketchId == splitter.TargetId).ToList() is [{ IsStraight: true } only])
+                    _splitters.TryAdd(splitter.RecordId, only.Id);
+            // A splitter cuts a face into regions, which this does not draw: a mark that paints a face may paint one of them,
+            // and which marks are live is not read.
+            if (_splitters.Count > 0 && records.HasPaint) throw Unsupported("paint of the faces of a split combination");
+            var axes =_extrusions.Values.ToDictionary(extrusion => extrusion.Id, CheckProfile);
             var turns = _revolutions.Values.ToDictionary(revolution => revolution.Id, CheckRevolution);
             foreach (var sweep in _sweeps.Values) _shapes.Add(sweep.Id, CheckSweep(sweep));
             // Where a path stands cannot come from a plane that the path itself places.
@@ -1333,6 +1344,9 @@ internal static class FamilyModelBuilder
             if (_sweeps.TryGetValue(id, out var sweep)) return OnSweep(sweep, reference, axis, source);
             if (_revolutions.TryGetValue(id, out var revolution)) return OnRevolution(revolution, reference, axis, source);
             if (_instances.TryGetValue(id, out var instance)) return OnInstance(instance, reference, axis, source);
+            // A face splitter is measured as the line it is drawn with.
+            if (_splitters.TryGetValue(id, out int splitLine) && reference is { GeometryTag: 0, SubTag: -1 })
+                return Resolve(new(splitLine, 0, -1), axis, source);
             // A face of a combination is a face of one of its members, as the steps that added the members say.
             if (_combinations.TryGetValue(id, out var combination))
                 return combination.Faces?.GetValueOrDefault(reference.GeometryTag) is { } origin && combination.Members.Contains(origin.Member)
@@ -2420,6 +2434,13 @@ internal static class FamilyModelBuilder
         {
             foreach (var association in records.Associations)
             {
+                // A parameter that gives the faces of a combination (one tag each) their material: it changes no shape, and the
+                // types that give it a material are refused (FaceMaterialParameters).
+                if (association.ElementPropertyId == -1 && _combinations.ContainsKey(association.ElementId))
+                {
+                    _faceMaterials.Add(association.FamilyParameterId);
+                    continue;
+                }
                 // The shape of a combination is that of its members: nothing else of it is read, but a material or a visibility
                 // that every member takes too, which is the same whichever of the two it is taken from. A void shows no material:
                 // the faces it cuts are of the solid they cut.
@@ -2487,7 +2508,13 @@ internal static class FamilyModelBuilder
                 // the host, and move none of the family's forms.
                 // A combination refers to the forms it joins, and to nothing else that takes part.
                 bool known = apart ? IsApartReferrer(referrer)
+                    // A combination refers to the forms it joins, and to the face splitters that cut faces of it.
                     : _combinations.TryGetValue(referrer.RecordId, out var joined) ? joined.Members.Contains(referrer.TargetId)
+                        || _splitters.ContainsKey(referrer.TargetId) && referrer.Field.EndsWith(".m_faceSplitterId", StringComparison.Ordinal)
+                    // A face splitter refers to its sketch and to the combination whose faces it picks.
+                    : _splitters.ContainsKey(referrer.RecordId)
+                        ? referrer.Field.EndsWith("FaceSplitter.m_sketchId", StringComparison.Ordinal)
+                            || referrer.Field.EndsWith("ElemPick.m_elemId", StringComparison.Ordinal) && _combinations.ContainsKey(referrer.TargetId)
                     // An instance refers to its family, its symbols, the level it is listed at and the plane it stands on: the
                     // plane is read in OriginNode and the rest moves nothing.
                     : _instances.TryGetValue(referrer.RecordId, out var referring) ? referrer.Field is "Element.m_famId" or "FamilyInstance.m_scheduleOnlyLevelId"
@@ -2518,6 +2545,10 @@ internal static class FamilyModelBuilder
                         "CurveElem" => !modelLines.Contains(referrer.RecordId) || referrer.Field is
                             "CurveElemDriver.EndInfo.m_elemId" or "CurveElem.m_sketchPlaneId"
                             or "SketchMembership.GroupMembership.m_groupId"
+                            // The ends of the line of a face splitter stick to the faces of the combination it cuts: the dimensions to
+                            // those faces hold them, which is read there.
+                            || referrer.Field == "SketchStickToEndRefCurveData.GeomRef.m_elemId" && _splitters.ContainsValue(referrer.RecordId)
+                                && _combinations.ContainsKey(referrer.TargetId)
                             // The side of a line records the ends that lie on it; each must be the join of that end.
                             || referrer.Field == "CDJoinInfo.EndInfo.m_elemId" && records.Joints.Any(j =>
                                 j.LineId == referrer.TargetId && j.OtherLineId == referrer.RecordId && j.OtherEnd == -1)
@@ -2971,7 +3002,7 @@ internal static class FamilyModelBuilder
             {
                 Revolutions = [.. revolutions.Where(form => IsDrawn(form.ElementId))],
                 Sweeps = [.. sweeps.Where(form => IsDrawn(form.ElementId))],
-                Combinations = combinations, Placements = placements,
+                Combinations = combinations, Placements = placements, FaceMaterialParameters = [.. _faceMaterials.Order()],
                 UnseenExtrusions = [.. extrusions.Where(form => !IsDrawn(form.ElementId))],
                 UnseenRevolutions = [.. revolutions.Where(form => !IsDrawn(form.ElementId))],
                 UnseenSweeps = [.. sweeps.Where(form => !IsDrawn(form.ElementId))],

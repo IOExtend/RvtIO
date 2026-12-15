@@ -303,6 +303,10 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 
     public IReadOnlyList<FamilyPlacement> Placements { get; init; } = [];
 
+    /// <summary>The parameters that give faces of combinations their material: a type that stores a material for one is not
+    /// read, as which faces get it is not.</summary>
+    public IReadOnlyList<long> FaceMaterialParameters { get; init; } = [];
+
     /// <summary>The ends of arcs that lie on their circles where the relations alone do not put them (see <see cref="FamilyArcEnd"/>).</summary>
     public IReadOnlyList<FamilyArcEnd> ArcEnds { get; init; } = [];
 

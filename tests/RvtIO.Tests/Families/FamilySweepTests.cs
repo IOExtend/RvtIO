@@ -722,6 +722,31 @@ public class FamilySweepTests
         Assert.NotNull(Matched([.. stored.Where(face => !Curved(face) || face.OuterVertices!.All(corner => corner[2] < 0.4))]));
     }
 
+    // A parameter that holds no material (-1) leaves the faces the one their graphics style gives, which the file may also store
+    // on them: the stored faces are those of the saved type when the style gives what they hold.
+    [Fact]
+    public void ASweepWhoseMaterialParameterHoldsNoMaterialIsStoredWithTheMaterialItsStyleGives()
+    {
+        var model = Built(Pi() with { Associations = [new(Sweep, (long)BuiltInParameter.MATERIAL_ID_PARAM, 200)] });
+        var sweep = Assert.Single(model.Sweeps);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var stored = FamilySweepBuilder.Faces(sweep, positions);
+        foreach (var face in stored) face.RenderStyleId = 7;
+        string? Matched(Func<GeoFace, int>? styled) => FamilySavedState.Match(model,
+            new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2, [200] = -1 }, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = stored }, styled).Refusal?.Detail;
+
+        Assert.Null(Matched(_ => 7));
+        // A style that gives another material, and no way to tell what the style gives.
+        Assert.Equal($"element {Sweep}", Matched(_ => 8));
+        Assert.Equal($"element {Sweep}", Matched(null));
+
+        // Faces that store no material of their own are still the faces of that type, whatever material the style gives.
+        foreach (var face in stored) face.RenderStyleId = null;
+        Assert.Null(Matched(_ => 7));
+        Assert.Null(Matched(null));
+    }
+
     // An arc that is the whole path and turns through an angle a dimension of its own holds, the label of which is a parameter of
     // the type: the sketch holds the end where the path leaves the plane, the angle gives the other end.
     private static readonly (long, double)[] BendValues = [(Width, 2), (Height, 2), (Depth, 0.2), (Bend, 0.5)];

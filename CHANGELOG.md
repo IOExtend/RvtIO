@@ -14,6 +14,15 @@ API between minor releases.
   an end saved as far from one meeting as from the other (`underdetermined`). Before, such an end kept its saved offset from the
   centre, which contradicted a new radius and refused the type. The page computes the same. The points of types of one
   such family were compared with types exported from Revit 2022 and agree to 0.001 mm.
+- A family with a face splitter (a one-line sketch that cuts a face of a combination into regions) is read past it: a
+  dimension or an alignment to the splitter holds the line of its sketch, the records that tie the splitter to its
+  combination are known, a length with the flags of an array's spacing (12 and the bit 0x40) that is locked, unlabelled
+  and of two references is read as the locked length it is, and a parameter that gives the faces of a combination a
+  material is carried, so that a type that stores a material for it is refused. The regions are not drawn: a family that
+  has a splitter and a mark painting a face is refused (`unsupported-construct`), as the mark may paint a region. A form
+  whose material parameter holds no material (-1) is also checked against the stored faces by the material its graphics
+  style gives, which Revit draws them with; before, such a form was refused unless its stored faces had no material of
+  their own. No type of our sample families changed shape or gained a switch.
 
 ### Changed
 

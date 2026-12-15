@@ -29,13 +29,19 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
         && SegmentFlags.All(flags => flags == FamilyRules.EqualLockedSegmentFlag) && ParameterIds.All(parameter => parameter == -1)
         && SegmentValues.All(value => Math.Abs(Math.Abs(value) - Math.Abs(SegmentValues[0])) <= 1e-9);
 
+    // Revit 2022 writes the flags of an array's spacing (12 with the bit 0x40) on one locked unlabelled length of two references too:
+    // a window's frame, which holds a reference plane at a face of its host. It holds that length as any locked one.
+    private bool IsLockedLengthWithTheBit0x40 => !IsAlignment && Flags == FamilyRules.ArraySpacingFlags
+        && SegmentFlags is [FamilyRules.LockedSegmentFlag] && ParameterIds is [-1] && References.Count == 2;
+
     /// <summary>A length of one segment labelled with the built-in length of the instance, whose flags carry the bit Revit adds
     /// for it. It is a label as any other: each type stores a value for that parameter.</summary>
     public bool IsInstanceLength => !IsAlignment && FamilyRules.IsInstanceLengthFlags(Flags)
         && ParameterIds is [var parameter] && FamilyRules.IsInstanceLength(parameter);
 
     /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
-    public bool HasKnownFlags => SpacesArray || IsLengthWithEqualityBit || IsInstanceLength || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+    public bool HasKnownFlags => SpacesArray || IsLengthWithEqualityBit || IsInstanceLength || IsLockedLengthWithTheBit0x40
+        || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
 
     /// <summary>A dimension whose segments keep equal lengths.</summary>
     public bool IsEquality => SpacesArray || !IsAlignment && !IsLengthWithEqualityBit && (Flags & FamilyRules.EqualityDimensionFlag) != 0;
