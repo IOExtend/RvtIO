@@ -411,6 +411,9 @@ API between minor releases.
   visibility is still taken only when every member takes it too.
 - The types of a family read the structural material (`STRUCTURAL_MATERIAL_PARAM`) of each type as an element id; it was
   read without a value, and the types whose forms take it were refused as `underdetermined`.
+- The per-field checks of the block and geometry readers test the cheap conditions (an int, a flag, a null) before the
+  name of the field, and the names that nothing cheaper precedes are compared by length first. A browser (WebAssembly)
+  AOT build compares a string with a literal in two calls, also where the lengths differ. What is read is unchanged.
 - A type may give a labelled dimension no length also where the family is saved with one: Revit saves labelled dimensions
   of no length. Such a type was refused as `degenerate-geometry`; a form it collapses or turns inside out still is, and
   so is a labelled length below zero. The page computes the same.

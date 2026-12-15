@@ -2969,7 +2969,7 @@ internal static partial class GRepParserV2
     {
         if (depth > 48) throw Stop;
 
-        if (f.Name == "m_GInfo")
+        if (f.NameIs("m_GInfo"))
         {
             // GInfo is a declared four-field value object, not opaque padding: tag, control
             // command, category ElementId, flags.
@@ -3002,7 +3002,7 @@ internal static partial class GRepParserV2
 
         // Surface(523).m_Envelope has NO ref in the schema but is serialized INLINE as Envelope = 2
         // uv corners x 16 bytes = 32.
-        if (f.Name == "m_Envelope" && f.Declaring == 523) { c.Take(32); return true; }
+        if (f.Declaring == 523 && f.Name == "m_Envelope") { c.Take(32); return true; }
 
         // FamilyDB serializes these POD entries as int[2], as in the exact Tf reader.
         if (c.RootClass == 1829 && f is { Declaring: 1829, Name: "m_dummyHostInsertionFaceTags",
@@ -3137,25 +3137,25 @@ internal static partial class GRepParserV2
             return true;
         }
         // Edge back-references to its two adjacent faces (2xu32 fixed array).
-        if (f.Name == "m_pFace" && c.CapEdge != null)
+        if (c.CapEdge != null && f.Name == "m_pFace")
         {
             uint a = (uint)c.U32(), b = (uint)c.U32();
             c.CapEdge.FaceA = a; c.CapEdge.FaceB = b;
             return true;
         }
-        if (f.Name == "m_next" && c.CapEdge != null)
+        if (c.CapEdge != null && f.Name == "m_next")
         {
             c.CapEdge.NextA = (uint)c.U32();
             c.CapEdge.NextB = (uint)c.U32();
             return true;
         }
-        if (f.Name == "m_prev" && c.CapEdge != null)
+        if (c.CapEdge != null && f.Name == "m_prev")
         {
             c.CapEdge.PrevA = (uint)c.U32();
             c.CapEdge.PrevB = (uint)c.U32();
             return true;
         }
-        if (f.Name == "m_interiorEdgePnts")
+        if (f.NameIs("m_interiorEdgePnts"))
         {
             uint n = (uint)c.U32();
             if (n == 0xFFFFFFFF) return true;
@@ -3177,14 +3177,14 @@ internal static partial class GRepParserV2
             }
             return true;
         }
-        if (f.Name == "m_firstAndLastEdgePnts")
+        if (f.NameIs("m_firstAndLastEdgePnts"))
         {
             var s = ReadUV(c);
             var e = ReadUV(c);
             if (c.CapEdge != null) { c.CapEdge.Start = s; c.CapEdge.EndP = e; c.CapEdge.HasEndpoints = true; }
             return true;
         }
-        if (f.Name == "m_flags" && c.CapEdge != null)
+        if (c.CapEdge != null && f.Name == "m_flags")
         {
             if (!c.CanRead(1)) throw Stop;
             c.CapEdge.Flags = c.D[c.Pos++];
