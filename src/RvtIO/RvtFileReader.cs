@@ -85,6 +85,7 @@ public partial class RvtFileReader
         progress?.Report(new("metadata"));
         var diag = _options.DiagnosticOutput;
         using var diagnosticScope = DiagnosticSink.Use(diag);
+        using var gzipCache = PagedGzipStream.ReadCache.Use(root);
         var sw = System.Diagnostics.Stopwatch.StartNew();
         void LogPhase(string name) { diag?.WriteLine($"[{sw.Elapsed.TotalSeconds:F1}s] {name}"); }
 
@@ -357,10 +358,10 @@ public partial class RvtFileReader
 
         void ScanElementStrings()
         {
-            var partialResults = new Dictionary<uint, List<string>>?[chunks.Count];
+            var partialResults = new FastMap<uint, List<string>>?[chunks.Count];
             Parallel.For(0, chunks.Count, chunkIndex =>
             {
-                var localStrings = new Dictionary<uint, List<string>>();
+                var localStrings = new FastMap<uint, List<string>>();
                 StringScanner.ScanChunk(chunks[chunkIndex], scanIds, localStrings, namesAndCaptionsOnly: releasePartitions);
                 if (localStrings.Count > 0) partialResults[chunkIndex] = localStrings;
             });
@@ -1220,6 +1221,13 @@ public partial class RvtFileReader
 
     internal static void MergeElemScanStringsInChunkOrder(
         Dictionary<uint, List<string>>?[] partialResults,
+        Dictionary<uint, List<string>> elemScanStrings, bool namesAndCaptionsOnly = false) =>
+        MergeElemScanStringsInChunkOrder(
+            Array.ConvertAll(partialResults, partial => partial == null ? null : new FastMap<uint, List<string>>(partial)),
+            elemScanStrings, namesAndCaptionsOnly);
+
+    internal static void MergeElemScanStringsInChunkOrder(
+        FastMap<uint, List<string>>?[] partialResults,
         Dictionary<uint, List<string>> elemScanStrings, bool namesAndCaptionsOnly = false)
     {
         // HashSet-backed dedupe: rebar-heavy models attribute thousands of strings per
@@ -1257,6 +1265,7 @@ public partial class RvtFileReader
         void LogPhase(string name) { diag?.WriteLine($"[{sw.Elapsed.TotalSeconds:F1}s] {name}"); }
 
         using var root = RootStorage.OpenRead(rvtPath);
+        using var gzipCache = PagedGzipStream.ReadCache.Use(root);
 
         var elemTable = ElemTableReader.Read(root, out var elemWorksets, out _, out bool elemTableIsExact, out var ids,
             allowWideIds: root.TryOpenStorage("Partitions", out _),
@@ -3976,9 +3985,9 @@ public partial class RvtFileReader
     }
 
     /// <summary>The first 8 bytes (as stored by <see cref="Guid"/> construction from bytes) of every GUID, as a cheap pre-filter.</summary>
-    internal static HashSet<ulong> BuildGuidPrefixSet(IEnumerable<Guid> guids)
+    internal static FastSet<ulong> BuildGuidPrefixSet(IEnumerable<Guid> guids)
     {
-        var set = new HashSet<ulong>();
+        var set = new FastSet<ulong>();
         Span<byte> buf = stackalloc byte[16];
         foreach (var g in guids)
         {
@@ -3990,7 +3999,7 @@ public partial class RvtFileReader
 
     /// <summary>A bit for the low 16 bits of each prefix. It is built here and not in the scan, because the
     /// set enumerator's try/finally would stop the browser build from inlining anything in the scan loop.</summary>
-    private static ulong[] LowBitFilter(HashSet<ulong> prefixes)
+    private static ulong[] LowBitFilter(FastSet<ulong> prefixes)
     {
         var lowBits = new ulong[1024];
         foreach (ulong prefix in prefixes) lowBits[(int)(prefix >> 6) & 1023] |= 1UL << (int)(prefix & 63);
@@ -3999,7 +4008,7 @@ public partial class RvtFileReader
 
     /// <summary>Scans one record chunk at every even offset for [GUID:16][elemId:4] where the GUID has a caption; the last match wins.
     /// No allocation per offset: a GUID can be a key only if its first 8 bytes are in <paramref name="prefixes"/>.</summary>
-    internal static void MapRecordChunkGuids(byte[] chunk, Dictionary<Guid, string> guidToCaption, HashSet<ulong> prefixes,
+    internal static void MapRecordChunkGuids(byte[] chunk, Dictionary<Guid, string> guidToCaption, FastSet<ulong> prefixes,
         HashSet<uint> knownIds, Dictionary<Guid, uint> guidToElemId)
     {
         if (prefixes.Count == 0) return;

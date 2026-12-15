@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Geometry.Meshing;
 
 namespace RvtIO.Parsing;
@@ -5,7 +6,7 @@ namespace RvtIO.Parsing;
 internal static partial class GRepParserV2
 {
     private static (double Volume, double Area, int Count)? MeasureClosedSourceBodies(Cur c, HashSet<uint> faces,
-        Dictionary<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace, bool volumeOnly = false, bool rawCoedges = false)
+        FastMap<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace, bool volumeOnly = false, bool rawCoedges = false)
     {
         var nodeByFace = ResolveGeometryNodes(c.Queue, c.QueueLinks, c.ObjectGInfo);
         if (faces.Any(face => !nodeByFace.ContainsKey(face))) return null;
@@ -108,7 +109,7 @@ internal static partial class GRepParserV2
     }
 
     private static (double Area, double Volume)? MeasureEllipticalExtrusion(Cur c, IEnumerable<uint> handles,
-        Dictionary<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace, Dictionary<uint, EdgeRec?> edges,
+        FastMap<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace, FastMap<uint, EdgeRec?> edges,
         bool volumeOnly)
     {
         const double tolerance = 1e-9;
@@ -208,7 +209,7 @@ internal static partial class GRepParserV2
     }
 
     private static (double Top, double Bottom)? MeasureHorizontalCaps(Cur c, HashSet<uint> faces,
-        Dictionary<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace)
+        FastMap<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace)
     {
         double top = 0, bottom = 0;
         var edges = EdgesByHandle(c);
@@ -229,8 +230,8 @@ internal static partial class GRepParserV2
     /// made of planes, cylinders, cones and supported surfaces of revolution, ruled surfaces or Hermite surfaces.</summary>
     // shortcut: unsupported surface kinds retain polygon quantities until their surface integrals are decoded.
     private static (double Area, double Volume)? MeasureAnalyticSolid(Cur c, IEnumerable<uint> handles,
-        Dictionary<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace,
-        Dictionary<uint, EdgeRec?> edges, bool measureRevolved, bool rawCoedges = false)
+        FastMap<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace,
+        FastMap<uint, EdgeRec?> edges, bool measureRevolved, bool rawCoedges = false)
     {
         var faces = handles.ToList();
         if (faces.Count == 0 || !surfaces.TryGetValue(faces[0], out var first)

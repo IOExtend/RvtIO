@@ -53,7 +53,7 @@ internal static partial class GRepParserV2
         };
     }
 
-    private static List<double[]>? LiteralRing(Cur c, uint face, int loopIndex, Dictionary<uint, EdgeRec?> edges)
+    private static List<double[]>? LiteralRing(Cur c, uint face, int loopIndex, FastMap<uint, EdgeRec?> edges)
     {
         var loop = c.SpaceEdgeLoops[loopIndex];
         if (loop.Open != 0) return null;
