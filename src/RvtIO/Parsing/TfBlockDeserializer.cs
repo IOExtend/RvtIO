@@ -46,6 +46,11 @@ internal static partial class TfBlockDeserializer
             init { _declaring = value; _captureKeys = null; }
         }
 
+        // For name tests that run on every field. The browser build calls string equality out of line (two calls
+        // even when the lengths differ), so test the length inline first.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        internal bool NameIs(string expected) => _name is not null && _name.Length == expected.Length && _name == expected;
+
         internal string QualifiedKey => Keys.Qualified;
         internal string? ProductionCaptureKey => Keys.Production;
         internal bool CaptureIntegerByName => Keys.IntegerByName;
@@ -1671,11 +1676,19 @@ internal static partial class TfBlockDeserializer
         return true;
     }
 
-    private static readonly Lazy<List<TfField>?> OwnElementFields = new(() =>
+    private const byte OwnDocAccessField = 1, OwnIdField = 2;
+
+    // The Element prefix fields, with each field's role worked out once from its name, so the per-element
+    // read compares no strings (a string comparison is a call in the browser build).
+    private static readonly Lazy<(List<TfField> Fields, byte[] Roles)?> OwnElementFields = new(() =>
     {
         var fields = SerializationFields(37);
-        return fields != null && HasExactSchemaField(fields, 37, "m_id", 14, 0, 20)
-            && HasExactSchemaField(fields, 37, "m_docAccess", 14, 0, null) ? fields : null;
+        if (fields == null || !HasExactSchemaField(fields, 37, "m_id", 14, 0, 20)
+            || !HasExactSchemaField(fields, 37, "m_docAccess", 14, 0, null)) return null;
+        var roles = new byte[fields.Count];
+        for (int i = 0; i < roles.Length; i++)
+            roles[i] = fields[i].Name switch { "m_docAccess" => OwnDocAccessField, "m_id" => OwnIdField, _ => 0 };
+        return (fields, roles);
     });
 
     /// <summary>Own semantic Element class/identity prefix only, not a complete subtype or
@@ -1693,23 +1706,24 @@ internal static partial class TfBlockDeserializer
             || BitConverter.ToUInt32(data, (int)end - 4) != size)
             return false;
         uint headerOwner = BitConverter.ToUInt32(data, start);
-        var fields = OwnElementFields.Value;
-        if (headerOwner == 0 && classId != 3065 || headerOwner > int.MaxValue || fields == null)
+        var own = OwnElementFields.Value;
+        if (headerOwner == 0 && classId != 3065 || headerOwner > int.MaxValue || own == null)
             return false;
+        var (fields, roles) = own.Value;
         var cursor = new Cursor { D = data, Pos = start + 14, End = (int)end - 4, RootClassId = classId };
         var queue = new List<(ushort, uint)>();
         int namedOwner = -1;
         try
         {
-            foreach (var field in fields)
+            for (int i = 0; i < fields.Count; i++)
             {
-                if (field.Name == "m_docAccess")
+                if (roles[i] == OwnDocAccessField)
                 {
                     // Only the explicit project document handle, not an anonymous or foreign document.
                     if (ReadU32(cursor) != 1) return false;
                 }
-                else if (field.Name == "m_id") namedOwner = ReadI32(cursor);
-                else ReadField(cursor, field, queue, 0, null);
+                else if (roles[i] == OwnIdField) namedOwner = ReadI32(cursor);
+                else ReadField(cursor, fields[i], queue, 0, null);
                 if (queue.Count > 100_000) return false;
             }
             if (namedOwner != headerOwner)
@@ -7625,7 +7639,7 @@ internal static partial class TfBlockDeserializer
         // m_value. R22 metadata instead points back to the wrapper itself.
         // Correct only these exact inline contracts, without mutating the schema
         // or treating arbitrary self-references as GUIDs/polymorphic pointers.
-        if (f.Name == "m_value" && f.Declaring is 34 or 1229
+        if (f.Declaring is 34 or 1229 && f.Name == "m_value"
             && f.Type == 14 && f.Mods == 0 && f.Ref == f.Declaring && f.Cnt == null)
         {
             if (!Schemas.TryGetValue(f.Declaring, out var wrapper)
@@ -7754,7 +7768,7 @@ internal static partial class TfBlockDeserializer
                 return;
             }
             // VWallDriver.m_noJoinAtEnd: u8[2] per-end allow-join flags.
-            if (f.Name == "m_noJoinAtEnd" && f.Type == 0x01 && (f.Cnt ?? 0) == 2 && capture != null)
+            if (f.Type == 0x01 && (f.Cnt ?? 0) == 2 && capture != null && f.Name == "m_noJoinAtEnd")
             {
                 if (c.Pos + 2 > c.End) throw Fail;
                 capture.Fields["noJoinAtEnd@0"] = c.D[c.Pos];
@@ -7939,7 +7953,7 @@ internal static partial class TfBlockDeserializer
                         capture.Fields[f.Name] = v;
                 }
                 // Wall-join type: one per joined end, keyed by the pair's end index.
-                if (capture != null && f.Name == "m_wallJoinType" && c.JoinEnd >= 0 && c.JoinEnd < 64)
+                if (capture != null && c.JoinEnd >= 0 && c.JoinEnd < 64 && f.Name == "m_wallJoinType")
                     capture.Fields[$"wallJoinType@{c.JoinEnd}"] = v;
                 if (capture != null && CaptureFieldKey(f) is { } intKey) capture.Fields[intKey] = v;
                 return;
@@ -8916,7 +8930,7 @@ internal static partial class TfBlockDeserializer
             case (0x105F, "m_oldRefSegEnds"):
                 if (!c.Take(24 * (f.Cnt ?? 2))) throw Fail;
                 return true;
-            case (_, "m_OwningDimension"):                    // D2c: bare u32 self-ref
+            case (_, _) when f.NameIs("m_OwningDimension"):   // D2c: bare u32 self-ref
                 if (!c.Take(4)) throw Fail;
                 return true;
 
