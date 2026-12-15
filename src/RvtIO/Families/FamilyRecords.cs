@@ -225,6 +225,9 @@ internal sealed record FamilyLocalPlane(double[] Origin, double[] Normal);
 /// <summary>A reference line of a symbol in the frame of the symbol: a point on it and its direction.</summary>
 internal sealed record FamilyLocalLine(double[] Origin, double[] Direction);
 
+/// <summary>The plane of a sketch: its normal, and what it follows (null when it follows nothing).</summary>
+internal sealed record FamilySketchPlane(double[] Normal, FamilyReference? Host);
+
 /// <summary>A family loaded into the family and placed in it: its element and symbol (keys), and where it stands in the frame of
 /// the family: the image of the origin, and of each of the three axes of the symbol. <c>HostId</c> is the element the instance
 /// stands on (-1 for none); when it is a work plane, <c>Host</c> is what that plane follows (null when nothing) and
@@ -248,6 +251,13 @@ internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<F
     /// <summary>The straight reference lines of the symbol by geometry tag, where the saved type of the loaded family has
     /// them.</summary>
     public IReadOnlyDictionary<int, FamilyLocalLine> Lines { get; init; } = new Dictionary<int, FamilyLocalLine>();
+
+    /// <summary>By geometry tag, the number that the family table of the loaded family gives the reference plane the symbol has
+    /// there, as the history of the symbol says it (<see cref="FamilyRecords.Numbered"/>).</summary>
+    public IReadOnlyDictionary<int, long> PlaneNumbers { get; init; } = new Dictionary<int, long>();
+
+    /// <summary>As <see cref="PlaneNumbers"/>, for the elements whose curves the symbol has as reference lines.</summary>
+    public IReadOnlyDictionary<int, long> LineNumbers { get; init; } = new Dictionary<int, long>();
 }
 
 /// <summary>A model text: the normal of the work plane it stands on, and whether it is pinned (Element.m_locked).</summary>
@@ -274,6 +284,13 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null, IReadOnlySet<int>? UndrawnForms = null,
     IReadOnlySet<int>? Imports = null, IReadOnlyList<FamilySweepRecord>? Sweeps = null)
 {
+    /// <summary>The elements of the family by the numbers its table gives them, which the symbols of a family it is loaded into
+    /// name them by (<see cref="FamilySymbolRecord.PlaneNumbers"/>).</summary>
+    public IReadOnlyDictionary<long, int> Numbered { get; init; } = new Dictionary<long, int>();
+
+    /// <summary>The planes of the sketches that hold curve elements, by sketch, where they are read.</summary>
+    public IReadOnlyDictionary<int, FamilySketchPlane> SketchPlanes { get; init; } = new Dictionary<int, FamilySketchPlane>();
+
     /// <summary>The lines of the sketch are the shape itself: those of a profile family that a sweep carries.</summary>
     public bool LinesAreShape { get; init; }
 
