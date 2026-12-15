@@ -18,6 +18,9 @@ public partial class RvtFileReader
     /// <summary>Inflates independent partition gzip members in browser workers. An empty result requests the normal reader.</summary>
     public static Func<byte[], byte[]>? BrowserInflatePartitionMembers { get; set; }
 
+    // The browser imports copy both spans synchronously. Keep the buffers local to one read.
+    internal static PartitionFraming.InflateInto? BrowserInflatePartitionMembersInto { get; set; }
+
     static partial void ReadCompactLookupText(RevitFileInfo info);
     static partial void ReadCompactFormatSettings(RevitFileInfo info, ParsingState state);
     static partial void EvaluateBuiltInScheduleRows(RevitFileInfo info);
@@ -146,25 +149,10 @@ public partial class RvtFileReader
         if (previewBase64 != null)
             diag?.WriteLine($"Preview image: {previewMime} ({previewBase64.Length} base64 chars)");
 
-        Dictionary<string, TfClassRegistry.TfClassDef>? tfSchemas = null;
         LogPhase("Decompressing partitions...");
         var chunks = DecompressPartitions(root, diag, out var ownPartitionWallParts, out var partitionStreams, out var framedStreams, out bool staleCopiesRemoved, out var routing, collectFamilyStorage: true, progress, backing, partitionPageLengths,
             collectWallParts: _options.ArchiveSceneGeometry == null);
-        var fmtChunks = DecompressStorage(root, "Formats", diag);
-        if (fmtChunks.Count > 0)
-        {
-            foreach (var chunk in fmtChunks) chunks.Add(chunk);
-            // Parse Formats/Latest class schema table (stored temporarily, assigned to state below)
-            try
-            {
-                tfSchemas = TfClassRegistry.Parse(fmtChunks[0]);
-                diag?.WriteLine($"Tf class schemas: {tfSchemas.Count} classes, {tfSchemas.Values.Sum(c => c.Fields.Count)} fields");
-            }
-            // Schema table unreadable: continue without declared schemas.
-            catch (Exception ex) when (MalformedInput.Is(ex)) { }
-        }
-        var globalChunks = DecompressStorage(root, "Global", diag);
-        foreach (var chunk in globalChunks) chunks.Add(chunk);
+        var tfSchemas = AppendFormatsAndGlobal(root, chunks, diag);
 
         progress?.Report(new("class-schema"));
         // Episode GUID table: nested stream Global/History (there is no top-level "History" storage).
@@ -1089,8 +1077,7 @@ public partial class RvtFileReader
         // a file with 64-bit ids lists the elements of its element table only (the record and stream heuristics also find ids of the
         // loaded families' own documents)
         var extraRecordIds = state.WideSchema != null ? new List<uint>() : state.Records.Keys
-            .Where(k => !state.ElemTable.ContainsKey(k))
-            .OrderBy(k => k).ToList();
+            .Where(k => !state.ElemTable.ContainsKey(k)).ToList();
 
         // GRep blocks discovered by the stream walk / targeted scan that no index knows:
         // real geometry whose Record/ElemTable entries sit in unrecoverable stream members
@@ -1208,8 +1195,10 @@ public partial class RvtFileReader
         HashSet<uint>? leftOut = null;
         if (buildProjectDependencies)
         {
-            var outsideTable = familyContent == null ? extraRecordIds : [.. extraRecordIds, .. familyContent.Keys];
-            leftOut = BuildReferredToOutsideTheTable(state, rvtInfo.Elements, outsideTable, ids =>
+            // Only the dependency waves are built, each in ID order. The remaining
+            // records are a membership set and need neither a sort nor a second list.
+            if (familyContent != null) extraRecordIds.AddRange(familyContent.Keys);
+            leftOut = BuildReferredToOutsideTheTable(state, rvtInfo.Elements, extraRecordIds, ids =>
             {
                 var built = new List<Element>();
                 int archived = 0;
@@ -1235,8 +1224,11 @@ public partial class RvtFileReader
             progress?.Report(new("build-model", elementsBuilt, elementJobs));
         }
         else
+        {
+            extraRecordIds.Sort();
             BuildOrderedElements(extraRecordIds.Count, rvtInfo.Elements,
                 (index, parameterIds) => ElementBuilder.CreateDiscoveredElement(extraRecordIds[index], state, parameterIds), onElementBuilt);
+        }
         LogPhase("Discovered elements built");
 
         long blockOnlyStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
@@ -2310,6 +2302,8 @@ public partial class RvtFileReader
         ushort? entityCellTag = collectFamilyStorage && framing != null && formats?.IdOf("ESEntityCell") is > 0 and <= ushort.MaxValue and int cell
             ? (ushort)cell : null;
 
+        var inflate = backing != null && BrowserInflatePartitionMembersInto is { } dispatch
+            ? new PartitionFraming.InflateBuffers(dispatch) : null;
         foreach (var partEntry in partEntries)
         {
             diag?.WriteLine($"Partitions stream: '{partEntry.Name}' ({partEntry.Length:N0} bytes)");
@@ -2338,7 +2332,8 @@ public partial class RvtFileReader
                 && partitionPageLengths.TryGetValue(partEntry.Name, out var pageLength) && pageLength.Raw == partStream.Length
                     ? pageLength.Payload : null;
             var chunks = CutPartitionCore(raw, partStream, framing, decompressor, out var stats, out string? framingFailure,
-                out var framed, entityCellTag, backing, partEntry.Name, wallCollector, verifiedPayloadLength, trackKeyedRecords: reuseFraming);
+                out var framed, entityCellTag, backing, partEntry.Name, wallCollector, verifiedPayloadLength,
+                trackKeyedRecords: reuseFraming, inflateInto: inflate);
             if (wallCollector != null)
             {
                 wallFailure = wallCollector.Failure ?? framingFailure;
@@ -2429,7 +2424,7 @@ public partial class RvtFileReader
         ChunkDecompressor decompressor, out (int Members, int Decoded, int Failed, int Recovered, int Unverified) stats,
         out string? framingFailure, out PartitionFraming.Framed? framed, ushort? familyEntityCellTag, PartitionChunks.Backing? backing,
         string? partition = null, OwnPartitionParts.Collector? wallCollector = null, long? verifiedPayloadLength = null,
-        bool trackKeyedRecords = false)
+        bool trackKeyedRecords = false, PartitionFraming.InflateBuffers? inflateInto = null)
     {
         var segments = new PartitionChunks(backing);
         var items = new List<PartitionFraming.ProjectItem>();
@@ -2462,7 +2457,8 @@ public partial class RvtFileReader
             bool exact;
             if (raw == null)
                 exact = PartitionFraming.WalkStream(stream!, tags, idWidth, Collect, out framingFailure, out _,
-                    onSegment: segments.AddBorrowed, inflateBatch: BrowserInflatePartitionMembers, verifiedPayloadLength: verifiedPayloadLength);
+                    onSegment: segments.AddBorrowed, inflateBatch: BrowserInflatePartitionMembers,
+                    verifiedPayloadLength: verifiedPayloadLength, inflateInto: inflateInto);
             else
             {
                 var resident = new List<byte[]>();
@@ -2538,6 +2534,31 @@ public partial class RvtFileReader
         if (_options.Diagnostics == null) return;
         if (_options.Diagnostics.Streams.Any(s => s.Name == name)) return;
         _options.Diagnostics.Streams.Add(new StreamRecord(name, rawBytes, members, decoded, failed, recovered, unverified, unpackedBytes));
+    }
+
+    // Keep the inflated arrays out of the caller's stack during model assembly.
+    // The browser scans it conservatively even after scratch has taken its copy.
+    internal Dictionary<string, TfClassRegistry.TfClassDef>? AppendFormatsAndGlobal(
+        RootStorage root, PartitionChunks chunks, TextWriter? diag)
+    {
+        Dictionary<string, TfClassRegistry.TfClassDef>? tfSchemas = null;
+        var formats = DecompressStorage(root, "Formats", diag);
+        if (formats.Count > 0)
+        {
+            foreach (var chunk in formats) chunks.Add(chunk);
+            try
+            {
+                tfSchemas = TfClassRegistry.Parse(formats[0]);
+                diag?.WriteLine($"Tf class schemas: {tfSchemas.Count} classes, {tfSchemas.Values.Sum(c => c.Fields.Count)} fields");
+            }
+            catch (Exception ex) when (MalformedInput.Is(ex))
+            {
+                diag?.WriteLine($"Tf class schemas unavailable ({ex.GetType().Name})");
+            }
+            formats.Clear();
+        }
+        foreach (var chunk in DecompressStorage(root, "Global", diag)) chunks.Add(chunk);
+        return tfSchemas;
     }
 
     private List<byte[]> DecompressStorage(RootStorage root, string storageName, TextWriter? diag)
@@ -4275,23 +4296,7 @@ public partial class RvtFileReader
         // signature scan for every id we know about that still lacks a GRep block: referenced
         // symbols, ElemTable ids, record ids. Ids that legitimately have no geometry
         // cost nothing (no block bytes match them).
-        var missingIds = new HashSet<uint>();
-        // This single targeted pass owns spatial-cache multiplicity. Do not also record
-        // these blocks in the anchored/per-chunk passes or stop after the first success.
-        foreach (var id in state.RoomNameSource.Keys) missingIds.Add(id);
-        foreach (uint symbol in state.GrepBlocks.ReferencedSymbols())
-            if (!state.GrepBlocks.ContainsKey(symbol)) missingIds.Add(symbol);
-        foreach (var id in state.AllKnownIds)
-            if (!state.GrepBlocks.ContainsKey(id)) missingIds.Add(id);
-        foreach (var id in state.Records.Keys)
-            if (!state.GrepBlocks.ContainsKey(id)) missingIds.Add(id);
-        // Referenced-but-recordless ids too: sketch-profile lines are often known ONLY via
-        // their owner's reference list.
-        foreach (var (owner, rec) in state.Records)
-            if (notReferredTo?.Contains(owner) != true)
-                foreach (var r in rec.ReferenceIds)
-                    if (r > 0 && !state.GrepBlocks.ContainsKey((uint)r)) missingIds.Add((uint)r);
-        if (notReferredTo != null) missingIds.ExceptWith(notReferredTo);
+        var missingIds = InitialGeometryTargets(state);
         int cachedTargetScans = 0;
         // New family-document roots can enable indexing after the walk. Do not
         // repeat an attempt that has already exhausted the scratch allowance.
@@ -4324,9 +4329,9 @@ public partial class RvtFileReader
                         foreach (var instance in state.GrepBlocks.Instances(id))
                             if (instance.SymbolElemId > 0 && !state.GrepBlocks.ContainsKey((uint)instance.SymbolElemId))
                                 missing.Add((uint)instance.SymbolElemId);
-                    if (state.Records.TryGetValue(id, out var rec) && rec.References != null)
-                        foreach (var r in rec.References)
-                            if (r > 0 && !state.GrepBlocks.ContainsKey((uint)r)) missing.Add((uint)r);
+                    if (state.Records.TryGetValue(id, out var rec))
+                        foreach (uint r in rec.ReferenceIds)
+                            if (r > 0 && !state.GrepBlocks.ContainsKey(r)) missing.Add(r);
                     if (state.RoomNameSource.ContainsKey(id)) missing.Add(id);
                 }
                 missing.ExceptWith(notReferredTo);
@@ -4449,6 +4454,33 @@ public partial class RvtFileReader
             if (reportScan) progress?.Report(new("recover-geometry", ++completedRecoveryPasses, recoveryPasses));
             int found = DecodeRecovery(scanGReps);
             DiagnosticSink.WriteLine($"  [gscan] targeted scan recovered {found} G-blocks + {foundSketch} sketch curves for {missingIds.Count} candidate ids");
+        }
+    }
+
+    internal static HashSet<uint> InitialGeometryTargets(ParsingState state)
+    {
+        // The family records that wait for a later wave must not size the first
+        // scan's set. A removed entry would still leave its slot allocated.
+        var deferred = state.RecordsNotReferredTo;
+        var targets = new HashSet<uint>();
+        // This scan also counts spatial-cache blocks, even for rooms with geometry.
+        foreach (uint id in state.RoomNameSource.Keys)
+            if (deferred?.Contains(id) != true) targets.Add(id);
+        foreach (uint symbol in state.GrepBlocks.ReferencedSymbols()) Include(symbol);
+        foreach (uint id in state.AllKnownIds) Include(id);
+        foreach (var (owner, record) in state.Records)
+        {
+            if (deferred?.Contains(owner) == true) continue;
+            if (!state.GrepBlocks.ContainsKey(owner)) targets.Add(owner);
+            // Sketch-profile lines can be known only by a reference.
+            foreach (uint id in record.ReferenceIds)
+                if (id > 0) Include(id);
+        }
+        return targets;
+
+        void Include(uint id)
+        {
+            if (deferred?.Contains(id) != true && !state.GrepBlocks.ContainsKey(id)) targets.Add(id);
         }
     }
 

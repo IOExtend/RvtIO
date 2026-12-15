@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using OpenMcdf;
 using RvtIO.Parsing;
 using RvtIO.Writing;
@@ -285,6 +286,72 @@ public class PartitionFramingFuzzTests
         Assert.Equal(reference.Count, restored.Count);
         for (int i = 0; i < reference.Count; i++)
             Assert.True(reference[i].AsSpan().SequenceEqual(restored[i]));
+    }
+
+    [Theory]
+    [InlineData(4, false)]
+    [InlineData(4, true)]
+    [InlineData(8, false)]
+    [InlineData(8, true)]
+    public void StreamedInflationBorrowsExactRangesAcrossPartitionsAndDiscardsRejectedOutput(int idWidth, bool reject)
+    {
+        int calls = 0;
+        byte[]? largeBuffer = null;
+        var buffers = new PartitionFraming.InflateBuffers((packet, output) =>
+        {
+            calls++;
+            byte[] result = DecodeBatch(packet.ToArray());
+            Assert.Equal(result.Length, output.Length);
+            packet.Clear();
+            if (reject && calls == 3)
+            {
+                output.Fill(0xA5);
+                return false;
+            }
+            result.AsSpan().CopyTo(output);
+            return true;
+        });
+
+        // Grow both buffers, then read smaller batches, including a separate partition.
+        ReadPartition([RandomBytes(17, 1), RandomBytes(PagedGzipStream.PageDataLength + 7, 2), [3, 4], [5]]);
+        Assert.Equal(reject ? 3 : 4, calls);
+        ReadPartition([[6, 7, 8]]);
+        Assert.Equal(reject ? 4 : 5, calls);
+
+        void ReadPartition(byte[][] bodies)
+        {
+            byte[] payload = ElementCensusTests.Partition(CoverageCensusTests.Id, idWidth,
+                [.. bodies.Select((body, i) => CoverageCensusTests.Block(i != 0, CoverageCensusTests.R((uint)i + 1, body)))]);
+            byte[] raw = WithTails(payload);
+            var expected = new List<byte[]>();
+            Assert.True(PartitionFraming.Walk(raw, FramingTags(), idWidth, _ => { }, out var failure, out _,
+                segmentBytes: expected), failure);
+
+            using var input = new SeekCountingMemoryStream(raw);
+            using var scratch = new MemoryStream();
+            var streamed = new PartitionChunks(new PartitionChunks.Backing(scratch));
+            int seen = 0;
+            Assert.True(PartitionFraming.WalkStream(input, FramingTags(), idWidth, record =>
+            {
+                Assert.Equal(seen / 3, record.Block);
+                Assert.Equal(101 + seen % 3, record.Channel);
+                Assert.True(record.Body.Span.SequenceEqual(bodies[record.Block]));
+                if (calls >= 2 && !(reject && calls == 3))
+                {
+                    // Compare storage identity only. Its contents belong to this callback.
+                    Assert.True(MemoryMarshal.TryGetArray(record.Item, out var item));
+                    largeBuffer ??= item.Array;
+                    Assert.Same(largeBuffer, item.Array);
+                }
+                seen++;
+            }, out failure, out _, onSegment: streamed.AddBorrowed, verifiedPayloadLength: payload.Length,
+                inflateInto: buffers), failure);
+
+            Assert.Equal(3 * bodies.Length, seen);
+            Assert.Equal(0, input.BackwardSeeks);
+            Assert.Equal(expected.Count, streamed.Count);
+            for (int i = 0; i < expected.Count; i++) Assert.Equal(expected[i], streamed[i]);
+        }
     }
 
     private sealed class SeekCountingMemoryStream(byte[] content) : MemoryStream(content, writable: false)

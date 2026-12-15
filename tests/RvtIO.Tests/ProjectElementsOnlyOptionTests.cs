@@ -214,6 +214,25 @@ public class ProjectElementsOnlyOptionTests
         Assert.Equal([Unused, UsedByTheUnused], state.RecordsNotReferredTo.Order());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InitialGeometryTargetsIncludeRoomsAndRecordlessReferencesOnlyForTheCurrentWave(bool defer)
+    {
+        var state = new ParsingState { AllKnownIds = [1, 2, 3, 4], RecordsNotReferredTo = defer ? [3, 5, 6, 7] : null };
+        state.GrepBlocks.Set(1, new GRepData { Instances = [new GRepInstance { SymbolElemId = 5 }, new GRepInstance { SymbolElemId = 8 }] });
+        state.GrepBlocks.Set(2, new GRepData());
+        state.RoomNameSource[2] = (1, null);
+        state.RoomNameSource[6] = (1, null);
+        state.Records[7] = new ElementRecord { ElemId = 7, References = [9] };
+        state.Records[10] = new ElementRecord { ElemId = 10, References = [0, 1, 3, 5, 11, 11] };
+
+        var actual = RvtFileReader.InitialGeometryTargets(state);
+
+        uint[] expected = defer ? [2, 4, 8, 10, 11] : [2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        Assert.Equal(expected, actual.Order());
+    }
+
     private static TfBlockDeserializer.NativeParams Native(params (string Name, int Value)[] fields)
     {
         var native = new TfBlockDeserializer.NativeParams();
@@ -226,8 +245,10 @@ public class ProjectElementsOnlyOptionTests
     /// workset table (it ends as an empty element), of a record that names the group instance it defines, of the definition of
     /// a family parameter, of id 0 and of an id above the positive integers, and those of whatever one of these holds, or an
     /// id of the two tables that is none of the records left out, or an element no reach followed.</summary>
-    [Fact]
-    public void Release_DropsTheStateOfTheRecordsLeftOut_ButForWhatALaterPassCanStillAskFor()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Release_DropsTheStateOfTheRecordsLeftOut_ButForWhatALaterPassCanStillAskFor(bool archived)
     {
         const uint Built = 10, OfTheTable = 20, OfTheWorksets = 21, OfTheWorksetsAlone = 22, OfTheTableAlone = 23, Template = 30,
             ParameterDefinition = 31, BlockAlone = 40, Dropped = 50, HeldByTheDropped = 51, Zero = 0, AboveTheIntegers = 0x8000_0001;
@@ -244,7 +265,12 @@ public class ProjectElementsOnlyOptionTests
         uint[] withoutARecord = [OfTheWorksetsAlone, OfTheTableAlone];
         uint[] others = [Built, BlockAlone, unchecked((uint)NegativeId), .. withoutARecord];
         uint[] all = [.. others, .. leftOut];
-        var state = new ParsingState { RecordsNotReferredTo = [Dropped] };
+        using var scratch = new MemoryStream();
+        var state = new ParsingState
+        {
+            RecordsNotReferredTo = [Dropped],
+            NativeParams = new(archived ? new PartitionChunks.Backing(scratch) : null),
+        };
         state.ElemTable[Built] = 0;
         state.ElemTable[OfTheTable] = 0;
         state.ElemTable[OfTheTableAlone] = 0;
@@ -268,8 +294,8 @@ public class ProjectElementsOnlyOptionTests
         state.NativeParams[ParameterDefinition] = Native(("2870:m_pParamDef.class", 2866), ("m_any", (int)HeldByTheDefinition));
         state.NativeParams[Zero] = Native(("m_any", (int)HeldByZero));
         state.NativeParams[AboveTheIntegers] = Native(("m_any", (int)HeldAboveTheIntegers));
-        state.NativeParams[BlockAlone].ElementIds.Add((1, (int)HeldByTheBlockAlone));
-        state.NativeParams[unchecked((uint)NegativeId)].Ints.Add((1, (int)HeldByTheNegativeId));
+        state.NativeParams[BlockAlone] = new() { ElementIds = { (1, (int)HeldByTheBlockAlone) } };
+        state.NativeParams[unchecked((uint)NegativeId)] = new() { Ints = { (1, (int)HeldByTheNegativeId) } };
         state.NativeParams[Dropped] = Native(("m_any", (int)HeldByTheDropped));
 
         int dropped = RvtFileReader.ReleaseRecordsLeftOut(state, [.. leftOut],
@@ -550,6 +576,36 @@ public class ProjectElementsOnlyOptionTests
 
         static Element ElementWithValues(int id, params object[] values) =>
             new() { Id = id, Parameters = values.Select(value => new Parameter { Value = value }).ToList() };
+    }
+
+    [Fact]
+    public void ReleaseUsesCurrentDefinitionFieldsAndFollowsCompactReferences()
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState { NativeParams = new(new PartitionChunks.Backing(scratch)) };
+        var layouts = new NativeFieldLayouts();
+        state.NativeParams[10] = Native(("1333:m_definingGroupInstId", 0), ("held", 30)).Stored(layouts);
+        state.NativeParams[20] = Native(("2870:m_pParamDef.class", -1));
+        state.NativeParams[30] = Native();
+        state.NativeParams[40] = Native(("1333:m_definingGroupInstId", 22));
+        state.NativeParams[40] = Native(("held", 50));
+        state.NativeParams[50] = Native();
+
+        Assert.Equal(2, RvtFileReader.ReleaseRecordsLeftOut(state, [10, 20, 30, 40, 50], []));
+        Assert.Equal(new uint[] { 10, 20, 30 }, state.NativeParams.Keys.Order());
+    }
+
+    [Fact]
+    public void ReleaseChecksResidentDefinitionFieldsAfterMutation()
+    {
+        var state = new ParsingState();
+        state.NativeParams[10] = Native();
+        state.NativeParams[20] = Native(("1333:m_definingGroupInstId", 10));
+        state.NativeParams[10].Fields["2870:m_pParamDef.class"] = 0;
+        state.NativeParams[20].Fields.Remove("1333:m_definingGroupInstId");
+
+        Assert.Equal(1, RvtFileReader.ReleaseRecordsLeftOut(state, [10, 20], []));
+        Assert.Equal(10u, Assert.Single(state.NativeParams.Keys));
     }
 
     private sealed class WriteOnlyScratch : MemoryStream

@@ -49,6 +49,32 @@ internal static class PartitionFraming
     internal delegate byte[]? CrossingRecordBuffer(ReadOnlySpan<byte> prefix, int length);
     /// <summary>The inflated segment is borrowed for the duration of the callback.</summary>
     internal delegate void StreamSegmentSink(ReadOnlySpan<byte> segment);
+    /// <summary>Both spans are borrowed for one synchronous call. Return true only after filling all of output.</summary>
+    internal delegate bool InflateInto(Span<byte> packet, Span<byte> output);
+
+    // Shared by sequential partitions of one read. Only the current batch can use
+    // these bytes. The caller commits every segment before refilling the buffers.
+    internal sealed class InflateBuffers(InflateInto dispatch)
+    {
+        private byte[] _packet = [];
+        private byte[] _output = [];
+
+        internal byte[] GetPacket(int length) => Reserve(ref _packet, length);
+
+        internal ReadOnlyMemory<byte> Inflate(int packedBytes, int expectedBytes)
+        {
+            var output = Reserve(ref _output, expectedBytes).AsMemory(0, expectedBytes);
+            return dispatch(_packet.AsSpan(0, packedBytes), output.Span) ? output : default;
+        }
+
+        // SegmentPrefetch bounds both lengths by BatchBytes, a power of two.
+        private static byte[] Reserve(ref byte[] buffer, int length)
+        {
+            if (buffer.Length < length)
+                buffer = GC.AllocateUninitializedArray<byte>((int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)length));
+            return buffer;
+        }
+    }
 
     /// <summary>Borrowed for the current record of a synchronous scan. Only the declared
     /// record bytes may be used. The next segment can overwrite them.</summary>
@@ -182,18 +208,20 @@ internal static class PartitionFraming
         => WalkCore(() => new Cursor(raw, paged: true), tags, idWidth, onRecord, out failure, out blocks,
             segmentLengths, segmentBytes is null ? null : segmentBytes.Add, storeSegment: null, incremental: false);
 
+    // A streamed record borrows its bytes until onRecord returns. The next batch
+    // can overwrite the output just as the next chained member can reuse the chain.
     internal static bool WalkStream(Stream raw, Tags tags, int idWidth, Action<Record> onRecord, out string? failure, out int blocks,
         List<int>? segmentLengths = null, StreamSegmentSink? onSegment = null, Func<byte[], byte[]>? inflateBatch = null,
-        long? verifiedPayloadLength = null)
-        => WalkCore(() => new Cursor(raw, lookahead: onSegment != null && inflateBatch != null, verifiedPayloadLength),
+        long? verifiedPayloadLength = null, InflateBuffers? inflateInto = null)
+        => WalkCore(() => new Cursor(raw, lookahead: onSegment != null && (inflateInto != null || inflateBatch != null), verifiedPayloadLength),
             tags, idWidth,
             onRecord, out failure, out blocks, segmentLengths, retainSegment: null, storeSegment: onSegment,
-            incremental: true, inflateBatch: inflateBatch);
+            incremental: true, inflateBatch: inflateBatch, inflateInto: inflateInto);
 
     private static bool WalkCore(Func<Cursor> open, Tags tags, int idWidth, Action<Record> onRecord,
         out string? failure, out int blocks, List<int>? segmentLengths, Action<byte[]>? retainSegment, StreamSegmentSink? storeSegment,
         bool incremental,
-        Func<byte[], byte[]>? inflateBatch = null)
+        Func<byte[], byte[]>? inflateBatch = null, InflateBuffers? inflateInto = null)
     {
         failure = null;
         blocks = 0;
@@ -204,8 +232,8 @@ internal static class PartitionFraming
             var keys = new HashSet<string>();
             var scratch = new InflateScratch();
             using var prefetch = (retainSegment != null || storeSegment != null)
-                && (inflateBatch != null || (!incremental && !OperatingSystem.IsBrowser()))
-                ? new SegmentPrefetch(tags, inflateBatch) : null;
+                && (inflateInto != null || inflateBatch != null || (!incremental && !OperatingSystem.IsBrowser()))
+                ? new SegmentPrefetch(tags, inflateBatch, inflateInto) : null;
             long inflated = 0; // bytes of records already emitted
             using var chain = new MemoryStream();
             while (true)
@@ -343,7 +371,7 @@ internal static class PartitionFraming
 
     // A verified member is independent of its neighbours. Look ahead only for work
     // scheduling, then let the main cursor commit records and report failures in order.
-    private sealed class SegmentPrefetch(Tags tags, Func<byte[], byte[]>? inflateBatch) : IDisposable
+    private sealed class SegmentPrefetch(Tags tags, Func<byte[], byte[]>? inflateBatch, InflateBuffers? inflateInto) : IDisposable
     {
         private const int BatchSize = 128;
         private const int BatchBytes = 32 * 1024 * 1024;
@@ -359,6 +387,7 @@ internal static class PartitionFraming
         private readonly ThreadLocal<InflateScratch> _scratch = new(() => new InflateScratch());
         private int _next;
 
+        private bool UseBrowser => inflateInto != null || inflateBatch != null;
         private bool _browserUnavailable;
 
         internal bool Prepare(Cursor input)
@@ -394,13 +423,13 @@ internal static class PartitionFraming
                 if (cursor.U32() is not (101 or 102 or 103)) break;
                 cursor.Skip(4);
                 long lengthWithMember = packedBytes + sizeof(int) + size - 8;
-                if (inflateBatch != null && lengthWithMember > BatchBytes) break;
+                if (UseBrowser && lengthWithMember > BatchBytes) break;
                 long payloadStart = cursor.Position;
                 int length = (int)size - 8;
                 ReadOnlyMemory<byte> member = default;
                 bool validHeader;
                 uint decoded;
-                if (inflateBatch != null)
+                if (UseBrowser)
                 {
                     // WalkStream already keeps the entire lookahead in StreamPages.
                     // Read it in order, then copy directly into the final worker packet.
@@ -427,9 +456,9 @@ internal static class PartitionFraming
                 return;
             }
 
-            if (inflateBatch != null)
+            if (UseBrowser)
             {
-                if (!TryBrowserInflate(cursor, inflateBatch, (int)packedBytes, (int)expectedBytes))
+                if (!TryBrowserInflate(cursor, (int)packedBytes, (int)expectedBytes))
                 {
                     _browserUnavailable = true;
                     _batch.Clear();
@@ -455,10 +484,10 @@ internal static class PartitionFraming
             });
         }
 
-        private bool TryBrowserInflate(Cursor cursor, Func<byte[], byte[]> dispatch, int packedBytes, int expectedBytes)
+        private bool TryBrowserInflate(Cursor cursor, int packedBytes, int expectedBytes)
         {
             if (expectedBytes == 0) return false;
-            var packet = GC.AllocateUninitializedArray<byte>(packedBytes);
+            var packet = inflateInto?.GetPacket(packedBytes) ?? GC.AllocateUninitializedArray<byte>(packedBytes);
             BinaryPrimitives.WriteInt32LittleEndian(packet, _batch.Count);
             int position = sizeof(int) * (1 + _batch.Count);
             for (int i = 0; i < _batch.Count; i++)
@@ -469,13 +498,14 @@ internal static class PartitionFraming
                 position += member.PackedLength;
             }
 
-            var result = dispatch(packet);
+            ReadOnlyMemory<byte> result = inflateInto != null
+                ? inflateInto.Inflate(packedBytes, expectedBytes) : inflateBatch!(packet);
             if (result.Length != expectedBytes) return false;
             position = 0;
             for (int i = 0; i < _batch.Count; i++)
             {
                 int length = _batch[i].DecodedLength;
-                _decoded[i] = result.AsMemory(position, length);
+                _decoded[i] = result.Slice(position, length);
                 position += length;
             }
             return true;
