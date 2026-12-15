@@ -6,6 +6,11 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Native NWC export uses NwcIO 0.21.0 to compress geometry in chunks, avoiding the 2 GiB limit on the
+  uncompressed geometry buffer.
+
 ### Changed
 
 - The shipped schema classes are looked up by their class ID in an array instead of a hash table, and the field chain of
