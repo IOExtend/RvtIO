@@ -27,6 +27,9 @@ API between minor releases.
   insertion sort instead of LINQ, and finds the parent of a ring by walking back to the smallest larger ring that holds
   it, so it tests fewer pairs. The regions found are unchanged; only a ring with infinite coordinates may no longer make
   the test of an unrelated pair throw.
+- A read of a file keeps the decoded schema stream (`Formats/Latest`) and the decoded global stream (`Global/Latest`)
+  until the read ends and gives each caller its own copy, instead of inflating and checking the same stream again for
+  every caller. The other streams are decoded as before, and what is read is unchanged.
 
 ## [0.9.0] - 2026-12-15
 
