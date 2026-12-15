@@ -1,6 +1,8 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace RvtIO.Parsing;
 
@@ -30,14 +32,14 @@ internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValu
         get
         {
             if (_dictionary is { } dictionary) return dictionary[key];
-            return _layout!.Slots.TryGetValue(key, out int slot) ? _values![slot]
+            return _layout!.TryGetSlot(key, out int slot) ? _values![slot]
                 : throw new KeyNotFoundException($"The given key '{key}' was not present in the dictionary.");
         }
         set
         {
             if (_dictionary == null)
             {
-                if (_layout!.Slots.TryGetValue(key, out int slot))
+                if (_layout!.TryGetSlot(key, out int slot))
                 {
                     _values![slot] = value;
                     return;
@@ -53,7 +55,7 @@ internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValu
     public bool TryGetValue(string key, [MaybeNullWhen(false)] out TValue value)
     {
         if (_dictionary is { } dictionary) return dictionary.TryGetValue(key, out value);
-        if (_layout!.Slots.TryGetValue(key, out int slot))
+        if (_layout!.TryGetSlot(key, out int slot))
         {
             value = _values![slot];
             return true;
@@ -66,13 +68,13 @@ internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValu
 
     public TValue GetValueOrDefault(string key, TValue defaultValue) => TryGetValue(key, out var value) ? value : defaultValue;
 
-    public bool ContainsKey(string key) => _dictionary?.ContainsKey(key) ?? _layout!.Slots.ContainsKey(key);
+    public bool ContainsKey(string key) => _dictionary?.ContainsKey(key) ?? _layout!.TryGetSlot(key, out _);
 
     public void Add(string key, TValue value)
     {
         if (_dictionary == null)
         {
-            if (_layout!.Slots.ContainsKey(key)) throw new ArgumentException($"An item with the same key has already been added. Key: {key}");
+            if (_layout!.TryGetSlot(key, out _)) throw new ArgumentException($"An item with the same key has already been added. Key: {key}");
             Expand();
         }
         _dictionary!.Add(key, value);
@@ -85,7 +87,7 @@ internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValu
     {
         if (_dictionary == null)
         {
-            if (!_layout!.Slots.ContainsKey(key))
+            if (!_layout!.TryGetSlot(key, out _))
             {
                 value = default;
                 return false;
@@ -166,18 +168,75 @@ internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValu
 
 /// <summary>The keys of the records that share them, in the order the dictionary of each enumerated them, and the slot of
 /// each key in the array of values of a record. Filled when it is made and only read afterwards.</summary>
+/// <remarks>The slot of a key is found in a table of its own instead of a <see cref="Dictionary{TKey, TValue}"/> of strings:
+/// the elements are built from these lookups, and in the browser runtime the shared code of a dictionary of strings calls
+/// its comparer indirectly for every lookup and hashes the whole key. The table hashes the length of a key, its first eight
+/// characters and its last four, read eight bytes at a time: the keys of a record differ there, by the number of a class in
+/// front and by the name of a member at the back. On the keys of the test models a key is found at its own place or the next
+/// in nearly every case.</remarks>
 internal sealed class NativeFieldLayout
 {
     internal static readonly NativeFieldLayout Empty = new([]);
 
     internal readonly string[] Keys;
-    internal readonly Dictionary<string, int> Slots;
+    // The slot of each key plus one at the place its hash gives, or at the next free place after it; zero is a free place.
+    // At most a quarter of the places are taken, so a key that is absent soon meets a free one.
+    private readonly int[] _table;
+    private readonly int _shift;
 
     internal NativeFieldLayout(string[] keys)
     {
         Keys = keys;
-        Slots = new Dictionary<string, int>(keys.Length);
-        for (int index = 0; index < keys.Length; index++) Slots.Add(keys[index], index);
+        int bits = 2;
+        while (1 << bits < keys.Length * 4) bits++;
+        _table = new int[1 << bits];
+        _shift = 64 - bits;
+        int mask = _table.Length - 1;
+        for (int index = 0; index < keys.Length; index++)
+        {
+            int place = Place(keys[index]);
+            while (_table[place] != 0) place = (place + 1) & mask;
+            _table[place] = index + 1;
+        }
+    }
+
+    internal bool TryGetSlot(string key, out int slot)
+    {
+        var table = _table;
+        int mask = table.Length - 1;
+        for (int place = Place(key); ; place = (place + 1) & mask)
+        {
+            int taken = table[place];
+            if (taken == 0)
+            {
+                slot = -1;
+                return false;
+            }
+            if (string.Equals(Keys[taken - 1], key))
+            {
+                slot = taken - 1;
+                return true;
+            }
+        }
+    }
+
+    private int Place(string key)
+    {
+        const ulong Mix = 0x9E3779B97F4A7C15;
+        int length = key.Length;
+        ulong hash = (ulong)length * Mix;
+        ref char first = ref MemoryMarshal.GetReference(key.AsSpan());
+        if (length >= 8)
+        {
+            hash = (hash ^ Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<char, byte>(ref first))) * Mix;
+            hash = (hash ^ Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref first, 4)))) * Mix;
+            hash = (hash ^ Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref first, length - 4)))) * Mix;
+        }
+        else
+        {
+            for (int index = 0; index < length; index++) hash = (hash ^ Unsafe.Add(ref first, index)) * Mix;
+        }
+        return (int)(hash >> _shift);
     }
 }
 

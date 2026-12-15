@@ -236,4 +236,45 @@ public class NativeFieldMapTests
         Assert.Equal([new("m_id", 8), new("1794:m_symbolId", 10)], other.Fields.ToArray());
         Assert.Equal(2, layouts.Count);
     }
+    /// <summary>A layout finds the slot of each of its keys and of none other, also when its keys differ only in the middle,
+    /// where the table does not hash them, when one key is empty, and when it holds as many keys as a layout can.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(64)]
+    [InlineData(NativeFieldLayouts.MaxKeys)]
+    public void ALayout_FindsTheSlotOfEachOfItsKeys_AndOfNoOtherKey(int count)
+    {
+        for (int seed = 0; seed < 20; seed++)
+        {
+            var random = new Random(seed);
+            var keys = new List<string>();
+            while (keys.Count < count)
+            {
+                string key = random.Next(4) switch
+                {
+                    0 => "",
+                    // the same six characters at each end
+                    1 => $"1794:m{random.Next(1000)}m_symbolId",
+                    2 => $"{random.Next(5000)}:m_arrRefs@{random.Next(40)}:id",
+                    _ => $"k{random.Next(400)}",
+                };
+                if (!keys.Contains(key)) keys.Add(key);
+            }
+            var fields = new Dictionary<string, int>();
+            foreach (string key in keys) fields.Add(key, fields.Count);
+            var (layout, values) = new NativeFieldLayouts().Of(fields);
+
+            Assert.Equal(keys, layout.Keys);
+            for (int index = 0; index < count; index++)
+            {
+                // a new string object with the text of the key
+                Assert.True(layout.TryGetSlot(new string(keys[index].AsSpan()), out int slot));
+                Assert.Equal(index, slot);
+                Assert.Equal(index, values[slot]);
+            }
+            foreach (string absent in new[] { "1794:mXm_symbolId", "k-1", "k", " ", "2:m_arrRefs@0:i" })
+                if (!keys.Contains(absent)) Assert.False(layout.TryGetSlot(absent, out _));
+        }
+    }
 }

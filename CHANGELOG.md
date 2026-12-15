@@ -33,6 +33,9 @@ API between minor releases.
 - The vertices of a closed shell, which its volume and face areas are measured from, are looked up in blocks of eight
   tolerance cells instead of in 27 single cells. The vertex a point gets is unchanged, also where a coordinate is so
   large that its cell index runs past the range of a `long`.
+- The slot of a named record field is found in a table of its layout's own, an open-addressing array of slots indexed by
+  a hash of the key's length, first eight and last four characters, instead of in a `Dictionary<string, int>`. A match
+  is still a full ordinal comparison of the key, so every lookup gives the answer it gave before.
 
 ## [0.9.0] - 2026-12-15
 
