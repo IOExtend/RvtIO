@@ -109,6 +109,24 @@ public class TfBlockDeserializerGridTests
             steps.Select(step => step.Cutout));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    public void GeomStepList_OnlyStepModeNeedsTheTrailingPair(int cutterCount)
+    {
+        var (block, size) = CreateCachedHostCutOutBlock(wallCutoutCount: cutterCount);
+        // Keep the footer valid while truncating the body of the trailing CutPairGStep.
+        size -= 16;
+        BitConverter.GetBytes(size).CopyTo(block, 8);
+        BitConverter.GetBytes(size).CopyTo(block, 12 + (int)size);
+
+        Assert.Null(TfBlockDeserializer.ExtractCuttingElementIdsAndSteps(block, 0, size, 363, out var steps));
+        Assert.Null(steps);
+        var ids = TfBlockDeserializer.ExtractCuttingElementIds(block, 0, size, 363, out var diagnostic);
+        Assert.True(ids != null, diagnostic);
+        Assert.Equal(Enumerable.Range(2001, cutterCount).Select(id => (uint)id), ids);
+    }
+
     [Fact]
     public void GeomStepList_PairOnlyPhaseListsItsPairsAndNoCutters()
     {

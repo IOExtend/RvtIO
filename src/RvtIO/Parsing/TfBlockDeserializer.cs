@@ -3451,6 +3451,7 @@ internal static partial class TfBlockDeserializer
         };
         var queue = new List<(ushort Cls, uint Id)>();
         bool sawGeomStepList = false;
+        int lastRequiredStep = -1;
         string context = "root";
         int diagnosticQueueIndex = -1;
 
@@ -3513,6 +3514,14 @@ internal static partial class TfBlockDeserializer
                         {
                             ReadTrackedPointerContainer(cur, queue,
                                 cur.CutOutGeomStepQueueIndices);
+                            // Every pointer adds a new FIFO entry. The ID-only reader can
+                            // finish before a trailing pair, but the step reader needs both.
+                            for (int i = queue.Count - 1; i >= phaseQueueStart; i--)
+                            {
+                                if (steps == null && !IsSubclassOf(queue[i].Cls, 1793)) continue;
+                                lastRequiredStep = i;
+                                break;
+                            }
                         }
                         else
                         {
@@ -3531,9 +3540,7 @@ internal static partial class TfBlockDeserializer
                     // without a WallCutoutGStepBase there is no inserted-element cutter,
                     // so falling back to the host's broad dependency list would invent
                     // void relationships for unrelated references.
-                    if (cur.CutOutGeomStepQueueIndices.Count == 0
-                        || steps == null && !cur.CutOutGeomStepQueueIndices.Any(index =>
-                            IsSubclassOf(queue[index].Cls, 1793)))
+                    if (lastRequiredStep < 0)
                     {
                         if (collectDiagnostic)
                             diagnostic = string.Join(" | ", cur.CutTopologyTrace ?? []);
@@ -3585,6 +3592,8 @@ internal static partial class TfBlockDeserializer
                     + $"{cur.CutOutGeomStepQueueIndices.Count};cutters="
                     + cur.GeomStepCuttingElementIds.Count);
 
+                // The owner and cutter maps are populated at the current queue index only.
+                if (queueIndex != lastRequiredStep) continue;
                 if (steps != null)
                 {
                     // Step mode: every tracked step is decoded, then the steps are listed.
