@@ -1,3 +1,5 @@
+using RvtIO.Internal;
+
 namespace RvtIO.Parsing;
 
 /// <summary>
@@ -193,7 +195,7 @@ internal static class RecordRouting
         }
         long Moved(long offset)
         {
-            int at = Array.BinarySearch(starts, offset);
+            int at = IntegerSort.BinarySearch<long>(starts, offset);
             return offset - before[at < 0 ? ~at : at];
         }
         for (int index = 0; index < framed.Items.Count; index++)
