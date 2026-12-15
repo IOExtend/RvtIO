@@ -999,10 +999,52 @@ internal static partial class ElementBuilder
             X != other.X ? X.CompareTo(other.X) : Y != other.Y ? Y.CompareTo(other.Y) : Z.CompareTo(other.Z);
     }
 
-    /// <summary>Equality key of the quantized corner multiset. Base64 keeps the opening separators outside the ring alphabet.</summary>
-    internal static string FaceCornerKey(List<double[]> cs)
+    /// <summary>Equality key of the quantized corner multiset of a face outline, and of each opening's when the face has
+    /// them in its key. It is only compared for equality.</summary>
+    internal sealed class FaceKey : IEquatable<FaceKey>, IComparable<FaceKey>
     {
-        Span<QuantizedCorner> corners = cs.Count <= 32 ? stackalloc QuantizedCorner[cs.Count] : new QuantizedCorner[cs.Count];
+        // the outline's corner count and its corners in ascending order (x, y, z each), then each opening the same way,
+        // the openings in ascending order of their own keys
+        private readonly long[] _values;
+        private readonly int _hash;
+
+        internal FaceKey(long[] values)
+        {
+            _values = values;
+            ulong hash = (ulong)values.Length;
+            foreach (long value in values) hash = (System.Numerics.BitOperations.RotateLeft(hash, 5) ^ (ulong)value) * 0x9E3779B97F4A7C15UL;
+            _hash = (int)(hash ^ (hash >> 32));
+        }
+
+        internal ReadOnlySpan<long> Values => _values;
+
+        public bool Equals(FaceKey? other) =>
+            other is not null && _hash == other._hash && _values.AsSpan().SequenceEqual(other._values);
+
+        public override bool Equals(object? obj) => Equals(obj as FaceKey);
+
+        public override int GetHashCode() => _hash;
+
+        public int CompareTo(FaceKey? other)
+        {
+            if (other is null) return 1;
+            if (_values.Length != other._values.Length) return _values.Length < other._values.Length ? -1 : 1;
+            for (int i = 0; i < _values.Length; i++)
+                if (_values[i] != other._values[i]) return _values[i] < other._values[i] ? -1 : 1;
+            return 0;
+        }
+
+        public static bool operator ==(FaceKey? left, FaceKey? right) => left is null ? right is null : left.Equals(right);
+
+        public static bool operator !=(FaceKey? left, FaceKey? right) => !(left == right);
+    }
+
+    /// <summary>Equality key of the quantized corner multiset.</summary>
+    internal static FaceKey FaceCornerKey(List<double[]> cs)
+    {
+        var values = new long[1 + 3 * cs.Count];
+        values[0] = cs.Count;
+        var corners = MemoryMarshal.Cast<long, QuantizedCorner>(values.AsSpan(1));
         for (int i = 0; i < corners.Length; i++)
         {
             var p = cs[i];
@@ -1010,7 +1052,31 @@ internal static partial class ElementBuilder
         }
         // not Span.Sort: see Ordering
         Ordering.Ascending(corners);
-        return Convert.ToBase64String(MemoryMarshal.AsBytes(corners));
+        return new FaceKey(values);
+    }
+
+    /// <summary>Equality key of the quantized corner multiset of the outline and of each opening: two faces with the same
+    /// outline and the same openings in any order share it.</summary>
+    internal static FaceKey FaceCornerKey(List<double[]> outline, List<List<double[]>> openings)
+    {
+        var outlineKey = FaceCornerKey(outline);
+        var openingKeys = new FaceKey[openings.Count];
+        int length = outlineKey.Values.Length;
+        for (int i = 0; i < openingKeys.Length; i++)
+        {
+            openingKeys[i] = FaceCornerKey(openings[i]);
+            length += openingKeys[i].Values.Length;
+        }
+        Ordering.Ascending(openingKeys.AsSpan());
+        var values = new long[length];
+        outlineKey.Values.CopyTo(values);
+        int at = outlineKey.Values.Length;
+        foreach (var key in openingKeys)
+        {
+            key.Values.CopyTo(values.AsSpan(at));
+            at += key.Values.Length;
+        }
+        return new FaceKey(values);
     }
 
     /// <summary>The category of the Light Source subcategory of a lighting fixture (OST_LightingFixtureSource): the category of the
@@ -1147,7 +1213,7 @@ internal static partial class ElementBuilder
         // The GRep scan can surface the same face multiple times (multiple representation groups /
         // rescans) under different plane parameterizations. Deduplicate by the face's canonical 3D
         // corners: same 4 corner positions = same face.
-        var seenFaces = new Dictionary<string, int>();
+        var seenFaces = new Dictionary<FaceKey, int>(grep.Faces.Count);
         var grepFaceToGeoFace = new int[grep.Faces.Count];
         bool indexSourcePolygons = !grep.PreserveSourceFaceIdentity
             || grep.Faces.Any(face => face.Vertices is not { Count: >= 3 } && face.Envelope is { Length: 4 });
@@ -1170,8 +1236,8 @@ internal static partial class ElementBuilder
                 int replaced = -1;
                 if (indexSourcePolygons)
                 {
-                    var key = FaceCornerKey(poly) + (separateFacesWithDistinctOpenings && fp.InnerVertices is { Count: > 0 } innerRings
-                        ? "#" + string.Join("|", innerRings.Select(FaceCornerKey).Order(StringComparer.Ordinal)) : "");
+                    var key = separateFacesWithDistinctOpenings && fp.InnerVertices is { Count: > 0 } innerRings
+                        ? FaceCornerKey(poly, innerRings) : FaceCornerKey(poly);
                     if (!grep.PreserveSourceFaceIdentity && seenFaces.TryGetValue(key, out int existing))
                     {
                         if (!Supersedes(fp, existing))
