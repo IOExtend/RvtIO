@@ -54,6 +54,7 @@ internal static class SharedParameterInventory
 
         var active = elements.Select(row => row.Id).ToHashSet();
         var walker = new WideBlockWalker(document, CaptureKey, ["ForgeTypeId"]);
+        walker.UseEntitySchemas(EntitySchemaReader.Read(root, document));
         var candidates = new Dictionary<long, List<(int Partition, Definition? Definition)>>();
         foreach (var entry in streams)
         {
@@ -128,13 +129,14 @@ internal static class SharedParameterInventory
         _ => null,
     };
 
-    internal static Definition? ReadDefinition(WideBlockWalker walker, long id, int classId, byte[] body)
+    /// <param name="allowEmptyGuid">Some models hold a definition whose external key is the empty GUID; no swap can name it.</param>
+    internal static Definition? ReadDefinition(WideBlockWalker walker, long id, int classId, byte[] body, bool allowEmptyGuid = false)
     {
         var walked = walker.Run(body, 0, body.Length, classId);
-        if (!walked.Exact || walked.EmptyEntityAt >= 0 ||
+        if (!walked.Exact || walked.EmptyEntityAt >= 0 && !walker.ReadsEntities ||
             Capture(walked, "Element.m_id")?.Integer != id ||
             Capture(walked, "ParamElemExternal.m_externalParamKey")?.Text is not string key ||
-            !Guid.TryParseExact(key, "D", out Guid guid) || guid == Guid.Empty ||
+            !Guid.TryParseExact(key, "D", out Guid guid) || guid == Guid.Empty && !allowEmptyGuid ||
             Capture(walked, "ParamElem.m_pParamDef") is not { Integer: > 0, QueuePosition: >= 0 } pointer ||
             pointer.QueuePosition >= walked.Queue.Count)
             return null;

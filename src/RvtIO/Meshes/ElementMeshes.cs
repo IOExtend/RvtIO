@@ -1181,8 +1181,8 @@ public static class ElementMeshes
         if (face.OuterVertices is not { Count: >= 3 } outer) return false;
         var rings = new List<List<double[]>> { outer };
         if (face.InnerVertices != null) rings.AddRange(face.InnerVertices.Where(ring => ring is { Count: >= 3 }));
-        foreach (var ring in rings)
-            foreach (var point in ring)
+        foreach (var ring in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rings))
+            foreach (var point in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ring))
                 if (point.Length < 3 || !double.IsFinite(point[0]) || !double.IsFinite(point[1]) || !double.IsFinite(point[2]))
                     return false;
 
@@ -1247,8 +1247,8 @@ public static class ElementMeshes
         if (triangles.Count > 0)
         {
             int first = target.VertexCount;
-            foreach (var ring in rings)
-                foreach (var point in ring)
+            foreach (var ring in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rings))
+                foreach (var point in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ring))
                     // The normal of a curved surface at the point, turned to the side of the face; at a point with none, that of the face.
                     if (surface?.NormalAt(point) is { } own)
                     {
@@ -1256,7 +1256,7 @@ public static class ElementMeshes
                         target.AddVertex(point, side * own[0], side * own[1], side * own[2]);
                     }
                     else target.AddVertex(point, nx, ny, nz);
-            foreach (var (a, b, c) in triangles)
+            foreach (var (a, b, c) in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(triangles))
             {
                 var (pa, pb, pc) = (points[a], points[b], points[c]);
                 double cross = (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);

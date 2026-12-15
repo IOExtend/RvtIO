@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using RvtIO.Internal;
 using Pt3 = RvtIO.Geometry.Meshing.Pt3;
 
@@ -208,8 +209,8 @@ internal static partial class GRepParserV2
         public Dictionary<uint, bool> FaceHasFirstLoop = new();
         public HashSet<int> LastLoops = new();
 
-        public int U32() { if (Pos + 4 > End) throw Stop; int v = BitConverter.ToInt32(D, Pos); Pos += 4; return v; }
-        public double F64() { if (Pos + 8 > End) throw Stop; double v = BitConverter.ToDouble(D, Pos); Pos += 8; return v; }
+        public int U32() { if (Pos + 4 > End) throw Stop; int v = LittleEndianBytes.I32(D, Pos); Pos += 4; return v; }
+        public double F64() { if (Pos + 8 > End) throw Stop; double v = LittleEndianBytes.F64(D, Pos); Pos += 8; return v; }
         public void Take(int n) { if (Pos + n > End) throw Stop; Pos += n; }
         public bool CanRead(int n) => Pos + n <= End;
     }
@@ -464,7 +465,7 @@ internal static partial class GRepParserV2
         };
         try
         {
-            foreach (var field in fields) ReadField(c, field, 0);
+            foreach (var field in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(fields)) ReadField(c, field, 0);
             for (int qi = 0; qi < c.Queue.Count; qi++)
             {
                 // The cache holds one direct Geometry, with planar Faces,
@@ -757,7 +758,7 @@ internal static partial class GRepParserV2
         var rings = new List<List<double[]>>(loopIndices.Count);
         var used = new HashSet<uint>();
         var edgeEnds = new List<int>();
-        foreach (int index in loopIndices)
+        foreach (int index in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(loopIndices))
         {
             var loop = c.SpaceEdgeLoops[index];
             uint sentinel = (uint)c.Queue[index].V;
@@ -812,7 +813,7 @@ internal static partial class GRepParserV2
             {
                 var distinct = new HashSet<((long, long, long), (long, long, long))>(ring.Count);
                 var ka = Key(ring[^1]);
-                foreach (var point in ring)
+                foreach (var point in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ring))
                 {
                     var kb = Key(point);
                     if (!distinct.Add(ka.CompareTo(kb) < 0 ? (ka, kb) : (kb, ka))) return null;
@@ -999,6 +1000,36 @@ internal static partial class GRepParserV2
         finally { t_detailLevel = previousDetailLevel; }
     };
 
+    private static bool TryReadRootFields(Cur c, List<TfBlockDeserializer.TfField> rootFields)
+    {
+        try
+        {
+            foreach (var f in rootFields) ReadField(c, f, 0);
+            return true;
+        }
+        catch (DecodeStop) { return false; }
+    }
+
+    private static bool TryWalkQueueItem(Cur c, int qi, int itemStart, int resyncs, List<StyledModelLine>? analyticalLines, bool detailGraphics)
+    {
+        try
+        {
+            WalkQueueItem(c, qi);
+            if (c.ImportedCad != null)
+                CaptureImportedCadNode(c, qi, itemStart);
+            if (analyticalLines != null)
+                CaptureAnalyticalLine(c, qi, itemStart, analyticalLines);
+            if (resyncs == 0 && c.Queue[qi].Cls == 2014)
+                CaptureFacePattern(c, qi, itemStart);
+            if (detailGraphics && resyncs == 0 && c.Queue[qi].Cls == 1975)
+                CaptureDetailArray(c, qi, itemStart);
+            if (c.CollectPretagged && c.Queue[qi].Cls == RichTextClass)
+                CapturePretaggedLabel(c, qi, itemStart);
+            return true;
+        }
+        catch (DecodeStop) { return false; }
+    }
+
     private static GRepData? ParseCore(byte[] d, int blockStart, uint dataSize, bool nativeWallBody, bool includeNonVisible = false,
         bool requireCompleteWalk = false, bool measureSourceNodes = false, bool measureLighting = false, bool measureFills = false,
         BodyMeasure bodyMeasure = BodyMeasure.None, bool includeDetailLevels = false, bool requireCylinderEdgeBounds = false,
@@ -1043,31 +1074,22 @@ internal static partial class GRepParserV2
         }
         var analyticalLines = collectAnalyticalGraphics == null ? null : new List<StyledModelLine>();
         int resyncs = 0;
+        // The walk stops with DecodeStop. Each catch sits in a small helper: in the browser's AOT build a method that
+        // catches an exception goes on in the interpreter from its handler to its end, so a catch here would run the
+        // rest of this walk, and everything after it, interpreted.
+        bool stopped = false;
         try
         {
-            foreach (var f in rootFields) ReadField(c, f, 0);
-            if (dbg)
-                DiagnosticSink.WriteLine($"  V2 eid={elementId} root bbox=[{string.Join(',', c.RootBoundingBox ?? [])}] tight=[{string.Join(',', c.RootTightBoundingBox ?? [])}]");
-            for (int qi = 0; qi < c.Queue.Count; qi++)
+            if (!TryReadRootFields(c, rootFields)) stopped = true;
+            else
             {
-                int itemStart = c.Pos;
-                if (targeted) c.DebugItemStarts.Add(itemStart);
-                try
+                if (dbg)
+                    DiagnosticSink.WriteLine($"  V2 eid={elementId} root bbox=[{string.Join(',', c.RootBoundingBox ?? [])}] tight=[{string.Join(',', c.RootTightBoundingBox ?? [])}]");
+                for (int qi = 0; qi < c.Queue.Count; qi++)
                 {
-                    WalkQueueItem(c, qi);
-                    if (c.ImportedCad != null)
-                        CaptureImportedCadNode(c, qi, itemStart);
-                    if (analyticalLines != null)
-                        CaptureAnalyticalLine(c, qi, itemStart, analyticalLines);
-                    if (resyncs == 0 && c.Queue[qi].Cls == 2014)
-                        CaptureFacePattern(c, qi, itemStart);
-                    if (collectDetailGraphics != null && resyncs == 0 && c.Queue[qi].Cls == 1975)
-                        CaptureDetailArray(c, qi, itemStart);
-                    if (c.CollectPretagged && c.Queue[qi].Cls == RichTextClass)
-                        CapturePretaggedLabel(c, qi, itemStart);
-                }
-                catch (DecodeStop)
-                {
+                    int itemStart = c.Pos;
+                    if (targeted) c.DebugItemStarts.Add(itemStart);
+                    if (TryWalkQueueItem(c, qi, itemStart, resyncs, analyticalLines, collectDetailGraphics != null)) continue;
                     if (requireCompleteWalk) return null;
                     if (dbg)
                     {
@@ -1087,12 +1109,17 @@ internal static partial class GRepParserV2
                             + $"({R22ClassDefs.Names.GetValueOrDefault(c.Queue[qi].Cls)}) pos={itemStart - c.BlockStart}";
                     // Format-variant boundary or a zero gap left by desync recovery: scan forward
                     // for the next GInfoBlob anchor and relock the queue there.
-                    if (++resyncs > 64 || !TryResync(c, ref qi)) throw;
+                    if (++resyncs > 64 || !TryResync(c, ref qi)) { stopped = true; break; }
                 }
             }
         }
-        catch (DecodeStop) { if (requireCompleteWalk) return null; if (dbg) DiagnosticSink.WriteLine($"  V2 stop at pos={c.Pos}/{c.End} faces={c.FaceCount} edges={c.Edges.Count} queue={c.Queue.Count}"); }
+        catch (DecodeStop) { stopped = true; }
         catch (Exception ex) { if (requireCompleteWalk) return null; if (dbg) DiagnosticSink.WriteLine($"  V2 exc {ex.GetType().Name}: {ex.Message} at pos={c.Pos} faces={c.FaceCount} edges={c.Edges.Count}"); }
+        if (stopped)
+        {
+            if (requireCompleteWalk) return null;
+            if (dbg) DiagnosticSink.WriteLine($"  V2 stop at pos={c.Pos}/{c.End} faces={c.FaceCount} edges={c.Edges.Count} queue={c.Queue.Count}");
+        }
         if (sheetImages != null && c.Pos != c.End) sheetImages.Clear();
 
         if (requireCompleteWalk && c.Pos != c.End) return null;
@@ -3015,13 +3042,13 @@ internal static partial class GRepParserV2
             if (count > 100_000) throw Stop;
             var fields = TfBlockDeserializer.SerializationFields(1730) ?? throw Stop;
             for (uint index = 0; index < count; index++)
-                foreach (var field in fields) ReadField(c, field, depth + 1);
+                foreach (var field in CollectionsMarshal.AsSpan(fields)) ReadField(c, field, depth + 1);
             return true;
         }
         if (f.Declaring == 1730 && f.Name == "second")
         {
             var fields = TfBlockDeserializer.SerializationFields(1727) ?? throw Stop;
-            foreach (var field in fields) ReadField(c, field, depth + 1);
+            foreach (var field in CollectionsMarshal.AsSpan(fields)) ReadField(c, field, depth + 1);
             return true;
         }
         if (f.Declaring == 1758 && f.Name == "m_flags") { c.Take(3); return true; }
@@ -3196,7 +3223,7 @@ internal static partial class GRepParserV2
     private static void ReadInlineStruct(Cur c, int classId, int depth)
     {
         var fields = TfBlockDeserializer.SerializationFields(classId) ?? throw Stop;
-        foreach (var field in fields) ReadField(c, field, depth + 1);
+        foreach (var field in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(fields)) ReadField(c, field, depth + 1);
     }
 
     private static void ReadScalar(Cur c, TfBlockDeserializer.TfField f, int depth)
@@ -3282,7 +3309,7 @@ internal static partial class GRepParserV2
                 if (f.Ref.HasValue)
                 {
                     var sub = TfBlockDeserializer.SerializationFields(f.Ref.Value) ?? throw Stop;
-                    foreach (var sf in sub) ReadField(c, sf, depth + 1);
+                    foreach (var sf in CollectionsMarshal.AsSpan(sub)) ReadField(c, sf, depth + 1);
                     return;
                 }
                 ReadPoly(c, f.Name);
@@ -3671,8 +3698,9 @@ internal static partial class GRepParserV2
                     double delta = end - start;
                     if (delta == 0) return;
                     double middle = (start + end) / 2;
-                    foreach (double sample in samples)
+                    for (int si = 0; si < samples.Count; si++)
                     {
+                        double sample = samples[si];
                         long shift = periodic
                             ? (long)Math.Round((middle - sample) / (2 * Math.PI)) : 0;
                         int firstOffset = periodic ? -1 : 0;
@@ -5666,7 +5694,7 @@ internal static partial class GRepParserV2
         double eps = Math.Max(1e-10, Math.Abs(max - min) * 1e-10);
         // At most two values per edge are added, so the list never grows while it is filled.
         var values = new List<double>(2 + 2 * edges.Count) { min, max };
-        foreach (var edge in edges)
+        foreach (var edge in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(edges))
         {
             double a = useU ? edge.U1 : edge.V1;
             double b = useU ? edge.U2 : edge.V2;
@@ -5675,7 +5703,7 @@ internal static partial class GRepParserV2
         }
         values.Sort();
         var result = new List<double>(values.Count);
-        foreach (double value in values)
+        foreach (double value in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(values))
             if (result.Count == 0 || value - result[^1] > eps)
                 result.Add(value);
         return result;
