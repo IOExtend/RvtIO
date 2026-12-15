@@ -23,6 +23,10 @@ API between minor releases.
 - The search of a block for a view's crop box jumps with a vectorized search to the next byte that can be the top byte
   of a unit basis row, checks the top bytes of the first row before it reads any double, and takes the square root of a
   row only when its squared length is near 1. The boxes found are unchanged.
+- The classification of coplanar rings into outer rings and holes collects and sorts the rings with loops and a stable
+  insertion sort instead of LINQ, and finds the parent of a ring by walking back to the smallest larger ring that holds
+  it, so it tests fewer pairs. The regions found are unchanged; only a ring with infinite coordinates may no longer make
+  the test of an unrelated pair throw.
 
 ## [0.9.0] - 2026-12-15
 
