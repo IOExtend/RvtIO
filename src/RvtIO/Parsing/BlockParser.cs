@@ -775,7 +775,7 @@ internal static class BlockParser
         ReadOnlySpan<char> value = chars[..length].Trim();
         if (value.Length < 2) return false;
         if (strings == null) elemStrings[eid] = strings = new List<string>();
-        foreach (string previous in strings)
+        foreach (string previous in CollectionsMarshal.AsSpan(strings))
             if (value.SequenceEqual(previous.AsSpan())) return false;
         strings.Add(value.ToString());
         return strings.Count == MaxBlockStrings;

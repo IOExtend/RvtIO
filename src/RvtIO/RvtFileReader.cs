@@ -5014,16 +5014,17 @@ public partial class RvtFileReader
         int next = 0;
         uint candidates = 0;
         int end = chunk.Length - 39;
+        uint layouts = 0;
         int s;
-        while ((s = NextRawCaptionSentinel(chunk, end, ref next, ref candidates)) >= 0)
+        while ((s = NextRawCaptionSentinel(chunk, end, ref next, ref candidates, ref layouts, out uint offsets)) >= 0)
         {
             // These bytes overlap every possible GUID. Four FF bytes would reject them all.
             if (BitConverter.ToUInt32(chunk[(s + 14)..]) == uint.MaxValue) continue;
             bool tookCaption = false;
-            for (int hdrOff = 4; hdrOff <= 14; hdrOff += 2)
+            // Visit the surviving header offsets in ascending order, including later marked layouts.
+            for (; offsets != 0; offsets &= offsets - 1)
             {
-                int guidOff = s + hdrOff;
-                if (guidOff + 22 > chunk.Length) continue;
+                int guidOff = s + 4 + BitOperations.TrailingZeroCount(offsets);
                 int afterGuid = guidOff + 16;
                 if (chunk[afterGuid] != 0 || chunk[afterGuid + 1] != 0) continue;
                 uint nameLen = BitConverter.ToUInt32(chunk[(afterGuid + 2)..]);
@@ -5034,9 +5035,19 @@ public partial class RvtFileReader
                 bool ascii = hiFirst == 0x00 && (loFirst is >= (byte)'A' and <= (byte)'Z' or >= (byte)'a' and <= (byte)'z');
                 if (!marked && (tookCaption || !ascii)) continue;
                 var guidBytes = chunk.Slice(guidOff, 16);
-                int ff = 0, zz = 0;
-                for (int b = 0; b < 16; b++) { if (guidBytes[b] == 0xFF) ff++; if (guidBytes[b] == 0x00) zz++; }
-                if (ff > 3 || zz > 10) continue;
+                if (Vector128.IsHardwareAccelerated)
+                {
+                    var bytes = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(guidBytes));
+                    if (BitOperations.PopCount(Vector128.Equals(bytes, Vector128.Create(byte.MaxValue)).ExtractMostSignificantBits()) > 3
+                        || BitOperations.PopCount(Vector128.Equals(bytes, Vector128<byte>.Zero).ExtractMostSignificantBits()) > 10)
+                        continue;
+                }
+                else
+                {
+                    int ff = 0, zz = 0;
+                    for (int b = 0; b < 16; b++) { if (guidBytes[b] == 0xFF) ff++; if (guidBytes[b] == 0x00) zz++; }
+                    if (ff > 3 || zz > 10) continue;
+                }
                 var guid = new Guid(guidBytes);
                 for (int k = 0; k < (int)nameLen; k++)
                 {
@@ -5063,8 +5074,12 @@ public partial class RvtFileReader
         return captions;
     }
 
-    private static int NextRawCaptionSentinel(ReadOnlySpan<byte> chunk, int end, ref int next, ref uint candidates)
+    private static int NextRawCaptionSentinel(ReadOnlySpan<byte> chunk, int end, ref int next, ref uint candidates,
+        ref uint layouts, out uint offsets)
     {
+        // Bit k denotes a GUID starting k bytes after the shortest header. The scalar tail tests all six.
+        const uint allOffsets = 0b10101010101;
+        offsets = allOffsets;
         const int startsPerVector = 13;
         if (Vector128.IsHardwareAccelerated)
         {
@@ -5089,8 +5104,8 @@ public partial class RvtFileReader
                         uint zero = Vector128.Equals(lo, Vector128<byte>.Zero).ExtractMostSignificantBits()
                             | (Vector128.Equals(hi, Vector128<byte>.Zero).ExtractMostSignificantBits() << 12);
                         uint pair = zero & (zero >> 1);
-                        uint layout = pair & (~zero >> 2) & (pair >> 3) & (zero >> 5);
-                        uint three = layout | (layout >> 2) | (layout >> 4);
+                        layouts = pair & (~zero >> 2) & (pair >> 3) & (zero >> 5);
+                        uint three = layouts | (layouts >> 2) | (layouts >> 4);
                         candidates &= three | (three >> 6);
                     }
                 }
@@ -5098,9 +5113,10 @@ public partial class RvtFileReader
             }
             if (candidates != 0)
             {
-                int offset = next - startsPerVector + BitOperations.TrailingZeroCount(candidates);
+                int startIndex = BitOperations.TrailingZeroCount(candidates);
                 candidates &= candidates - 1;
-                return offset;
+                if (BitConverter.IsLittleEndian) offsets &= layouts >> startIndex;
+                return next - startsPerVector + startIndex;
             }
         }
 

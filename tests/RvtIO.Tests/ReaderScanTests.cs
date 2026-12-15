@@ -725,6 +725,32 @@ public class ReaderScanTests
         }
     }
 
+    [Theory]
+    [InlineData(3, 10, true)]
+    [InlineData(4, 10, false)]
+    [InlineData(3, 11, false)]
+    public void CaptionGuidByteCountsHaveTheSameLimitsAtEveryAlignment(int ones, int zeros, bool accepted)
+    {
+        for (int at = 0; at < 16; at++)
+        {
+            byte[] chunk = new byte[at + 64];
+            chunk.AsSpan(at, 4).Fill(0xFF);
+            Span<byte> id = chunk.AsSpan(at + 14, 16);
+            id.Fill(7);
+            id[1..(1 + zeros)].Clear();
+            id[^ones..].Fill(0xFF);
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(at + 32), 4);
+            System.Text.Encoding.Unicode.GetBytes("&BIM", chunk.AsSpan(at + 36));
+
+            var found = RvtFileReader.ScanRawParameterCaptions(chunk, null, out _);
+
+            if (accepted)
+                Assert.Equal("BIM", found![new Guid(id)]);
+            else
+                Assert.False(found?.ContainsKey(new Guid(id)) ?? false);
+        }
+    }
+
     [Fact]
     public void RawCaptionScanPreservesOverlappingSentinelsAndTheFinalCandidate()
     {
@@ -948,6 +974,30 @@ public class ReaderScanTests
             WriteId(offset, (uint)value.Length);
             System.Text.Encoding.Unicode.GetBytes(value, chunk.AsSpan(offset + 4));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NearbyCaptionsKeepEncounterOrderAcrossTheDeduplicationThreshold(bool namesAndCaptionsOnly)
+    {
+        const uint id = 70_042;
+        byte[] chunk = new byte[600];
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk, id);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(8), id);
+        string[] names = Enumerable.Range(0, 15).Select(i => $"&Name{i}").ToArray();
+        int offset = 20;
+        foreach (string value in names.Append(names[0]).Append(names[12]).Append("&Last"))
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(offset), (uint)value.Length);
+            System.Text.Encoding.Unicode.GetBytes(value, chunk.AsSpan(offset + 4));
+            offset += 28;
+        }
+
+        var strings = new Dictionary<uint, List<string>>();
+        StringScanner.ScanChunk(chunk, [id], strings, namesAndCaptionsOnly);
+
+        Assert.Equal(names.Append("&Last"), strings[id]);
     }
 
     [Fact]

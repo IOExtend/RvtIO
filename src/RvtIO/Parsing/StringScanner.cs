@@ -312,41 +312,47 @@ internal static class StringScanner
             lastIdOffset = hi2;
             if (firstOnly || nearbyIds.Count == 0) continue;
 
-            string s = new(candidate);
-            foreach (var (_, eid) in nearbyIds)
-            {
-                ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(elemStrings, eid, out bool exists);
-                if (!exists)
-                {
-                    list = new List<string>(4) { s };
-                    continue;
-                }
+            AttributeString(new string(candidate), nearbyIds, elemStrings, seenPerEid);
+        }
+    }
 
-                var items = list!;
-                if (items.Count > 12 && seenPerEid.TryGetValue(eid, out var seen))
-                {
-                    if (seen.Add(s)) items.Add(s);
-                    continue;
-                }
-                bool dup = false;
-                for (int idx = 0; idx < items.Count; idx++)
-                {
-                    if (ReferenceEquals(items[idx], s) || string.Equals(items[idx], s, StringComparison.Ordinal))
-                    {
-                        dup = true;
-                        break;
-                    }
-                }
-                if (dup) continue;
-                if (items.Count >= 12)
-                {
-                    seen = new HashSet<string>(items.Count + 4, StringComparer.Ordinal);
-                    for (int idx = 0; idx < items.Count; idx++) seen.Add(items[idx]);
-                    seen.Add(s);
-                    seenPerEid[eid] = seen;
-                }
-                items.Add(s);
+    // Keep the queue enumerator's try/finally out of the byte loop so browser AOT can inline its lookups.
+    private static void AttributeString(string s, Queue<(int Offset, uint Id)> nearbyIds,
+        Dictionary<uint, List<string>> elemStrings, Dictionary<uint, HashSet<string>> seenPerEid)
+    {
+        foreach (var (_, eid) in nearbyIds)
+        {
+            ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(elemStrings, eid, out bool exists);
+            if (!exists)
+            {
+                list = new List<string>(4) { s };
+                continue;
             }
+
+            var items = list!;
+            if (items.Count > 12 && seenPerEid.TryGetValue(eid, out var seen))
+            {
+                if (seen.Add(s)) items.Add(s);
+                continue;
+            }
+            bool dup = false;
+            for (int idx = 0; idx < items.Count; idx++)
+            {
+                if (ReferenceEquals(items[idx], s) || string.Equals(items[idx], s, StringComparison.Ordinal))
+                {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) continue;
+            if (items.Count >= 12)
+            {
+                seen = new HashSet<string>(items.Count + 4, StringComparer.Ordinal);
+                for (int idx = 0; idx < items.Count; idx++) seen.Add(items[idx]);
+                seen.Add(s);
+                seenPerEid[eid] = seen;
+            }
+            items.Add(s);
         }
     }
 }
