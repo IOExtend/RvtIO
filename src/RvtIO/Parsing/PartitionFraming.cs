@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
@@ -176,7 +177,7 @@ internal static partial class PartitionFraming
                 }
                 Require((blocks != 0 || pointer == 0) && keys.Add(key), "map-key");
                 onBlock?.Begin(blocks, key, expectedOwners);
-                HashSet<ulong>[] owners = [new(), new(), new()];
+                FastSet<ulong>[] owners = [new(), new(), new()];
                 uint? chainIndex = null;
                 long countSum = 0, sizeSum = 0;
                 while (true)

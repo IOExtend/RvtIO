@@ -11,6 +11,10 @@ API between minor releases.
 - The shipped schema classes are looked up by their class ID in an array instead of a hash table, and the field chain of
   a class is kept in the same array. An ID below zero or beyond the array is still answered from the table, so what is
   read is unchanged.
+- The string scan of the element names, the scan of a record chunk for GUIDs and the owner census of the partition framing
+  keep their id maps and sets in the internal map and in a matching internal set, which call the key's `Equals` and
+  `GetHashCode` directly, instead of in a `Dictionary` and a `HashSet`. Both enumerate in the order the library's
+  collections do, so what is read is unchanged.
 
 ## [0.9.0] - 2026-12-15
 
