@@ -1674,6 +1674,14 @@ internal static partial class ElementBuilder
         uint elemId, uint typeId, ParsingState state, RevitFileInfo rvtInfo, HashSet<int>? parameterIds = null)
         => rvtInfo.Elements.Add(CreateElemTableElement(elemId, typeId, state, parameterIds ?? new()));
 
+    // A loop over the list: Select and ToList over its uint ids run interpreted in the browser build.
+    private static List<int> SignedIds(List<uint> ids)
+    {
+        var signed = new List<int>(ids.Count);
+        foreach (uint id in CollectionsMarshal.AsSpan(ids)) signed.Add((int)id);
+        return signed;
+    }
+
     internal static Element CreateElemTableElement(
         uint elemId, uint typeId, ParsingState state, HashSet<int> parameterIds)
     {
@@ -1740,7 +1748,7 @@ internal static partial class ElementBuilder
 
             if (rec.References.Count > 0)
             {
-                elem.References = rec.References.Select(r => (int)r).ToList();
+                elem.References = SignedIds(rec.References);
                 var refStrings = new Dictionary<string, List<string>>();
                 foreach (var refId in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rec.References))
                 {
@@ -5140,7 +5148,7 @@ internal static partial class ElementBuilder
         }
 
         if (rec.References.Count > 0)
-            elem.References = rec.References.Select(r => (int)r).ToList();
+            elem.References = SignedIds(rec.References);
 
         parameterIds.Clear();
         // Body BIP entries

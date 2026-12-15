@@ -224,6 +224,19 @@ public partial class RvtFileReader
         frames.Clear();
     }
 
+    // The rows of the element table in id order, without those of a family document. A loop and an id sort: LINQ over the
+    // table's pairs runs interpreted in the browser build.
+    private static KeyValuePair<uint, uint>[] TableEntriesInIdOrder(FastMap<uint, uint> table, FastMap<uint, int>? familyContent)
+    {
+        var ids = new List<uint>(table.Count);
+        foreach (uint id in table.Keys)
+            if (familyContent?.ContainsKey(id) != true) ids.Add(id);
+        IntegerSort.Sort(ids);
+        var entries = new KeyValuePair<uint, uint>[ids.Count];
+        for (int index = 0; index < entries.Length; index++) entries[index] = new(ids[index], table[ids[index]]);
+        return entries;
+    }
+
     private (RevitFileInfo Info, ParsingState State) ParseModel(
         RootStorage root,
         List<byte[]> chunks,
@@ -314,7 +327,12 @@ public partial class RvtFileReader
 
         // With the option, the geometry of a record outside an exact element table waits until something kept refers to it.
         if (projectElementsOnly && elemTableIsExact && state.WideSchema == null)
-            state.RecordsNotReferredTo = state.Records.Keys.Where(id => !state.ElemTable.ContainsKey(id)).ToHashSet();
+        {
+            var notReferred = new HashSet<uint>();
+            foreach (uint id in state.Records.Keys)
+                if (!state.ElemTable.ContainsKey(id)) notReferred.Add(id);
+            state.RecordsNotReferredTo = notReferred;
+        }
         var unreadableGReps = GRepParserV2.IsDecodeTracingEnabled() ? null : new HashSet<BlockParser.GRepRange>();
         var blockGeometry = ParseBlocks(state, diag, progress, unreadableGReps,
             overlapGeometry: progress == null && unreadableGReps != null
@@ -935,15 +953,19 @@ public partial class RvtFileReader
         LogPhase("Parameter keys remapped");
         // of the releases other than 2022 a file lists the elements of its element table only (the record and stream heuristics
         // also find ids of the loaded families' own documents); a family of 32-bit ids in the 2022 layout builds the others apart
-        var extraRecordIds = !state.BuildsRecordsOutsideTheTable ? new List<uint>() : state.Records.Keys
-            .Where(k => !state.ElemTable.ContainsKey(k))
-            .OrderBy(k => k).ToList();
+        var extraRecordIds = new List<uint>();
+        if (state.BuildsRecordsOutsideTheTable)
+        {
+            foreach (uint id in state.Records.Keys)
+                if (!state.ElemTable.ContainsKey(id)) extraRecordIds.Add(id);
+            IntegerSort.Sort(extraRecordIds);
+        }
 
         state.SymbolPlacementGeometry = new(ReferenceEqualityComparer.Instance);
         state.ReaderParameterDefinitions = ElementBuilder.ReaderParameterDefinitions(state);
         // With the option, the elements of the table that are content of a family document wait with the records outside it.
         var familyContent = state.FamilyDocumentElements;
-        var tableEntries = state.ElemTable.Where(x => familyContent?.ContainsKey(x.Key) != true).OrderBy(x => x.Key).ToArray();
+        var tableEntries = TableEntriesInIdOrder(state.ElemTable, familyContent);
         BuildOrderedElements(tableEntries.Length, rvtInfo.Elements, (index, parameterIds) =>
             ElementBuilder.CreateElemTableElement(tableEntries[index].Key, tableEntries[index].Value, state, parameterIds));
 
@@ -2213,8 +2235,13 @@ public partial class RvtFileReader
             }
         }
 
-        var extraCount = state.Records.Keys.Count(k => !state.ElemTable.ContainsKey(k));
-        diag?.WriteLine($"Records: {state.Records.Count} ({state.Records.Count - extraCount} in ElemTable + {extraCount} discovered)");
+        if (diag != null)
+        {
+            int extraCount = 0;
+            foreach (uint id in state.Records.Keys)
+                if (!state.ElemTable.ContainsKey(id)) extraCount++;
+            diag.WriteLine($"Records: {state.Records.Count} ({state.Records.Count - extraCount} in ElemTable + {extraCount} discovered)");
+        }
 
     }
 
@@ -3521,9 +3548,17 @@ public partial class RvtFileReader
             var followed = new HashSet<uint>();
             while (true)
             {
-                var kept = state.ElemTable.Keys.Concat(state.Records.Keys).Where(id => !notReferredTo.Contains(id))
-                    .Concat(state.GrepBlocks.Keys).Where(followed.Add).ToList();
-                var wave = ReachOutsideTheElementTable(state, [], reached, kept).Where(notReferredTo.Contains).ToHashSet();
+                // Plain loops: LINQ over the maps' id keys runs interpreted in the browser build.
+                var kept = new List<uint>();
+                foreach (uint id in state.ElemTable.Keys)
+                    if (!notReferredTo.Contains(id) && followed.Add(id)) kept.Add(id);
+                foreach (uint id in state.Records.Keys)
+                    if (!notReferredTo.Contains(id) && followed.Add(id)) kept.Add(id);
+                foreach (uint id in state.GrepBlocks.Keys)
+                    if (followed.Add(id)) kept.Add(id);
+                var wave = new HashSet<uint>();
+                foreach (uint id in ReachOutsideTheElementTable(state, [], reached, kept))
+                    if (notReferredTo.Contains(id)) wave.Add(id);
                 if (wave.Count == 0) break;
                 notReferredTo.ExceptWith(wave);
                 foreach (var pass in state.CollectedGReps ?? [])
