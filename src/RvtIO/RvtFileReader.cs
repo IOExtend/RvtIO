@@ -4012,7 +4012,7 @@ public partial class RvtFileReader
     {
         int found = 0;
 
-        foreach (var chunk in state.NonRecordChunks)
+        foreach (var chunk in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(state.NonRecordChunks))
         {
             int pos = 0;
             while (pos + 16 <= chunk.Length)
@@ -4089,7 +4089,7 @@ public partial class RvtFileReader
 
         // Scan raw (non-block) portions of chunks for GUID+name pattern:
         // [FFFFFFFF][header][GUID:16][00 00][nameLen:4][name with U+2026 or & prefix]
-        foreach (var chunk in state.NonRecordChunks)
+        foreach (var chunk in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(state.NonRecordChunks))
         {
             for (int s = 0; s + 40 <= chunk.Length; s++)
             {

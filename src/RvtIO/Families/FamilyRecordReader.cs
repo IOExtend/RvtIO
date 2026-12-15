@@ -357,8 +357,10 @@ internal static class FamilyRecordReader
     private const int MaxCombinationDepth = 64;
 
     /// <summary>A combination has no settings of its own: it shows the forms it combines. What Revit shows of it is
-    /// established when every solid member is shown, or the saved type hides them all, and no parameter can show one of them
-    /// without the combination: one that shows the combination shows every solid member, and only that one hides it.</summary>
+    /// established when every solid member is off at the Fine detail level, which no type changes: it is not shown (compared
+    /// with families exported from Revit 2022). Otherwise when every solid member is shown, or the saved type hides them all,
+    /// and no parameter can show one of them without the combination: one that shows the combination shows every solid member,
+    /// and only that one hides it.</summary>
     internal static (bool? Shown, bool? Hidden) Combined(int key, Dictionary<int, ElementRecord> own,
         ILookup<int, int> membersOf, Dictionary<int, Element> elements, HashSet<int> visited, int depth = 0)
     {
@@ -366,17 +368,25 @@ internal static class FamilyRecordReader
         if (depth > MaxCombinationDepth || !visited.Add(key)) return (null, null);
         long? parameter = own[key].VisibilityParameter;
         bool? hidden = null;
+        bool offAtFine = false;
         foreach (int member in membersOf[key])
         {
             if (!own.TryGetValue(member, out var record)) return (null, null);
             if (record.Cutting) continue;
             var settings = record.IsCombination ? Combined(member, own, membersOf, elements, visited, depth + 1)
                 : Settings(elements[member], record);
+            // Only this rule says a combination is not shown; a form says so by its flags, not by its checkbox.
+            if (record.IsCombination ? settings.Shown == false : (record.VisibilityFlags & FamilyRules.ShownInFineFlag) == 0)
+            {
+                offAtFine = true;
+                continue;
+            }
             if (settings is not (true, bool off) || off != (hidden ?? off)
                 || (parameter == null ? off : record.VisibilityParameter != parameter)) return (null, null);
             hidden = off;
         }
-        return (true, hidden ?? false);
+        if (!offAtFine) return (true, hidden ?? false);
+        return hidden == null ? (false, false) : (null, null);
     }
 
     private static (bool? Shown, bool? Hidden) Settings(Element element, ElementRecord record)

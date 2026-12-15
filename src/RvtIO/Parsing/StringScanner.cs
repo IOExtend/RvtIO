@@ -152,41 +152,49 @@ internal static class StringScanner
 
             string s = new(candidate);
             bool firstOnly = namesAndCaptionsOnly && !UsedForParameterCaption(s);
-            foreach (var (_, eid) in nearbyIds)
-            {
-                ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(elemStrings, eid, out bool exists);
-                if (!exists)
-                {
-                    list = new List<string>(4) { s };
-                    continue;
-                }
-                if (firstOnly) continue;
+            AttributeString(s, firstOnly, nearbyIds, elemStrings, seenPerEid);
+        }
+    }
 
-                var items = list!;
-                if (items.Count > 12 && seenPerEid.TryGetValue(eid, out var seen))
-                {
-                    if (seen.Add(s)) items.Add(s);
-                    continue;
-                }
-                bool dup = false;
-                for (int idx = 0; idx < items.Count; idx++)
-                {
-                    if (ReferenceEquals(items[idx], s) || string.Equals(items[idx], s, StringComparison.Ordinal))
-                    {
-                        dup = true;
-                        break;
-                    }
-                }
-                if (dup) continue;
-                if (items.Count >= 12)
-                {
-                    seen = new HashSet<string>(items.Count + 4, StringComparer.Ordinal);
-                    for (int idx = 0; idx < items.Count; idx++) seen.Add(items[idx]);
-                    seen.Add(s);
-                    seenPerEid[eid] = seen;
-                }
-                items.Add(s);
+    // Kept apart from ScanChunk: enumerating the queue needs a try/finally, and in the browser AOT build
+    // a method with one runs without inlining, which would slow the per-byte loop above.
+    private static void AttributeString(string s, bool firstOnly, Queue<(int Offset, uint Id)> nearbyIds,
+        Dictionary<uint, List<string>> elemStrings, Dictionary<uint, HashSet<string>> seenPerEid)
+    {
+        foreach (var (_, eid) in nearbyIds)
+        {
+            ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(elemStrings, eid, out bool exists);
+            if (!exists)
+            {
+                list = new List<string>(4) { s };
+                continue;
             }
+            if (firstOnly) continue;
+
+            var items = list!;
+            if (items.Count > 12 && seenPerEid.TryGetValue(eid, out var seen))
+            {
+                if (seen.Add(s)) items.Add(s);
+                continue;
+            }
+            bool dup = false;
+            for (int idx = 0; idx < items.Count; idx++)
+            {
+                if (ReferenceEquals(items[idx], s) || string.Equals(items[idx], s, StringComparison.Ordinal))
+                {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) continue;
+            if (items.Count >= 12)
+            {
+                seen = new HashSet<string>(items.Count + 4, StringComparer.Ordinal);
+                for (int idx = 0; idx < items.Count; idx++) seen.Add(items[idx]);
+                seen.Add(s);
+                seenPerEid[eid] = seen;
+            }
+            items.Add(s);
         }
     }
 }

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using RvtIO.Internal;
 using RvtIO.Model;
 
@@ -161,7 +162,7 @@ internal static class SolidQuantities
                 for (long dy = -1; dy <= 1; dy++)
                     for (long dz = -1; dz <= 1; dz++)
                         if (_cells.TryGetValue(new LongTriple(cx + dx, cy + dy, cz + dz), out var known))
-                            foreach (var (other, id) in known)
+                            foreach (var (other, id) in CollectionsMarshal.AsSpan(known))
                                 if (Math.Abs(other[0] - point[0]) <= VertexTolerance && Math.Abs(other[1] - point[1]) <= VertexTolerance
                                     && Math.Abs(other[2] - point[2]) <= VertexTolerance)
                                     return id;

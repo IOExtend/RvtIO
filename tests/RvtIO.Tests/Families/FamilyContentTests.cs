@@ -59,19 +59,24 @@ public sealed class FamilyContentTests
     }
 
     [Theory]
-    // class, form, void, shown in Fine, combination member, no type draws it
-    [InlineData("SweepElem", true, false, false, false, true)]
-    [InlineData("SweepElem", true, true, true, false, true)]
-    [InlineData("SweepElem", true, false, true, false, false)]
-    [InlineData("ExtrusionElem", true, false, null, false, false)]
-    // The combination it is a member of may draw what it is.
-    [InlineData("ExtrusionElem", true, false, false, true, false)]
-    [InlineData("CurveElem", false, false, false, false, false)]
-    public void FormsNoTypeDrawsAreTold(string className, bool isForm, bool cutting, bool? shownInFine, bool member, bool undrawn)
+    // class, form, void, shown in Fine, combination member, a computed combination holds it as a void, no type draws it
+    [InlineData("SweepElem", true, false, false, false, false, true)]
+    [InlineData("SweepElem", true, true, true, false, false, true)]
+    [InlineData("SweepElem", true, false, true, false, false, false)]
+    [InlineData("ExtrusionElem", true, false, null, false, false, false)]
+    // The combination it is a member of may draw what it is. A solid member off at Fine leaves its combination off with it,
+    // while a void off at Fine still cuts a combination that is computed. The voids of one that is not are in no type.
+    [InlineData("ExtrusionElem", true, false, true, true, false, false)]
+    [InlineData("ExtrusionElem", true, false, false, true, false, true)]
+    [InlineData("ExtrusionElem", true, true, false, true, true, false)]
+    [InlineData("ExtrusionElem", true, true, false, true, false, true)]
+    [InlineData("CurveElem", false, false, false, false, false, false)]
+    public void FormsNoTypeDrawsAreTold(string className, bool isForm, bool cutting, bool? shownInFine, bool member, bool cuts,
+        bool undrawn)
     {
         var facts = new FamilyElementFacts(1, className, isForm, true, cutting, shownInFine, false, member);
 
-        Assert.Equal(undrawn, FamilyContent.IsUndrawnForm(facts));
+        Assert.Equal(undrawn, FamilyContent.IsUndrawnForm(facts, cuts));
     }
 
     [Fact]
