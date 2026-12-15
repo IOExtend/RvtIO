@@ -329,7 +329,7 @@ internal sealed class UserParameterCatalog
             if (!state.ElemClassIdx.TryGetValue(key, out ushort cls)) continue;
             int id = (int)key;
             if (np.Fields.TryGetValue(WideNativeParams.ViewerViewKey, out int viewerId) && viewerId > 0
-                && TfBlockDeserializer.Schemas.TryGetValue(cls, out var viewerClass) && ViewMarkerClasses.Contains(viewerClass.Name))
+                && TfBlockDeserializer.TryGetClass(cls, out var viewerClass) && ViewMarkerClasses.Contains(viewerClass.Name))
                 sectionViews.Add((id, viewerId));
             if (TfBlockDeserializer.IsSubclassOf(cls, ParamElemClass))
             {

@@ -90,7 +90,7 @@ internal sealed class ElementListFacts(Element element, int? headerCategory, Com
     /// <summary>The class name of the element's record: the Tf class name; null when the record class is not known.</summary>
     internal static string? RecordClassName(Element element) =>
         element.NativeRootClassName is { } nativeName ? nativeName :
-        element.NativeRecordClass is int tag && TfBlockDeserializer.Schemas.TryGetValue(tag, out var schema) ? schema.Name : null;
+        element.NativeRecordClass is int tag && TfBlockDeserializer.TryGetClass(tag, out var schema) ? schema.Name : null;
 
     private static readonly string DimensionStyleSymbol = TfClassNames.Key("Dimension", "m_styleSymbolId");
 
