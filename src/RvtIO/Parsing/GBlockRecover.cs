@@ -443,7 +443,7 @@ internal static class GBlockRecover
             if ((magic == 0x053C || magic == 0x04F8) && bs < 500_000) return 12 + (int)bs;
             uint ds = outp.U32(off + 8);
             ushort ci = (ushort)(outp.Arr[off + 12] | (outp.Arr[off + 13] << 8));
-            if (ds < 1_000_000 && TfBlockDeserializer.Schemas.ContainsKey(ci)) return 16 + (int)ds;
+            if (ds < 1_000_000 && TfBlockDeserializer.HasClass(ci)) return 16 + (int)ds;
             return -1;
         }
         // Find the chain start: a member's output usually begins MID-item, so scan for the first
@@ -485,7 +485,7 @@ internal static class GBlockRecover
             }
             uint ds = buf.U32(off + 8);
             ushort ci = (ushort)(buf.Arr[off + 12] | (buf.Arr[off + 13] << 8));
-            if (ds < 1_000_000 && TfBlockDeserializer.Schemas.ContainsKey(ci)) return true;
+            if (ds < 1_000_000 && TfBlockDeserializer.HasClass(ci)) return true;
         }
         return false;
     }

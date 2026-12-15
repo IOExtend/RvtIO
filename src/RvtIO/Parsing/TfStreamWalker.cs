@@ -347,6 +347,6 @@ internal static partial class TfStreamWalker
             || (ds < 8 && (eid == 0 || !knownIds.Contains(eid))))
             return null;
         ushort ci = LittleEndianBytes.U16(buf, pos + 12);
-        return TfBlockDeserializer.Schemas.ContainsKey(ci) ? (true, 16 + (int)ds, eid, ci, ds) : null;
+        return TfBlockDeserializer.HasClass(ci) ? (true, 16 + (int)ds, eid, ci, ds) : null;
     }
 }

@@ -3027,7 +3027,7 @@ internal static partial class GRepParserV2
         if (c.RootClass == 1829 && f is { Declaring: 1763, Name: "second", Type: 14, Mods: 0, Ref: 1763 })
         {
             if (TfBlockDeserializer.Schemas[1763].Name != "std::pair< int, FamSubInstDescriptor >"
-                || !TfBlockDeserializer.Schemas.TryGetValue(1724, out var descriptor)
+                || !TfBlockDeserializer.TryGetClass(1724, out var descriptor)
                 || descriptor.Name != "FamSubInstDescriptor") throw Stop;
             f = f with { Ref = 1724 };
         }
@@ -3340,7 +3340,7 @@ internal static partial class GRepParserV2
         if (!c.CanRead(2)) throw Stop;
         ushort cls = BitConverter.ToUInt16(c.D, c.Pos); c.Pos += 2;
         if (cls == 4) { ReadGInfoTail(c); return; }
-        if (!TfBlockDeserializer.Schemas.ContainsKey(cls)) throw Stop;
+        if (!TfBlockDeserializer.HasClass(cls)) throw Stop;
         Enqueue(c, cls, v, field ?? "<pointer>");
     }
 
@@ -3351,7 +3351,7 @@ internal static partial class GRepParserV2
         if (!c.CanRead(2)) throw Stop;
         ushort cls = BitConverter.ToUInt16(c.D, c.Pos); c.Pos += 2;
         if (cls == 4) { ReadGInfoTail(c); return; }
-        if (!TfBlockDeserializer.Schemas.ContainsKey(cls)) throw Stop;
+        if (!TfBlockDeserializer.HasClass(cls)) throw Stop;
         Enqueue(c, cls, (int)v, field);
     }
 
