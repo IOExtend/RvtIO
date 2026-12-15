@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Text;
+using RvtIO.Lookup;
 using RvtIO.Parsing;
 
 namespace RvtIO.Internal;
@@ -10,6 +11,8 @@ namespace RvtIO.Internal;
 internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
 {
     private const int PageBytes = 64 * 1024;
+    private const int ParameterHeaderBytes = 2 * sizeof(int) + 2 * sizeof(byte);
+    private const byte NoName = 0, LiteralName = 1, BuiltInName = 2;
     private readonly MemoryStream output = new(PageBytes);
     private BinaryWriter? pageWriter;
     private readonly object readLock = new();
@@ -37,8 +40,15 @@ internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
         foreach (var parameter in fields.BipParams)
         {
             writer.Write(parameter.BipId);
-            writer.Write(parameter.BipName != null);
-            if (parameter.BipName != null) writer.Write(parameter.BipName);
+            // RecordParser gets these names from the same lookup. Keep aliases and custom names verbatim.
+            if (parameter.BipName == null) writer.Write(NoName);
+            else if (BipNames.Lookup.TryGetValue(parameter.BipId, out var name) && name == parameter.BipName)
+                writer.Write(BuiltInName);
+            else
+            {
+                writer.Write(LiteralName);
+                writer.Write(parameter.BipName);
+            }
             writer.Write(parameter.FieldType);
             writer.Write(parameter.Value.HasValue);
             if (parameter.Value is int value) writer.Write(value);
@@ -100,25 +110,24 @@ internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
             var bytes = buffer.AsSpan(0, slice.Length);
             backing.ReadSlice(slice.Page.Chunk!, slice.Start, bytes);
             var reader = new ParameterArchiveReader(bytes);
-            int references = reader.ReadInt32();
-            if (references < 0 || (long)references * sizeof(uint) + 3 * sizeof(int) > reader.Remaining)
-                throw new InvalidDataException("Invalid reference count in archived element fields.");
+            int references = ReadCount(ref reader, sizeof(uint), 3);
             for (int i = 0; i < references; i++) visit(unchecked((uint)reader.ReadInt32()));
 
-            int parameters = reader.ReadInt32();
-            const int header = 2 * sizeof(int) + 2 * sizeof(byte);
-            if (parameters < 0 || (long)parameters * header + 2 * sizeof(int) > reader.Remaining)
-                throw new InvalidDataException("Invalid parameter count in archived element fields.");
+            int parameters = ReadCount(ref reader, ParameterHeaderBytes, 2);
             for (int i = 0; i < parameters; i++)
             {
-                reader.Take(sizeof(int));
-                if (reader.ReadBoolean()) reader.Take(reader.Read7BitEncodedInt());
+                int id = reader.ReadInt32();
+                byte tag = reader.ReadByte();
+                if (tag == LiteralName) reader.Take(reader.Read7BitEncodedInt());
+                else ResolveStoredName(id, tag);
                 reader.Take(sizeof(int));
                 visit(reader.ReadBoolean() ? reader.ReadInt32() : 0);
             }
             // Validate the skipped writable IDs and entry values against this slice.
-            reader.Take(checked(reader.ReadInt32() * sizeof(int)));
-            reader.Take(checked(reader.ReadInt32() * sizeof(int)));
+            int writable = ReadCount(ref reader, sizeof(int), 1);
+            reader.Take(writable * sizeof(int));
+            int entries = ReadCount(ref reader, sizeof(int), 0);
+            reader.Take(entries * sizeof(int));
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
@@ -141,27 +150,51 @@ internal sealed class ElementRecordFieldStore(PartitionChunks.Backing backing)
         }
     }
 
+    // Bound list allocations to this record, leaving space for the remaining count fields.
+    private static int ReadCount(ref ParameterArchiveReader reader, int minimumBytes, int followingCounts)
+    {
+        int count = reader.ReadInt32();
+        if (count < 0 || (long)count * minimumBytes + followingCounts * sizeof(int) > reader.Remaining)
+            throw new InvalidDataException("Invalid count in archived element fields.");
+        return count;
+    }
+
+    private static string? ResolveStoredName(int id, byte tag) => tag switch
+    {
+        NoName => null,
+        BuiltInName when BipNames.Lookup.TryGetValue(id, out var name) => name,
+        _ => throw new InvalidDataException($"Invalid parameter name tag {tag} for archived id {id}."),
+    };
+
     private ElementRecord.ParsedFields ReadFields(byte[] bytes, int start, Slice slice)
     {
-        using var reader = new BinaryReader(new MemoryStream(bytes, start, slice.Length, writable: false));
+        var reader = new ParameterArchiveReader(bytes.AsSpan(start, slice.Length));
         var fields = new ElementRecord.ParsedFields();
-        int references = reader.ReadInt32();
-        fields.References.EnsureCapacity(references);
-        for (int i = 0; i < references; i++) fields.References.Add(reader.ReadUInt32());
-        int parameters = reader.ReadInt32();
+        int references = ReadCount(ref reader, sizeof(uint), 3);
+        if (BitConverter.IsLittleEndian)
+            fields.References.AddRange(MemoryMarshal.Cast<byte, uint>(reader.Take(references * sizeof(uint))));
+        else
+        {
+            fields.References.EnsureCapacity(references);
+            for (int i = 0; i < references; i++) fields.References.Add(unchecked((uint)reader.ReadInt32()));
+        }
+        int parameters = ReadCount(ref reader, ParameterHeaderBytes, 2);
         fields.BipParams.EnsureCapacity(parameters);
         for (int i = 0; i < parameters; i++)
         {
             int id = reader.ReadInt32();
-            string? name = reader.ReadBoolean() ? reader.ReadString() : null;
+            byte tag = reader.ReadByte();
+            string? name = tag == LiteralName
+                ? Encoding.UTF8.GetString(reader.Take(reader.Read7BitEncodedInt()))
+                : ResolveStoredName(id, tag);
             int type = reader.ReadInt32();
             int? value = reader.ReadBoolean() ? reader.ReadInt32() : null;
             fields.BipParams.Add(new BipEntry(id, name, type, value));
         }
-        int writable = reader.ReadInt32();
+        int writable = ReadCount(ref reader, sizeof(int), 1);
         fields.WritableParamIds.EnsureCapacity(writable);
         for (int i = 0; i < writable; i++) fields.WritableParamIds.Add(reader.ReadInt32());
-        int entries = reader.ReadInt32();
+        int entries = ReadCount(ref reader, sizeof(int), 0);
         fields.EntryValues.EnsureCapacity(entries);
         for (int i = 0; i < entries; i++) fields.EntryValues.Add(reader.ReadInt32());
         last = slice;

@@ -1,4 +1,5 @@
 using RvtIO.Internal;
+using RvtIO.Lookup;
 using RvtIO.Parsing;
 using Xunit;
 
@@ -40,6 +41,76 @@ public class ElementRecordFieldStoreTests
         Assert.Equal(fields.EntryValues, record.EntryValues);
         Assert.Equal(new byte[] { 1, 2, 3 }, record.Body.ToArray());
         Assert.Equal(beforeSmallRead + smallRead, scratch.BytesRead);
+    }
+
+    [Fact]
+    public void OnlyExactBuiltInNamesAreOmittedFromArchivedFields()
+    {
+        const int id = -1001203;
+        string name = BipNames.Lookup[id];
+        using var scratch = new MemoryStream();
+        var store = new ElementRecordFieldStore(new PartitionChunks.Backing(scratch));
+        var canonical = store.Add(new() { BipParams = [new(id, new string(name.AsSpan()), 3, 7)] });
+        var unnamed = store.Add(new() { BipParams = [new(id, null, 3, 7)] });
+        Assert.Equal(unnamed.Length, canonical.Length);
+
+        BipEntry[] entries =
+        [
+            new(id, name, 3, 7), new(id, name.ToLowerInvariant(), 3, 8), new(id, null, 4, null),
+            new(id, "", 3, -1), new(125, name, 205, 9), new(125, "Марка" + new string('я', 90), 3, 7),
+        ];
+        var record = new ElementRecord { References = [17, 17], BipParams = entries };
+        record.ArchiveFields(store);
+        Check();
+        store.Seal();
+        Assert.Null(Assert.Single(store.Read(unnamed).BipParams).BipName);
+        Assert.Same(name, Assert.Single(store.Read(canonical).BipParams).BipName);
+        Check();
+
+        void Check()
+        {
+            Assert.Equal(entries, record.BipParams);
+            var visited = new List<long>();
+            record.VisitProjectReferences(visited.Add);
+            Assert.Equal(new long[] { 17, 17, 7, 8, 0, -1, 9, 7 }, visited);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void FieldCountsCannotAllocateBeyondTheirOwnRecord(int index)
+    {
+        using var scratch = new MemoryStream();
+        var store = new ElementRecordFieldStore(new PartitionChunks.Backing(scratch));
+        var fields = store.Add(new());
+        store.Add(new() { References = [uint.MaxValue, 1, 2, 3] });
+        store.Seal();
+        scratch.Position = index * sizeof(int);
+        using (var writer = new BinaryWriter(scratch, System.Text.Encoding.UTF8, leaveOpen: true))
+            writer.Write(1);
+
+        Assert.Throws<InvalidDataException>(() => store.Read(fields));
+        Assert.Throws<InvalidDataException>(() => store.VisitProjectReferences(fields, _ => { }));
+    }
+
+    [Theory]
+    [InlineData(int.MaxValue, (byte)2)]
+    [InlineData(-1001203, (byte)3)]
+    public void InvalidArchivedNameTagsFailBothFieldAndReferenceReads(int id, byte tag)
+    {
+        using var scratch = new MemoryStream();
+        var store = new ElementRecordFieldStore(new PartitionChunks.Backing(scratch));
+        var record = new ElementRecord { BipParams = [new(id, null, 3, 17)] };
+        record.ArchiveFields(store);
+        store.Seal();
+        scratch.Position = 3 * sizeof(int); // reference count, parameter count and id
+        scratch.WriteByte(tag);
+
+        Assert.Throws<InvalidDataException>(() => record.BipParams);
+        Assert.Throws<InvalidDataException>(() => record.VisitProjectReferences(_ => { }));
     }
 
     [Theory]
