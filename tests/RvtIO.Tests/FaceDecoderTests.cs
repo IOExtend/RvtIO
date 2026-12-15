@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Geometry.Meshing;
 using RvtIO.Parsing;
 using Xunit;
@@ -66,7 +67,7 @@ public class FaceDecoderTests
         // The Edge is one object for both Faces: a revolved face, cone or second cylinder on the other side takes the circle of the cylinder, which
         // runs [2 pi - hi, 2 pi - lo] for a falling angle, as it does for a plane on the other side.
         const uint plane = 1, cylinder = 2;
-        var surfaces = new Dictionary<uint, GRepParserV2.SurfaceRec>
+        var surfaces = new FastMap<uint, GRepParserV2.SurfaceRec>
         {
             [plane] = new() { Kind = GRepParserV2.SurfKind.Plane, X = [1, 0, 0], Y = [0, 1, 0] },
             [cylinder] = Cylinder(),
@@ -99,7 +100,7 @@ public class FaceDecoderTests
     public void ThePlaneEdgeBesideACylinderTakesTheArcOfTheCylinderCircle(double from, double to)
     {
         var plane = new GRepParserV2.SurfaceRec { Kind = GRepParserV2.SurfKind.Plane, O = [0, 0, 4], X = [1, 0, 0], Y = [0, 1, 0] };
-        var surfaces = new Dictionary<uint, GRepParserV2.SurfaceRec> { [10] = plane, [20] = Cylinder() };
+        var surfaces = new FastMap<uint, GRepParserV2.SurfaceRec> { [10] = plane, [20] = Cylinder() };
         Assert.True(GRepParserV2.TryArc(PlaneCylinderEdge(from, to), true, plane, surfaces, 10, out var arc));
         Assert.Equal([1.0, 2.0, 7.0], arc.Center);
         Assert.Equal(2.0, arc.Radius);
@@ -114,7 +115,7 @@ public class FaceDecoderTests
     [Fact]
     public void TheEdgeIsEvaluatedOnItsFirstActiveFaceAHermiteFaceIncluded()
     {
-        var surfaces = new Dictionary<uint, GRepParserV2.SurfaceRec>
+        var surfaces = new FastMap<uint, GRepParserV2.SurfaceRec>
         {
             [10] = new() { Kind = GRepParserV2.SurfKind.Hermite }, [20] = new() { Kind = GRepParserV2.SurfKind.Plane },
         };

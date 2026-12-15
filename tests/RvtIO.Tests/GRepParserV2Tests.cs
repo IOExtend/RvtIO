@@ -111,11 +111,11 @@ public class GRepParserV2Tests
             [(-1, "root"), (0, "existing"), (-1, "root"), (-1, "root"), (-1, "root"), (-1, "root")];
         Set("Queue", queue);
         Set("QueueLinks", links);
-        Get<Dictionary<int, List<int>>>("QueueChildren").Add(0, [1]);
-        Get<Dictionary<ushort, int>>("ClassWalked").Add(1589, 3);
-        Get<Dictionary<ushort, int>>("TagBase").Add(1589, 99);
-        Get<Dictionary<uint, uint>>("SurfaceOwnerByHandle").Add(17, 99);
-        Get<Dictionary<uint, bool>>("FaceHasFirstLoop").Add(41, true);
+        Get<FastMap<int, List<int>>>("QueueChildren").Add(0, [1]);
+        Get<FastMap<ushort, int>>("ClassWalked").Add(1589, 3);
+        Get<FastMap<ushort, int>>("TagBase").Add(1589, 99);
+        Get<FastMap<uint, uint>>("SurfaceOwnerByHandle").Add(17, 99);
+        Get<FastMap<uint, bool>>("FaceHasFirstLoop").Add(41, true);
 
         object?[] arguments = [cursor, 0];
         var resync = parser.GetMethod("TryResync", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -125,14 +125,14 @@ public class GRepParserV2Tests
         Assert.Equal(completeTrial ? -1 : 0, (int)arguments[1]!);
         Assert.Equal(6, queue.Count);
         Assert.Equal(6, links.Count);
-        Assert.Equal([1], Get<Dictionary<int, List<int>>>("QueueChildren")[0]);
-        Assert.Equal(new KeyValuePair<ushort, int>(1589, 3), Assert.Single(Get<Dictionary<ushort, int>>("ClassWalked")));
-        Assert.Equal(new KeyValuePair<ushort, int>(1589, 99), Assert.Single(Get<Dictionary<ushort, int>>("TagBase")));
-        Assert.Equal(new KeyValuePair<uint, uint>(17, 99), Assert.Single(Get<Dictionary<uint, uint>>("SurfaceOwnerByHandle")));
-        Assert.Empty(Get<Dictionary<int, uint>>("SurfaceOwnerByQueueIndex"));
-        Assert.True(Get<Dictionary<uint, bool>>("FaceHasFirstLoop")[41]);
+        Assert.Equal([1], Get<FastMap<int, List<int>>>("QueueChildren")[0]);
+        Assert.Equal(new KeyValuePair<ushort, int>(1589, 3), Assert.Single(Get<FastMap<ushort, int>>("ClassWalked")));
+        Assert.Equal(new KeyValuePair<ushort, int>(1589, 99), Assert.Single(Get<FastMap<ushort, int>>("TagBase")));
+        Assert.Equal(new KeyValuePair<uint, uint>(17, 99), Assert.Single(Get<FastMap<uint, uint>>("SurfaceOwnerByHandle")));
+        Assert.Empty(Get<FastMap<int, uint>>("SurfaceOwnerByQueueIndex"));
+        Assert.True(Get<FastMap<uint, bool>>("FaceHasFirstLoop")[41]);
         Assert.Empty(Get<List<uint>>("FaceOrder"));
-        Assert.Equal(5, Get<Dictionary<int, (int Tag, int Control, int Category, uint Flags)>>("ObjectGInfo")[41].Tag);
+        Assert.Equal(5, Get<FastMap<int, (int Tag, int Control, int Category, uint Flags)>>("ObjectGInfo")[41].Tag);
     }
 
     // A trial under a root filter records its sub-node children too, not only its conditions. All of them go with the trial.
@@ -1038,15 +1038,15 @@ public class GRepParserV2Tests
         Get<List<(ushort Cls, int V)>>("Queue").AddRange([(1976, 3), (2092, 7), (1589, 10), (1254, 101), (1254, 102)]);
         Get<List<(int ParentQueueIndex, string Field)>>("QueueLinks").AddRange(
             [(-1, "m_subNodes"), (-1, "m_subNodes"), (1, "m_pFaces"), (2, "m_pFirstLoop"), (3, "m_nextLoop")]);
-        var ginfo = Get<Dictionary<int, (int, int, int, uint)>>("ObjectGInfo");
+        var ginfo = Get<FastMap<int, (int, int, int, uint)>>("ObjectGInfo");
         ginfo[3] = (0, 0, -1, 0x00088004u);
         ginfo[7] = (0, 0, -1, 0x0008C004u);
         ginfo[10] = (0, 0, -1, 0x00088204u);
         Get<List<uint>>("FaceOrder").Add(10u);
-        ((System.Collections.IDictionary)curType.GetField("DirectSurfaceByFace")!.GetValue(cur)!).Add(10u, surface);
-        Get<Dictionary<uint, bool>>("FaceHasFirstLoop")[10] = true;
+        (new MapByReflection(curType.GetField("DirectSurfaceByFace")!.GetValue(cur)!)).Add(10u, surface);
+        Get<FastMap<uint, bool>>("FaceHasFirstLoop")[10] = true;
         Get<HashSet<int>>("LastLoops").Add(4);
-        var loops = (System.Collections.IDictionary)curType.GetField("SpaceEdgeLoops")!.GetValue(cur)!;
+        var loops = new MapByReflection(curType.GetField("SpaceEdgeLoops")!.GetValue(cur)!);
         foreach (var (index, next, prev) in new (int, uint, uint)[] { (3, 201, 202), (4, 203, 204) })
         {
             object loop = Activator.CreateInstance(loopType, nonPublic: true)!;
@@ -1590,7 +1590,7 @@ public class GRepParserV2Tests
             Set(loop, "Next", nextEdge);
             Set(loop, "Prev", prevEdge);
             Set(loop, "Open", (byte)0);
-            var dict = (System.Collections.IDictionary)curType.GetField("SpaceEdgeLoops")!.GetValue(cur)!;
+            var dict = new MapByReflection(curType.GetField("SpaceEdgeLoops")!.GetValue(cur)!);
             dict.Add(qIdx, loop);
         }
 
@@ -1636,21 +1636,21 @@ public class GRepParserV2Tests
             (5, "m_pFirstLoop"),
         ]);
 
-        var ginfo = Get<Dictionary<int, (int, int, int, uint)>>("ObjectGInfo");
+        var ginfo = Get<FastMap<int, (int, int, int, uint)>>("ObjectGInfo");
         ginfo[3] = (0, 0, -1, 0x00088004u);
         ginfo[7] = (0, 0, -1, 0x0008C004u);
         foreach (int f in new[] { 10, 11, 12, 14 }) ginfo[f] = (0, 0, -1, 0x00088204u);
         ginfo[13] = (0, 0, -1, 0x00008204u);
 
         Get<List<uint>>("FaceOrder").AddRange([10u, 11u, 12u, 14u, 13u]);
-        var direct = (System.Collections.IDictionary)curType.GetField("DirectSurfaceByFace")!.GetValue(cur)!;
+        var direct = new MapByReflection(curType.GetField("DirectSurfaceByFace")!.GetValue(cur)!);
         direct.Add(10u, MakeSurface("Plane", 0.0, 0.0, 0));
         direct.Add(11u, MakeSurface("Plane", 2.0, 0.0, 1));
         direct.Add(12u, MakeSurface("Cylinder", 0.0, 1.0, 1));
         direct.Add(14u, MakeSurface("Cylinder", 0.0, 1.0, 1));
         direct.Add(13u, MakeSurface("Plane", 10.0, 0.0, 1));
 
-        var hasFirst = Get<Dictionary<uint, bool>>("FaceHasFirstLoop");
+        var hasFirst = Get<FastMap<uint, bool>>("FaceHasFirstLoop");
         foreach (uint f in new uint[] { 10, 11, 12, 14 }) hasFirst[f] = true;
         hasFirst[13] = false;
         Get<HashSet<int>>("LastLoops").UnionWith([7, 8, 9, 10]);
@@ -1679,7 +1679,7 @@ public class GRepParserV2Tests
             999, new[] { 1.0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }, 0)!);
 
         foreach (var (face, flags) in faceFlags ?? [])
-            Get<Dictionary<uint, uint>>("FaceFlagsV9")[face] = flags;
+            Get<FastMap<uint, uint>>("FaceFlagsV9")[face] = flags;
 
         var build = parser.GetMethod("BuildGeometry", BindingFlags.Static | BindingFlags.NonPublic)!;
         return Assert.IsType<GRepData>(build.Invoke(null, [cur, false, false, false, false, Enum.ToObject(parser.GetNestedType("BodyMeasure", BindingFlags.NonPublic)!, 0)]));
@@ -1797,7 +1797,7 @@ public class GRepParserV2Tests
             Set(loop, "Next", nextEdge);
             Set(loop, "Prev", prevEdge);
             Set(loop, "Open", (byte)0);
-            ((System.Collections.IDictionary)curType.GetField("SpaceEdgeLoops")!.GetValue(cur)!).Add(qIdx, loop);
+            (new MapByReflection(curType.GetField("SpaceEdgeLoops")!.GetValue(cur)!)).Add(qIdx, loop);
         }
 
         Set(cur, "RootTightBoundingBox", new[] { -1.0, -1.0, 0.0, 1.0, 1.0, 2.0 });
@@ -1826,24 +1826,24 @@ public class GRepParserV2Tests
             (4, "m_pFirstLoop"),
         ]);
 
-        var ginfo = Get<Dictionary<int, (int, int, int, uint)>>("ObjectGInfo");
+        var ginfo = Get<FastMap<int, (int, int, int, uint)>>("ObjectGInfo");
         ginfo[7] = (0, 0, -1, 0x0008C004u);
         foreach (int f in new[] { 10, 11, 12, 13 }) ginfo[f] = (0, 0, -1, 0x00088204u);
 
         Get<List<uint>>("FaceOrder").AddRange([10u, 11u, 12u, 13u]);
-        var curves = (System.Collections.IDictionary)curType.GetField("Curves")!.GetValue(cur)!;
+        var curves = new MapByReflection(curType.GetField("Curves")!.GetValue(cur)!);
         curves.Add(1001u, MakeArc(0.0, 0.0, Math.PI));
         curves.Add(1002u, MakeArc(2.0, 0.0, Math.PI));
         curves.Add(1003u, MakeArc(0.0, Math.PI, 2 * Math.PI));
         curves.Add(1004u, MakeArc(2.0, Math.PI, 2 * Math.PI));
 
-        var direct = (System.Collections.IDictionary)curType.GetField("DirectSurfaceByFace")!.GetValue(cur)!;
+        var direct = new MapByReflection(curType.GetField("DirectSurfaceByFace")!.GetValue(cur)!);
         direct.Add(10u, MakePlane(0.0, 0));
         direct.Add(11u, MakePlane(2.0, 1));
         direct.Add(12u, MakeRuled(1001u, 1002u));
         direct.Add(13u, MakeRuled(1003u, 1004u));
 
-        var hasFirst = Get<Dictionary<uint, bool>>("FaceHasFirstLoop");
+        var hasFirst = Get<FastMap<uint, bool>>("FaceHasFirstLoop");
         hasFirst[10] = true; hasFirst[11] = true; hasFirst[12] = true; hasFirst[13] = true;
         Get<HashSet<int>>("LastLoops").UnionWith([5, 6, 7, 8]);
         AddLoop(5, 10, 202, 201);
@@ -1868,5 +1868,11 @@ public class GRepParserV2Tests
         var measure = Assert.Single(parsed.NodeMeasures);
         Assert.Equal(1, measure.Node);
         Assert.InRange(measure.Volume, 2 * Math.PI - 0.02, 2 * Math.PI + 0.02);
+    }
+
+    /// <summary>Adds to a map of the reader whose value type is private to it.</summary>
+    private readonly record struct MapByReflection(object Map)
+    {
+        public void Add(object key, object? value) => Map.GetType().GetMethod("Add")!.Invoke(Map, [key, value]);
     }
 }
