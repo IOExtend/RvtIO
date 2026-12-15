@@ -556,6 +556,37 @@ public class DerivedInstanceParamsTests
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
+    [Fact]
+    public void FamilySymbolDefaultsLeaveStoredValuesAndLaterDuplicatesArchived()
+    {
+        var instance = new Element
+        {
+            Id = 10, TypeId = 20,
+            Parameters =
+            [
+                P(100001, StorageType.String, "Stored"),
+                P(100002, StorageType.Integer, 9),
+                P(100003, StorageType.Double, 2.5),
+                P(100002, StorageType.Integer, -1),
+                P(100001, StorageType.String, ""),
+            ],
+        };
+        var info = new RevitFileInfo { Elements = [instance] };
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        archive.Archive(instance);
+        var original = Assert.IsAssignableFrom<Element.IArchivedParameters>(instance.ReadParameters);
+        var state = new ParsingState { ArchiveSceneParameters = e => Assert.Same(original, e.ReadParameters) };
+        state.FamilySymbolBlockDoubles[20] = new() { [100003] = 5.0 };
+        state.FamilySymbolBlockStrings[20] = new() { [100001] = "Default" };
+        state.FamilySymbolBlockInts[20] = new() { [100002] = 7, [100004] = 3 };
+
+        ElementBuilder.PropagateFamilySymbolParameters(info, state, new(), info.Elements.ToDictionary(e => e.Id));
+
+        Assert.Same(original, instance.ReadParameters);
+        Assert.Equal(new object?[] { "Stored", 9, 2.5, -1, "" }, original.Select(p => p.Value));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

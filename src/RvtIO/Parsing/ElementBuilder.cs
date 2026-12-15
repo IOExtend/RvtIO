@@ -9475,6 +9475,43 @@ internal static partial class ElementBuilder
         return definition;
     }
 
+    // Family rules change values and append parameters, but never remove or reorder them.
+    // Remember the first slot of each ID across lookups, including newly appended slots.
+    private sealed class FamilyParameterIndex
+    {
+        private readonly Dictionary<int, int> first = new();
+        private int scanned;
+
+        internal void Clear()
+        {
+            first.Clear();
+            scanned = 0;
+        }
+
+        internal int Find(Element element, int id)
+        {
+            if (first.TryGetValue(id, out int index)) return index;
+            if (element.ReadParameters is List<Parameter> parameters)
+            {
+                while (scanned < parameters.Count)
+                {
+                    int slot = scanned++;
+                    int current = parameters[slot].Id;
+                    first.TryAdd(current, slot);
+                    if (current == id) return slot;
+                }
+            }
+            else if (scanned == 0)
+            {
+                // Enumerating the archive takes its read lock once for the entire list.
+                foreach (var parameter in element.ReadParameters)
+                    first.TryAdd(parameter.Id, scanned++);
+                return first.GetValueOrDefault(id, -1);
+            }
+            return -1;
+        }
+    }
+
     [Flags]
     private enum FamilySymbolValues : byte
     {
@@ -9512,6 +9549,7 @@ internal static partial class ElementBuilder
         var elementIdSymbols = new List<uint>();
         var seen = new HashSet<uint>();
         var valuesBySymbol = new Dictionary<uint, (uint Id, object Value)[]>();
+        var slots = new FamilyParameterIndex();
         if (edits != null) edits.Add(Apply);
         else foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters)) Apply(e);
 
@@ -9551,6 +9589,7 @@ internal static partial class ElementBuilder
         void Apply(Element e)
         {
             uint typeCandidate = CollectFamilySymbolCandidates(e);
+            slots.Clear();
             foreach (var symId in doubleSymbols)
             {
                 if (!valuesBySymbol.TryGetValue(symId, out var values))
@@ -9564,8 +9603,8 @@ internal static partial class ElementBuilder
                 foreach (var (projKey, value) in values)
                 {
                     int pid = (int)projKey;
-                    var p = FindParameterById(e.Parameters, pid);
-                    if (p == null)
+                    int index = slots.Find(e, pid);
+                    if (index < 0)
                     {
                         var definition = FamilyDefinition(projKey, state, definitions);
                         e.Parameters.Add(new Parameter(definition)
@@ -9578,12 +9617,14 @@ internal static partial class ElementBuilder
                     else
                     {
                         // Only fill in true placeholders. Never crush real string/double values.
+                        var p = e.ReadParameters[index];
                         bool isPlaceholder = p.Value == null
                             || (p.Value is double d0 && d0 == 0.0)
                             || (p.Value is int i0 && (i0 == 0 || i0 == -1))
                             || (p.Value is string s0 && (string.IsNullOrEmpty(s0) || s0 == "-1"));
                         if (isPlaceholder && p.StorageType != StorageType.String)
                         {
+                            p = e.Parameters[index];
                             p.Value = value;
                             p.StorageType = StorageType.Double;
                         }
@@ -9592,7 +9633,7 @@ internal static partial class ElementBuilder
             }
 
             foreach (var symId in stringSymbols)
-                ApplyTypeStrings(e, state.FamilySymbolBlockStrings[symId], state, symId != typeCandidate);
+                ApplyTypeStrings(e, slots, state.FamilySymbolBlockStrings[symId], state, symId != typeCandidate);
 
             foreach (var symId in integerSymbols)
             {
@@ -9600,12 +9641,14 @@ internal static partial class ElementBuilder
                 foreach (var (projKey, value) in state.FamilySymbolBlockInts[symId])
                 {
                     if (value == 0 && !isInstanceSpecific) continue; // type defaults of 0 are noise
-                    var p = FindParameterById(e.Parameters, projKey);
-                    if (p == null) continue; // don't ADD new params here; only fill in existing
+                    int index = slots.Find(e, projKey);
+                    if (index < 0) continue; // Only fill existing parameters.
+                    var p = e.ReadParameters[index];
                     if (p.StorageType != StorageType.Integer && p.StorageType != StorageType.None) continue;
                     bool isPlaceholder = p.Value == null
                         || (p.Value is int iv && (iv == 0 || iv == -1));
                     if (!isPlaceholder && !isInstanceSpecific) continue;
+                    p = e.Parameters[index];
                     p.Value = value;
                     if (p.StorageType == StorageType.None) p.StorageType = StorageType.Integer;
                 }
@@ -9615,32 +9658,28 @@ internal static partial class ElementBuilder
             {
                 foreach (var (projKey, elemValue) in elementIds[symId])
                 {
-                    int index = -1;
-                    foreach (var existing in e.ReadParameters)
+                    int index = slots.Find(e, projKey);
+                    if (index < 0) continue;
+                    var existing = e.ReadParameters[index];
+                    if (existing.Value == null || existing.Value is int iv && (iv == 0 || iv == -1)
+                        || existing.Value is string s && (string.IsNullOrEmpty(s) || s == "-1"))
                     {
-                        index++;
-                        if (existing.Id != projKey) continue;
-                        if (existing.Value == null || existing.Value is int iv && (iv == 0 || iv == -1)
-                            || existing.Value is string s && (string.IsNullOrEmpty(s) || s == "-1"))
-                        {
-                            var parameter = e.Parameters[index];
-                            parameter.Value = elemValue;
-                            parameter.StorageType = StorageType.ElementId;
-                        }
-                        break;
+                        var parameter = e.Parameters[index];
+                        parameter.Value = elemValue;
+                        parameter.StorageType = StorageType.ElementId;
                     }
                 }
             }
         }
     }
 
-    private static void ApplyTypeStrings(Element e, Dictionary<int, string> typeStrings,
+    private static void ApplyTypeStrings(Element e, FamilyParameterIndex slots, Dictionary<int, string> typeStrings,
         ParsingState state, bool isInstanceSpecific)
     {
         foreach (var (projKey, value) in typeStrings)
         {
-            var p = FindParameterById(e.Parameters, projKey);
-            if (p == null)
+            int index = slots.Find(e, projKey);
+            if (index < 0)
             {
                 if (projKey > 0)
                 {
@@ -9661,11 +9700,13 @@ internal static partial class ElementBuilder
             {
                 // Override placeholder "" / -1 / null. Shadow (instance-specific) values also
                 // override non-placeholder type defaults.
+                var p = e.ReadParameters[index];
                 bool isPlaceholder = p.Value == null;
                 if (p.Value is string s) isPlaceholder = string.IsNullOrEmpty(s) || s == "-1";
                 if (p.Value is int iv) isPlaceholder = iv == -1;
                 if (isPlaceholder || isInstanceSpecific)
                 {
+                    p = e.Parameters[index];
                     p.Value = value;
                     p.StorageType = StorageType.String;
                 }
@@ -10308,6 +10349,7 @@ internal static partial class ElementBuilder
         if (state == null || state.FamilyParamMaps.Count == 0) return;
         var byType = new Dictionary<uint, InheritedTypeParameter[]>();
         var byId = new Dictionary<uint, InheritedTypeParameter>();
+        var slots = new FamilyParameterIndex();
         if (edits != null) edits.Add(Apply);
         else foreach (var e in ElementsWithParameterEdits(rvtInfo.Elements, state.ArchiveSceneParameters)) Apply(e);
 
@@ -10323,12 +10365,13 @@ internal static partial class ElementBuilder
                 placeholders = map.Values.Distinct().Select(Describe).ToArray();
                 byType.Add(type, placeholders);
             }
+            slots.Clear();
             foreach (var placeholder in placeholders)
             {
-                var existingParam = FindParameterById(e.Parameters, placeholder.Id);
+                int index = slots.Find(e, placeholder.Id);
                 StorageType st = placeholder.Storage;
                 object value = placeholder.Value;
-                if (existingParam == null)
+                if (index < 0)
                 {
                     e.Parameters.Add(new Parameter(placeholder.Data)
                     {
@@ -10340,6 +10383,7 @@ internal static partial class ElementBuilder
                 }
                 else
                 {
+                    var existingParam = e.Parameters[index];
                     // Upgrade existing param if its current value/storage is the wrong shape: - ""
                     // string when we now know it's Integer/Double/ElementId - -1/null for any type
                     // with a better default
