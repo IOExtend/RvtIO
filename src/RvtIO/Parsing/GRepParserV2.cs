@@ -76,9 +76,9 @@ internal static partial class GRepParserV2
         // Collected geometry.
         public int FaceCount; // faces seen (schema-walked)
         public List<uint> FaceOrder = new(); // face handle (queue v) in processing order
-        public Dictionary<uint, int> FaceRenderStyle = new(); // GFace.m_renderStyleId (the face material) by face handle
+        public FastMap<uint, int> FaceRenderStyle = new(); // GFace.m_renderStyleId (the face material) by face handle
         public Dictionary<uint, (int Id, double U, double V, double Du, double Dv, int Color)>? FacePatternPlacers;
-        public Dictionary<uint, uint> FaceFlagsV9 = new(); // GFace.m_faceFlags_v9 by face handle
+        public FastMap<uint, uint> FaceFlagsV9 = new(); // GFace.m_faceFlags_v9 by face handle
         public List<ushort> SurfClasses = new(); // surface classId per face, in queue order
         public List<EdgeRec> Edges = new();
         // Serialized polygon meshes. The owning GPolyMesh queue index is retained so its GInfo
@@ -86,7 +86,7 @@ internal static partial class GRepParserV2
         public List<PolyMeshRec> PolyMeshes = new();
         // RVTIO_MESH_DIAG: FacetedTopology classes walked, GPolyMesh nodes met and why a mesh was
         // not drawn.
-        public Dictionary<ushort, int> FtWalked = new();
+        public FastMap<ushort, int> FtWalked = new();
         public List<string> FtNotes = new();
         public int MeshDropOwner, MeshDropBranch, MeshDropFlags;
         public string? StopNote;
@@ -109,23 +109,23 @@ internal static partial class GRepParserV2
         // A Face queues its m_pSurf object by handle. Preserve that relationship instead of relying
         // on surface arrival order: after a queue resync the order can contain gaps, while the
         // handles remain authoritative.
-        public Dictionary<uint, uint> SurfaceOwnerByHandle = new();
-        public Dictionary<int, uint> SurfaceOwnerByQueueIndex = new();
-        public Dictionary<uint, SurfaceRec> DirectSurfaceByFace = new();
+        public FastMap<uint, uint> SurfaceOwnerByHandle = new();
+        public FastMap<int, uint> SurfaceOwnerByQueueIndex = new();
+        public FastMap<uint, SurfaceRec> DirectSurfaceByFace = new();
 
         // Profile curves captured during the walk, keyed by object handle (queue v). SurfRev
         // references its profile GArc/GLine by handle.
-        public Dictionary<uint, ArcRec> Curves = new();
+        public FastMap<uint, ArcRec> Curves = new();
 
         // Blob tags are per-class sequential ordinals: tag(k-th item of class) = base + k.
-        public Dictionary<ushort, int> ClassWalked = new();
-        public Dictionary<ushort, int> TagBase = new();
+        public FastMap<ushort, int> ClassWalked = new();
+        public FastMap<ushort, int> TagBase = new();
         public List<int> DebugItemStarts = new();
         public ResyncUndo? ProbeUndo;
 
         // Grammar-first tail harvest: face-handle -> surface pairs recovered from unwalked regions
         // (post-gap objects belong to queue entries that never got enqueued).
-        public Dictionary<uint, SurfaceRec> HarvestSurf = new();
+        public FastMap<uint, SurfaceRec> HarvestSurf = new();
 
         // Exact deferred-pointer graph. QueueLinks is also needed by production geometry ownership;
         // QueueChildren keeps condition links and direct root-filter contents outside diagnostics.
@@ -134,11 +134,11 @@ internal static partial class GRepParserV2
         public int CurrentQueueIndex = -1;
         // Queue entries, rather than serialized handles, are the object identities here.
         public List<(int ParentQueueIndex, string Field)> QueueLinks = new();
-        public Dictionary<int, List<int>> QueueChildren = new();
+        public FastMap<int, List<int>> QueueChildren = new();
         public Dictionary<int, Dictionary<string, int>> QueueInts = new();
         public Dictionary<int, Dictionary<string, List<double>>> QueueDoubles = new();
         public Dictionary<int, Dictionary<string, List<byte>>> QueueBytes = new();
-        public Dictionary<int, (int Tag, int Control, int Category, uint Flags)> ObjectGInfo = new();
+        public FastMap<int, (int Tag, int Control, int Category, uint Flags)> ObjectGInfo = new();
         public List<(int Index, int Tag, int StyleId, ArcRec Line)>? ViewLineCandidates;
         public List<(int Index, int StyleId, ArcRec Curve)>? DetailLineCandidates;
         public List<(int Index, int StyleId, ArcRec Curve)>? SymbolLineCandidates;
@@ -197,7 +197,7 @@ internal static partial class GRepParserV2
             _weldSeenCluster.Add(cluster);
             return _weldRepresentatives[cluster];
         }
-        public Dictionary<int, SpaceEdgeLoopRec> SpaceEdgeLoops = new();
+        public FastMap<int, SpaceEdgeLoopRec> SpaceEdgeLoops = new();
         /// <summary>
         /// Faces of the loop fallback that collapsed into a sliver under the weld and are not part
         /// of the shell.
@@ -206,7 +206,7 @@ internal static partial class GRepParserV2
         // Face handle -> Face.m_pFirstLoop was serialized as a null pointer (a dead Face: it has no
         // boundary and is not part of the shell). EdgeLoop queue indices whose m_nextLoop is null
         // end their Face's loop list.
-        public Dictionary<uint, bool> FaceHasFirstLoop = new();
+        public FastMap<uint, bool> FaceHasFirstLoop = new();
         public HashSet<int> LastLoops = new();
 
         public int U32() { if (Pos + 4 > End) throw Stop; int v = LittleEndianBytes.I32(D, Pos); Pos += 4; return v; }
@@ -732,9 +732,9 @@ internal static partial class GRepParserV2
     }
 
     /// <summary>Edge handle to the Edge record; null marks a handle that two Edges claim.</summary>
-    private static Dictionary<uint, EdgeRec?> EdgesByHandle(Cur c)
+    private static FastMap<uint, EdgeRec?> EdgesByHandle(Cur c)
     {
-        var map = new Dictionary<uint, EdgeRec?>();
+        var map = new FastMap<uint, EdgeRec?>();
         foreach (var edge in c.Edges)
             if (edge.Handle != 0 && !map.TryAdd(edge.Handle, edge)) map[edge.Handle] = null;
         return map;
@@ -749,7 +749,7 @@ internal static partial class GRepParserV2
     /// search. The caller discards the collected segments if a loop fails validation.
     /// </summary>
     private static List<List<double[]>>? TryOrderLoopRings(Cur c, uint face, List<int> loopIndices,
-        Dictionary<uint, EdgeRec?> edges, PlaneRec plane, List<(double[] A, double[] B)> allSegments,
+        FastMap<uint, EdgeRec?> edges, PlaneRec plane, List<(double[] A, double[] B)> allSegments,
         HashSet<uint> loopEdges, List<StyledModelLine>? outline = null, HashSet<List<double[]>>? againstFileWalk = null)
     {
         const double Tol = 1e-5 / 0.3048; // the OrderRingsW lattice
@@ -822,7 +822,7 @@ internal static partial class GRepParserV2
             }
             rings.Add(ring);
         }
-        loopEdges.UnionWith(used);
+        foreach (uint edge in used) loopEdges.Add(edge);
         return rings;
 
         // Points of one OrderRingsW lattice bin that follow each other collapse into one vertex; a
@@ -2498,7 +2498,7 @@ internal static partial class GRepParserV2
         var masks = new List<List<double[]>>();
         var curvesByFilter = (c.PlanCurveCandidates ?? []).ToLookup(candidate => candidate.Filter);
         Dictionary<uint, List<int>>? loopsByFace = null;
-        Dictionary<uint, EdgeRec?>? edges = null;
+        FastMap<uint, EdgeRec?>? edges = null;
         foreach (var (filter, children) in c.QueueChildren)
         {
             if (c.Queue[filter].Cls != 2015 || c.QueueLinks[filter] != (-1, "m_subNodes")
@@ -2815,8 +2815,8 @@ internal static partial class GRepParserV2
         }
     }
 
-    private static void SetProbeValue<TKey, TValue>(Dictionary<TKey, TValue> map, TKey key, TValue value,
-        List<(TKey Key, TValue Previous, bool Existed)>? writes) where TKey : notnull
+    private static void SetProbeValue<TKey, TValue>(FastMap<TKey, TValue> map, TKey key, TValue value,
+        List<(TKey Key, TValue Previous, bool Existed)>? writes) where TKey : IEquatable<TKey>
     {
         if (writes != null)
         {
@@ -2826,8 +2826,8 @@ internal static partial class GRepParserV2
         map[key] = value;
     }
 
-    private static void RestoreProbeValues<TKey, TValue>(Dictionary<TKey, TValue> map,
-        List<(TKey Key, TValue Previous, bool Existed)> writes) where TKey : notnull
+    private static void RestoreProbeValues<TKey, TValue>(FastMap<TKey, TValue> map,
+        List<(TKey Key, TValue Previous, bool Existed)> writes) where TKey : IEquatable<TKey>
     {
         for (int i = writes.Count - 1; i >= 0; i--)
         {
@@ -2871,7 +2871,7 @@ internal static partial class GRepParserV2
                 E: c.Edges.Count, PM: c.PolyMeshes.Count, WS: c.WalkedSurfaces.Count, FC: c.FaceCount,
                 Sym: c.SymbolId, Trf: c.InstTrf, LE: c.LastEdgeEnd, Ins: c.Instances.Count);
             // Preserve the active tag-jump enumerator. The remaining probes only validate the payload.
-            var savedTagBase = preserveTagJumpMap ? new Dictionary<ushort, int>(c.TagBase) : null;
+            var savedTagBase = preserveTagJumpMap ? new FastMap<ushort, int>(c.TagBase) : null;
             c.ProbeUndo = undo ??= new ResyncUndo();
             undo.TrackTagBase = preserveTagJumpMap;
             c.Pos = off;
@@ -3457,7 +3457,7 @@ internal static partial class GRepParserV2
             return PolyMeshGeometry(c) ?? (c.Instances.Count > 0 ? InstanceGeometry(c) : null);
 
         int nMap = Math.Min(c.FaceOrder.Count, surfaces.Count);
-        var handleToSurf = new Dictionary<uint, SurfaceRec>(c.DirectSurfaceByFace);
+        var handleToSurf = new FastMap<uint, SurfaceRec>(c.DirectSurfaceByFace);
         for (int i = 0; i < nMap; i++)
             if (!handleToSurf.ContainsKey(c.FaceOrder[i]) && surfaces[i].Kind != SurfKind.Unknown)
                 handleToSurf[c.FaceOrder[i]] = surfaces[i];
@@ -4429,7 +4429,7 @@ internal static partial class GRepParserV2
         // Paint regions carry material and trim loops. Keep them with the parent without adding shell faces.
         if (regionFaces.Count > 0)
         {
-            Dictionary<uint, EdgeRec?>? edgeByHandle = null;
+            FastMap<uint, EdgeRec?>? edgeByHandle = null;
             for (int index = 0; index < c.QueueLinks.Count; index++)
             {
                 if (c.QueueLinks[index] is not (>= 0 and int parentIndex, "m_faceRegions")
@@ -5217,7 +5217,7 @@ internal static partial class GRepParserV2
     /// exact and disambiguates cylinder vs cone (both 104b).
     /// </summary>
     private static List<SurfaceRec> ScanSurfacesGuided(byte[] d, int start, int end, List<ushort> expected,
-        Dictionary<uint, ArcRec>? curves = null)
+        FastMap<uint, ArcRec>? curves = null)
     {
         var res = new List<SurfaceRec>();
         int lim = Math.Min(end, d.Length);
@@ -6954,7 +6954,7 @@ internal static partial class GRepParserV2
     /// envelope.
     /// </summary>
     private static IEnumerable<List<double[]>> TessellateRuled(RingGraph ringGraph, SurfaceRec s,
-        Dictionary<uint, ArcRec> curves,
+        FastMap<uint, ArcRec> curves,
         List<(double U1, double V1, double U2, double V2)> edges,
         List<(double U1, double V1, double U2, double V2)>? samplingEdges = null, bool emitPolygons = true)
     {
