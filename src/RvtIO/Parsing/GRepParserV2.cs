@@ -696,6 +696,14 @@ internal static partial class GRepParserV2
     /// m_nextLoop chain), for the Faces whose whole loop list was walked: every loop is closed and
     /// the last one ends the chain.
     /// </summary>
+    /// <summary>Whether every loop is closed and names the face.</summary>
+    private static bool LoopsOfFace(Cur c, List<int> indices, uint face)
+    {
+        foreach (int index in CollectionsMarshal.AsSpan(indices))
+            if (c.SpaceEdgeLoops[index].Open != 0 || c.SpaceEdgeLoops[index].Face != face) return false;
+        return true;
+    }
+
     private static Dictionary<uint, List<int>> CompleteFaceLoops(Cur c)
     {
         var byFace = new Dictionary<uint, List<(int Depth, int Index)>>();
@@ -719,12 +727,25 @@ internal static partial class GRepParserV2
         var result = new Dictionary<uint, List<int>>();
         foreach (var (face, list) in byFace)
         {
-            list.Sort();
-            var indices = list.Select(item => item.Index).ToList();
-            if (!c.FaceHasFirstLoop.GetValueOrDefault(face)
-                || list.Where((item, position) => item.Depth != position).Any()
-                || !c.LastLoops.Contains(indices[^1])
-                || indices.Any(index => c.SpaceEdgeLoops[index].Open != 0 || c.SpaceEdgeLoops[index].Face != face))
+            // plain loops: a sort or LINQ over the value tuple runs in the interpreter of the browser build; the indexes are distinct,
+            // so this insertion sort by depth, then index, gives the order of List.Sort
+            var items = CollectionsMarshal.AsSpan(list);
+            for (int i = 1; i < items.Length; i++)
+            {
+                var item = items[i];
+                int j = i - 1;
+                for (; j >= 0 && (items[j].Depth > item.Depth || items[j].Depth == item.Depth && items[j].Index > item.Index); j--) items[j + 1] = items[j];
+                items[j + 1] = item;
+            }
+            var indices = new List<int>(items.Length);
+            bool chained = true;
+            for (int position = 0; position < items.Length; position++)
+            {
+                indices.Add(items[position].Index);
+                if (items[position].Depth != position) chained = false;
+            }
+            if (!c.FaceHasFirstLoop.GetValueOrDefault(face) || !chained || !c.LastLoops.Contains(indices[^1])
+                || !LoopsOfFace(c, indices, face))
                 continue;
             result[face] = indices;
         }
@@ -3452,6 +3473,46 @@ internal static partial class GRepParserV2
         }
     }
 
+    /// <summary>The faces whose first loop is missing, in the order of the map.</summary>
+    private static HashSet<uint> FacesWithoutFirstLoop(FastMap<uint, bool> faceHasFirstLoop)
+    {
+        var faces = new HashSet<uint>();
+        foreach (var (face, hasFirstLoop) in faceHasFirstLoop) if (!hasFirstLoop) faces.Add(face);
+        return faces;
+    }
+
+    /// <summary>The taken Geometry nodes that hold only display faces (at least <see cref="MinSolidFaces"/> of them), by node id: each
+    /// with the style of its first face and the render style most of its faces carry (the smallest id on a tie, 0 when none has one).</summary>
+    private static List<(int Node, int Style, int RenderStyleId)> DisplayOnlyNodes(Cur c, HashSet<uint> displayFaceHandles,
+        Dictionary<uint, (int Node, int Style)> geometryNodeByFace, HashSet<int> nodesWithBodyFace)
+    {
+        var facesByNode = new Dictionary<int, List<uint>>();
+        foreach (uint handle in displayFaceHandles)
+        {
+            if (!geometryNodeByFace.TryGetValue(handle, out var owner) || owner.Node <= 0 || nodesWithBodyFace.Contains(owner.Node)) continue;
+            if (!facesByNode.TryGetValue(owner.Node, out var faces)) facesByNode[owner.Node] = faces = [];
+            faces.Add(handle);
+        }
+        var nodes = new List<int>();
+        foreach (var (node, faces) in facesByNode) if (faces.Count >= MinSolidFaces) nodes.Add(node);
+        nodes.Sort();
+        var result = new List<(int Node, int Style, int RenderStyleId)>(nodes.Count);
+        var styleCounts = new Dictionary<int, int>();
+        foreach (int node in nodes)
+        {
+            var faces = facesByNode[node];
+            styleCounts.Clear();
+            foreach (uint handle in faces)
+                if (c.FaceRenderStyle.GetValueOrDefault(handle) is > 0 and int id)
+                    styleCounts[id] = styleCounts.GetValueOrDefault(id) + 1;
+            int renderStyle = 0, best = 0;
+            foreach (var (id, count) in styleCounts)
+                if (count > best || count == best && id < renderStyle) (renderStyle, best) = (id, count);
+            result.Add((node, geometryNodeByFace[faces[0]].Style, renderStyle));
+        }
+        return result;
+    }
+
     private static GRepData? BuildGeometryCore(Cur c, bool requireCompleteWalk, bool measureSourceNodes, bool measureLighting, bool measureFills,
         BodyMeasure bodyMeasure)
     {
@@ -3531,15 +3592,20 @@ internal static partial class GRepParserV2
                     || c.NativeWallBody && sourceSurface.Kind == SurfKind.Cylinder)
                 && TryGetFaceLoopEdges(c, face, indices, sourceEdgesByHandle) is { Count: > 0 } sourceLoopEdges)
             {
-                var loopEdgeHandles = sourceLoopEdges.Select(edge => edge.Handle).ToHashSet();
+                var loopEdgeHandles = new HashSet<uint>();
+                foreach (var edge in sourceLoopEdges) loopEdgeHandles.Add(edge.Handle);
                 curvedLoopEdges[face] = loopEdgeHandles;
                 if (c.NativeWallBody && c.DirectSurfaceByFace.TryGetValue(face, out var directSurface)
                     && directSurface.Kind == SurfKind.Cylinder)
                     cylinderLoopEdges[face] = loopEdgeHandles;
             }
         }
-        var sharedCylinderEdges = cylinderLoopEdges.Values.SelectMany(handles => handles).ToHashSet();
-        var meshEdgeBounds = c.DirectSurfaceByFace.Values.Any(surface => surface.Kind == SurfKind.Cylinder)
+        var sharedCylinderEdges = new HashSet<uint>();
+        foreach (var handles in cylinderLoopEdges.Values) foreach (uint handle in handles) sharedCylinderEdges.Add(handle);
+        bool anyDirectCylinder = false;
+        foreach (var surface in c.DirectSurfaceByFace.Values)
+            if (surface.Kind == SurfKind.Cylinder) { anyDirectCylinder = true; break; }
+        var meshEdgeBounds = anyDirectCylinder
             ? ReadFaceEdgeBounds(c, completeLoops, sourceEdgesByHandle) : new Dictionary<uint, double[]>();
         var meshArcsByFace = new Dictionary<uint, List<Arc>>();
         var arcEdges = new HashSet<uint>();
@@ -3620,7 +3686,7 @@ internal static partial class GRepParserV2
         // Edges that still name it as a neighbour belong to no loop of the live Faces.
         var deadFaces = c.ExactPlanarSpaceBoundary
             ? new HashSet<uint>()
-            : c.FaceHasFirstLoop.Where(pair => !pair.Value).Select(pair => pair.Key).ToHashSet();
+            : FacesWithoutFirstLoop(c.FaceHasFirstLoop);
         foreach (var (handle, sourceEdges) in authoredSamplingEdges)
         {
             if (deadFaces.Contains(handle)) continue;
@@ -3815,18 +3881,21 @@ internal static partial class GRepParserV2
         var lightSourceHandles = new List<uint>();
         var lightingFaceHandles = measureLighting || bodyMeasure == BodyMeasure.DirectionalRawSurface ? new HashSet<uint>() : null;
         var regionFaces = new HashSet<uint>();
-        var walkedFaceHandles = c.FaceOrder.ToHashSet();
-        var complexCutGeometryIndices = c.RootClass == 1829
-            ? c.Queue.Select((item, index) => (item, index))
-                .Where(entry => entry.item.Cls == 2092
-                    && entry.index < c.QueueLinks.Count
-                    && c.QueueLinks[entry.index].ParentQueueIndex < 0
-                    && c.QueueLinks[entry.index].Field == "m_complexCutGeoms")
-                .Select(entry => entry.index).ToHashSet()
-            : [];
+        // plain loops in this method: LINQ over value types runs in the interpreter of the browser build
+        var walkedFaceHandles = new HashSet<uint>(c.FaceOrder.Count);
+        foreach (uint handle in c.FaceOrder) walkedFaceHandles.Add(handle);
+        var complexCutGeometryIndices = new HashSet<int>();
+        if (c.RootClass == 1829)
+            for (int index = 0; index < c.Queue.Count; index++)
+                if (c.Queue[index].Cls == 2092
+                    && index < c.QueueLinks.Count
+                    && c.QueueLinks[index].ParentQueueIndex < 0
+                    && c.QueueLinks[index].Field == "m_complexCutGeoms")
+                    complexCutGeometryIndices.Add(index);
         gd.IsFamilyComplexCut = complexCutGeometryIndices.Count > 0;
-        foreach (var (item, faceQueueIndex) in c.Queue.Select((item, index) => (item, index)))
+        for (int faceQueueIndex = 0; faceQueueIndex < c.Queue.Count; faceQueueIndex++)
         {
+            var item = c.Queue[faceQueueIndex];
             if (item.Cls != 1589 || item.V <= 0) continue;
             if (complexCutGeometryIndices.Count > 0)
             {
@@ -3863,7 +3932,9 @@ internal static partial class GRepParserV2
             if (lightingFaceHandles != null && (body || IsPhysicalModelBranch(c, faceQueueIndex, forLightingQuantity: true)))
                 lightingFaceHandles.Add((uint)item.V);
         }
-        var inactiveBodyFaceHandles = bodyFaceHandles.Where(deadFaces.Contains).ToArray();
+        var inactiveBodyFaceList = new List<uint>();
+        foreach (uint handle in bodyFaceHandles) if (deadFaces.Contains(handle)) inactiveBodyFaceList.Add(handle);
+        var inactiveBodyFaceHandles = inactiveBodyFaceList.ToArray();
         bodyFaceHandles.ExceptWith(deadFaces);
         displayFaceHandles.ExceptWith(deadFaces);
         lightSourceCandidates.ExceptWith(deadFaces);
@@ -3910,10 +3981,14 @@ internal static partial class GRepParserV2
         // and a node it does not take is marked with a negative id (the faces stay in the geometry
         // for every other consumer): see ResolveGeometryNodes.
         var geometryNodeByFace = ResolveGeometryNodes(c.Queue, c.QueueLinks, c.ObjectGInfo, c.IncludeNonVisible);
-        var excludedFromTopPlan = c.RootClass == 2007 && c.Pos == c.End
-            ? geometryNodeByFace.Values.Select(owner => owner.Node).Where(node => node != 0)
-                .Distinct().Where(node => ExcludesTopPlan(c, Math.Abs(node) - 1)).ToHashSet()
-            : [];
+        var excludedFromTopPlan = new HashSet<int>();
+        if (c.RootClass == 2007 && c.Pos == c.End)
+        {
+            var seenNodes = new HashSet<int>();
+            foreach (var owner in geometryNodeByFace.Values)
+                if (owner.Node != 0 && seenNodes.Add(owner.Node) && ExcludesTopPlan(c, Math.Abs(owner.Node) - 1))
+                    excludedFromTopPlan.Add(owner.Node);
+        }
         // a candidate of a Light Source belongs to a taken Geometry node with a graphics style, or is not kept
         lightSourceCandidates.RemoveWhere(handle => !(geometryNodeByFace.TryGetValue(handle, out var owner) && owner.Node > 0 && owner.Style > 0));
         foreach (uint handle in inactiveBodyFaceHandles)
@@ -3928,28 +4003,26 @@ internal static partial class GRepParserV2
                 CurvedSurface = surface.Kind != SurfKind.Plane,
             });
         }
-        var nodeOrders = ComputeNodeOrders(c.Queue, c.QueueLinks, c.Instances.Select(instance => instance.OwnerQueueIndex).ToHashSet());
+        var instanceOwners = new HashSet<int>();
+        foreach (var instance in c.Instances) instanceOwners.Add(instance.OwnerQueueIndex);
+        var nodeOrders = ComputeNodeOrders(c.Queue, c.QueueLinks, instanceOwners);
         var meshFaceAreas = ComputeFaceAreas(c, handleToSurf, bodyFaceHandles, spaceLoopsByFace ?? loopsByFace, sourceEdgesByHandle);
         // Its polygons stay out of the geometry; the node is only recorded, with the material of
         // its faces, for the material list of the product.
-        var nodesWithBodyFace = bodyFaceHandles
-            .Select(handle => geometryNodeByFace.GetValueOrDefault(handle).Node).Where(node => node > 0).ToHashSet();
-        var displayOnlyNodes = displayFaceHandles
-            .Where(handle => geometryNodeByFace.TryGetValue(handle, out var owner)
-                && owner.Node > 0 && !nodesWithBodyFace.Contains(owner.Node))
-            .GroupBy(handle => geometryNodeByFace[handle].Node).Where(group => group.Count() >= MinSolidFaces)
-            .OrderBy(group => group.Key)
-            .Select(group => (Node: group.Key, Style: geometryNodeByFace[group.First()].Style,
-                RenderStyleId: group.Select(handle => c.FaceRenderStyle.GetValueOrDefault(handle)).Where(id => id > 0)
-                    .GroupBy(id => id).OrderByDescending(ids => ids.Count()).ThenBy(ids => ids.Key)
-                    .Select(ids => ids.Key).FirstOrDefault())).ToList();
+        var nodesWithBodyFace = new HashSet<int>();
+        foreach (uint handle in bodyFaceHandles)
+            if (geometryNodeByFace.TryGetValue(handle, out var owner) && owner.Node > 0) nodesWithBodyFace.Add(owner.Node);
+        var displayOnlyNodes = DisplayOnlyNodes(c, displayFaceHandles, geometryNodeByFace, nodesWithBodyFace);
         if (MeshEnabled && (!c.ExactPlanarSpaceBoundary || c.CurvedSpaceBoundary))
         {
             // the curved ones of those nodes are triangle sets like any other node of Revit
             // (the face meshes need no polygon)
-            var displayNodeSet = MeshDisplayNodes ? displayOnlyNodes.Select(n => n.Node).ToHashSet() : [];
-            var displayFaces = displayNodeSet.Count == 0 ? []
-                : displayFaceHandles.Where(handle => geometryNodeByFace.TryGetValue(handle, out var owner) && displayNodeSet.Contains(owner.Node)).ToHashSet();
+            var displayNodeSet = new HashSet<int>();
+            if (MeshDisplayNodes) foreach (var node in displayOnlyNodes) displayNodeSet.Add(node.Node);
+            var displayFaces = new HashSet<uint>();
+            if (displayNodeSet.Count > 0)
+                foreach (uint handle in displayFaceHandles)
+                    if (geometryNodeByFace.TryGetValue(handle, out var owner) && displayNodeSet.Contains(owner.Node)) displayFaces.Add(handle);
             var nodeMeasures = new List<MeshNodeMeasure>();
             gd.MeshNodes = BuildNodes(c, handleToSurf, displayFaces.Count > 0 ? bodyFaceHandles.Concat(displayFaces).ToHashSet() : bodyFaceHandles,
                 inactiveBodyFaceHandles, loopsByFace, sourceEdgesByHandle, geometryNodeByFace, nodeOrders,
@@ -4429,12 +4502,14 @@ internal static partial class GRepParserV2
         }
 
         // Edge.m_pFace is the serialized BRep topology and is authoritative for solid membership.
-        gd.Solids.AddRange(BuildTopologicalSolids(gd.Faces, faceHandleByIndex,
-            c.Edges.Where(edge => chainEdges.Contains(edge.Handle)
-                    || !deadFaces.Contains(edge.FaceA) && !deadFaces.Contains(edge.FaceB)
-                        && !regionFaces.Contains(edge.FaceA) && !regionFaces.Contains(edge.FaceB)
-                        && !chainFaces.Contains(edge.FaceA) && !chainFaces.Contains(edge.FaceB))
-                .Select(edge => (edge.FaceA, edge.FaceB))));
+        var solidEdges = new List<(uint FaceA, uint FaceB)>(c.Edges.Count);
+        foreach (var edge in c.Edges)
+            if (chainEdges.Contains(edge.Handle)
+                || !deadFaces.Contains(edge.FaceA) && !deadFaces.Contains(edge.FaceB)
+                    && !regionFaces.Contains(edge.FaceA) && !regionFaces.Contains(edge.FaceB)
+                    && !chainFaces.Contains(edge.FaceA) && !chainFaces.Contains(edge.FaceB))
+                solidEdges.Add((edge.FaceA, edge.FaceB));
+        gd.Solids.AddRange(BuildTopologicalSolids(gd.Faces, faceHandleByIndex, solidEdges));
         if (gd.LightSourceFaces is { Count: > 0 } lightSourceFaces)
             gd.LightSourceSolids = LightSourceShells(lightSourceFaces);
         if (measureSourceNodes && gd.Solids.Count > 1)
@@ -4572,10 +4647,15 @@ internal static partial class GRepParserV2
         if (faces.Count != faceHandles.Count)
             throw new ArgumentException("Every emitted face must have a serialized Face handle.");
 
-        var indicesByHandle = Enumerable.Range(0, faceHandles.Count)
-            .GroupBy(index => faceHandles[index])
-            .ToDictionary(group => group.Key, group => group.ToList());
-        var parent = Enumerable.Range(0, faces.Count).ToArray();
+        // plain loops: LINQ over int and over the edge tuples runs in the interpreter of the browser build
+        var indicesByHandle = new Dictionary<uint, List<int>>();
+        for (int index = 0; index < faceHandles.Count; index++)
+        {
+            if (!indicesByHandle.TryGetValue(faceHandles[index], out var sameHandle)) indicesByHandle[faceHandles[index]] = sameHandle = [];
+            sameHandle.Add(index);
+        }
+        var parent = new int[faces.Count];
+        for (int index = 0; index < parent.Length; index++) parent[index] = index;
         int Find(int index)
         {
             int root = index;
@@ -4595,13 +4675,13 @@ internal static partial class GRepParserV2
         }
 
         foreach (var indices in indicesByHandle.Values)
-            foreach (int index in indices.Skip(1))
-                Union(indices[0], index);
+            for (int i = 1; i < indices.Count; i++)
+                Union(indices[0], indices[i]);
 
         static bool ValidHandle(uint handle) => handle != 0 && handle != 0xFFFFFFFF;
         var connected = new HashSet<uint>();
         var dangling = new HashSet<uint>();
-        foreach (var edge in serializedEdges)
+        foreach (var edge in CollectionsMarshal.AsSpan(serializedEdges as List<(uint FaceA, uint FaceB)> ?? [.. serializedEdges]))
         {
             indicesByHandle.TryGetValue(edge.FaceA, out var first);
             indicesByHandle.TryGetValue(edge.FaceB, out var second);
@@ -4619,14 +4699,22 @@ internal static partial class GRepParserV2
         }
 
         var solids = new List<GRepSolid>();
-        foreach (var component in Enumerable.Range(0, faces.Count).GroupBy(Find))
+        var components = new List<List<int>>();
+        var componentOfRoot = new Dictionary<int, List<int>>();
+        for (int index = 0; index < faces.Count; index++)
         {
-            var faceIndices = component.ToList();
+            int root = Find(index);
+            if (!componentOfRoot.TryGetValue(root, out var members)) { componentOfRoot[root] = members = []; components.Add(members); }
+            members.Add(index);
+        }
+        foreach (var faceIndices in components)
+        {
             if (faceIndices.Count < 4) continue;
 
             // Every valid edge between emitted faces joined their components above.
-            bool topologicallyClosed = faceIndices.All(index =>
-                connected.Contains(faceHandles[index]) && !dangling.Contains(faceHandles[index]));
+            bool topologicallyClosed = true;
+            foreach (int index in faceIndices)
+                if (!connected.Contains(faceHandles[index]) || dangling.Contains(faceHandles[index])) { topologicallyClosed = false; break; }
             bool closed = topologicallyClosed || IsExactClosedShell(faces, faceIndices);
             solids.Add(new GRepSolid { FaceIndices = faceIndices, IsClosed = closed });
         }
