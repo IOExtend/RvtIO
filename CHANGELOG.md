@@ -20,6 +20,16 @@ API between minor releases.
   integers directly. A face orders its rings, and picks the larger outer cycle, with a loop and a stable insertion sort
   instead of LINQ, and a ring of up to 64 points tests its sides for a repeat pairwise instead of through a set. The maps
   enumerate in the order a `Dictionary` does and the sort keeps equal areas in ring order, so what is read is unchanged.
+- The search of a block for a view's crop box jumps with a vectorized search to the next byte that can be the top byte
+  of a unit basis row, checks the top bytes of the first row before it reads any double, and takes the square root of a
+  row only when its squared length is near 1. The boxes found are unchanged.
+- The classification of coplanar rings into outer rings and holes collects and sorts the rings with loops and a stable
+  insertion sort instead of LINQ, and finds the parent of a ring by walking back to the smallest larger ring that holds
+  it, so it tests fewer pairs. The regions found are unchanged; only a ring with infinite coordinates may no longer make
+  the test of an unrelated pair throw.
+- A read of a file keeps the decoded schema stream (`Formats/Latest`) and the decoded global stream (`Global/Latest`)
+  until the read ends and gives each caller its own copy, instead of inflating and checking the same stream again for
+  every caller. The other streams are decoded as before, and what is read is unchanged.
 
 ## [0.9.0] - 2026-12-15
 
