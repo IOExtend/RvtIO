@@ -69,6 +69,17 @@ internal static class StringScanner
 
     private static ReadOnlySpan<byte> ThreeZeros => [0, 0, 0];
 
+    // Every position in a run of zeros matches ThreeZeros, but a candidate's length byte d[zeroPos - 1] must be
+    // nonzero. So after a match at zeroPos, the next candidate's length byte is the first nonzero byte at or after
+    // zeroPos + 3, and its zeros start one byte later. Jumping there searches a long zero run once, not per byte.
+    private static int NextCandidateStart(ReadOnlySpan<byte> span, int from, int searchEnd)
+    {
+        if (from >= searchEnd) return searchEnd;
+        if (span[from] != 0) return from + 1;
+        int rel = span.Slice(from, searchEnd - from).IndexOfAnyExcept((byte)0);
+        return rel < 0 ? searchEnd : from + rel + 1;
+    }
+
     // After the first valid name, only these strings can affect the Forge ID/caption passes.
     internal static bool UsedForParameterCaption(string value) => value.StartsWith('&')
         || (value.Length <= 80 && value.Contains(" - ")) || value.StartsWith("autodesk.parameter.");
@@ -105,7 +116,7 @@ internal static class StringScanner
 
             int zeroPos = searchFrom + rel;
             int j = zeroPos - 1;
-            searchFrom = zeroPos + 1;
+            searchFrom = NextCandidateStart(span, zeroPos + 3, searchEnd);
 
             uint sLen = d[j];
             int payloadBytes = (int)sLen * 2;

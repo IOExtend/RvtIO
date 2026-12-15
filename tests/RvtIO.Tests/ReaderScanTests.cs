@@ -135,6 +135,36 @@ public class ReaderScanTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(7)]
+    public void NearbyNameScanFindsNamesRightAfterRunsOfZeros(int gap)
+    {
+        // The scan skips runs of zeros. Names packed back to back with gaps of zeros, and one that ends
+        // exactly at the end of the chunk, must still be found.
+        const uint id = 70_000;
+        string[] names = ["Wall length", "Abc", "Height", "Room name"];
+        int size = 8 + names.Sum(n => gap + 4 + 2 * n.Length);
+        byte[] chunk = new byte[size];
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk, id);
+        int offset = 8;
+        foreach (string name in names)
+        {
+            offset += gap;
+            BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(offset), (uint)name.Length);
+            System.Text.Encoding.Unicode.GetBytes(name, chunk.AsSpan(offset + 4));
+            offset += 4 + 2 * name.Length;
+        }
+        var strings = new Dictionary<uint, List<string>>();
+
+        StringScanner.ScanChunk(chunk, [id], strings);
+
+        Assert.Equal(names, strings[id]);
+    }
+
+    [Theory]
     [InlineData("Ширина", true)]
     [InlineData("abc123def", true)]
     [InlineData("abcd123def", false)]
