@@ -3882,10 +3882,14 @@ internal static partial class ElementBuilder
     internal static RevitFileInfo.MepHiddenLineSettings? MepHiddenLineSettings(
         FastMap<uint, TfBlockDeserializer.NativeParams> nativeParams)
     {
-        var records = nativeParams.Where(entry => entry.Value.Fields.GetValueOrDefault("m_id") == (int)entry.Key
-                && entry.Value.Fields.ContainsKey("2391:m_drawHiddenLine"))
-            .Select(entry => entry.Value).Take(2).ToArray();
-        return records is [var record]
+        TfBlockDeserializer.NativeParams? record = null;
+        foreach (var (key, value) in nativeParams)
+        {
+            if (value.Fields.GetValueOrDefault("m_id") != (int)key || !value.Fields.ContainsKey("2391:m_drawHiddenLine")) continue;
+            if (record != null) return null;
+            record = value;
+        }
+        return record != null
             && record.Fields["2391:m_drawHiddenLine"] is (0 or 1) and int draw
             && record.Fields.TryGetValue("2391:m_lineStyleId", out int lineStyle)
             && Gap("2391:m_insideGap") is double insideGap
@@ -3894,7 +3898,7 @@ internal static partial class ElementBuilder
             ? new(draw == 1, lineStyle, insideGap, outsideGap, singleLineGap)
             : null;
 
-        double? Gap(string key) => records[0].CapturedDoubleFields?.TryGetValue(key, out double gap) == true
+        double? Gap(string key) => record!.CapturedDoubleFields?.TryGetValue(key, out double gap) == true
             && double.IsFinite(gap) && gap >= 0 ? gap : null;
     }
 
@@ -6686,13 +6690,13 @@ internal static partial class ElementBuilder
             rvtInfo.OpaqueSymbolLabelStyles = opaqueStyles;
             rvtInfo.RegularArialSymbolLabelStyles = arialStyles;
             rvtInfo.PlanElevationMarks = ReadPlanElevationMarks(state);
-            rvtInfo.SectionMarkerSymbols = state.NativeParams
-                .Where(pair => state.ElemClassIdx.GetValueOrDefault(pair.Key) == 3546
-                    && pair.Value.Fields.GetValueOrDefault("3546:m_sectionHeadFamilyTagId") > 0
-                    && pair.Value.Fields.GetValueOrDefault("3546:m_sectionTailFamilyTagId") > 0)
-                .ToDictionary(pair => (int)pair.Key,
-                    pair => (pair.Value.Fields["3546:m_sectionHeadFamilyTagId"],
-                        pair.Value.Fields["3546:m_sectionTailFamilyTagId"]));
+            var sectionMarkerSymbols = new Dictionary<int, (int Head, int Tail)>();
+            foreach (var (key, value) in state.NativeParams)
+                if (state.ElemClassIdx.GetValueOrDefault(key) == 3546
+                    && value.Fields.GetValueOrDefault("3546:m_sectionHeadFamilyTagId") is > 0 and int head
+                    && value.Fields.GetValueOrDefault("3546:m_sectionTailFamilyTagId") is > 0 and int tail)
+                    sectionMarkerSymbols.Add((int)key, (head, tail));
+            rvtInfo.SectionMarkerSymbols = sectionMarkerSymbols;
         }
         rvtInfo.ScheduleInstances = state?.ScheduleInstances
             .Where(pair => pair.Value is { BlockCount: 1, Placement: not null })
@@ -6743,75 +6747,110 @@ internal static partial class ElementBuilder
             rvtInfo.LegacyStairPlans = StairComponentSource.LegacyPlans(state);
         rvtInfo.LegacyStairTextStyles = ReadLegacyStairTextStyles(state);
             rvtInfo.LegacyRailingPlans = ReadSavedRailingPlans(state);
-            rvtInfo.SiteContours = state.NativeParams.Where(entry => entry.Value.SiteContours != null)
-                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.SiteContours!);
+            // One pass over the records with the map's own enumerator: LINQ over its pairs runs a generic iterator of a
+            // value type that the browser runtime interprets.
+            const string sectionViewType = "1016:m_sectionViewType";
+            const int elevationSection = 2, detailSection = 3;
+            var siteContours = new Dictionary<int, List<TfBlockDeserializer.SiteContour>>();
+            var designOptionOverrides = new Dictionary<int, IReadOnlyList<(int, int)>>();
+            var hiddenElements = new Dictionary<int, HashSet<int>>();
+            var hiddenCategories = new Dictionary<int, HashSet<int>>();
+            var drawOrder = new Dictionary<int, IReadOnlyList<int>>();
+            var viewFilters = new Dictionary<int, IReadOnlyList<ViewFilterSetting>>();
+            var parameterFilters = new Dictionary<int, ParameterFilter>();
+            var shadedPlansWithSurfacePatterns = new HashSet<int>();
+            var ambientShadedPlans = new Dictionary<int, int>();
+            var shadedVerticalViewList = new List<(uint Key, TfBlockDeserializer.NativeParams Value)>();
+            var opaqueViewList = new List<(uint Key, TfBlockDeserializer.NativeParams Value)>();
+            var sectionViewList = new List<(uint Key, TfBlockDeserializer.NativeParams Value)>();
+            NativeFieldMap<int>? halftoneSettings = null;
+            int halftoneMatches = 0;
+            foreach (var (key, value) in state.NativeParams)
+            {
+                int id = (int)key;
+                var fields = value.Fields;
+                if (value.SiteContours != null) siteContours.Add(id, value.SiteContours);
+                if (value.ViewDesignOptions is { Count: > 0 }) designOptionOverrides.Add(id, value.ViewDesignOptions);
+                if (value.ViewHiddenElements != null) hiddenElements.Add(id, value.ViewHiddenElements);
+                if (value.ViewHiddenCategories != null) hiddenCategories.Add(id, value.ViewHiddenCategories);
+                if (value.ViewDrawOrder is { Count: > 0 }) drawOrder.Add(id, value.ViewDrawOrder);
+                if (value.ViewFilters is { Count: > 0 }) viewFilters.Add(id, value.ViewFilters);
+                if (value.ParameterFilter != null) parameterFilters.Add(id, value.ParameterFilter);
+                if (fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && fields.GetValueOrDefault("4108:m_transparency", -1) == 0
+                    && fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1
+                    && (state.NativeRootClassNames.GetValueOrDefault(key)
+                        ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(key))) == "DBViewPlan")
+                    shadedPlansWithSurfacePatterns.Add(id);
+                if (fields.GetValueOrDefault("4107:m_hlr") == 1
+                    && fields.GetValueOrDefault("4107:m_lighting") == 1
+                    && fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && fields.GetValueOrDefault("4108:m_edges") == 1
+                    && fields.GetValueOrDefault("4108:m_transparency", -1) == 0
+                    && fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 30
+                    && fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) == 0
+                    && fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2
+                    && (state.NativeRootClassNames.GetValueOrDefault(key)
+                        ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(key))) == "DBViewPlan")
+                    ambientShadedPlans.Add(id, fields["4108:m_showHiddenLinesVal"]);
+                if (fields.GetValueOrDefault(sectionViewType, -1) is 0 or 2
+                    && fields.GetValueOrDefault("4107:m_hlr") == 1
+                    && fields.GetValueOrDefault("4107:m_lighting") == 1
+                    && fields.GetValueOrDefault("4108:m_surfaces") == 4
+                    && fields.GetValueOrDefault("4108:m_edges") == 1
+                    && fields.GetValueOrDefault("4108:m_transparency", -1) == 0)
+                    shadedVerticalViewList.Add((key, value));
+                if (halftoneMatches < 2 && fields.GetValueOrDefault("m_id") == id && fields.ContainsKey("2140:m_halftoneBrightness"))
+                {
+                    halftoneSettings = fields;
+                    halftoneMatches++;
+                }
+                if (fields.GetValueOrDefault("4107:m_hlr") == 1
+                    && fields.GetValueOrDefault("4108:m_surfaces") == 2
+                    && fields.GetValueOrDefault("4108:m_transparency", -1) == 0)
+                    opaqueViewList.Add((key, value));
+                if (fields.GetValueOrDefault(sectionViewType, -1) is 0 or elevationSection or detailSection)
+                    sectionViewList.Add((key, value));
+            }
+            rvtInfo.SiteContours = siteContours;
             rvtInfo.SiteContourLabels = BuildSiteContourLabels(state);
-            rvtInfo.ViewDesignOptionOverrides = state.NativeParams.Where(entry => entry.Value.ViewDesignOptions is { Count: > 0 })
-                .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<(int, int)>)entry.Value.ViewDesignOptions!);
-            rvtInfo.ViewHiddenElements = state.NativeParams.Where(entry => entry.Value.ViewHiddenElements != null)
-                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenElements!);
-            rvtInfo.ViewHiddenCategories = state.NativeParams.Where(entry => entry.Value.ViewHiddenCategories != null)
-                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ViewHiddenCategories!);
-            rvtInfo.ViewDrawOrder = state.NativeParams.Where(entry => entry.Value.ViewDrawOrder is { Count: > 0 })
-                .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<int>)entry.Value.ViewDrawOrder!);
-            rvtInfo.ViewFilters = state.NativeParams.Where(entry => entry.Value.ViewFilters is { Count: > 0 })
-                .ToDictionary(entry => (int)entry.Key, entry => (IReadOnlyList<ViewFilterSetting>)entry.Value.ViewFilters!);
-            rvtInfo.ParameterFilters = state.NativeParams.Where(entry => entry.Value.ParameterFilter != null)
-                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.ParameterFilter!);
+            rvtInfo.ViewDesignOptionOverrides = designOptionOverrides;
+            rvtInfo.ViewHiddenElements = hiddenElements;
+            rvtInfo.ViewHiddenCategories = hiddenCategories;
+            rvtInfo.ViewDrawOrder = drawOrder;
+            rvtInfo.ViewFilters = viewFilters;
+            rvtInfo.ParameterFilters = parameterFilters;
             rvtInfo.PipeFittingAnnotationSize = state.PipeFittingAnnotationSize;
             rvtInfo.DuctFittingAnnotationSize = state.DuctFittingAnnotationSize;
             rvtInfo.ConduitRiseDropSymbol = state.ConduitRiseDropSymbol;
             rvtInfo.CableTrayRiseDropSymbol = state.CableTrayRiseDropSymbol;
             rvtInfo.HomeRunArrows = state.HomeRunArrows;
-            rvtInfo.ShadedPlansWithSurfacePatterns = state.NativeParams.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1
-                    && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
-                        ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
-                .Select(entry => (int)entry.Key).ToHashSet();
-            rvtInfo.AmbientShadedPlans = state.NativeParams.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
-                    && entry.Value.Fields.GetValueOrDefault("4107:m_lighting") == 1
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_edges") == 1
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
-                    && entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 30
-                    && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) == 0
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2
-                    && (state.NativeRootClassNames.GetValueOrDefault(entry.Key)
-                        ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(entry.Key))) == "DBViewPlan")
-                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_showHiddenLinesVal"]);
-            var shadedVerticalViews = state.NativeParams.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("1016:m_sectionViewType", -1) is 0 or 2
-                    && entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
-                    && entry.Value.Fields.GetValueOrDefault("4107:m_lighting") == 1
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 4
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_edges") == 1
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0).ToArray();
-            rvtInfo.ShadedVerticalViewKinds = shadedVerticalViews.ToDictionary(entry => (int)entry.Key,
-                entry => entry.Value.Fields["1016:m_sectionViewType"]);
-            rvtInfo.ShadedVerticalViewsWithSurfacePatterns = shadedVerticalViews.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1)
-                .Select(entry => (int)entry.Key).ToHashSet();
-            rvtInfo.ShadedVerticalViewsWithAmbientLighting = shadedVerticalViews.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 30
-                    && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) == 0)
-                .Select(entry => (int)entry.Key).ToHashSet();
-            var halftoneSettings = state.NativeParams.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("m_id") == (int)entry.Key
-                    && entry.Value.Fields.ContainsKey("2140:m_halftoneBrightness"))
-                .Select(entry => entry.Value.Fields).Take(2).ToArray();
-            if (halftoneSettings is [var settings] && settings.GetValueOrDefault("2140:m_bApplyHalftone") == 1
-                && settings.GetValueOrDefault("2140:m_halftoneBrightness", -1) is >= 0 and <= 100 and int brightness)
-                rvtInfo.HalftoneUnderlay = (brightness, settings.GetValueOrDefault("2140:m_penNumber", -1));
+            rvtInfo.ShadedPlansWithSurfacePatterns = shadedPlansWithSurfacePatterns;
+            rvtInfo.AmbientShadedPlans = ambientShadedPlans;
+            var shadedVerticalViews = shadedVerticalViewList.ToArray();
+            var shadedVerticalViewKinds = new Dictionary<int, int>();
+            var shadedVerticalWithSurfacePatterns = new HashSet<int>();
+            var shadedVerticalWithAmbientLighting = new HashSet<int>();
+            foreach (var (view, display) in shadedVerticalViews)
+                shadedVerticalViewKinds.Add((int)view, display.Fields[sectionViewType]);
+            foreach (var (view, display) in shadedVerticalViews)
+                if (display.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns") == 1)
+                    shadedVerticalWithSurfacePatterns.Add((int)view);
+            foreach (var (view, display) in shadedVerticalViews)
+                if (display.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) == 30
+                    && display.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) == 0)
+                    shadedVerticalWithAmbientLighting.Add((int)view);
+            rvtInfo.ShadedVerticalViewKinds = shadedVerticalViewKinds;
+            rvtInfo.ShadedVerticalViewsWithSurfacePatterns = shadedVerticalWithSurfacePatterns;
+            rvtInfo.ShadedVerticalViewsWithAmbientLighting = shadedVerticalWithAmbientLighting;
+            if (halftoneMatches == 1 && halftoneSettings!.GetValueOrDefault("2140:m_bApplyHalftone") == 1
+                && halftoneSettings.GetValueOrDefault("2140:m_halftoneBrightness", -1) is >= 0 and <= 100 and int brightness)
+                rvtInfo.HalftoneUnderlay = (brightness, halftoneSettings.GetValueOrDefault("2140:m_penNumber", -1));
             rvtInfo.MepHiddenLines = MepHiddenLineSettings(state.NativeParams);
-            var opaqueViews = state.NativeParams.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("4107:m_hlr") == 1
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces") == 2
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0)
-                .ToArray();
-            rvtInfo.OpaquePlanViews = opaqueViews.Select(entry => (int)entry.Key).ToHashSet();
+            var opaqueViews = opaqueViewList.ToArray();
+            var opaquePlanViews = new HashSet<int>();
+            foreach (var (view, _) in opaqueViews) opaquePlanViews.Add((int)view);
+            rvtInfo.OpaquePlanViews = opaquePlanViews;
             var skyGradients = new Dictionary<int, (int Sky, int Horizon, int? Ground)>();
             foreach (var (view, display) in opaqueViews)
                 if (display.Fields.GetValueOrDefault("4103:m_type") == 257
@@ -6850,47 +6889,61 @@ internal static partial class ElementBuilder
                     && light.Fields.TryGetValue("3878:m_startDateTime", out int time))
                     stillSunDates.Add((int)view, unchecked((uint)time));
             rvtInfo.ViewStillSunDates = stillSunDates;
-            rvtInfo.ViewAmbientLight = opaqueViews.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows") == 1
-                    && entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) is >= 0 and <= 100)
-                .ToDictionary(entry => (int)entry.Key,
-                    entry => entry.Value.Fields["4106:m_ambientLightIntensity"] / 100.0);
-            rvtInfo.ViewAmbientFractions = opaqueViews.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows") == 1
-                    && entry.Value.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) is > 0 and <= 100
-                    && entry.Value.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) is >= 0 and <= 100)
-                .ToDictionary(entry => (int)entry.Key,
-                    entry => (double)entry.Value.Fields["4106:m_ambientLightIntensity"]
-                        / (entry.Value.Fields["4106:m_ambientLightIntensity"] + entry.Value.Fields["4106:m_sunlightIntensity"]));
-            rvtInfo.OpaqueViewsWithSurfacePatterns = opaqueViews.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns", -1) == 1)
-                .Select(entry => (int)entry.Key).ToHashSet();
-            const string sectionViewType = "1016:m_sectionViewType";
-            const int elevationSection = 2, detailSection = 3;
-            var sectionViews = state.NativeParams.Where(entry =>
-                entry.Value.Fields.GetValueOrDefault(sectionViewType, -1) is 0 or elevationSection or detailSection).ToArray();
-            rvtInfo.DetailSectionViews = sectionViews
-                .Where(entry => entry.Value.Fields[sectionViewType] == detailSection)
-                .Select(entry => (int)entry.Key).ToHashSet();
-            var materialPatternSections = sectionViews.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("4107:m_hlr", -1) == 1
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_surfaces", -1) is 1 or 2 or 7
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
-                    && entry.Value.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns", -1) is 0 or 1).ToArray();
-            rvtInfo.SectionMaterialPatternViews = materialPatternSections
-                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_bShowSurfacePatterns"] == 1);
+            var ambientLight = new Dictionary<int, double>();
+            foreach (var (view, display) in opaqueViews)
+                if (display.Fields.GetValueOrDefault("4110:m_ambientShadows") == 1
+                    && display.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) is >= 0 and <= 100)
+                    ambientLight.Add((int)view, display.Fields["4106:m_ambientLightIntensity"] / 100.0);
+            rvtInfo.ViewAmbientLight = ambientLight;
+            var ambientFractions = new Dictionary<int, double>();
+            foreach (var (view, display) in opaqueViews)
+                if (display.Fields.GetValueOrDefault("4110:m_ambientShadows") == 1
+                    && display.Fields.GetValueOrDefault("4106:m_ambientLightIntensity", -1) is > 0 and <= 100
+                    && display.Fields.GetValueOrDefault("4106:m_sunlightIntensity", -1) is >= 0 and <= 100)
+                    ambientFractions.Add((int)view, (double)display.Fields["4106:m_ambientLightIntensity"]
+                        / (display.Fields["4106:m_ambientLightIntensity"] + display.Fields["4106:m_sunlightIntensity"]));
+            rvtInfo.ViewAmbientFractions = ambientFractions;
+            var opaqueWithSurfacePatterns = new HashSet<int>();
+            foreach (var (view, display) in opaqueViews)
+                if (display.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns", -1) == 1)
+                    opaqueWithSurfacePatterns.Add((int)view);
+            rvtInfo.OpaqueViewsWithSurfacePatterns = opaqueWithSurfacePatterns;
+            var detailSectionViews = new HashSet<int>();
+            var sectionMaterialPatternViews = new Dictionary<int, bool>();
             // The display style 7 of those views is Consistent Colors.
-            rvtInfo.ConsistentColorSectionViews = materialPatternSections
-                .Where(entry => entry.Value.Fields["4108:m_surfaces"] == 7)
-                .Select(entry => (int)entry.Key).ToHashSet();
-            rvtInfo.UnshadedHiddenLineViews = opaqueViews.Where(entry =>
-                    entry.Value.Fields.GetValueOrDefault("4110:m_ambientShadows", -1) == 0
-                    && entry.Value.Fields.GetValueOrDefault("4110:m_castShadows", -1) == 0)
-                .Select(entry => (int)entry.Key).ToHashSet();
+            var consistentColorSectionViews = new HashSet<int>();
+            foreach (var (view, display) in sectionViewList)
+                if (display.Fields[sectionViewType] == detailSection) detailSectionViews.Add((int)view);
+            foreach (var (view, display) in sectionViewList)
+                if (display.Fields.GetValueOrDefault("4107:m_hlr", -1) == 1
+                    && display.Fields.GetValueOrDefault("4108:m_surfaces", -1) is 1 or 2 or 7
+                    && display.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
+                    && display.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns", -1) is 0 or 1)
+                    sectionMaterialPatternViews.Add((int)view, display.Fields["4108:m_bShowSurfacePatterns"] == 1);
+            foreach (var (view, display) in sectionViewList)
+                if (display.Fields.GetValueOrDefault("4107:m_hlr", -1) == 1
+                    && display.Fields.GetValueOrDefault("4108:m_surfaces", -1) == 7
+                    && display.Fields.GetValueOrDefault("4108:m_transparency", -1) == 0
+                    && display.Fields.GetValueOrDefault("4108:m_bShowSurfacePatterns", -1) is 0 or 1)
+                    consistentColorSectionViews.Add((int)view);
+            rvtInfo.DetailSectionViews = detailSectionViews;
+            rvtInfo.SectionMaterialPatternViews = sectionMaterialPatternViews;
+            rvtInfo.ConsistentColorSectionViews = consistentColorSectionViews;
+            var unshadedHiddenLineViews = new HashSet<int>();
+            foreach (var (view, display) in opaqueViews)
+                if (display.Fields.GetValueOrDefault("4110:m_ambientShadows", -1) == 0
+                    && display.Fields.GetValueOrDefault("4110:m_castShadows", -1) == 0)
+                    unshadedHiddenLineViews.Add((int)view);
+            rvtInfo.UnshadedHiddenLineViews = unshadedHiddenLineViews;
             // Shaded sections and elevations keep the same Show Hidden Lines setting.
-            rvtInfo.ViewHiddenLineModes = opaqueViews.Concat(shadedVerticalViews)
-                .Where(entry => entry.Value.Fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2)
-                .ToDictionary(entry => (int)entry.Key, entry => entry.Value.Fields["4108:m_showHiddenLinesVal"]);
+            var hiddenLineModes = new Dictionary<int, int>();
+            foreach (var (view, display) in opaqueViews)
+                if (display.Fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2 and int mode)
+                    hiddenLineModes.Add((int)view, mode);
+            foreach (var (view, display) in shadedVerticalViews)
+                if (display.Fields.GetValueOrDefault("4108:m_showHiddenLinesVal", -1) is >= 0 and <= 2 and int mode)
+                    hiddenLineModes.Add((int)view, mode);
+            rvtInfo.ViewHiddenLineModes = hiddenLineModes;
         }
         rvtInfo.PlanViewRanges = state?.PlanViewRanges
             .Where(pair => pair.Value is { Offsets: not null, LevelIds: not null })

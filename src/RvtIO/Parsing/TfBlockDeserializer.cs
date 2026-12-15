@@ -158,8 +158,11 @@ internal static partial class TfBlockDeserializer
         private Dictionary<string, string>? _stringFields;
         public Dictionary<string, double>? CapturedDoubleFields => _doubleFields;
         public Dictionary<string, string>? CapturedStringFields => _stringFields;
-        public Dictionary<string, double> DoubleFields => LazyInitializer.EnsureInitialized(ref _doubleFields);
-        public Dictionary<string, string> StringFields => LazyInitializer.EnsureInitialized(ref _stringFields);
+        // Not LazyInitializer: its generic path runs in the browser runtime's interpreter.
+        public Dictionary<string, double> DoubleFields
+            => Volatile.Read(ref _doubleFields) ?? Interlocked.CompareExchange(ref _doubleFields, new(), null) ?? _doubleFields;
+        public Dictionary<string, string> StringFields
+            => Volatile.Read(ref _stringFields) ?? Interlocked.CompareExchange(ref _stringFields, new(), null) ?? _stringFields;
 
         /// <summary>FamilyParams.m_params items in stored order (family parameters of the element).</summary>
         public NativeRows<NamedParamRecord> NamedParams;

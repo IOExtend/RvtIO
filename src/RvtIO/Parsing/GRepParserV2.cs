@@ -7576,11 +7576,27 @@ internal static partial class GRepParserV2
         ClassifyCoplanarRings(IReadOnlyList<List<double[]>> sourceRings, bool exactPredicates = false,
             HashSet<List<double[]>>? againstFileWalk = null)
     {
-        var rings = sourceRings.Where(ring => ring.Count >= 3)
-            .Select(ring => (Ring: ring, Shape: NewellNormalArea(ring)))
-            .Where(candidate => candidate.Shape.Area > 0)
-            .OrderByDescending(candidate => candidate.Shape.Area).ToList();
+        // The rings of positive area, the largest first and equal areas in ring order (a stable sort).
+        var rings = new List<(List<double[]> Ring, (double[] Normal, double Area) Shape)>(sourceRings.Count);
+        for (int source = 0; source < sourceRings.Count; source++)
+        {
+            var ring = sourceRings[source];
+            if (ring.Count < 3) continue;
+            var shape = NewellNormalArea(ring);
+            if (shape.Area > 0) rings.Add((ring, shape));
+        }
         if (rings.Count == 0) return [];
+        {
+            // Insertion sort is stable, and the containment search below is quadratic in the rings anyway.
+            var span = CollectionsMarshal.AsSpan(rings);
+            for (int i = 1; i < span.Length; i++)
+            {
+                var item = span[i];
+                int j = i - 1;
+                while (j >= 0 && span[j].Shape.Area < item.Shape.Area) { span[j + 1] = span[j]; j--; }
+                span[j + 1] = item;
+            }
+        }
 
         static bool StrictlyContains(IReadOnlyList<double[]> outer,
             IReadOnlyList<double[]> inner, bool exactPredicates)
@@ -7700,17 +7716,32 @@ internal static partial class GRepParserV2
             return nearest;
         }
 
-        var parent = Enumerable.Repeat(-1, rings.Count).ToArray();
+        var parent = new int[rings.Count];
+        parent[0] = -1;
         var depth = new int[rings.Count];
+        bool Holds(int candidate, int index) =>
+            StrictlyContains(rings[candidate].Ring, rings[index].Ring, exactPredicates) || WalkedAsHole(candidate, index);
         for (int index = 1; index < rings.Count; index++)
         {
-            parent[index] = Enumerable.Range(0, index)
-                .Where(candidate => rings[candidate].Shape.Area > rings[index].Shape.Area
-                    && (StrictlyContains(rings[candidate].Ring, rings[index].Ring, exactPredicates)
-                        || WalkedAsHole(candidate, index)))
-                .OrderBy(candidate => rings[candidate].Shape.Area)
-                .DefaultIfEmpty(-1).First();
-            depth[index] = parent[index] < 0 ? 0 : depth[parent[index]] + 1;
+            // The parent is the smallest larger ring that holds this one, the first in ring order among equal areas.
+            // Rings are sorted by area, largest first, so the search walks back from this ring and stops at the first
+            // area that has a ring holding it. WalkedAsHole records only the pairs it is asked about, and the holes
+            // below read only the pair of a ring and its parent.
+            double area = rings[index].Shape.Area;
+            int found = -1;
+            int candidate = index - 1;
+            while (candidate >= 0 && rings[candidate].Shape.Area <= area) candidate--;
+            for (; candidate >= 0; candidate--)
+            {
+                if (!Holds(candidate, index)) continue;
+                found = candidate;
+                double foundArea = rings[candidate].Shape.Area;
+                for (int earlier = candidate - 1; earlier >= 0 && rings[earlier].Shape.Area == foundArea; earlier--)
+                    if (Holds(earlier, index)) found = earlier;
+                break;
+            }
+            parent[index] = found;
+            depth[index] = found < 0 ? 0 : depth[found] + 1;
         }
 
         var result = new List<(
@@ -7720,22 +7751,26 @@ internal static partial class GRepParserV2
             if (depth[index] % 2 != 0) continue;
             var outer = rings[index].Ring;
             var normal = rings[index].Shape.Normal;
-            var holes = Enumerable.Range(0, rings.Count)
-                .Where(candidate => parent[candidate] == index && depth[candidate] % 2 == 1)
-                .Select(candidate =>
+            var holes = new List<List<double[]>>();
+            for (int candidate = 0; candidate < rings.Count; candidate++)
+            {
+                if (parent[candidate] != index || depth[candidate] % 2 != 1) continue;
+                var hole = rings[candidate].Ring;
+                var holeNormal = rings[candidate].Shape.Normal;
+                double dot = holeNormal[0] * normal[0] + holeNormal[1] * normal[1]
+                    + holeNormal[2] * normal[2];
+                if (dot > 0) hole.Reverse();
+                // A hole cannot reach past its boundary: the chords of the outer circle do, so such a point lies on
+                // them. The loop as read, which the face keeps as its source loop, keeps its points.
+                if (reaching.Contains((index, candidate)))
                 {
-                    var hole = rings[candidate].Ring;
-                    var holeNormal = rings[candidate].Shape.Normal;
-                    double dot = holeNormal[0] * normal[0] + holeNormal[1] * normal[1]
-                        + holeNormal[2] * normal[2];
-                    if (dot > 0) hole.Reverse();
-                    // A hole cannot reach past its boundary: the chords of the outer circle do, so such a point lies on
-                    // them. The loop as read, which the face keeps as its source loop, keeps its points.
-                    return reaching.Contains((index, candidate))
-                        ? hole.Select(point => StrictlyContains(outer, [point], exactPredicates)
-                            ? point : NearestOnRing(outer, point)).ToList()
-                        : hole;
-                }).ToList();
+                    var kept = new List<double[]>(hole.Count);
+                    foreach (var point in hole)
+                        kept.Add(StrictlyContains(outer, [point], exactPredicates) ? point : NearestOnRing(outer, point));
+                    hole = kept;
+                }
+                holes.Add(hole);
+            }
             result.Add((outer, holes, normal));
         }
         return result;
