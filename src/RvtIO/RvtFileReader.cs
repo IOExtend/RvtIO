@@ -417,7 +417,7 @@ public partial class RvtFileReader
                 for (int tryOff = -3; tryOff >= -6; tryOff--)
                 {
                     if (j + tryOff < 0) continue;
-                    uint tryLen = BitConverter.ToUInt32(chunk, j + tryOff);
+                    uint tryLen = LittleEndianBytes.U32(chunk, j + tryOff);
                     if (tryLen == (uint)fid.Length) { sLenOff = j + tryOff; break; }
                 }
 
@@ -454,7 +454,7 @@ public partial class RvtFileReader
                 int forgeEnd = forgeStart + 4 + forgeId.Length * 2;
                 for (int tryOff = forgeEnd; tryOff < Math.Min(forgeEnd + 2000, chunk.Length - 4); tryOff++)
                 {
-                    uint candidate = BitConverter.ToUInt32(chunk, tryOff);
+                    uint candidate = LittleEndianBytes.U32(chunk, tryOff);
                     if (candidate > 100 && state.AllKnownIds.Contains(candidate)
                         && state.IsParameterElement(candidate))
                     { resolvedElemId = candidate; break; }
@@ -465,7 +465,7 @@ public partial class RvtFileReader
                     var candidates = new List<(uint eid, int dist)>();
                     for (int tryOff = forgeStart - 4; tryOff >= Math.Max(0, forgeStart - 500); tryOff--)
                     {
-                        uint c = BitConverter.ToUInt32(chunk, tryOff);
+                        uint c = LittleEndianBytes.U32(chunk, tryOff);
                         if (c > 100 && state.AllKnownIds.Contains(c)
                             && state.IsParameterElement(c)
                             && !candidates.Any(x => x.eid == c))
@@ -617,7 +617,7 @@ public partial class RvtFileReader
             uint resolved = 0;
             for (int tryOff = fEnd; tryOff < Math.Min(fEnd + 200, ch4.Length - 4); tryOff++)
             {
-                uint c5 = BitConverter.ToUInt32(ch4, tryOff);
+                uint c5 = LittleEndianBytes.U32(ch4, tryOff);
                 if (c5 > 100 && state.AllKnownIds.Contains(c5)
                     && state.IsParameterElement(c5))
                 { resolved = c5; break; }
@@ -635,7 +635,7 @@ public partial class RvtFileReader
                 for (; back >= Math.Max(0, fStart - 500); back--)
                 {
                     if (back + 4 > ch4.Length) continue;
-                    uint capLen = BitConverter.ToUInt32(ch4, back);
+                    uint capLen = LittleEndianBytes.U32(ch4, back);
                     if (capLen < 3 || capLen > 100) continue;
                     if (back + 4 + (int)capLen * 2 > ch4.Length) continue;
                     int capEnd = back + 4 + (int)capLen * 2;
@@ -753,9 +753,9 @@ public partial class RvtFileReader
                 int pos = 0;
                 while (pos + 16 <= chunk.Length)
                 {
-                    uint beid = BitConverter.ToUInt32(chunk, pos);
-                    int bsz = BitConverter.ToInt32(chunk, pos + 8);
-                    uint bci = BitConverter.ToUInt32(chunk, pos + 12);
+                    uint beid = LittleEndianBytes.U32(chunk, pos);
+                    int bsz = LittleEndianBytes.I32(chunk, pos + 8);
+                    uint bci = LittleEndianBytes.U32(chunk, pos + 12);
                     if (bsz < 0 || bsz > chunk.Length - pos - 16) break;
                     if ((bci & 0xFFFF) == 0x0725 && bsz > 100 && beid > 0 && state.AllKnownIds.Contains(beid))
                     {
@@ -1590,7 +1590,7 @@ public partial class RvtFileReader
                 {
                     if (record.Channel != 102 || record.Length < 20 || record.Owner > int.MaxValue) continue;
                     var (data, start, _) = frame.Bytes(record);
-                    Collect(data, start, (uint)(record.Length - 16), BitConverter.ToUInt16(data, start + 12), (uint)record.Owner);
+                    Collect(data, start, (uint)(record.Length - 16), LittleEndianBytes.U16(data, start + 12), (uint)record.Owner);
                 }
         }
         else
@@ -2108,7 +2108,7 @@ public partial class RvtFileReader
                 continue;
             }
 
-            uint extraCount = BitConverter.ToUInt32(chunk, EpisodeTableExtraCountOffset);
+            uint extraCount = LittleEndianBytes.U32(chunk, EpisodeTableExtraCountOffset);
             // extraCount comes straight from file bytes (corrupt input is possible); widen to
             // long before multiplying so a huge value can't wrap a 32-bit computation into
             // something that looks in-range.
@@ -2144,7 +2144,7 @@ public partial class RvtFileReader
                 // than landing exactly at the end of the stream.
                 result = chunkResult;
                 tagCounts = chunkTagCounts;
-                x = BitConverter.ToUInt32(chunk, baseOffset - 4);
+                x = LittleEndianBytes.U32(chunk, baseOffset - 4);
                 detachGuid = wideSchema == null ? ReadDetachGuid(chunk) : null; // the slot order is validated for the 2022 schema only
                 usedBase = baseOffset;
                 break;
@@ -2241,7 +2241,7 @@ public partial class RvtFileReader
     {
         if (!TfBlockDeserializer.IsSubclassOf(classId, 1794)) return;
         var host = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
                 ? TfBlockDeserializer.ExtractCurtainFamilyHost(data, start, size, classId) : null;
         state.CurtainFamilyHostSource[owner] = state.CurtainFamilyHostSource.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null) : (1, host);
@@ -2252,7 +2252,7 @@ public partial class RvtFileReader
     {
         if (!TfBlockDeserializer.IsSubclassOf(classId, 513)) return;
         int? value = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractBasicWallTypeFunction(data, start, size, classId, out int function)
                 ? function : null;
         state.BasicWallTypeFunctions[owner] = state.BasicWallTypeFunctions.TryGetValue(owner, out var old)
@@ -2263,7 +2263,7 @@ public partial class RvtFileReader
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
         if (start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.IsExactStackedWallTypeRoot(data, start, size, classId))
             state.StackedWallTypeOwners.Add(owner);
     }
@@ -2277,7 +2277,7 @@ public partial class RvtFileReader
         if (!TfBlockDeserializer.IsSubclassOf(classId, 513)) return;
         int? value = blockStart >= 0
             && blockStart <= segment.Length - 4
-            && BitConverter.ToUInt32(segment, blockStart) == elementId
+            && LittleEndianBytes.U32(segment, blockStart) == elementId
             && TfBlockDeserializer.TryExtractNewCurtainWallTypeFunction(
                 segment, blockStart, dataSize, classId, out int function)
                     ? function : null;
@@ -2289,7 +2289,7 @@ public partial class RvtFileReader
     internal static void RecordNewCurtainWallTypeName(
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
-        if (start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner
+        if (start >= 0 && start <= data.Length - 4 && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.ExtractNewCurtainWallTypeName(data, start, size, classId) is string name)
             state.NewCurtainWallTypeNames[owner] = name;
     }
@@ -2297,7 +2297,7 @@ public partial class RvtFileReader
     internal static void RecordGroupMembers(
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
-        if (classId == 1322 && start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner
+        if (classId == 1322 && start >= 0 && start <= data.Length - 4 && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.ExtractGroupMembers(data, start, size, classId) is { } members)
             state.GroupMembers[owner] = members;
     }
@@ -2305,7 +2305,7 @@ public partial class RvtFileReader
     internal static void RecordBasicWallTypeName(
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
-        if (start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner
+        if (start >= 0 && start <= data.Length - 4 && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.ExtractBasicWallTypeName(data, start, size, classId) is string name)
             state.BasicWallTypeNames[owner] = name;
     }
@@ -2313,7 +2313,7 @@ public partial class RvtFileReader
     internal static void RecordWallSweepReferenceSource(
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
-        bool ownerMatches = start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner;
+        bool ownerMatches = start >= 0 && start <= data.Length - 4 && LittleEndianBytes.U32(data, start) == owner;
         if (TfBlockDeserializer.IsSubclassOf(classId, 363))
         {
             int? typeId = ownerMatches ? TfBlockDeserializer.ExtractWallSweepTypeId(data, start, size, classId) : null;
@@ -2333,7 +2333,7 @@ public partial class RvtFileReader
         TfBlockDeserializer.WallCompleteInputRead? complete = null)
     {
         RecordOwnFamilyCutoutInputs(state, data, start, size, classId, owner, complete);
-        bool ownerMatches = start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner;
+        bool ownerMatches = start >= 0 && start <= data.Length - 4 && LittleEndianBytes.U32(data, start) == owner;
         if (TfBlockDeserializer.IsSubclassOf(classId, 1794))
         {
             int? typeId = ownerMatches ? TfBlockDeserializer.ExtractFamilyInstanceSymbolId(data, start, size, classId) : null;
@@ -2382,7 +2382,7 @@ public partial class RvtFileReader
     {
         if (!TfBlockDeserializer.IsSubclassOf(classId, 106)) return;
         int? discriminator = null;
-        bool exact = start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner
+        bool exact = start >= 0 && start <= data.Length - 4 && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractSystemTypeRoot(data, start, size, classId, out discriminator);
         // A pipe, flex pipe, pipe insulation or cable tray type can occur twice in the stream (two root blocks).
         // A repeat that reads the same class, discriminator and name confirms nothing different.
@@ -2420,7 +2420,7 @@ public partial class RvtFileReader
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
         if (!TfBlockDeserializer.IsSubclassOf(classId, 363)) return;
-        bool ownerMatches = start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner;
+        bool ownerMatches = start >= 0 && start <= data.Length - 4 && LittleEndianBytes.U32(data, start) == owner;
         int? typeId = ownerMatches ? TfBlockDeserializer.ExtractSystemOccurrenceTypeId(data, start, size, classId) : null;
         // A repeated block of an MEP curve that names the same type of the same class confirms nothing different.
         if (typeId is > 0 && TfBlockDeserializer.IsSubclassOf(classId, 602)
@@ -2436,7 +2436,7 @@ public partial class RvtFileReader
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
         if (classId != 2486) return;
-        bool framed = start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner;
+        bool framed = start >= 0 && start <= data.Length - 4 && LittleEndianBytes.U32(data, start) == owner;
         string? name = framed ? TfBlockDeserializer.ExtractMaterialName(data, start, size, classId) : null;
         state.MaterialNames[owner] = state.MaterialNames.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null)
@@ -2460,7 +2460,7 @@ public partial class RvtFileReader
         string? name = null;
         List<TfBlockDeserializer.PatternGrid>? grids = null;
         bool read = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractFillPattern(data, start, size, classId, out name, out grids);
         state.FillPatterns[owner] = state.FillPatterns.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, old.Name, old.Grids)
@@ -2476,7 +2476,7 @@ public partial class RvtFileReader
         double[]? offsets = null;
         int[]? levelIds = null;
         bool read = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractPlanViewRange(data, start, size, classId, out offsets, out levelIds);
         state.PlanViewRanges[owner] = state.PlanViewRanges.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, old.Offsets ?? offsets, old.LevelIds ?? levelIds)
@@ -2489,14 +2489,14 @@ public partial class RvtFileReader
         if (classId != 2050) return;
         int categoryId = 0, materialId = 0;
         bool read = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractGraphicsStyle(data, start, size, classId, out categoryId, out materialId);
         state.GraphicsStyles[owner] = state.GraphicsStyles.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null, 0)
             : (1, read ? materialId : null, categoryId);
         int fullCategory = 0, fullOwner = 0, fullType = 0, pen = 0, color = 0, pattern = 0;
         bool fullRead = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractGraphicsStyleFull(data, start, size, classId,
                 out fullCategory, out fullOwner, out fullType,
                 out pen, out color, out pattern, out _);
@@ -2513,7 +2513,7 @@ public partial class RvtFileReader
         Dictionary<int, double[]> rows = new();
         double[] draft = [];
         bool read = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractPenWidthTable(data, start, size, classId,
                 out rows, out draft);
         state.PenWidthTables[owner] = state.PenWidthTables.TryGetValue(owner, out var old)
@@ -2528,7 +2528,7 @@ public partial class RvtFileReader
         string name = "";
         List<(double Data, int Type)> segs = new();
         bool read = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractLinePattern(data, start, size, classId, out name, out segs);
         state.LinePatterns[owner] = state.LinePatterns.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null, null)
@@ -2540,7 +2540,7 @@ public partial class RvtFileReader
     {
         if (classId != 2299) return;
         TfBlockDeserializer.LevelDatum? datum = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             ? TfBlockDeserializer.TryExtractLevelDatum(data, start, size, classId)
             : null;
         state.LevelDatums[owner] = state.LevelDatums.TryGetValue(owner, out var old)
@@ -2553,7 +2553,7 @@ public partial class RvtFileReader
     {
         if (classId != 2109) return;
         int? categoryId = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             ? TfBlockDeserializer.TryExtractGridCenterCategory(data, start, size, classId)
             : null;
         state.GridCenterCategories[owner] = state.GridCenterCategories.TryGetValue(owner, out var old)
@@ -2569,7 +2569,7 @@ public partial class RvtFileReader
         List<TfBlockDeserializer.TitleBlockText> texts = new();
         List<TfBlockDeserializer.TitleBlockLabel> labels = new();
         bool read = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractTitleBlockSymbol(data, start, size, classId,
                 out lines, out texts, out labels);
         state.TitleBlockLines[owner] = state.TitleBlockLines.TryGetValue(owner, out var oldLines)
@@ -2589,7 +2589,7 @@ public partial class RvtFileReader
         if (classId != 3532) return;
         TfBlockDeserializer.ScheduleInstancePlacement placement = new(0, 0, 0);
         bool read = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractScheduleInstance(data, start, size, classId, out placement);
         state.ScheduleInstances[owner] = state.ScheduleInstances.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null)
@@ -2602,7 +2602,7 @@ public partial class RvtFileReader
         if (classId != 1012) return;
         TfBlockDeserializer.ScheduleTableDef table = new(new(), 0, false, false, false, false, 0, 0, 0, new(), new(), 0);
         bool read = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractScheduleTable(data, start, size, classId, out table);
         state.ScheduleTables[owner] = state.ScheduleTables.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null)
@@ -2615,7 +2615,7 @@ public partial class RvtFileReader
         if (classId != 995) return;
         List<int> revisionIds = new();
         bool read = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractSheetRevisions(data, start, size, classId, out revisionIds);
         state.SheetRevisions[owner] = state.SheetRevisions.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null)
@@ -2628,7 +2628,7 @@ public partial class RvtFileReader
         if (classId != 3545) return;
         TfBlockDeserializer.SectionViewdata viewdata = new(0, 0, null);
         bool read = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
             && TfBlockDeserializer.TryExtractSectionViewdata(data, start, size, classId, out viewdata);
         state.SectionViews[owner] = state.SectionViews.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null)
@@ -2640,7 +2640,7 @@ public partial class RvtFileReader
     {
         if (classId != 632) return;
         string? name = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
                 ? TfBlockDeserializer.ExtractCategoryName(data, start, size, classId)
                 : null;
         state.CategoryNames[owner] = state.CategoryNames.TryGetValue(owner, out var old)
@@ -2654,7 +2654,7 @@ public partial class RvtFileReader
         if (classId is not (3524 or 361)) return;
         int[]? targets = null;
         bool? joinedToTop = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
                 ? TfBlockDeserializer.ExtractWallJoinedToTop(data, start, size, classId, out _, out targets)
                 : null;
         state.WallJoinedToTop[owner] = state.WallJoinedToTop.TryGetValue(owner, out var old)
@@ -2668,7 +2668,7 @@ public partial class RvtFileReader
         if (classId is not (3524 or 361)) return;
         string? failure = "owner";
         var joins = start >= 0 && start <= data.Length - 4
-            && BitConverter.ToUInt32(data, start) == owner
+            && LittleEndianBytes.U32(data, start) == owner
                 ? TfBlockDeserializer.ExtractWallEndJoins(data, start, size, classId, out failure)
                 : null;
         if (joins == null && failure != null)
@@ -2681,7 +2681,7 @@ public partial class RvtFileReader
     internal static void RecordRoofOrRailingReferenceSource(
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
-        bool ownerMatches = start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner;
+        bool ownerMatches = start >= 0 && start <= data.Length - 4 && LittleEndianBytes.U32(data, start) == owner;
         if (TfBlockDeserializer.IsSubclassOf(classId, 363) || TfBlockDeserializer.IsSubclassOf(classId, 485))
         {
             int? typeId = ownerMatches ? TfBlockDeserializer.ExtractRoofOrRailingTypeId(data, start, size, classId) : null;
@@ -2706,8 +2706,8 @@ public partial class RvtFileReader
         if (classId != 646
             || blockStart < 0
             || blockStart > segment.Length - 16
-            || BitConverter.ToUInt32(segment, blockStart) != elementId
-            || BitConverter.ToUInt32(segment, blockStart + 12) != 0xFFFF0286)
+            || LittleEndianBytes.U32(segment, blockStart) != elementId
+            || LittleEndianBytes.U32(segment, blockStart + 12) != 0xFFFF0286)
             return;
 
         RawCompoundStructureLayer[]? layers =
@@ -2773,7 +2773,7 @@ public partial class RvtFileReader
     {
         if (!TfBlockDeserializer.IsSubclassOf(classId, 4029)) return;
         var units = start >= 0 && start <= segment.Length - 16
-            && BitConverter.ToUInt32(segment, start) == owner
+            && LittleEndianBytes.U32(segment, start) == owner
             ? TfBlockDeserializer.ExtractOwnUnitOptions(segment, start, size, classId) : null;
         if (state.WideUnitsElemAwaitingCopy == owner)
         {
@@ -2804,7 +2804,7 @@ public partial class RvtFileReader
         (int Exterior, int Interior)? shellLayers = null;
         (int PatternId, int Color)? coarseFill = null;
         if (start >= 0 && start <= segment.Length - 16
-            && BitConverter.ToUInt32(segment, start) == owner
+            && LittleEndianBytes.U32(segment, start) == owner
             && TfBlockDeserializer.TryExtractHostTypeLayers(segment, start, size, classId, out var decoded,
                 out variableLayerIndex, out shellLayers, out coarseFill))
         {
@@ -2830,7 +2830,7 @@ public partial class RvtFileReader
             state.CompoundCeilingTypeThicknessFeet[owner] = classId == 646
                 && state.HostTypeCompoundStructures[owner].BlockCount == 1
                 && start >= 0 && start <= segment.Length - 16
-                && BitConverter.ToUInt32(segment, start) == owner
+                && LittleEndianBytes.U32(segment, start) == owner
                 && TfBlockDeserializer.TryExtractCompoundCeilingTypeThicknessFeet(
                     segment, start, size, classId, out double thicknessFeet)
                     ? thicknessFeet : null;
@@ -2838,7 +2838,7 @@ public partial class RvtFileReader
             state.BasicWallTypeThicknessFeet[owner] = classId == 512
                 && state.HostTypeCompoundStructures[owner].BlockCount == 1
                 && start >= 0 && start <= segment.Length - 16
-                && BitConverter.ToUInt32(segment, start) == owner
+                && LittleEndianBytes.U32(segment, start) == owner
                 && TfBlockDeserializer.TryExtractBasicWallTypeThicknessFeet(
                     segment, start, size, classId, out double wallThicknessFeet)
                     ? wallThicknessFeet : null;
@@ -2863,7 +2863,7 @@ public partial class RvtFileReader
         TfBlockDeserializer.NativeParams? root = null;
         bool ownerHeaderMatches = blockStart >= 0
             && blockStart <= segment.Length - 4
-            && BitConverter.ToUInt32(segment, blockStart) == elementId;
+            && LittleEndianBytes.U32(segment, blockStart) == elementId;
         if (ownerHeaderMatches)
         {
             bool valid = classId == 3681
@@ -2890,7 +2890,7 @@ public partial class RvtFileReader
         bool? locationless = null;
         int? circuit = null;
         if (start >= 0 && start <= segment.Length - 4
-            && BitConverter.ToUInt32(segment, start) == owner
+            && LittleEndianBytes.U32(segment, start) == owner
             && TfBlockDeserializer.TryExtractExactRoomMetadata(segment, start, size, classId, out var value, out phase, out locationless, out circuit))
             name = value;
         state.RoomNameSource[owner] = state.RoomNameSource.TryGetValue(owner, out var existing)
@@ -2916,7 +2916,7 @@ public partial class RvtFileReader
         if (classId != 2306) return;
         TfBlockDeserializer.RoomPlanTopology? plan = null;
         if (start >= 0 && start <= segment.Length - 4
-            && BitConverter.ToUInt32(segment, start) == owner
+            && LittleEndianBytes.U32(segment, start) == owner
             && TfBlockDeserializer.TryExtractExactRoomPlan(segment, start, size, classId, out var value))
             plan = value;
         state.RoomPlanSource[owner] = state.RoomPlanSource.TryGetValue(owner, out var existing)
@@ -2931,7 +2931,7 @@ public partial class RvtFileReader
     {
         if (classId is not (131 or 2070 or 2071)
             || start < 0 || start > segment.Length - 4
-            || BitConverter.ToUInt32(segment, start) != owner) return;
+            || LittleEndianBytes.U32(segment, start) != owner) return;
         switch (classId)
         {
             case 131:
@@ -2967,7 +2967,7 @@ public partial class RvtFileReader
         if (classId != 187 || state.WideSchema != null) return;
         int[]? phases = null;
         if (start >= 0 && start <= segment.Length - 4
-            && BitConverter.ToUInt32(segment, start) == owner)
+            && LittleEndianBytes.U32(segment, start) == owner)
             TfBlockDeserializer.TryExtractExactProjectPhaseOrder(segment, start, size, classId, out phases);
         var prior = state.ProjectPhaseOrderSource;
         state.ProjectPhaseOrderSource = (prior.BlockCount + 1, prior.BlockCount == 0 ? phases : null);
@@ -3002,7 +3002,7 @@ public partial class RvtFileReader
         { state.OwnWallLocationLines.Remove(owner); return; }
         if (classId is not (3524 or 361)) return;
         var line = (!state.CurveDriverCandidates.TryGetValue(owner, out var candidates) || candidates.Count == 0)
-            && start >= 0 && start <= segment.Length - 4 && BitConverter.ToUInt32(segment, start) == owner
+            && start >= 0 && start <= segment.Length - 4 && LittleEndianBytes.U32(segment, start) == owner
             ? TfBlockDeserializer.ExtractOwnWallLocationLine(segment, start, size, classId, out _,
                 complete ?? new(segment, start, size, classId)) : null;
         if (line != null) state.OwnWallLocationLines[owner] = line;
@@ -3017,7 +3017,7 @@ public partial class RvtFileReader
         if (!TfBlockDeserializer.IsSubclassOf(classId, 362)) return;
         state.CurtainPanelOrders[owner] = state.CurtainPanelOrders.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null)
-            : (1, start >= 0 && start <= segment.Length - 4 && BitConverter.ToUInt32(segment, start) == owner
+            : (1, start >= 0 && start <= segment.Length - 4 && LittleEndianBytes.U32(segment, start) == owner
                 ? TfBlockDeserializer.ExtractCurtainGridPanelIds(segment, start, size, classId, complete) : null);
     }
 
@@ -3047,7 +3047,7 @@ public partial class RvtFileReader
                 if (owner == 0 && !state.AllKnownIds.Contains(0)) continue;
                 // the item [owner:4][checksum:4][size:4][class:2 ...][size:4] is the block layout the walk hands over
                 var (data, start, _) = frame.Bytes(record);
-                ushort classId = BitConverter.ToUInt16(data, start + 12);
+                ushort classId = LittleEndianBytes.U16(data, start + 12);
                 if (!state.ElemClassIdx.ContainsKey(owner)) state.ElemClassIdx[owner] = classId;
                 roots.Add((data, start, (uint)(record.Length - 16), classId, owner, frame.Partition));
             }
@@ -3235,7 +3235,7 @@ public partial class RvtFileReader
 
         void VisitBlock(byte[] seg, int bs, uint ds, ushort cls, uint eid)
         {
-            uint fullClassIdx = BitConverter.ToUInt32(seg, bs + 12);
+            uint fullClassIdx = LittleEndianBytes.U32(seg, bs + 12);
             if (fullClassIdx is 0xFFFF0200 or 0xFFFF077B or 0xFFFF0286)
             {
                 string? terminalName = BlockParser.ExtractTerminalElementName(
@@ -3825,15 +3825,15 @@ public partial class RvtFileReader
                 if (next < 0) break;
                 i += next;
 
-                uint eid = BitConverter.ToUInt32(chunk, i);
+                uint eid = LittleEndianBytes.U32(chunk, i);
                 if (eid == 0 || !state.AllKnownIds.Contains(eid)) continue;
 
-                uint dataSize = BitConverter.ToUInt32(chunk, i + 8);
+                uint dataSize = LittleEndianBytes.U32(chunk, i + 8);
                 if (dataSize < 0x1C || dataSize > 500_000) continue;
 
                 // Read function enum at data offset 0x18 (block header is 16 bytes)
                 int dataStart = i + 16;
-                int funcVal = BitConverter.ToInt32(chunk, dataStart + 0x18);
+                int funcVal = LittleEndianBytes.I32(chunk, dataStart + 0x18);
                 if (funcVal >= 0 && funcVal <= 5)
                     state.WallTypeFunctions.TryAdd(eid, funcVal);
             }
@@ -3911,7 +3911,7 @@ public partial class RvtFileReader
                     if (guidOff + 22 > chunk.Length) continue;
                     int afterGuid = guidOff + 16;
                     if (chunk[afterGuid] != 0 || chunk[afterGuid + 1] != 0) continue;
-                    uint nameLen = BitConverter.ToUInt32(chunk, afterGuid + 2);
+                    uint nameLen = LittleEndianBytes.U32(chunk, afterGuid + 2);
                     if (nameLen < 3 || nameLen > 200) continue;
                     if (afterGuid + 6 + nameLen * 2 > chunk.Length) continue;
                     // Caption must start with U+2026 (bytes 26 20), & (26 00), or Cyrillic (hi=04)
@@ -4013,7 +4013,7 @@ public partial class RvtFileReader
             if (!prefixes.Contains(System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(chunk.AsSpan(i, 8)))) continue;
             var g = new Guid(chunk.AsSpan(i, 16));
             if (!guidToCaption.ContainsKey(g)) continue;
-            uint eid = BitConverter.ToUInt32(chunk, i + 16);
+            uint eid = LittleEndianBytes.U32(chunk, i + 16);
             if (!knownIds.Contains(eid) || eid < 100) continue;
             guidToElemId[g] = eid;
         }
@@ -4211,16 +4211,16 @@ public partial class RvtFileReader
                 int next = chunk.AsSpan(off + 15, limit - off).IndexOfAny((byte)0x3F, (byte)0xBF);
                 if (next < 0) break;
                 off += next;
-                double c00 = BitConverter.ToDouble(chunk, off);
-                double c01 = BitConverter.ToDouble(chunk, off + 8);
+                double c00 = LittleEndianBytes.F64(chunk, off);
+                double c01 = LittleEndianBytes.F64(chunk, off + 8);
                 if (!Unit(c00) || !Unit(c01) || AxisAligned(c01)) continue;
-                double c02 = BitConverter.ToDouble(chunk, off + 16);
-                double c10 = BitConverter.ToDouble(chunk, off + 24);
-                double c11 = BitConverter.ToDouble(chunk, off + 32);
-                double c12 = BitConverter.ToDouble(chunk, off + 40);
-                double c20 = BitConverter.ToDouble(chunk, off + 48);
-                double c21 = BitConverter.ToDouble(chunk, off + 56);
-                double c22 = BitConverter.ToDouble(chunk, off + 64);
+                double c02 = LittleEndianBytes.F64(chunk, off + 16);
+                double c10 = LittleEndianBytes.F64(chunk, off + 24);
+                double c11 = LittleEndianBytes.F64(chunk, off + 32);
+                double c12 = LittleEndianBytes.F64(chunk, off + 40);
+                double c20 = LittleEndianBytes.F64(chunk, off + 48);
+                double c21 = LittleEndianBytes.F64(chunk, off + 56);
+                double c22 = LittleEndianBytes.F64(chunk, off + 64);
                 if (Math.Abs(c02) > 1e-9 || Math.Abs(c12) > 1e-9 || Math.Abs(c20) > 1e-9
                     || Math.Abs(c21) > 1e-9 || Math.Abs(c22 - 1) > 1e-9) continue;
                 if (Math.Abs(c00 * c00 + c01 * c01 - 1) > 1e-9) continue;
@@ -4630,12 +4630,12 @@ public partial class RvtFileReader
             int pos = 0;
             while (pos + 16 <= chunk.Length)
             {
-                uint eid = BitConverter.ToUInt32(chunk, pos);
+                uint eid = LittleEndianBytes.U32(chunk, pos);
 
                 if (pos + 12 <= chunk.Length)
                 {
-                    uint rBodySize = BitConverter.ToUInt32(chunk, pos + 4);
-                    ushort rMagic = BitConverter.ToUInt16(chunk, pos + 8);
+                    uint rBodySize = LittleEndianBytes.U32(chunk, pos + 4);
+                    ushort rMagic = LittleEndianBytes.U16(chunk, pos + 8);
                     if ((rMagic == 0x053C || rMagic == 0x04F8)
                         && ElementIdEncoding.IsSupported(eid)
                         && rBodySize > 0 && rBodySize < 500_000
@@ -4650,7 +4650,7 @@ public partial class RvtFileReader
 
                 // Block format: [elemId:4][hash:4][dataSize:4][classIdx:4][data: dataSize bytes]
                 if (eid == 0) { pos += 4; continue; }
-                uint dataSize = BitConverter.ToUInt32(chunk, pos + 8);
+                uint dataSize = LittleEndianBytes.U32(chunk, pos + 8);
                 if (dataSize == 0 || dataSize > 1_000_000) { pos++; continue; }
                 if (pos + 16 + (int)dataSize > chunk.Length) { pos++; continue; }
 
@@ -4659,7 +4659,7 @@ public partial class RvtFileReader
                 if (knownIds != null ? !knownIds.Contains(eid)
                     : !ElementIdEncoding.IsSupported(eid)) { pos++; continue; }
 
-                uint classIdx = BitConverter.ToUInt32(chunk, pos + 12);
+                uint classIdx = LittleEndianBytes.U32(chunk, pos + 12);
                 totalBlocks++;
                 totalBlockBytes += dataSize;
 

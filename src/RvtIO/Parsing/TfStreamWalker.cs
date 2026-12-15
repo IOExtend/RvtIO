@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using RvtIO.Internal;
 
 namespace RvtIO.Parsing;
 
@@ -158,8 +159,8 @@ internal static partial class TfStreamWalker
     // The anchor and size-echo checks still run on every candidate, including unaligned ones.
     private static int NextPossibleItem(byte[] data, int length, int position)
     {
-        if (position <= length - 16 && BitConverter.ToUInt64(data, position) == 0
-            && BitConverter.ToUInt64(data, position + 8) == 0)
+        if (position <= length - 16 && LittleEndianBytes.U64(data, position) == 0
+            && LittleEndianBytes.U64(data, position + 8) == 0)
         {
             // No all-zero header can anchor. Keep starts whose header reaches the first nonzero byte.
             int nonzero = data.AsSpan(position + 16, length - position - 16).IndexOfAnyExcept((byte)0);
@@ -249,7 +250,7 @@ internal static partial class TfStreamWalker
             void Record(int marker)
             {
                 int blockStart = marker - 12;
-                uint dataSize = BitConverter.ToUInt32(seg, blockStart + 8);
+                uint dataSize = LittleEndianBytes.U32(seg, blockStart + 8);
                 if (dataSize < 20 || dataSize >= MaxTargetBlock || blockStart + 16L + dataSize > seg.Length) return;
                 var matches = seg[marker] switch
                 {
@@ -264,10 +265,10 @@ internal static partial class TfStreamWalker
             {
                 foreach (int blockStart in matches)
                 {
-                    uint eid = BitConverter.ToUInt32(seg, blockStart);
+                    uint eid = LittleEndianBytes.U32(seg, blockStart);
                     if (targetIds.Contains(eid))
-                        visit(seg, blockStart, BitConverter.ToUInt32(seg, blockStart + 8),
-                            BitConverter.ToUInt16(seg, blockStart + 12), eid);
+                        visit(seg, blockStart, LittleEndianBytes.U32(seg, blockStart + 8),
+                            LittleEndianBytes.U16(seg, blockStart + 12), eid);
                 }
                 matches.Clear();
             }
@@ -328,24 +329,24 @@ internal static partial class TfStreamWalker
         byte[] buf, int pos, int n, HashSet<uint> knownIds)
     {
         if (pos + 12 > n) return null;
-        uint eid = BitConverter.ToUInt32(buf, pos);
+        uint eid = LittleEndianBytes.U32(buf, pos);
         if (!ElementIdEncoding.IsSupported(eid) && eid != 0) return null;
-        ushort magic = BitConverter.ToUInt16(buf, pos + 8);
+        ushort magic = LittleEndianBytes.U16(buf, pos + 8);
         if (magic is 0x053C or 0x04F8)
         {
-            uint bodySize = BitConverter.ToUInt32(buf, pos + 4);
+            uint bodySize = LittleEndianBytes.U32(buf, pos + 4);
             if (bodySize < 500_000 && pos + 12 + bodySize <= n && eid != 0 && knownIds.Contains(eid))
                 return (false, 12 + (int)bodySize, eid, 0, 0);
         }
         if (pos + 16 > n) return null;
-        uint ds = BitConverter.ToUInt32(buf, pos + 8);
+        uint ds = LittleEndianBytes.U32(buf, pos + 8);
         // Every block needs a size echo. An owner outside ElemTable (including loaded
         // family symbols) can anchor with that echo and a payload of at least eight bytes.
         if (ds >= 1_000_000 || pos + 16 + ds > n
-            || BitConverter.ToUInt32(buf, pos + 12 + (int)ds) != ds
+            || LittleEndianBytes.U32(buf, pos + 12 + (int)ds) != ds
             || (ds < 8 && (eid == 0 || !knownIds.Contains(eid))))
             return null;
-        ushort ci = BitConverter.ToUInt16(buf, pos + 12);
+        ushort ci = LittleEndianBytes.U16(buf, pos + 12);
         return TfBlockDeserializer.Schemas.ContainsKey(ci) ? (true, 16 + (int)ds, eid, ci, ds) : null;
     }
 }

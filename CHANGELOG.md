@@ -395,6 +395,8 @@ API between minor releases.
 - The number reads in the parser's hottest loops go through an inlined helper instead of `BitConverter`, which the Mono
   AOT compiler of a browser (WebAssembly) build does not inline. What is read is unchanged, and CoreCLR inlined those
   calls already.
+- The number reads of the block, record and stream scanners go through the same inlined helper instead of `BitConverter`,
+  as those of the parser's hottest loops do. What is read is unchanged.
 - The string scan tests the four bytes at every offset against a bitmap of the known element IDs instead of asking a hash
   set; the few IDs far above the others are kept in a small hash set behind a filter on their top 16 bits. The GUID
   prefixes of a record chunk are rejected by their low 16 bits before the hash lookup. Both are exact filters in front of

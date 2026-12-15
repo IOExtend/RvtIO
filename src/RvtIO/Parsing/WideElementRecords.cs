@@ -1,3 +1,5 @@
+using RvtIO.Internal;
+
 namespace RvtIO.Parsing;
 
 /// <summary>
@@ -57,9 +59,9 @@ internal static class WideElementRecords
             || schema.OffsetOf(rec.Id, "m_id") is not int idAt
             || schema.OffsetOf(rec.Id, "m_OwningElementId") is not int ownerAt
             || schema.OffsetOf(rec.Id, "m_partitionId") is not int partitionAt
-            || data.Length < ElemTableLayout.HeaderLength || BitConverter.ToUInt16(data, 0) != table.Id)
+            || data.Length < ElemTableLayout.HeaderLength || LittleEndianBytes.U16(data, 0) != table.Id)
             return null;
-        uint count = BitConverter.ToUInt32(data, 2);
+        uint count = LittleEndianBytes.U32(data, 2);
         if (ElemTableLayout.HeaderLength + (long)count * length > data.Length) return null;
 
         var rows = new List<ElemTableLayout.Row>((int)count);
@@ -67,13 +69,13 @@ internal static class WideElementRecords
         for (int i = 0; i < count; i++)
         {
             int at = ElemTableLayout.HeaderLength + i * length;
-            long id = width == 8 ? BitConverter.ToInt64(data, at + idAt) : BitConverter.ToUInt32(data, at + idAt);
+            long id = width == 8 ? LittleEndianBytes.I64(data, at + idAt) : LittleEndianBytes.U32(data, at + idAt);
             if (id <= previous) return null;
             previous = id;
-            long original = width == 8 ? BitConverter.ToInt64(data, at + historyAt) : BitConverter.ToUInt32(data, at + historyAt);
-            long owner = width == 8 ? BitConverter.ToInt64(data, at + ownerAt) : BitConverter.ToInt32(data, at + ownerAt);
-            rows.Add(new ElemTableLayout.Row(id, original, BitConverter.ToInt32(data, at + historyAt + creationAt),
-                BitConverter.ToInt32(data, at + partitionAt), owner, BitConverter.ToInt32(data, at + historyAt + modificationAt)));
+            long original = width == 8 ? LittleEndianBytes.I64(data, at + historyAt) : LittleEndianBytes.U32(data, at + historyAt);
+            long owner = width == 8 ? LittleEndianBytes.I64(data, at + ownerAt) : LittleEndianBytes.I32(data, at + ownerAt);
+            rows.Add(new ElemTableLayout.Row(id, original, LittleEndianBytes.I32(data, at + historyAt + creationAt),
+                LittleEndianBytes.I32(data, at + partitionAt), owner, LittleEndianBytes.I32(data, at + historyAt + modificationAt)));
         }
         return rows;
     }
@@ -185,13 +187,13 @@ internal static class WideElementRecords
                     if (item.Channel == 101 && item.Length >= width + 16)
                     {
                         var (data, p, _) = frame.Bytes(item);
-                        if (BitConverter.ToUInt16(data, p + width + 4) == header.Id)
+                        if (LittleEndianBytes.U16(data, p + width + 4) == header.Id)
                             Header(data, p, item.Length - width - 8, owner);
                     }
                     else if (item.Channel == 102 && item.Length >= width + 20)
                     {
                         var (data, p, _) = frame.Bytes(item);
-                        int cls = BitConverter.ToUInt16(data, p + width + 8);
+                        int cls = LittleEndianBytes.U16(data, p + width + 8);
                         if (cls < known.Length && known[cls])
                             Block(data, p, item.Length - width - 12, owner, cls);
                     }
@@ -222,22 +224,22 @@ internal static class WideElementRecords
         int p = 0;
         while (p + w + 12 <= n)
         {
-            long id = w == 8 ? BitConverter.ToInt64(b, p) : BitConverter.ToUInt32(b, p);
+            long id = w == 8 ? LittleEndianBytes.I64(b, p) : LittleEndianBytes.U32(b, p);
             if (id < 0 || id > uint.MaxValue && !wanted(id)) { p++; continue; }
 
-            uint size = BitConverter.ToUInt32(b, p + w);
-            if (BitConverter.ToUInt16(b, p + w + 4) == headerId && size >= 8 && size < 4_000_000
-                && p + w + 8L + size <= n && BitConverter.ToUInt32(b, p + w + 4 + (int)size) == size)
+            uint size = LittleEndianBytes.U32(b, p + w);
+            if (LittleEndianBytes.U16(b, p + w + 4) == headerId && size >= 8 && size < 4_000_000
+                && p + w + 8L + size <= n && LittleEndianBytes.U32(b, p + w + 4 + (int)size) == size)
             {
                 header(b, p, (int)size, id);
                 p += w + 8 + (int)size;
                 continue;
             }
 
-            uint blockSize = BitConverter.ToUInt32(b, p + w + 4);
-            ushort cls = BitConverter.ToUInt16(b, p + w + 8);
+            uint blockSize = LittleEndianBytes.U32(b, p + w + 4);
+            ushort cls = LittleEndianBytes.U16(b, p + w + 8);
             if (blockSize >= 8 && blockSize < 8_000_000 && cls < known.Length && known[cls]
-                && p + w + 12L + blockSize <= n && BitConverter.ToUInt32(b, p + w + 8 + (int)blockSize) == blockSize)
+                && p + w + 12L + blockSize <= n && LittleEndianBytes.U32(b, p + w + 8 + (int)blockSize) == blockSize)
             {
                 block(b, p, (int)blockSize, id, cls);
                 p += w + 12 + (int)blockSize;
@@ -272,12 +274,12 @@ internal static class WideElementRecords
         HashSet<long> conflictDesignOption, (int Outline, int Parents)? outlineTags)
     {
         // payload starts at p + 12 with the class id; m_regenHistory: u32 count + count * entry; then m_categroryId (8 bytes)
-        uint count = BitConverter.ToUInt32(b, p + 14);
+        uint count = LittleEndianBytes.U32(b, p + 14);
         long categoryAt = p + 18L + count * entry;
         int? value = null;
         if (categoryAt + categoryWidth <= p + 12L + size)
         {
-            long raw = categoryWidth == 8 ? BitConverter.ToInt64(b, (int)categoryAt) : BitConverter.ToInt32(b, (int)categoryAt);
+            long raw = categoryWidth == 8 ? LittleEndianBytes.I64(b, (int)categoryAt) : LittleEndianBytes.I32(b, (int)categoryAt);
             if (raw >= int.MinValue && raw <= int.MaxValue) value = (int)raw;
         }
         if (index.HeaderCategories.TryGetValue(id, out var prior)) { if (prior != value) conflict.Add(id); }
@@ -286,7 +288,7 @@ internal static class WideElementRecords
         long optionAt = categoryAt + 3L * categoryWidth;
         long? option = null;
         if (optionAt + categoryWidth <= p + 12L + size)
-            option = categoryWidth == 8 ? BitConverter.ToInt64(b, (int)optionAt) : BitConverter.ToInt32(b, (int)optionAt);
+            option = categoryWidth == 8 ? LittleEndianBytes.I64(b, (int)optionAt) : LittleEndianBytes.I32(b, (int)optionAt);
         if (index.HeaderDesignOptions.TryGetValue(id, out var priorOption)) { if (priorOption != option) conflictDesignOption.Add(id); }
         else index.HeaderDesignOptions[id] = option;
         if (outlineTags is var (outlineTag, parentsTag))
