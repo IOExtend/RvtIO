@@ -803,7 +803,7 @@ public static class RvtSceneReader
         return vertices;
     }
 
-    internal static Vector3d RelativeVertex(double[] positions, int start, MeshVector origin) =>
+    internal static Vector3d RelativeVertex(ReadOnlySpan<double> positions, int start, MeshVector origin) =>
         new((positions[start] - origin.X) * MetresPerFoot,
             (positions[start + 1] - origin.Y) * MetresPerFoot,
             (positions[start + 2] - origin.Z) * MetresPerFoot);

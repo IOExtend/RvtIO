@@ -51,7 +51,8 @@ internal sealed class SceneMeshScratch
         for (int i = 0; i < meshes.Count; i++)
         {
             var mesh = meshes[i];
-            stored[i] = new(mesh.MaterialId, Store(mesh.Positions),
+            // Keep each XYZ triple on one page for the view in metres.
+            stored[i] = new(mesh.MaterialId, Store(mesh.Positions, PageBytes / (3 * sizeof(double)) * 3),
                 storeSceneNormals ? null : Store(mesh.Normals),
                 storeSceneNormals ? StoreSceneNormals(mesh.Normals) : null,
                 Store(mesh.Indices));
@@ -59,9 +60,11 @@ internal sealed class SceneMeshScratch
         return new MeshList(stored, origin);
     }
 
-    internal StoredArray<T> Store<T>(T[] values) where T : unmanaged
+    internal StoredArray<T> Store<T>(T[] values) where T : unmanaged =>
+        Store(values, PageBytes / Unsafe.SizeOf<T>());
+
+    private StoredArray<T> Store<T>(T[] values, int pageSize) where T : unmanaged
     {
-        int pageSize = PageBytes / Unsafe.SizeOf<T>();
         var pages = new List<PartitionChunks.Chunk>();
         for (int start = 0; start < values.Length;)
         {
@@ -91,11 +94,14 @@ internal sealed class SceneMeshScratch
         return new(storage, pages, count, pageSize);
     }
 
-    internal StoredArray<Vector3d> StoreSceneVectors(StoredArray<double> values, MeshVector? origin = null)
+    internal IReadOnlyList<Vector3d> StoreSceneVectors(StoredArray<double> values, MeshVector? origin = null)
     {
+        if (reuseSceneArrays && origin is { } local && values.PageSize % 3 == 0)
+            return new RelativeVertices(values, local);
+
         int count = values.Count / 3;
         int pageSize = PageBytes / Unsafe.SizeOf<Vector3d>();
-        if (count == 0) return new(storage, [], 0, pageSize);
+        if (count == 0) return Array.Empty<Vector3d>();
 
         var components = vectorComponents ??= new double[pageSize * 3];
         var vectors = sceneVectors ??= new Vector3d[pageSize];
@@ -116,13 +122,16 @@ internal sealed class SceneMeshScratch
             }
             pages[page] = storage.Add(MemoryMarshal.AsBytes(vectors.AsSpan(0, length)));
         }
-        return new(storage, pages, count, pageSize);
+        return new StoredArray<Vector3d>(storage, pages, count, pageSize);
     }
 
-    internal sealed class StoredArray<T>(PartitionChunks.Backing backing, PartitionChunks.Chunk[] pages,
-        int count, int pageSize) : IReadOnlyList<T>, ICollection<T> where T : unmanaged
+    internal abstract class ScratchList<T> : IReadOnlyList<T>, ICollection<T>
     {
-        public int Count => count;
+        public abstract int Count { get; }
+        public abstract T this[int index] { get; }
+        public abstract IEnumerator<T> GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+        protected abstract void CopyTo(Span<T> destination);
 
         // A caller that wants every element can copy page by page instead of enumerating one element at a time.
         bool ICollection<T>.IsReadOnly => true;
@@ -141,11 +150,64 @@ internal sealed class SceneMeshScratch
         {
             ArgumentNullException.ThrowIfNull(array);
             ArgumentOutOfRangeException.ThrowIfNegative(arrayIndex);
-            if (array.Length - arrayIndex < count) throw new ArgumentException("The destination is too small.", nameof(array));
-            CopyTo(0, array.AsSpan(arrayIndex, count));
+            if (array.Length - arrayIndex < Count) throw new ArgumentException("The destination is too small.", nameof(array));
+            CopyTo(array.AsSpan(arrayIndex, Count));
+        }
+    }
+
+    // Replay needs the original feet. Convert directly into the consumer's buffer
+    // instead of appending another set of position pages to the scratch stream.
+    private sealed class RelativeVertices(StoredArray<double> values, MeshVector origin) : ScratchList<Vector3d>
+    {
+        public override int Count => values.Count / 3;
+
+        public override Vector3d this[int index]
+        {
+            get
+            {
+                if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
+                int offset = index * 3;
+                var page = values.ReadPage(offset / values.PageSize);
+                return RvtSceneReader.RelativeVertex(MemoryMarshal.Cast<byte, double>(page), offset % values.PageSize, origin);
+            }
         }
 
-        public T this[int index]
+        protected override void CopyTo(Span<Vector3d> destination)
+        {
+            for (int page = 0; !destination.IsEmpty; page++)
+            {
+                var raw = values.BorrowPage(page);
+                int length = raw.Length / 3;
+                for (int i = 0; i < length; i++)
+                    destination[i] = RvtSceneReader.RelativeVertex(raw, i * 3, origin);
+                destination = destination[length..];
+            }
+        }
+
+        public override IEnumerator<Vector3d> GetEnumerator()
+        {
+            // A consumer can read another list between two yields. Keep a stable page.
+            for (int page = 0, remaining = Count; remaining > 0; page++)
+            {
+                var bytes = values.ReadPage(page);
+                int length = bytes.Length / (3 * sizeof(double));
+                for (int i = 0; i < length; i++)
+                    yield return RvtSceneReader.RelativeVertex(MemoryMarshal.Cast<byte, double>(bytes), i * 3, origin);
+                remaining -= length;
+            }
+        }
+    }
+
+    internal sealed class StoredArray<T>(PartitionChunks.Backing backing, PartitionChunks.Chunk[] pages,
+        int count, int pageSize) : ScratchList<T> where T : unmanaged
+    {
+        public override int Count => count;
+        internal int PageSize => pageSize;
+        internal byte[] ReadPage(int page) => backing.Read(pages[page]);
+        internal ReadOnlySpan<T> BorrowPage(int page) => MemoryMarshal.Cast<byte, T>(backing.ReadTemporarily(pages[page]));
+        protected override void CopyTo(Span<T> destination) => CopyTo(0, destination);
+
+        public override T this[int index]
         {
             get
             {
@@ -178,7 +240,7 @@ internal sealed class SceneMeshScratch
             }
         }
 
-        public IEnumerator<T> GetEnumerator()
+        public override IEnumerator<T> GetEnumerator()
         {
             foreach (var page in pages)
             {
@@ -188,8 +250,6 @@ internal sealed class SceneMeshScratch
                     yield return MemoryMarshal.Cast<byte, T>(bytes)[index];
             }
         }
-
-        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     internal readonly record struct StoredMesh(int Material, StoredArray<double> Positions, StoredArray<double>? Normals,

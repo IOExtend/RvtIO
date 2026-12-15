@@ -580,7 +580,7 @@ public class RvtSceneReaderTests
         var triangles = meshes.Elements.SelectMany(element => element.Meshes).Concat(meshes.Symbols.Values.SelectMany(group => group));
         long positionBytes = triangles.Sum(mesh => (long)mesh.Positions.Length * sizeof(double));
         long normalBytes = triangles.Sum(mesh => (long)mesh.Normals.Length * sizeof(double));
-        Assert.Equal(positionBytes + (reuseSceneArrays ? 0 : normalBytes), stream.Length - before);
+        Assert.Equal(reuseSceneArrays ? 0 : positionBytes + normalBytes, stream.Length - before);
     }
 
     [Theory]
@@ -610,7 +610,8 @@ public class RvtSceneReaderTests
         var mapped = RvtSceneReader.Map(Document(), meshes, "model.rvt", scratch: scratch);
         var geometry = Assert.Single(mapped.Document.Geometries);
         long addedNormals = reuseSceneArrays && trailingComponents == 0 ? 0 : count * 3;
-        Assert.Equal((mesh.Positions.Length + addedNormals) * sizeof(double), stream.Length - beforeMapping);
+        long addedPositions = reuseSceneArrays ? 0 : mesh.Positions.Length;
+        Assert.Equal((addedPositions + addedNormals) * sizeof(double), stream.Length - beforeMapping);
         var resident = RvtSceneReader.Map(Document(),
             new MeshSet { Elements = [new ElementMesh { ElementId = Wall, Meshes = [mesh] }] }, "model.rvt");
         Assert.Equal(Assert.Single(resident.Document.Geometries).Vertices, geometry.Vertices);
@@ -619,6 +620,52 @@ public class RvtSceneReaderTests
         for (int index = 0; index < count; index++)
             Assert.Equal(new Vector3d(mesh.Normals[index * 3], mesh.Normals[index * 3 + 1], mesh.Normals[index * 3 + 2]),
                 geometry.Normals[index]);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(0, 2)]
+    [InlineData(2730, 1)]
+    [InlineData(8193, 2)]
+    public void PagedSceneVectorsShareFeetAcrossOriginsAndKeepTrailingComponentsForReplay(int count, int tail)
+    {
+        using var stream = new ReadCountingStream();
+        var scratch = new SceneMeshScratch(stream, reuseSceneArrays: true);
+        var positions = Enumerable.Range(0, count * 3 + tail).Select(i => (i - 37) * 0.17).ToArray();
+        if (positions.Length > 0) positions[0] = -0.0;
+        var mesh = new TriangleMesh { Positions = positions, Normals = [], Indices = [] };
+        var stored = Assert.IsType<SceneMeshScratch.MeshList>(scratch.Store(new[] { mesh }));
+        var raw = Assert.Single(stored.StoredMeshes).Positions;
+        long length = stream.Length;
+        var local = scratch.StoreSceneVectors(raw, stored.Origin);
+        var symbol = scratch.StoreSceneVectors(raw, default(MeshVector));
+        Assert.Equal(count, local.Count);
+        Assert.Equal(length, stream.Length);
+        Assert.Equal(0, stream.Reads);
+
+        var buffer = new Vector3d[count + 2];
+        var copy = Assert.IsAssignableFrom<ICollection<Vector3d>>(symbol);
+        copy.CopyTo(buffer, 1);
+        Assert.Equal((count + 2729) / 2730, stream.Reads);
+        Assert.Equal(default, buffer[0]);
+        Assert.Equal(default, buffer[^1]);
+        using var iterator = local.GetEnumerator();
+        for (int i = 0; i < count; i++)
+        {
+            Assert.True(iterator.MoveNext());
+            Assert.Equal(RvtSceneReader.RelativeVertex(positions, i * 3, stored.Origin), iterator.Current);
+            Assert.Equal(RvtSceneReader.RelativeVertex(positions, i * 3, default), buffer[i + 1]);
+            Assert.Equal(buffer[i + 1], symbol[i]);
+            if (i == 0) copy.CopyTo(buffer, 1);
+        }
+        Assert.False(iterator.MoveNext());
+        if (count > 0)
+            Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0), BitConverter.DoubleToInt64Bits(buffer[1].X));
+        Assert.Throws<ArgumentOutOfRangeException>(() => local[-1]);
+        Assert.Throws<ArgumentOutOfRangeException>(() => local[count]);
+        Assert.Throws<ArgumentException>(() => copy.CopyTo(buffer, 3));
+        Assert.Equal(positions.Select(BitConverter.DoubleToInt64Bits), stored[0].Positions.Select(BitConverter.DoubleToInt64Bits));
+        Assert.Equal(length, stream.Length);
     }
 
     [Fact]
