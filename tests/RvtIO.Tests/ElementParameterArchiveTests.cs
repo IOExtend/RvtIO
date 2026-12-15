@@ -1191,6 +1191,46 @@ public class ElementParameterArchiveTests
     }
 
     [Fact]
+    public void ASharedTypePrefixDoesNotConsumeTheSpaceForDesignOptionAndEditor()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        // A different definition already owns each of these template slots. The new
+        // type defaults must use the full encoding even though their values are empty.
+        foreach (int id in new[] { -1010103, -1010104, -1010105, -1010106, -1010108, -1010109 })
+        {
+            var prior = new Parameter(new Parameter.DefinitionData(id, "Earlier", "Earlier"))
+            {
+                Id = id, StorageType = StorageType.String, Value = "", HasNoRevitValue = true,
+            };
+            archive.Archive(new Element { Parameters = [prior] });
+        }
+
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        var e = new Element
+        {
+            Id = 10, CategoryId = -2000014, Parameters =
+            [
+                new() { Id = -1140362, Value = -2000014 },
+                new() { Id = -1013201, Value = -1 },
+            ],
+        };
+        archive.Archive(e);
+        ElementBuilder.EnrichTypeLevelBips(new RevitFileInfo { Elements = [e] }, state, new());
+        int writes = scratch.Writes;
+        Assert.Equal("ALL_MODEL_DESCRIPTION", e.ReadParameters.Single(p => p.Id == -1010103).DefinitionName);
+        Assert.True(e.TryApplyArchivedMainModelDesignOptionName());
+        Assert.True(e.TryApplyArchivedEditedBy("Editor"));
+        Assert.Equal(writes, scratch.Writes);
+        Assert.Equal("Main Model", e.ReadParameters[^2].Value);
+        Assert.Equal("Editor", e.ReadParameters[^1].Value);
+        e.Parameters[0].Value = -2000011;
+        archive.Archive(e);
+        Assert.Equal("ALL_MODEL_DESCRIPTION", e.ReadParameters.Single(p => p.Id == -1010103).DefinitionName);
+        Assert.Equal("Editor", e.ReadParameters[^1].Value);
+    }
+
+    [Fact]
     public void SharedDefaultsSurviveCacheHitsEditsAndFurtherAdditionsInOrder()
     {
         using var scratch = new CountedScratch();

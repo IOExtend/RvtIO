@@ -144,21 +144,25 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
     // The design option, editor and workset passes add the same few built-ins to many lists.
     // Keep short, identical tails once instead of extending a scratch slot for each addition.
-    private sealed class DefaultTail(int count, byte[] bytes)
+    private sealed class DefaultTail(int count, byte[] bytes, int typeBytes)
     {
         internal readonly int Count = count;
         internal readonly byte[] Bytes = bytes;
+        internal readonly int TypeBytes = typeBytes;
     }
     private readonly Dictionary<(DefaultTail? Previous, int Id, object? Value), DefaultTail> defaultTails = new();
 
     private DefaultTail? ShareDefaults(DefaultTail? previous, Parameter parameter, ReadOnlySpan<byte> bytes)
     {
-        if (parameter.Id >= 0 || bytes.Length > 64) return null;
+        // The fixed type prefix is already shared. Apply the existing limit only
+        // to the short design option, workset and editor fields following it.
+        int typeBytes = previous?.TypeBytes ?? 0;
+        if (parameter.Id >= 0 || bytes.Length - typeBytes > 64) return null;
         var key = (previous, parameter.Id, parameter.Value);
         if (defaultTails.TryGetValue(key, out var tail))
             return bytes.SequenceEqual(tail.Bytes) ? tail : null;
         if (defaultTails.Count >= 4096) return null;
-        tail = new DefaultTail((previous?.Count ?? 0) + 1, bytes.ToArray());
+        tail = new DefaultTail((previous?.Count ?? 0) + 1, bytes.ToArray(), typeBytes);
         defaultTails.Add(key, tail);
         return tail;
     }
@@ -173,7 +177,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         if (typeDefaults.Count >= 4096) return null;
         int count = BitOperations.PopCount(mask);
         foreach (var parameter in additions[^count..]) WriteParameter(output, parameter);
-        tail = new DefaultTail(count, output.Written.ToArray());
+        tail = new DefaultTail(count, output.Written.ToArray(), output.Length);
         output.Reset();
         typeDefaults.Add(mask, tail);
         return tail;
