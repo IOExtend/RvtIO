@@ -30,6 +30,9 @@ API between minor releases.
 - A read of a file keeps the decoded schema stream (`Formats/Latest`) and the decoded global stream (`Global/Latest`)
   until the read ends and gives each caller its own copy, instead of inflating and checking the same stream again for
   every caller. The other streams are decoded as before, and what is read is unchanged.
+- The vertices of a closed shell, which its volume and face areas are measured from, are looked up in blocks of eight
+  tolerance cells instead of in 27 single cells. The vertex a point gets is unchanged, also where a coordinate is so
+  large that its cell index runs past the range of a `long`.
 
 ## [0.9.0] - 2026-12-15
 
