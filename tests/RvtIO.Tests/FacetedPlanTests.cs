@@ -57,6 +57,73 @@ public class FacetedPlanTests
 
     private static GeoFace Face(params double[][] corners) => new() { OuterVertices = [.. corners], PlaneSurface = true };
 
+    [Fact]
+    public void ExactFaceComponentsJoinAllEdgeOwnersInSourceIndexOrder()
+    {
+        double[] a = [0, 0, 0], b = [4, 0, 0], c = [4, 4, 0], d = [0, 4, 0], middle = [2, 0, 0];
+        GeoFace[] faces =
+        [
+            Face(a, b, [0, 0, 1]),
+            Face(a, middle, [0, -1, 0]), // Only part of the edge.
+            Face(c, d, [4, 4, 1]),
+            Face(d, c, [0, 4, 1]),
+            Face(c, d, c, [1, 4, 2]), // Repeated edge of the same face.
+            Face(a, b, c, d), // Joins the first face to the larger group.
+            Face(a, middle, b), // Not selected.
+        ];
+
+        var groups = IfcExporter.GetExactFaceComponents(faces, [5, 1, -1, 4, 0, 3, 2, 4, faces.Length]);
+
+        Assert.Collection(groups,
+            group => Assert.Equal([0, 2, 3, 4, 5], group),
+            group => Assert.Equal([1], group));
+    }
+
+    [Fact]
+    public void ExactFaceComponentsUseHoleEdgesAtIfcPrecisionOnlyWithAnOuterRing()
+    {
+        const double step = FacetedShell.IfcGeometryPrecisionMetres / 0.3048;
+        double[] a = [0, 0, 0], b = [1, 0, 0];
+        var plate = Face([-4, -4, 0], [4, -4, 0], [0, 4, 0]);
+        plate.InnerVertices = [[a, [0, 1, 0], b]];
+        var shortOuter = Face(a, b);
+        shortOuter.InnerVertices = plate.InnerVertices;
+        GeoFace[] faces =
+        [
+            plate,
+            Face([step * 0.25, 0, 0], b, [1, 0, 1]), // Matches the closing edge of the hole.
+            Face([step * 0.75, 0, 0], b, [1, 0, 2]),
+            shortOuter,
+        ];
+
+        var groups = IfcExporter.GetExactFaceComponents(faces, [0, 1, 2, 3]);
+
+        Assert.Collection(groups,
+            group => Assert.Equal([0, 1], group),
+            group => Assert.Equal([2], group),
+            group => Assert.Equal([3], group));
+    }
+
+    [Fact]
+    public void ExactFaceComponentsSkipShortAndCollapsedEdgesButStillValidateUsableEdges()
+    {
+        double[] a = [0, 0, 0], huge = [double.MaxValue, 0, 0];
+        GeoFace[] faces =
+        [
+            Face(a, a, [1, 0, 0]),
+            Face(a, a, [0, 1, 0]),
+            Face([], huge, []),
+            Face(a, huge, [0, 0, 1]),
+        ];
+
+        Assert.Empty(IfcExporter.GetExactFaceComponents(faces, [-1, faces.Length]));
+        Assert.Collection(IfcExporter.GetExactFaceComponents(faces, [0, 1, 2]),
+            group => Assert.Equal([0], group),
+            group => Assert.Equal([1], group),
+            group => Assert.Equal([2], group));
+        Assert.Throws<OverflowException>(() => IfcExporter.GetExactFaceComponents(faces, [3]));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

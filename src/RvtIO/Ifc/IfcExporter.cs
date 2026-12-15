@@ -9671,67 +9671,82 @@ public partial class IfcExporter
     /// Splits an authored topology group by shared polygon edges at the declared IFC geometric
     /// precision.
     /// </summary>
-    private static List<List<int>> GetExactFaceComponents(IReadOnlyList<GeoFace> faces,
+    internal static List<List<int>> GetExactFaceComponents(IReadOnlyList<GeoFace> faces,
         IReadOnlyCollection<int> sourceIndices)
     {
-        static (long X, long Y, long Z) PointKey(double[] point) =>
-            IfcPrecisionKeyFeet(point);
-        static ((long X, long Y, long Z) A, (long X, long Y, long Z) B) EdgeKey(
-            (long X, long Y, long Z) first, (long X, long Y, long Z) second)
-            => first.CompareTo(second) <= 0 ? (first, second) : (second, first);
-
         var indices = sourceIndices.Distinct()
             .Where(index => (uint)index < faces.Count).Order().ToList();
-        var edgeFaces = new Dictionary<
-            ((long X, long Y, long Z) A, (long X, long Y, long Z) B), List<int>>();
-        foreach (int faceIndex in indices)
+        // Roots store the negative component size. All other entries are positions in indices.
+        var parent = new int[indices.Count];
+        Array.Fill(parent, -1);
+        int Root(int position)
         {
-            var face = faces[faceIndex];
-            IEnumerable<IReadOnlyList<double[]>> rings = face.OuterVertices is { Count: >= 3 } outer
-                ? new[] { (IReadOnlyList<double[]>)outer }
-                    .Concat(face.InnerVertices ?? Enumerable.Empty<List<double[]>>())
-                : Enumerable.Empty<IReadOnlyList<double[]>>();
-            foreach (var ring in rings)
-                for (int index = 0; index < ring.Count; index++)
-                {
-                    if (ring[index].Length < 3 || ring[(index + 1) % ring.Count].Length < 3)
-                        continue;
-                    var first = PointKey(ring[index]);
-                    var second = PointKey(ring[(index + 1) % ring.Count]);
-                    if (first == second) continue;
-                    var edge = EdgeKey(first, second);
-                    if (!edgeFaces.TryGetValue(edge, out var owners))
-                        edgeFaces[edge] = owners = [];
-                    if (!owners.Contains(faceIndex)) owners.Add(faceIndex);
-                }
+            while (parent[position] >= 0)
+            {
+                int next = parent[position];
+                if (parent[next] >= 0) parent[position] = parent[next];
+                position = parent[position];
+            }
+            return position;
         }
 
-        var adjacency = indices.ToDictionary(index => index, _ => new HashSet<int>());
-        foreach (var owners in edgeFaces.Values)
-            for (int first = 0; first < owners.Count; first++)
-                for (int second = first + 1; second < owners.Count; second++)
-                {
-                    adjacency[owners[first]].Add(owners[second]);
-                    adjacency[owners[second]].Add(owners[first]);
-                }
-
-        var result = new List<List<int>>();
-        var visited = new HashSet<int>();
-        foreach (int seed in indices)
+        // Joining each incidence to the first owner connects even a non-manifold edge
+        // without enumerating all pairs of owners.
+        var firstOwner = new Dictionary<
+            ((long X, long Y, long Z) A, (long X, long Y, long Z) B), int>(EdgeKeyComparer.Instance);
+        void AddRing(List<double[]> ring, int position)
         {
-            if (!visited.Add(seed)) continue;
-            var component = new List<int>();
-            var queue = new Queue<int>();
-            queue.Enqueue(seed);
-            while (queue.Count > 0)
+            (long X, long Y, long Z)? previous = null;
+            for (int i = 0; i < ring.Count; i++)
             {
-                int current = queue.Dequeue();
-                component.Add(current);
-                foreach (int neighbour in adjacency[current].Order())
-                    if (visited.Add(neighbour)) queue.Enqueue(neighbour);
+                var from = ring[i];
+                var to = ring[i + 1 < ring.Count ? i + 1 : 0];
+                if (from.Length < 3 || to.Length < 3)
+                {
+                    previous = null;
+                    continue;
+                }
+                var first = previous ?? IfcPrecisionKeyFeet(from);
+                var second = IfcPrecisionKeyFeet(to);
+                previous = second;
+                if (first == second) continue;
+
+                var edge = first.CompareTo(second) < 0 ? (first, second) : (second, first);
+                ref int owner = ref CollectionsMarshal.GetValueRefOrAddDefault(firstOwner, edge, out bool found);
+                if (!found)
+                {
+                    owner = position;
+                    continue;
+                }
+                int a = Root(owner), b = Root(position);
+                if (a == b) continue;
+                if (parent[a] > parent[b]) (a, b) = (b, a);
+                parent[a] += parent[b];
+                parent[b] = a;
             }
-            component.Sort();
-            result.Add(component);
+        }
+
+        for (int position = 0; position < indices.Count; position++)
+        {
+            var face = faces[indices[position]];
+            if (face.OuterVertices is not { Count: >= 3 } outer) continue;
+            AddRing(outer, position);
+            if (face.InnerVertices is { } holes)
+                foreach (var ring in holes) AddRing(ring, position);
+        }
+
+        // The first member in sorted order determines the component's place, regardless of its root.
+        var result = new List<List<int>>();
+        var groups = new List<int>?[indices.Count];
+        for (int position = 0; position < indices.Count; position++)
+        {
+            int root = Root(position);
+            if (groups[root] is not { } group)
+            {
+                groups[root] = group = new List<int>(-parent[root]);
+                result.Add(group);
+            }
+            group.Add(indices[position]);
         }
         return result;
     }
