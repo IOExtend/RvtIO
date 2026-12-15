@@ -24,8 +24,8 @@ internal static partial class GRepParserV2
     /// </summary>
     private static readonly bool MeshDisplayNodes = Environment.GetEnvironmentVariable("RVTIO_X_DISPLAYNODE") != "0";
 
-    private static List<GeometryNode>? BuildNodes(Cur c, Dictionary<uint, SurfaceRec> surfaces, HashSet<uint> bodyFaces,
-        IEnumerable<uint> inactiveBodyFaces, Dictionary<uint, List<int>> loopsByFace, Dictionary<uint, EdgeRec?> edges,
+    private static List<GeometryNode>? BuildNodes(Cur c, FastMap<uint, SurfaceRec> surfaces, HashSet<uint> bodyFaces,
+        IEnumerable<uint> inactiveBodyFaces, Dictionary<uint, List<int>> loopsByFace, FastMap<uint, EdgeRec?> edges,
         Dictionary<uint, (int Node, int Style)> nodeByFace, Dictionary<int, long> nodeOrders,
         List<(int Node, int Style, int RenderStyleId)>? displayOnlyNodes = null, List<MeshNodeMeasure>? nodeMeasures = null,
         bool measureSourceNodes = false)
