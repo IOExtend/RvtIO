@@ -443,9 +443,9 @@ internal static partial class ElementBuilder
         double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
         double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
         bool found = false;
-        foreach (var face in geometry.Faces)
+        foreach (var face in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(geometry.Faces))
         {
-            foreach (var vertex in face.OuterVertices ?? Enumerable.Empty<double[]>())
+            foreach (var vertex in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(face.OuterVertices))
             {
                 if (vertex.Length < 3 || !double.IsFinite(vertex[0])
                     || !double.IsFinite(vertex[1]) || !double.IsFinite(vertex[2])) continue;
@@ -1676,7 +1676,7 @@ internal static partial class ElementBuilder
             {
                 elem.References = rec.References.Select(r => (int)r).ToList();
                 var refStrings = new Dictionary<string, List<string>>();
-                foreach (var refId in rec.References)
+                foreach (var refId in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rec.References))
                 {
                     if (refId == elemId) continue;
                     if (!state.ElemTable.ContainsKey(refId)) continue;
@@ -7845,8 +7845,8 @@ internal static partial class ElementBuilder
     private static int DominantCreatedPhase(List<Element> elements)
     {
         var phaseVotes = new Dictionary<int, int>();
-        foreach (var e in elements)
-            foreach (var p in e.Parameters)
+        foreach (var e in CollectionsMarshal.AsSpan(elements))
+            foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
                 if (p.Id == -1012100 && p.Value is int ph && ph > 0)
                 { phaseVotes.TryGetValue(ph, out int n); phaseVotes[ph] = n + 1; break; }
         int domPhase = -1, domN = 0;
@@ -8552,7 +8552,7 @@ internal static partial class ElementBuilder
 
     private static Parameter? FindParameterById(List<Parameter> parameters, int id)
     {
-        foreach (var parameter in parameters)
+        foreach (var parameter in CollectionsMarshal.AsSpan(parameters))
             if (parameter.Id == id) return parameter;
         return null;
     }
@@ -9887,7 +9887,7 @@ internal static partial class ElementBuilder
     private static void AddPropagatedBipDoubles(Element elem, uint elemId, ParsingState state, HashSet<int> existing)
     {
         if (!state.Records.TryGetValue(elemId, out var rec) || rec.References.Count == 0) return;
-        foreach (var refId in rec.References)
+        foreach (var refId in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rec.References))
         {
             if (refId == elemId) continue;
             if (!state.ElemBipDoubles.TryGetValue(refId, out var refBipDbls)) continue;

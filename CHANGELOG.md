@@ -16,6 +16,13 @@ API between minor releases.
   changed by hand keeps its text. A missing GUID, another data type, two parameters under one GUID, a name clash and a
   GUID kept anywhere else are refused. See [shared parameter swap](docs/shared-parameter-swap.md). This was run
   on the Revit 2022 sample projects, not opened in Revit.
+- More types of a family with loaded families placed in it can now be computed. A loaded family may hold revolutions, sweeps,
+  visibility and material parameters. A plane or a line of an instance that the host holds (an alignment or a dimension to it) is
+  placed for each type where the solve of the loaded family puts it, using the numbers the symbol gives its geometry tags; a line
+  of a sketch whose plane is across the direction and cannot move stays where it is. The plane or line stays held as saved, and
+  the type is refused, where the loaded family is not computed for the instance or does not put it where the host holds it at the
+  saved type. A face of an instance takes the material of the parameter the host gives it in every type, and none where a type
+  gives no material, not the material of the saved type. This was not run against Revit.
 - The types of a family with a sweep of a circle whose end faces the file cuts coarser than its sides, or stores looking
   different ways (one into the solid, one out of it), can now be computed. The direction of each end face is read by itself from the
   faces of the saved type, and every type keeps it. Coarser end faces are compared with the file at their own cut, where the rows of
@@ -388,6 +395,10 @@ API between minor releases.
 - The number reads in the parser's hottest loops go through an inlined helper instead of `BitConverter`, which the Mono
   AOT compiler of a browser (WebAssembly) build does not inline. What is read is unchanged, and CoreCLR inlined those
   calls already.
+- The string scan tests the four bytes at every offset against a bitmap of the known element IDs instead of asking a hash
+  set; the few IDs far above the others are kept in a small hash set behind a filter on their top 16 bits. The GUID
+  prefixes of a record chunk are rejected by their low 16 bits before the hash lookup. Both are exact filters in front of
+  the same lookups, so what is read is unchanged.
 - A file with several partition streams has each stream read and inflated once. The census that finds the current copy
   of an element several streams hold was a walk of its own over every stream before the streams were cut; it is now
   taken from the cut streams, and the copies that are not current are removed after it. The chunks, records and routes
@@ -420,6 +431,10 @@ API between minor releases.
 - The geometry and parameter decoders catch their stops in small methods. In a browser (WebAssembly) AOT build, Mono
   runs the rest of a method that caught an exception in its interpreter, and these catches were inside large loops. What
   is read is unchanged.
+- The hottest loops of the decoders and of the mesh and bounds code go over the span of a list (or by index) instead of
+  `foreach`. That compiles to a `try`/`finally` that disposes the enumerator, and a browser (WebAssembly) AOT build
+  compiles a method with such a clause without inlining it. A loop over a dictionary or a queue that cannot go that way
+  is in a small method of its own. What is read is unchanged, and CoreCLR is not affected.
 
 ### Fixed
 
@@ -439,6 +454,12 @@ API between minor releases.
 - A family file in which an extrusion, a blend, a sweep or a nested instance has a cut of its own is no longer reported as
   incomplete (`void` in `MeshSet.FamilyGaps`): the recorded faces of these include the cut, as compared with Revit 2022. Its
   types that differ in nothing that shapes it can now take the stored shape.
+- A family file with a combination whose solid forms are all off at the Fine detail level is no longer reported as
+  incomplete (`visibility` in `MeshSet.FamilyGaps`): Revit shows nothing of such a combination in any type, as compared
+  with families exported from Revit 2022. Its forms no longer keep the family's types from being computed.
+- A family type that moves a plane to which the centre of an arc of a revolution is aligned is now computed where the sketch
+  holds neither end of the arc at an angle and the planes it reaches are placed without it: the arc goes with the plane in
+  the shape it is drawn, as compared with a family exported from Revit 2022. Such a type was refused (`inconsistent`).
 - Stop drawing faces of an earlier state of a solid, which a file keeps beside the current ones, also where an instance
   places them. Where a filled current face has the outline of an earlier one, the current one takes its place.
 - Draw all the parts of a curved face whose trim loop touches itself at points: only one of them was drawn. Most corners

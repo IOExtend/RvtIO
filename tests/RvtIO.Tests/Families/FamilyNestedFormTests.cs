@@ -1,0 +1,467 @@
+using RvtIO.BuiltIns;
+using RvtIO.Families;
+using RvtIO.Meshes;
+using RvtIO.Model;
+using Xunit;
+
+namespace RvtIO.Tests.Families;
+
+// A family loaded into another whose form is a revolution or a sweep, or is shown and given a material by parameters of the
+// host: the instance is computed for what each type of the host gives it.
+public class FamilyNestedFormTests
+{
+    // NestedConcrete is what the loaded family's document calls its own copy of Concrete.
+    private const int Instance = 80, SymbolId = 81, Form = 90, Concrete = 30, Steel = 31, NestedConcrete = 77;
+    private const long Width = 100, Height = 101, Radius = 110, Shows = 111, Finish = 112;
+    private const long RadiusOfInstance = 555, ShowsOfInstance = 556, FinishOfInstance = 557;
+    private static readonly double[] Origin = [1.5, 0.25, 2];
+    private static readonly double[][] Identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
+    [Fact]
+    public void ALoadedRevolutionIsComputedForTheRadiusTheHostGives()
+    {
+        var document = Host(Cylinder(), Type(radius: 1), Type(radius: 2));
+
+        for (int type = 0; type < 2; type++)
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, type);
+
+            Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
+            Assert.Equal(type + 1, Reach(Meshes(computed)), 9);
+        }
+    }
+
+    [Fact]
+    public void ALoadedFormIsHiddenWhereTheHostSaysSo()
+    {
+        var document = Host(Cylinder(visibility: true), Type(radius: 1), Type(radius: 2, shows: 0), Type(radius: 2));
+
+        var hidden = ElementMeshes.ComputeFamilyType(document, 1);
+        var shown = ElementMeshes.ComputeFamilyType(document, 2);
+
+        Assert.True(hidden.Refusal == null, hidden.Refusal?.Detail);
+        Assert.Empty(Meshes(hidden));
+        Assert.True(shown.Refusal == null, shown.Refusal?.Detail);
+        Assert.Equal(2, Reach(Meshes(shown)), 9);
+    }
+
+    [Fact]
+    public void ALoadedFormTakesTheMaterialTheHostGives()
+    {
+        var document = Host(Cylinder(material: true), Type(radius: 1), Type(radius: 1, finish: Steel));
+
+        var saved = ElementMeshes.ComputeFamilyType(document, 0);
+        var other = ElementMeshes.ComputeFamilyType(document, 1);
+
+        Assert.True(saved.Refusal == null, saved.Refusal?.Detail);
+        Assert.Equal(Concrete, Assert.Single(Meshes(saved)).MaterialId);
+        Assert.True(other.Refusal == null, other.Refusal?.Detail);
+        Assert.Equal(Steel, Assert.Single(Meshes(other)).MaterialId);
+    }
+
+    // The face of an instance holds the material its symbol gives it apart from its own. The material of each type takes its
+    // place, and a type that gives no material leaves none, not the material of the saved type.
+    [Fact]
+    public void ALoadedFormWhoseFacesHoldTheMaterialOfTheirSymbolTakesTheOneTheHostGives()
+    {
+        var document = OfSymbol(Host(Cylinder(material: true), Type(radius: 1), Type(radius: 1, finish: Steel), Type(radius: 1, finish: -1)));
+
+        foreach (var (type, material) in new[] { (0, Concrete), (1, Steel), (2, 0) })
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, type);
+
+            Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
+            Assert.Equal(material, Assert.Single(Meshes(computed)).MaterialId);
+        }
+    }
+
+    // The material of a parameter the host does not give names an element of the loaded family's document, not of the host:
+    // the faces keep the material the file stores for them.
+    [Fact]
+    public void ALoadedFormKeepsTheStoredMaterialThatTheHostDoesNotGive()
+    {
+        var document = Host(Cylinder(material: true), own: NestedConcrete, Type(radius: 1), Type(radius: 2));
+
+        for (int type = 0; type < 2; type++)
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, type);
+
+            Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
+            Assert.Equal(Concrete, Assert.Single(Meshes(computed)).MaterialId);
+        }
+    }
+
+    [Fact]
+    public void ALoadedSweepIsComputedForTheWidthTheHostGives()
+    {
+        var document = Host(Sweep(), Type(radius: 2), Type(radius: 3));
+
+        var saved = ElementMeshes.ComputeFamilyType(document, 0);
+        var other = ElementMeshes.ComputeFamilyType(document, 1);
+
+        Assert.True(saved.Refusal == null, saved.Refusal?.Detail);
+        Assert.True(other.Refusal == null, other.Refusal?.Detail);
+        Assert.Equal(0.5, Reach(Meshes(other)) - Reach(Meshes(saved)), 9);
+    }
+
+    // The host aligns its right side to a reference plane of the instance, which the loaded family places by the width the
+    // host gives it: the instance stands where each type puts that plane against the side.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHeldPlaneThatTheLoadedFamilyPlacesStandsWhereEachTypePutsIt(bool turned)
+    {
+        var document = AlignedHost(turned, numbered: true, Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
+
+        foreach (var (type, side, wide) in new[] { (0, 1.5, 3.0), (1, 1.5, 5.0), (2, 2.5, 3.0) })
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, type);
+
+            Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
+            var along = Meshes(computed).SelectMany(mesh => mesh.Positions.Where((_, index) => index % 3 == 0)).ToList();
+            // A half turn lays the plane, at the right of its symbol, on the left of the instance, so the instance is beyond the side.
+            Assert.Equal(turned ? side : side - wide, along.Min(), 9);
+            Assert.Equal(turned ? side + wide : side, along.Max(), 9);
+        }
+    }
+
+    // Without the number that tells which element of the loaded family the plane of the symbol is, for a type whose loaded
+    // family is not computed, or where the loaded family solved for the saved type does not put the plane where the symbol has
+    // it, the plane stays held as saved.
+    [Theory]
+    [InlineData(false, 3.0, 5.0)]
+    [InlineData(true, 3.0, 0.0)]
+    [InlineData(true, 4.0, 5.0)]
+    public void AHeldPlaneThatCannotBePlacedForATypeRefusesIt(bool numbered, double saved, double width)
+    {
+        var document = AlignedHost(turned: false, numbered, Type(radius: saved), Type(radius: width));
+
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
+        Assert.Equal($"plane 2 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
+    }
+
+    // An instance that is not computed from its loaded family keeps the hold, even where that family could be solved: here the
+    // saved type hides an instance whose stored faces are not those the loaded family gives.
+    [Fact]
+    public void AHeldPlaneOfAnInstanceThatIsNotComputedRefusesTheType()
+    {
+        var document = AlignedHost(turned: false, numbered: true, hidden: true, asLine: false, sketch: null, centred: false,
+            Type(radius: 3, shows: 0), Type(radius: 5, shows: 0));
+
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
+        Assert.Equal($"plane 2 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
+    }
+
+    // A number that the history of the symbol gives for a curve does not say which reference plane a plane of the symbol is.
+    [Fact]
+    public void TheNumberOfACurveIsNotTakenForAPlane()
+    {
+        var document = AlignedHost(turned: false, numbered: true, hidden: false, asLine: true, sketch: null, centred: false,
+            Type(radius: 3), Type(radius: 5));
+
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
+        Assert.Equal($"plane 2 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
+    }
+
+    // The line of the symbol is a line of a sketch of the loaded family whose plane is across the axis and follows nothing:
+    // nothing moves it along the axis, so the instance stays as far from the side of the host in every type.
+    [Fact]
+    public void AHeldLineOfASketchThatStaysAcrossTheAxisIsWhereItWasInEveryType()
+    {
+        var document = AlignedHost(turned: false, numbered: true, hidden: false, asLine: false, new FamilySketchPlane([1, 0, 0], null),
+            centred: false, Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
+
+        // The line stands half a foot from the origin of the loaded family, so the origin stays half a foot short of the side.
+        foreach (var (type, least, most) in new[] { (0, -0.5, 2.5), (1, -1.5, 3.5), (2, 0.5, 3.5) })
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, type);
+
+            Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
+            var along = Meshes(computed).SelectMany(mesh => mesh.Positions.Where((_, index) => index % 3 == 0)).ToList();
+            Assert.Equal(least, along.Min(), 9);
+            Assert.Equal(most, along.Max(), 9);
+        }
+    }
+
+    // A sketch whose plane follows one that the parameters move, or that is not across the axis, does not say where the line is,
+    // even where the plane it follows is a centre plane, which stays only where nothing moves it.
+    [Theory]
+    [InlineData(1, true, false)]
+    [InlineData(2, false, false)]
+    [InlineData(1, true, true)]
+    public void AHeldLineOfASketchThatCanMoveItRefusesTheType(int axis, bool follows, bool centred)
+    {
+        double[] normal = axis == 1 ? [1, 0, 0] : [0, 0, 1];
+        var document = AlignedHost(turned: false, numbered: true, hidden: false, asLine: false,
+            new FamilySketchPlane(normal, follows ? new FamilyReference(3, -1, -1) : null), centred, Type(radius: 3), Type(radius: 5));
+
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
+        Assert.Equal($"line 2 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
+    }
+
+    // The door leaf, as a loaded family in itself, placed in the door leaf with its right side aligned to the plane of its symbol
+    // that is its own right side; the file stores the first type, in which the leaf loaded is as wide as the host.
+    internal static RvtDocument AlignedHost(bool turned, bool numbered, params RvtFamilyType[] types) =>
+        AlignedHost(turned, numbered, hidden: false, asLine: false, sketch: null, centred: false, types);
+
+    /// <summary>As <see cref="AlignedHost(bool, bool, RvtFamilyType[])"/>; with <paramref name="hidden"/>, a parameter of the
+    /// host shows the instance, and the file stores it with faces away from those of its loaded family. With
+    /// <paramref name="asLine"/> the symbol has the number of its plane as that of a curve. With <paramref name="sketch"/> the
+    /// symbol has in place of the plane a line half a foot from its origin, a line of a sketch of the loaded family on that
+    /// plane, and the instance stands where that line is on the side of the host. With <paramref name="centred"/> the right side
+    /// of the loaded family, which its width moves, is a centre plane.</summary>
+    private static RvtDocument AlignedHost(bool turned, bool numbered, bool hidden, bool asLine, FamilySketchPlane? sketch,
+        bool centred, params RvtFamilyType[] types)
+    {
+        const int Plane = 2, Numbered = 7, Right = 3, Line = 9001, Sketch = 9002;
+        var leaf = SyntheticFamily.Leaf();
+        var loaded = leaf with
+        {
+            Extrusions = [leaf.Extrusions[0] with { Id = Form }],
+            Dimensions = [.. leaf.Dimensions.Select(dimension => dimension with
+            {
+                References = [.. dimension.References.Select(reference => reference.ElementId == SyntheticFamily.Extrusion
+                    ? reference with { ElementId = Form } : reference)],
+            })],
+            Referrers = [.. leaf.Referrers.Select(referrer => referrer.RecordId == SyntheticFamily.Extrusion
+                ? referrer with { RecordId = Form } : referrer)],
+            Numbered = new Dictionary<long, int> { [Numbered] = sketch == null ? Right : Line },
+        };
+        if (centred)
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes.Select(plane => plane.ElementId == Right ? plane with { ReferenceName = 1 } : plane)],
+            };
+        if (sketch != null)
+            loaded = loaded with
+            {
+                Lines = [.. loaded.Lines, new FamilySketchLine(Line, Sketch, true, [0.5, 0, 0], [0.5, 1, 0])],
+                SketchPlanes = new Dictionary<int, FamilySketchPlane> { [Sketch] = sketch },
+            };
+        double[][] basis = turned ? [[-1, 0, 0], [0, -1, 0], [0, 0, 1]] : Identity;
+        double[] origin = [sketch != null ? 1 : turned ? 3 : 0, 0, 2];
+        var byNumber = new Dictionary<int, long> { [Plane] = Numbered };
+        var none = new Dictionary<int, long>();
+        var symbol = new FamilySymbolRecord(SymbolId, 999, [], sketch == null
+            ? new Dictionary<int, FamilyLocalPlane> { [Plane] = new([1.5, 0, 0], [1, 0, 0]) }
+            : new Dictionary<int, FamilyLocalPlane>())
+        {
+            Lines = sketch == null
+                ? new Dictionary<int, FamilyLocalLine>()
+                : new Dictionary<int, FamilyLocalLine> { [Plane] = new([0.5, 0, 0], [0, 1, 0]) },
+            PlaneNumbers = numbered && !asLine && sketch == null ? byNumber : none,
+            LineNumbers = asLine || sketch != null ? byNumber : none,
+        };
+        var host = leaf with
+        {
+            Instances = [new FamilyInstanceRecord(Instance, SymbolId, SymbolId, origin, basis, -1, Shown: true)],
+            Symbols = [symbol],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(62, 0, (Right, 0, -1), (Instance, Plane, -1))],
+            Associations =
+            [
+                .. leaf.Associations, new(Instance, RadiusOfInstance, Radius),
+                .. hidden ? [new FamilyAssociation(Instance, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows)] : Array.Empty<FamilyAssociation>(),
+            ],
+        };
+        var (model, refusal) = FamilyModelBuilder.Build(loaded);
+        Assert.Null(refusal);
+        var (hostModel, hostRefusal) = FamilyModelBuilder.Build(leaf);
+        Assert.Null(hostRefusal);
+        var faces = FamilyExtrusionBuilder.Faces(Assert.Single(model!.Extrusions),
+            [.. model.Variables.Select(variable => variable.Stored)], _ => 0);
+        var placed = faces.ConvertAll(face =>
+        {
+            double[] Moved(double[] point) => [.. Enumerable.Range(0, 3).Select(row =>
+                origin[row] + (hidden && row == 1 ? 1 : 0) + Enumerable.Range(0, 3).Sum(column => point[column] * basis[column][row]))];
+            double[] normal = [.. Enumerable.Range(0, 3).Select(row =>
+                Enumerable.Range(0, 3).Sum(column => face.Normal[column] * basis[column][row]))];
+            var outer = face.OuterVertices!.Select(Moved).ToList();
+            return new GeoFace(outer[0], normal) { OuterVertices = outer };
+        });
+
+        var info = new RevitFileInfo { FamilyOwnerId = 1, IsStandaloneFamily = true };
+        foreach (var (id, held) in new[]
+                 {
+                     (SyntheticFamily.Extrusion, FamilyExtrusionBuilder.Faces(Assert.Single(hostModel!.Extrusions),
+                         [.. hostModel.Variables.Select(variable => variable.Stored)], _ => 0)),
+                     (Instance, placed), (Form, faces),
+                 })
+        {
+            var geometry = new GeometryData();
+            geometry.Faces.AddRange(held);
+            info.Elements.Add(new Element { Id = id, UniqueId = "x" + id, Geometry = geometry });
+        }
+        var rows = new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Width] = new(Width, StorageType.Double, null, false, new(3)),
+            [Height] = new(Height, StorageType.Double, null, false, new(2)),
+        };
+        var nested = new NestedFamilyData(
+            new LoadedFamily(999, 1, 5, new Dictionary<long, long> { [RadiusOfInstance] = Width }),
+            new FamilyData
+            {
+                Elements = [new(Form, "ExtrusionElem", true, true, false, true, false)],
+                Types = new(0, [new("loaded", [Number(Width, 3), Number(Height, 2)])]),
+                Records = loaded,
+            },
+            new FamilyFormulas(null!, null!, rows, []));
+        info.Family = new FamilyData
+        {
+            Elements =
+            [
+                new(SyntheticFamily.Extrusion, "ExtrusionElem", true, true, false, true, false),
+                new(Instance, "FamilyInstance", true, true, false, true, hidden),
+            ],
+            Types = new(0, types), Records = host, Nested = [nested],
+        };
+        return RvtDocument.FromInfo(info);
+    }
+
+    // The loaded family's document and the instance store the curved faces as the file cuts them, not as they are built.
+    private static List<GeoFace> FileFaces(FamilyModel model, int style)
+    {
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var faces = FamilyRevolutionBuilder.Faces(Assert.Single(model.Revolutions), positions, _ => 0,
+            2 * FamilyRevolutionBuilder.Facets);
+        foreach (var face in faces) face.RenderStyleId = style;
+        return faces;
+    }
+
+    private static GeoFace Placed(GeoFace face)
+    {
+        List<double[]> Moved(List<double[]> ring) => [.. ring.Select(point => point.Zip(Origin, (p, o) => p + o).ToArray())];
+        var outer = Moved(face.OuterVertices!);
+        return new GeoFace(outer[0], face.Normal)
+        {
+            OuterVertices = outer,
+            InnerVertices = face.InnerVertices?.Select(Moved).ToList(),
+            RenderStyleId = face.RenderStyleId,
+        };
+    }
+
+    /// <summary>The cylinder of radius 1 and height 2 as a loaded family of one type, shown and given its material by parameters
+    /// when asked.</summary>
+    internal static FamilyRecords Cylinder(bool visibility = false, bool material = false)
+    {
+        var records = SyntheticRevolution.Cylinder();
+        var associations = new List<FamilyAssociation>(records.Associations);
+        if (visibility) associations.Add(new(Form, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows));
+        if (material) associations.Add(new(Form, (long)BuiltInParameter.MATERIAL_ID_PARAM, Finish));
+        return records with { Revolutions = [records.Revolutions![0] with { Id = Form }], Associations = [.. associations] };
+    }
+
+    /// <summary>The sweep of a rounded profile along a path in the shape of the letter pi, 2 wide and 2 high, as a loaded family.</summary>
+    internal static FamilyRecords Sweep()
+    {
+        var records = SyntheticSweep.Pi();
+        return records with { Sweeps = [records.Sweeps![0] with { Id = Form }] };
+    }
+
+    private static Parameter Number(long id, double value) => new() { Id = (int)id, StorageType = StorageType.Double, Value = value };
+
+    private static Parameter Whole(long id, int value) => new() { Id = (int)id, StorageType = StorageType.Integer, Value = value };
+
+    private static Parameter Key(long id, int value) => new() { Id = (int)id, StorageType = StorageType.ElementId, Value = value };
+
+    internal static RvtFamilyType Type(double radius, int shows = 1, int finish = Concrete, double width = 3) =>
+        new($"{radius} {shows} {finish} {width}",
+            [Number(Width, width), Number(Height, 2), Number(Radius, radius), Whole(Shows, shows), Key(Finish, finish)]);
+
+    /// <summary>The door leaf with an instance of the loaded family at <see cref="Origin"/>, whose radius (the width of a sweep),
+    /// visibility and material its parameters give; the file stores the first type.</summary>
+    internal static RvtDocument Host(FamilyRecords loaded, params RvtFamilyType[] types) => Host(loaded, own: null, types);
+
+    /// <summary>As <see cref="Host(FamilyRecords, RvtFamilyType[])"/>, or, with <paramref name="own"/>, with the material the
+    /// loaded family's own type gives, which the host does not.</summary>
+    private static RvtDocument Host(FamilyRecords loaded, int? own, params RvtFamilyType[] types)
+    {
+        var (nestedModel, refusal) = FamilyModelBuilder.Build(loaded);
+        Assert.Null(refusal);
+        var leaf = SyntheticFamily.Leaf();
+        var host = leaf with
+        {
+            Instances = [new FamilyInstanceRecord(Instance, SymbolId, SymbolId, Origin, Identity, -1, Shown: true)],
+            Symbols = [new FamilySymbolRecord(SymbolId, 999, [], new Dictionary<int, FamilyLocalPlane>())],
+            Associations =
+            [
+                .. leaf.Associations, new(Instance, RadiusOfInstance, Radius), new(Instance, ShowsOfInstance, Shows),
+                .. own == null ? [new FamilyAssociation(Instance, FinishOfInstance, Finish)] : Array.Empty<FamilyAssociation>(),
+            ],
+        };
+        var (model, hostRefusal) = FamilyModelBuilder.Build(host);
+        Assert.Null(hostRefusal);
+        var positions = model!.Variables.Select(variable => variable.Stored).ToArray();
+        var extrusion = Assert.Single(model.Extrusions);
+        bool painted = loaded.Associations.Any(association => association.FamilyParameterId == Finish);
+        bool swept = nestedModel!.Sweeps.Count > 0;
+        int finish = own ?? Concrete;
+        List<GeoFace> Stored(int style) => swept
+            ? FamilySweepBuilder.Faces(nestedModel.Sweeps[0], [.. nestedModel.Variables.Select(variable => variable.Stored)], 0)
+            : FileFaces(nestedModel, painted ? style : 0);
+        var faces = Stored(finish);
+        // The loaded family's own parameters 100, 101 and 105: the radius and the height of the cylinder, or the width, height
+        // and depth of the sweep.
+        const long Depth = 105;
+        double first = swept ? 2 : 1;
+
+        var info = new RevitFileInfo { FamilyOwnerId = 1, IsStandaloneFamily = true };
+        info.Elements.Add(new Element { Id = Concrete, Name = "Concrete", CategoryId = (int)BuiltInCategory.OST_Materials });
+        info.Elements.Add(new Element { Id = Steel, Name = "Steel", CategoryId = (int)BuiltInCategory.OST_Materials });
+        foreach (var (id, held) in new[]
+                 {
+                     (extrusion.ElementId, FamilyExtrusionBuilder.Faces(extrusion, positions, _ => 0)),
+                     (Instance, Stored(Concrete).ConvertAll(Placed)), (Form, faces),
+                 })
+        {
+            var geometry = new GeometryData();
+            geometry.Faces.AddRange(held);
+            info.Elements.Add(new Element { Id = id, UniqueId = "x" + id, Geometry = geometry });
+        }
+        var rows = new Dictionary<long, FamilyFormulas.Row>
+        {
+            [Width] = new(Width, StorageType.Double, null, false, new(first)),
+            [Height] = new(Height, StorageType.Double, null, false, new(2)),
+            [Depth] = new(Depth, StorageType.Double, null, false, new(0.2)),
+            [Shows] = new(Shows, StorageType.Integer, null, false, new(1)),
+            [Finish] = new(Finish, StorageType.ElementId, null, false, new(finish)),
+        };
+        var nested = new NestedFamilyData(
+            new LoadedFamily(999, 1, 5, new Dictionary<long, long>
+            {
+                [RadiusOfInstance] = Width, [ShowsOfInstance] = Shows, [FinishOfInstance] = Finish,
+            }),
+            new FamilyData
+            {
+                Elements = [new(Form, swept ? "SweepElem" : "RevolutionElem", true, true, false, true, false)],
+                Types = new(0, [new("loaded",
+                    [Number(Width, first), Number(Height, 2), Number(Depth, 0.2), Whole(Shows, 1), Key(Finish, finish)])]),
+                Records = loaded,
+            },
+            new FamilyFormulas(null!, null!, rows, []));
+        info.Family = new FamilyData
+        {
+            Elements =
+            [
+                new(extrusion.ElementId, "ExtrusionElem", true, true, false, true, false),
+                new(Instance, "FamilyInstance", true, true, false, true, false),
+            ],
+            Types = new(0, types), Records = host, Nested = [nested],
+        };
+        return RvtDocument.FromInfo(info);
+    }
+
+    /// <summary>The document with the materials of the faces of the instance held as those of their symbol.</summary>
+    internal static RvtDocument OfSymbol(RvtDocument document)
+    {
+        foreach (var face in document.GetElement(Instance)!.Geometry!.Faces)
+            (face.RenderStyleId, face.NestedRenderStyleId) = (null, face.RenderStyleId);
+        return document;
+    }
+
+    private static IReadOnlyList<TriangleMesh> Meshes(RvtFamilyTypeMeshes computed) =>
+        Assert.Single(computed.Elements!, element => element.ElementId == Instance).Meshes;
+
+    /// <summary>How far the meshes reach from the axis of the instance along X.</summary>
+    private static double Reach(IReadOnlyList<TriangleMesh> meshes) =>
+        meshes.SelectMany(mesh => mesh.Positions.Where((_, index) => index % 3 == 0)).Max() - Origin[0];
+}

@@ -261,7 +261,16 @@ internal sealed record FamilyStay(IReadOnlyList<int> Variables, int ElementId);
 /// loaded profile family whose formulas the host could change (they are not calculated): its <c>Inputs</c> are the parameters
 /// of the host that drive it. <c>ElementId</c> is the instance or the sweep.
 /// </summary>
-internal sealed record FamilyHeldPlane(int ElementId, IReadOnlyList<long> Inputs, string Detail);
+internal sealed record FamilyHeldPlane(int ElementId, IReadOnlyList<long> Inputs, string Detail)
+{
+    /// <summary>For an instance, the coordinates of what its symbol has that are held, each by a relation of the model; where
+    /// the loaded family places them, they are calculated for each type instead (<c>FamilyHeldPlaces</c>).</summary>
+    public IReadOnlyList<FamilyHeldOffset> Offsets { get; init; } = [];
+}
+
+/// <summary>The coordinate along <c>Axis</c> of what a symbol has at the geometry tag <c>Tag</c>, held <c>Offset</c> from the
+/// point the instance stands at by the relation <c>Equation</c> of the model.</summary>
+internal sealed record FamilyHeldOffset(int Tag, int Axis, double Offset, int Equation);
 
 /// <summary>
 /// The formulas of a loaded profile family that give lengths of the profile of the sweep <c>SweepId</c> from what the host
@@ -303,6 +312,10 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     /// <summary>The planes, faces and lines of instances, and the profiles of sweeps, that stand where the saved type has them
     /// (see <see cref="FamilyHeldPlane"/>).</summary>
     public IReadOnlyList<FamilyHeldPlane> HeldPlanes { get; init; } = [];
+
+    /// <summary>The variable of each reference plane and straight line that the relations place, by element and the axis it is
+    /// a coordinate along.</summary>
+    public IReadOnlyDictionary<(int ElementId, int Axis), int> Places { get; init; } = new Dictionary<(int, int), int>();
 
     /// <summary>The loaded profile families whose formulas give lengths of a profile (see <see cref="FamilyProfileFormulas"/>).</summary>
     public IReadOnlyList<FamilyProfileFormulas> ProfileFormulas { get; init; } = [];
