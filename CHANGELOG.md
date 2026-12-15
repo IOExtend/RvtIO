@@ -20,6 +20,9 @@ API between minor releases.
   integers directly. A face orders its rings, and picks the larger outer cycle, with a loop and a stable insertion sort
   instead of LINQ, and a ring of up to 64 points tests its sides for a repeat pairwise instead of through a set. The maps
   enumerate in the order a `Dictionary` does and the sort keeps equal areas in ring order, so what is read is unchanged.
+- The search of a block for a view's crop box jumps with a vectorized search to the next byte that can be the top byte
+  of a unit basis row, checks the top bytes of the first row before it reads any double, and takes the square root of a
+  row only when its squared length is near 1. The boxes found are unchanged.
 
 ## [0.9.0] - 2026-12-15
 
