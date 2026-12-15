@@ -914,14 +914,14 @@ internal static class BlockParser
         for (int i = lastStart; i >= start; i -= 2)
         {
             // Quick pre-check: first double of Col0 should be a reasonable rotation value [-1..1]
-            double r00 = BitConverter.ToDouble(d, i);
+            double r00 = LittleEndianBytes.F64(d, i);
             if (double.IsNaN(r00) || Math.Abs(r00) > 1.01) continue;
 
             trf[0] = r00;
             bool valid = true;
             for (int k = 1; k < 12; k++)
             {
-                trf[k] = BitConverter.ToDouble(d, i + k * 8);
+                trf[k] = LittleEndianBytes.F64(d, i + k * 8);
                 if (double.IsNaN(trf[k])) { valid = false; break; }
             }
             if (!valid) continue;
@@ -952,13 +952,13 @@ internal static class BlockParser
             // Check Layout B first: see if doubles 12-15 are [0, 0, 0, 1]
             if (i + 128 + 4 <= end)
             {
-                double r30 = BitConverter.ToDouble(d, i + 96);
-                double r31 = BitConverter.ToDouble(d, i + 104);
-                double r32 = BitConverter.ToDouble(d, i + 112);
-                double r33 = BitConverter.ToDouble(d, i + 120);
+                double r30 = LittleEndianBytes.F64(d, i + 96);
+                double r31 = LittleEndianBytes.F64(d, i + 104);
+                double r32 = LittleEndianBytes.F64(d, i + 112);
+                double r33 = LittleEndianBytes.F64(d, i + 120);
                 if (Math.Abs(r30) < 1e-10 && Math.Abs(r31) < 1e-10 && Math.Abs(r32) < 1e-10 && Math.Abs(r33 - 1.0) < 1e-10)
                 {
-                    int sid = BitConverter.ToInt32(d, i + 128);
+                    int sid = LittleEndianBytes.I32(d, i + 128);
                     if (sid > 0)
                     {
                         symbolId = sid;
@@ -969,7 +969,7 @@ internal static class BlockParser
 
             if (symbolId <= 0 && i + TRF_BYTES + 4 <= end)
             {
-                int sid = BitConverter.ToInt32(d, i + TRF_BYTES);
+                int sid = LittleEndianBytes.I32(d, i + TRF_BYTES);
                 if (sid > 0)
                     symbolId = sid;
             }
@@ -2404,17 +2404,17 @@ internal static class BlockParser
             int bad = 6;
             while (bad >= 0 && d[i + 144 + bad] <= 1) bad--;
             if (bad >= 0) { i += bad; continue; }
-            double ox = BitConverter.ToDouble(d, i), oy = BitConverter.ToDouble(d, i + 8),
-                oz = BitConverter.ToDouble(d, i + 16);
+            double ox = LittleEndianBytes.F64(d, i), oy = LittleEndianBytes.F64(d, i + 8),
+                oz = LittleEndianBytes.F64(d, i + 16);
             if (!double.IsFinite(ox) || !double.IsFinite(oy) || !double.IsFinite(oz)
                 || Math.Abs(ox) > 1e6 || Math.Abs(oy) > 1e6 || Math.Abs(oz) > 1e6) continue;
-            double r0x = BitConverter.ToDouble(d, i + 24), r0y = BitConverter.ToDouble(d, i + 32),
-                r0z = BitConverter.ToDouble(d, i + 40);
+            double r0x = LittleEndianBytes.F64(d, i + 24), r0y = LittleEndianBytes.F64(d, i + 32),
+                r0z = LittleEndianBytes.F64(d, i + 40);
             if (!Unit(r0x, r0y, r0z)) continue;
-            double r1x = BitConverter.ToDouble(d, i + 48), r1y = BitConverter.ToDouble(d, i + 56),
-                r1z = BitConverter.ToDouble(d, i + 64);
-            double r2x = BitConverter.ToDouble(d, i + 72), r2y = BitConverter.ToDouble(d, i + 80),
-                r2z = BitConverter.ToDouble(d, i + 88);
+            double r1x = LittleEndianBytes.F64(d, i + 48), r1y = LittleEndianBytes.F64(d, i + 56),
+                r1z = LittleEndianBytes.F64(d, i + 64);
+            double r2x = LittleEndianBytes.F64(d, i + 72), r2y = LittleEndianBytes.F64(d, i + 80),
+                r2z = LittleEndianBytes.F64(d, i + 88);
             if (!Unit(r1x, r1y, r1z) || !Unit(r2x, r2y, r2z)) continue;
             if (Math.Abs(r0x * r1x + r0y * r1y + r0z * r1z) > 0.02
                 || Math.Abs(r0x * r2x + r0y * r2y + r0z * r2z) > 0.02
@@ -2423,7 +2423,7 @@ internal static class BlockParser
             bool sane = true;
             for (int k = 0; k < 6; k++)
             {
-                double v = BitConverter.ToDouble(d, i + 96 + k * 8);
+                double v = LittleEndianBytes.F64(d, i + 96 + k * 8);
                 if (!double.IsFinite(v) || Math.Abs(v) > 10001) { sane = false; break; }
                 offsets[k] = v;
             }
@@ -2434,7 +2434,7 @@ internal static class BlockParser
             // and a double): all 24 viewers of the sample file carry it exactly there. The join below keeps it
             // only when it names a real view, so a wrong offset degrades to no crop.
             if (i + 217 > end) continue;
-            int rawViewId = BitConverter.ToInt32(d, i + 213);
+            int rawViewId = LittleEndianBytes.I32(d, i + 213);
             if (rawViewId <= 0 || rawViewId > 50_000_000) continue;
             crops[eid] = (
                 [ox, oy, oz],

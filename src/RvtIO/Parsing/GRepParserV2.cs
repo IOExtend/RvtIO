@@ -208,8 +208,8 @@ internal static partial class GRepParserV2
         public Dictionary<uint, bool> FaceHasFirstLoop = new();
         public HashSet<int> LastLoops = new();
 
-        public int U32() { if (Pos + 4 > End) throw Stop; int v = BitConverter.ToInt32(D, Pos); Pos += 4; return v; }
-        public double F64() { if (Pos + 8 > End) throw Stop; double v = BitConverter.ToDouble(D, Pos); Pos += 8; return v; }
+        public int U32() { if (Pos + 4 > End) throw Stop; int v = LittleEndianBytes.I32(D, Pos); Pos += 4; return v; }
+        public double F64() { if (Pos + 8 > End) throw Stop; double v = LittleEndianBytes.F64(D, Pos); Pos += 8; return v; }
         public void Take(int n) { if (Pos + n > End) throw Stop; Pos += n; }
         public bool CanRead(int n) => Pos + n <= End;
     }

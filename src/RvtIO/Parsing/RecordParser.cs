@@ -31,7 +31,7 @@ internal static class RecordParser
         for (int position = 0; position + 20 <= chunk.Length; position++)
         {
             // The padding and the high bytes of the 19-bit body size precede the footer check.
-            if (BitConverter.ToUInt32(chunk, position + 4) != 0
+            if (LittleEndianBytes.U32(chunk, position + 4) != 0
                 || chunk[position + 15] != 0 || chunk[position + 14] > 7)
                 continue;
             if (!TryReadR25Header(chunk, position, out uint elementId, out int recordSize))
@@ -133,9 +133,9 @@ internal static class RecordParser
         elementId = 0;
         recordSize = 0;
         if (position < 0 || position + 12 > chunk.Length) return false;
-        uint candidateId = BitConverter.ToUInt32(chunk, position);
-        uint bodySize = BitConverter.ToUInt32(chunk, position + 4);
-        ushort magic = BitConverter.ToUInt16(chunk, position + 8);
+        uint candidateId = LittleEndianBytes.U32(chunk, position);
+        uint bodySize = LittleEndianBytes.U32(chunk, position + 4);
+        ushort magic = LittleEndianBytes.U16(chunk, position + 8);
         if (!ElementIdEncoding.IsSupported(candidateId)
             || magic is not (0x053C or 0x04F8)
             || bodySize is 0 or >= 500_000
@@ -152,13 +152,13 @@ internal static class RecordParser
         elementId = 0;
         recordSize = 0;
         if (position < 0 || position + 20 > chunk.Length) return false;
-        uint candidateId = BitConverter.ToUInt32(chunk, position);
-        uint bodySize = BitConverter.ToUInt32(chunk, position + 12);
+        uint candidateId = LittleEndianBytes.U32(chunk, position);
+        uint bodySize = LittleEndianBytes.U32(chunk, position + 12);
         if (!ElementIdEncoding.IsSupported(candidateId)
-            || BitConverter.ToUInt32(chunk, position + 4) != 0
+            || LittleEndianBytes.U32(chunk, position + 4) != 0
             || bodySize is <= 2 or >= 500_000
             || position + 20L + bodySize > chunk.Length
-            || BitConverter.ToUInt32(chunk, position + 16 + (int)bodySize) != bodySize)
+            || LittleEndianBytes.U32(chunk, position + 16 + (int)bodySize) != bodySize)
             return false;
         elementId = candidateId;
         recordSize = 20 + (int)bodySize;
