@@ -2403,14 +2403,19 @@ internal static class BlockParser
         }
         for (int i = start; i + 151 <= end; i++)
         {
-            // The seven flag bytes go first: they are the cheapest test, and a byte above 1 also rules out
-            // every later start whose flags still cover it.
+            // A unit row has a component of magnitude in [0.5, 2) (at least 1/sqrt(3), at most 1.001): its
+            // top byte is 0x3F or 0xBF. The next such byte at or after the top byte of the first component
+            // bounds the next start whose first row can be a unit row: a start whose three top bytes all
+            // come before it has none. The search for that byte is vectorized.
+            int top = d.AsSpan(i + 31, end - (i + 31)).IndexOfAny((byte)0x3F, (byte)0xBF);
+            if (top < 0) return;
+            i = Math.Max(i, i + 31 + top - 47);
+            if (i + 151 > end) return;
+            if ((d[i + 31] & 0x7F) != 0x3F && (d[i + 39] & 0x7F) != 0x3F && (d[i + 47] & 0x7F) != 0x3F) continue;
+            // A flag byte above 1 also rules out every later start whose flags still cover it.
             int bad = 6;
             while (bad >= 0 && d[i + 144 + bad] <= 1) bad--;
             if (bad >= 0) { i += bad; continue; }
-            // A unit row has a component of magnitude in [0.5, 2) (at least 1/sqrt(3), at most 1.001): its
-            // top byte, sign aside, is 0x3F. Testing the three top bytes of the first row rules out most starts.
-            if ((d[i + 31] & 0x7F) != 0x3F && (d[i + 39] & 0x7F) != 0x3F && (d[i + 47] & 0x7F) != 0x3F) continue;
             double ox = LittleEndianBytes.F64(d, i), oy = LittleEndianBytes.F64(d, i + 8),
                 oz = LittleEndianBytes.F64(d, i + 16);
             if (!double.IsFinite(ox) || !double.IsFinite(oy) || !double.IsFinite(oz)
