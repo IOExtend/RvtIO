@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using RvtIO.Internal;
 
 namespace RvtIO.Parsing;
@@ -44,7 +45,8 @@ internal static partial class GRepParserV2
                 if (vertex is not { Length: 3 }) continue;
                 var bits = (BitConverter.DoubleToInt64Bits(vertex[0]), BitConverter.DoubleToInt64Bits(vertex[1]),
                     BitConverter.DoubleToInt64Bits(vertex[2]));
-                if (!first.TryGetValue(bits, out var shared)) first.Add(bits, vertex);
+                ref var shared = ref CollectionsMarshal.GetValueRefOrAddDefault(first, bits, out _);
+                if (shared == null) shared = vertex;
                 else if (!ReferenceEquals(shared, vertex))
                 {
                     ring[i] = shared;
