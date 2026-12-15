@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace RvtIO.Internal;
 
-/// <summary>Reads the binary values of a parameter record already loaded from scratch.</summary>
+/// <summary>Reads the binary values of a record already loaded from scratch.</summary>
 internal ref struct ParameterArchiveReader(ReadOnlySpan<byte> bytes)
 {
     private ReadOnlySpan<byte> remaining = bytes;
@@ -11,6 +11,8 @@ internal ref struct ParameterArchiveReader(ReadOnlySpan<byte> bytes)
     internal bool HasRemaining => !remaining.IsEmpty;
     internal byte ReadByte() => Take(1)[0];
     internal bool ReadBoolean() => ReadByte() != 0;
+    internal ushort ReadUInt16() => BinaryPrimitives.ReadUInt16LittleEndian(Take(sizeof(ushort)));
+    internal uint ReadUInt32() => BinaryPrimitives.ReadUInt32LittleEndian(Take(sizeof(uint)));
     internal int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(sizeof(int)));
     internal long ReadInt64() => BinaryPrimitives.ReadInt64LittleEndian(Take(sizeof(long)));
     internal double ReadDouble() => BitConverter.Int64BitsToDouble(ReadInt64());
@@ -47,7 +49,7 @@ internal ref struct ParameterArchiveReader(ReadOnlySpan<byte> bytes)
 
     internal ReadOnlySpan<byte> Take(int count)
     {
-        if ((uint)count > (uint)remaining.Length) throw new EndOfStreamException("Truncated archived parameter record.");
+        if ((uint)count > (uint)remaining.Length) throw new EndOfStreamException("Truncated archive record.");
         var part = remaining[..count];
         remaining = remaining[count..];
         return part;

@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using RvtIO.Internal;
 using RvtIO.Model;
@@ -13,7 +14,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
     private const int FirstCornerOrigin = -2;
     private readonly bool compactFields = compact
         ?? Environment.GetEnvironmentVariable("RVTIO_COMPACT_FACE_ARCHIVE") == "1";
-    private readonly MemoryStream output = new(PageBytes);
+    private readonly ParameterArchiveWriter output = new();
     private readonly object pageLock = new();
     private Page? cachedPage;
     private Placement? cachedPlacement;
@@ -43,7 +44,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
 
     private IReadOnlyList<GeoFace> Store(List<GeoFace> faces, bool retainSourceLoops)
     {
-        using var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
+        output.Reset();
         var pages = new List<Page>();
         List<ExportSourceLoops>? sourceLoops = null;
         List<(int Face, ExactSurface Surface)>? surfaces = null;
@@ -58,18 +59,17 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             if (face.Surface is { } surface) (surfaces ??= []).Add((i - first, surface));
             // A restored page still owns separate origins. Budget them when splitting
             // pages so large polygons keep the same placement and replay limits.
-            omittedBytes += WriteFace(writer, face, retainSourceLoops);
-            long restoredBytes = output.Length + omittedBytes;
+            omittedBytes += WriteFace(output, face, retainSourceLoops);
+            long restoredBytes = (long)output.Length + omittedBytes;
             if (restoredBytes < PageBytes && i + 1 < faces.Count) continue;
             if (restoredBytes > 2 * PageBytes) canPlace = false;
             omittedBytes = 0;
-            var block = storage.Add(output.GetBuffer().AsSpan(0, checked((int)output.Length)));
+            var block = storage.Add(output.Written);
             pages.Add(new Page(first, i + 1, block, sourceLoops, surfaces));
             sourceLoops = null;
             surfaces = null;
             first = i + 1;
-            output.SetLength(0);
-            if (output.Capacity > 2 * PageBytes) output.Capacity = PageBytes;
+            output.Reset();
         }
         return new FaceList(this, pages.ToArray(), faces.Count, canPlace);
     }
@@ -115,9 +115,10 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         lock (pageLock)
         {
             if (ReferenceEquals(cachedPage, page) && ReferenceEquals(cachedPlacement, placement)) return cachedFaces!;
-            using var reader = new BinaryReader(new MemoryStream(storage.Read(page.Block), writable: false));
+            var reader = new ParameterArchiveReader(storage.Read(page.Block));
             var faces = new GeoFace[page.End - page.First];
-            for (int i = 0; i < faces.Length; i++) faces[i] = ReadFace(reader);
+            for (int i = 0; i < faces.Length; i++) faces[i] = ReadFace(ref reader);
+            if (reader.HasRemaining) throw new InvalidDataException("Trailing bytes in archived face page.");
             if (page.SourceLoops != null)
                 foreach (var loops in page.SourceLoops)
                 {
@@ -201,7 +202,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         All = ushort.MaxValue,
     }
 
-    private int WriteFace(BinaryWriter writer, GeoFace face, bool retainSourceLoops)
+    private int WriteFace(ParameterArchiveWriter writer, GeoFace face, bool retainSourceLoops)
     {
         var firstSourceLoop = retainSourceLoops ? null : face.FirstSourceLoop;
         var sourceLoops = retainSourceLoops ? null : face.SourceLoops;
@@ -225,9 +226,10 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
                 | (firstSourceLoop != null ? FaceFields.FirstSourceLoop : 0)
                 | (sourceLoops != null ? FaceFields.SourceLoops : 0)
                 | (face.EdgeIndices != null ? FaceFields.EdgeIndices : 0);
-            writer.Write((ushort)fields);
+            writer.WriteUInt16((ushort)fields);
         }
-        WriteOptional(writer, face.RenderStyleId, static (output, value) => output.Write(value));
+        writer.Write(face.RenderStyleId.HasValue);
+        if (face.RenderStyleId is { } renderStyleId) writer.Write(renderStyleId);
         // Mesh origins often coincide with the first corner. Preserve the exact bits
         // of signed zero and NaN payloads when the two triples are distinct arrays.
         var origin = face.Origin;
@@ -242,7 +244,8 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         WriteAxis(writer, face.StoredYVector);
         WriteArray(writer, face.Normal);
         if ((fields & FaceFields.Envelope) != 0) WriteArray(writer, face.Envelope);
-        WriteOptional(writer, face.Area, static (output, value) => output.Write(value));
+        writer.Write(face.Area.HasValue);
+        if (face.Area is { } area) writer.Write(area);
         if ((fields & FaceFields.InnerLoops) != 0) WriteRing(writer, face.InnerLoops);
         if ((fields & FaceFields.OuterVertices) != 0) WriteRing(writer, face.OuterVertices);
         if ((fields & FaceFields.InnerVertices) != 0) WriteRings(writer, face.InnerVertices);
@@ -254,62 +257,65 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         if ((fields & FaceFields.MeshEdgeBounds) != 0) WriteArray(writer, face.MeshEdgeBounds);
         if ((fields & FaceFields.MeshPlaneCorners) != 0) WriteArray(writer, face.MeshPlaneEnvelopeCorners);
         if ((fields & FaceFields.MeshArcs) != 0) WriteArcs(writer, face.MeshArcs);
-        WriteOptional(writer, face.QuadratureArea, static (output, value) => output.Write(value));
+        writer.Write(face.QuadratureArea.HasValue);
+        if (face.QuadratureArea is { } quadratureArea) writer.Write(quadratureArea);
         writer.Write(face.CurvedSurface);
         writer.Write(face.PlaneSurface);
         if ((fields & FaceFields.PlaneXAxis) != 0) WriteArray(writer, face.PlaneXAxis);
         if ((fields & FaceFields.PlaneYAxis) != 0) WriteArray(writer, face.PlaneYAxis);
-        writer.Write(face.SourceFace);
-        writer.Write(face.MeshMarker);
+        writer.WriteUInt32(face.SourceFace);
+        writer.WriteUInt32(face.MeshMarker);
         if ((fields & FaceFields.FirstSourceLoop) != 0) WriteRing(writer, firstSourceLoop);
         if ((fields & FaceFields.SourceLoops) != 0) WriteRings(writer, sourceLoops);
         writer.Write(face.GeometryNode);
         writer.Write(face.NodeOrder);
         writer.Write(face.GeometryStyle);
-        WriteOptional(writer, face.GInfoFlags, static (output, value) => output.Write(value));
-        WriteOptional(writer, face.NestedRenderStyleId, static (output, value) => output.Write(value));
+        writer.Write(face.GInfoFlags.HasValue);
+        if (face.GInfoFlags is { } gInfoFlags) writer.WriteUInt32(gInfoFlags);
+        writer.Write(face.NestedRenderStyleId.HasValue);
+        if (face.NestedRenderStyleId is { } nestedRenderStyleId) writer.Write(nestedRenderStyleId);
         if ((fields & FaceFields.EdgeIndices) != 0) WriteArray(writer, face.EdgeIndices);
         return fromCorner ? 3 * sizeof(double) : 0;
     }
 
-    private GeoFace ReadFace(BinaryReader reader)
+    private GeoFace ReadFace(ref ParameterArchiveReader reader)
     {
         var fields = compactFields ? (FaceFields)reader.ReadUInt16() : FaceFields.All;
-        int? renderStyleId = ReadOptional(reader, static input => input.ReadInt32());
+        int? renderStyleId = reader.ReadBoolean() ? reader.ReadInt32() : null;
         int length = reader.ReadInt32();
         bool fromCorner = compactFields && length == FirstCornerOrigin;
-        var origin = fromCorner ? new double[3] : ReadArray<double>(reader, length)!;
-        var face = new GeoFace(origin, ReadAxis(reader), ReadAxis(reader), ReadArray<double>(reader)!)
+        var origin = fromCorner ? new double[3] : ReadArray<double>(ref reader, length)!;
+        var face = new GeoFace(origin, ReadAxis(ref reader), ReadAxis(ref reader), ReadArray<double>(ref reader)!)
         {
             RenderStyleId = renderStyleId,
-            Envelope = (fields & FaceFields.Envelope) != 0 ? ReadArray<double>(reader) : null,
-            Area = ReadOptional(reader, static input => input.ReadDouble()),
-            InnerLoops = (fields & FaceFields.InnerLoops) != 0 ? ReadRing(reader) : null,
-            OuterVertices = (fields & FaceFields.OuterVertices) != 0 ? ReadRing(reader) : null,
-            InnerVertices = (fields & FaceFields.InnerVertices) != 0 ? ReadRings(reader) : null,
-            AlternativeOuterVertices = (fields & FaceFields.AlternativeVertices) != 0 ? ReadRing(reader) : null,
-            AnalyticCylinderOrigin = (fields & FaceFields.CylinderOrigin) != 0 ? ReadArray<double>(reader) : null,
-            AnalyticCylinderAxis = (fields & FaceFields.CylinderAxis) != 0 ? ReadArray<double>(reader) : null,
-            AnalyticCylinderReferenceDirection = (fields & FaceFields.CylinderReferenceDirection) != 0 ? ReadArray<double>(reader) : null,
+            Envelope = (fields & FaceFields.Envelope) != 0 ? ReadArray<double>(ref reader) : null,
+            Area = reader.ReadBoolean() ? reader.ReadDouble() : null,
+            InnerLoops = (fields & FaceFields.InnerLoops) != 0 ? ReadRing(ref reader) : null,
+            OuterVertices = (fields & FaceFields.OuterVertices) != 0 ? ReadRing(ref reader) : null,
+            InnerVertices = (fields & FaceFields.InnerVertices) != 0 ? ReadRings(ref reader) : null,
+            AlternativeOuterVertices = (fields & FaceFields.AlternativeVertices) != 0 ? ReadRing(ref reader) : null,
+            AnalyticCylinderOrigin = (fields & FaceFields.CylinderOrigin) != 0 ? ReadArray<double>(ref reader) : null,
+            AnalyticCylinderAxis = (fields & FaceFields.CylinderAxis) != 0 ? ReadArray<double>(ref reader) : null,
+            AnalyticCylinderReferenceDirection = (fields & FaceFields.CylinderReferenceDirection) != 0 ? ReadArray<double>(ref reader) : null,
             AnalyticCylinderRadius = reader.ReadDouble(),
-            MeshEdgeBounds = (fields & FaceFields.MeshEdgeBounds) != 0 ? ReadArray<double>(reader) : null,
-            MeshPlaneEnvelopeCorners = (fields & FaceFields.MeshPlaneCorners) != 0 ? ReadArray<double>(reader) : null,
-            MeshArcs = (fields & FaceFields.MeshArcs) != 0 ? ReadArcs(reader) : null,
-            QuadratureArea = ReadOptional(reader, static input => input.ReadDouble()),
+            MeshEdgeBounds = (fields & FaceFields.MeshEdgeBounds) != 0 ? ReadArray<double>(ref reader) : null,
+            MeshPlaneEnvelopeCorners = (fields & FaceFields.MeshPlaneCorners) != 0 ? ReadArray<double>(ref reader) : null,
+            MeshArcs = (fields & FaceFields.MeshArcs) != 0 ? ReadArcs(ref reader) : null,
+            QuadratureArea = reader.ReadBoolean() ? reader.ReadDouble() : null,
             CurvedSurface = reader.ReadBoolean(),
             PlaneSurface = reader.ReadBoolean(),
-            PlaneXAxis = (fields & FaceFields.PlaneXAxis) != 0 ? ReadArray<double>(reader) : null,
-            PlaneYAxis = (fields & FaceFields.PlaneYAxis) != 0 ? ReadArray<double>(reader) : null,
+            PlaneXAxis = (fields & FaceFields.PlaneXAxis) != 0 ? ReadArray<double>(ref reader) : null,
+            PlaneYAxis = (fields & FaceFields.PlaneYAxis) != 0 ? ReadArray<double>(ref reader) : null,
             SourceFace = reader.ReadUInt32(),
             MeshMarker = reader.ReadUInt32(),
-            FirstSourceLoop = (fields & FaceFields.FirstSourceLoop) != 0 ? ReadRing(reader) : null,
-            SourceLoops = (fields & FaceFields.SourceLoops) != 0 ? ReadRings(reader) : null,
+            FirstSourceLoop = (fields & FaceFields.FirstSourceLoop) != 0 ? ReadRing(ref reader) : null,
+            SourceLoops = (fields & FaceFields.SourceLoops) != 0 ? ReadRings(ref reader) : null,
             GeometryNode = reader.ReadInt32(),
             NodeOrder = reader.ReadInt64(),
             GeometryStyle = reader.ReadInt32(),
-            GInfoFlags = ReadOptional(reader, static input => input.ReadUInt32()),
-            NestedRenderStyleId = ReadOptional(reader, static input => input.ReadInt32()),
-            EdgeIndices = (fields & FaceFields.EdgeIndices) != 0 ? ReadArray<int>(reader)?.ToList() : null,
+            GInfoFlags = reader.ReadBoolean() ? reader.ReadUInt32() : null,
+            NestedRenderStyleId = reader.ReadBoolean() ? reader.ReadInt32() : null,
+            EdgeIndices = (fields & FaceFields.EdgeIndices) != 0 ? ReadArray<int>(ref reader)?.ToList() : null,
         };
         if (fromCorner)
         {
@@ -321,45 +327,46 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         return face;
     }
 
-    private static void WriteOptional<T>(BinaryWriter writer, T? value, Action<BinaryWriter, T> write) where T : struct
-    {
-        writer.Write(value.HasValue);
-        if (value is T item) write(writer, item);
-    }
-
-    private static T? ReadOptional<T>(BinaryReader reader, Func<BinaryReader, T> read) where T : struct =>
-        reader.ReadBoolean() ? read(reader) : null;
-
-    private static void WriteArray<T>(BinaryWriter writer, T[]? values) where T : unmanaged
+    private static void WriteArray<T>(ParameterArchiveWriter writer, T[]? values) where T : unmanaged
     {
         writer.Write(values?.Length ?? -1);
         if (values != null) writer.Write(MemoryMarshal.AsBytes(values.AsSpan()));
     }
 
-    private static void WriteAxis(BinaryWriter writer, double[] axis)
+    private static void WriteAxis(ParameterArchiveWriter writer, double[] axis)
     {
         if (ReferenceEquals(axis, GeoFace.DeferredAxis)) writer.Write(DeferredAxisMarker);
         else WriteArray(writer, axis);
     }
 
-    private static double[] ReadAxis(BinaryReader reader)
+    private static double[] ReadAxis(ref ParameterArchiveReader reader)
     {
         int count = reader.ReadInt32();
-        return count == DeferredAxisMarker ? GeoFace.DeferredAxis : ReadArray<double>(reader, count)!;
+        return count == DeferredAxisMarker ? GeoFace.DeferredAxis : ReadArray<double>(ref reader, count)!;
     }
 
-    private static T[]? ReadArray<T>(BinaryReader reader) where T : unmanaged =>
-        ReadArray<T>(reader, reader.ReadInt32());
+    private static T[]? ReadArray<T>(ref ParameterArchiveReader reader) where T : unmanaged =>
+        ReadArray<T>(ref reader, reader.ReadInt32());
 
-    private static T[]? ReadArray<T>(BinaryReader reader, int count) where T : unmanaged
+    private static T[]? ReadArray<T>(ref ParameterArchiveReader reader, int count) where T : unmanaged
     {
         if (count == -1) return null;
+        CheckCount(count, Unsafe.SizeOf<T>(), reader.Remaining);
         var values = new T[count];
-        reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(values.AsSpan()));
+        var bytes = MemoryMarshal.AsBytes(values.AsSpan());
+        reader.Take(bytes.Length).CopyTo(bytes);
         return values;
     }
 
-    private static void WriteRing(BinaryWriter writer, IReadOnlyList<double[]>? ring)
+    private static void CheckCount(int count, int minimumBytes, int remaining)
+    {
+        if ((uint)count > (uint)(remaining / minimumBytes))
+            throw new InvalidDataException("Invalid count in archived face page.");
+    }
+
+    private const int PointBytes = 3 * sizeof(double);
+
+    private static void WriteRing(ParameterArchiveWriter writer, IReadOnlyList<double[]>? ring)
     {
         if (ring == null)
         {
@@ -376,41 +383,56 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             }
         // Count -1 denotes null. Lower counts encode nonempty rings of fixed-size triples.
         writer.Write(triples ? -count - 1 : count);
-        if (triples)
-            for (int i = 0; i < count; i++) writer.Write(MemoryMarshal.AsBytes(ring[i].AsSpan()));
-        else
+        if (!triples)
+        {
             for (int i = 0; i < count; i++) WriteArray(writer, ring[i]);
+            return;
+        }
+        var bytes = writer.Reserve(checked(count * PointBytes));
+        for (int i = 0; i < count; i++)
+            MemoryMarshal.AsBytes(ring[i].AsSpan()).CopyTo(bytes.Slice(i * PointBytes, PointBytes));
     }
 
-    private static List<double[]>? ReadRing(BinaryReader reader)
+    private static List<double[]>? ReadRing(ref ParameterArchiveReader reader)
     {
         int count = reader.ReadInt32();
         if (count == -1) return null;
         bool triples = count < -1;
         if (triples) count = -(count + 1);
+        CheckCount(count, triples ? PointBytes : sizeof(int), reader.Remaining);
         var points = new List<double[]>(count);
+        if (!triples)
+        {
+            for (int i = 0; i < count; i++) points.Add(ReadArray<double>(ref reader)!);
+            return points;
+        }
+        var bytes = reader.Take(count * PointBytes);
         for (int i = 0; i < count; i++)
-            points.Add(ReadArray<double>(reader, triples ? 3 : reader.ReadInt32())!);
+        {
+            var point = bytes.Slice(i * PointBytes, PointBytes);
+            points.Add(MemoryMarshal.Cast<byte, double>(point).ToArray());
+        }
         return points;
     }
 
-    private static void WriteRings(BinaryWriter writer, IReadOnlyList<List<double[]>>? rings)
+    private static void WriteRings(ParameterArchiveWriter writer, IReadOnlyList<List<double[]>>? rings)
     {
         writer.Write(rings?.Count ?? -1);
         if (rings != null)
             foreach (var ring in rings) WriteRing(writer, ring);
     }
 
-    private static List<List<double[]>>? ReadRings(BinaryReader reader)
+    private static List<List<double[]>>? ReadRings(ref ParameterArchiveReader reader)
     {
         int count = reader.ReadInt32();
         if (count == -1) return null;
+        CheckCount(count, sizeof(int), reader.Remaining);
         var rings = new List<List<double[]>>(count);
-        for (int i = 0; i < count; i++) rings.Add(ReadRing(reader)!);
+        for (int i = 0; i < count; i++) rings.Add(ReadRing(ref reader)!);
         return rings;
     }
 
-    private static void WriteArcs(BinaryWriter writer, IReadOnlyList<Arc>? arcs)
+    private static void WriteArcs(ParameterArchiveWriter writer, IReadOnlyList<Arc>? arcs)
     {
         writer.Write(arcs?.Count ?? -1);
         if (arcs == null) return;
@@ -422,22 +444,24 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             writer.Write(arc.Radius);
             writer.Write(arc.First);
             writer.Write(arc.Last);
-            writer.Write(arc.Edge);
+            writer.WriteUInt32(arc.Edge);
         }
     }
 
-    private static List<Arc>? ReadArcs(BinaryReader reader)
+    private static List<Arc>? ReadArcs(ref ParameterArchiveReader reader)
     {
         int count = reader.ReadInt32();
         if (count == -1) return null;
+        const int minimumArcBytes = 3 * sizeof(int) + 3 * sizeof(double) + sizeof(uint);
+        CheckCount(count, minimumArcBytes, reader.Remaining);
         var arcs = new List<Arc>(count);
         for (int i = 0; i < count; i++)
-            arcs.Add(new Arc(ReadArray<double>(reader)!, ReadArray<double>(reader)!, ReadArray<double>(reader)!,
+            arcs.Add(new Arc(ReadArray<double>(ref reader)!, ReadArray<double>(ref reader)!, ReadArray<double>(ref reader)!,
                 reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble(), reader.ReadUInt32()));
         return arcs;
     }
 
-    private static void WriteArray(BinaryWriter writer, List<int>? values)
+    private static void WriteArray(ParameterArchiveWriter writer, List<int>? values)
     {
         writer.Write(values?.Count ?? -1);
         if (values != null) writer.Write(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(values)));

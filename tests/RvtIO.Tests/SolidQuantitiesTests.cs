@@ -163,6 +163,69 @@ public class SolidQuantitiesTests
         Assert.False(packed.CanPlace);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScratchFacePagePreservesUnsignedFieldsAcrossAnOversizedRing(bool compact)
+    {
+        var arc = new RvtIO.Internal.Arc([1, 2, 3], [1, 0, 0], [0, 1, 0], 5, -1, 2, uint.MaxValue);
+        var face = new GeoFace
+        {
+            OuterVertices = Enumerable.Range(0, 6_000).Select(i => new double[] { i, -i, i + 1 }).ToList(),
+            MeshArcs = [arc], SourceFace = uint.MaxValue, MeshMarker = 0x80000001, GInfoFlags = 0x80000000,
+            NodeOrder = long.MaxValue, RenderStyleId = -1, NestedRenderStyleId = int.MinValue,
+            Area = 1.5, QuadratureArea = -0.0, EdgeIndices = [1, -2],
+        };
+        var geometry = Geometry(face, new GeoFace { SourceFace = 17 });
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact).Archive(new Element { Geometry = geometry });
+
+        Assert.Equal(17u, geometry.ReadFaces[1].SourceFace);
+        var restored = geometry.ReadFaces[0];
+        Assert.Equal(face.SourceFace, restored.SourceFace);
+        Assert.Equal(face.MeshMarker, restored.MeshMarker);
+        Assert.Equal(face.GInfoFlags, restored.GInfoFlags);
+        Assert.Equal(face.NodeOrder, restored.NodeOrder);
+        Assert.Equal(face.RenderStyleId, restored.RenderStyleId);
+        Assert.Equal(face.NestedRenderStyleId, restored.NestedRenderStyleId);
+        Assert.Equal(face.Area, restored.Area);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0), BitConverter.DoubleToInt64Bits(restored.QuadratureArea!.Value));
+        Assert.Equal(face.EdgeIndices, restored.EdgeIndices);
+        Assert.Equal(arc.Edge, Assert.Single(restored.MeshArcs!).Edge);
+        Assert.Equal<double[]>(face.OuterVertices!, restored.OuterVertices!);
+    }
+
+    [Theory]
+    [InlineData(-2)]
+    [InlineData(0)]
+    [InlineData(int.MaxValue)]
+    public void ScratchFacePageRejectsInvalidCountsAndTrailingBytes(int count)
+    {
+        var geometry = Geometry(new GeoFace { EdgeIndices = [7] });
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact: true).Archive(new Element { Geometry = geometry });
+        // The final array contains one edge index. A count of zero leaves its bytes unread.
+        scratch.Position = scratch.Length - 2 * sizeof(int);
+        using var writer = new BinaryWriter(scratch, System.Text.Encoding.UTF8, leaveOpen: true);
+        writer.Write(count);
+        Assert.Throws<InvalidDataException>(() => geometry.ReadFaces[0]);
+    }
+
+    [Theory]
+    [InlineData(int.MinValue)]
+    [InlineData(int.MaxValue)]
+    public void ScratchFacePageRejectsOversizedRingCounts(int count)
+    {
+        var geometry = Geometry(new GeoFace([], [], includePlaneAxes: false) { OuterVertices = [] });
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact: true).Archive(new Element { Geometry = geometry });
+        // Field mask, absent style, four empty vectors and absent area precede the outer ring.
+        scratch.Position = sizeof(ushort) + sizeof(byte) + 4 * sizeof(int) + sizeof(byte);
+        using var writer = new BinaryWriter(scratch, System.Text.Encoding.UTF8, leaveOpen: true);
+        writer.Write(count);
+        Assert.Throws<InvalidDataException>(() => geometry.ReadFaces[0]);
+    }
+
     [Fact]
     public void CompactOriginRequiresAnArchivedFirstCorner()
     {
