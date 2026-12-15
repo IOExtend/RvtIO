@@ -40,6 +40,8 @@ API between minor releases.
   views, halftone and MEP hidden-line settings) are read from the native parameters in one pass with loops instead of
   about 25 LINQ pipelines, and the lists of a record's double and string fields are created with
   `Interlocked.CompareExchange` instead of `LazyInitializer`. What is read is unchanged.
+- The faces the geometry reader drops as repeats are matched by a key that holds their quantized corners, and those of
+  their openings, as numbers, instead of by a Base64 string built for each face. The same faces are merged as before.
 
 ## [0.9.0] - 2026-12-15
 
