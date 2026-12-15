@@ -1155,6 +1155,26 @@ public class FamilyArcTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FacetsOfOneArcCannotUseDifferentFallbackMaterials(bool first)
+    {
+        var model = Model(SyntheticArcs.Disc());
+        var keys = new List<FamilyFaceKey>();
+        var stored = FamilyExtrusionBuilder.Faces(model.Extrusions[0], model.Variables.Select(v => v.Stored).ToArray(),
+            key => { keys.Add(key); return 7; });
+        var arc = stored.Zip(keys).GroupBy(pair => pair.Second).First(group => group.Count() > 1);
+        var other = (first ? arc.First() : arc.Last()).First;
+        other.RenderStyleId = null;
+        var values = new Dictionary<long, double> { [Height] = 2, [Diameter] = 2 };
+        var faces = new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = stored };
+
+        Assert.Null(FamilySavedState.Match(model, values, (_, _) => -1, faces, _ => 7).Refusal);
+        var result = FamilySavedState.Match(model, values, (_, _) => -1, faces, face => face == other ? 9 : 7);
+        Assert.Equal("saved-state-mismatch", result.Refusal?.Code);
+    }
+
     [Fact]
     public void AStoredCylinderWithOtherFacetsIsAMismatch()
     {

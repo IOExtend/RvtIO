@@ -80,9 +80,12 @@ internal static class FamilySavedState
             {
                 int found = left.FindIndex(candidate => Same(face, candidate, styled));
                 if (found < 0) return Mismatch($"element {extrusion.ElementId}");
-                // The flat faces of one curved side share a key: each is compared for its material above, and the first gives
-                // the style the faces computed for the key take.
-                matched.TryAdd((extrusion.ElementId, key), left[found]);
+                // A curved side keeps one style. A type can also clear a material set by the saved type.
+                var side = (extrusion.ElementId, key);
+                if (!matched.TryAdd(side, left[found]) && styled != null
+                    && (face.RenderStyleId is null or <= 0 || extrusion.MaterialParameterId != null)
+                    && styled(matched[side]) != styled(left[found]))
+                    return Mismatch($"element {extrusion.ElementId}");
                 left.RemoveAt(found);
             }
             if (left.Count > 0) return Mismatch($"element {extrusion.ElementId}");
