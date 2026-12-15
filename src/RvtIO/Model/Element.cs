@@ -1398,6 +1398,8 @@ namespace RvtIO.Model
         /// </summary>
         public Parameter? LookupParameter(string name)
         {
+            // Keep failing on a null list as the List enumerator did; AsSpan(null) is empty.
+            if (Parameters is null) throw new NullReferenceException();
             foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 if (p.DefinitionName == name) return p;
             return null;
@@ -1409,6 +1411,7 @@ namespace RvtIO.Model
         public Parameter? LookupParameter(BuiltIns.BuiltInParameter bip)
         {
             int bipId = (int)bip;
+            if (Parameters is null) throw new NullReferenceException();
             foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 if (p.DefinitionId == bipId) return p;
             return null;
@@ -1420,6 +1423,7 @@ namespace RvtIO.Model
         public IReadOnlyList<Parameter> GetParameters(string name)
         {
             var result = new List<Parameter>();
+            if (Parameters is null) throw new NullReferenceException();
             foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 if (p.DefinitionName == name) result.Add(p);
             return result;
@@ -1434,6 +1438,7 @@ namespace RvtIO.Model
         {
             get
             {
+                if (Parameters is null) throw new NullReferenceException();
                 foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 {
                     if (p.DefinitionName is "ELEM_TYPE_PARAM" && p.Value is int id && id > 0)
