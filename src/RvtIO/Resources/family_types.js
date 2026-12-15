@@ -298,6 +298,8 @@
     }).map((e) => model.equations[e].source);
     // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
     for (const [u, v, centreU, centreV, radiusOf, angle, source] of arcEnds) {
+      // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
+      if (angle !== null && determined(radiusOf) && !(positions[radiusOf] > TOLERANCE)) broken.push(source);
       if (![u, v, centreU, centreV, radiusOf].every(determined)) continue;
       const du = positions[u] - positions[centreU];
       const dv = positions[v] - positions[centreV];
@@ -579,6 +581,9 @@
   // their chords names a step for each arc.
   const DEFAULT_STEP = Math.PI / 8;
   const ringDivisions = (angle, step) => Math.max(1, Math.ceil(angle / step - 1e-9));
+
+  // How far a division of a shown sweep may turn along an arc (SurfaceRefinement.MaxAngle).
+  const SHOWN_STEP = 6 * Math.PI / 180;
 
   // The equal divisions of an edge that is an arc of a radius (feet) through angle: as many as keep each chord within 1.5945 mm of
   // it, and two at least (FamilySweepBuilder.ArcDivisions).
@@ -1220,13 +1225,14 @@
     }
     // Round each corner an arc of the path rounds the profile is carried on a quarter turn, in flat facets; along an arc that is the
     // whole path, as far as it turns. Cut as the file cuts it, each arc of the profile has its own divisions. Cut smooth, every
-    // corner is on the surface and all the arcs have the divisions of the finest edge.
+    // corner is on the surface and all the arcs have the divisions of the finest edge, no division turning more than SHOWN_STEP.
     const chords = sweep.ringsByRule && !(facetsPerTurn > 0);
     for (const ring of ringsOf(sweep, positions)) {
       // The edge swept from a corner of the profile is cut by its radius.
       const edge = (point) => arcDivisions(ring.angle, ring.radius - ring.q * point[0]);
       const divisions = sweep.ringsByRule && !chords
-        ? Math.max(...shapes.flatMap(({ points, segments }) => joints(segments).map((corner) => edge(points[corner]))))
+        ? Math.max(Math.ceil(ring.angle / SHOWN_STEP - 1e-9),
+          ...shapes.flatMap(({ points, segments }) => joints(segments).map((corner) => edge(points[corner]))))
         : ringDivisions(ring.angle, ring.step);
       const even = Array.from({ length: divisions + 1 }, (_, division) => ring.angle * division / divisions);
       shapes.forEach(({ points, segments }, loop) => {

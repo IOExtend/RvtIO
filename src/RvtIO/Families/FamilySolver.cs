@@ -209,6 +209,9 @@ internal static class FamilySolver
             // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
             .Concat(model.ArcEnds.Where(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }.All(Determined)
                     && !OnCircle(end, positions))
+                .Select(end => (long)end.SourceElementId))
+            // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
+            .Concat(model.ArcEnds.Where(end => end.Angle != null && Determined(end.Radius) && !(positions[end.Radius] > Tolerance))
                 .Select(end => (long)end.SourceElementId)).ToList();
         if (broken.Count > 0) return Refused("inconsistent", broken);
         // A group no element of a checked kind holds may not move: where it goes would depend on which element Revit holds.

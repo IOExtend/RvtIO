@@ -574,6 +574,19 @@ public class FamilyTypeProgramTests
             Angled(Math.PI / 4), Angled(Math.PI / 2));
         Assert.Equal(["", "", "", "", "degenerate-geometry", "degenerate-geometry", "degenerate-geometry"], turned);
         Assert.Equal(["", ""], turnedBack);
+        // A radius that an arc of another sketch holds, given to the path by an alignment of the two arcs.
+        var aligned = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Aligned())),
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.SweepAngle, Math.PI / 2)],
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.7), (SyntheticSweep.SweepAngle, Math.PI / 2)]);
+        Assert.Equal(["", ""], aligned);
+        // A followed arc of which a type turns the radius inside out.
+        (long, double)[] Followed(double radius) =>
+        [
+            (Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.SweepAngle, Math.PI / 2),
+            (SyntheticSweep.ArcRadius, radius),
+        ];
+        var followed = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Followed())), Followed(0.5), Followed(-0.5), Followed(0));
+        Assert.Equal(["", "inconsistent", "inconsistent"], followed);
         // The end faces of a circle the file stores looking into the solid, on a straight path and on an arc.
         var roundModel = SyntheticSweep.Built(SyntheticSweep.Round(4));
         var roundTurned = AssertSame(Prepared(roundModel with { Sweeps = [Assert.Single(roundModel.Sweeps) with { CapsTurned = FamilyEnds.Both }] }),

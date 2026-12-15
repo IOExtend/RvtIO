@@ -31,6 +31,14 @@ API between minor releases.
   group agree. A reference line is not told from a model line in the file and was not compared. The oldest element of any
   other kind, a face splitter's line, a group of the profile family of a sweep (solved at the numbers of the host), an unlocked
   alignment, an array and a plane a slanted dimension is measured on still refuse as before. The page computes the same.
+- A locked alignment of two arcs (`ArcAlignment`) is read: the two arcs are one circle in every type. A quarter arc that
+  no form is drawn from is followed where a dimension measures it or such an alignment ties it to an arc of a form, its own
+  angle holds its span, and one end of it is held at its angle, by the sketch or by locks of one plane or line to its
+  centre and to that end. Where no alignment ties it to a form, its radius is also held by a label or a lock, or its centre
+  along both its axes. A sweep whose path takes its radius from such an arc has its types computed; before, the family was
+  refused (`unrecognized-reference`). A type in which the radius of an arc held at an angle is not above zero is refused
+  (`inconsistent`). The page needs no new data. The types of a welded elbow were compared with types exported from
+  Revit 2022 and their edge points agree to 0.001 mm.
 
 ### Changed
 
@@ -71,7 +79,8 @@ API between minor releases.
 - The arc of a sweep's path is now cut the way Revit cuts it: an edge that is an arc gets as many equal divisions as keep each
   chord within 1.5945 mm of it, two at least, and a facet of the profile runs between the lines of both of its edges, a corner
   of one edge on a line of the other lying on the chord of its own division. Cut smooth, as a viewer shows it, every corner is on
-  the surface, in the divisions of the finest edge. Before, the cut was one step per arc read from the stored faces, so a sweep
+  the surface, in the divisions of the finest edge, and no division turns more than the 6 degrees to which the surfaces of
+  the file are smoothed. Before, the cut was one step per arc read from the stored faces, so a sweep
   whose edges are cut differently (a bend whose circle splits nearest to and furthest from the centre) was refused
   (`unsupported-construct`), and a type with another radius or angle kept the saved step. The page computes the same, and its
   data names `ringsByRule` instead of `ringSteps`. The divisions were read from swept tubes made by Revit 2022; other releases
