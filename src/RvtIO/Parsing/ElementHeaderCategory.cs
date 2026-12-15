@@ -42,13 +42,13 @@ internal static class ElementHeaderCategory
     public static int? Read(byte[] buffer, int recordStart)
     {
         if (recordStart < 0 || (long)recordStart + RegenCountOffset + 4 > buffer.Length) return null;
-        ushort recordClass = BitConverter.ToUInt16(buffer, recordStart + 8);
+        ushort recordClass = LittleEndianBytes.U16(buffer, recordStart + 8);
         if (recordClass is not (0x053C or 0x04F8)) return null;
-        long recordEnd = (long)recordStart + 12 + BitConverter.ToUInt32(buffer, recordStart + 4);
+        long recordEnd = (long)recordStart + 12 + LittleEndianBytes.U32(buffer, recordStart + 4);
         long categoryOffset = (long)recordStart + RegenCountOffset + 4
-            + RegenEntryLength * (long)BitConverter.ToUInt32(buffer, recordStart + RegenCountOffset);
+            + RegenEntryLength * (long)LittleEndianBytes.U32(buffer, recordStart + RegenCountOffset);
         if (recordEnd > buffer.Length || categoryOffset + 4 > recordEnd) return null;
-        return BitConverter.ToInt32(buffer, (int)categoryOffset);
+        return LittleEndianBytes.I32(buffer, (int)categoryOffset);
     }
 
     /// <summary>
@@ -58,10 +58,10 @@ internal static class ElementHeaderCategory
     public static int? ReadDesignOption(byte[] buffer, int recordStart)
     {
         if (Read(buffer, recordStart) is null) return null;
-        long recordEnd = (long)recordStart + 12 + BitConverter.ToUInt32(buffer, recordStart + 4);
+        long recordEnd = (long)recordStart + 12 + LittleEndianBytes.U32(buffer, recordStart + 4);
         long optionOffset = (long)recordStart + RegenCountOffset + 4
-            + RegenEntryLength * (long)BitConverter.ToUInt32(buffer, recordStart + RegenCountOffset) + 12;
-        return optionOffset + 4 <= recordEnd ? BitConverter.ToInt32(buffer, (int)optionOffset) : null;
+            + RegenEntryLength * (long)LittleEndianBytes.U32(buffer, recordStart + RegenCountOffset) + 12;
+        return optionOffset + 4 <= recordEnd ? LittleEndianBytes.I32(buffer, (int)optionOffset) : null;
     }
 
     /// <summary>
@@ -71,9 +71,9 @@ internal static class ElementHeaderCategory
     public static ElementHeaderBox? ReadBoundingBox(byte[] buffer, int recordStart)
     {
         if (Read(buffer, recordStart) is null) return null;
-        long recordEnd = (long)recordStart + 12 + BitConverter.ToUInt32(buffer, recordStart + 4);
+        long recordEnd = (long)recordStart + 12 + LittleEndianBytes.U32(buffer, recordStart + 4);
         long categoryOffset = (long)recordStart + RegenCountOffset + 4
-            + RegenEntryLength * (long)BitConverter.ToUInt32(buffer, recordStart + RegenCountOffset);
+            + RegenEntryLength * (long)LittleEndianBytes.U32(buffer, recordStart + RegenCountOffset);
         return ReadOutline(buffer, categoryOffset, recordEnd, 4, OutlineTag.Value, ParentsTag.Value);
     }
 
@@ -94,23 +94,23 @@ internal static class ElementHeaderCategory
         if (at + ViewRulesLength + FlagsLength + ClassDefinitionLength + 4 > recordEnd) return null;
         at += ViewRulesLength + FlagsLength + ClassDefinitionLength;
 
-        uint boxHandle = BitConverter.ToUInt32(buffer, (int)at);
+        uint boxHandle = LittleEndianBytes.U32(buffer, (int)at);
         at += 4;
         bool present = boxHandle != 0;
         if (present)
         {
-            if (boxHandle != NewObjectHandle || at + 2 > recordEnd || BitConverter.ToUInt16(buffer, (int)at) != outlineTag) return null;
+            if (boxHandle != NewObjectHandle || at + 2 > recordEnd || LittleEndianBytes.U16(buffer, (int)at) != outlineTag) return null;
             at += 2;
         }
-        if (at + 6 > recordEnd || BitConverter.ToUInt32(buffer, (int)at) != NewObjectHandle
-            || BitConverter.ToUInt16(buffer, (int)at + 4) != parentsTag)
+        if (at + 6 > recordEnd || LittleEndianBytes.U32(buffer, (int)at) != NewObjectHandle
+            || LittleEndianBytes.U16(buffer, (int)at + 4) != parentsTag)
             return null;
         at += 6;
 
         if (!present) return new ElementHeaderBox(false, null);
         if (at + OutlineLength > recordEnd) return null;
         var box = new double[6];
-        for (int d = 0; d < 6; d++) box[d] = BitConverter.ToDouble(buffer, (int)at + sizeof(double) * d);
+        for (int d = 0; d < 6; d++) box[d] = LittleEndianBytes.F64(buffer, (int)at + sizeof(double) * d);
         if (box.Any(value => !double.IsFinite(value)) || box[0] > box[3] || box[1] > box[4] || box[2] > box[5]) return null;
         return new ElementHeaderBox(true, box);
     }
