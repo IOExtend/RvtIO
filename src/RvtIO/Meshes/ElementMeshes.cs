@@ -816,7 +816,7 @@ public static class ElementMeshes
                 || materialOf(Given(first, null)) == materialOf(Given(next, null)));
         // The faces the loaded family builds are one for one those the host holds; else, when the loaded family is solved as it is
         // saved, those its document stores are; else those the host holds lie on the surfaces of a round one.
-        if ((BuiltFaces(solution, placement, held, SameFinish) ?? FamilyNested.SavedFaces(solution, placement, held)
+        if ((BuiltFaces(solution, placement, held, SameFinish) ?? FamilyNested.SavedFaces(solution, placement, held, SameFinish)
                 ?? FamilyNested.RevolvedFaces(solution, placement, held, SameFinish)) is not { } stored)
             return Mismatch();
         // A face that takes its material from a parameter is drawn in the one the saved type gives it.

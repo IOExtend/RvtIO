@@ -29,9 +29,8 @@ internal sealed class NestedShape
     /// <summary>The faces the document of the loaded family stores for each of its forms.</summary>
     internal IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> Stored { get; init; } = new Dictionary<int, IReadOnlyList<GeoFace>>();
 
-    /// <summary>Of those, the one that each face of the model is (see <see cref="FamilySavedState.Match"/>).</summary>
-    internal IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace> Matched { get; init; } =
-        new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>();
+    /// <summary>All stored patches of each model face (see <see cref="FamilySavedState.Match"/>).</summary>
+    internal IReadOnlyList<(int ElementId, FamilyFaceKey Key, GeoFace Face)> Matched { get; init; } = [];
 
     /// <summary>The parameter that gives a face of a form its material; null for a painted face and for a form that takes no
     /// material from a parameter.</summary>
@@ -122,12 +121,13 @@ internal static class FamilyNested
             return No("saved-state-mismatch", "the forms of its type");
 
         var stored = ElementMeshes.StoredFaces(info, listed, model);
-        var (read, matched, mismatch) = FamilySavedState.Reproduce(model, saved, ElementMeshes.MaterialIn(saved), stored);
+        var matched = new List<(int, FamilyFaceKey, GeoFace)>();
+        var (read, _, mismatch) = FamilySavedState.Reproduce(model, saved, ElementMeshes.MaterialIn(saved), stored, patches: matched);
         if (read == null) return No(mismatch!.Code, mismatch.Detail);
         if (nested.Formulas.CheckStored() is { } wrong) return No("unsupported-construct", "formulas: " + wrong);
         return (new NestedShape
         {
-            Link = nested.Link, Model = read, Formulas = nested.Formulas, TypeValues = saved, Stored = stored, Matched = matched!,
+            Link = nested.Link, Model = read, Formulas = nested.Formulas, TypeValues = saved, Stored = stored, Matched = matched,
             Types = [.. types.Types.Select(ElementMeshes.ValuesOf)],
             TurnedBy = TurnedProfile(read, records),
         }, null);
@@ -388,7 +388,7 @@ internal static class FamilyNested
     /// is left. A face of the model is the host face that its stored face is. Null when the loaded family is not solved as it is
     /// saved, or the faces are not those.</summary>
     internal static Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? SavedFaces(NestedSolution solution,
-        FamilyPlacement placement, IReadOnlyList<GeoFace> held)
+        FamilyPlacement placement, IReadOnlyList<GeoFace> held, Func<int, FamilyFaceKey, GeoFace, GeoFace, bool> sameFinish)
     {
         var shape = solution.Shape;
         static bool Same(double value, double saved) => Math.Abs(value - saved) <= SavedTolerance;
@@ -402,8 +402,11 @@ internal static class FamilyNested
         if (Correspond(placement.Basis, solution.Origin, forms.Select(form => shape.Stored.GetValueOrDefault(form)), held)
                 is not { } correspond)
             return null;
-        return shape.Matched.Where(face => correspond.ContainsKey(face.Value))
-            .ToDictionary(face => face.Key, face => correspond[face.Value]);
+        var result = new Dictionary<(int, FamilyFaceKey), GeoFace>();
+        foreach (var (element, key, patch) in shape.Matched)
+            if (correspond.TryGetValue(patch, out var host) && !result.TryAdd((element, key), host)
+                && !sameFinish(element, key, result[(element, key)], host)) return null;
+        return result;
     }
 
     /// <summary>The faces of the host for those of a loaded family that draws one revolution and nothing else, at the values the
