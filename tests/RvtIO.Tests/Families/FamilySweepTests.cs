@@ -1649,6 +1649,27 @@ public class FamilySweepTests
         Assert.Equal(Volume(Faces(Turned(), 48, values)), Volume(Faces(Aligned(), 48, values)), 1e-9);
     }
 
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(0.7)]
+    public void ARadialLabelOnAnAlignedArcDrivesTheBendWithoutConstructionLines(double bend)
+    {
+        var aligned = Aligned();
+        var turned = Turned();
+        var labelled = aligned with
+        {
+            Lines = [.. aligned.Lines.Where(line => line.Id is not (167 or 168))],
+            Joints = turned.Joints,
+            Dimensions = turned.Dimensions,
+            Constraints = [.. turned.Constraints, new(160, "VarSketchArcEndAngleConstrObj")],
+            RadialDimensions = [.. aligned.RadialDimensions!, new(92, new(166, 0, -1), Bend, 0.5, 12, 0, false, 0)],
+            Referrers = [.. aligned.Referrers, new(92, "RadialDim", "ArcRef.GeomRef.m_elemId", 166)],
+        };
+        (long, double)[] values = [(Width, 2), (Height, 2), (Depth, 0.2), (Bend, bend), (SweepAngle, Math.PI / 2)];
+
+        Assert.Equal(Volume(Faces(turned, 48, values)), Volume(Faces(labelled, 48, values)), 1e-9);
+    }
+
     [Fact]
     public void AnAlignmentOfArcsThatIsNotReadOrDoesNotHoldIsRefused()
     {

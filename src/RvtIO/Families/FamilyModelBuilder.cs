@@ -2250,6 +2250,9 @@ internal static class FamilyModelBuilder
             var sketches = measured.SelectMany(m => m.References).Select(r => r.ElementId)
                 .Where(id => _lines.TryGetValue(id, out var line) && line.SketchId > 0 && !profiles.Contains(line.SketchId))
                 .Select(id => _lines[id].SketchId).ToHashSet();
+            // An alignment connects measured sketches but does not itself measure an otherwise unused arc.
+            foreach (var alignment in records.ArcAlignments)
+                measured.Add(([alignment.First, alignment.Second], false));
             sketches.ExceptWith(held);
             sketches.ExceptWith(_lines.Values.Where(line => held.Contains(line.Id)).Select(line => line.SketchId));
             bool Apart(FamilyReference reference) => _lines.TryGetValue(reference.ElementId, out var line) && sketches.Contains(line.SketchId);
