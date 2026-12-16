@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace RvtIO.Internal;
 
-/// <summary>Ascending in-place sorts of integers, and the search of a sorted run of them.</summary>
+/// <summary>Ascending in-place sorts of integers and doubles, and the search of a sorted run of integers.</summary>
 /// <remarks>
 /// <para><see cref="Array.Sort{T}(T[])"/>, <see cref="List{T}.Sort()"/> and <see cref="Array.BinarySearch{T}(T[], T)"/> reach an
 /// integer element type through a helper the runtime makes by reflection. The browser runtime cannot compile that helper ahead of
@@ -24,7 +24,36 @@ internal static class IntegerSort
         Sort(keys, depth);
     }
 
-    private static void Sort<T>(Span<T> keys, int depth) where T : struct, IBinaryInteger<T>
+    /// <summary>Sorts <paramref name="list"/> ascending in the order <see cref="List{T}.Sort()"/> gives.</summary>
+    /// <remarks>Without NaN, and without both a negative and a positive zero, two doubles that compare equal have the same bits, so
+    /// any ascending order is the library's. A list with either of those goes to the library sort, which orders them its own way.</remarks>
+    public static void Sort(List<double> list)
+    {
+        var keys = CollectionsMarshal.AsSpan(list);
+        bool negativeZero = false, positiveZero = false;
+        foreach (double value in keys)
+        {
+            if (double.IsNaN(value))
+            {
+                list.Sort();
+                return;
+            }
+            if (value == 0)
+            {
+                if (double.IsNegative(value)) negativeZero = true;
+                else positiveZero = true;
+            }
+        }
+        if (negativeZero && positiveZero)
+        {
+            list.Sort();
+            return;
+        }
+        if (keys.Length < 2) return;
+        Sort(keys, 2 * (BitOperations.Log2((uint)keys.Length) + 1));
+    }
+
+    private static void Sort<T>(Span<T> keys, int depth) where T : struct, IComparisonOperators<T, T, bool>
     {
         while (keys.Length > InsertionLimit)
         {
@@ -50,7 +79,7 @@ internal static class IntegerSort
     }
 
     // Median of three as the pivot; returns where the pivot ends, everything before it not greater, everything after not smaller.
-    private static int Partition<T>(Span<T> keys) where T : struct, IBinaryInteger<T>
+    private static int Partition<T>(Span<T> keys) where T : struct, IComparisonOperators<T, T, bool>
     {
         int hi = keys.Length - 1, middle = hi >> 1;
         if (keys[middle] < keys[0]) (keys[0], keys[middle]) = (keys[middle], keys[0]);
@@ -70,7 +99,7 @@ internal static class IntegerSort
         return left;
     }
 
-    private static void InsertionSort<T>(Span<T> keys) where T : struct, IBinaryInteger<T>
+    private static void InsertionSort<T>(Span<T> keys) where T : struct, IComparisonOperators<T, T, bool>
     {
         for (int i = 1; i < keys.Length; i++)
         {
@@ -85,7 +114,7 @@ internal static class IntegerSort
         }
     }
 
-    private static void HeapSort<T>(Span<T> keys) where T : struct, IBinaryInteger<T>
+    private static void HeapSort<T>(Span<T> keys) where T : struct, IComparisonOperators<T, T, bool>
     {
         int n = keys.Length;
         for (int i = n / 2 - 1; i >= 0; i--) SiftDown(keys, i, n);
@@ -96,7 +125,7 @@ internal static class IntegerSort
         }
     }
 
-    private static void SiftDown<T>(Span<T> keys, int root, int n) where T : struct, IBinaryInteger<T>
+    private static void SiftDown<T>(Span<T> keys, int root, int n) where T : struct, IComparisonOperators<T, T, bool>
     {
         T value = keys[root];
         while (true)

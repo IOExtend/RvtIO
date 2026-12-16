@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Model;
 
 namespace RvtIO.Families;
@@ -561,7 +562,7 @@ internal static class FamilyRevolutionBuilder
         var circles = new List<(double R, double V, double[] Angles, double Grid)>();
         foreach (var (r, v, all) in found)
         {
-            all.Sort();
+            IntegerSort.Sort(all);
             // A corner is in many faces; and the angle of a turn is the same at either end of the range.
             double same = Tolerance / r;
             var angles = new List<double>();
