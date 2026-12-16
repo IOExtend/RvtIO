@@ -482,7 +482,30 @@ public class GeometryReplayArchiveTests
         Assert.Equal(geometry.Faces[0].Vertices![2], Assert.Single(restored.Faces).Vertices![2]);
 
         geometry.Coarse = new GRepData();
+        CheckDetailHeader(geometry, GRepBlockStore.DetailAlternatives.Coarse);
+        geometry.Coarse = null;
+        CheckDetailHeader(new GRepData { Coarse = geometry }, GRepBlockStore.DetailAlternatives.Coarse);
+        CheckDetailHeader(new GRepData { Medium = geometry }, GRepBlockStore.DetailAlternatives.Medium);
+        CheckDetailHeader(new GRepData { Coarse = new(), Medium = geometry },
+            GRepBlockStore.DetailAlternatives.Coarse | GRepBlockStore.DetailAlternatives.Medium);
+
+        // Shared placements require the full graph so the merge can update both lists.
+        geometry.Coarse = new GRepData { Instances = geometry.Instances };
         Assert.False(BrowserSourceGeometry.WriteGeometryReply(writer, codec, geometry, allowSourceReplay: true));
+
+        void CheckDetailHeader(GRepData source, GRepBlockStore.DetailAlternatives expected)
+        {
+            packet.SetLength(0);
+            Assert.True(BrowserSourceGeometry.WriteGeometryReply(writer, codec, source, allowSourceReplay: true));
+            var reply = packet.ToArray();
+            Assert.Equal(5, reply[0]);
+            Assert.Equal((byte)expected, reply[1]);
+            var (root, saved, offset) = new BrowserGRepWire(reply).ReadSceneHeader(2, reply.Length - 2, headerOnly: true);
+            Assert.Equal(reply.Length, offset);
+            Assert.Equal(GRepBlockStore.Rank.From(source) with { Alternatives = 0 }, saved);
+            Assert.Equal(source.BoundingBox, root.BoundingBox);
+            Assert.False(BrowserSourceGeometry.WriteGeometryReply(writer, codec, source));
+        }
     }
 
     [Fact]

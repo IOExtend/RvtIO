@@ -71,20 +71,26 @@ internal static class BrowserSourceGeometry
             return codec.TryWrite(geometry);
         }
 
-        // A rank and the placements suffice to merge candidates. If the body exceeds the slot,
-        // leave the original record in scratch for the first consumer of the winning geometry.
-        // Profile evaluators cannot cross the worker boundary. Detect them before serializing
-        // the tessellated faces, which precede their mesh nodes in the record.
-        // Scene archives retain only the surface kind and marker of each mesh face.
-        if (allowSourceReplay && alternatives == 0 && !codec.SceneMeshFactsOnly && geometry.MeshNodes != null)
-            foreach (var node in geometry.MeshNodes)
+        // A rank and the placements suffice to merge candidates. Local profile
+        // evaluators cannot cross the worker boundary, even when only a detail
+        // level needs one. Avoid writing all their tessellated faces first.
+        if (allowSourceReplay && !codec.SceneMeshFactsOnly &&
+            (HasLocalProfile(geometry) || HasLocalProfile(geometry.Coarse) || HasLocalProfile(geometry.Medium)))
+        {
+            output.Write(alternatives == 0 ? SourceOnly : SourceWithDetails);
+            if (alternatives != 0) output.Write((byte)alternatives);
+            codec.WriteSceneHeader(geometry);
+            return true;
+        }
+
+        static bool HasLocalProfile(GRepData? level)
+        {
+            if (level?.MeshNodes is not { } nodes) return false;
+            foreach (var node in nodes)
                 foreach (var face in node.Faces)
-                    if (face.Revolved?.ProfileAt != null)
-                    {
-                        output.Write(SourceOnly);
-                        codec.WriteSceneHeader(geometry);
-                        return true;
-                    }
+                    if (face.Revolved?.ProfileAt != null) return true;
+            return false;
+        }
 
         // A large scene record travels alone. Share bit-identical corners on the worker
         // before the bounded write so repeated tessellation vertices use reference slots.
