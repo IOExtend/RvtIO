@@ -668,6 +668,56 @@ public class ReaderScanTests
     }
 
     [Fact]
+    public void BlockParameterDefinitionsUsePartitionOrderAfterRetriesAndRespectExistingValues()
+    {
+        var state = new ParsingState { AllKnownIds = [11, 12, 13] };
+        var first = new Guid("01122334-4556-6778-8990-aabbccddeeff");
+        var later = new Guid("11223344-5566-7788-9900-aabbccddeeff");
+        var byChunk = new List<(uint Id, Guid Guid, string Name)>?[3];
+        byte[] tail = [.. Definition(11, later, "&Height"), .. Definition(12, later, "Ignored")];
+        byChunk[2] = RvtFileReader.ScanBlockParameterGuids(tail, state.AllKnownIds);
+        byChunk[0] = RvtFileReader.ScanBlockParameterGuids(
+            [.. Definition(11, first, "  &  "), .. Definition(13, later, "…Width")], state.AllKnownIds);
+        byChunk[2] = RvtFileReader.ScanBlockParameterGuids(tail, state.AllKnownIds);
+        Assert.Empty(state.ParamDefGuids);
+        Assert.Empty(state.ForgeParamDefs);
+
+        state.ForgeParamDefs[11] = ("height", null);
+        state.ForgeParamDefs[12] = ("depth", "Depth");
+        state.ParamDefGuids[12] = first;
+        Assert.Equal(2, RvtFileReader.ApplyBlockParameterGuids(state, byChunk));
+        Assert.Equal(0, RvtFileReader.ApplyBlockParameterGuids(state, byChunk));
+        Assert.Equal(first, state.ParamDefGuids[11]);
+        Assert.Equal(first, state.ParamDefGuids[12]);
+        Assert.Equal(later, state.ParamDefGuids[13]);
+        Assert.Equal(("height", "Height"), state.ForgeParamDefs[11]);
+        Assert.Equal(("depth", "Depth"), state.ForgeParamDefs[12]);
+        Assert.Equal(("", "Width"), state.ForgeParamDefs[13]);
+
+        byte[] valid = Definition(11, first, "&Name");
+        Assert.Null(RvtFileReader.ScanBlockParameterGuids(valid.AsSpan(0, valid.Length - 1), state.AllKnownIds));
+        Assert.Null(RvtFileReader.ScanBlockParameterGuids(valid, []));
+        Assert.Null(RvtFileReader.ScanBlockParameterGuids(Definition(11, Guid.Empty, "Name"), state.AllKnownIds));
+        BinaryPrimitives.WriteUInt32LittleEndian(valid.AsSpan(38), uint.MaxValue);
+        Assert.Null(RvtFileReader.ScanBlockParameterGuids(valid, state.AllKnownIds));
+        BinaryPrimitives.WriteInt32LittleEndian(valid.AsSpan(8), -1);
+        Assert.Null(RvtFileReader.ScanBlockParameterGuids(valid, state.AllKnownIds));
+
+        static byte[] Definition(uint id, Guid guid, string name)
+        {
+            byte[] bytes = new byte[64];
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes, id);
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(8), bytes.Length - 16);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(12), 0xFFFF0B39);
+            bytes.AsSpan(16, 4).Fill(0xFF);
+            guid.TryWriteBytes(bytes.AsSpan(20));
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(38), name.Length);
+            System.Text.Encoding.Unicode.GetBytes(name).CopyTo(bytes, 42);
+            return bytes;
+        }
+    }
+
+    [Fact]
     public void RawCaptionScanKeepsFirstLayoutAndStillFindsMarkedOwnerLayout()
     {
         const uint owner = 280001;

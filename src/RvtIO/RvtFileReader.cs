@@ -400,6 +400,7 @@ public partial class RvtFileReader
         var forgeHitsByChunk = new List<(int chunkIdx, int offset, string forgeId, uint parsedElemId)>?[state.Chunks.Count];
         var rawCaptionsByChunk = new Dictionary<Guid, string>?[state.Chunks.Count];
         var ownedCaptionsByChunk = new Dictionary<uint, (Guid Guid, string Caption)>?[state.Chunks.Count];
+        var blockDefinitions = new List<(uint Id, Guid Guid, string Name)>?[state.Chunks.Count];
         var wallFunctionsByChunk = new List<(uint Id, int Function)>?[state.Chunks.Count];
         var familyForgeIdsByChunk = new Dictionary<uint, List<string>>?[state.Chunks.Count];
         var nonRecordReferences = new HashSet<PartitionChunks.Chunk>(nonRecordChunks.Count, ReferenceEqualityComparer.Instance);
@@ -506,9 +507,10 @@ public partial class RvtFileReader
 
         int paramDefsWithName = state.ForgeParamDefs.Values.Count(d => d.DisplayName != null);
 
-        // Extract binary GUIDs from the elem-to-GUID table in Global/Latest chunks
-        // Format: consecutive [elemId:4][GUID:16] = 20-byte entries
-        int binaryParameterGuids = ExtractBlockParameterGuids(state, nonRecordChunks);
+        if (scanAlongsideNames == null)
+            PartitionChunks.ScanReadOnly(state.Chunks, 0, state.Chunks.Count, ScanChunkProperties);
+
+        int binaryParameterGuids = ApplyBlockParameterGuids(state, blockDefinitions);
         LogPropertyStep("parameter definitions and GUIDs");
         diag?.WriteLine($"  Param defs with name: {paramDefsWithName}/{state.ForgeParamDefs.Count}");
 
@@ -516,8 +518,6 @@ public partial class RvtFileReader
         int rawCaptionApplied = 0;
 
         var forgeIdHits = new List<(int chunkIdx, int offset, string forgeId, uint parsedElemId)>();
-        if (scanAlongsideNames == null)
-            PartitionChunks.ScanReadOnly(state.Chunks, 0, state.Chunks.Count, ScanChunkProperties);
 
         void ScanChunkProperties(int ci, ReadOnlySpan<byte> chunk)
         {
@@ -530,8 +530,12 @@ public partial class RvtFileReader
             // After a failed worker reply, this chunk may already have been scanned on submission.
             forgeHitsByChunk[ci] = null;
             wallFunctionsByChunk[ci] = ScanWallFunctions(chunk);
-            if (isNonRecordChunk[ci] && state.Records.Count != 0)
-                familyForgeIdsByChunk[ci] = ScanFamilyForgeIds(chunk, state.AllKnownIds);
+            if (isNonRecordChunk[ci])
+            {
+                blockDefinitions[ci] = ScanBlockParameterGuids(chunk, state.AllKnownIds);
+                if (state.Records.Count != 0)
+                    familyForgeIdsByChunk[ci] = ScanFamilyForgeIds(chunk, state.AllKnownIds);
+            }
             for (int j = 5; j + forgeMarker.Length <= chunk.Length; j++)
             {
                 int next = chunk[j..].IndexOf(forgeMarker);
@@ -5234,45 +5238,41 @@ public partial class RvtFileReader
         }
     }
 
-    /// <summary>Extract binary GUIDs for shared param definitions.
-    /// Scans 0x0B39 blocks for [description][sentinel][header][GUID:16][name][ForgeId] pattern,
-    /// and also parses Global/Latest GUID tables with [elemId:4][GUID:16] entries.</summary>
-    private static int ExtractBlockParameterGuids(ParsingState state, PartitionChunks chunks)
+    /// <summary>Collect the first valid GUID and name in each 0x0B39 block while its chunk is borrowed.</summary>
+    internal static List<(uint Id, Guid Guid, string Name)>? ScanBlockParameterGuids(
+        ReadOnlySpan<byte> chunk, HashSet<uint> knownIds)
     {
-        int found = 0;
-
-        PartitionChunks.ScanReadOnlyInOrder(chunks, (_, chunk) =>
+        List<(uint, Guid, string)>? definitions = null;
+        int pos = 0;
+        while (pos <= chunk.Length - 16)
         {
-            int pos = 0;
-            while (pos + 16 <= chunk.Length)
-            {
-                uint beid = BitConverter.ToUInt32(chunk[pos..]);
-                int bsz = BitConverter.ToInt32(chunk[(pos + 8)..]);
-                uint bci = BitConverter.ToUInt32(chunk[(pos + 12)..]);
-                if (bsz < 0 || bsz > chunk.Length - pos - 16) break;
+            uint beid = BitConverter.ToUInt32(chunk[pos..]);
+            int bsz = BitConverter.ToInt32(chunk[(pos + 8)..]);
+            uint bci = BitConverter.ToUInt32(chunk[(pos + 12)..]);
+            if (bsz < 0 || bsz > chunk.Length - pos - 16) break;
 
-                if ((bci & 0xFFFF) == 0x0B39 && bsz >= 40 && beid > 0 && state.AllKnownIds.Contains(beid))
+            if ((bci & 0xFFFF) == 0x0B39 && bsz >= 40 && beid > 0 && knownIds.Contains(beid))
+            {
+                int dataStart = pos + 16;
+                int dataEnd = dataStart + bsz;
+                // 0x0B39 block format: [...description...][FFFFFFFF][N-byte hdr][GUID:16][00 00][nameLen:4][name][ForgeId]
+                // Find FFFFFFFF sentinel, then scan for GUID at various offsets
+                bool foundGuidInBlock = false;
+                for (int s = dataStart; s + 4 <= dataEnd - 30 && !foundGuidInBlock; s++)
                 {
-                    int dataStart = pos + 16;
-                    int dataEnd = dataStart + bsz;
-                    // 0x0B39 block format: [...description...][FFFFFFFF][N-byte hdr][GUID:16][00 00][nameLen:4][name][ForgeId]
-                    // Find FFFFFFFF sentinel, then scan for GUID at various offsets
-                    bool foundGuidInBlock = false;
-                    for (int s = dataStart; s + 4 <= dataEnd - 30 && !foundGuidInBlock; s++)
+                    if (BitConverter.ToUInt32(chunk[s..]) != 0xFFFFFFFF) continue;
+                    // Try multiple header sizes (4-12 bytes after sentinel including the FFFFFFFF)
+                    for (int hdrSize = 4; hdrSize <= 14 && !foundGuidInBlock; hdrSize += 2)
                     {
-                        if (BitConverter.ToUInt32(chunk[s..]) != 0xFFFFFFFF) continue;
-                        // Try multiple header sizes (4-12 bytes after sentinel including the FFFFFFFF)
-                        for (int hdrSize = 4; hdrSize <= 14 && !foundGuidInBlock; hdrSize += 2)
-                        {
-                            int guidOff = s + hdrSize;
-                            if (guidOff + 16 + 6 > dataEnd) continue;
-                            int afterGuid = guidOff + 16;
-                            if (chunk[afterGuid] != 0 || chunk[afterGuid + 1] != 0) continue;
-                            uint nameLen = BitConverter.ToUInt32(chunk[(afterGuid + 2)..]);
-                            if (nameLen < 3 || nameLen > 200) continue;
-                            if (afterGuid + 6 + nameLen * 2 > dataEnd) continue;
-                            byte nhi = chunk[afterGuid + 7];
-                            if (nhi != 0x00 && nhi != 0x04 && nhi != 0x20) continue;
+                        int guidOff = s + hdrSize;
+                        if (guidOff > dataEnd - 22) continue;
+                        int afterGuid = guidOff + 16;
+                        if (chunk[afterGuid] != 0 || chunk[afterGuid + 1] != 0) continue;
+                        uint nameLen = BitConverter.ToUInt32(chunk[(afterGuid + 2)..]);
+                        if (nameLen < 3 || nameLen > 200) continue;
+                        if (nameLen * 2 > dataEnd - afterGuid - 6) continue;
+                        byte nhi = chunk[afterGuid + 7];
+                        if (nhi != 0x00 && nhi != 0x04 && nhi != 0x20) continue;
 
                         var guidBytes = chunk.Slice(guidOff, 16);
                         var guid = new Guid(guidBytes);
@@ -5293,27 +5293,32 @@ public partial class RvtFileReader
                         if (rawName.Length > 0 && (rawName[0] == '\u2026' || rawName[0] == '&'))
                             rawName = rawName[1..];
 
-                        if (!string.IsNullOrEmpty(rawName))
-                        {
-                            if (!state.ForgeParamDefs.TryGetValue(beid, out var existing) || existing.DisplayName == null)
-                            {
-                                string forgeId = existing.ForgeId ?? "";
-                                state.ForgeParamDefs[beid] = (forgeId, rawName);
-                            }
-                        }
-                        if (!state.ParamDefGuids.ContainsKey(beid))
-                        {
-                            state.ParamDefGuids[beid] = guid;
-                            found++;
-                        }
+                        (definitions ??= []).Add((beid, guid, rawName));
                         foundGuidInBlock = true;
-                        }
                     }
                 }
-                pos += 16 + bsz;
             }
-        });
+            pos += 16 + bsz;
+        }
+        return definitions;
+    }
 
+    // Worker submissions and local retries may arrive out of order. Only apply the final
+    // results, in partition order, after the text definitions and before the raw captions.
+    internal static int ApplyBlockParameterGuids(ParsingState state,
+        List<(uint Id, Guid Guid, string Name)>?[] byChunk)
+    {
+        int found = 0;
+        foreach (var definitions in byChunk)
+        {
+            if (definitions == null) continue;
+            foreach (var (id, guid, name) in definitions)
+            {
+                if (name.Length != 0 && (!state.ForgeParamDefs.TryGetValue(id, out var existing) || existing.DisplayName == null))
+                    state.ForgeParamDefs[id] = (existing.ForgeId ?? "", name);
+                if (state.ParamDefGuids.TryAdd(id, guid)) found++;
+            }
+        }
         return found;
     }
 
