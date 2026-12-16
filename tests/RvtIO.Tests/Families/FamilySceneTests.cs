@@ -342,7 +342,7 @@ public sealed class FamilySceneTests
         };
         var info = Computed([Type("A", 3, YesNo(shownWhenSaved)), Type("B", 4, YesNo(false)), Type("C", 4, YesNo(true))],
             records, others: new FamilyElementFacts(Sign, "FamilyInstance", true, true, false, true, !shownWhenSaved));
-        // A loaded family of two types is not computed.
+        // A loaded family whose records are not read is not computed.
         var loaded = new FamilyData { Elements = [], Types = Types(0, "a", "b") };
         info.Family = new FamilyData
         {
@@ -355,8 +355,8 @@ public sealed class FamilySceneTests
         var hides = ElementMeshes.ComputeFamilyType(document, 1);
         var shows = ElementMeshes.ComputeFamilyType(document, 2);
 
-        Assert.Equal("unsupported-construct", shows.Refusal!.Code);
-        Assert.Contains("2 types", shows.Refusal.Detail);
+        Assert.Equal("unrecognized-reference", shows.Refusal!.Code);
+        Assert.Contains("records are not read", shows.Refusal.Detail);
         if (shownWhenSaved)
         {
             Assert.Equal(shows.Refusal, hides.Refusal);

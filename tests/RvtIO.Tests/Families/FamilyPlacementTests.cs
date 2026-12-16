@@ -117,6 +117,20 @@ public class FamilyPlacementTests
         Assert.Equal(0.25, Solved(model, height: 7)[placement.Origin[1]], 1e-9);
     }
 
+    // An alignment along the normal of its work plane moves an instance off the offset it has from that plane: here the work
+    // plane follows the centre plane, which stays, and the instance goes with the right side of the box.
+    [Fact]
+    public void AnAlignmentMovesAnInstanceOffTheOffsetFromItsWorkPlane()
+    {
+        var onCentre = new FamilyInstanceRecord(Instance, Symbol, Symbol, [1.5, 0.25, 2], Identity, Host, new(1, 0, -1), [1, 0, 0],
+            Shown: true);
+        var model = Built(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 1, -1)), onCentre));
+
+        var placement = Assert.Single(model.Placements);
+        Assert.Equal(1.5, Solved(model, width: 3)[placement.Origin[0]], 1e-9);
+        Assert.Equal(4, Solved(model, width: 8)[placement.Origin[0]], 1e-9);
+    }
+
     // An instance that is not shown in any type is no part of the shape: what places it places nothing.
     [Fact]
     public void AnInstanceNoTypeShowsIsNotPlaced()

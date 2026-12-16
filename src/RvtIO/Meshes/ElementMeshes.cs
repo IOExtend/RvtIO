@@ -774,10 +774,17 @@ public static class ElementMeshes
                 return No(new("unrecognized-reference", $"the document of family {familyId}"));
             if (!shapes.TryGetValue(familyId, out var shape)) shapes[familyId] = shape = FamilyNested.Prepare(data, document.RawData);
             var held = storedFaces.GetValueOrDefault(placement.ElementId);
+            // Its profile is turned before it is compared with what the host stores.
+            var standing = shape.Shape == null ? placement : FamilyNested.Turned(shape.Shape, placement, records);
+            if (standing != placement)
+            {
+                model = model with { Placements = [.. model.Placements.Select(item => item == placement ? standing : item)] };
+                prepared = prepared with { Model = model };
+            }
             var (state, refusal) = shape.Shape == null ? (null, shape.Refusal)
-                : Computed(shape.Shape, placement, records, saved, positions, held, face => MaterialOf(document, face));
+                : Computed(shape.Shape, standing, records, saved, positions, held, face => MaterialOf(document, face));
             if (state != null) computed[placement.ElementId] = state;
-            else if (held != null && FamilyNested.Carry(data, document.RawData, placement, records, types, positions, held, refusal!)
+            else if (held != null && FamilyNested.Carry(data, document.RawData, standing, records, types, positions, held, refusal!)
                          is { } kept) carried[placement.ElementId] = kept;
             // A type that hides an instance draws nothing of it, so one the saved type hides refuses only the types that show it:
             // it is kept without faces, for the number that hides it, which they do not give it.
@@ -802,8 +809,9 @@ public static class ElementMeshes
         if (solution == null) return (null, refusal);
         if (held == null) return Mismatch();
         // The faces the loaded family builds are one for one those the host holds; else, when the loaded family is solved as it is
-        // saved, those its document stores are.
-        if ((BuiltFaces(solution, placement, held) ?? FamilyNested.SavedFaces(solution, placement, held)) is not { } stored)
+        // saved, those its document stores are; else those the host holds lie on the surfaces of a round one.
+        if ((BuiltFaces(solution, placement, held) ?? FamilyNested.SavedFaces(solution, placement, held)
+                ?? FamilyNested.RevolvedFaces(solution, placement, held)) is not { } stored)
             return Mismatch();
         // A face that takes its material from a parameter is drawn in the one the saved type gives it.
         var state = new NestedPlacementState(shape, stored) { Given = FamilyNested.GivenByHost(shape, placement, records) };

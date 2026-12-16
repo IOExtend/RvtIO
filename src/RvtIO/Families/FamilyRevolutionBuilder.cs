@@ -344,9 +344,10 @@ internal static class FamilyRevolutionBuilder
     /// the file leaves a corner out (see <see cref="Circles"/> and <see cref="OnChord"/>). The way a stored face faces is not
     /// compared: the file stores the caps of a circle facing inward and one half of the side of a cone facing into the solid, so
     /// the way the solid goes is held by the loops (<see cref="Holds"/>). With <paramref name="shapeOnly"/> the materials are
-    /// not compared.</summary>
+    /// not compared. <paramref name="round"/> refuses a face that stands for a surface other than a flat one.</summary>
     internal static Dictionary<FamilyFaceKey, GeoFace>? Match(FamilyRevolution revolution, IReadOnlyList<double> positions,
-        IReadOnlyList<GeoFace> stored, int? material = null, bool shapeOnly = false, Func<GeoFace, int>? styled = null)
+        IReadOnlyList<GeoFace> stored, int? material = null, bool shapeOnly = false, Func<GeoFace, int>? styled = null,
+        Func<FamilyFaceKey, GeoFace, bool>? round = null)
     {
         int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
         double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
@@ -404,6 +405,7 @@ internal static class FamilyRevolutionBuilder
                 && (surface.Flat || reach > Tolerance)).ToList();
             if (onSurface.Count != 1) return null;
             var key = onSurface[0].Key;
+            if (!onSurface[0].Flat && round?.Invoke(key, face) == false) return null;
             if (!MatchMaterial(key, face)) return null;
             reached[key].AddRange(polar.Select(point => (point.R, point.V)));
             if (turn != null)

@@ -76,8 +76,9 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyFaceKind), "EndCap Side StartCap")]
     // Given says which materials the host gives: the program writes the parameter of only those faces.
     [InlineData(typeof(NestedPlacementState), "Given Shape Stored")]
-    // Link, formulas and type values of a loaded family are read in C# only.
-    [InlineData(typeof(NestedShape), "Formulas Link Matched Model Stored TypeValues")]
+    // Link, formulas, types and type values of a loaded family are read in C# only; what turns its profile turns the basis of a
+    // placement, which the page is given.
+    [InlineData(typeof(NestedShape), "Formulas Link Matched Model Stored TurnedBy TypeValues Types")]
     public void TheModelHasNoMemberThePageWasNotToldOf(Type type, string members)
     {
         var found = (type.IsEnum ? Enum.GetNames(type) : type

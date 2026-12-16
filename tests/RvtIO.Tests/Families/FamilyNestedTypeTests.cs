@@ -1,0 +1,260 @@
+using RvtIO.BuiltIns;
+using RvtIO.Families;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using Xunit;
+
+namespace RvtIO.Tests.Families;
+
+// A loaded family of several types, or one whose profile its symbol turns, as the family it is loaded into gives it.
+public sealed class FamilyNestedTypeTests
+{
+    // Parameters of the loaded family, those of the host paired with them, and one of the host that chooses a symbol.
+    private const long Width = 1, Depth = 2, Angle = 3, Caption = 4;
+    private const long HostWidth = 101, HostAngle = 103, HostCaption = 104, Choice = 200;
+    private const int Saved = 10, Other = 11, Instance = 20, Solid = 50;
+    private const long Loaded = 999;
+
+    // Each type holds a width and a depth; the width of the symbol tells which types give the depth.
+    [Theory]
+    [InlineData(0.5, 3, null)]
+    [InlineData(0.7, 4, null)]
+    public void TheTypesOfTheNumbersTheSymbolHoldsGiveTheRest(double width, double depth, string? code)
+    {
+        var (values, refusal) = Values(Shape([(0.5, 3), (0.7, 4)]), Host((Saved, width)));
+
+        Assert.Equal(code, refusal?.Code);
+        Assert.Equal(width, values![Width]);
+        Assert.Equal(depth, values[Depth]);
+    }
+
+    [Fact]
+    public void TypesTheSymbolDoesNotTellApartAreRefused()
+    {
+        var (values, refusal) = Values(Shape([(0.7, 3), (0.7, 4)]), Host((Saved, 0.7)));
+
+        Assert.Null(values);
+        Assert.Equal("unsupported-construct", refusal!.Code);
+        Assert.Contains("2 types", refusal.Detail);
+    }
+
+    // The saved state shows what the symbol the instance is saved with is; it shows nothing of another one.
+    [Fact]
+    public void OnlyTheSavedSymbolMayHoldNumbersOfNoType()
+    {
+        var shape = Shape([(0.5, 3), (0.7, 3)]);
+        var host = Host((Saved, 0.8), (Other, 0.8)) with { Associations = [new(Instance, -1, Choice)] };
+
+        Assert.Equal(3, Values(shape, host, (Choice, Saved)).Values![Depth]);
+        Assert.Contains("2 types", Values(shape, host, (Choice, Other)).Refusal!.Detail);
+    }
+
+    // A host that drives a number of a type has it in the symbol; it says nothing of which type that is.
+    [Fact]
+    public void ANumberTheHostGivesTellsNoTypeApart()
+    {
+        var shape = Shape([(0.5, 3), (0.7, 4)]);
+        var host = Host((Saved, 0.7)) with { Associations = [new(Instance, HostWidth, Choice)] };
+
+        var (values, refusal) = Values(shape, host, (Choice, 0.7));
+
+        Assert.Null(values);
+        Assert.Contains("2 types", refusal!.Detail);
+    }
+
+    // An instance keeps its own numbers when its type changes, so a chosen type may differ only in what its symbol holds.
+    [Theory]
+    [InlineData(3, null)]
+    [InlineData(4, "may not change what the instance has")]
+    public void AChosenTypeMayDifferOnlyInWhatItsSymbolHolds(double depth, string? detail)
+    {
+        var shape = Shape([(0.5, 3), (0.7, depth)]);
+        var host = Host((Saved, 0.5), (Other, 0.7)) with { Associations = [new(Instance, -1, Choice)] };
+
+        var (values, refusal) = Values(shape, host, (Choice, Other));
+
+        if (detail == null) Assert.Equal(0.7, values![Width]);
+        else Assert.Contains(detail, refusal!.Detail);
+    }
+
+    // The host's parameters reach the loaded family through the symbol the instance is saved with.
+    [Fact]
+    public void AChosenTypeWithOtherParametersAssociatedIsRefused()
+    {
+        var shape = Shape([(0.5, 3), (0.7, 3)]);
+        var saved = Host((Saved, 0.5), (Other, 0.7));
+        var host = saved with
+        {
+            Associations = [new(Instance, -1, Choice)],
+            Symbols = [saved.Symbols![0], saved.Symbols[1] with { Associations = [new(Other, HostCaption, Choice)] }],
+        };
+
+        Assert.Contains("other parameters associated", Values(shape, host, (Choice, Other)).Refusal!.Detail);
+    }
+
+    // The formulas are calculated with the texts of the current type, so one that is used may not differ between the types.
+    [Fact]
+    public void AUsedTextThatDiffersBetweenTheTypesIsRefused()
+    {
+        var records = SyntheticFamily.Leaf() with { Associations = [new(30, HostCaption, Caption)] };
+        RvtFamilyType Type(string name, string caption) =>
+            new(name, [new Parameter { Id = (int)Caption, StorageType = StorageType.String, Value = caption }]);
+        var data = new FamilyData { Elements = [], Records = records, Types = new(0, [Type("A", "a"), Type("B", "b")]) };
+        var nested = new NestedFamilyData(new LoadedFamily(Loaded, 1, 5, Pairs), data, Formulas(new WideBlockWalker.Walk()));
+
+        var (shape, refusal) = FamilyNested.Prepare(nested, null!);
+
+        Assert.Null(shape);
+        Assert.Contains("a text it uses differs between its types", refusal!.Detail);
+    }
+
+    // Which way the angle turns a profile is verified with Revit for a path that runs back along x only.
+    [Theory]
+    [InlineData(0, -1, true)]
+    [InlineData(0, 1, false)]
+    [InlineData(1, -1, false)]
+    public void TheProfileIsTurnedOnlyOnAPathThatRunsBackAlongX(int axis, int way, bool turns)
+    {
+        var sweep = new FamilySweep(Solid, 1, [new(1, 0, 0), new(0, 0, 0)], [new(axis, way)], false, 0, [], null, null);
+        var model = new FamilyModel([new(0, true), new(1, true)], [], []) { Sweeps = [sweep] };
+        var records = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Solid, (long)BuiltInParameter.PROFILE_ANGLE, Angle)],
+        };
+
+        // Only along x do the two points of this path differ in the one coordinate it runs along.
+        if (axis != 0) model = model with { Variables = [new(0, true), new(0, true)] };
+
+        Assert.Equal(turns ? Angle : null, FamilyNested.TurnedProfile(model, records));
+    }
+
+    // A text that no formula of the loaded family reads and that it passes on to nothing shapes nothing.
+    [Theory]
+    [InlineData(false, "nothing", 0)]
+    [InlineData(true, "nothing", 1)]
+    [InlineData(false, "an element", 1)]
+    [InlineData(false, "a symbol", 1)]
+    public void ATextTheLoadedFamilyDoesNothingWithGivesItNothing(bool read, string passed, int left)
+    {
+        var walk = new WideBlockWalker.Walk();
+        if (read)
+            walk.Captures.Add(new("formula-reference", default, Caption, 0, null, false, 0, "ParameterExpression", "formula-reference"));
+        var records = SyntheticFamily.Leaf() with
+        {
+            Associations = passed == "an element" ? [new(30, HostCaption, Caption)] : [],
+            Symbols = [new FamilySymbolRecord(Other, Loaded, passed == "a symbol" ? [new(Other, HostCaption, Caption)] : [],
+                new Dictionary<int, FamilyLocalPlane>())],
+        };
+        var data = new FamilyData { Elements = [], Records = records };
+        var nested = new NestedFamilyData(new LoadedFamily(Loaded, 1, 5, Pairs), data, Formulas(walk));
+        var host = Host((Saved, 0.5)) with
+        {
+            Associations = [new(Instance, HostCaption, Caption)],
+            Instances = [new(Instance, Saved, Saved, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 0, Shown: true)],
+        };
+        var types = new RvtFamilyTypes(0, [new("T", [new Parameter { Id = (int)Caption, StorageType = StorageType.String, Value = "a" }])]);
+
+        Assert.Equal(left, FamilyNested.WithoutIdleTexts(host, [nested], types).Associations.Count);
+    }
+
+    // The sweep runs along x through the origin: the profile its symbol has a quarter turned is the whole family turned about it.
+    [Fact]
+    public void TheAngleOfTheProfileTheSymbolHasTurnsTheInstanceAboutItsPath()
+    {
+        var shape = Shape([(0.5, 3)], turned: true);
+        var host = Host(Math.PI / 2, (Saved, 0.5));
+
+        var placement = FamilyNested.Turned(shape, Placement(), host);
+
+        Assert.Equal([[1, 0, 0], [0, 0, -1], [0, 1, 0]], placement.Basis);
+        Assert.Null(Values(shape, host).Refusal);
+    }
+
+    // The instance is turned once, so a type that chooses a symbol with the profile turned another way is not computed.
+    [Fact]
+    public void ATypeWhoseSymbolTurnsTheProfileAnotherWayIsRefused()
+    {
+        var shape = Shape([(0.5, 3)], turned: true);
+        var other = new FamilySymbolRecord(Other, Loaded, [], new Dictionary<int, FamilyLocalPlane>())
+        {
+            Values = new Dictionary<long, double> { [HostWidth] = 0.5, [HostAngle] = 0 },
+        };
+        var saved = Host(Math.PI / 2, (Saved, 0.5));
+        var host = saved with { Symbols = [.. saved.Symbols!, other], Associations = [new(Instance, -1, Choice)] };
+
+        var (values, refusal) = Values(shape, host, (Choice, Other));
+
+        Assert.Null(values);
+        Assert.Contains("turns its profile", refusal!.Detail);
+    }
+
+    // Turning the instance turns the profile only about a path through the origin, and a type may move the path off it.
+    [Theory]
+    [InlineData(0.5, false)]
+    [InlineData(0.7, true)]
+    public void ATypeThatMovesThePathOffTheOriginIsRefused(double width, bool refused)
+    {
+        var shape = Shape([(width, 3)], turned: true, lifted: true);
+        var host = Host(Math.PI / 2, (Saved, width));
+
+        var (_, refusal) = Values(shape, host);
+
+        Assert.Equal(refused, refusal?.Detail.Contains("beside its origin") ?? false);
+    }
+
+    private static readonly Dictionary<long, long> Pairs = new()
+    {
+        [HostWidth] = Width, [HostAngle] = Angle, [HostCaption] = Caption,
+    };
+
+    private static FamilyFormulas Formulas(WideBlockWalker.Walk walk) => new(null!, walk, new Dictionary<long, FamilyFormulas.Row>
+    {
+        [Width] = new(Width, StorageType.Double, null, false, new(9)),
+        [Depth] = new(Depth, StorageType.Double, null, false, new(9)),
+        [Angle] = new(Angle, StorageType.Double, null, false, new(0)),
+        [Caption] = new(Caption, StorageType.String, null, false, new(Text: "a")),
+    }, []);
+
+    // A square of 1 about the x axis, swept back along it from 1 to 0; its profile turned by the parameter Angle. A lifted path
+    // stands as far above the origin as the width is over a half.
+    private static NestedShape Shape(IReadOnlyList<(double Width, double Depth)> types, bool turned = false, bool lifted = false)
+    {
+        FamilyVariable[] variables = [new(0, true), new(1, true), new(-0.5, true), new(0.5, true), new(0, false)];
+        FamilyEquation[] equations = [new([new(4, 1), new(2, -1)], Width, 1, 0, Solid)];
+        int height = lifted ? 4 : 0;
+        var sweep = new FamilySweep(Solid, 1, [new(1, 0, height), new(0, 0, height)], [new(0, -1)], false, 0,
+            [[new(0, 2, 2), new(0, 3, 2), new(0, 3, 3), new(0, 2, 3)]], null, null);
+        return new NestedShape
+        {
+            Link = new(Loaded, 1, 5, Pairs),
+            Model = turned ? new FamilyModel(variables, equations, []) { Sweeps = [sweep] } : new FamilyModel([], [], []),
+            Formulas = Formulas(new WideBlockWalker.Walk()),
+            TypeValues = new Dictionary<long, double> { [Width] = types[0].Width, [Depth] = types[0].Depth, [Angle] = 0 },
+            Types = [.. types.Select(type => new Dictionary<long, double>
+            {
+                [Width] = type.Width, [Depth] = type.Depth, [Angle] = 0,
+            })],
+            TurnedBy = turned ? Angle : null,
+        };
+    }
+
+    private static FamilyRecords Host(params (int Id, double Width)[] symbols) => Host(null, symbols);
+
+    private static FamilyRecords Host(double? angle, params (int Id, double Width)[] symbols) => SyntheticFamily.Leaf() with
+    {
+        Associations = [],
+        Symbols = [.. symbols.Select(symbol => new FamilySymbolRecord(symbol.Id, Loaded, [], new Dictionary<int, FamilyLocalPlane>())
+        {
+            Values = angle is double turn
+                ? new Dictionary<long, double> { [HostWidth] = symbol.Width, [HostAngle] = turn }
+                : new Dictionary<long, double> { [HostWidth] = symbol.Width },
+        })],
+    };
+
+    private static FamilyPlacement Placement() =>
+        new(Instance, Saved, Saved, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], null);
+
+    private static (IReadOnlyDictionary<long, double>? Values, RvtFamilyRefusal? Refusal) Values(NestedShape shape,
+        FamilyRecords host, params (long Id, double Value)[] values) =>
+        FamilyNested.Values(shape, Placement(), host, values.ToDictionary(value => value.Id, value => value.Value));
+}

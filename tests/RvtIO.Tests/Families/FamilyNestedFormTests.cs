@@ -1,5 +1,6 @@
 using RvtIO.BuiltIns;
 using RvtIO.Families;
+using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using Xunit;
@@ -43,6 +44,97 @@ public class FamilyNestedFormTests
         Assert.Empty(Meshes(hidden));
         Assert.True(shown.Refusal == null, shown.Refusal?.Detail);
         Assert.Equal(2, Reach(Meshes(shown)), 9);
+    }
+
+    // The saved type gives the loaded family a radius its own file does not hold: the faces the file stores for the instance are
+    // those of the cylinder at that radius, cut as the file cuts them, and are compared with its surfaces, not face for face.
+    [Fact]
+    public void ARoundInstanceThatTheSavedTypeResizesIsComputed()
+    {
+        // Turned so that undoing the turn is not the turn itself.
+        double[][] turned = [[0, 1, 0], [0, 0, 1], [1, 0, 0]];
+        foreach (var basis in new[] { Identity, turned })
+        {
+            var computed = ElementMeshes.ComputeFamilyType(Resized(2, basis), 1);
+
+            Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
+            var positions = Meshes(computed).SelectMany(mesh => mesh.Positions).ToList();
+            var spans = Enumerable.Range(0, 3)
+                .Select(axis => positions.Where((_, index) => index % 3 == axis).ToList())
+                .Select(along => along.Max() - along.Min()).Order().ToList();
+            // The height, and the diameter along the axis the facets of the circle have corners on.
+            Assert.Equal(2, spans[0], 9);
+            Assert.Equal(6, spans[2], 9);
+            // The faces of another radius are not those of that cylinder.
+            Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(Resized(1.5, basis), 1).Refusal?.Code);
+        }
+    }
+
+    // A cylinder cut by a plane along its axis has its flat face on corners of the cylinder: the corners alone do not tell it
+    // from the whole one.
+    [Fact]
+    public void ARoundInstanceWithAFaceThatIsNoPatchOfItsSurfaceIsNotComputed()
+    {
+        Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(Resized(2, Identity, cut: true), 1).Refusal?.Code);
+        // A patch of another surface is no patch of this cylinder, whatever corners it has.
+        var other = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 7);
+        Assert.Equal("saved-state-mismatch",
+            ElementMeshes.ComputeFamilyType(Resized(2, Identity, cut: true, other), 1).Refusal?.Code);
+    }
+
+    /// <summary>The host of the cylinder with its instance turned by <paramref name="basis"/>, the first type giving it the
+    /// radius 2 and the second 3, and the faces the file holds for it those of the radius <paramref name="radius"/>: its round
+    /// side as patches of that cylinder and its ends flat. With <paramref name="cut"/> part of the side is replaced by one face
+    /// with the surface <paramref name="patch"/> (null for a flat face) on the two edges that bound the part.</summary>
+    private static RvtDocument Resized(double radius, double[][] basis, bool cut = false, ExactSurface? patch = null)
+    {
+        var document = Host(Cylinder(), Type(radius: 2), Type(radius: 3));
+        var family = document.RawData.Family!;
+        var records = family.Records!;
+        document.RawData.Family = new FamilyData
+        {
+            Elements = family.Elements, Types = family.Types, Nested = family.Nested,
+            Records = records with { Instances = [records.Instances![0] with { Basis = basis }] },
+        };
+        var (model, _) = FamilyModelBuilder.Build(Cylinder());
+        var positions = FamilySolver.Solve(model!, new Dictionary<long, double> { [Width] = radius, [Height] = 2 }).Positions!;
+        var revolution = Assert.Single(model!.Revolutions);
+        var faces = FamilyRevolutionBuilder.Faces(revolution, positions, _ => 0, 2 * FamilyRevolutionBuilder.Facets);
+        int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
+        double[] centre = new double[3];
+        (centre[across], centre[normal]) = (positions[revolution.AxisPosition], positions[revolution.PlanePosition]);
+        double[] Turned(double[] direction) =>
+            [.. Enumerable.Range(0, 3).Select(row => Enumerable.Range(0, 3).Sum(c => direction[c] * basis[c][row]))];
+        double[] Moved(double[] point) => [.. Turned(point).Select((x, row) => Origin[row] + x)];
+        double[] Along(int i) => [.. Enumerable.Range(0, 3).Select(c => c == i ? 1.0 : 0)];
+        var surface = ExactSurface.Cylinder(Moved(centre), Turned(Along(across)), Turned(Along(normal)), Turned(Along(axis)), radius);
+        bool Round(GeoFace face) => face.OuterVertices!.Max(p => p[axis]) - face.OuterVertices!.Min(p => p[axis]) > 1e-9;
+        double Angle(double[] p) => Math.Atan2(p[normal] - centre[normal], p[across] - centre[across]);
+        var removed = faces.Where(face => cut && Round(face) && face.OuterVertices!.All(p => Math.Abs(Angle(p)) < Math.PI / 4)).ToList();
+        var kept = faces.Except(removed).Select(face => Face(face.OuterVertices!, face.Normal, Round(face) ? surface : null,
+            face.InnerVertices)).ToList();
+        if (cut)
+        {
+            var corners = removed.SelectMany(face => face.OuterVertices!).ToList();
+            var (low, high) = (corners.Min(Angle), corners.Max(Angle));
+            double[] At(double angle, Func<IEnumerable<double>, double> end) =>
+                corners.First(p => Math.Abs(Angle(p) - angle) < 1e-9 && Math.Abs(p[axis] - end(corners.Select(c => c[axis]))) < 1e-9);
+            kept.Add(Face([At(low, Enumerable.Min), At(high, Enumerable.Min), At(high, Enumerable.Max), At(low, Enumerable.Max)],
+                Along(across), patch, null));
+        }
+        var geometry = document.GetElement(Instance)!.Geometry!;
+        geometry.Faces.Clear();
+        geometry.Faces.AddRange(kept);
+        return document;
+
+        GeoFace Face(IReadOnlyList<double[]> points, double[] direction, ExactSurface? lies, List<List<double[]>>? holes)
+        {
+            var outer = points.Select(Moved).ToList();
+            return new GeoFace(outer[0], Turned(direction))
+            {
+                OuterVertices = outer, InnerVertices = holes?.Select(hole => hole.Select(Moved).ToList()).ToList(), Surface = lies,
+            };
+        }
     }
 
     [Fact]
@@ -113,16 +205,7 @@ public class FamilyNestedFormTests
     {
         var document = AlignedHost(turned, numbered: true, Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
 
-        foreach (var (type, side, wide) in new[] { (0, 1.5, 3.0), (1, 1.5, 5.0), (2, 2.5, 3.0) })
-        {
-            var computed = ElementMeshes.ComputeFamilyType(document, type);
-
-            Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
-            var along = Meshes(computed).SelectMany(mesh => mesh.Positions.Where((_, index) => index % 3 == 0)).ToList();
-            // A half turn lays the plane, at the right of its symbol, on the left of the instance, so the instance is beyond the side.
-            Assert.Equal(turned ? side : side - wide, along.Min(), 9);
-            Assert.Equal(turned ? side + wide : side, along.Max(), 9);
-        }
+        AssertStandsAgainstTheSide(document, turned);
     }
 
     // Without the number that tells which element of the loaded family the plane of the symbol is, for a type whose loaded
@@ -140,13 +223,62 @@ public class FamilyNestedFormTests
         Assert.Equal($"plane 2 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
     }
 
+    // A plane of a symbol that no number of its history names is the one reference plane of the loaded family that its tag
+    // names: the tags 0 to 8 are the "Is Reference" settings, of which 2 is the right side.
+    [Fact]
+    public void AHeldPlaneThatItsNameTellsStandsWhereEachTypePutsIt()
+    {
+        var document = AlignedHost(turned: false, numbered: false, hidden: false, asLine: false, sketch: null, centred: false,
+            tie: "named", Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
+
+        AssertStandsAgainstTheSide(document, turned: false);
+    }
+
+    // A planar face of the shape the file stores for a symbol is the faces the loaded family builds on its plane.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHeldFaceThatTheLoadedFamilyBuildsStandsWhereEachTypePutsIt(bool turned)
+    {
+        var document = AlignedHost(turned, numbered: false, hidden: false, asLine: false, sketch: null, centred: false,
+            tie: "face", Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
+
+        AssertStandsAgainstTheSide(document, turned);
+    }
+
+    // A face on whose plane the loaded family builds nothing stays held as saved.
+    [Fact]
+    public void AHeldFaceThatTheLoadedFamilyDoesNotBuildRefusesTheType()
+    {
+        var document = AlignedHost(turned: false, numbered: false, hidden: false, asLine: false, sketch: null, centred: false,
+            tie: "face beside", Type(radius: 3), Type(radius: 5));
+
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
+        Assert.Equal($"face 11 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
+    }
+
+    // The right side of the instance is against the right side of the host in a type of each width of the instance and of the host.
+    private static void AssertStandsAgainstTheSide(RvtDocument document, bool turned)
+    {
+        foreach (var (type, side, wide) in new[] { (0, 1.5, 3.0), (1, 1.5, 5.0), (2, 2.5, 3.0) })
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, type);
+
+            Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
+            var along = Meshes(computed).SelectMany(mesh => mesh.Positions.Where((_, index) => index % 3 == 0)).ToList();
+            // A half turn lays the plane, at the right of its symbol, on the left of the instance, so the instance is beyond the side.
+            Assert.Equal(turned ? side : side - wide, along.Min(), 9);
+            Assert.Equal(turned ? side + wide : side, along.Max(), 9);
+        }
+    }
+
     // An instance that is not computed from its loaded family keeps the hold, even where that family could be solved: here the
     // saved type hides an instance whose stored faces are not those the loaded family gives.
     [Fact]
     public void AHeldPlaneOfAnInstanceThatIsNotComputedRefusesTheType()
     {
         var document = AlignedHost(turned: false, numbered: true, hidden: true, asLine: false, sketch: null, centred: false,
-            Type(radius: 3, shows: 0), Type(radius: 5, shows: 0));
+            tie: "", Type(radius: 3, shows: 0), Type(radius: 5, shows: 0));
 
         Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
         Assert.Equal($"plane 2 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
@@ -157,7 +289,7 @@ public class FamilyNestedFormTests
     public void TheNumberOfACurveIsNotTakenForAPlane()
     {
         var document = AlignedHost(turned: false, numbered: true, hidden: false, asLine: true, sketch: null, centred: false,
-            Type(radius: 3), Type(radius: 5));
+            tie: "", Type(radius: 3), Type(radius: 5));
 
         Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
         Assert.Equal($"plane 2 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
@@ -169,7 +301,7 @@ public class FamilyNestedFormTests
     public void AHeldLineOfASketchThatStaysAcrossTheAxisIsWhereItWasInEveryType()
     {
         var document = AlignedHost(turned: false, numbered: true, hidden: false, asLine: false, new FamilySketchPlane([1, 0, 0], null),
-            centred: false, Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
+            centred: false, tie: "", Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
 
         // The line stands half a foot from the origin of the loaded family, so the origin stays half a foot short of the side.
         foreach (var (type, least, most) in new[] { (0, -0.5, 2.5), (1, -1.5, 3.5), (2, 0.5, 3.5) })
@@ -193,7 +325,7 @@ public class FamilyNestedFormTests
     {
         double[] normal = axis == 1 ? [1, 0, 0] : [0, 0, 1];
         var document = AlignedHost(turned: false, numbered: true, hidden: false, asLine: false,
-            new FamilySketchPlane(normal, follows ? new FamilyReference(3, -1, -1) : null), centred, Type(radius: 3), Type(radius: 5));
+            new FamilySketchPlane(normal, follows ? new FamilyReference(3, -1, -1) : null), centred, tie: "", Type(radius: 3), Type(radius: 5));
 
         Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
         Assert.Equal($"line 2 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
@@ -202,18 +334,20 @@ public class FamilyNestedFormTests
     // The door leaf, as a loaded family in itself, placed in the door leaf with its right side aligned to the plane of its symbol
     // that is its own right side; the file stores the first type, in which the leaf loaded is as wide as the host.
     internal static RvtDocument AlignedHost(bool turned, bool numbered, params RvtFamilyType[] types) =>
-        AlignedHost(turned, numbered, hidden: false, asLine: false, sketch: null, centred: false, types);
+        AlignedHost(turned, numbered, hidden: false, asLine: false, sketch: null, centred: false, tie: "", types);
 
     /// <summary>As <see cref="AlignedHost(bool, bool, RvtFamilyType[])"/>; with <paramref name="hidden"/>, a parameter of the
     /// host shows the instance, and the file stores it with faces away from those of its loaded family. With
     /// <paramref name="asLine"/> the symbol has the number of its plane as that of a curve. With <paramref name="sketch"/> the
     /// symbol has in place of the plane a line half a foot from its origin, a line of a sketch of the loaded family on that
     /// plane, and the instance stands where that line is on the side of the host. With <paramref name="centred"/> the right side
-    /// of the loaded family, which its width moves, is a centre plane.</summary>
+    /// of the loaded family, which its width moves, is a centre plane. With <paramref name="tie"/> "named" that right side is
+    /// named as the right one; with "face" the symbol has in place of the plane a planar face of its shape on that side, and with
+    /// "face beside" one 0.3 short of it.</summary>
     private static RvtDocument AlignedHost(bool turned, bool numbered, bool hidden, bool asLine, FamilySketchPlane? sketch,
-        bool centred, params RvtFamilyType[] types)
+        bool centred, string tie, params RvtFamilyType[] types)
     {
-        const int Plane = 2, Numbered = 7, Right = 3, Line = 9001, Sketch = 9002;
+        const int Plane = 2, Numbered = 7, Right = 3, Face = 11, Line = 9001, Sketch = 9002;
         var leaf = SyntheticFamily.Leaf();
         var loaded = leaf with
         {
@@ -232,6 +366,13 @@ public class FamilyNestedFormTests
             {
                 Planes = [.. loaded.Planes.Select(plane => plane.ElementId == Right ? plane with { ReferenceName = 1 } : plane)],
             };
+        if (tie == "named")
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes.Select(plane => plane.ElementId == Right ? plane with { ReferenceName = Plane } : plane)],
+            };
+        bool face = tie.StartsWith("face", StringComparison.Ordinal);
+        double at = tie == "face beside" ? 1.2 : 1.5;
         if (sketch != null)
             loaded = loaded with
             {
@@ -239,13 +380,16 @@ public class FamilyNestedFormTests
                 SketchPlanes = new Dictionary<int, FamilySketchPlane> { [Sketch] = sketch },
             };
         double[][] basis = turned ? [[-1, 0, 0], [0, -1, 0], [0, 0, 1]] : Identity;
-        double[] origin = [sketch != null ? 1 : turned ? 3 : 0, 0, 2];
+        double[] origin = [sketch != null ? 1 : turned ? 3 : 1.5 - at, 0, 2];
         var byNumber = new Dictionary<int, long> { [Plane] = Numbered };
         var none = new Dictionary<int, long>();
-        var symbol = new FamilySymbolRecord(SymbolId, 999, [], sketch == null
+        var symbol = new FamilySymbolRecord(SymbolId, 999, [], sketch == null && !face
             ? new Dictionary<int, FamilyLocalPlane> { [Plane] = new([1.5, 0, 0], [1, 0, 0]) }
             : new Dictionary<int, FamilyLocalPlane>())
         {
+            Faces = face
+                ? new Dictionary<int, FamilyLocalPlane> { [Face] = new([at, 0, 0], [1, 0, 0]) }
+                : new Dictionary<int, FamilyLocalPlane>(),
             Lines = sketch == null
                 ? new Dictionary<int, FamilyLocalLine>()
                 : new Dictionary<int, FamilyLocalLine> { [Plane] = new([0.5, 0, 0], [0, 1, 0]) },
@@ -256,7 +400,7 @@ public class FamilyNestedFormTests
         {
             Instances = [new FamilyInstanceRecord(Instance, SymbolId, SymbolId, origin, basis, -1, Shown: true)],
             Symbols = [symbol],
-            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(62, 0, (Right, 0, -1), (Instance, Plane, -1))],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(62, 0, (Right, 0, -1), (Instance, face ? Face : Plane, -1))],
             Associations =
             [
                 .. leaf.Associations, new(Instance, RadiusOfInstance, Radius),
