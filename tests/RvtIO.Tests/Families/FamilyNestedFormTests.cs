@@ -394,6 +394,8 @@ public class FamilyNestedFormTests
     [InlineData("centre chosen", 999, "plane 1 of instance 80 measured by 62")]
     [InlineData("centre unshown", SymbolId, null)]
     [InlineData("centre idle text unshown", SymbolId, null)]
+    [InlineData("centre pinned passed text", SymbolId, null)]
+    [InlineData("centre pinned passed text unshown", SymbolId, null)]
     [InlineData("named at origin unshown", SymbolId, "plane 2 of instance 80 measured by 62")]
     // The centre stays where locked relations that no width gives hold it, or where a pin holds it whatever else is aligned to it.
     [InlineData("centre locked", SymbolId, null)]
@@ -716,9 +718,15 @@ public class FamilyNestedFormTests
             [Height] = new(Height, StorageType.Double, null, false, new(2)),
         };
         var map = new Dictionary<long, long> { [RadiusOfInstance] = Width };
-        if (tie == "centre idle text unshown")
+        if (tie.Contains("text", StringComparison.Ordinal))
         {
             const int Caption = 114, CaptionOfInstance = 558;
+            if (tie.Contains("passed text", StringComparison.Ordinal))
+                loaded = loaded with
+                {
+                    Symbols = [new FamilySymbolRecord(MasterId, 998, [new(MasterId, CaptionOfInstance, Caption)],
+                        new Dictionary<int, FamilyLocalPlane>())],
+                };
             map[CaptionOfInstance] = Caption;
             rows[Caption] = new(Caption, StorageType.String, null, false, new(Text: "a"));
             host = host with { Associations = [.. host.Associations, new(Instance, CaptionOfInstance, Caption)] };

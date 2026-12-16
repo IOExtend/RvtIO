@@ -49,7 +49,6 @@ internal static class FamilyHeldPlaces
             var computedShape = prepared.Nested?.GetValueOrDefault(held.ElementId)?.Shape;
             var shape = computedShape ?? carried.GetValueOrDefault(held.ElementId);
             if (placement == null || shape == null || held.Offsets.Count == 0
-                || held.Inputs.Any(input => FamilyNested.GivesText(types, input))
                 || Sources(records, placement, held, shape, LoadedRecords(family, shape)) is not { } sources)
             {
                 kept.Add(held);
@@ -57,7 +56,7 @@ internal static class FamilyHeldPlaces
             }
             // A plane that is where the instance stands in every type holds nothing.
             if (StaysAtOrigin(records, placement, held, shape, LoadedRecords(family, shape), sources, values)) continue;
-            if (computedShape == null)
+            if (computedShape == null || held.Inputs.Any(input => FamilyNested.GivesText(types, input)))
             {
                 kept.Add(held);
                 continue;
@@ -164,7 +163,6 @@ internal static class FamilyHeldPlaces
         bool Stays(FamilyHeldPlane held)
         {
             if (held.Offsets.Count == 0 || held.Offsets.Any(offset => Math.Abs(offset.Offset) > Tolerance)
-                || held.Inputs.Any(input => FamilyNested.GivesText(types, input))
                 || records.Instances?.FirstOrDefault(item => item.Id == held.ElementId) is not { } instance
                 || FamilyOf(records, instance) is not long familyId
                 || documents.Where(document => document.Link.HostFamilyId == familyId).ToList() is not [var data])
