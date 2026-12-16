@@ -6979,32 +6979,44 @@ internal static partial class ElementBuilder
         // A graphic style and a category element are no type: a guess that lands on one makes none.
         bool NoType(int id) => state?.StoresNoType((uint)id) == true;
 
+        // A family symbol has the category of its family, which the file stores. A symbol whose own record states none takes it
+        // from there, before the elements typed to it inherit and before the references are guessed from.
+        var familyCategorized = new HashSet<int>();
+        if (state != null)
+            foreach (var e in rvtInfo.Elements)
+            {
+                if (e.CategoryId.HasValue
+                    || state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("1829:m_familyId", out int family) != true
+                    || StoredFamilyCategory(family, state) is not int stored) continue;
+                e.CategoryId = stored;
+                if (BuiltInCategoryNames.Lookup.TryGetValue(stored, out var storedName)) e.Category = storedName;
+                SetCategoryParams(e, stored);
+                familyCategorized.Add(e.Id);
+            }
+
         // Inherit category from type element or references Phase 1: TypeId and ELEM_TYPE_PARAM
         // (safe, direct type->instance)
+        var materialGuesses = new List<Element>();   // given Materials below, see WithdrawMaterialGuesses
         foreach (var e in rvtInfo.Elements)
         {
             if (e.CategoryId.HasValue) continue;
 
-            // Previously resolved type element id, never an ElemRec history value.
-            if (e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var type) && type.CategoryId.HasValue)
-            {
-                e.CategoryId = type.CategoryId;
-                e.Category = type.Category;
-                continue;
-            }
-
-            // ELEM_TYPE_PARAM from record body
-            var typeParam = e.ParameterById(-1002050);
-            if (typeParam?.Value is int tpId && elemByIdLookup.TryGetValue(tpId, out type) && type.CategoryId.HasValue)
-            {
-                e.CategoryId = type.CategoryId;
-                e.Category = type.Category;
-            }
+            // Previously resolved type element id (never an ElemRec history value), else ELEM_TYPE_PARAM from the record body.
+            var type = e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var typed) && typed.CategoryId.HasValue ? typed
+                : e.ParameterById(-1002050)?.Value is int tpId && elemByIdLookup.TryGetValue(tpId, out var named)
+                    && named.CategoryId.HasValue ? named : null;
+            if (type?.CategoryId is not int inherited) continue;
+            e.CategoryId = inherited;
+            e.Category = type.Category;
+            if (inherited == (int)BuiltIns.BuiltInCategory.OST_Materials) materialGuesses.Add(e);
+            // A stored category, not a guess: report it as ELEM_CATEGORY_PARAM too.
+            else if (familyCategorized.Contains(type.Id)) SetCategoryParams(e, inherited);
         }
 
         // Phase 2: Reference-based (multi-pass transitive propagation) Exclude infrastructure /
         // shared categories that should not propagate via references: OST_Levels (-2000240): levels
-        // are referenced by everything OST_Materials (-2000093).
+        // are referenced by everything. Materials do propagate here and are taken back at the end, see
+        // WithdrawMaterialGuesses (-2000093 is OST_IOSWallCoreBoundary).
         var NoPropagateCategories = new HashSet<int>
         {
             -2000240, -2000093, -2000340, -2000112, -2000279, -2000269, -2003101, -2000310,
@@ -7024,6 +7036,7 @@ internal static partial class ElementBuilder
                         e.CategoryId = category;
                         e.Category = source.Category;
                         added++;
+                        if (category == (int)BuiltIns.BuiltInCategory.OST_Materials) materialGuesses.Add(e);
                         break;
                     }
                 }
@@ -7654,7 +7667,7 @@ internal static partial class ElementBuilder
                 rvtInfo.Elements, state.NativeParams, state.ElemClassIdx);
         }
         FixCategoryFromClassIdx(rvtInfo, state);
-        PropagateInstanceCategoryFromType(rvtInfo, elemByIdLookup);
+        PropagateInstanceCategoryFromType(rvtInfo, elemByIdLookup, materialGuesses);
         TraceElement(rvtInfo, "before-prune");
         PruneNativeFieldTableOutsideDomains(rvtInfo, state?.ElemClassIdx);
         TraceElement(rvtInfo, "after-prune");
@@ -7837,6 +7850,8 @@ internal static partial class ElementBuilder
         CreateElemTablePlaceholders(rvtInfo, state, elemByIdLookup);
         ApplyHeaderBoundingBoxes(rvtInfo, state);
         if (!releaseExportData) Parameter.ResolveZeroElementIds(rvtInfo, state);
+        // Last, so that the passes above do with these elements what they did before; only their category changes.
+        WithdrawMaterialGuesses(materialGuesses, state);
         // NOTE: PropagateFamilyTypeValues remains disabled. The chain rule that works perfectly for
         // instance 0x0702 values (value of entry K belongs to chain[K] = next entry's binKey) does
         // NOT generalize to type-level 0x0725 values.
@@ -8042,6 +8057,13 @@ internal static partial class ElementBuilder
         }
     }
 
+    /// <summary>The category the file stores for a family (FamilyBase.m_categoryId); null when the element is none or
+    /// states none.</summary>
+    private static int? StoredFamilyCategory(int id, ParsingState state) =>
+        id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.TryGetValue("1773:m_categoryId", out int category) == true
+        && category < -1
+            ? category : null;
+
     /// <summary>The category <see cref="FixCategoryFromClassIdx"/> gives an element whatever category it has: that of its
     /// framed record, of its header in a file of Revit 2027 read by its own schema, or of its class. Null when it has none.</summary>
     internal static int? CategoryOfClass(int id, int? nativeHeaderCategoryId, ParsingState state)
@@ -8053,8 +8075,33 @@ internal static partial class ElementBuilder
             ? category : null;
     }
 
+    /// <summary>
+    /// A material is a material because the file stores it as one (its class, or its appearance block). Families, styles and
+    /// others refer to their materials without being one, so the Materials category such a reference or type link gave them
+    /// is taken back: a family has the category it stores, for the others the file states none.
+    /// </summary>
+    private static void WithdrawMaterialGuesses(List<Element> guesses, ParsingState? state)
+    {
+        // Without the stored classes there is no telling a material from an element that refers to one.
+        if (state == null || state.ElemClassIdx.Count == 0) return;
+        const int materials = (int)BuiltIns.BuiltInCategory.OST_Materials;
+        foreach (var e in guesses)
+        {
+            if (e.CategoryId != materials || state.MaterialAppearances.ContainsKey((uint)e.Id)
+                || CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) == materials) continue;
+            int? stored = StoredFamilyCategory(e.Id, state);
+            e.MaterialsCategoryWithdrawn = true;
+            e.CategoryId = stored;
+            e.Category = stored is int category && BuiltInCategoryNames.Lookup.TryGetValue(category, out var name) ? name : null;
+            // ELEM_CATEGORY_PARAM and _MT: an element without a category reports -1
+            foreach (var p in e.Parameters)
+                if (p.Id is -1140362 or -1140363) { p.Value = stored ?? -1; p.HasNoRevitValue = stored == null; }
+        }
+    }
+
     /// <summary>An instance's category equals its type's category.</summary>
-    private static void PropagateInstanceCategoryFromType(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId)
+    private static void PropagateInstanceCategoryFromType(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId,
+        List<Element> materialGuesses)
     {
         for (int pass = 0; pass < 4; pass++)
         {
@@ -8066,16 +8113,23 @@ internal static partial class ElementBuilder
                     || type.CategoryId is not int category || category == -1) continue;
                 e.CategoryId = category;
                 e.Category = type.Category;
-                var cp = e.ParameterById(-1140362);
-                if (cp != null) { cp.Value = category; cp.StorageType = StorageType.ElementId; }
-                else e.Parameters.Add(BipHelpers.MakeBipParam(-1140362, "ELEM_CATEGORY_PARAM", StorageType.ElementId, category));
-                var cpm = e.ParameterById(-1140363);
-                if (cpm != null) { cpm.Value = category; cpm.StorageType = StorageType.ElementId; }
-                else e.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, category));
+                SetCategoryParams(e, category);
+                if (category == (int)BuiltIns.BuiltInCategory.OST_Materials) materialGuesses.Add(e);
                 added++;
             }
             if (added == 0) break;
         }
+    }
+
+    /// <summary>Sets ELEM_CATEGORY_PARAM and _MT of an element to its category.</summary>
+    private static void SetCategoryParams(Element e, int category)
+    {
+        var cp = e.ParameterById(-1140362);
+        if (cp != null) { cp.Value = category; cp.StorageType = StorageType.ElementId; }
+        else e.Parameters.Add(BipHelpers.MakeBipParam(-1140362, "ELEM_CATEGORY_PARAM", StorageType.ElementId, category));
+        var cpm = e.ParameterById(-1140363);
+        if (cpm != null) { cpm.Value = category; cpm.StorageType = StorageType.ElementId; }
+        else e.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, category));
     }
 
     /// <summary>

@@ -1,0 +1,163 @@
+using RvtIO.Internal;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+/// <summary>A family symbol whose own record states no category takes its family's, and neither it nor the family is taken
+/// for a material because it refers to one.</summary>
+public class FamilySymbolCategoryTests
+{
+    private const int Materials = -2000700, GenericAnnotation = -2000150, Doors = -2000023;
+    private const ushort MaterialElemClass = 2486;
+
+    [Fact]
+    public void PostProcess_GivesASymbolAndItsInstancesTheCategoryOfItsFamily()
+    {
+        var material = Material(700, "Material name");
+        var symbol = new Element { Id = 500, TypeId = -1, Name = "Symbol name", References = [700], Parameters = [TypeParameter(-1)] };
+        var instance = new Element { Id = 100, TypeId = 500, Parameters = [TypeParameter(500)] };
+        // Doors: a category that ELEM_CATEGORY_PARAM reports as Door Tags when it is only guessed
+        var state = State(symbolFamily: 600, familyCategory: Doors);
+        state.ElementNameTable[700] = "Material name";
+
+        ElementBuilder.PostProcess(Info(material, symbol, instance), state);
+
+        foreach (var element in new[] { symbol, instance })
+        {
+            Assert.Equal(Doors, element.CategoryId);
+            Assert.Equal("OST_Doors", element.Category);
+            Assert.Equal(Doors, element.ParameterById(-1140362)?.Value);
+            Assert.Equal(Doors, element.ParameterById(-1140363)?.Value);
+        }
+        Assert.Equal("Symbol name", symbol.Name);
+        Assert.Equal("Symbol name", instance.Name);
+        Assert.Equal(Materials, material.CategoryId);
+    }
+
+    [Fact]
+    public void Document_GuessesNoNewTypeAfterTheMaterialCategoryIsTakenBack()
+    {
+        var material = Material(700, "Material name");
+        // both refer to the material; the style also refers to an element that has no category
+        var family = new Element { Id = 600, TypeId = -1, Name = "Family name", References = [700] };
+        var style = new Element { Id = 500, TypeId = -1, Name = "Style name", References = [900, 700] };
+        var uncategorized = new Element { Id = 900, TypeId = -1, Name = "Uncategorized name" };
+        var annotation = new Element
+        {
+            Id = 100, TypeId = -1, CategoryId = GenericAnnotation, Name = "Annotation name", References = [600],
+        };
+        var info = Info(material, family, style, uncategorized, annotation);
+        ElementBuilder.PostProcess(info, State(symbolFamily: null, familyCategory: GenericAnnotation));
+
+        var document = RvtDocument.FromInfo(info);
+
+        Assert.Null(document.GetElement(500)!.CategoryId);
+        Assert.NotEqual(900, document.GetElement(500)!.FamilyTypeId);
+        Assert.NotEqual("Uncategorized name", document.GetElement(500)!.Name);
+        Assert.True(document.GetElement(100)!.FamilyTypeId <= 0);
+        Assert.Equal("Annotation name", document.GetElement(100)!.Name);
+    }
+
+    [Fact]
+    public void PostProcess_GivesAFamilyThatRefersToAMaterialItsStoredCategory()
+    {
+        var material = Material(700, "Material name");
+        var family = new Element { Id = 600, TypeId = -1, Name = "Family name", References = [700] };
+        // a parameter definition of the family: typed to it, but the file states no category for it
+        var definition = new Element { Id = 100, TypeId = 600, Name = "Width", References = [700] };
+
+        ElementBuilder.PostProcess(Info(material, family, definition), State(symbolFamily: null, familyCategory: GenericAnnotation));
+
+        Assert.Equal(GenericAnnotation, family.CategoryId);
+        Assert.Equal("OST_GenericAnnotation", family.Category);
+        Assert.Equal(GenericAnnotation, family.ParameterById(-1140362)?.Value);
+        Assert.Null(definition.CategoryId);
+    }
+
+    [Theory]
+    // no family link, a family without a stored category, a link to nothing
+    [InlineData(null, null)]
+    [InlineData(600, null)]
+    [InlineData(601, GenericAnnotation)]
+    public void PostProcess_GivesNoMaterialCategoryToAnElementThatOnlyRefersToAMaterial(int? symbolFamily, int? familyCategory)
+    {
+        var material = Material(700, "Material name");
+        var symbol = new Element { Id = 500, TypeId = -1, Name = "Symbol name", References = [700], Parameters = [TypeParameter(-1)] };
+        var instance = new Element { Id = 100, TypeId = 500, Parameters = [TypeParameter(500)] };
+        var state = State(symbolFamily, familyCategory);
+        state.ElementNameTable[700] = "Material name";
+
+        ElementBuilder.PostProcess(Info(material, symbol, instance), state);
+
+        Assert.Null(symbol.CategoryId);
+        Assert.Null(symbol.Category);
+        Assert.Equal(-1, symbol.ParameterById(-1140362)?.Value);
+        Assert.Null(instance.CategoryId);
+        Assert.Equal(-1, instance.ParameterById(-1140362)?.Value);
+    }
+
+    [Fact]
+    public void PostProcess_KeepsTheStoredCategoryOfASymbol()
+    {
+        var symbol = new Element { Id = 500, TypeId = -1, CategoryId = -2000280, Category = "OST_TitleBlocks" };
+
+        ElementBuilder.PostProcess(Info(symbol), State(symbolFamily: 600, familyCategory: GenericAnnotation));
+
+        Assert.Equal(-2000280, symbol.CategoryId);
+    }
+
+    [Fact]
+    public void PostProcess_KeepsTheMaterialCategoryOfAnElementWithItsOwnAppearance()
+    {
+        var material = Material(700, "Material name");
+        var painted = new Element { Id = 701, TypeId = -1, References = [700] };
+        var state = State(symbolFamily: null, familyCategory: null);
+        state.MaterialAppearances[701] = new MaterialAppearance(null, 0, 0, 0, 0);
+
+        ElementBuilder.PostProcess(Info(material, painted), state);
+
+        Assert.Equal(Materials, painted.CategoryId);
+    }
+
+    [Fact]
+    public void PostProcess_KeepsTheCategoryOfAStoredMaterialThatFirstGotItByReference()
+    {
+        var material = Material(700, "Material name");
+        var other = new Element { Id = 701, TypeId = -1, References = [700] };
+        var state = new ParsingState();
+        state.ElemClassIdx[700] = MaterialElemClass;
+        state.ElemClassIdx[701] = MaterialElemClass;
+
+        ElementBuilder.PostProcess(Info(material, other), state);
+
+        Assert.Equal(Materials, other.CategoryId);
+    }
+
+    private static ParsingState State(int? symbolFamily, int? familyCategory)
+    {
+        var state = new ParsingState();
+        state.ElemClassIdx[700] = MaterialElemClass;
+        var symbol = new TfBlockDeserializer.NativeParams();
+        if (symbolFamily is int family) symbol.Fields["1829:m_familyId"] = family;
+        state.NativeParams[500] = symbol;
+        var stored = new TfBlockDeserializer.NativeParams();
+        if (familyCategory is int category) stored.Fields["1773:m_categoryId"] = category;
+        state.NativeParams[600] = stored;
+        return state;
+    }
+
+    private static Element Material(int id, string name)
+        => new() { Id = id, TypeId = -1, Name = name, CategoryId = Materials, Category = "OST_Materials" };
+
+    private static RevitFileInfo Info(params Element[] elements)
+    {
+        var info = new RevitFileInfo();
+        info.Elements.AddRange(elements);
+        return info;
+    }
+
+    private static Parameter TypeParameter(int typeId)
+        => BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, typeId);
+}

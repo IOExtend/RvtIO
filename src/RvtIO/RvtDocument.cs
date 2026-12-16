@@ -182,7 +182,7 @@ public class RvtDocument
                 {
                     if (refId <= 0 || refId == elem.Id) continue;
                     if (!_elemById.TryGetValue(refId, out var refElem)) continue;
-                    if (refElem.CategoryId != elem.CategoryId) continue;
+                    if (GuessCategory(refElem) != GuessCategory(elem)) continue;
 
                     // Known type element: best match
                     if (_typeElementIds.Contains(refId) || namedAsNoType.Contains(refId))
@@ -233,6 +233,10 @@ public class RvtDocument
             }
         }
     }
+
+    /// <summary>The category the type guess compares, see <see cref="Element.MaterialsCategoryWithdrawn"/>.</summary>
+    private static int? GuessCategory(Element e) =>
+        e.MaterialsCategoryWithdrawn ? (int)BuiltIns.BuiltInCategory.OST_Materials : e.CategoryId;
 
     /// <summary>
     /// In Revit API, element.Name for instances returns the type name.

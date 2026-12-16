@@ -97,6 +97,10 @@ API between minor releases.
   or a parameter of it stores geometry of its own: none of those is part of the shape. A nested family that holds nothing
   but such elements is now known to draw nothing, so its instances are left out instead of being reported as
   `missing-geometry`.
+- Only a material reports the category `OST_Materials` now. Families, styles, fonts, parameter definitions and other
+  elements that refer to a material were given it: a family now reports the category the file stores for it, the others
+  none (`CategoryId` is null, `ELEM_CATEGORY_PARAM` is -1). A family symbol whose own record states no category takes
+  the category of its family, and so do the elements typed to it.
 
 ## [0.9.0] - 2026-12-15
 
