@@ -196,6 +196,24 @@ public class FamilySymbolCategoryTests
         Assert.Contains(document.Collector().OfCategory(BuiltIns.BuiltInCategory.OST_Doors), e => e.Id == family.Id);
     }
 
+    [Theory]
+    [InlineData(1800, 1700)]
+    [InlineData(1700, 1800)]
+    public void Document_PrefersStoredFamilyCategoryToReferenceOrder(int first, int second)
+    {
+        var symbol = new Element { Id = 1500, References = [1700] };
+        var family = new Element { Id = 1600, References = [1500, first, second] };
+        var window = new Element { Id = 1800, CategoryId = (int)BuiltIns.BuiltInCategory.OST_Windows };
+        var info = Info(symbol, family, window, Material(1700, "Material name"));
+
+        ElementBuilder.PostProcess(info, State(symbolFamily: 1600, familyCategory: Doors, offset: 1000));
+
+        Assert.Equal(Doors, family.CategoryId);
+        Assert.Equal(Doors, family.ParameterById(-1140362)?.Value);
+        Assert.Equal(Doors, family.ParameterById(-1140363)?.Value);
+        Assert.Contains(RvtDocument.FromInfo(info).Collector().OfCategory(BuiltIns.BuiltInCategory.OST_Doors), e => e.Id == family.Id);
+    }
+
     [Fact]
     public void PostProcess_GivesAFamilyThatRefersToAMaterialItsStoredCategory()
     {

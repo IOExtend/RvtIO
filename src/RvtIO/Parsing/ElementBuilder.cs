@@ -6986,6 +6986,7 @@ internal static partial class ElementBuilder
         if (state != null)
             foreach (var e in rvtInfo.Elements)
             {
+                if (!e.CategoryId.HasValue) e.FamilyCategoryToRestore = StoredFamilyCategory(e.Id, state);
                 if (state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("1829:m_familyId", out int family) != true) continue;
                 e.SymbolFamilyId = family;
                 if (e.CategoryId.HasValue || StoredFamilyCategory(family, state) is not int stored) continue;
@@ -7866,12 +7867,13 @@ internal static partial class ElementBuilder
         if (!releaseExportData) Parameter.ResolveZeroElementIds(rvtInfo, state);
         // Last, so that the passes above do with these elements what they did before; only their category changes.
         WithdrawMaterialGuesses(materialGuesses, state);
-        // A family referencing only its symbols may never get a material guess. Read its own category
+        // Reference order can produce a non-material guess too. Restore the stored category only
         // after propagation so arbitrary references to the family cannot inherit it.
         if (state != null)
             foreach (var family in rvtInfo.Elements)
             {
-                if (family.CategoryId.HasValue || StoredFamilyCategory(family.Id, state) is not int stored) continue;
+                var category = family.FamilyCategoryToRestore ?? (family.CategoryId.HasValue ? null : StoredFamilyCategory(family.Id, state));
+                if (category is not int stored) continue;
                 family.CategoryId = stored;
                 family.Category = BuiltInCategoryNames.Lookup.GetValueOrDefault(stored);
                 SetCategoryParams(family, stored);

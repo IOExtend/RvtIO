@@ -251,6 +251,10 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal int? SymbolFamilyId { get; set; }
 
+        // FamilyBase category to restore after propagation when the element had no category of its own.
+        [JsonIgnore]
+        internal int? FamilyCategoryToRestore { get; set; }
+
         // A family and its symbol can share a category without either being the other's type.
         internal bool IsFamilyOwnershipLink(Element other) => SymbolFamilyId == other.Id || other.SymbolFamilyId == Id;
 
