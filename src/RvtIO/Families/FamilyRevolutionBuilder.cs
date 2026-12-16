@@ -345,7 +345,7 @@ internal static class FamilyRevolutionBuilder
     /// the way the solid goes is held by the loops (<see cref="Holds"/>). With <paramref name="shapeOnly"/> the materials are
     /// not compared.</summary>
     internal static Dictionary<FamilyFaceKey, GeoFace>? Match(FamilyRevolution revolution, IReadOnlyList<double> positions,
-        IReadOnlyList<GeoFace> stored, int? material = null, bool shapeOnly = false)
+        IReadOnlyList<GeoFace> stored, int? material = null, bool shapeOnly = false, Func<GeoFace, int>? styled = null)
     {
         int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
         double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
@@ -368,6 +368,16 @@ internal static class FamilyRevolutionBuilder
 
         var reached = surfaces.ToDictionary(surface => surface.Key, _ => new List<(double R, double V)>());
         var matched = new Dictionary<FamilyFaceKey, GeoFace>();
+        bool MatchMaterial(FamilyFaceKey key, GeoFace face)
+        {
+            int own = Math.Max(face.RenderStyleId ?? 0, 0);
+            if (material is int expected && own != Math.Max(expected, 0)) return false;
+            if (matched.TryAdd(key, face) || shapeOnly) return true;
+            // One face supplies the whole surface's fallback, including when another type clears the parameter.
+            var first = matched[key];
+            return Math.Max(first.RenderStyleId ?? 0, 0) == own
+                && (styled == null || (own > 0 && revolution.MaterialParameterId == null) || styled(first) == styled(face));
+        }
         // Of a part turn, the angles each surface reaches at the ends of the turn, and the loops that are no hole.
         var turn = revolution.IsWholeTurn ? null : new PartTurn(revolution, positions);
         var ends = surfaces.ToDictionary(surface => surface.Key, _ => (Start: false, End: false));
@@ -381,9 +391,7 @@ internal static class FamilyRevolutionBuilder
                 if (polar.Any(point => point.R > Tolerance && !turn.Holds(point.Angle, point.R))) return null;
                 if (turn.EndOf(polar, face.OuterVertices?.Count ?? 0, surfaces) is { } end)
                 {
-                    int ownStyle = Math.Max(face.RenderStyleId ?? 0, 0);
-                    if (material is int wanted && ownStyle != Math.Max(wanted, 0)) return null;
-                    if (!matched.TryAdd(end, face) && !shapeOnly && Math.Max(matched[end].RenderStyleId ?? 0, 0) != ownStyle) return null;
+                    if (!MatchMaterial(end, face)) return null;
                     continue;
                 }
             }
@@ -395,10 +403,7 @@ internal static class FamilyRevolutionBuilder
                 && (surface.Flat || reach > Tolerance)).ToList();
             if (onSurface.Count != 1) return null;
             var key = onSurface[0].Key;
-            // No material is stored as nothing or as an id that is not one.
-            int own = Math.Max(face.RenderStyleId ?? 0, 0);
-            if (material is int expected && own != Math.Max(expected, 0)) return null;
-            if (!matched.TryAdd(key, face) && !shapeOnly && Math.Max(matched[key].RenderStyleId ?? 0, 0) != own) return null;
+            if (!MatchMaterial(key, face)) return null;
             reached[key].AddRange(polar.Select(point => (point.R, point.V)));
             if (turn != null)
                 ends[key] = (ends[key].Start || polar.Any(point => turn.At(point.Angle, point.R, turn.From)),

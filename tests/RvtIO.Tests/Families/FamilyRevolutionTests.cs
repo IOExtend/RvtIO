@@ -352,6 +352,24 @@ public class FamilyRevolutionTests
         Assert.Null(Check());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FacetsOfOneRevolutionSurfaceMustShareTheirFallback(bool reverse)
+    {
+        var model = Model(SyntheticRevolution.Cylinder() with { Associations = [new(50, -1002107, 200)] });
+        var values = new Dictionary<long, double> { [Radius] = 1, [Height] = 2, [200] = -1 };
+        var faces = Faces(model, Stored(model));
+        foreach (var face in faces) face.RenderStyleId = face.OuterVertices!.Count == 4 ? null : 7;
+        var firstSide = faces.First(face => face.RenderStyleId == null);
+        if (reverse) faces.Reverse();
+        RvtFamilyRefusal? Check(Func<GeoFace, int> style) => FamilySavedState.Match(model, values, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = faces }, style).Refusal;
+
+        Assert.Equal("saved-state-mismatch", Check(face => face == firstSide ? 9 : 7)?.Code);
+        Assert.Null(Check(face => face.RenderStyleId ?? 9));
+    }
+
     [Fact]
     public void AMaterialAndAVisibilityParameterAreCarried()
     {
