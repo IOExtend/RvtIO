@@ -36,13 +36,15 @@ internal static class ExactIfcStringParameterResolver
         Element element, string propertyName)
     {
         string cleanPropertyName = RemoveAsciiSpaces(propertyName);
-        var candidates = element.Parameters.Where(parameter =>
-            parameter.DefinitionName is string name
-            && string.Equals(
-                RemoveAsciiSpaces(name), cleanPropertyName,
-                StringComparison.InvariantCultureIgnoreCase)).ToList();
+        List<Parameter>? candidates = null;
+        foreach (Parameter parameter in element.Parameters)
+        {
+            if (parameter.DefinitionName is string name
+                && NameMatches(RemoveAsciiSpaces(name), cleanPropertyName))
+                (candidates ??= new List<Parameter>()).Add(parameter);
+        }
 
-        if (candidates.Count == 0)
+        if (candidates == null)
             return ExactIfcStringParameterResult.Absent;
 
         var exactValues = new HashSet<string>(StringComparer.Ordinal);
@@ -87,6 +89,33 @@ internal static class ExactIfcStringParameterResolver
 
         return ExactIfcStringParameterResult.FromValue(exactValues.Single());
     }
+
+    /// <summary>True when <see cref="Resolve"/> would return anything but
+    /// <see cref="ExactIfcStringParameterState.Absent"/> for at least one of the names, which
+    /// must already be free of ASCII spaces. One pass over the parameters, no allocation.</summary>
+    internal static bool AnyPresent(Element element, ReadOnlySpan<string> cleanPropertyNames)
+    {
+        foreach (Parameter parameter in element.Parameters)
+        {
+            if (parameter.DefinitionName is not string name || !IsPresentCandidate(parameter))
+                continue;
+            string cleanName = RemoveAsciiSpaces(name);
+            foreach (string propertyName in cleanPropertyNames)
+                if (NameMatches(cleanName, propertyName))
+                    return true;
+        }
+        return false;
+    }
+
+    // Resolve reports Absent only when every candidate is unset or an empty string;
+    // any other candidate makes the result a value or Blocked.
+    private static bool IsPresentCandidate(Parameter parameter) =>
+        parameter.HasRevitValue
+        && !(parameter.StorageType == StorageType.String
+             && parameter.Value is string value && value.Length == 0);
+
+    private static bool NameMatches(string cleanName, string cleanPropertyName) =>
+        string.Equals(cleanName, cleanPropertyName, StringComparison.InvariantCultureIgnoreCase);
 
     /// <summary>Reference precedence: instance Reference, type Reference,
     /// then type Reference[Type]. The caller owns the final type-name fallback.</summary>

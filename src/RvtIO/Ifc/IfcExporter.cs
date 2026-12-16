@@ -68305,15 +68305,19 @@ public partial class IfcExporter
         };
     }
 
+    private static readonly string[] IfcTypeOverrideNames =
+    {
+        "IfcExportAs", "IfcExportType", "IfcType",
+        "IfcExportAs[Type]", "IfcExportType[Type]", "IfcType[Type]",
+    };
+
     /// <summary>With <paramref name="unsetIntegerIsNoOverride"/> an Integer -1 in the IFC export parameter range is the
     /// default the 2022 file layout reads for a parameter nobody set (e.g. IFC_EXPORT_ELEMENT_AS,
     /// a String parameter, as Integer -1), not an override. Only the door and window opening identity uses it so far.</summary>
     private static bool HasIfcTypeOverride(Element element, bool unsetIntegerIsNoOverride = false)
     {
-        foreach (string name in new[] { "IfcExportAs", "IfcExportType", "IfcType",
-            "IfcExportAs[Type]", "IfcExportType[Type]", "IfcType[Type]" })
-            if (ExactIfcStringParameterResolver.Resolve(element, name).State != ExactIfcStringParameterState.Absent)
-                return true;
+        if (ExactIfcStringParameterResolver.AnyPresent(element, IfcTypeOverrideNames))
+            return true;
         return element.Parameters.Any(parameter => parameter.Id is >= -1019017 and <= -1019012
             && parameter.Value != null
             && !(unsetIntegerIsNoOverride && parameter.StorageType == StorageType.Integer && parameter.Value is -1)
