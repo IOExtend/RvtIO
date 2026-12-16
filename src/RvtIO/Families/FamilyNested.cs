@@ -1,5 +1,6 @@
 using System.Globalization;
 using RvtIO.BuiltIns;
+using RvtIO.Geometry;
 using RvtIO.Meshes;
 using RvtIO.Model;
 
@@ -458,8 +459,18 @@ internal static class FamilyNested
                 surface.TryLocate(point, out var nearest, out _, out _, out _)
                 && Enumerable.Range(0, 3).All(i => Math.Abs(nearest[i] - point[i]) <= SavedTolerance));
         }
-        return FamilyRevolutionBuilder.Match(revolution, solution.Positions, back, patch: Patch) == null ? null
-            : representatives.ToDictionary(surface => (revolution.ElementId, surface.Key), surface => surface.Value);
+        if (FamilyRevolutionBuilder.Match(revolution, solution.Positions, back, patch: Patch) == null) return null;
+        // Even one strip can reach both rims. Every edge, including split edges, must have a second incident patch.
+        var indexed = Enumerable.Range(0, back.Count).ToDictionary(i => i, i => back[i]);
+        try
+        {
+            if (!FacetedShell.TryGetFacetedAtomicEdgeUses(indexed, indexed.Keys, out _)) return null;
+        }
+        catch (OverflowException) // Outside the coordinate lattice.
+        {
+            return null;
+        }
+        return representatives.ToDictionary(surface => (revolution.ElementId, surface.Key), surface => surface.Value);
     }
 
     /// <summary>Whether the numbers of the types (<paramref name="numbers"/>, as <see cref="ElementMeshes.ValuesOf"/> gives them)

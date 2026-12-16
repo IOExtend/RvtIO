@@ -104,6 +104,19 @@ public class FamilyNestedFormTests
         Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Code);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PatchesMustCoverTheWholeTurn(bool keepOnlyOne)
+    {
+        var document = Resized(2, Identity);
+        var faces = document.GetElement(Instance)!.Geometry!.Faces;
+        var first = faces.First(face => face.Surface != null);
+        faces.RemoveAll(face => face.Surface != null && (keepOnlyOne ? face != first : face == first));
+
+        Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Code);
+    }
+
     [Fact]
     public void ABarrelThatMeetsBothRimsOfACylinderIsNotItsSide()
     {
