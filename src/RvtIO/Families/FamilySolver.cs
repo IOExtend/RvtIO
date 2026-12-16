@@ -9,7 +9,8 @@ namespace RvtIO.Families;
 /// fractions, and the right sides go through the same operations in double. A weak relation holds only what the others leave free; weak ones that disagree are a
 /// contradiction. A free variable keeps its stored value where that permits positive held radii. The end of an arc that lies on its circle where
 /// the relations leave it a coordinate, or a line to move along (<see cref="FamilyArcEnd"/>), takes it from the circle once its
-/// centre and radius are known, and the relations go on from there.
+/// centre and radius are known, and the relations go on from there. A line is the last resort: it is used only for the values
+/// that are not solved without it, and then only once nothing else places more.
 /// </summary>
 internal static class FamilySolver
 {
@@ -20,6 +21,14 @@ internal static class FamilySolver
     /// <param name="asked">Variables the relations have to determine besides those the forms use.</param>
     public static FamilySolution Solve(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly = false,
         IReadOnlyList<int>? asked = null)
+    {
+        var solution = SolveOnce(model, values, structureOnly, asked, alongLines: false);
+        return solution.Refusal == null || !model.ArcEnds.Any(end => end.Angle == null)
+            ? solution : SolveOnce(model, values, structureOnly, asked, alongLines: true);
+    }
+
+    private static FamilySolution SolveOnce(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
+        IReadOnlyList<int>? asked, bool alongLines)
     {
         var targets = new double[model.Equations.Count];
         for (int e = 0; e < model.Equations.Count; e++)
@@ -101,7 +110,10 @@ internal static class FamilySolver
                 return Refused("inconsistent", [end.SourceElementId]);
             // Measure from the closest point so a distant intercept cannot cancel the chord in the discriminant.
             double closest = -(line.U1 * du + line.V1 * dv) / length;
-            double halfChord = Math.Sqrt(Math.Max(0, (radius - distance) * (radius + distance)));
+            // At a tangent the square root amplifies a few rounding errors into two distinct meetings.
+            double gap = radius - distance;
+            double roundoff = 8 * (Math.BitIncrement(1.0) - 1.0) * Math.Max(radius, distance);
+            double halfChord = gap <= roundoff ? 0 : Math.Sqrt(gap * (radius + distance));
             double first = (closest - halfChord) / length, second = (closest + halfChord) / length;
             double savedU = model.Variables[end.U].Stored - model.Variables[end.CenterU].Stored;
             double savedV = model.Variables[end.V].Stored - model.Variables[end.CenterV].Stored;
@@ -127,6 +139,9 @@ internal static class FamilySolver
             for (bool placed = true; placed;)
             {
                 placed = false;
+                // The first end that only a line holds. It waits until nothing else places more, as another end may fix one of
+                // its coordinates.
+                (FamilyArcEnd End, (int Free, double U0, double U1, double V0, double V1) Line)? waiting = null;
                 foreach (var end in model.ArcEnds)
                 {
                     if (throughEnds && end.Angle is double held && !Determined(end.Radius) && Determined(end.U) && Determined(end.V)
@@ -150,9 +165,7 @@ internal static class FamilySolver
                     if (knowsU && knowsV) continue;
                     if (end.Angle == null && !knowsU && !knowsV)
                     {
-                        if (LineOf(end) is not { } line) continue;
-                        if (PlaceOnLine(end, line) is { } miss) return miss;
-                        placed = true;
+                        if (alongLines && waiting == null && LineOf(end) is { } line) waiting = (end, line);
                         continue;
                     }
                     double radius = Value(end.Radius);
@@ -176,6 +189,11 @@ internal static class FamilySolver
                         return Refused("underdetermined", [end.SourceElementId]);
                     // A side that is not a number is no side (as Math.sign gives it on the page): the end is then no number either.
                     Place(across, Value(acrossCentre) + (double.IsNaN(saved) ? double.NaN : Math.Sign(saved)) * root);
+                    placed = true;
+                }
+                if (!placed && waiting is { } last)
+                {
+                    if (PlaceOnLine(last.End, last.Line) is { } miss) return miss;
                     placed = true;
                 }
             }

@@ -9173,11 +9173,13 @@ internal static partial class TfBlockDeserializer
             unprefixedTailValid, unprefixedTailStart);
         if (candidates.Count > 1)
         {
-            int earliestTail = candidates.Min(candidate => candidate.Value.TailStart);
-            foreach (var key in candidates
-                         .Where(candidate => candidate.Value.TailStart != earliestTail)
-                         .Select(candidate => candidate.Key).ToList())
-                candidates.Remove(key);
+            // Loops: LINQ over these value pairs runs interpreted in the browser build.
+            int earliestTail = int.MaxValue;
+            foreach (var candidate in candidates) earliestTail = Math.Min(earliestTail, candidate.Value.TailStart);
+            var later = new List<(int End, int CurveSize)>();
+            foreach (var candidate in candidates)
+                if (candidate.Value.TailStart != earliestTail) later.Add(candidate.Key);
+            foreach (var key in later) candidates.Remove(key);
         }
         // Counted and legacy-terminated carvings that reach the same step tail consume the same bytes; as for the edge
         // table, the current counted format wins.

@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Model;
 
 namespace RvtIO.Parsing;
@@ -527,7 +528,7 @@ internal static class NativeFieldParameters
         Collect(native.CapturedDoubleFields, DoubleRows, rows, valuesByRow);
         Collect(native.CapturedStringFields, StringRows, rows, valuesByRow);
         // Several rows can set the same parameter, so replay the table's original order.
-        rows.Sort();
+        IntegerSort.Sort(rows);
 
         // Two loops, one for each kind of store: each uses the enumerator of its store, which is a value.
         static void CollectFields(NativeFieldMap<int> fields, Dictionary<string, int[]> index, List<int> rows, object?[] valuesByRow)

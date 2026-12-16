@@ -166,7 +166,14 @@
     for (const [key, row] of basis) if (key < count) positions[key] += row.right;
   };
 
+  // A line that holds an end of an arc is the last resort (FamilySolver): it is used only for the values that are not solved
+  // without it.
   const solve = (model, values) => {
+    const solution = solveOnce(model, values, false);
+    return !solution.refusal || !(model.arcEnds ?? []).some((end) => end[5] === null) ? solution : solveOnce(model, values, true);
+  };
+
+  const solveOnce = (model, values, alongLines) => {
     const targets = [];
     for (const equation of model.equations) {
       if (equation.parameter === null) targets.push(equation.constant);
@@ -247,7 +254,10 @@
       }
       // Measure from the closest point so a distant intercept cannot cancel the chord in the discriminant.
       const closest = -(line.u1 * du + line.v1 * dv) / length;
-      const halfChord = Math.sqrt(Math.max(0, (radius - distance) * (radius + distance)));
+      // At a tangent the square root amplifies a few rounding errors into two distinct meetings.
+      const gap = radius - distance;
+      const roundoff = 8 * Number.EPSILON * Math.max(radius, distance);
+      const halfChord = gap <= roundoff ? 0 : Math.sqrt(gap * (radius + distance));
       const first = (closest - halfChord) / length;
       const second = (closest + halfChord) / length;
       const savedU = model.stored[u] - model.stored[centreU];
@@ -272,6 +282,9 @@
     const placeArcEnds = (throughEnds) => {
       for (let placed = true; placed;) {
         placed = false;
+        // The first end that only a line holds. It waits until nothing else places more, as another end may fix one of its
+        // coordinates.
+        let waiting = null;
         for (const [u, v, centreU, centreV, radiusOf, angle, source] of arcEnds) {
           if (throughEnds && angle !== null && !determined(radiusOf) && determined(u) && determined(v)) {
             const free = arcEnds.find((other) => other[5] === null && other[4] === radiusOf && other[6] === source);
@@ -293,11 +306,8 @@
           const knowsV = determined(v);
           if (knowsU && knowsV) continue;
           if (angle === null && !knowsU && !knowsV) {
-            const line = lineOf(u, v);
-            if (line === null) continue;
-            const miss = placeOnLine(line, u, v, centreU, centreV, radiusOf, source);
-            if (miss !== null) return miss;
-            placed = true;
+            const line = alongLines && waiting === null ? lineOf(u, v) : null;
+            if (line !== null) waiting = [line, u, v, centreU, centreV, radiusOf, source];
             continue;
           }
           const radius = valueOf(radiusOf);
@@ -316,6 +326,11 @@
           // Saved where the line touches the circle, the end has no side of the centre to go to once it cuts it.
           if (!(Math.abs(saved) > TOLERANCE) && root > TOLERANCE) return refusalOfIds('underdetermined', [source]);
           place(across, valueOf(acrossCentre) + Math.sign(saved) * root);
+          placed = true;
+        }
+        if (!placed && waiting !== null) {
+          const miss = placeOnLine(...waiting);
+          if (miss !== null) return miss;
           placed = true;
         }
       }

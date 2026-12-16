@@ -102,7 +102,7 @@ internal static class FamilySavedState
                 else if (faces.Any(face => face.RenderStyleId is > 0 && face.RenderStyleId != styled?.Invoke(face)))
                     return Mismatch($"element {revolution.ElementId}");
             }
-            if (FamilyRevolutionBuilder.Match(revolution, positions, faces, finish) is not { } surfaces)
+            if (FamilyRevolutionBuilder.Match(revolution, positions, faces, finish, styled: styled) is not { } surfaces)
                 return Mismatch($"element {revolution.ElementId}");
             foreach (var (key, face) in surfaces) matched.Add((revolution.ElementId, key), face);
         }

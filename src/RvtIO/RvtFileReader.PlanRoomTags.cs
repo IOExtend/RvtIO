@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using RvtIO.BuiltIns;
 using RvtIO.Internal;
 using RvtIO.Model;
@@ -7,6 +8,16 @@ namespace RvtIO;
 
 public partial class RvtFileReader
 {
+    // The ids of the elements that pass, in list order. A loop: Select and ToHashSet over the ids run interpreted in the
+    // browser build.
+    private static HashSet<int> IdsOf(List<Element> elements, Func<Element, bool> predicate)
+    {
+        var ids = new HashSet<int>();
+        foreach (var element in CollectionsMarshal.AsSpan(elements))
+            if (predicate(element)) ids.Add(element.Id);
+        return ids;
+    }
+
     private static void ReadFamilyAnnotations(RevitFileInfo info, ParsingState state,
         IReadOnlyList<PartitionFraming.Framed?> frames)
     {
@@ -15,16 +26,13 @@ public partial class RvtFileReader
         var openingSymbols = new HashSet<int>();
         var lightingTags = new Dictionary<int, List<RevitFileInfo.PlanLightingTag>>();
         var lightingSymbols = new HashSet<int>();
-        var lightingTagIds = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_LightingFixtureTags)
-            .Select(e => e.Id).ToHashSet();
+        var lightingTagIds = IdsOf(info.Elements, e => e.CategoryId == (int)BuiltInCategory.OST_LightingFixtureTags);
         var wireTags = new Dictionary<int, List<RevitFileInfo.PlanWireTag>>();
         var wireSymbols = new HashSet<int>();
-        var wireTagIds = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_WireTags)
-            .Select(e => e.Id).ToHashSet();
+        var wireTagIds = IdsOf(info.Elements, e => e.CategoryId == (int)BuiltInCategory.OST_WireTags);
         var equipmentTags = new Dictionary<int, List<RevitFileInfo.ElectricalEquipmentTag>>();
         var equipmentSymbols = new HashSet<int>();
-        var equipmentTagIds = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_ElectricalEquipmentTags)
-            .Select(e => e.Id).ToHashSet();
+        var equipmentTagIds = IdsOf(info.Elements, e => e.CategoryId == (int)BuiltInCategory.OST_ElectricalEquipmentTags);
         var structuralTags = new Dictionary<int, List<RevitFileInfo.StructuralSectionTag>>();
         var structuralSymbols = new HashSet<int>();
         var keynotes = new Dictionary<int, List<RevitFileInfo.SectionKeynote>>();
@@ -34,24 +42,19 @@ public partial class RvtFileReader
         var structuralTagCategories = info.Elements.Where(e => e.CategoryId is
             (int)BuiltInCategory.OST_StructuralColumnTags or (int)BuiltInCategory.OST_StructuralFramingTags
             or (int)BuiltInCategory.OST_StructuralFoundationTags).ToDictionary(e => e.Id, e => e.CategoryId!.Value);
-        var sections = info.Elements.Where(e => e.RootClassName == "DBViewSection").Select(e => e.Id).ToHashSet();
+        var sections = IdsOf(info.Elements, e => e.RootClassName == "DBViewSection");
         var plantingTags = new Dictionary<int, List<RevitFileInfo.SitePlantingTag>>();
         var plantingSymbols = new HashSet<int>();
         var propertyTags = new Dictionary<int, List<RevitFileInfo.PlanOpeningTag>>();
         var propertySymbols = new HashSet<int>();
         var columnTags = new Dictionary<int, List<GraphicalColumnTag>>();
         var columnSymbols = new HashSet<int>();
-        var propertyTargets = info.Elements.Where(element => element.SitePropertyCurve is { Count: >= 2 })
-            .Select(element => element.Id).ToHashSet();
-        var plantingTargets = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_Planting)
-            .Select(e => e.Id).ToHashSet();
-        var openingTargets = info.Elements.Where(element =>
-                element.CategoryId is (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows)
-            .Select(element => element.Id).ToHashSet();
-        var wallTargets = info.Elements.Where(element => element.CategoryId == (int)BuiltInCategory.OST_Walls)
-            .Select(element => element.Id).ToHashSet();
-        var wallTagIds = info.Elements.Where(e => e.CategoryId == (int)BuiltInCategory.OST_WallTags)
-            .Select(e => e.Id).ToHashSet();
+        var propertyTargets = IdsOf(info.Elements, element => element.SitePropertyCurve is { Count: >= 2 });
+        var plantingTargets = IdsOf(info.Elements, e => e.CategoryId == (int)BuiltInCategory.OST_Planting);
+        var openingTargets = IdsOf(info.Elements, element =>
+                element.CategoryId is (int)BuiltInCategory.OST_Doors or (int)BuiltInCategory.OST_Windows);
+        var wallTargets = IdsOf(info.Elements, element => element.CategoryId == (int)BuiltInCategory.OST_Walls);
+        var wallTagIds = IdsOf(info.Elements, e => e.CategoryId == (int)BuiltInCategory.OST_WallTags);
         var symbols = new HashSet<int>();
         var viewportTitles = new Dictionary<int, RevitFileInfo.ViewportTitle>();
         var titleSymbols = new HashSet<int>();
@@ -273,8 +276,7 @@ public partial class RvtFileReader
             && state.TitleBlockTexts.GetValueOrDefault((uint)element.TypeId) is { BlockCount: 1, Texts.Count: 0 }
             && state.TitleBlockLabels.GetValueOrDefault((uint)element.TypeId) is { BlockCount: 1, Labels.Count: 0 })
             .ToList();
-        var legendViews = info.Elements.Where(element => element.RootClassName == "DBViewLegend")
-            .Select(element => element.Id).ToHashSet();
+        var legendViews = IdsOf(info.Elements, element => element.RootClassName == "DBViewLegend");
         var legendInstances = legendViews.Count == 0 ? [] : info.Elements.Where(element =>
             element.OwnerViewId is int owner && legendViews.Contains(owner) && !element.IsDiscovered
             && element.RootClassName == "FamilyInstance" && element.TypeId > 0).ToList();

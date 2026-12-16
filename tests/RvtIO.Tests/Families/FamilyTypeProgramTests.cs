@@ -418,6 +418,37 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", ""], moved);
     }
 
+    // Two ends of arcs about (0, 0) share U, the upper one on u + v = 7 and V of the lower one that of a plane the height holds:
+    // the circle through the lower end places U, whichever of the two is listed first.
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void AKnownCoordinateOfAnotherEndComesBeforeASlantedLineAsInCSharp(bool reversed, bool unlocked)
+    {
+        FamilyVariable[] variables =
+        [
+            new(0, true), new(0, true), new(5, false), new(3, false), new(4, false), new(0, true), new(0.1, true), new(-4, false),
+            new(-4, false),
+        ];
+        FamilyEquation[] equations =
+        [
+            new([new(2, 1)], Radius, 1, 0, 70),
+            new([new(8, 1)], Height, -1, 0, 71),
+            new([new(3, 1), new(4, 1)], null, 1, 7, 72),
+            new([new(7, 1), new(8, -1)], null, 1, 0, 73) { IsWeak = unlocked },
+        ];
+        FamilyArcEnd[] ends = [new(3, 4, 0, 1, 2, null, 60), new(3, 7, 0, 1, 2, null, 61)];
+        if (reversed) Array.Reverse(ends);
+        var plate = new FamilyModel(variables, equations, [new FamilyExtrusion(50, [[new(0, 1, -1), new(3, 7, -1), new(3, 4, -1)]],
+            2, 5, 6, new Dictionary<FamilyFaceKey, int>(), null, null)]) { ArcEnds = ends };
+
+        // In the second type an unlocked dimension yields to the circle and the line, where a locked one contradicts them.
+        Assert.Equal(["", unlocked ? "" : "inconsistent"], AssertSame(Prepared(plate), [(Radius, Math.Sqrt(37)), (Height, 1)],
+            [(Radius, Math.Sqrt(37)), (Height, 2)]));
+    }
+
     [SkippableTheory]
     [InlineData(3, 4)]
     [InlineData(4, 3)]
@@ -436,6 +467,27 @@ public class FamilyTypeProgramTests
         Assert.Equal(0.8, solution.Positions![u], 1e-6);
         Assert.Equal(10.6, solution.Positions[v], 1e-6);
         Assert.Equal([""], AssertSame(Prepared(plate), [[]]));
+    }
+
+    [SkippableTheory]
+    [InlineData(3, 4)]
+    [InlineData(4, 3)]
+    public void AnArcEndOnATangentIsIndependentOfPivotOrder(int u, int v)
+    {
+        FamilyVariable[] variables = [new(0, true), new(0, true), new(100, false), default, default, new(0, true), new(0.1, true)];
+        variables[u] = new(60, false);
+        variables[v] = new(80, false);
+        var plate = new FamilyModel(variables, [new([new(2, 1)], Radius, 1, 0, 70), new([new(u, 0.75), new(v, 1)], null, 1, 125, 71)],
+            [new FamilyExtrusion(50, [[new(0, 1, -1), new(u, 1, -1), new(u, v, -1)]], 2, 5, 6,
+                new Dictionary<FamilyFaceKey, int>(), null, null)])
+        { ArcEnds = [new(u, v, 0, 1, 2, null, 60)] };
+
+        var solution = FamilySolver.Solve(plate, new Dictionary<long, double> { [Radius] = 100 });
+        Assert.Null(solution.Refusal);
+        Assert.Equal(60, solution.Positions![u], 1e-10);
+        Assert.Equal(80, solution.Positions[v], 1e-10);
+        // A slightly larger circle really does meet the line twice, equally far from the saved end.
+        Assert.Equal(["", "underdetermined"], AssertSame(Prepared(plate), [(Radius, 100)], [(Radius, 100.00000001)]));
     }
 
     // Arcs of no whole quarters, whose ends lie where lines meet their circles: a plate cut by them, and a turn of a profile with one.

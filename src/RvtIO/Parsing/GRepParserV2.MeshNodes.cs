@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using RvtIO.Geometry.Meshing;
 using RvtIO.Internal;
 
@@ -39,7 +40,7 @@ internal static partial class GRepParserV2
         // a geometry that carries no node ids at all (the own GRep of a railing or a wall) is the
         // one node 0
         bool withoutNodes = !bodyFaces.Any(nodeByFace.ContainsKey);
-        var closedNodes = nodeMeasures != null ? ClosedNodes(ContourEdges(c), nodeByFace) : [];
+        var closedNodes = nodeMeasures != null ? ClosedNodes(CollectionsMarshal.AsSpan(ContourEdges(c)), nodeByFace) : [];
         foreach (var group in c.FaceOrder.Where(bodyFaces.Contains).Where(handle => withoutNodes || nodeByFace.ContainsKey(handle))
                      .GroupBy(handle => withoutNodes ? 0 : nodeByFace[handle].Node).Where(g => g.Key > 0 || withoutNodes))
         {
