@@ -62,6 +62,8 @@ API between minor releases.
 
 ### Changed
 
+- Downgrade workers can process records from the next partition block while the writer finishes the previous one.
+  Block headers, records and end markers are still written in their original order.
 - The shipped schema classes are looked up by their class ID in an array instead of a hash table, and the field chain of
   a class is kept in the same array. An ID below zero or beyond the array is still answered from the table, so what is
   read is unchanged.
