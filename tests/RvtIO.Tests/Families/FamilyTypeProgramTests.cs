@@ -1210,6 +1210,45 @@ public class FamilyTypeProgramTests
         Assert.Equal(1, Compare([shown, resized], Run(program.Data!), "synthetic", document.RawData.Family!.Prepared!));
     }
 
+    // Paint on a solid goes to the cut it is joined into, and a material parameter does not take it off: the cut of a family with
+    // paint and a shared material parameter is computed in every type, the painted face keeping its paint, as it is without the
+    // paint check. Paint on the cut itself is no paint of a solid, and nothing here says where it lies: nothing is computed.
+    [SkippableFact]
+    public void TheCutOfAPaintedSolidUnderAMaterialParameterIsComputedAsInCSharp()
+    {
+        const int Concrete = 401, Steel = 402, Paint = 403, Other = 404;
+        var records = FamilyCombinationTests.PaintedCutRecords(Paint);
+        var types = FamilyCombinationTests.CutTypesWithFinish(Concrete, (3, Steel), (2, Steel));
+        var saved = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Visible] = 1, [Finish] = Concrete };
+        var document = FamilyCombinationTests.CutDocument(records, types, savedHidden: false, savedValues: saved,
+            materials: [Concrete, Steel, Paint]);
+
+        var expected = Enumerable.Range(0, 3).Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToList();
+
+        Assert.All(expected, type => Assert.True(type.Refusal == null, type.Refusal?.Detail));
+        foreach (var (type, solid) in expected.Zip(new[] { Concrete, Steel, Steel }))
+        {
+            var meshes = Assert.Single(type.Elements!).Meshes;
+            // The bottom of the lower box, its face at the start, is painted; every other face has what the parameter gives.
+            var floor = Assert.Single(meshes, mesh => mesh.MaterialId == Paint);
+            Assert.Equal(2, floor.Indices.Length / 3);
+            Assert.All(floor.Positions.Chunk(3), point => Assert.Equal(-1, point[2]));
+            Assert.All(meshes.Where(mesh => mesh.MaterialId != Paint), mesh => Assert.Equal(solid, mesh.MaterialId));
+        }
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [0, 1, 2], Scale);
+        Assert.True(program.Data != null, program.Refusal?.Detail);
+        Assert.Contains(Paint, program.MaterialIds);
+        Assert.Equal(3, Compare(expected, Run(program.Data!), "synthetic", document.RawData.Family!.Prepared!));
+
+        // The floor of the cut is painted in the file and no solid has that paint: the shape the cut takes from its solids is not
+        // the stored one, and no type is computed.
+        var painted = FamilyCombinationTests.CutDocument(records, types, savedHidden: false, floorPaint: Other, savedValues: saved,
+            materials: [Concrete, Steel, Paint]);
+        Assert.All(Enumerable.Range(0, 3), index =>
+            Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(painted, index, smooth: true).Refusal?.Code));
+        Assert.Equal("saved-state-mismatch", ElementMeshes.BuildFamilyTypeProgram(painted, [0, 1, 2], Scale).Refusal?.Code);
+    }
+
     // The page is given the shape the file stores only where a type may need it: one shaped as saved that the model refuses, or
     // that shows what the saved type does not.
     [Fact]

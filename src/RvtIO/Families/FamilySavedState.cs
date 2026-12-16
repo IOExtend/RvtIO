@@ -169,8 +169,9 @@ internal static class FamilySavedState
     /// <summary>Whether the shape computed for a combination with voids is the one the file stores. Revit may cut the curved faces
     /// of it into facets of its own, so what is compared is the flat faces: the plane of each one the file stores is a plane of the
     /// shape, the two leave the same holes open in it, and they cover one area in it unless a curved face of the file comes to that
-    /// plane; where the file stores no curved face, the two cover one area in all.</summary>
-    internal static bool SameCut(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored)
+    /// plane; where the file stores no curved face, the two cover one area in all. With <paramref name="materialOf"/> the two must also
+    /// have the same materials: in each plane of a flat face of the file, and in all.</summary>
+    internal static bool SameCut(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored, Func<GeoFace, int>? materialOf = null)
     {
         static double[] Across(List<double[]> ring)
         {
@@ -208,6 +209,7 @@ internal static class FamilySavedState
             var theirs = left.Where(InPlane).ToList();
             var ours = built.Where(InPlane).ToList();
             if (ours.Count == 0) return false;
+            if (materialOf != null && !theirs.Select(materialOf).ToHashSet().SetEquals(ours.Select(materialOf))) return false;
             // The middle of a hole that its own faces leave open is open in the other too: a cut one of the two has and the other
             // has not shows here, however finely its walls are cut.
             int axis = Math.Abs(across[0]) >= Math.Max(Math.Abs(across[1]), Math.Abs(across[2])) ? 0
@@ -227,6 +229,7 @@ internal static class FamilySavedState
                 return false;
             left.RemoveAll(InPlane);
         }
+        if (materialOf != null && !stored.Select(materialOf).ToHashSet().SetEquals(built.Select(materialOf))) return false;
         return curved.Count > 0 || Math.Abs(Covered(built) - Covered(stored)) <= Slack(stored);
     }
 

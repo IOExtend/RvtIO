@@ -796,15 +796,12 @@ public static class ElementMeshes
             face => MaterialOf(document, Finished(face, null)));
         if (cut == null) return No(mismatch!.Code, mismatch.Detail);
         model = cut;
-        // Join takes every cut face's material from a solid. Without a paint-to-face map we can verify this only
-        // where the solids and the stored cut all have one material. Otherwise keep the stored faces at the saved size.
+        // Join takes every cut face's material from a solid, so the cut is the shape the file stores only where the materials it
+        // gives its faces at the saved size are those the file stores: paint on a solid goes to the cut, paint on the cut itself does not.
         if (records.HasPaint)
             foreach (var combination in model.Combinations.Where(item => item.Voids.Count > 0))
-            {
-                var solids = combination.Members.Except(combination.Voids).SelectMany(id => storedFaces[id]);
-                if (solids.Concat(storedFaces[combination.ElementId]).Select(face => MaterialOf(document, face)).Distinct().Skip(1).Any())
+                if (!CutKeepsItsMaterials(model, combination, saved, matched!, storedFaces, face => MaterialOf(document, face)))
                     return No("saved-state-mismatch", $"element {combination.ElementId}");
-            }
         IReadOnlyList<RvtFamilyRefusal?> texts = model.HeldPlanes.Count == 0 ? [] : MovedTexts(model, types);
         if (model.FaceMaterialParameters.Count > 0)
             texts = [.. types.Types.Select((type, index) => texts.ElementAtOrDefault(index) ?? FaceMaterial(ValuesOf(type)))];
@@ -1030,6 +1027,42 @@ public static class ElementMeshes
         (extrusion, key) => extrusion.MaterialParameterId is not long parameter ? extrusion.Materials.GetValueOrDefault(key)
             : extrusion.Paint != null && extrusion.Paint.TryGetValue(key, out int paint) ? paint
             : values.TryGetValue(parameter, out double material) ? (int)material : 0;
+
+    /// <summary>Whether the cut of <paramref name="combination"/>, joined from its solids as they are at the saved type, has the
+    /// materials of the faces the file stores for it. A solid that is an extrusion has the material its parameter or its paint gives
+    /// each face (<see cref="MaterialIn"/>); where a solid is another form, the solids and the stored cut must have one material.</summary>
+    private static bool CutKeepsItsMaterials(FamilyModel model, FamilyCombination combination, IReadOnlyDictionary<long, double> saved,
+        IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace> matched,
+        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> storedFaces, Func<GeoFace, int> materialOf)
+    {
+        int[] solidIds = [.. combination.Members.Except(combination.Voids)];
+        var stored = storedFaces[combination.ElementId];
+        if (!solidIds.All(id => model.Extrusions.Any(form => form.ElementId == id)))
+            return solidIds.SelectMany(id => storedFaces[id]).Concat(stored).Select(materialOf).Distinct().Skip(1).Any() == false;
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var material = MaterialIn(saved);
+        var solids = new List<IReadOnlyList<GeoFace>>();
+        foreach (int id in solidIds)
+        {
+            var extrusion = model.Extrusions.Single(form => form.ElementId == id);
+            var keys = new List<FamilyFaceKey>();
+            var faces = FamilyExtrusionBuilder.Faces(extrusion, positions, key =>
+            {
+                keys.Add(key);
+                return material(extrusion, key);
+            }, allOut: true);
+            // What gives a face without a material of its own one is that of the stored face it is computed for.
+            foreach (var (face, key) in faces.Zip(keys))
+            {
+                if (!matched.TryGetValue((id, key), out var held)) return false;
+                face.GeometryStyle = held.GeometryStyle;
+                face.NestedRenderStyleId = held.NestedRenderStyleId;
+            }
+            solids.Add(faces);
+        }
+        var voids = combination.Voids.Select(part => FamilyCombine.Shape(model, part, positions, 0)).ToList();
+        return FamilyCombine.Join(solids, voids, materialOf) is { } cut && FamilySavedState.SameCut(cut, stored, materialOf);
+    }
 
     /// <summary>The elements of a family document that are listed (shown or hidden by the saved type), in document order, each
     /// with the geometry that is its body, and why the shape is incomplete.</summary>
