@@ -163,8 +163,8 @@ internal static class FamilyHeldPlaces
             if (held.Offsets.Count == 0 || held.Offsets.Any(offset => Math.Abs(offset.Offset) > Tolerance)
                 || held.Inputs.Any(input => FamilyNested.GivesText(types, input))
                 || records.Instances?.FirstOrDefault(item => item.Id == held.ElementId) is not { } instance
-                || records.Symbols?.FirstOrDefault(item => item.Id == instance.SymbolId) is not { } symbol
-                || documents.Where(document => document.Link.HostFamilyId == symbol.FamilyId).ToList() is not [var data])
+                || FamilyOf(records, instance) is not long familyId
+                || documents.Where(document => document.Link.HostFamilyId == familyId).ToList() is not [var data])
                 return false;
             var placement = model.Placements.SingleOrDefault(item => item.ElementId == held.ElementId);
             values ??= [.. types.Types.Select(ElementMeshes.ValuesOf)];
@@ -178,6 +178,13 @@ internal static class FamilyHeldPlaces
                 && StaysAtOrigin(records, placement, held, shape, sources, values);
         }
     }
+
+    // The one family that both symbols of an instance are of: the symbol it is of and the master that gives its parameters. Null
+    // when one is unknown or they are of two, so that no one document says what the instance is.
+    private static long? FamilyOf(FamilyRecords records, FamilyInstanceRecord instance) =>
+        new[] { instance.SymbolId, instance.MasterSymbolId }.Distinct()
+            .Select(id => records.Symbols?.FirstOrDefault(symbol => symbol.Id == id)?.FamilyId).Distinct().ToList() is [long family]
+            ? family : null;
 
     /// <summary>Whether every offset of a hold is a plane through the origin that nothing in the loaded family moves, which no
     /// type can then move off the point the instance stands at. It needs no solution of the loaded family, so it is so for an

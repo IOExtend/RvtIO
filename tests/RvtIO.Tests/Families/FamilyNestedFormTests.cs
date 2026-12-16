@@ -395,6 +395,10 @@ public class FamilyNestedFormTests
     [InlineData("centre unshown", SymbolId, null)]
     [InlineData("centre idle text unshown", SymbolId, null)]
     [InlineData("named at origin unshown", SymbolId, "plane 2 of instance 80 measured by 62")]
+    // The master symbol gives the width, so it has to be of the family of the loaded document like the symbol of the instance.
+    [InlineData("centre master", SymbolId, null)]
+    [InlineData("centre master unshown", SymbolId, null)]
+    [InlineData("centre master apart unshown", SymbolId, "plane 1 of instance 80 measured by 62")]
     public void APlaneAtTheOriginOfAnInstanceThatIsNotComputedIsHeldOnlyWhereItCanMove(string tie, int chosen, string? refusal)
     {
         RvtFamilyType Chosen(RvtFamilyType type, int symbol) =>
@@ -505,11 +509,12 @@ public class FamilyNestedFormTests
     /// of the loaded family, which its width moves, is a centre plane. With <paramref name="tie"/> "named" that right side is
     /// named as the right one; with "face" the symbol has in place of the plane a planar face of its shape on that side, and with
     /// "face beside" one 0.3 short of it. With "centre" the plane of the symbol is the centre of the loaded family instead, and
-    /// with "centre chosen" a parameter of the host also gives the instance its type.</summary>
+    /// with "centre chosen" a parameter of the host also gives the instance its type. With "master" a master symbol gives the
+    /// width instead of the instance, one of another family with "apart".</summary>
     private static RvtDocument AlignedHost(bool turned, bool numbered, bool hidden, bool asLine, FamilySketchPlane? sketch,
         bool centred, string tie, params RvtFamilyType[] types)
     {
-        const int Plane = 2, Numbered = 7, Right = 3, Face = 11, Line = 9001, Sketch = 9002;
+        const int Plane = 2, Numbered = 7, Right = 3, Face = 11, Line = 9001, Sketch = 9002, MasterId = 82;
         var leaf = SyntheticFamily.Leaf();
         var loaded = leaf with
         {
@@ -542,6 +547,8 @@ public class FamilyNestedFormTests
             };
         bool face = tie.StartsWith("face", StringComparison.Ordinal);
         bool centre = tie.StartsWith("centre", StringComparison.Ordinal);
+        // The width of the instance given by a master symbol instead of the instance, one of another family with "apart".
+        bool master = tie.Contains("master", StringComparison.Ordinal);
         // An instance that no type shows: a symbol drawn in views, say.
         bool unshown = tie.EndsWith("unshown", StringComparison.Ordinal);
         // The tags 1 and 2 of the planes of a symbol name its centre and its right side.
@@ -583,12 +590,14 @@ public class FamilyNestedFormTests
         };
         var host = leaf with
         {
-            Instances = [new FamilyInstanceRecord(Instance, SymbolId, SymbolId, origin, basis, -1, Shown: !unshown)],
-            Symbols = [symbol],
+            Instances = [new FamilyInstanceRecord(Instance, SymbolId, master ? MasterId : SymbolId, origin, basis, -1, Shown: !unshown)],
+            Symbols = master ? [symbol, new FamilySymbolRecord(MasterId, tie.Contains("apart", StringComparison.Ordinal) ? 998 : 999,
+                [new FamilyAssociation(MasterId, RadiusOfInstance, Radius)], new Dictionary<int, FamilyLocalPlane>())] : [symbol],
             Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(62, 0, (Right, 0, -1), (Instance, face ? Face : tag, -1))],
             Associations =
             [
-                .. leaf.Associations, new(Instance, RadiusOfInstance, Radius),
+                .. leaf.Associations,
+                .. master ? Array.Empty<FamilyAssociation>() : [new FamilyAssociation(Instance, RadiusOfInstance, Radius)],
                 .. tie == "centre chosen" ? [new FamilyAssociation(Instance, -1, Chooser)] : Array.Empty<FamilyAssociation>(),
                 .. hidden || types.Any(type => type.Parameters.Any(p => p.Id == Shows && Equals(p.Value, 0))) && !unshown
                     ? [new FamilyAssociation(Instance, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows)] : Array.Empty<FamilyAssociation>(),
