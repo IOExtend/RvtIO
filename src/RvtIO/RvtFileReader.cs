@@ -3018,6 +3018,11 @@ public partial class RvtFileReader
         var host = start >= 0 && start <= data.Length - 4
             && BitConverter.ToUInt32(data, start) == owner
                 ? TfBlockDeserializer.ExtractCurtainFamilyHost(data, start, size, classId) : null;
+        AddCurtainFamilyHost(state, owner, host);
+    }
+
+    private static void AddCurtainFamilyHost(ParsingState state, uint owner, TfBlockDeserializer.CurtainFamilyHost? host)
+    {
         state.CurtainFamilyHostSource[owner] = state.CurtainFamilyHostSource.TryGetValue(owner, out var old)
             ? (old.BlockCount + 1, null) : (1, host);
     }
@@ -3105,14 +3110,32 @@ public partial class RvtFileReader
 
     internal static void RecordFamilySymbolReferenceSource(
         ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner,
-        TfBlockDeserializer.WallCompleteInputRead? complete = null)
+        TfBlockDeserializer.WallCompleteInputRead? complete = null, bool includeCurtainHost = false)
     {
         RecordOwnFamilyCutoutInputs(state, data, start, size, classId, owner, complete);
         bool ownerMatches = start >= 0 && start <= data.Length - 4 && BitConverter.ToUInt32(data, start) == owner;
         if (TfBlockDeserializer.IsSubclassOf(classId, 1794))
         {
-            int? typeId = ownerMatches ? TfBlockDeserializer.ExtractFamilyInstanceSymbolId(data, start, size, classId) : null;
-            var computed = ownerMatches ? TfBlockDeserializer.ExtractComputedFamilySymbol(data, start, size, classId) : null;
+            (int? MasterId, TfBlockDeserializer.CurtainFamilyHost? CurtainHost)? root = null;
+            int? typeId = !includeCurtainHost && ownerMatches
+                ? TfBlockDeserializer.ExtractFamilyInstanceSymbolId(data, start, size, classId) : null;
+            var computed = ownerMatches
+                ? TfBlockDeserializer.ExtractComputedFamilySymbol(data, start, size, classId, out root, includeCurtainHost)
+                : null;
+            // Every copy counts for curtain membership, even when the symbol is unchanged.
+            if (includeCurtainHost)
+            {
+                if (root is { } shared)
+                {
+                    typeId = shared.MasterId;
+                    AddCurtainFamilyHost(state, owner, shared.CurtainHost);
+                }
+                else
+                {
+                    RecordCurtainFamilyHost(state, data, start, size, classId, owner);
+                    if (ownerMatches) typeId = TfBlockDeserializer.ExtractFamilyInstanceSymbolId(data, start, size, classId);
+                }
+            }
             // A root that reads the same class, type, symbol, placement and host as the one before confirms nothing different (a file
             // saved in several increments keeps the old copy of an instance whose other fields changed), so it does not make the
             // instance ambiguous. A root that differs in any of them still does.
@@ -4126,7 +4149,8 @@ public partial class RvtFileReader
                 ? new TfBlockDeserializer.WallCompleteInputRead(seg, bs, ds, cls) : null;
             if (!framedRoots) RecordWallLocationLine(state, seg, bs, ds, cls, eid, completeWall);
             RecordCurtainPanelOrder(state, seg, bs, ds, cls, eid, completeWall);
-            if (TfBlockDeserializer.IsSubclassOf(cls, 1794))
+            bool shareInstanceRoot = cls == 1794 && parameterQueue != null;
+            if (!shareInstanceRoot && TfBlockDeserializer.IsSubclassOf(cls, 1794))
                 RecordCurtainFamilyHost(state, seg, bs, ds, cls, eid);
             if (cls is 3681 or 3742)
                 RecordStairRootSource(state, seg, bs, (uint)ds, cls, eid);
@@ -4146,7 +4170,7 @@ public partial class RvtFileReader
                 RecordBasicWallTypeName(state, seg, bs, ds, cls, eid);
             RecordGroupMembers(state, seg, bs, (uint)ds, cls, eid);
             RecordWallSweepReferenceSource(state, seg, bs, ds, cls, eid);
-            RecordFamilySymbolReferenceSource(state, seg, bs, ds, cls, eid, completeWall);
+            RecordFamilySymbolReferenceSource(state, seg, bs, ds, cls, eid, completeWall, shareInstanceRoot);
             RecordRoofOrRailingReferenceSource(state, seg, bs, ds, cls, eid);
             if (parameterQueue == null) RecordSystemTypeRoot(state, seg, bs, ds, cls, eid);
             RecordHostTypeCompoundStructure(state, seg, bs, ds, cls, eid);

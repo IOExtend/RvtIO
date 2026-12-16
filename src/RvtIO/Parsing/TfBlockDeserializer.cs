@@ -229,6 +229,17 @@ internal static partial class TfBlockDeserializer
             if (referenceIndex < 0 || !root.Fields.TryGetValue("m_id", out int rootOwner)
                 || rootOwner <= 0 || owner != (uint)rootOwner)
                 return null;
+            return ReadCurtainReference(cursor, queue, referenceIndex, rootOwner);
+        }
+        catch (DecodeFail) { return null; }
+    }
+
+    private static CurtainFamilyHost? ReadCurtainReference(Cursor cursor, List<(ushort Cls, uint Id)> queue,
+        int referenceIndex, int rootOwner)
+    {
+        var data = cursor.D;
+        try
+        {
             for (int index = 0; index < referenceIndex; index++)
                 ReadDeferredObject(cursor, queue[index].Cls, queue);
 
