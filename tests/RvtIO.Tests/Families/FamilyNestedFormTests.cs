@@ -395,6 +395,16 @@ public class FamilyNestedFormTests
     [InlineData("centre unshown", SymbolId, null)]
     [InlineData("centre idle text unshown", SymbolId, null)]
     [InlineData("named at origin unshown", SymbolId, "plane 2 of instance 80 measured by 62")]
+    // The centre stays where locked relations that no width gives hold it, or where a pin holds it whatever else is aligned to it.
+    [InlineData("centre locked", SymbolId, null)]
+    [InlineData("centre locked unshown", SymbolId, null)]
+    [InlineData("centre aligned", SymbolId, null)]
+    [InlineData("centre aligned unshown", SymbolId, null)]
+    [InlineData("centre pinned", SymbolId, null)]
+    [InlineData("centre pinned unshown", SymbolId, null)]
+    // An alignment without a lock between planes no pin holds leaves the centre where Revit may let it go.
+    [InlineData("centre unpinned", SymbolId, "plane 1 of instance 80 measured by 62")]
+    [InlineData("centre unpinned unshown", SymbolId, "plane 1 of instance 80 measured by 62")]
     // The master symbol gives the width, so it has to be of the family of the loaded document like the symbol of the instance.
     [InlineData("centre master", SymbolId, null)]
     [InlineData("centre master unshown", SymbolId, null)]
@@ -415,6 +425,10 @@ public class FamilyNestedFormTests
     [InlineData("centre", null)]
     [InlineData("named at origin", "plane 2 of instance 80 measured by 62")]
     [InlineData("centre chosen", "plane 1 of instance 80 measured by 62")]
+    [InlineData("centre locked", null)]
+    [InlineData("centre aligned", null)]
+    [InlineData("centre pinned", null)]
+    [InlineData("centre unpinned", "plane 1 of instance 80 measured by 62")]
     public void AHiddenTypeCanOmitTheWidthOfAnInstanceHeldByAFixedCentre(string tie, string? refusal)
     {
         RvtFamilyType Visible(RvtFamilyType type) => type with { Parameters = [.. type.Parameters, Key(Chooser, SymbolId)] };
@@ -432,11 +446,15 @@ public class FamilyNestedFormTests
     }
 
     // The centre of the instance is against the right side of the host in a type of each width of the instance and of the host.
-    [Fact]
-    public void AnInstanceHeldByAPinnedPlaneAtItsOriginStandsOnIt()
+    [Theory]
+    [InlineData("centre")]
+    [InlineData("centre locked")]
+    [InlineData("centre aligned")]
+    [InlineData("centre pinned")]
+    public void AnInstanceHeldByAPinnedPlaneAtItsOriginStandsOnIt(string tie)
     {
         var document = AlignedHost(turned: false, numbered: false, hidden: false, asLine: false, sketch: null, centred: false,
-            tie: "centre", Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
+            tie, Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
 
         foreach (var (type, least, most) in new[] { (0, 0.0, 3.0), (1, -1.0, 4.0), (2, 1.0, 4.0) })
         {
@@ -509,8 +527,10 @@ public class FamilyNestedFormTests
     /// of the loaded family, which its width moves, is a centre plane. With <paramref name="tie"/> "named" that right side is
     /// named as the right one; with "face" the symbol has in place of the plane a planar face of its shape on that side, and with
     /// "face beside" one 0.3 short of it. With "centre" the plane of the symbol is the centre of the loaded family instead, and
-    /// with "centre chosen" a parameter of the host also gives the instance its type. With "master" a master symbol gives the
-    /// width instead of the instance, one of another family with "apart".</summary>
+    /// with "centre chosen" a parameter of the host also gives the instance its type; with "centre locked" or "centre aligned" a
+    /// pinned plane of the loaded family holds the centre by a locked relation, and with "centre pinned" the centre is pinned and
+    /// aligned, without a lock, to another pinned plane (with "centre unpinned", to a plane that is not). With "master" a master
+    /// symbol gives the width instead of the instance, one of another family with "apart".</summary>
     private static RvtDocument AlignedHost(bool turned, bool numbered, bool hidden, bool asLine, FamilySketchPlane? sketch,
         bool centred, string tie, params RvtFamilyType[] types)
     {
@@ -545,6 +565,32 @@ public class FamilyNestedFormTests
                 Dimensions = [.. loaded.Dimensions, SyntheticFamily.Alignment(64, 0, (91, 0, -1), (Right, 0, -1))
                     with { SegmentFlags = [0] }],
             };
+        // A pinned plane holds the centre by a relation that no width gives: a locked distance of one from a plane at -1, or a
+        // locked alignment with a plane at the origin.
+        if (tie.StartsWith("centre locked", StringComparison.Ordinal))
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes, new(91, "RefPlane", 12, [-1, 0, 0], [1, 0, 0], Pinned: true)],
+                Dimensions = [.. loaded.Dimensions, SyntheticFamily.Linear(64, 0, 12, [(91, 0, -1), (1, 0, -1)], [1], [-1], [1])],
+            };
+        if (tie.StartsWith("centre aligned", StringComparison.Ordinal))
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes, new(91, "RefPlane", 12, [0, 0, 0], [1, 0, 0], Pinned: true)],
+                Dimensions = [.. loaded.Dimensions, SyntheticFamily.Alignment(64, 0, (91, 0, -1), (1, 0, -1))],
+            };
+        // The centre and another plane at the origin, aligned without a lock, as pinned planes that nothing needs the alignment to
+        // hold or as ordinary ones that only it keeps there.
+        if (tie.StartsWith("centre pinned", StringComparison.Ordinal) || tie.StartsWith("centre unpinned", StringComparison.Ordinal))
+        {
+            bool pinned = tie.StartsWith("centre pinned", StringComparison.Ordinal);
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes.Select(plane => plane.ElementId == 1 ? plane with { Pinned = pinned } : plane),
+                    new(91, "RefPlane", 12, [0, 0, 0], [1, 0, 0], Pinned: pinned)],
+                Dimensions = [.. loaded.Dimensions, SyntheticFamily.Alignment(64, 0, (91, 0, -1), (1, 0, -1)) with { SegmentFlags = [0] }],
+            };
+        }
         bool face = tie.StartsWith("face", StringComparison.Ordinal);
         bool centre = tie.StartsWith("centre", StringComparison.Ordinal);
         // The width of the instance given by a master symbol instead of the instance, one of another family with "apart".

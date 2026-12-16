@@ -50,14 +50,13 @@ internal static class FamilyHeldPlaces
             var shape = computedShape ?? carried.GetValueOrDefault(held.ElementId);
             if (placement == null || shape == null || held.Offsets.Count == 0
                 || held.Inputs.Any(input => FamilyNested.GivesText(types, input))
-                || Sources(records, placement, held, shape, family.Nested!
-                    .Single(candidate => candidate.Link.HostFamilyId == shape.Link.HostFamilyId).Data.Records!) is not { } sources)
+                || Sources(records, placement, held, shape, LoadedRecords(family, shape)) is not { } sources)
             {
                 kept.Add(held);
                 continue;
             }
             // A plane that is where the instance stands in every type holds nothing.
-            if (StaysAtOrigin(records, placement, held, shape, sources, values)) continue;
+            if (StaysAtOrigin(records, placement, held, shape, LoadedRecords(family, shape), sources, values)) continue;
             if (computedShape == null)
             {
                 kept.Add(held);
@@ -134,6 +133,10 @@ internal static class FamilyHeldPlaces
         }
     }
 
+    // The document of the loaded family the shape was read from.
+    private static FamilyRecords LoadedRecords(FamilyData family, NestedShape shape) =>
+        family.Nested!.Single(candidate => candidate.Link.HostFamilyId == shape.Link.HostFamilyId).Data.Records!;
+
     // The faces that lie on a held plane, by their places among the Total faces the loaded family builds.
     private sealed record BuiltOn(int Total, List<(int Index, int ElementId, FamilyFaceKey Key)> Faces);
 
@@ -175,7 +178,7 @@ internal static class FamilyHeldPlaces
                 ? new FamilyPlacement(instance.Id, instance.SymbolId, instance.MasterSymbolId, [], instance.Basis, null)
                 : FamilyNested.Turned(shape, placement, records);
             return Sources(records, placement, held, shape, data.Data.Records!) is { } sources
-                && StaysAtOrigin(records, placement, held, shape, sources, values);
+                && StaysAtOrigin(records, placement, held, shape, data.Data.Records!, sources, values);
         }
     }
 
@@ -191,15 +194,51 @@ internal static class FamilyHeldPlaces
     /// instance that is not computed from it too. A parameter that chooses the type of the loaded family may give the instance a
     /// family of another kind, whose planes are not known: every type has to choose one of this family.</summary>
     private static bool StaysAtOrigin(FamilyRecords records, FamilyPlacement placement, FamilyHeldPlane held, NestedShape shape,
-        List<Source> sources, IReadOnlyList<IReadOnlyDictionary<long, double>> values) =>
-        FamilyNested.AssociationsOf(placement, records).Where(association => association.ElementPropertyId == -1)
-            .All(chooser => values.All(type => type.TryGetValue(chooser.FamilyParameterId, out double chosen)
-                && records.Symbols!.Any(symbol => symbol.Id == chosen && symbol.FamilyId == shape.Link.HostFamilyId)))
+        FamilyRecords nested, List<Source> sources, IReadOnlyList<IReadOnlyDictionary<long, double>> values)
+    {
+        if (!FamilyNested.AssociationsOf(placement, records).Where(association => association.ElementPropertyId == -1)
+                .All(chooser => values.All(type => type.TryGetValue(chooser.FamilyParameterId, out double chosen)
+                    && records.Symbols!.Any(symbol => symbol.Id == chosen && symbol.FamilyId == shape.Link.HostFamilyId))))
+            return false;
+        Dictionary<int, double>? fixedAt = null;
         // A solver anchor can be provisional. Only a fixed datum can bypass the solve.
-        && held.Offsets.Zip(sources).All(pair => pair.Second.Datum is { Stays: true }
+        return held.Offsets.Zip(sources).All(pair => pair.Second.Datum is { Stays: true }
             && Math.Abs(pair.First.Offset) <= Tolerance && Math.Abs(pair.Second.Stored) <= Tolerance
-            && (pair.Second.Variable is not int variable || shape.Model.Variables[variable].Anchored
-                && !shape.Model.Stays.Any(stay => !stay.Verified && stay.Variables.Contains(variable))));
+            && (pair.Second.Variable is not int variable
+                || (fixedAt ??= FixedCoordinates(shape.Model, nested)).TryGetValue(variable, out double at) && Math.Abs(at) <= Tolerance));
+    }
+
+    /// <summary>The coordinates of a loaded family that no type moves, by variable, and where each stands. A pinned plane or a
+    /// level is one, whatever else is said of it. So is an anchor that no group of an unverified stay lists (<see cref="FamilyStay"/>):
+    /// Revit may let go of the anchor of such a group and hold another element, so it proves nothing of its own. And so is
+    /// what a relation that no parameter gives and that is locked places from coordinates already known: the solver puts it where
+    /// the relation says in every type.</summary>
+    private static Dictionary<int, double> FixedCoordinates(FamilyModel model, FamilyRecords nested)
+    {
+        var known = new Dictionary<int, double>();
+        var provisional = model.Stays.Where(stay => !stay.Verified).SelectMany(stay => stay.Variables).ToHashSet();
+        for (int variable = 0; variable < model.Variables.Count; variable++)
+            if (model.Variables[variable].Anchored && !provisional.Contains(variable)) known[variable] = model.Variables[variable].Stored;
+        foreach (var (place, variable) in model.Places)
+            if (model.Variables[variable].Anchored && nested.Planes.Any(plane => plane.ElementId == place.ElementId
+                    && plane.Origin.Length > 0 && (plane.Pinned || plane.ClassName == "Level")))
+                known[variable] = model.Variables[variable].Stored;
+        // An unlocked dimension is weak: it yields to the others and places nothing for sure.
+        var relations = model.Equations.Where(equation => !equation.IsWeak && equation.ParameterId == null).ToList();
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            foreach (var relation in relations)
+            {
+                var open = relation.Terms.Where(term => !known.ContainsKey(term.Variable)).GroupBy(term => term.Variable).ToList();
+                if (open is not [var unknown] || !(Math.Abs(unknown.Sum(term => term.Coefficient)) > Tolerance)) continue;
+                double rest = relation.Terms.Where(term => known.ContainsKey(term.Variable)).Sum(term => term.Coefficient * known[term.Variable]);
+                known[unknown.Key] = (relation.Constant - rest) / unknown.Sum(term => term.Coefficient);
+                changed = true;
+            }
+        }
+        return known;
+    }
 
     /// <summary>Where each offset of a hold comes from in the loaded family of the instance: the variable that places it, or the
     /// stored coordinate of a plane that stays, and the way the stand turns it, or the plane of the host that a held face of the
