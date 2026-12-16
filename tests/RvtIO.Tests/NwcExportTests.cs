@@ -76,6 +76,8 @@ public class NwcExportTests
             {
                 Strict = true,
                 ReadMeshes = false,
+                ReadTransforms = false,
+                KeepStreamCatalog = false,
                 MaxTotalDecompressedBytes = 3L << 30,
             });
             Assert.NotNull(reopened.DbCache?.Find(@"cache\LcOpNwdGeometry"));
