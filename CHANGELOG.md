@@ -86,6 +86,14 @@ API between minor releases.
   data names `ringsByRule` instead of `ringSteps`. The divisions were read from swept tubes made by Revit 2022; other releases
   were not checked.
 
+### Fixed
+
+- A family is no longer reported as having an incomplete shape (`unknown-geometry` in `MeshSet.FamilyGaps`, which also
+  refuses to compute its types) because a dimension or constraint, a work plane or work grid, a graphic or dimension style
+  or a parameter of it stores geometry of its own: none of those is part of the shape. A nested family that holds nothing
+  but such elements is now known to draw nothing, so its instances are left out instead of being reported as
+  `missing-geometry`.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added
