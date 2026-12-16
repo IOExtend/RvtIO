@@ -62,6 +62,45 @@ public class FamilySymbolCategoryTests
     }
 
     [Fact]
+    public void Document_KeepsAuthoredNamesWhenFamilyAndSymbolReferenceEachOther()
+    {
+        var family = new Element { Id = 600, Name = "Family name", References = [500, 700] };
+        var symbol = new Element { Id = 500, Name = "Symbol name", References = [700, 600] };
+        var state = State(symbolFamily: 600, familyCategory: Doors);
+        state.ElementNameTable[600] = "Family name";
+        state.ElementNameTable[500] = "Symbol name";
+        var info = Info(Material(700, "Material name"), family, symbol);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal("Family name", family.Name);
+        Assert.Equal("Symbol name", symbol.Name);
+        var document = RvtDocument.FromInfo(info);
+        Assert.Equal("Family name", document.GetElement(600)!.Name);
+        Assert.Equal("Symbol name", document.GetElement(500)!.Name);
+    }
+
+    [Theory]
+    [InlineData(700, 500)]
+    [InlineData(500, 700)]
+    public void Document_DoesNotGiveAGraphicStyleTheCategoryOfAReferencedSymbol(int first, int second)
+    {
+        var symbol = new Element { Id = 500, References = [700] };
+        var style = new Element { Id = 100, References = [first, second] };
+        var state = State(symbolFamily: 600, familyCategory: Doors);
+        state.ElemClassIdx[100] = 2050;
+        var info = Info(Material(700, "Material name"), symbol, style);
+
+        ElementBuilder.PostProcess(info, state);
+        var document = RvtDocument.FromInfo(info);
+
+        Assert.DoesNotContain(document.Collector().OfCategory(BuiltIns.BuiltInCategory.OST_Doors), e => e.Id == style.Id);
+        Assert.Null(style.CategoryId);
+        Assert.Equal(-1, style.ParameterById(-1140362)?.Value);
+        Assert.Equal(-1, style.ParameterById(-1140363)?.Value);
+    }
+
+    [Fact]
     public void Document_GuessesNoNewTypeAfterTheMaterialCategoryIsTakenBack()
     {
         var material = Material(700, "Material name");

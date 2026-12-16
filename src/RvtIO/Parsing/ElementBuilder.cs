@@ -7012,7 +7012,11 @@ internal static partial class ElementBuilder
             e.Category = type.Category;
             if (inherited == (int)BuiltIns.BuiltInCategory.OST_Materials) materialGuesses.Add(e);
             // A stored category, not a guess: report it as ELEM_CATEGORY_PARAM too.
-            else if (familyCategorized.Contains(type.Id)) SetCategoryParams(e, inherited);
+            else if (familyCategorized.Contains(type.Id))
+            {
+                SetCategoryParams(e, inherited);
+                familyCategorized.Add(e.Id);
+            }
         }
 
         // Phase 2: Reference-based (multi-pass transitive propagation) Exclude infrastructure /
@@ -7031,7 +7035,8 @@ internal static partial class ElementBuilder
                 if (e.CategoryId.HasValue || e.References == null) continue;
                 foreach (var refId in e.References)
                 {
-                    if (refId == e.Id) continue;
+                    // Only a type link conveys a family category. Ownership and style references do not.
+                    if (refId == e.Id || familyCategorized.Contains(refId)) continue;
                     if (elemByIdLookup.TryGetValue(refId, out var source) && source.CategoryId is int category
                         && !NoPropagateCategories.Contains(category))
                     {

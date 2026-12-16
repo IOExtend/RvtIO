@@ -258,6 +258,8 @@ public class RvtDocument
             // never gives it a name, as in the name pass of the reader. An element that only carries the category of materials,
             // which it gets from what it refers to, is no material.
             if (elem.NativeRecordClass is 2486) continue;
+            // A family restored to its stored category owns its name. The old Materials guess cannot supply it.
+            if (elem.MaterialsCategoryWithdrawn && elem.CategoryId.HasValue) continue;
             int typeId = elem.FamilyTypeId;
             if (typeId <= 0) continue;
             if (!_elemById.TryGetValue(typeId, out var typeElem)) continue;
