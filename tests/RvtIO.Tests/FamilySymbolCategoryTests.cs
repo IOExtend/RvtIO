@@ -61,6 +61,24 @@ public class FamilySymbolCategoryTests
         Assert.Equal(GenericAnnotation, explicitCategory.CategoryId);
     }
 
+    [Fact]
+    public void PostProcess_CopiesTheMasterNameInsteadOfALowerIdSymbolName()
+    {
+        var oak = new Element { Id = 1500, Name = "Oak", References = [1700] };
+        var birch = new Element { Id = 1400, Name = "Birch", CategoryId = Doors };
+        var instance = new Element { Id = 1100, Name = "Oak", References = [1700, 1500, 1400] };
+        var state = State(symbolFamily: 1600, familyCategory: Doors, offset: 1000);
+        state.NativeParams[1100] = new TfBlockDeserializer.NativeParams();
+        state.NativeParams[1100].Fields["m_masterSymbolId"] = 1500;
+        state.ElementNameTable[1100] = state.ElementNameTable[1500] = "Oak";
+        state.ElementNameTable[1400] = "Birch";
+
+        ElementBuilder.PostProcess(Info(instance, oak, birch, Material(1700, "Material name")), state);
+
+        Assert.Equal(1500, instance.TypeId);
+        Assert.Equal("Oak", instance.Name);
+    }
+
     [Theory]
     [InlineData(-1002050, "ELEM_TYPE_PARAM")]
     [InlineData(-1002000, "SYMBOL_ID_PARAM")]

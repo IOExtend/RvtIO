@@ -7002,13 +7002,13 @@ internal static partial class ElementBuilder
         var materialGuesses = new List<Element>();   // given Materials below, see WithdrawMaterialGuesses
         foreach (var e in rvtInfo.Elements)
         {
+            // Use the same master for category and name inheritance, before ApplyNativeParams runs.
+            if (state?.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("m_masterSymbolId", out int master) == true
+                && master > 0 && familyCategorized.Contains(master))
+                e.TypeId = master;
             if (e.CategoryId.HasValue) continue;
 
-            // ApplyNativeParams sets TypeId later. Use the stored symbol now, before a reference can mask its family category.
-            var type = state?.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("m_masterSymbolId", out int master) == true
-                && master > 0 && familyCategorized.Contains(master) && elemByIdLookup.TryGetValue(master, out var symbol) ? symbol
-                : e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var typed) && typed.CategoryId.HasValue ? typed
-                : null;
+            var type = e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var typed) && typed.CategoryId.HasValue ? typed : null;
             if (type == null)
             {
                 foreach (int paramId in typeParamIds)
