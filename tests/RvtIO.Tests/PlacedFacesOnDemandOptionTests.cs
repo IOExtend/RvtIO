@@ -284,6 +284,79 @@ public class PlacedFacesOnDemandOptionTests
         Assert.Equal(3, ElementBuilder.WholePlacementFacts(faces, Identity, null)!.Count);
     }
 
+    [Fact]
+    public void WholePlacementReusesCornersButTestsEveryIncidentFaceAgainstTheBox()
+    {
+        double[] a = [0, 0, 0], b = [1, 0, 0], c = [0, 1, 0], d = [0, 0, 1];
+        var symbol = new GeometryData
+        {
+            Faces =
+            [
+                new() { OuterVertices = [a, b, c], GeometryNode = -1 },
+                new() { OuterVertices = [a, b, d], GeometryNode = 2 },
+                new() { OuterVertices = [a, c, d], InnerVertices = [[[0, 0.2, 0.2], [0, 0.3, 0.2], [0, 0.2, 0.3]]] },
+                new() { OuterVertices = [b, c, d] },
+            ],
+        };
+        var cache = new ElementBuilder.PlacementCornerCache();
+        Assert.Null(cache.Get(symbol));
+        var index = Assert.IsType<ElementBuilder.PlacementCornerCache.Index>(cache.Get(symbol));
+        double[] box = [0, 0, 0, 1, 1, 1];
+        var facts = cache.Check(symbol.Faces, Identity, box, index, out bool untaken, out bool bypass);
+        Assert.Equal(ElementBuilder.WholePlacementFacts(symbol.Faces, Identity, box), facts);
+        Assert.True(facts!.AnyTakenNode);
+        Assert.True(untaken);
+        Assert.False(bypass);
+
+        // Only c is outside. Its second use is on the face with a hole, whose own points are inside.
+        box[4] = 0.5;
+        Assert.Equal(facts, cache.Check(symbol.Faces, Identity, box, index, out _, out bypass));
+        Assert.True(bypass);
+        box[4] = 1;
+        box[3] = 0.5;
+        Assert.Null(cache.Check(symbol.Faces, Identity, box, index, out _, out bypass));
+        Assert.False(bypass);
+
+        var shifted = (double[])Identity.Clone();
+        shifted[9] = 18014398509481984d;
+        Assert.Null(cache.Check(symbol.Faces, shifted, null, index, out _, out _));
+        Assert.Equal(facts, cache.Check(symbol.Faces, Identity, null, index, out _, out _));
+    }
+
+    [Fact]
+    public void WholePlacementPreservesSignedZeroAndReleasesScratchAfterDuplicateRings()
+    {
+        double[] a = [0, 0, 0], b = [1, 0, 0], c = [0, 1, 0], d = [0, 0, 1], zero = [-0.0, -0.0, -0.0];
+        var symbol = new GeometryData
+        {
+            Faces =
+            [
+                new() { OuterVertices = [a, zero, b, c, zero] },
+                new() { OuterVertices = [c, a, d] },
+                new() { OuterVertices = [b, a, d] },
+                new() { OuterVertices = [c, b, a] },
+            ],
+        };
+        var transform = (double[])Identity.Clone();
+        transform[9] = -0.0;
+        double[] box = [0, 0, 0, 1, 1, 1];
+        var cache = new ElementBuilder.PlacementCornerCache();
+        Assert.Null(cache.Get(symbol));
+        var slots = Assert.IsType<ElementBuilder.PlacementCornerCache.Index>(cache.Get(symbol));
+        Assert.Null(cache.Check(symbol.Faces, transform, box, slots, out _, out _));
+
+        var distinct = new GeometryData { Faces = [.. symbol.Faces.Take(3), new() { OuterVertices = [c, b, d] }] };
+        Assert.Null(cache.Get(distinct));
+        var index = Assert.IsType<ElementBuilder.PlacementCornerCache.Index>(cache.Get(distinct));
+        var expected = ElementBuilder.WholePlacementFacts(distinct.Faces, transform, box);
+        Assert.Equal(4, expected!.Count);
+        Parallel.For(0, 64, i =>
+        {
+            Assert.Equal(expected, cache.Check(distinct.Faces, transform, box, index, out _, out _));
+            Assert.Null(cache.Check(symbol.Faces, transform, box, slots, out _, out _));
+        });
+    }
+
     private static GeoFace Polygon(double x) => new()
     {
         OuterVertices = [[x, 0, 0], [x + 1, 0, 0], [x, 1, 0]],

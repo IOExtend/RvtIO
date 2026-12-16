@@ -42,6 +42,8 @@ internal static partial class ElementBuilder
             // A direct scene symbol has no children. Its edges and instance links
             // are not read by the transform, so the local face list is sufficient.
             var direct = directSymbol?.Local;
+            var cache = state.ScratchPlacementCorners;
+            var corners = direct == null ? null : cache?.Get(direct);
             if (deferFor is uint owner && detail == GeometryDetail.Fine && state.PlacedFaces != null
                 && !state.KeepExportProvenance
                 && grep.Instances.Count == 1 && ownFaceCount == 0 && grep.FaceCount == 0
@@ -55,7 +57,9 @@ internal static partial class ElementBuilder
                 // A second, transform-only placement is never added to three or more faces.
                 // Reuse this local symbol even if the checks require ordinary placement.
                 direct = single;
-                if (WholePlacementFacts(single.Faces, instance.Transform, grep.BoundingBox) is { } facts)
+                corners = cache?.Get(single);
+                if (WholePlacementFacts(single.Faces, instance.Transform, grep.BoundingBox,
+                    out _, out _, cache, corners) is { } facts)
                 {
                     AppendWholePlacement(elem.Geometry, single, instance, state);
                     LeavePlacedFacesToDemand(elem, owner, grep, state, transformOnly: true, known: facts);
@@ -66,7 +70,7 @@ internal static partial class ElementBuilder
             // the placed topology and the facts needed before a page is read.
             if (directSymbol != null && ownFaceCount == 0 && grep.Instances.Count == 1
                 && WholePlacementFacts(directSymbol.Local.Faces, instance.Transform, grep.BoundingBox,
-                    out bool untaken, out bool bypass) is { } whole
+                    out bool untaken, out bool bypass, cache, corners) is { } whole
                 && GeometryFaceStore.PlacedFaces(directSymbol.Stored, whole.Count, instance,
                     bypass ? null : grep.BoundingBox) is { } pages)
             {
@@ -76,7 +80,7 @@ internal static partial class ElementBuilder
             }
             var placed = direct is { Faces.Count: > 0 } local
                 ? TransformGeometry(local, instance.Transform, areaOnly: false, omitUnassignedNodes: true,
-                    corners: state.ScratchPlacementCorners?.Get(local))
+                    corners: corners)
                 : BuildPlacedSymbolGeometry(
                     instance.SymbolElemId, instance.Transform, state, new HashSet<int>(), placedBox: placedBox,
                     unresolvedNested: unresolvedNested, detail: detail, computeBounds: false);
@@ -388,6 +392,39 @@ internal static partial class ElementBuilder
     {
         internal sealed record Index(int[] Slots, int Count);
 
+        // Each placement owns its scratch until the check finishes, even on early rejection.
+        // Only scalar results are retained. No local geometry is kept alive by these buffers.
+        internal readonly record struct Corner((double X, double Y, double Z) Point, uint Hash, bool Outside);
+        private Corner[]? buffer;
+        private readonly HashSet<ulong>?[] rings = new HashSet<ulong>?[16];
+
+        internal GeometryData.FaceFacts? Check(List<GeoFace> faces, double[] t, double[]? bounds,
+            Index? index, out bool untaken, out bool bypass)
+        {
+            int bucket = System.Numerics.BitOperations.Log2((uint)faces.Count);
+            var seen = bucket < rings.Length ? Interlocked.Exchange(ref rings[bucket], null) : null;
+            seen ??= new(Math.Min(faces.Count, 65536));
+            Corner[]? points = null;
+            if (index != null && index.Count <= PartitionChunks.Backing.CacheLimit / Unsafe.SizeOf<Corner>())
+            {
+                points = Interlocked.Exchange(ref buffer, null);
+                if (points == null || points.Length < index.Count) points = new Corner[index.Count];
+            }
+            try
+            {
+                return CheckPlacement(faces, t, bounds, seen, points, index?.Slots, out untaken, out bypass);
+            }
+            finally
+            {
+                if (points != null) Interlocked.Exchange(ref buffer, points);
+                if (bucket < rings.Length)
+                {
+                    seen.Clear();
+                    Interlocked.Exchange(ref rings[bucket], seen);
+                }
+            }
+        }
+
         private readonly ConditionalWeakTable<GeometryData, Lazy<Index?>> entries = new();
 
         internal Index? Get(GeometryData local)
@@ -675,34 +712,61 @@ internal static partial class ElementBuilder
         WholePlacementFacts(faces, t, bounds, out _, out _);
 
     private static GeometryData.FaceFacts? WholePlacementFacts(List<GeoFace> faces, double[] t, double[]? bounds,
-        out bool untaken, out bool bypass)
+        out bool untaken, out bool bypass, PlacementCornerCache? cache = null, PlacementCornerCache.Index? corners = null)
     {
         untaken = bypass = false;
         if (faces.Count < 3 || !IsRigidPlacement(t)) return null;
         if (bounds != null && (bounds.Length != 6 || bounds.Any(value => !double.IsFinite(value))
             || bounds[0] > bounds[3] || bounds[1] > bounds[4] || bounds[2] > bounds[5])) return null;
 
+        if (cache != null) return cache.Check(faces, t, bounds, corners, out untaken, out bypass);
+        return CheckPlacement(faces, t, bounds, new(Math.Min(faces.Count, 65536)), null, null, out untaken, out bypass);
+    }
+
+    private static GeometryData.FaceFacts? CheckPlacement(List<GeoFace> faces, double[] t, double[]? bounds,
+        HashSet<ulong> rings, PlacementCornerCache.Corner[]? points, int[]? slots, out bool untaken, out bool bypass)
+    {
+        untaken = bypass = false;
         bool outside = false, faceOutside = false, shortened = false;
-        bool TryMap(double[] p, out (double X, double Y, double Z) mapped)
+        int next = 0, filled = 0;
+        bool TryMap(double[] p, out (double X, double Y, double Z) mapped, out bool beyond)
         {
             mapped = default;
+            beyond = false;
             if (p.Length < 2) return false;
             mapped = PlacedPoint(p[0], p[1], p.Length > 2 ? p[2] : 0, t);
             var (x, y, z) = mapped;
             if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)) return false;
-            if (bounds != null && !InsidePlacement(x, y, z, bounds)) faceOutside = true;
+            beyond = bounds != null && !InsidePlacement(x, y, z, bounds);
+            faceOutside |= beyond;
             return true;
         }
 
-        // Accumulate in 64 bits so large symbols rarely fall back on a 32-bit sum collision.
-        static ulong CornerHash((double X, double Y, double Z) point)
+        bool TryCorner(double[] p, out (double X, double Y, double Z) mapped, out ulong hash)
         {
-            uint hash = unchecked((uint)HashCode.Combine(BitConverter.DoubleToInt64Bits(point.X),
-                BitConverter.DoubleToInt64Bits(point.Y), BitConverter.DoubleToInt64Bits(point.Z)));
-            return (ulong)hash * hash;
+            // Slots are dense in first-use order. Never read a prior placement's coordinates.
+            int slot = points == null ? -1 : slots![next++];
+            uint code;
+            if (slot >= 0 && slot < filled)
+            {
+                ref readonly var cached = ref points![slot];
+                mapped = cached.Point;
+                code = cached.Hash;
+                faceOutside |= cached.Outside;
+            }
+            else
+            {
+                hash = 0;
+                if (!TryMap(p, out mapped, out bool beyond)) return false;
+                code = unchecked((uint)HashCode.Combine(BitConverter.DoubleToInt64Bits(mapped.X),
+                    BitConverter.DoubleToInt64Bits(mapped.Y), BitConverter.DoubleToInt64Bits(mapped.Z)));
+                if (points != null) points[filled++] = new(mapped, code, beyond);
+            }
+            // Accumulate in 64 bits so large symbols rarely fall back on a 32-bit sum collision.
+            hash = (ulong)code * code;
+            return true;
         }
 
-        var rings = new HashSet<ulong>(Math.Min(faces.Count, 65536));
         bool taken = false;
         foreach (var face in faces)
         {
@@ -712,13 +776,13 @@ internal static partial class ElementBuilder
             if (face.MeshArcs != null)
                 foreach (var arc in face.MeshArcs)
                     if (arc.Centre.Length < 2 || arc.X.Length < 3 || arc.Y.Length < 3) return null;
-            if (!TryMap(outer[0], out var first)) return null;
+            if (!TryCorner(outer[0], out var first, out ulong sum)) return null;
             var previous = first;
             int count = outer.Count;
-            ulong sum = CornerHash(first);
+            ulong previousHash = sum;
             for (int i = 1; i < outer.Count; i++)
             {
-                if (!TryMap(outer[i], out var current)) return null;
+                if (!TryCorner(outer[i], out var current, out ulong hash)) return null;
                 // Clipping keeps the first of adjacent equal points. Keep its exact
                 // bits for the ring hash even if the signs of zero differ.
                 if (current == previous)
@@ -728,13 +792,14 @@ internal static partial class ElementBuilder
                     continue;
                 }
                 previous = current;
-                sum = unchecked(sum + CornerHash(current));
+                previousHash = hash;
+                sum = unchecked(sum + hash);
             }
             if (previous == first)
             {
                 if (bounds == null) return null;
                 count--;
-                sum = unchecked(sum - CornerHash(previous));
+                sum = unchecked(sum - previousHash);
             }
             if (count < 3) return null;
             shortened |= count != outer.Count;
@@ -749,7 +814,7 @@ internal static partial class ElementBuilder
                     // a hole prevents the whole placement from being clipped.
                     if (hole.Count < 3) return null;
                     foreach (var point in hole)
-                        if (!TryMap(point, out _)) return null;
+                        if (!TryMap(point, out _, out _)) return null;
                 }
             if (faceOutside)
             {
@@ -2515,15 +2580,7 @@ internal static partial class ElementBuilder
         {
             // No spec: the kind of the parameter element's own ParamDef object
             // (ParamElem.m_pParamDef).
-            if (state.NativeParams.TryGetValue((uint)pid, out var definition)
-                && definition.Fields.TryGetValue("2870:m_pParamDef.class", out int definitionClass))
-                return definitionClass switch
-                {
-                    2866 => StorageType.Integer, // ParamDefYesNo
-                    2781 => StorageType.ElementId, // ParamDefMaterialBrowse
-                    _ => StorageType.None,
-                };
-            return StorageType.None;
+            return state.NativeParams.FamilyParameterStorage((uint)pid);
         }
         if (spec.Contains("bool") || spec.Contains("int")) return StorageType.Integer;
         if (spec.Contains("material") || spec.Contains("reference") || spec.Contains("category")) return StorageType.ElementId;

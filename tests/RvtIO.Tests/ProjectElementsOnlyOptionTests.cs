@@ -143,6 +143,40 @@ public class ProjectElementsOnlyOptionTests
         Assert.Equal([KeyValuePair.Create(10u, Loaded)], RvtFileReader.FamilyDocumentElementsOf(state));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FamilyMembershipUsesCurrentRecordsWithoutReadingScratch(bool archived)
+    {
+        using var scratch = new WriteOnlyScratch();
+        var state = new ParsingState { NativeParams = new(archived ? new PartitionChunks.Backing(scratch) : null) };
+        var store = state.NativeParams;
+        var layouts = new NativeFieldLayouts();
+        var member = Native(("m_famId", 500)).Stored(layouts);
+        var owner = Native(("1773:m_inPlace", 0)).Stored(layouts);
+        state.ElemTable[10] = state.ElemTable[11] = 0;
+        store[10] = member;
+        store[11] = Native(("m_famId", 500));
+        store[12] = Native(("m_famId", 500)); // Outside the element table.
+        Assert.Empty(RvtFileReader.FamilyDocumentElementsOf(state));
+
+        store[500] = owner;
+        var original = new[] { KeyValuePair.Create(10u, 500), KeyValuePair.Create(11u, 500) };
+        Assert.Equal(original, RvtFileReader.FamilyDocumentElementsOf(state));
+        member.Fields["m_famId"] = 0;
+        Assert.Equal(archived ? original : [original[1]], RvtFileReader.FamilyDocumentElementsOf(state));
+        owner.Fields["1773:m_inPlace"] = 1;
+        Assert.Equal(archived ? original : [], RvtFileReader.FamilyDocumentElementsOf(state));
+
+        store[500] = Native();
+        Assert.Empty(RvtFileReader.FamilyDocumentElementsOf(state));
+        store[10] = Native(("m_famId", 600));
+        store[600] = Native(("1773:m_inPlace", 0));
+        Assert.Equal([KeyValuePair.Create(10u, 600)], RvtFileReader.FamilyDocumentElementsOf(state));
+        store.Remove(600);
+        Assert.Empty(RvtFileReader.FamilyDocumentElementsOf(state));
+    }
+
     /// <summary>A family lists the content of its document. That is what the family owns: its content is reached through an
     /// element of the project that uses it, and through content that is reached, not through the family.</summary>
     [Fact]
@@ -576,6 +610,35 @@ public class ProjectElementsOnlyOptionTests
 
         static Element ElementWithValues(int id, params object[] values) =>
             new() { Id = id, Parameters = values.Select(value => new Parameter { Value = value }).ToList() };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FamilyParameterStorageUsesCurrentDefinitionsWithoutReadingScratch(bool archived)
+    {
+        using var scratch = new WriteOnlyScratch();
+        var store = new NativeParameterStore(archived ? new PartitionChunks.Backing(scratch) : null);
+        const string field = "2870:m_pParamDef.class";
+        var definition = Native((field, 2866), ("m_famId", 500)).Stored(new NativeFieldLayouts());
+        Assert.Equal(StorageType.None, store.FamilyParameterStorage(10));
+        store[10] = definition;
+        Assert.Equal(StorageType.Integer, store.FamilyParameterStorage(10));
+        definition.Fields[field] = 2781;
+        Assert.Equal(archived ? StorageType.Integer : StorageType.ElementId, store.FamilyParameterStorage(10));
+
+        store[10] = Native((field, 2781), (NativeParameterStore.DefiningGroupInstanceField, 0));
+        Assert.True(store.IsProjectDefinition(10));
+        Assert.Equal(StorageType.ElementId, store.FamilyParameterStorage(10));
+        store[10] = Native((field, 606));
+        Assert.True(store.IsProjectDefinition(10));
+        Assert.Equal(StorageType.None, store.FamilyParameterStorage(10));
+        store[10] = Native((NativeParameterStore.DefiningGroupInstanceField, -1));
+        Assert.True(store.IsProjectDefinition(10));
+        Assert.Equal(StorageType.None, store.FamilyParameterStorage(10));
+        store.Remove(10);
+        Assert.False(store.IsProjectDefinition(10));
+        Assert.Equal(StorageType.None, store.FamilyParameterStorage(10));
     }
 
     [Fact]

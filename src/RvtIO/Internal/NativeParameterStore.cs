@@ -34,7 +34,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     /// <summary>What a record holds that a pass looks for in every record of the file. A record kept in scratch has these
     /// facts noted when it is stored, so that a pass decodes only the records that can be what it looks for.</summary>
     [Flags]
-    internal enum Features : ulong
+    internal enum Features : uint
     {
         None = 0,
         PlanDimension = 1 << 0,
@@ -58,14 +58,19 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         ConnectorGraph = 1 << 18,
         ProjectDefinition = 1 << 19,
         FamilyMep = 1 << 20,
+        LoadedFamily = 1 << 21,
+        ParamDefYesNo = 1 << 22,
+        ParamDefMaterialBrowse = 1 << 23,
     }
 
+    // The flags and family id together occupy the former 64-bit flags slot.
     private readonly record struct Entry(NativeParams? Resident, PartitionChunks.Chunk? Stored,
-        IReadOnlyList<ExtensibleStorageEntity>? Entities, Features Features = Features.None,
-        NativeFieldLayout? Layout = null);
+        IReadOnlyList<ExtensibleStorageEntity>? Entities, NativeFieldLayout? Layout = null,
+        Features Features = Features.None, int FamilyId = 0);
 
-    private static Features FeaturesOf(NativeParams value)
+    private static Features FeaturesOf(NativeParams value, out int familyId)
     {
+        familyId = 0;
         var fields = value.Fields;
         var features = Features.None;
         if (value is { DimensionLine: not null, DimensionReferences: not null, DimensionValues: not null }) features |= Features.PlanDimension;
@@ -82,7 +87,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         if (value.CapturedStringFields?.ContainsKey("3170:m_strName") == true)
             features |= Features.MepSystem | Features.FamilyMep;
         if (fields.Count == 0) return features;
-        if (IsProjectDefinition(value)) features |= Features.ProjectDefinition;
+        features |= DefinitionFeatures(value);
         if (fields.ContainsKey("3190:m_basicSystemType") || fields.ContainsKey("4215:m_bDefault")
             || fields.ContainsKey("3471:m_zoneElementId")) features |= Features.MepSystem | Features.FamilyMep;
         // Family instances can name a system even without a complete connector manager.
@@ -96,7 +101,8 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         if (fields.ContainsKey("4108:m_surfaces")) features |= Features.DisplayStyle;
         if (fields.ContainsKey("1016:m_sectionViewType")) features |= Features.SectionViewType;
         if (fields.ContainsKey("2140:m_halftoneBrightness")) features |= Features.Halftone;
-        if (fields.TryGetValue("m_famId", out int family) && family > 0) features |= Features.FamilyMember;
+        if (fields.TryGetValue("m_famId", out familyId) && familyId > 0) features |= Features.FamilyMember;
+        if (IsLoadedFamily(value)) features |= Features.LoadedFamily;
         return features;
     }
 
@@ -143,6 +149,23 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         definingGroups?.Clear();
     }
 
+    // Geometry recovery needs only the member's family id and the family's in-place flag.
+    // Test the current owner even when its record was stored after the member.
+    internal IEnumerable<(uint Id, int FamilyId)> FamilyMembers()
+    {
+        foreach (var (id, entry) in entries)
+        {
+            int familyId = entry.Resident is { } value ? value.Fields.GetValueOrDefault("m_famId") : entry.FamilyId;
+            if (familyId > 0) yield return (id, familyId);
+        }
+    }
+
+    private static bool IsLoadedFamily(NativeParams value) =>
+        value.Fields.TryGetValue("1773:m_inPlace", out int inPlace) && inPlace == 0;
+
+    internal bool IsLoadedFamily(uint id) => entries.TryGetValue(id, out var entry)
+        && (entry.Resident is { } value ? IsLoadedFamily(value) : (entry.Features & Features.LoadedFamily) != 0);
+
     internal IEnumerable<int> DefiningGroupInstances()
     {
         if (backing != null)
@@ -170,11 +193,33 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
 
     // Either field keeps this record alive, even with a zero or negative value.
     // Resident fields can still change after insertion.
-    private static bool IsProjectDefinition(NativeParams value) =>
-        value.Fields.ContainsKey(DefiningGroupInstanceField) || value.Fields.ContainsKey("2870:m_pParamDef.class");
+    private static Features DefinitionFeatures(NativeParams value)
+    {
+        if (!value.Fields.TryGetValue("2870:m_pParamDef.class", out int definitionClass))
+            return value.Fields.ContainsKey(DefiningGroupInstanceField) ? Features.ProjectDefinition : Features.None;
+        return definitionClass switch
+        {
+            2866 => Features.ProjectDefinition | Features.ParamDefYesNo,
+            2781 => Features.ProjectDefinition | Features.ParamDefMaterialBrowse,
+            _ => Features.ProjectDefinition,
+        };
+    }
 
-    internal bool IsProjectDefinition(uint id) => entries.TryGetValue(id, out var entry)
-        && (entry.Resident is { } value ? IsProjectDefinition(value) : (entry.Features & Features.ProjectDefinition) != 0);
+    private Features DefinitionFeatures(uint id)
+    {
+        if (!entries.TryGetValue(id, out var entry)) return Features.None;
+        return entry.Resident is { } value ? DefinitionFeatures(value) : entry.Features;
+    }
+
+    internal bool IsProjectDefinition(uint id) => (DefinitionFeatures(id) & Features.ProjectDefinition) != 0;
+
+    internal StorageType FamilyParameterStorage(uint pid) =>
+        (DefinitionFeatures(pid) & (Features.ParamDefYesNo | Features.ParamDefMaterialBrowse)) switch
+        {
+            Features.ParamDefYesNo => StorageType.Integer,
+            Features.ParamDefMaterialBrowse => StorageType.ElementId,
+            _ => StorageType.None,
+        };
 
     internal void VisitProjectReferences(uint owner, Action<long> visit)
     {
@@ -236,7 +281,8 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
                 bytes.SetLength(0);
                 bytes.Capacity = 64 * 1024;
             }
-            return new(null, chunk, value.ExtensibleStorage, FeaturesOf(value), value.Fields.Layout);
+            var features = FeaturesOf(value, out int familyId);
+            return new(null, chunk, value.ExtensibleStorage, value.Fields.Layout, features, familyId);
         }
     }
 
