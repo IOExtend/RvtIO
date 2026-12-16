@@ -103,6 +103,31 @@ public sealed class FamilyNestedTypeTests
         Assert.Contains("other parameters associated", Values(shape, host, (Choice, Other)).Refusal!.Detail);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AChosenTypeMustKeepTheMasterSymbolBinding(bool keepsBinding)
+    {
+        const int Master = 12;
+        var shape = Shape([(0.5, 3), (0.7, 3)]);
+        var symbols = Host((Saved, 0.5), (Master, 0.5), (Other, 0.7)).Symbols!;
+        var host = SyntheticFamily.Leaf() with
+        {
+            Associations = [new(Instance, -1, Choice)],
+            Symbols =
+            [
+                symbols[0], symbols[1] with { Associations = [new(Master, HostWidth, HostWidth)] },
+                symbols[2] with { Associations = keepsBinding ? [new(Other, HostWidth, HostWidth)] : [] },
+            ],
+        };
+
+        var (values, refusal) = FamilyNested.Values(shape, Placement() with { MasterSymbolId = Master }, host,
+            new Dictionary<long, double> { [Choice] = Other, [HostWidth] = 0.6 });
+
+        if (keepsBinding) Assert.Equal(0.6, values![Width]);
+        else Assert.Contains("other parameters associated", refusal?.Detail);
+    }
+
     // The formulas are calculated with the texts of the current type, so one that is used may not differ between the types.
     [Fact]
     public void AUsedTextThatDiffersBetweenTheTypesIsRefused()

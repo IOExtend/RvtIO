@@ -148,8 +148,8 @@ internal static class FamilyNested
         sweep.Path.All(point => Enumerable.Range(1, 2).Select(step => (sweep.Steps[0].Axis + step) % 3)
             .All(axis => Math.Abs(positions[axis == 0 ? point.X : axis == 1 ? point.Y : point.Z]) <= SavedTolerance));
 
-    private static IEnumerable<(long, long)> Paired(FamilySymbolRecord symbol) =>
-        symbol.Associations.Select(association => (association.ElementPropertyId, association.FamilyParameterId)).Distinct().Order();
+    private static IEnumerable<(long, long)> Paired(IEnumerable<FamilyAssociation> associations) =>
+        associations.Select(association => (association.ElementPropertyId, association.FamilyParameterId)).Distinct().Order();
 
     // The real numbers a symbol of the loaded family holds, by the parameters of that family.
     private static Dictionary<long, double> Typed(NestedShape shape, FamilySymbolRecord symbol)
@@ -240,9 +240,9 @@ internal static class FamilyNested
             return No("unsupported-construct", $"{shape.Types.Count} types of the family of instance {instance}");
         if (chosen != placement.SymbolId)
         {
-            // The host's parameters reach the loaded family through the symbol the instance is saved with.
+            // Both saved symbols contributed to input. Instance bindings survive the switch independently.
             var own = host.Symbols!.Single(symbol => symbol.Id == placement.SymbolId);
-            if (!Paired(taken).SequenceEqual(Paired(own)))
+            if (!Paired(taken.Associations).SequenceEqual(Paired(SymbolAssociations(placement, host))))
                 return No("unsupported-construct", $"the type chosen for instance {instance} has other parameters associated");
             // An instance keeps its own numbers when its type changes, and which those are is not read: what the chosen symbol
             // does not hold must be what the saved one gives.
@@ -518,9 +518,12 @@ internal static class FamilyNested
     private static IEnumerable<FamilyAssociation> AssociationsOf(FamilyPlacement placement, FamilyRecords host) =>
         host.Associations.Where(association => association.ElementId == placement.ElementId
                 && association.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM)
-            .Concat(new[] { placement.SymbolId, placement.MasterSymbolId }.Distinct()
-                .SelectMany(id => host.Symbols!.Single(symbol => symbol.Id == id).Associations))
+            .Concat(SymbolAssociations(placement, host))
             .Distinct();
+
+    private static IEnumerable<FamilyAssociation> SymbolAssociations(FamilyPlacement placement, FamilyRecords host) =>
+        new[] { placement.SymbolId, placement.MasterSymbolId }.Distinct()
+            .SelectMany(id => host.Symbols!.Single(symbol => symbol.Id == id).Associations);
 
     /// <summary>The faces of the loaded family in the frame of the host, for each form and face of its model: the point of
     /// the loaded family <c>p</c> stands at <c>origin + Σ p[c]·basis[c]</c>. A mirror turns the corners of a face the other
