@@ -111,7 +111,14 @@
     return used;
   };
 
+  // A line that holds an end of an arc is the last resort (FamilySolver): it is used only for the values that are not solved
+  // without it.
   const solve = (model, values) => {
+    const solution = solveOnce(model, values, false);
+    return !solution.refusal || !(model.arcEnds ?? []).some((end) => end[5] === null) ? solution : solveOnce(model, values, true);
+  };
+
+  const solveOnce = (model, values, alongLines) => {
     const targets = [];
     for (const equation of model.equations) {
       if (equation.parameter === null) targets.push(equation.constant);
@@ -152,8 +159,67 @@
     const valueOf = (variable) => (model.anchored[variable] ? model.stored[variable] : pivots.get(variable).right);
     const place = (variable, value) => hold(reduce({ coefficients: new Map([[variable, fraction(1n, 1n)]]), right: value }));
     const arcEnds = model.arcEnds ?? [];
+    // The line the relations hold an end of an arc on, when they leave its two coordinates one variable t to move with:
+    // u = u0 + u1*t and v = v0 + v1*t. A variable no relation places is its own t.
+    const lineOf = (u, v) => {
+      let free = null;
+      const along = (variable) => {
+        let own = variable;
+        let constant = 0;
+        let slope = 1;
+        const row = pivots.get(variable);
+        if (row !== undefined) {
+          const rest = [...row.coefficients].filter(([key]) => key !== variable);
+          if (rest.length !== 1) return null;
+          own = rest[0][0];
+          constant = row.right;
+          slope = -numberOf(rest[0][1]);
+        }
+        if (free !== null && free !== own) return null;
+        free = own;
+        return { constant, slope };
+      };
+      const alongU = along(u);
+      if (alongU === null) return null;
+      const alongV = along(v);
+      if (alongV === null) return null;
+      return { free, u0: alongU.constant, u1: alongU.slope, v0: alongV.constant, v1: alongV.slope };
+    };
+    // An end that only a line holds is where the line meets its circle: the meeting nearest to where the end was from the centre
+    // as saved (as for an end a line cuts), which has no side to go to when both are as near.
+    const placeOnLine = (line, u, v, centreU, centreV, radiusOf, source) => {
+      const radius = valueOf(radiusOf);
+      const du = line.u0 - valueOf(centreU);
+      const dv = line.v0 - valueOf(centreV);
+      const length = Math.sqrt(line.u1 * line.u1 + line.v1 * line.v1);
+      const distance = Math.abs(du * line.v1 - dv * line.u1) / length;
+      // False for a value that is not a number too: the line misses the circle.
+      if (!(distance <= radius + TOLERANCE)) {
+        return refusalOfIds('inconsistent', [source]);
+      }
+      // Measure from the closest point so a distant intercept cannot cancel the chord in the discriminant.
+      const closest = -(line.u1 * du + line.v1 * dv) / length;
+      // At a tangent the square root amplifies a few rounding errors into two distinct meetings.
+      const gap = radius - distance;
+      const roundoff = 8 * Number.EPSILON * Math.max(radius, distance);
+      const halfChord = gap <= roundoff ? 0 : Math.sqrt(gap * (radius + distance));
+      const first = (closest - halfChord) / length;
+      const second = (closest + halfChord) / length;
+      const savedU = model.stored[u] - model.stored[centreU];
+      const savedV = model.stored[v] - model.stored[centreV];
+      const away = (t) => {
+        const fromU = du + line.u1 * t - savedU;
+        const fromV = dv + line.v1 * t - savedV;
+        return Math.sqrt(fromU * fromU + fromV * fromV);
+      };
+      const near = away(first);
+      const far = away(second);
+      if (Math.abs(near - far) <= TOLERANCE && halfChord > TOLERANCE) return refusalOfIds('underdetermined', [source]);
+      place(line.free, near <= far ? first : second);
+      return null;
+    };
     // Places the ends of arcs whose circle is known and that the relations leave free on one coordinate, or on both when the
-    // sketch holds them at their angle, as long as that places more: what an end places follows it. When the relations leave
+    // sketch holds them at their angle, or on a slanted line (lineOf), as long as that places more: what an end places follows it. When the relations leave
     // the radius of an arc free, and place both its ends, one of them held at its angle, the circle is the one through them
     // that has that direction at the held end: from the centre c = held - r*(cos, sin) and |other - c| = r, so that
     // r = -|d|^2 / (2*d*(cos, sin)) for d = other - held. It is looked for only once the weak relations have held what they
@@ -161,6 +227,9 @@
     const placeArcEnds = (throughEnds) => {
       for (let placed = true; placed;) {
         placed = false;
+        // The first end that only a line holds. It waits until nothing else places more, as another end may fix one of its
+        // coordinates.
+        let waiting = null;
         for (const [u, v, centreU, centreV, radiusOf, angle, source] of arcEnds) {
           if (throughEnds && angle !== null && !determined(radiusOf) && determined(u) && determined(v)) {
             const free = arcEnds.find((other) => other[5] === null && other[4] === radiusOf && other[6] === source);
@@ -180,7 +249,12 @@
           if (!determined(centreU) || !determined(centreV) || !determined(radiusOf)) continue;
           const knowsU = determined(u);
           const knowsV = determined(v);
-          if ((knowsU && knowsV) || (angle === null && !knowsU && !knowsV)) continue;
+          if (knowsU && knowsV) continue;
+          if (angle === null && !knowsU && !knowsV) {
+            const line = alongLines && waiting === null ? lineOf(u, v) : null;
+            if (line !== null) waiting = [line, u, v, centreU, centreV, radiusOf, source];
+            continue;
+          }
           const radius = valueOf(radiusOf);
           if (angle !== null) {
             if (!knowsU) place(u, valueOf(centreU) + radius * Math.cos(angle));
@@ -197,6 +271,11 @@
           // Saved where the line touches the circle, the end has no side of the centre to go to once it cuts it.
           if (!(Math.abs(saved) > TOLERANCE) && root > TOLERANCE) return refusalOfIds('underdetermined', [source]);
           place(across, valueOf(acrossCentre) + Math.sign(saved) * root);
+          placed = true;
+        }
+        if (!placed && waiting !== null) {
+          const miss = placeOnLine(...waiting);
+          if (miss !== null) return miss;
           placed = true;
         }
       }
@@ -510,10 +589,23 @@
     return point;
   };
 
-  // The flat facets an arc of the path that turns through angle is cut into: as many as it takes of at most step each, which is
-  // 22.5 degrees when the file has told none (FamilySweepBuilder.Divisions).
+  // The flat facets an arc of the path that turns through angle is cut into when the file says nothing of its cut: as many as it
+  // takes of at most step each, which is 22.5 degrees (FamilySweepBuilder.Divisions). Data written before the arcs were cut by
+  // their chords names a step for each arc.
   const DEFAULT_STEP = Math.PI / 8;
   const ringDivisions = (angle, step) => Math.max(1, Math.ceil(angle / step - 1e-9));
+
+  // The equal divisions of an edge that is an arc of a radius (feet) through angle: as many as keep each chord within 1.5945 mm of
+  // it, and two at least (FamilySweepBuilder.ArcDivisions).
+  const CHORD_DEVIATION = 1.5945 / 304.8;
+  const MAX_DIVISIONS = 8192; // FamilySweepBuilder.MaxDivisions
+  const arcDivisions = (angle, radius) =>
+    Math.max(2, Math.ceil(angle / (2 * Math.acos(Math.max(-1, 1 - CHORD_DEVIATION / radius))) - 1e-9));
+
+  // The lines of both of two cuts of an arc, in order (FamilySweepBuilder.Lines).
+  const cutLines = (angle, first, second) => [...new Set([
+    ...Array.from({ length: first + 1 }, (_, i) => i * second), ...Array.from({ length: second + 1 }, (_, j) => j * first),
+  ])].sort((a, b) => a - b).map((k) => angle * k / (first * second));
 
   // The quarter arc that rounds a corner of the path, as the circle its centre line is on (FamilySweepBuilder.Ring), or null: the
   // corner is where the legs would meet. The unit vectors start and stop run from the centre to where the arc starts and stops, and
@@ -553,8 +645,8 @@
     };
   };
 
-  // The arcs of the path whose profile is carried round: the one that is the whole path, then one for each corner a quarter rounds,
-  // each cut in divisions of the step the sweep has for it (FamilySweepBuilder.Rings).
+  // The arcs of the path whose profile is carried round: the one that is the whole path, then one for each corner a quarter rounds
+  // (FamilySweepBuilder.Rings).
   const ringsOf = (sweep, positions) => {
     const rings = [];
     const turned = turnOf(sweep, positions);
@@ -578,6 +670,24 @@
       ring.centre[axis] + radial * (Math.cos(theta) * ring.start[axis] + Math.sin(theta) * ring.stop[axis]));
     point[ring.normal] = b;
     return point;
+  };
+
+  // The corners of a loop where one arc of the profile ends and the next starts, which are swept into edges
+  // (FamilySweepBuilder.Joints).
+  const joints = (segments) => segments.map((_, i) => i)
+    .filter((i) => segments[i] !== segments[(i + segments.length - 1) % segments.length]);
+
+  // The corner of a facet at the angle theta for a point of the profile: on an edge cut in divisions of its own (0 for no edge) it
+  // is on the chord of the division the angle is in (FamilySweepBuilder.Ring.Corner).
+  const ringCorner = (ring, theta, point, divisions) => {
+    if (divisions === 0) return ringPoint(ring, theta, point);
+    const at = theta / ring.angle * divisions;
+    const whole = Math.round(at);
+    if (Math.abs(at - whole) <= 1e-9) return ringPoint(ring, ring.angle * whole / divisions, point);
+    const below = Math.floor(at);
+    const from = ringPoint(ring, ring.angle * below / divisions, point);
+    const to = ringPoint(ring, ring.angle * (below + 1) / divisions, point);
+    return from.map((c, axis) => c + (at - below) * (to[axis] - c));
   };
 
   // The direction out of the solid at the angle theta of a side of the profile whose outward normal in its plane is [a, b].
@@ -640,7 +750,9 @@
     for (const ring of ringsOf(sweep, positions)) {
       if (!(ring.radius > TOLERANCE && Number.isFinite(ring.radius))
         || !(ring.angle > TOLERANCE && ring.angle <= Math.PI + TOLERANCE)
-        || points.some(([a]) => !(ring.radius - ring.q * a > TOLERANCE))) return false;
+        || !(ringDivisions(ring.angle, ring.step) <= MAX_DIVISIONS)
+        || points.some(([a]) => !(ring.radius - ring.q * a > TOLERANCE)
+          || (sweep.ringsByRule && !(arcDivisions(ring.angle, ring.radius - ring.q * a) <= MAX_DIVISIONS)))) return false;
     }
     // The path of an arc that is all of it has no legs.
     if (sweep.turn) return true;
@@ -1122,23 +1234,39 @@
       });
     }
     // Round each corner an arc of the path rounds the profile is carried on a quarter turn, in flat facets; along an arc that is the
-    // whole path, as far as it turns, in as many as it takes of at most the step of the arc each.
+    // whole path, as far as it turns. Cut as the file cuts it, each arc of the profile has its own divisions. Cut smooth, every
+    // corner is on the surface and all the arcs have the divisions of the finest edge.
+    const chords = sweep.ringsByRule && !(facetsPerTurn > 0);
     for (const ring of ringsOf(sweep, positions)) {
-      const divisions = ringDivisions(ring.angle, ring.step);
+      // The edge swept from a corner of the profile is cut by its radius.
+      const edge = (point) => arcDivisions(ring.angle, ring.radius - ring.q * point[0]);
+      const divisions = sweep.ringsByRule && !chords
+        ? Math.max(...shapes.flatMap(({ points, segments }) => joints(segments).map((corner) => edge(points[corner]))))
+        : ringDivisions(ring.angle, ring.step);
+      const even = Array.from({ length: divisions + 1 }, (_, division) => ring.angle * division / divisions);
       shapes.forEach(({ points, segments }, loop) => {
-        for (let i = 0; i < points.length; i++) {
+        const count = points.length;
+        const starts = chords ? joints(segments) : [];
+        const own = new Array(count).fill(0);
+        for (const corner of starts) own[corner] = edge(points[corner]);
+        const cuts = new Map(starts.map((corner, at) =>
+          [segments[corner], cutLines(ring.angle, own[corner], own[starts[(at + 1) % starts.length]])]));
+        for (let i = 0; i < count; i++) {
+          const next = (i + 1) % count;
           const p = points[i];
-          const q = points[(i + 1) % points.length];
+          const q = points[next];
           const a = q[0] - p[0];
           const b = q[1] - p[1];
           const length = Math.sqrt(a * a + b * b);
           // Only the arcs of a profile are carried round an arc: a plane would have to bend with the path.
           if (sweep.arcs === null || sweep.arcs[loop][segments[i]] === null) throw new Error('A line of a profile along an arc.');
-          for (let division = 0; division < divisions; division++) {
-            const from = ring.angle * division / divisions;
-            const to = ring.angle * (division + 1) / divisions;
-            const quad = [ringPoint(ring, from, p), ringPoint(ring, from, q), ringPoint(ring, to, q), ringPoint(ring, to, p)];
-            // The facet is flat: its normal is the one across its diagonals, turned out of the solid.
+          const lines = chords ? cuts.get(segments[i]) : even;
+          for (let division = 0; division + 1 < lines.length; division++) {
+            const from = lines[division];
+            const to = lines[division + 1];
+            const quad = [ringCorner(ring, from, p, own[i]), ringCorner(ring, from, q, own[next]),
+              ringCorner(ring, to, q, own[next]), ringCorner(ring, to, p, own[i])];
+            // The normal is the one across the diagonals (on chords of two divisions a facet is not quite flat), turned out of the solid.
             const across = vectorCross(vectorMinus(quad[2], quad[0]), vectorMinus(quad[3], quad[1]));
             const outward = ringOutward(ring, (from + to) / 2, b / length, -a / length);
             const sign = Math.sign(across[0] * outward[0] + across[1] * outward[1] + across[2] * outward[2]);

@@ -416,6 +416,8 @@ internal static class FamilyRelationReader
                 facts.Where(fact => FamilyContent.IsUndrawnForm(fact, cuts.Contains(fact.ElementId))).Select(fact => fact.ElementId).ToHashSet(),
                 facts.Where(IsImport).Select(fact => fact.ElementId).ToHashSet(), sweeps)
             {
+                SourceIds = ids == null ? new Dictionary<int, long>()
+                    : _own.Keys.Where(key => ids.SourceId(key) != key).ToDictionary(key => key, ids.SourceId),
                 UsedParameters = UsedParameters(references),
                 HiddenTexts = HiddenTexts(facts, dimensions),
                 Connectors = Connectors(dimensions),

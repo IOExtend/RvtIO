@@ -6,6 +6,32 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- The types of a family with an arc whose end only a slanted line holds (the sketch holds neither end at an angle, and the
+  relations leave the end one variable to move with) can now be computed when the radius changes: the end is where that line
+  meets the circle, the meeting nearer to the end as saved. A line that misses the circle is refused (`inconsistent`), and so is
+  an end saved as far from one meeting as from the other (`underdetermined`). Before, such an end kept its saved offset from the
+  centre, which contradicted a new radius and refused the type. The page computes the same. The points of types of one
+  such family were compared with types exported from Revit 2022 and agree to 0.001 mm.
+- A family with a face splitter (a one-line sketch that cuts a face of a combination into regions) is read past it: a
+  dimension or an alignment to the splitter holds the line of its sketch, the records that tie the splitter to its
+  combination are known, a length with the flags of an array's spacing (12 and the bit 0x40) that is locked, unlabelled
+  and of two references is read as the locked length it is, and a parameter that gives the faces of a combination a
+  material is carried, so that a type that stores a material for it is refused. The regions are not drawn: a family that
+  has a splitter and a mark painting a face is refused (`unsupported-construct`), as the mark may paint a region. A form
+  whose material parameter holds no material (-1) is also checked against the stored faces by the material its graphics
+  style gives, which Revit draws them with; before, such a form was refused unless its stored faces had no material of
+  their own. No type of our sample families changed shape or gained a switch.
+- A group of related positions that no level, pinned plane, centre or origin plane or host holds is now held, where the file
+  stores it, by its oldest element when that is a reference plane or a straight line of a sketch of its own that holds no form,
+  and a type may move the rest of the group instead of being refused (`unverified-anchor`). In the types of the families it
+  was compared with, Revit 2022 kept such planes and such a line (one its API calls a model line) where they were and moved
+  the other positions of the group exactly as the solver does; the extents of the solids of a family whose types move such a
+  group agree. A reference line is not told from a model line in the file and was not compared. The oldest element of any
+  other kind, a face splitter's line, a group of the profile family of a sweep (solved at the numbers of the host), an unlocked
+  alignment, an array and a plane a slanted dimension is measured on still refuse as before. The page computes the same.
+
 ### Changed
 
 - The shipped schema classes are looked up by their class ID in an array instead of a hash table, and the field chain of
@@ -45,6 +71,14 @@ API between minor releases.
 - The passes at the end of a read look up a parameter by its id with a scan of the element's parameter list, and walk
   elements and parameters as spans, instead of with LINQ and list enumerators. A lookup still gives the first parameter
   with the id, so what is read is unchanged.
+- The arc of a sweep's path is now cut the way Revit cuts it: an edge that is an arc gets as many equal divisions as keep each
+  chord within 1.5945 mm of it, two at least, and a facet of the profile runs between the lines of both of its edges, a corner
+  of one edge on a line of the other lying on the chord of its own division. Cut smooth, as a viewer shows it, every corner is on
+  the surface, in the divisions of the finest edge. Before, the cut was one step per arc read from the stored faces, so a sweep
+  whose edges are cut differently (a bend whose circle splits nearest to and furthest from the centre) was refused
+  (`unsupported-construct`), and a type with another radius or angle kept the saved step. The page computes the same, and its
+  data names `ringsByRule` instead of `ringSteps`. The divisions were read from swept tubes made by Revit 2022; other releases
+  were not checked.
 
 ## [0.9.0] - 2026-12-15
 

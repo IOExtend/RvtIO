@@ -90,7 +90,7 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     public IReadOnlyDictionary<long, double>? SavedValues { get; init; }
 
     /// <summary>For each type of the family, by its index, the refusal of a type that gives another text than the saved type to an
-    /// input of a plane held as saved (<see cref="FamilyHeldPlane"/>), and of a type whose profile formulas are refused
+    /// input of a plane held as saved (<see cref="FamilyHeldPlane"/>), assigns a combination face material, has refused profile formulas
     /// (<see cref="FamilyProfileValues"/>) or for which a loaded family does not place a plane it places for others
     /// (<see cref="FamilyHeldPlaces"/>); null for a type that is none of these. Empty for a model without them. The numbers of the
     /// inputs are compared by <see cref="MovedPlane"/>. For a family taken as saved while some of its types differ in what it

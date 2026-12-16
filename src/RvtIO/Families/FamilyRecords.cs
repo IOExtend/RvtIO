@@ -29,13 +29,19 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
         && SegmentFlags.All(flags => flags == FamilyRules.EqualLockedSegmentFlag) && ParameterIds.All(parameter => parameter == -1)
         && SegmentValues.All(value => Math.Abs(Math.Abs(value) - Math.Abs(SegmentValues[0])) <= 1e-9);
 
+    // Revit 2022 writes the flags of an array's spacing (12 with the bit 0x40) on one locked unlabelled length of two references too:
+    // a window's frame, which holds a reference plane at a face of its host. It holds that length as any locked one.
+    private bool IsLockedLengthWithTheBit0x40 => !IsAlignment && Flags == FamilyRules.ArraySpacingFlags
+        && SegmentFlags is [FamilyRules.LockedSegmentFlag] && ParameterIds is [-1] && References.Count == 2;
+
     /// <summary>A length of one segment labelled with the built-in length of the instance, whose flags carry the bit Revit adds
     /// for it. It is a label as any other: each type stores a value for that parameter.</summary>
     public bool IsInstanceLength => !IsAlignment && FamilyRules.IsInstanceLengthFlags(Flags)
         && ParameterIds is [var parameter] && FamilyRules.IsInstanceLength(parameter);
 
     /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
-    public bool HasKnownFlags => SpacesArray || IsLengthWithEqualityBit || IsInstanceLength || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+    public bool HasKnownFlags => SpacesArray || IsLengthWithEqualityBit || IsInstanceLength || IsLockedLengthWithTheBit0x40
+        || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
 
     /// <summary>A dimension whose segments keep equal lengths.</summary>
     public bool IsEquality => SpacesArray || !IsAlignment && !IsLengthWithEqualityBit && (Flags & FamilyRules.EqualityDimensionFlag) != 0;
@@ -284,6 +290,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     IReadOnlyList<FamilyAngularDimension>? AngularDimensions = null, IReadOnlySet<int>? UndrawnForms = null,
     IReadOnlySet<int>? Imports = null, IReadOnlyList<FamilySweepRecord>? Sweeps = null)
 {
+    /// <summary>Source IDs of elements whose local keys do not preserve their identity.</summary>
+    public IReadOnlyDictionary<int, long> SourceIds { get; init; } = new Dictionary<int, long>();
+
     /// <summary>The elements of the family by the numbers its table gives them, which the symbols of a family it is loaded into
     /// name them by (<see cref="FamilySymbolRecord.PlaneNumbers"/>).</summary>
     public IReadOnlyDictionary<long, int> Numbered { get; init; } = new Dictionary<long, int>();

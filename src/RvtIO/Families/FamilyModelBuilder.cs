@@ -120,8 +120,9 @@ internal static class FamilyModelBuilder
         // The arcs of any turn neither end of which the sketch holds at its angle (see KeepShapes).
         private readonly List<(FamilySketchLine Line, int Axis)> _looseArcs = [];
 
-        // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it.
-        private readonly List<(List<int> Nodes, int Oldest)> _stays = [];
+        // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it. A group whose
+        // oldest is of a kind Revit was seen to hold it (Verified) stays where it is stored all the same but refuses no type.
+        private readonly List<(List<int> Nodes, int Oldest, bool Verified)> _stays = [];
         // Those of the profiles of loaded families, laid into the model (see Lay); the sweep holds each.
         private readonly List<FamilyStay> _laidStays = [];
         private readonly Dictionary<int, FamilyHeldPlane> _heldPlanes = [];
@@ -185,6 +186,11 @@ internal static class FamilyModelBuilder
             (records.Revolutions ?? []).ToDictionary(revolution => revolution.Id);
         private readonly Dictionary<int, FamilyCombinationRecord> _combinations =
             (records.Combinations ?? []).ToDictionary(combination => combination.Id);
+        // A face splitter, by the one straight line its sketch holds: a dimension or an alignment that names the splitter
+        // measures that line.
+        private readonly Dictionary<int, int> _splitters = [];
+        // The parameters that give the faces of a combination their material (the association of a face tag, property -1).
+        private readonly HashSet<long> _faceMaterials = [];
         // Lines of the profiles that run along no axis: their ends are places the joins of the profile fix.
         private HashSet<int> _slanted = [];
         private readonly List<Node> _nodes = [];
@@ -237,7 +243,13 @@ internal static class FamilyModelBuilder
                 throw Unsupported(string.Join(", ", records.UnsupportedContent.Distinct()));
             foreach (var instance in _instances.Values.Where(instance => instance.Shown)) CheckInstance(instance);
             CheckArrays();
-            var axes = _extrusions.Values.ToDictionary(extrusion => extrusion.Id, CheckProfile);
+            foreach (var splitter in records.Referrers.Where(r => r is { ClassName: "FaceSplitter", Field: "FaceSplitter.m_sketchId" }))
+                if (_lines.Values.Where(line => line.SketchId == splitter.TargetId).ToList() is [{ IsStraight: true } only])
+                    _splitters.TryAdd(splitter.RecordId, only.Id);
+            // A splitter cuts a face into regions, which this does not draw: a mark that paints a face may paint one of them,
+            // and which marks are live is not read.
+            if (_splitters.Count > 0 && records.HasPaint) throw Unsupported("paint of the faces of a split combination");
+            var axes =_extrusions.Values.ToDictionary(extrusion => extrusion.Id, CheckProfile);
             var turns = _revolutions.Values.ToDictionary(revolution => revolution.Id, CheckRevolution);
             foreach (var sweep in _sweeps.Values) _shapes.Add(sweep.Id, CheckSweep(sweep));
             // Where a path stands cannot come from a plane that the path itself places.
@@ -275,7 +287,8 @@ internal static class FamilyModelBuilder
             RelateSlopes();
             foreach (var (measuring, across) in _measuredAcross.Where(measured => !_heldSlopes.Contains(measured.Line)))
                 throw Unsupported($"slanted dimension {Text(measuring)} measured to line {across}");
-            var referencedLines = records.Dimensions.SelectMany(d => d.References).Select(r => r.ElementId)
+            var referencedLines = records.Dimensions.SelectMany(d => d.References)
+                .Select(r => _splitters.GetValueOrDefault(r.ElementId, r.ElementId))
                 .Where(id => _lines.ContainsKey(id) && !_apartLines.Contains(id)).ToHashSet();
             var modelLines = _extrusions.Values
                 .SelectMany(e => e.Loops.SelectMany(loop => loop).Select(key => e.ProfileCurves[key].LineId))
@@ -335,7 +348,7 @@ internal static class FamilyModelBuilder
             {
                 _nodes[Root(node)].Anchored = true;
                 var members = array.Groups.Select(group => Root(origins[_arrayGroups[group].Instance.Id][axis])).ToList();
-                if (!_stays.Any(stay => stay.Oldest == array.Id && stay.Nodes.SequenceEqual(members))) _stays.Add((members, array.Id));
+                if (!_stays.Any(stay => stay.Oldest == array.Id && stay.Nodes.SequenceEqual(members))) _stays.Add((members, array.Id, false));
             }
             var model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
             // Only a model that would not be determined keeps the shapes of its loose arcs: whatever the relations place
@@ -666,7 +679,9 @@ internal static class FamilyModelBuilder
                     _profileFormulas.Add(new(sweep.Id, calculated, loaded.Parameters, loaded.Values, given, detail));
                 }
             }
-            var solved = FamilySolver.Solve(model, loaded.Values);
+            // The numbers of the host move the profile where nothing was compared with Revit, so every stay of it refuses, as
+            // the stays laid into the host below do.
+            var solved = FamilySolver.Solve(model with { Stays = [.. model.Stays.Select(stay => stay with { Verified = false })] }, loaded.Values);
             if (solved.Positions is not { } positions) throw Failed(solved.Refusal!);
             if (FamilyContourChecks.Check(model, positions, loaded.Values) is { } broken) throw Failed(broken);
             // Only the arcs of a profile are carried round an arc.
@@ -1273,7 +1288,7 @@ internal static class FamilyModelBuilder
                 var point = points[index];
                 // Where the plane is, the point is, and it stays there: the plane it is on may not move in a type.
                 int datum = Resolve(reference, across, dimension.Id);
-                if (!plane.Stays) _stays.Add((new List<int> { datum }, plane.ElementId));
+                if (!plane.Stays) _stays.Add((new List<int> { datum }, plane.ElementId, false));
                 return Add(Enumerable.Range(0, 3).Sum(axis => direction[axis] * point[axis]), anchored: true);
             }
             if (!_lines.TryGetValue(reference.ElementId, out var line) || reference is not { GeometryTag: 0, SubTag: -1 or 0 or 1 }
@@ -1333,6 +1348,9 @@ internal static class FamilyModelBuilder
             if (_sweeps.TryGetValue(id, out var sweep)) return OnSweep(sweep, reference, axis, source);
             if (_revolutions.TryGetValue(id, out var revolution)) return OnRevolution(revolution, reference, axis, source);
             if (_instances.TryGetValue(id, out var instance)) return OnInstance(instance, reference, axis, source);
+            // A face splitter is measured as the line it is drawn with.
+            if (_splitters.TryGetValue(id, out int splitLine) && reference is { GeometryTag: 0, SubTag: -1 })
+                return Resolve(new(splitLine, 0, -1), axis, source);
             // A face of a combination is a face of one of its members, as the steps that added the members say.
             if (_combinations.TryGetValue(id, out var combination))
                 return combination.Faces?.GetValueOrDefault(reference.GeometryTag) is { } origin && combination.Members.Contains(origin.Member)
@@ -2420,6 +2438,13 @@ internal static class FamilyModelBuilder
         {
             foreach (var association in records.Associations)
             {
+                // A parameter that gives the faces of a combination (one tag each) their material: it changes no shape, and the
+                // types that give it a material are refused (FaceMaterialParameters).
+                if (association.ElementPropertyId == -1 && _combinations.ContainsKey(association.ElementId))
+                {
+                    _faceMaterials.Add(association.FamilyParameterId);
+                    continue;
+                }
                 // The shape of a combination is that of its members: nothing else of it is read, but a material or a visibility
                 // that every member takes too, which is the same whichever of the two it is taken from. A void shows no material:
                 // the faces it cuts are of the solid they cut.
@@ -2487,7 +2512,13 @@ internal static class FamilyModelBuilder
                 // the host, and move none of the family's forms.
                 // A combination refers to the forms it joins, and to nothing else that takes part.
                 bool known = apart ? IsApartReferrer(referrer)
+                    // A combination refers to the forms it joins, and to the face splitters that cut faces of it.
                     : _combinations.TryGetValue(referrer.RecordId, out var joined) ? joined.Members.Contains(referrer.TargetId)
+                        || _splitters.ContainsKey(referrer.TargetId) && referrer.Field.EndsWith(".m_faceSplitterId", StringComparison.Ordinal)
+                    // A face splitter refers to its sketch and to the combination whose faces it picks.
+                    : _splitters.ContainsKey(referrer.RecordId)
+                        ? referrer.Field.EndsWith("FaceSplitter.m_sketchId", StringComparison.Ordinal)
+                            || referrer.Field.EndsWith("ElemPick.m_elemId", StringComparison.Ordinal) && _combinations.ContainsKey(referrer.TargetId)
                     // An instance refers to its family, its symbols, the level it is listed at and the plane it stands on: the
                     // plane is read in OriginNode and the rest moves nothing.
                     : _instances.TryGetValue(referrer.RecordId, out var referring) ? referrer.Field is "Element.m_famId" or "FamilyInstance.m_scheduleOnlyLevelId"
@@ -2518,6 +2549,10 @@ internal static class FamilyModelBuilder
                         "CurveElem" => !modelLines.Contains(referrer.RecordId) || referrer.Field is
                             "CurveElemDriver.EndInfo.m_elemId" or "CurveElem.m_sketchPlaneId"
                             or "SketchMembership.GroupMembership.m_groupId"
+                            // The ends of the line of a face splitter stick to the faces of the combination it cuts: the dimensions to
+                            // those faces hold them, which is read there.
+                            || referrer.Field == "SketchStickToEndRefCurveData.GeomRef.m_elemId" && _splitters.ContainsValue(referrer.RecordId)
+                                && _combinations.ContainsKey(referrer.TargetId)
                             // The side of a line records the ends that lie on it; each must be the join of that end.
                             || referrer.Field == "CDJoinInfo.EndInfo.m_elemId" && records.Joints.Any(j =>
                                 j.LineId == referrer.TargetId && j.OtherLineId == referrer.RecordId && j.OtherEnd == -1)
@@ -2640,7 +2675,7 @@ internal static class FamilyModelBuilder
                 // side, so what it holds is not known: both sides stay where they are, and a type that moves one is refused.
                 if (dimension.IsAlignment && dimension.SegmentFlags[i] == FamilyRules.UnlockedSegmentFlag)
                 {
-                    _stays.Add(([nodes[i], nodes[i + 1]], dimension.Id));
+                    _stays.Add(([nodes[i], nodes[i + 1]], dimension.Id, false));
                     continue;
                 }
                 (int, int)[] length = [(nodes[i + 1], 1), (nodes[i], -1)];
@@ -2709,7 +2744,8 @@ internal static class FamilyModelBuilder
         // A group of related coordinates without a level or a pinned plane is held by its oldest element, when that is a
         // centre or origin plane or a host. A host face a saved length placed holds its group as well, but takes that from
         // no such element: what moves one against the other is not computed. Any other group stays where it is stored, held by
-        // its oldest element, in the types that leave it so (see FamilyStay).
+        // its oldest element, in the types that leave it so; a type that moves it is refused unless that element is of a kind
+        // Revit was seen to hold it (see FamilyStay).
         private void Anchor(IEnumerable<int> shown)
         {
             // A loose element counts among the elements of the plane a left-out dimension places it on: older than what holds
@@ -2745,7 +2781,8 @@ internal static class FamilyModelBuilder
                 if (group.Any(node => _nodes[node].Anchored)) continue;
                 var elements = group.SelectMany(node => _nodes[node].Elements).ToList();
                 if (elements.Count == 0) continue;
-                int oldest = elements.Min();
+                // Wide IDs get descending local keys, not creation order.
+                int oldest = elements.MinBy(key => records.SourceIds.GetValueOrDefault(key, (long)key));
                 bool holds = _planes.TryGetValue(oldest, out var plane) && (plane.Origin.Length == 0
                     || FamilyRules.IsCentreReferenceName(plane.ReferenceName) || plane.DefinesOrigin);
                 if (!holds && group.Any(hostFaces.Contains)) continue;
@@ -2764,11 +2801,20 @@ internal static class FamilyModelBuilder
                     if (mixed.Terms.Select(term => Find(Root(term.Node))).Distinct().Where(key => !Settled(key)).ToList() is [var open])
                         changed |= settled.Add(open);
             }
+            // Revit held the oldest element of such a group where the file stores it, when that was an ordinary reference plane or a
+            // straight line of a sketch of its own that holds no form (the Revit API called the one compared a model line; the file
+            // does not tell it from a reference line, and none was compared), in every type of the families it was compared with,
+            // and moved the rest of the group. Any other oldest element, a face splitter's line among them, is not established to
+            // hold it.
+            var profiles = FormSketches();
+            bool Verified(int oldest) => _planes.ContainsKey(oldest)
+                || _lines.TryGetValue(oldest, out var line) && line.IsStraight && line.SketchId > 0 && !profiles.Contains(line.SketchId)
+                    && !_splitters.ContainsValue(line.Id);
             foreach (var (group, oldest) in held.Where(stay => !settled.Contains(Find(stay.Nodes[0]))))
             {
                 foreach (int node in group.Where(node => _nodes[node].Elements.Contains(oldest)))
                     _nodes[node].Anchored = true;
-                _stays.Add(([.. group], oldest));
+                _stays.Add(([.. group], oldest, Verified(oldest)));
             }
             // The host stays where it is.
             foreach (int node in hostFaces) _nodes[node].Anchored = true;
@@ -2971,14 +3017,14 @@ internal static class FamilyModelBuilder
             {
                 Revolutions = [.. revolutions.Where(form => IsDrawn(form.ElementId))],
                 Sweeps = [.. sweeps.Where(form => IsDrawn(form.ElementId))],
-                Combinations = combinations, Placements = placements,
+                Combinations = combinations, Placements = placements, FaceMaterialParameters = [.. _faceMaterials.Order()],
                 UnseenExtrusions = [.. extrusions.Where(form => !IsDrawn(form.ElementId))],
                 UnseenRevolutions = [.. revolutions.Where(form => !IsDrawn(form.ElementId))],
                 UnseenSweeps = [.. sweeps.Where(form => !IsDrawn(form.ElementId))],
                 ArcEnds = [.. _arcEnds.Select(end => new FamilyArcEnd(Variable(end.U), Variable(end.V), Variable(end.CentreU),
                     Variable(end.CentreV), Variable(end.Radius), end.Angle, end.Source))],
-                Stays = [.. _stays.Select(stay => new FamilyStay([.. stay.Nodes.Concat(Shaping(stay.Nodes)).Select(Variable).Distinct().Order()],
-                    stay.Oldest)), .. _laidStays],
+                Stays = [.. _stays.Select(stay => new FamilyStay(
+                    [.. stay.Nodes.Concat(Shaping(stay.Nodes)).Select(Variable).Distinct().Order()], stay.Oldest, stay.Verified)), .. _laidStays],
                 HeldPlanes = [.. _heldPlanes.Values.OrderBy(plane => plane.ElementId).Select(plane => plane with
                 {
                     Offsets = [.. _equations.Select((equation, index) => (equation, index))
