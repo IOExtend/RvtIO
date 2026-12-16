@@ -125,6 +125,43 @@ public class OwnElementClassTests
         }
     }
 
+    [Theory]
+    [InlineData(0u, 37, true)]
+    [InlineData(uint.MaxValue, 0, true)]
+    [InlineData(0u, 65000, false)]
+    [InlineData(1u, 37, true)]
+    [InlineData(1u, 65000, false)]
+    public void OwnerCheckValidatesTagsOnBothSidesOfConstraints(uint constraints, ushort cellTag, bool valid)
+    {
+        byte[] source = Frame(3708);
+        byte[] entries = constraints == 1 ? [1, 0, 0, 0, 37, 0] : [];
+        byte[] frame = [.. source[..14], 1, 0, 0, 0, 37, 0, .. source[18..38],
+            .. BitConverter.GetBytes(constraints), .. entries, 2, 0, 0, 0, .. BitConverter.GetBytes(cellTag), .. source[46..]];
+        uint size = (uint)frame.Length - 16;
+        BitConverter.TryWriteBytes(frame.AsSpan(8), size);
+        BitConverter.TryWriteBytes(frame.AsSpan(frame.Length - 4), size);
+        byte[] padded = [0, 0, .. frame, 0];
+        Assert.Equal(valid, TfBlockDeserializer.TryExtractOwnElementClass(padded, 2, size, 3708, out int owner));
+        Assert.Equal(valid ? 123 : -1, owner);
+        padded[20] = 0xff;
+        padded[21] = 0xff;
+        Assert.False(TfBlockDeserializer.TryExtractOwnElementClass(padded, 2, size, 3708, out _));
+    }
+
+    [Fact]
+    public void InlinePointerConsumesItsGInfoBeforeOwnerValidation()
+    {
+        byte[] source = Frame(3708);
+        byte[] frame = [.. source[..14], 1, 0, 0, 0, 4, 0, 8, 0, .. source[18..]];
+        uint size = (uint)frame.Length - 16;
+        BitConverter.TryWriteBytes(frame.AsSpan(8), size);
+        BitConverter.TryWriteBytes(frame.AsSpan(frame.Length - 4), size);
+        Assert.True(TfBlockDeserializer.TryExtractOwnElementClass(frame, 0, size, 3708, out int owner));
+        Assert.Equal(123, owner);
+        frame[20] = 9;
+        Reject(frame, 3708);
+    }
+
     [Fact]
     public void EveryTruncatedFrame_Rejects()
     {

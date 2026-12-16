@@ -225,7 +225,7 @@ public class TfStreamWalkerStreamingTests
         for (int i = 0; i < ids.Length; i++)
             BitConverter.GetBytes(markers[i % markers.Length]).CopyTo(bytes, i * length + 12);
         byte[][] chunks = bytes.Chunk(189_911).ToArray();
-        using var scratch = new MemoryStream();
+        using var scratch = new TargetReadCountingStream();
         var backed = new PartitionChunks(new PartitionChunks.Backing(scratch));
         foreach (var chunk in chunks) backed.Add(chunk);
 
@@ -236,11 +236,14 @@ public class TfStreamWalkerStreamingTests
         var anchored = new List<PartitionChunks.Block>();
         var windows = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
         var scanned = new List<PartitionChunks.Block>();
-        TfStreamWalker.WalkLocated(backed, [], (data, _, _, _, _, block) =>
+        long before = scratch.PartitionBytesRead(bytes.LongLength);
+        TfStreamWalker.WalkLocated(backed, [], (data, offset, _, _, owner, block) =>
         {
             windows.Add(data);
+            Assert.True(data.AsSpan(offset, length).SequenceEqual(bytes.AsSpan(Array.IndexOf(ids, owner) * length, length)));
             anchored.Add(block);
         });
+        Assert.Equal(bytes.LongLength, scratch.PartitionBytesRead(bytes.LongLength) - before);
         TfStreamWalker.ScanLocated(backed, ids.ToHashSet(), (_, _, _, _, _, block) => scanned.Add(block));
         Assert.Equal(bytes.Length, scratch.Length);
         Assert.Equal(3, windows.Count); // first, reusable full window, and final partial window
@@ -355,6 +358,7 @@ public class TfStreamWalkerStreamingTests
         long bytesBefore = scratch.PartitionBytesRead(bytes.LongLength);
         TfStreamWalker.WalkLocated(backed, [], (_, _, _, _, _, _) => { }, segTarget: segmentSize);
         long walkBytes = scratch.PartitionBytesRead(bytes.LongLength) - bytesBefore;
+        Assert.Equal(bytes.LongLength, walkBytes);
         var combined = TfStreamWalker.WalkLocated(backed, [], (_, _, _, _, _, _) => { },
             segTarget: segmentSize, maxIndexedHits: 5);
         Assert.NotNull(combined);
@@ -518,6 +522,65 @@ public class TfStreamWalkerStreamingTests
         RvtFileReader.RunTfStreamWalk(state);
 
         Assert.Equal(readsBlock, scratch.ReadOffsets.Contains((long)offset));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void OverlappingCurveTargetsReadOnlyTheSuffixAndFindASplitFlag(int split)
+    {
+        const int first = 32, second = 70, seam = 212, end = 284;
+        byte[] bytes = new byte[320];
+        Header(first, seam, 101);
+        Header(second, end, 102);
+        Header(104, seam - 24, 103);
+        int line = seam - split - 12;
+        BitConverter.GetBytes(41).CopyTo(bytes, line + 8);
+        BitConverter.GetBytes(0x01080004u).CopyTo(bytes, line + 12);
+        BitConverter.GetBytes(3.0).CopyTo(bytes, line + 24);
+        BitConverter.GetBytes(1.0).CopyTo(bytes, line + 56);
+        using var scratch = new TargetReadCountingStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch)) { bytes };
+        var state = new ParsingState { Chunks = chunks, AllKnownIds = [101, 102, 103] };
+
+        RvtFileReader.RunTfStreamWalk(state);
+
+        Assert.Equal(3.0, state.SketchCurves[102].Length);
+        Assert.Equal(41, state.DetailCurveStyles[102]);
+        Assert.False(state.SketchCurves.ContainsKey(101));
+        Assert.False(state.SketchCurves.ContainsKey(103));
+        if (!TfBlockDeserializer.CaptureAllFields)
+        {
+            Assert.Contains((long)seam, scratch.ReadOffsets);
+            Assert.DoesNotContain((long)second, scratch.ReadOffsets);
+            Assert.DoesNotContain(104L, scratch.ReadOffsets);
+        }
+
+        void Header(int start, int until, uint owner)
+        {
+            BitConverter.GetBytes(owner).CopyTo(bytes, start);
+            BitConverter.GetBytes(until - start - 16).CopyTo(bytes, start + 8);
+            BitConverter.GetBytes((ushort)0x0346).CopyTo(bytes, start + 12);
+        }
+    }
+
+    [Fact]
+    public void CurveWindowResetsAtNewSourcesBackwardsReadsAndGrowth()
+    {
+        byte[] bytes = new byte[512];
+        BitConverter.GetBytes(0x01080004u).CopyTo(bytes, 300);
+        var first = new PartitionChunks.WindowSource(new PartitionChunks { bytes });
+        var second = new PartitionChunks.WindowSource(new PartitionChunks { new byte[512] });
+        var window = new BlockParser.CurveWindow();
+        Assert.False(window.Read(first, 40, 180).MayHaveSketch);
+        var larger = window.Read(first, 80, 300);
+        Assert.True(larger.MayHaveSketch);
+        Assert.True(larger.Data.AsSpan(larger.Offset, 300).SequenceEqual(bytes.AsSpan(80, 300)));
+        Assert.False(window.Read(second, 80, 300).MayHaveSketch);
+        Assert.True(window.Read(first, 80, 300).MayHaveSketch);
+        Assert.False(window.Read(first, 0, 12).MayHaveSketch);
+        Assert.Throws<ArgumentOutOfRangeException>(() => window.Read(first, 0, PartitionChunks.Backing.CacheLimit + 1));
     }
 
     [Fact]

@@ -20,7 +20,8 @@ internal static partial class TfStreamWalker
         using var segments = maxIndexedHits > 0 ? source.Segments(segmentTarget, MaxTargetBlock).GetEnumerator() : null;
         var index = segments?.MoveNext() == true ? new TargetLocationIndex(source, chunks.Store!, maxIndexedHits) : null;
         long indexed = 0;
-        byte[]? fullWindow = null;
+        byte[]? fullWindow = null, previous = null;
+        long previousStart = 0;
         progress?.Invoke(0, source.Length);
         foreach (var (start, length, limit) in source.Segments(segmentTarget, MaxBlock))
         {
@@ -36,7 +37,21 @@ internal static partial class TfStreamWalker
                 var bytes = reuseWindow && count == FullWalkWindow
                     ? (fullWindow ??= new byte[FullWalkWindow])
                     : new byte[count];
-                source.Read(windowStart, bytes);
+                // Located visitors borrow the window read-only. Carry its lookahead across
+                // window and segment boundaries, including when a block advanced past stop.
+                int carried = 0;
+                long shift = windowStart - previousStart;
+                if (previous != null && shift >= 0 && shift < previous.Length)
+                {
+                    carried = Math.Min(count, previous.Length - (int)shift);
+                    previous.AsSpan((int)shift, carried).CopyTo(bytes);
+                }
+                source.Read(windowStart + carried, bytes.AsSpan(carried));
+                if (reuseWindow)
+                {
+                    previous = bytes;
+                    previousStart = windowStart;
+                }
                 if (index != null && !index.TryAppendWindow(bytes, windowStart, segments!, ref indexed))
                     index = null;
                 Action<int>? report = progress == null ? null : offset => progress(windowStart + offset, source.Length);

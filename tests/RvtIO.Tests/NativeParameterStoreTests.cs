@@ -331,6 +331,81 @@ public class NativeParameterStoreTests
     }
 
     [Fact]
+    public void NestedProjectReferenceWalksKeepTheirValuesAndLeaveCachedPagesAlone()
+    {
+        using var scratch = new MemoryStream();
+        var backing = new PartitionChunks.Backing(scratch);
+        var page = backing.Add([42]);
+        var cached = backing.Read(page);
+        var store = new NativeParameterStore(backing);
+        for (int i = 1; i <= 32; i++)
+            store[(uint)i] = new TfBlockDeserializer.NativeParams { Ints = { (1, i), (2, -i) } };
+
+        var references = new List<long>();
+        store.VisitProjectReferences(1, value =>
+        {
+            references.Add(value);
+            if (value == 1)
+                for (uint owner = 2; owner <= 32; owner++)
+                    store.VisitProjectReferences(owner, _ => { });
+        });
+
+        Assert.Equal([1L, -1L], references);
+        Assert.Same(cached, backing.Read(page));
+    }
+
+    [Fact]
+    public void ProjectReferencesCannotReadPastTheStoredRecord()
+    {
+        using var scratch = new MemoryStream();
+        var store = new NativeParameterStore(new PartitionChunks.Backing(scratch));
+        store[1] = new TfBlockDeserializer.NativeParams();
+        scratch.Position = 0;
+        using var writer = new BinaryWriter(scratch);
+        // The declared pairs alone fit, but the size of the count leaves the last pair incomplete.
+        writer.Write(checked((int)scratch.Length / (2 * sizeof(int))));
+
+        Assert.Throws<EndOfStreamException>(() => store.VisitProjectReferences(1, _ => { }));
+    }
+
+    [Fact]
+    public void ScratchRecordKeepsTheBinaryWriterFormat()
+    {
+        using var scratch = new MemoryStream();
+        var store = new NativeParameterStore(new PartitionChunks.Backing(scratch));
+        store[1] = new TfBlockDeserializer.NativeParams
+        {
+            Fields = { ["value"] = int.MinValue },
+            RootParameterStoresComplete = true,
+            Doubles = { (3, -0.0) },
+            Strings = { (7, "\uD800") },
+        };
+
+        using var expected = new MemoryStream();
+        using var writer = new BinaryWriter(expected);
+        writer.Write(0); // element IDs
+        writer.Write(0); // integer parameters
+        writer.Write(1);
+        writer.Write7BitEncodedInt(1); // first field name
+        writer.Write(int.MinValue);
+        writer.Write(true);
+        writer.Write(false);
+        writer.Write(-1); // cell classes
+        writer.Write(-1); // roof face tags
+        writer.Write(1);
+        writer.Write(3);
+        writer.Write(-0.0);
+        writer.Write(1);
+        writer.Write(7);
+        NativeParameterStore.WriteString(writer, "\uD800");
+        writer.Write(0); // double fields
+        writer.Write(0); // string fields
+        writer.Write(0); // named parameters
+
+        Assert.Equal(expected.ToArray(), scratch.ToArray());
+    }
+
+    [Fact]
     public void ScratchUpdateReplacesTheRecordWithoutChangingItsOrder()
     {
         using var scratch = new MemoryStream();

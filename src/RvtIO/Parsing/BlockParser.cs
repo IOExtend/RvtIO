@@ -1824,6 +1824,44 @@ internal static class BlockParser
 
     private static readonly byte[] SketchCurveFlags = BitConverter.GetBytes(0x01080004u);
 
+    // Target markers can describe overlapping ranges. Keep one bounded window and
+    // borrow its bytes only until the next visit. Each decoder still gets its own end.
+    internal sealed class CurveWindow
+    {
+        private byte[] buffer = [];
+        private PartitionChunks.WindowSource? source;
+        private long start;
+        private int filled;
+        private bool hasFlags;
+
+        internal (byte[] Data, int Offset, bool MayHaveSketch) Read(PartitionChunks.WindowSource input, long position, int length)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(length);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(length, PartitionChunks.Backing.CacheLimit);
+            if (input != source || position < start || position > start + filled || position - start > buffer.Length - length)
+            {
+                if (buffer.Length < length)
+                    buffer = new byte[BitOperations.RoundUpToPowerOf2((uint)length)];
+                source = input;
+                start = position;
+                filled = 0;
+                hasFlags = false;
+            }
+            int offset = (int)(position - start);
+            int end = offset + length;
+            if (end > filled)
+            {
+                input.Read(start + filled, buffer.AsSpan(filled, end - filled));
+                // A flag can straddle the old end. Its absence rules out only the
+                // sketch, never the independent schema-based curve.
+                int from = Math.Max(0, filled - (SketchCurveFlags.Length - 1));
+                if (!hasFlags) hasFlags = buffer.AsSpan(from, end - from).IndexOf(SketchCurveFlags) >= 0;
+                filled = end;
+            }
+            return (buffer, offset, hasFlags);
+        }
+    }
+
     /// <summary>
     /// Decode an OST_SketchLines (0x0346) curve. Sketch lines store their geometry in the
     /// same GInfoBlob form as wall location curves: a 16-byte header

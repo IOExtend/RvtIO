@@ -1,7 +1,7 @@
+using System.Buffers;
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
-using System.Text;
 using RvtIO.Model;
 using RvtIO.Parsing;
 using NativeParams = RvtIO.Parsing.TfBlockDeserializer.NativeParams;
@@ -20,15 +20,12 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     private readonly List<string> fieldNames = [];
     private Dictionary<uint, int>? definingGroups;
     private readonly PartitionChunks.Backing? backing;
-    private readonly MemoryStream? writeBuffer;
-    private readonly BinaryWriter? bufferWriter;
+    private readonly ParameterArchiveWriter? writeBuffer;
 
     internal NativeParameterStore(PartitionChunks.Backing? backing)
     {
         this.backing = backing;
-        if (backing == null) return;
-        writeBuffer = new MemoryStream(1024);
-        bufferWriter = new BinaryWriter(writeBuffer, Encoding.UTF8, leaveOpen: true);
+        if (backing != null) writeBuffer = new ParameterArchiveWriter();
     }
 
     /// <summary>What a record holds that a pass looks for in every record of the file. A record kept in scratch has these
@@ -232,22 +229,30 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
             return;
         }
 
-        // The scratch record starts with the references, integer parameters and named integer fields.
-        var reader = new ParameterArchiveReader(backing!.Read(entry.Stored!));
-        VisitIntPairs(ref reader);
-        VisitIntPairs(ref reader);
-        if (entry.Layout is { } layout)
+        // A visitor can read another record, so keep a private buffer for this walk.
+        var chunk = entry.Stored!;
+        var buffer = ArrayPool<byte>.Shared.Rent(chunk.Length);
+        try
         {
-            foreach (int value in ReadCompactFields(ref reader, layout)) visit(value);
-            return;
+            var bytes = buffer.AsSpan(0, chunk.Length);
+            backing!.ReadSlice(chunk, 0, bytes);
+            var reader = new ParameterArchiveReader(bytes);
+            VisitIntPairs(ref reader);
+            VisitIntPairs(ref reader);
+            if (entry.Layout is { } layout)
+            {
+                foreach (int value in ReadCompactFields(ref reader, layout)) visit(value);
+                return;
+            }
+            int count = reader.ReadInt32();
+            for (int i = 0; i < count; i++)
+            {
+                if (reader.Read7BitEncodedInt() == 0)
+                    reader.Take(checked(reader.ReadInt32() * sizeof(char)));
+                visit(reader.ReadInt32());
+            }
         }
-        int count = reader.ReadInt32();
-        for (int i = 0; i < count; i++)
-        {
-            if (reader.Read7BitEncodedInt() == 0)
-                reader.Take(checked(reader.ReadInt32() * sizeof(char)));
-            visit(reader.ReadInt32());
-        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
 
         void VisitIntPairs(ref ParameterArchiveReader data)
         {
@@ -270,23 +275,22 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     private Entry Store(NativeParams value)
     {
         if (backing == null) return new(value, null, null);
-        var bytes = writeBuffer!;
-        lock (bytes)
+        var writer = writeBuffer!;
+        lock (writer)
         {
-            bytes.SetLength(0);
-            WriteRecord(bufferWriter!, value);
-            var chunk = backing.Add(bytes.GetBuffer().AsSpan(0, checked((int)bytes.Length)));
-            if (bytes.Capacity > 128 * 1024)
+            PartitionChunks.Chunk chunk;
+            try
             {
-                bytes.SetLength(0);
-                bytes.Capacity = 64 * 1024;
+                WriteRecord(writer, value);
+                chunk = backing.Add(writer.Written);
             }
+            finally { writer.Reset(); }
             var features = FeaturesOf(value, out int familyId);
             return new(null, chunk, value.ExtensibleStorage, value.Fields.Layout, features, familyId);
         }
     }
 
-    private void WriteRecord(BinaryWriter writer, NativeParams value)
+    private void WriteRecord(ParameterArchiveWriter writer, NativeParams value)
     {
         WritePairs(writer, value.ElementIds, static (w, v) => w.Write(v));
         WritePairs(writer, value.Ints, static (w, v) => w.Write(v));
@@ -356,7 +360,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         return parameters;
     }
 
-    private static void WriteNullableInts(BinaryWriter writer, IReadOnlyCollection<int>? values)
+    private static void WriteNullableInts(ParameterArchiveWriter writer, IReadOnlyCollection<int>? values)
     {
         writer.Write(values?.Count ?? -1);
         if (values == null) return;
@@ -372,7 +376,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         return values;
     }
 
-    private static void WritePairs<T>(BinaryWriter writer, TfBlockDeserializer.NativeRows<(int ParamId, T Value)> values, Action<BinaryWriter, T> writeValue)
+    private static void WritePairs<T>(ParameterArchiveWriter writer, TfBlockDeserializer.NativeRows<(int ParamId, T Value)> values, Action<ParameterArchiveWriter, T> writeValue)
     {
         writer.Write(values.Count);
         foreach (var (id, value) in values)
@@ -392,7 +396,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         for (int i = 0; i < count; i++) values.Add((reader.ReadInt32(), readValue(ref reader)));
     }
 
-    private void WriteFields<T>(BinaryWriter writer, IReadOnlyDictionary<string, T>? fields, Action<BinaryWriter, T> writeValue)
+    private void WriteFields<T>(ParameterArchiveWriter writer, IReadOnlyDictionary<string, T>? fields, Action<ParameterArchiveWriter, T> writeValue)
     {
         writer.Write(fields?.Count ?? 0);
         if (fields == null) return;
@@ -422,6 +426,12 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         fields.EnsureCapacity(count);
         for (int i = 0; i < count; i++)
             fields.Add(ReadFieldName(ref reader), readValue(ref reader));
+    }
+
+    private static void WriteString(ParameterArchiveWriter writer, string value)
+    {
+        writer.Write(value.Length);
+        writer.Write(MemoryMarshal.AsBytes(value.AsSpan()));
     }
 
     internal static void WriteString(BinaryWriter writer, string value)

@@ -4432,7 +4432,7 @@ public partial class RvtFileReader
                 return;
             }
             int foundSketch = 0;
-            byte[] curveBuffer = [];
+            BlockParser.CurveWindow? curves = null;
             var scanGReps = new List<RecoveryJob>();
             GRepParserV2.DirectContextRecovery? directContext = null;
             bool scanSlices = dumpGrepEids.Count == 0 && !GRepParserV2.IsDecodeTracingEnabled();
@@ -4471,14 +4471,11 @@ public partial class RvtFileReader
                 if (cls == 0x0346 && state.SketchCurves.ContainsKey(id) && state.CurveGeometry.ContainsKey(id)) return;
                 if (cls == 0x0346 || state.RoomNameSource.ContainsKey(id))
                 {
-                    if (cls == 0x0346 && !TfBlockDeserializer.CaptureAllFields && size <= PartitionChunks.Backing.CacheLimit - 16)
+                    if (cls == 0x0346 && !TfBlockDeserializer.CaptureAllFields && block.WindowRange is { } range
+                        && range.Length <= PartitionChunks.Backing.CacheLimit)
                     {
-                        // Both curve readers consume the block immediately and keep only decoded values.
-                        int length = (int)size + 16;
-                        if (curveBuffer.Length < length)
-                            curveBuffer = new byte[BitOperations.RoundUpToPowerOf2((uint)length)];
-                        block.CopyPrefixTo(curveBuffer.AsSpan(0, length));
-                        VisitTarget(curveBuffer, 0, size, cls, id, block);
+                        var (data, offset, mayHaveSketch) = (curves ??= new()).Read(range.Source, range.Start, range.Length);
+                        VisitTarget(data, offset, size, cls, id, block, mayHaveSketch);
                         return;
                     }
 
@@ -4495,7 +4492,7 @@ public partial class RvtFileReader
                 }
             }
 
-            void VisitTarget(byte[] seg, int bs, uint ds, ushort cls, uint eid, PartitionChunks.Block block)
+            void VisitTarget(byte[] seg, int bs, uint ds, ushort cls, uint eid, PartitionChunks.Block block, bool mayHaveSketch = true)
             {
                 if (dumpGrepEids.Count > 0 && dumpGrepEids.Contains(eid))
                 {
@@ -4515,7 +4512,7 @@ public partial class RvtFileReader
                 {
                     // Sketch/detail curve blocks: floor/slab profile lines whose blocks the
                     // anchored walk missed - hole loops depend on them.
-                    if (!state.SketchCurves.ContainsKey(eid))
+                    if (mayHaveSketch && !state.SketchCurves.ContainsKey(eid))
                     {
                         int before = state.SketchCurves.Count;
                         BlockParser.ExtractSketchCurve(seg, bs + 14, bs + 16 + (int)ds, eid,

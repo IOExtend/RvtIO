@@ -613,7 +613,7 @@ internal static partial class TfBlockDeserializer
     // The contiguous ElementId and flag fields at the end of Element use fixed offsets.
     // Derive both offsets and names from the same schema and capture rules as ReadScalar.
     private sealed record ElementScalarTail(int LeadingPointers, int Start, int End, int Bytes, int OwnerOffset,
-        (string Key, int Offset, bool Byte)[] Writes);
+        (string Key, int Offset, bool Byte)[] Writes, bool HasPointerPrefix);
     private static readonly Lazy<ElementScalarTail> ElementScalars = new(() =>
     {
         var fields = SerializationFields(37)!;
@@ -634,7 +634,11 @@ internal static partial class TfBlockDeserializer
             if (field.ProductionCaptureKey is { } key) writes.Add((key, offset, isByte));
             offset += isByte ? 1 : sizeof(int);
         }
-        return new(pointers, start, fields.Count, offset, ownerOffset, writes.ToArray());
+        bool pointerPrefix = start == pointers + 3 && pointers < 100_000
+            && fields[pointers] is { Declaring: 37, Name: "m_constrInfo", Type: 14, Mods: 81, Ref: null, Cnt: null }
+            && fields[pointers + 1] is { Declaring: 37, Name: "m_cellList", Type: 14, Mods: 1, Ref: null, Cnt: null }
+            && fields[pointers + 2] is { Declaring: 37, Name: "m_docAccess", Type: 14, Mods: 0, Ref: null, Cnt: null };
+        return new(pointers, start, fields.Count, offset, ownerOffset, writes.ToArray(), pointerPrefix);
     });
 
     private static void ReadParameterRoot(Cursor cursor, List<TfField> fields, List<(ushort, uint)> queue, NativeParams result)
@@ -1647,6 +1651,33 @@ internal static partial class TfBlockDeserializer
         return (fields, roles);
     });
 
+    // The identity check never visits deferred objects. Validate their tags as in ReadPtr
+    // without building a cursor and a queue. Leave inline GInfo and populated constraint
+    // arrays to the general reader, which also handles other schema layouts and diagnostics.
+    private static bool MatchesOwnElementPrefix(byte[] data, int pos, int end, ElementScalarTail tail, uint owner)
+    {
+        for (int i = 0; i <= tail.LeadingPointers; i++)
+        {
+            if (i == tail.LeadingPointers)
+            {
+                // Empty or absent constraints, followed by the cell list pointer.
+                if (end - pos < sizeof(uint) || BitConverter.ToUInt32(data, pos) is not (0 or uint.MaxValue))
+                    return false;
+                pos += sizeof(uint);
+            }
+            if (end - pos < sizeof(uint)) return false;
+            uint handle = BitConverter.ToUInt32(data, pos);
+            pos += sizeof(uint);
+            if (handle == 0) continue;
+            if (end - pos < sizeof(ushort)) return false;
+            ushort tag = BitConverter.ToUInt16(data, pos);
+            pos += sizeof(ushort);
+            if (tag == 4 || (tag != 0 && !Schemas.ContainsKey(tag))) return false;
+        }
+        return end - pos >= sizeof(uint) + tail.Bytes && BitConverter.ToUInt32(data, pos) == 1
+            && BitConverter.ToInt32(data, pos + sizeof(uint) + tail.OwnerOffset) == owner;
+    }
+
     /// <summary>Own semantic Element class/identity prefix only, not a complete subtype or
     /// geometry graph. Header, size/footer, project document handle and named Element.m_id
     /// must agree. GElement frames cannot supply an Element's semantic class.</summary>
@@ -1665,6 +1696,12 @@ internal static partial class TfBlockDeserializer
         var own = OwnElementFields.Value;
         if (headerOwner == 0 && classId != 3065 || headerOwner > int.MaxValue || own == null)
             return false;
+        var tail = !CaptureAllFields && ElementScalars.Value is { OwnerOffset: >= 0 } layout ? layout : null;
+        if (tail is { HasPointerPrefix: true } && MatchesOwnElementPrefix(data, start + 14, (int)end - 4, tail, headerOwner))
+        {
+            ownerId = (int)headerOwner;
+            return true;
+        }
         var (fields, roles) = own.Value;
         var cursor = new Cursor { D = data, Pos = start + 14, End = (int)end - 4, RootClassId = classId };
         var queue = new List<(ushort, uint)>();
@@ -1673,7 +1710,6 @@ internal static partial class TfBlockDeserializer
         {
             // Keep the variable-length prefix and document handle on the same cursor.
             // Only the fixed-width fields at the end can be checked in one step.
-            var tail = !CaptureAllFields && ElementScalars.Value is { OwnerOffset: >= 0 } layout ? layout : null;
             int i = 0;
             if (tail != null)
                 for (; i < tail.LeadingPointers; i++)
