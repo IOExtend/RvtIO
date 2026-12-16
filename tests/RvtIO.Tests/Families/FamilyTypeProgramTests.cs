@@ -616,6 +616,9 @@ public class FamilyTypeProgramTests
             [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 1)], [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 2)],
             [(SyntheticSweep.Bend, 1.3), (SyntheticSweep.SweepAngle, 3)], [(SyntheticSweep.Bend, 0.15), (SyntheticSweep.SweepAngle, 0.2)]);
         Assert.Equal(["", "", "", ""], cutPoles);
+        var excessive = AssertSame(Prepared(poleModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(poleModel.Sweeps), 9)] }),
+            [(SyntheticSweep.Bend, 18211807.29117827), (SyntheticSweep.SweepAngle, Math.PI)]);
+        Assert.Equal(["degenerate-geometry"], excessive);
         // Asked for no facets of its own, the script cuts the arc by the chords too.
         var flat = Prepared(poleModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(poleModel.Sweeps), 9)] });
         var asSaved = new Dictionary<long, double> { [SyntheticSweep.Bend] = 0.6, [SyntheticSweep.SweepAngle] = 1 };

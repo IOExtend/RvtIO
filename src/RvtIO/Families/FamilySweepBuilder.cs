@@ -19,19 +19,26 @@ internal static class FamilySweepBuilder
     // swept, of radii 15 to 1360 mm through 30 to 180 degrees, hold it between 1.5916 and 1.5973 mm.
     private const double ChordDeviation = 1.5945 / 304.8;
 
+    // Each division produces a row of faces across the profile. Keep in sync with family_types.js.
+    private const int MaxDivisions = 8192;
+
     /// <summary>The flat facets an arc of the path that turns through <paramref name="angle"/> (radians) is cut into when the file
     /// says nothing of it: as many as it takes of at most 22.5 degrees each.</summary>
     internal static int Divisions(double angle) => Math.Max(1, (int)Math.Ceiling(angle / DefaultStep - 1e-9));
 
     /// <summary>The equal divisions of an edge that is an arc of the radius <paramref name="radius"/> (feet) through
     /// <paramref name="angle"/> (radians): as many as keep each chord within 1.5945 mm of it, and two at least.</summary>
-    internal static int ArcDivisions(double angle, double radius) =>
-        Math.Max(2, (int)Math.Ceiling(angle / (2 * Math.Acos(Math.Max(-1, 1 - ChordDeviation / radius))) - 1e-9));
+    internal static int ArcDivisions(double angle, double radius)
+    {
+        double count = Math.Ceiling(angle / (2 * Math.Acos(Math.Max(-1, 1 - ChordDeviation / radius))) - 1e-9);
+        return count <= int.MaxValue ? (int)Math.Max(2, count) : int.MaxValue;
+    }
 
     // The lines of both of two cuts of an arc, in order: by whole numbers over the product of the counts, so that a line of both is one.
     private static double[] Lines(double angle, int first, int second) =>
-        [.. Enumerable.Range(0, first + 1).Select(i => i * second).Union(Enumerable.Range(0, second + 1).Select(j => j * first))
-            .Order().Select(k => angle * k / (first * second))];
+        first > MaxDivisions || second > MaxDivisions ? [] :
+        [.. Enumerable.Range(0, first + 1).Select(i => (long)i * second).Union(Enumerable.Range(0, second + 1).Select(j => (long)j * first))
+            .Order().Select(k => angle * k / ((long)first * second))];
 
     /// <summary>The model with the arcs of its sweeps cut as the stored faces cut them (see the sweep's own <c>Cut</c>); a sweep
     /// with no stored faces is as it was, and so is a model of which no sweep is cut.</summary>
@@ -69,6 +76,7 @@ internal static class FamilySweepBuilder
         var facets = new Dictionary<(int Loop, int Arc), int>();
         foreach (var piece in Pieces(sweep, positions).Where(piece => piece.Ring >= 0))
         {
+            if (piece.Lines is not { Length: > 1 } lines) return Refused();
             var faces = curved.Where(piece.Takes).ToList();
             if (faces.Count == 0) continue;
             var ring = rings[piece.Ring];
@@ -76,7 +84,7 @@ internal static class FamilySweepBuilder
             double slack = Tolerance / corners.Min(corner => corner.Radial);
             // At half a turn the angle of a point on the end may come out as minus that.
             double Wrap(double theta) => theta < -Math.PI + slack && ring.Angle >= Math.PI - slack ? theta + 2 * Math.PI : theta;
-            var lines = piece.Lines!;
+
             if (!lines.All(line => corners.Any(corner => Math.Abs(Wrap(corner.Theta) - line) <= 2 * slack))) return Refused();
             // Each division has as many faces on an arc of the profile as it has facets, and every ring has the same.
             int divisions = lines.Length - 1, count = faces.Count / divisions;
@@ -177,7 +185,8 @@ internal static class FamilySweepBuilder
         foreach (var ring in Rings(sweep, positions))
             if (!(ring.Radius > Tolerance && double.IsFinite(ring.Radius))
                 || !(ring.Angle > Tolerance && ring.Angle <= Math.PI + Tolerance)
-                || points.Any(point => !(ring.Radius - ring.Q * point.U > Tolerance)))
+                || points.Any(point => !(ring.Radius - ring.Q * point.U > Tolerance)
+                    || sweep.RingsByRule && ArcDivisions(ring.Angle, ring.Radius - ring.Q * point.U) > MaxDivisions))
                 return false;
         // The path of an arc that is all of it has no legs.
         if (sweep.Turn != null) return true;
@@ -657,6 +666,7 @@ internal static class FamilySweepBuilder
             int divisions = sweep.RingsByRule && !chords
                 ? outlines.SelectMany(outline => Joints(outline.Segments).Select(corner => Edge(outline.Points[corner]))).Max()
                 : ring.Divisions;
+            if (divisions > MaxDivisions) return ([], []);
             var even = Enumerable.Range(0, divisions + 1).Select(division => ring.Angle * division / divisions).ToArray();
             for (int loop = 0; loop < outlines.Count; loop++)
             {
@@ -665,6 +675,7 @@ internal static class FamilySweepBuilder
                 var starts = chords ? Joints(segments).ToArray() : [];
                 var own = new int[count];
                 foreach (int corner in starts) own[corner] = Edge(points[corner]);
+                if (starts.Any(corner => own[corner] > MaxDivisions)) return ([], []);
                 var cuts = starts.Select((corner, at) => (Arc: segments[corner], Lines: Lines(ring.Angle, own[corner], own[starts[(at + 1) % starts.Length]])))
                     .ToDictionary(cut => cut.Arc, cut => cut.Lines);
                 for (int i = 0; i < count; i++)

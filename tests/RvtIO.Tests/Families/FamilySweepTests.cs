@@ -865,6 +865,21 @@ public class FamilySweepTests
     public void AnArcEdgeIsCutByHowFarItsChordsMayBeFromIt(double degrees, double millimetres, int divisions) =>
         Assert.Equal(divisions, FamilySweepBuilder.ArcDivisions(degrees * Math.PI / 180, millimetres / 304.8));
 
+    [Theory]
+    [InlineData(18211807.29117827)] // 65536 divisions on both edges: their product wraps to zero in 32 bits.
+    [InlineData(1e20)] // The chord angle rounds to zero.
+    public void ExcessiveArcCutsAreRefusedBeforeBuildingFaces(double radius)
+    {
+        var model = Built(Turned(Math.PI));
+        var sweep = SyntheticSweep.CutAs(Assert.Single(model.Sweeps), 12);
+        var stored = model.Variables.Select(variable => variable.Stored).ToArray();
+        var positions = (double[])stored.Clone();
+        positions[sweep.Turn!.Value.Radius] = radius;
+
+        Assert.False(FamilySweepBuilder.Holds(sweep, positions, stored));
+        Assert.Equal("unsupported-construct", FamilySweepBuilder.Cut(sweep, positions, []).Refusal?.Code);
+    }
+
     // The two edges of an arc of the profile are cut each in its own divisions; the facets run between the lines of both, and a corner
     // of an edge on a line of the other is on the chord of its own division there. The halves of this profile meet nearest to and
     // furthest from the centre of the arc: 0.5 ft and 0.7 ft, which a turn of a radian cuts in 4 and in 5.

@@ -583,6 +583,7 @@
   // The equal divisions of an edge that is an arc of a radius (feet) through angle: as many as keep each chord within 1.5945 mm of
   // it, and two at least (FamilySweepBuilder.ArcDivisions).
   const CHORD_DEVIATION = 1.5945 / 304.8;
+  const MAX_DIVISIONS = 8192; // FamilySweepBuilder.MaxDivisions
   const arcDivisions = (angle, radius) =>
     Math.max(2, Math.ceil(angle / (2 * Math.acos(Math.max(-1, 1 - CHORD_DEVIATION / radius))) - 1e-9));
 
@@ -734,7 +735,9 @@
     for (const ring of ringsOf(sweep, positions)) {
       if (!(ring.radius > TOLERANCE && Number.isFinite(ring.radius))
         || !(ring.angle > TOLERANCE && ring.angle <= Math.PI + TOLERANCE)
-        || points.some(([a]) => !(ring.radius - ring.q * a > TOLERANCE))) return false;
+        || !(ringDivisions(ring.angle, ring.step) <= MAX_DIVISIONS)
+        || points.some(([a]) => !(ring.radius - ring.q * a > TOLERANCE)
+          || (sweep.ringsByRule && !(arcDivisions(ring.angle, ring.radius - ring.q * a) <= MAX_DIVISIONS)))) return false;
     }
     // The path of an arc that is all of it has no legs.
     if (sweep.turn) return true;
