@@ -68,6 +68,13 @@ API between minor releases.
 
 ### Changed
 
+- A dimension or alignment to a reference plane of an instance of a loaded family that goes through the point the instance
+  stands at no longer takes the plane to stay there: the loaded family can move it, as its width does a right plane. The
+  plane holds nothing only where it is one that stays (pinned, a level, or a centre or origin plane) that no relation of the
+  loaded family moves, where a pin or a level always stays and so does what locked relations that no parameter gives tie to
+  one, and every type a parameter may give the instance, and both symbols of the instance, are of the same family, also for
+  an instance that is not computed or that no type shows. Where it is not known to stay, it is calculated for each type from
+  the loaded family, or held as saved, so that a type that changes the instance is refused (`unsupported-construct`).
 - The shipped schema classes are looked up by their class ID in an array instead of a hash table, and the field chain of
   a class is kept in the same array. An ID below zero or beyond the array is still answered from the table, so what is
   read is unchanged.

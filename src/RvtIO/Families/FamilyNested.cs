@@ -62,13 +62,14 @@ internal static class FamilyNested
 
     /// <summary>The records without the associations that give a loaded family a text it does nothing with (see
     /// <see cref="Uses"/>), so no shape follows it.</summary>
-    internal static FamilyRecords WithoutIdleTexts(FamilyRecords records, IReadOnlyList<NestedFamilyData> nested,
-        RvtFamilyTypes types)
+    internal static FamilyRecords WithoutIdleTexts(FamilyRecords records, IReadOnlyList<NestedFamilyData>? nested,
+        RvtFamilyTypes types, IReadOnlyList<NestedFamilyData>? unshown = null)
     {
+        var documents = (nested ?? []).Concat(unshown ?? []);
         var families = (records.Symbols ?? []).ToDictionary(symbol => symbol.Id, symbol => symbol.FamilyId);
         bool Idle(FamilyAssociation association, int symbol) => GivesText(types, association.FamilyParameterId)
             && families.TryGetValue(symbol, out long family)
-            && nested.SingleOrDefault(candidate => candidate.Link.HostFamilyId == family) is { } loaded
+            && documents.SingleOrDefault(candidate => candidate.Link.HostFamilyId == family) is { } loaded
             && loaded.Link.HostToNested.TryGetValue(association.ElementPropertyId, out long target)
             && loaded.Formulas.IsText(target) && !Uses(loaded, target);
         var placed = (records.Instances ?? []).ToDictionary(instance => instance.Id, instance => instance.SymbolId);
@@ -536,7 +537,7 @@ internal static class FamilyNested
 
     /// <summary>What gives an instance its parameters: its own associations and those of its symbols. What shows or hides the
     /// instance is not one of them (it is <see cref="FamilyPlacement.VisibilityParameterId"/>).</summary>
-    private static IEnumerable<FamilyAssociation> AssociationsOf(FamilyPlacement placement, FamilyRecords host) =>
+    internal static IEnumerable<FamilyAssociation> AssociationsOf(FamilyPlacement placement, FamilyRecords host) =>
         host.Associations.Where(association => association.ElementId == placement.ElementId
                 && association.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM)
             .Concat(SymbolAssociations(placement, host))

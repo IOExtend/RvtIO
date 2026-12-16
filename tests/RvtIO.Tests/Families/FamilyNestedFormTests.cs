@@ -3,6 +3,7 @@ using RvtIO.Families;
 using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -14,7 +15,7 @@ public class FamilyNestedFormTests
     // NestedConcrete is what the loaded family's document calls its own copy of Concrete.
     private const int Instance = 80, SymbolId = 81, Form = 90, Concrete = 30, Steel = 31, NestedConcrete = 77;
     private const long Width = 100, Height = 101, Radius = 110, Shows = 111, Finish = 112;
-    private const long RadiusOfInstance = 555, ShowsOfInstance = 556, FinishOfInstance = 557;
+    private const long RadiusOfInstance = 555, ShowsOfInstance = 556, FinishOfInstance = 557, Chooser = 113;
     private static readonly double[] Origin = [1.5, 0.25, 2];
     private static readonly double[][] Identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 
@@ -382,6 +383,97 @@ public class FamilyNestedFormTests
         Assert.Equal($"plane 2 of instance {Instance} measured by 62", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
     }
 
+    // A plane through the origin that nothing in the loaded family moves is where the instance stands in every type: it holds
+    // nothing, even of an instance that is not computed or that no type shows. One that the loaded family moves stays held, and
+    // so does one of an instance that a parameter may give a family of another kind.
+    [Theory]
+    [InlineData("centre", SymbolId, null)]
+    [InlineData("provisional", SymbolId, "plane 2 of instance 80 measured by 62")]
+    [InlineData("named at origin", SymbolId, "plane 2 of instance 80 measured by 62")]
+    [InlineData("centre chosen", SymbolId, null)]
+    [InlineData("centre chosen", 999, "plane 1 of instance 80 measured by 62")]
+    [InlineData("centre unshown", SymbolId, null)]
+    [InlineData("level unshown", SymbolId, null)]
+    [InlineData("centre idle text unshown", SymbolId, null)]
+    [InlineData("centre pinned passed text", SymbolId, null)]
+    [InlineData("centre pinned passed text unshown", SymbolId, null)]
+    [InlineData("named at origin unshown", SymbolId, "plane 2 of instance 80 measured by 62")]
+    // The centre stays where locked relations that no width gives hold it, or where a pin holds it whatever else is aligned to it.
+    [InlineData("centre locked", SymbolId, null)]
+    [InlineData("centre locked unshown", SymbolId, null)]
+    [InlineData("centre spaced", SymbolId, null)]
+    [InlineData("centre spaced unshown", SymbolId, null)]
+    [InlineData("centre aligned", SymbolId, null)]
+    [InlineData("centre aligned unshown", SymbolId, null)]
+    [InlineData("centre pinned", SymbolId, null)]
+    [InlineData("centre pinned unshown", SymbolId, null)]
+    // An alignment without a lock between planes no pin holds leaves the centre where Revit may let it go.
+    [InlineData("centre unpinned", SymbolId, "plane 1 of instance 80 measured by 62")]
+    [InlineData("centre unpinned unshown", SymbolId, "plane 1 of instance 80 measured by 62")]
+    // The master symbol gives the width, so it has to be of the family of the loaded document like the symbol of the instance.
+    [InlineData("centre master", SymbolId, null)]
+    [InlineData("centre master unshown", SymbolId, null)]
+    [InlineData("centre master apart unshown", SymbolId, "plane 1 of instance 80 measured by 62")]
+    public void APlaneAtTheOriginOfAnInstanceThatIsNotComputedIsHeldOnlyWhereItCanMove(string tie, int chosen, string? refusal)
+    {
+        RvtFamilyType Chosen(RvtFamilyType type, int symbol) =>
+            type with { Parameters = [.. type.Parameters, Key(Chooser, symbol)] };
+        var document = AlignedHost(turned: false, numbered: false, hidden: !tie.EndsWith("unshown", StringComparison.Ordinal),
+            asLine: false, sketch: null, centred: false, tie, Chosen(Type(radius: 3, shows: 0), SymbolId),
+            Chosen(Type(radius: 5, shows: 0), chosen));
+
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
+        Assert.Equal(refusal, ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
+    }
+
+    [Theory]
+    [InlineData("centre", null)]
+    [InlineData("named at origin", "plane 2 of instance 80 measured by 62")]
+    [InlineData("centre chosen", "plane 1 of instance 80 measured by 62")]
+    [InlineData("centre locked", null)]
+    [InlineData("centre spaced", null)]
+    [InlineData("centre aligned", null)]
+    [InlineData("centre pinned", null)]
+    [InlineData("centre unpinned", "plane 1 of instance 80 measured by 62")]
+    public void AHiddenTypeCanOmitTheWidthOfAnInstanceHeldByAFixedCentre(string tie, string? refusal)
+    {
+        RvtFamilyType Visible(RvtFamilyType type) => type with { Parameters = [.. type.Parameters, Key(Chooser, SymbolId)] };
+        var hidden = Type(3, shows: 0);
+        if (tie != "centre chosen")
+            hidden = hidden with { Parameters = [.. hidden.Parameters.Where(parameter => parameter.Id != Radius)] };
+        var document = AlignedHost(turned: false, numbered: false, hidden: false, asLine: false, sketch: null, centred: false,
+            tie, Visible(Type(3)), hidden, Visible(Type(4)));
+
+        for (int index = 0; index < 3; index++)
+            Assert.Equal(refusal, ElementMeshes.ComputeFamilyType(document, index).Refusal?.Detail);
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [0, 1, 2], 1);
+        Assert.Equal(refusal, program.Refusal?.Detail);
+        if (refusal == null) Assert.NotNull(program.Data);
+    }
+
+    // The centre of the instance is against the right side of the host in a type of each width of the instance and of the host.
+    [Theory]
+    [InlineData("centre")]
+    [InlineData("centre locked")]
+    [InlineData("centre spaced")]
+    [InlineData("centre aligned")]
+    [InlineData("centre pinned")]
+    public void AnInstanceHeldByAPinnedPlaneAtItsOriginStandsOnIt(string tie)
+    {
+        var document = AlignedHost(turned: false, numbered: false, hidden: false, asLine: false, sketch: null, centred: false,
+            tie, Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
+
+        foreach (var (type, least, most) in new[] { (0, 0.0, 3.0), (1, -1.0, 4.0), (2, 1.0, 4.0) })
+        {
+            var computed = ElementMeshes.ComputeFamilyType(document, type);
+
+            Assert.True(computed.Refusal == null, computed.Refusal?.Detail);
+            var along = Meshes(computed).SelectMany(mesh => mesh.Positions.Where((_, index) => index % 3 == 0)).ToList();
+            Assert.Equal(least, along.Min(), 9);
+            Assert.Equal(most, along.Max(), 9);
+        }
+    }
+
     // A number that the history of the symbol gives for a curve does not say which reference plane a plane of the symbol is.
     [Fact]
     public void TheNumberOfACurveIsNotTakenForAPlane()
@@ -441,11 +533,15 @@ public class FamilyNestedFormTests
     /// plane, and the instance stands where that line is on the side of the host. With <paramref name="centred"/> the right side
     /// of the loaded family, which its width moves, is a centre plane. With <paramref name="tie"/> "named" that right side is
     /// named as the right one; with "face" the symbol has in place of the plane a planar face of its shape on that side, and with
-    /// "face beside" one 0.3 short of it.</summary>
+    /// "face beside" one 0.3 short of it. With "centre" the plane of the symbol is the centre of the loaded family instead, and
+    /// with "centre chosen" a parameter of the host also gives the instance its type; with "centre locked" or "centre aligned" a
+    /// pinned plane of the loaded family holds the centre by a locked relation, and with "centre pinned" the centre is pinned and
+    /// aligned, without a lock, to another pinned plane (with "centre unpinned", to a plane that is not). With "master" a master
+    /// symbol gives the width instead of the instance, one of another family with "apart".</summary>
     private static RvtDocument AlignedHost(bool turned, bool numbered, bool hidden, bool asLine, FamilySketchPlane? sketch,
         bool centred, string tie, params RvtFamilyType[] types)
     {
-        const int Plane = 2, Numbered = 7, Right = 3, Face = 11, Line = 9001, Sketch = 9002;
+        const int Plane = 2, Numbered = 7, Right = 3, Face = 11, Line = 9001, Sketch = 9002, MasterId = 82;
         var leaf = SyntheticFamily.Leaf();
         var loaded = leaf with
         {
@@ -464,14 +560,65 @@ public class FamilyNestedFormTests
             {
                 Planes = [.. loaded.Planes.Select(plane => plane.ElementId == Right ? plane with { ReferenceName = 1 } : plane)],
             };
-        if (tie is "named" or "named at origin")
+        if (tie == "named" || tie.StartsWith("named at origin", StringComparison.Ordinal))
             loaded = loaded with
             {
                 Planes = [.. loaded.Planes.Select(plane => plane.ElementId == Right ? plane with { ReferenceName = Plane } : plane)],
             };
+        if (tie == "provisional")
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes, new(91, "RefPlane", Plane, [0, 0, 0], [1, 0, 0])],
+                Dimensions = [.. loaded.Dimensions, SyntheticFamily.Alignment(64, 0, (91, 0, -1), (Right, 0, -1))
+                    with { SegmentFlags = [0] }],
+            };
+        // A pinned plane holds the centre by a relation that no width gives: a locked distance of one from a plane at -1, or a
+        // locked alignment with a plane at the origin.
+        if (tie.StartsWith("centre locked", StringComparison.Ordinal))
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes, new(91, "RefPlane", 12, [-1, 0, 0], [1, 0, 0], Pinned: true)],
+                Dimensions = [.. loaded.Dimensions, SyntheticFamily.Linear(64, 0, 12, [(91, 0, -1), (1, 0, -1)], [1], [-1], [1])],
+            };
+        // Only together do equal spacing and the locked second gap place the centre from the pinned first plane.
+        if (tie.StartsWith("centre spaced", StringComparison.Ordinal))
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes, new(91, "RefPlane", 12, [-1, 0, 0], [1, 0, 0], Pinned: true),
+                    new(92, "RefPlane", 12, [1, 0, 0], [1, 0, 0])],
+                Dimensions = [.. loaded.Dimensions,
+                    SyntheticFamily.Linear(64, 0, 136, [(91, 0, -1), (1, 0, -1), (92, 0, -1)], [2, 2], [-1, -1], [1, 1]),
+                    SyntheticFamily.Linear(65, 0, 12, [(1, 0, -1), (92, 0, -1)], [1], [-1], [1])],
+            };
+        if (tie.StartsWith("centre aligned", StringComparison.Ordinal))
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes, new(91, "RefPlane", 12, [0, 0, 0], [1, 0, 0], Pinned: true)],
+                Dimensions = [.. loaded.Dimensions, SyntheticFamily.Alignment(64, 0, (91, 0, -1), (1, 0, -1))],
+            };
+        // The centre and another plane at the origin, aligned without a lock, as pinned planes that nothing needs the alignment to
+        // hold or as ordinary ones that only it keeps there.
+        if (tie.StartsWith("centre pinned", StringComparison.Ordinal) || tie.StartsWith("centre unpinned", StringComparison.Ordinal))
+        {
+            bool pinned = tie.StartsWith("centre pinned", StringComparison.Ordinal);
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes.Select(plane => plane.ElementId == 1 ? plane with { Pinned = pinned } : plane),
+                    new(91, "RefPlane", 12, [0, 0, 0], [1, 0, 0], Pinned: pinned)],
+                Dimensions = [.. loaded.Dimensions, SyntheticFamily.Alignment(64, 0, (91, 0, -1), (1, 0, -1)) with { SegmentFlags = [0] }],
+            };
+        }
         bool face = tie.StartsWith("face", StringComparison.Ordinal);
-        double at = tie == "face beside" ? 1.2 : tie == "named at origin" ? 0 : 1.5;
-        if (tie == "named at origin")
+        bool centre = tie.StartsWith("centre", StringComparison.Ordinal);
+        // The width of the instance given by a master symbol instead of the instance, one of another family with "apart".
+        bool master = tie.Contains("master", StringComparison.Ordinal);
+        // An instance that no type shows: a symbol drawn in views, say.
+        bool unshown = tie.EndsWith("unshown", StringComparison.Ordinal);
+        // The tags 1 and 2 of the planes of a symbol name its centre and its right side.
+        int tag = centre ? 1 : Plane;
+        bool atOrigin = tie.StartsWith("named at origin", StringComparison.Ordinal);
+        double at = tie == "face beside" ? 1.2 : centre || atOrigin || tie == "provisional" ? 0 : 1.5;
+        if (atOrigin)
         {
             // Translate the loaded leaf, compensating in the placement so the saved geometry stays the same.
             double[] Shift(double[] p) => [p[0] - 1.5, p[1], p[2]];
@@ -492,7 +639,7 @@ public class FamilyNestedFormTests
         var byNumber = new Dictionary<int, long> { [Plane] = Numbered };
         var none = new Dictionary<int, long>();
         var symbol = new FamilySymbolRecord(SymbolId, 999, [], sketch == null && !face
-            ? new Dictionary<int, FamilyLocalPlane> { [Plane] = new([at, 0, 0], [1, 0, 0]) }
+            ? new Dictionary<int, FamilyLocalPlane> { [tag] = new([at, 0, 0], [1, 0, 0]) }
             : new Dictionary<int, FamilyLocalPlane>())
         {
             Faces = face
@@ -506,15 +653,33 @@ public class FamilyNestedFormTests
         };
         var host = leaf with
         {
-            Instances = [new FamilyInstanceRecord(Instance, SymbolId, SymbolId, origin, basis, -1, Shown: true)],
-            Symbols = [symbol],
-            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(62, 0, (Right, 0, -1), (Instance, face ? Face : Plane, -1))],
+            Instances = [new FamilyInstanceRecord(Instance, SymbolId, master ? MasterId : SymbolId, origin, basis, -1, Shown: !unshown)],
+            Symbols = master ? [symbol, new FamilySymbolRecord(MasterId, tie.Contains("apart", StringComparison.Ordinal) ? 998 : 999,
+                [new FamilyAssociation(MasterId, RadiusOfInstance, Radius)], new Dictionary<int, FamilyLocalPlane>())] : [symbol],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(62, 0, (Right, 0, -1), (Instance, face ? Face : tag, -1))],
             Associations =
             [
-                .. leaf.Associations, new(Instance, RadiusOfInstance, Radius),
-                .. hidden ? [new FamilyAssociation(Instance, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows)] : Array.Empty<FamilyAssociation>(),
+                .. leaf.Associations,
+                .. master ? Array.Empty<FamilyAssociation>() : [new FamilyAssociation(Instance, RadiusOfInstance, Radius)],
+                .. tie == "centre chosen" ? [new FamilyAssociation(Instance, -1, Chooser)] : Array.Empty<FamilyAssociation>(),
+                .. hidden || types.Any(type => type.Parameters.Any(p => p.Id == Shows && Equals(p.Value, 0))) && !unshown
+                    ? [new FamilyAssociation(Instance, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows)] : Array.Empty<FamilyAssociation>(),
             ],
         };
+        if (tie == "level unshown")
+        {
+            loaded = loaded with { Numbered = new Dictionary<long, int> { [Numbered] = 7 } };
+            host = host with
+            {
+                Dimensions = leaf.Dimensions,
+                Extrusions = [leaf.Extrusions[0] with { PlaneHost = new(Instance, 7, -1) }],
+                Symbols = [symbol with
+                {
+                    Planes = new Dictionary<int, FamilyLocalPlane> { [7] = new([0, 0, 0], [0, 0, 1]) },
+                    PlaneNumbers = new Dictionary<int, long> { [7] = Numbered },
+                }],
+            };
+        }
         if (tie.StartsWith("face and plane", StringComparison.Ordinal))
         {
             // Width fixes the spacing, not the location of either plane along Y.
@@ -567,23 +732,42 @@ public class FamilyNestedFormTests
             [Width] = new(Width, StorageType.Double, null, false, new(3)),
             [Height] = new(Height, StorageType.Double, null, false, new(2)),
         };
+        var map = new Dictionary<long, long> { [RadiusOfInstance] = Width };
+        if (tie.Contains("text", StringComparison.Ordinal))
+        {
+            const int Caption = 114, CaptionOfInstance = 558;
+            if (tie.Contains("passed text", StringComparison.Ordinal))
+                loaded = loaded with
+                {
+                    Symbols = [new FamilySymbolRecord(MasterId, 998, [new(MasterId, CaptionOfInstance, Caption)],
+                        new Dictionary<int, FamilyLocalPlane>())],
+                };
+            map[CaptionOfInstance] = Caption;
+            rows[Caption] = new(Caption, StorageType.String, null, false, new(Text: "a"));
+            host = host with { Associations = [.. host.Associations, new(Instance, CaptionOfInstance, Caption)] };
+            var text = new Parameter { Id = Caption, StorageType = StorageType.String, Value = "a" };
+            types = [.. types.Select(type => type with { Parameters = [.. type.Parameters, text] })];
+        }
         var nested = new NestedFamilyData(
-            new LoadedFamily(999, 1, 5, new Dictionary<long, long> { [RadiusOfInstance] = Width }),
+            new LoadedFamily(999, 1, 5, map),
             new FamilyData
             {
                 Elements = [new(Form, "ExtrusionElem", true, true, false, true, false)],
                 Types = new(0, [new("loaded", [Number(Width, 3), Number(Height, 2)])]),
                 Records = loaded,
             },
-            new FamilyFormulas(null!, null!, rows, []));
+            new FamilyFormulas(null!, new WideBlockWalker.Walk(), rows, []));
+        if (unshown) Assert.Contains(nested.Link.HostFamilyId, FamilyRecordReader.UnshownFamilies(host));
+        var table = new RvtFamilyTypes(0, types);
         info.Family = new FamilyData
         {
             Elements =
             [
                 new(SyntheticFamily.Extrusion, "ExtrusionElem", true, true, false, true, false),
-                new(Instance, "FamilyInstance", true, true, false, true, hidden),
+                new(Instance, "FamilyInstance", true, true, false, true, hidden, DrawnInViewsOnly: unshown),
             ],
-            Types = new(0, types), Records = host, Nested = [nested],
+            Types = table, Records = FamilyNested.WithoutIdleTexts(host, unshown ? null : [nested], table, unshown ? [nested] : null),
+            Nested = unshown ? null : [nested], Unshown = unshown ? [nested] : null,
         };
         return RvtDocument.FromInfo(info);
     }
