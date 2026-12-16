@@ -417,46 +417,7 @@ public static class ElementMeshes
             // A cut takes the faces of a form to look out of it, whatever way the file has the ends of a circle or of a sweep.
             bool cutting = combination is { Voids.Count: > 0 };
             // The faces of one form with their styles, or null where the stored face that gives one its style is not held.
-            List<GeoFace>? Styled(int part)
-            {
-                if (swept.TryGetValue(part, out var sweep))
-                {
-                    // The faces of a sweep are all of one style: that of a stored face of it, with the material of the type.
-                    if (!prepared.Faces!.TryGetValue((part, FamilySweepBuilder.SideKey), out var style)) return null;
-                    int finish = sweep.MaterialParameterId is long chosenBy ? values.TryGetValue(chosenBy, out double chosen) ? (int)chosen : 0
-                        : Math.Max(style.RenderStyleId ?? 0, 0);
-                    var sides = FamilySweepBuilder.Faces(cutting ? sweep with { CapsTurned = FamilyEnds.None } : sweep, positions, facetsPerTurn);
-                    foreach (var face in sides)
-                    {
-                        face.RenderStyleId = finish;
-                        face.GeometryStyle = style.GeometryStyle;
-                        face.NestedRenderStyleId = style.NestedRenderStyleId;
-                    }
-                    return sides;
-                }
-                var keys = new List<FamilyFaceKey>();
-                var own = built.TryGetValue(part, out var extrusion)
-                    ? FamilyExtrusionBuilder.Faces(extrusion, positions, key =>
-                    {
-                        keys.Add(key);
-                        return material(extrusion, key);
-                    }, facetsPerTurn, cutting)
-                    : FamilyRevolutionBuilder.Faces(turned[part], positions, key =>
-                    {
-                        keys.Add(key);
-                        return turned[part].MaterialParameterId is long finish ? values.TryGetValue(finish, out double chosen) ? (int)chosen : 0
-                            // No material is stored as nothing or as an id that is not one.
-                            : prepared.Faces!.TryGetValue((part, key), out var held) ? Math.Max(held.RenderStyleId ?? 0, 0) : 0;
-                    }, facetsPerTurn);
-                foreach (var (face, key) in own.Zip(keys))
-                {
-                    if (!prepared.Faces!.TryGetValue((part, key), out var stored)) return null;
-                    // What gives a face without a material of its own one is that of the stored face it is computed for.
-                    face.GeometryStyle = stored.GeometryStyle;
-                    face.NestedRenderStyleId = stored.NestedRenderStyleId;
-                }
-                return own;
-            }
+            List<GeoFace>? Styled(int part) => StyledFaces(part, shown, prepared.Faces!, values, positions, facetsPerTurn, cutting);
 
             var faces = new List<GeoFace>();
             if (cutting)
@@ -485,6 +446,61 @@ public static class ElementMeshes
             elements.Add(new ElementMesh { ElementId = id, Meshes = meshes, Coverage = MeshCoverage.Complete });
         }
         return new(elements, null);
+    }
+
+    /// <summary>The faces of the form <paramref name="part"/> of <paramref name="shown"/> at the positions and values given, with the
+    /// styles they have there: the material its parameter or its paint gives each, else that of the stored face it is computed for
+    /// (<paramref name="stored"/>), whose graphics styles it takes. A cut takes the faces of a form to look out of it, whatever way the
+    /// file has the ends of a circle or of a sweep. Null where the stored face that gives one its style is not held.</summary>
+    private static List<GeoFace>? StyledFaces(int part, FamilyModel shown,
+        IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace> stored, IReadOnlyDictionary<long, double> values,
+        IReadOnlyList<double> positions, int facetsPerTurn, bool cutting)
+    {
+        if (shown.Sweeps.FirstOrDefault(form => form.ElementId == part) is { } sweep)
+        {
+            // The faces of a sweep are all of one style: that of a stored face of it, with the material of the type.
+            if (!stored.TryGetValue((part, FamilySweepBuilder.SideKey), out var style)) return null;
+            int finish = sweep.MaterialParameterId is long chosenBy ? values.TryGetValue(chosenBy, out double chosen) ? (int)chosen : 0
+                : Math.Max(style.RenderStyleId ?? 0, 0);
+            var sides = FamilySweepBuilder.Faces(cutting ? sweep with { CapsTurned = FamilyEnds.None } : sweep, positions, facetsPerTurn);
+            foreach (var face in sides)
+            {
+                face.RenderStyleId = finish;
+                face.GeometryStyle = style.GeometryStyle;
+                face.NestedRenderStyleId = style.NestedRenderStyleId;
+            }
+            return sides;
+        }
+        var keys = new List<FamilyFaceKey>();
+        List<GeoFace> own;
+        if (shown.Extrusions.FirstOrDefault(form => form.ElementId == part) is { } extrusion)
+        {
+            var material = MaterialIn(values);
+            own = FamilyExtrusionBuilder.Faces(extrusion, positions, key =>
+            {
+                keys.Add(key);
+                return material(extrusion, key);
+            }, facetsPerTurn, cutting);
+        }
+        else
+        {
+            var turned = shown.Revolutions.First(form => form.ElementId == part);
+            own = FamilyRevolutionBuilder.Faces(turned, positions, key =>
+            {
+                keys.Add(key);
+                return turned.MaterialParameterId is long finish ? values.TryGetValue(finish, out double chosen) ? (int)chosen : 0
+                    // No material is stored as nothing or as an id that is not one.
+                    : stored.TryGetValue((part, key), out var held) ? Math.Max(held.RenderStyleId ?? 0, 0) : 0;
+            }, facetsPerTurn);
+        }
+        foreach (var (face, key) in own.Zip(keys))
+        {
+            if (!stored.TryGetValue((part, key), out var held)) return null;
+            // What gives a face without a material of its own one is that of the stored face it is computed for.
+            face.GeometryStyle = held.GeometryStyle;
+            face.NestedRenderStyleId = held.NestedRenderStyleId;
+        }
+        return own;
     }
 
     /// <summary>The triangles of an instance taken from the file, where the file has it; smooth as the saved shape of a family
@@ -1028,40 +1044,23 @@ public static class ElementMeshes
             : extrusion.Paint != null && extrusion.Paint.TryGetValue(key, out int paint) ? paint
             : values.TryGetValue(parameter, out double material) ? (int)material : 0;
 
-    /// <summary>Whether the cut of <paramref name="combination"/>, joined from its solids as they are at the saved type, has the
-    /// materials of the faces the file stores for it. A solid that is an extrusion has the material its parameter or its paint gives
-    /// each face (<see cref="MaterialIn"/>); where a solid is another form, the solids and the stored cut must have one material.</summary>
-    private static bool CutKeepsItsMaterials(FamilyModel model, FamilyCombination combination, IReadOnlyDictionary<long, double> saved,
+    /// <summary>Whether the cut of <paramref name="combination"/>, joined from its solids styled as they are at the saved type (as
+    /// <see cref="ComputeShape"/> styles them), has the materials of the faces the file stores for it: the same in each plane of a flat
+    /// face, over the same extent, and in all.</summary>
+    internal static bool CutKeepsItsMaterials(FamilyModel model, FamilyCombination combination, IReadOnlyDictionary<long, double> saved,
         IReadOnlyDictionary<(int ElementId, FamilyFaceKey Face), GeoFace> matched,
         IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> storedFaces, Func<GeoFace, int> materialOf)
     {
-        int[] solidIds = [.. combination.Members.Except(combination.Voids)];
-        var stored = storedFaces[combination.ElementId];
-        if (!solidIds.All(id => model.Extrusions.Any(form => form.ElementId == id)))
-            return solidIds.SelectMany(id => storedFaces[id]).Concat(stored).Select(materialOf).Distinct().Skip(1).Any() == false;
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        var material = MaterialIn(saved);
         var solids = new List<IReadOnlyList<GeoFace>>();
-        foreach (int id in solidIds)
+        foreach (int id in combination.Members.Except(combination.Voids))
         {
-            var extrusion = model.Extrusions.Single(form => form.ElementId == id);
-            var keys = new List<FamilyFaceKey>();
-            var faces = FamilyExtrusionBuilder.Faces(extrusion, positions, key =>
-            {
-                keys.Add(key);
-                return material(extrusion, key);
-            }, allOut: true);
-            // What gives a face without a material of its own one is that of the stored face it is computed for.
-            foreach (var (face, key) in faces.Zip(keys))
-            {
-                if (!matched.TryGetValue((id, key), out var held)) return false;
-                face.GeometryStyle = held.GeometryStyle;
-                face.NestedRenderStyleId = held.NestedRenderStyleId;
-            }
-            solids.Add(faces);
+            if (StyledFaces(id, model, matched, saved, positions, 0, cutting: true) is not { } solid) return false;
+            solids.Add(solid);
         }
         var voids = combination.Voids.Select(part => FamilyCombine.Shape(model, part, positions, 0)).ToList();
-        return FamilyCombine.Join(solids, voids, materialOf) is { } cut && FamilySavedState.SameCut(cut, stored, materialOf);
+        return FamilyCombine.Join(solids, voids, materialOf) is { } cut
+            && FamilySavedState.SameCut(cut, storedFaces[combination.ElementId], materialOf);
     }
 
     /// <summary>The elements of a family document that are listed (shown or hidden by the saved type), in document order, each

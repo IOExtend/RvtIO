@@ -225,7 +225,13 @@ internal static class FamilySavedState
             });
             if (!OpenInBoth(theirs, ours) || !OpenInBoth(ours, theirs)) return false;
             // A curved face that comes to the plane bounds faces in it, which then have the facets of whoever cut them.
-            if (!curved.Exists(face => face.OuterVertices!.Count(Lies) >= 2) && Math.Abs(Covered(ours) - Covered(theirs)) > Slack(theirs))
+            bool facets = curved.Exists(face => face.OuterVertices!.Count(Lies) >= 2);
+            if (!facets && Math.Abs(Covered(ours) - Covered(theirs)) > Slack(theirs)) return false;
+            // Each material covers the same extent of the plane: a material that is in both is not enough where it is not in the same
+            // places, and no facets of a curved face blur that where none comes to the plane.
+            if (materialOf != null && !facets && theirs.Select(materialOf).Concat(ours.Select(materialOf)).Distinct().Any(material =>
+                    Math.Abs(Covered(ours.Where(face => materialOf(face) == material)) - Covered(theirs.Where(face => materialOf(face) == material)))
+                        > Slack(theirs)))
                 return false;
             left.RemoveAll(InPlane);
         }
