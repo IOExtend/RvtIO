@@ -438,7 +438,7 @@ internal static class FamilyNested
                 && !sameFinish(revolution.ElementId, key, representatives[key], original)) return false;
             var surface = original.Surface;
             // A dome can share the entire rim of a disc without lying in its plane.
-            if (flat) return surface == null;
+            if (flat) return surface == null && !original.CurvedSurface;
             return surface != null && built[key].SelectMany(facet => facet.OuterVertices!).All(point =>
                 surface.TryLocate(point, out var nearest, out _, out _, out _)
                 && Enumerable.Range(0, 3).All(i => Math.Abs(nearest[i] - point[i]) <= SavedTolerance));

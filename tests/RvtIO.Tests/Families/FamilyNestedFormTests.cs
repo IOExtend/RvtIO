@@ -89,13 +89,16 @@ public class FamilyNestedFormTests
         else Assert.Contains(Meshes(computed), mesh => mesh.MaterialId == Concrete);
     }
 
-    [Fact]
-    public void AFlatCapAndADomeWithTheSameRimAreNotInterchangeable()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFlatCapAndADomeWithTheSameRimAreNotInterchangeable(bool exact)
     {
         var document = Resized(2, Identity);
         var cap = document.GetElement(Instance)!.Geometry!.Faces.First(face => face.Surface == null);
         double[] centre = [.. Enumerable.Range(0, 3).Select(i => cap.OuterVertices!.Average(point => point[i]))];
-        cap.Surface = ExactSurface.RevolvedCircle(centre, Identity[0], Identity[1], Identity[2], 0, 0, 2);
+        if (exact) cap.Surface = ExactSurface.RevolvedCircle(centre, Identity[0], Identity[1], Identity[2], 0, 0, 2);
+        else cap.CurvedSurface = true;
 
         Assert.Null(ElementMeshes.ComputeFamilyType(Resized(2, Identity), 1).Refusal);
         Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Code);
