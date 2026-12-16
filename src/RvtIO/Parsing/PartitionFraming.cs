@@ -393,10 +393,11 @@ internal static class PartitionFraming
     {
         private const int BatchSize = 128;
         private const int BatchBytes = 32 * 1024 * 1024;
-        // The compressed payload budget excludes the 26-byte header and 6-byte footer.
-        // Allow the header of the first rejected member and a partially used first page.
+        // The compressed budget excludes the 26-byte header and 6-byte footer. Count
+        // all framing, even skipped signatures, against the span the page cache can replay.
+        private const int LookaheadBytes = BatchBytes + (BatchSize + 1) * 32;
         internal const int PageCacheLength =
-            (BatchBytes + (BatchSize + 1) * 32 + PagedGzipStream.PageDataLength - 1) / PagedGzipStream.PageDataLength + 1;
+            (LookaheadBytes + PagedGzipStream.PageDataLength - 1) / PagedGzipStream.PageDataLength + 1;
         private readonly record struct Member(long Start, long PayloadStart, int PackedLength, int DecodedLength,
             ReadOnlyMemory<byte> Payload);
         private readonly List<Member> _batch = new(BatchSize);
@@ -411,7 +412,9 @@ internal static class PartitionFraming
         internal bool Prepare(Cursor input)
         {
             if (_browserUnavailable) return false;
-            if (_next < _batch.Count && _batch[_next].Start == input.Position) return true;
+            // An empty segment ends a block without consuming a member of the batch.
+            if (_next < _batch.Count && input.Position <= _batch[_next].Start)
+                return input.Position == _batch[_next].Start;
             Fill(input.Fork());
             return _batch.Count != 0;
         }
@@ -425,19 +428,50 @@ internal static class PartitionFraming
             return output;
         }
 
+        // A browser round trip can cover several small family documents. Only look
+        // through a complete signature and keyed header. WalkCore still validates
+        // the block, its owners and the key before taking any of the next members.
+        private bool TryNextBlock(Cursor cursor, long leave)
+        {
+            const int keyedHeader = 2 + 4 + 2 + 4 + 16;
+            if (cursor.Remaining - leave < 10 + keyedHeader || cursor.U16() != tags.SignatureMarker) return false;
+            uint bytes = cursor.U32();
+            if (cursor.Remaining - leave < bytes + 4L + keyedHeader) return false;
+            cursor.Skip(bytes);
+            long chars = 2L * cursor.U32();
+            if (cursor.Remaining - leave < chars + keyedHeader) return false;
+            cursor.Skip(chars);
+            if (cursor.U16() != tags.ContentMarker || cursor.U32() != uint.MaxValue
+                || cursor.U16() != tags.ContentKey || cursor.U32() == uint.MaxValue) return false;
+            cursor.Skip(16);
+            return true;
+        }
+
         private void Fill(Cursor cursor)
         {
             _batch.Clear();
             _next = 0;
             long expectedBytes = 0, packedBytes = sizeof(int);
-            while (_batch.Count < BatchSize && cursor.Remaining >= 18)
+            long leave = UseBrowser ? Math.Max(0, cursor.Remaining - LookaheadBytes) : 0;
+            while (_batch.Count < BatchSize && cursor.Remaining - leave >= 18)
             {
                 long position = cursor.Position;
                 if (cursor.U16() != tags.SegmentMarker) break;
-                cursor.Skip(8); // The main walk validates flags and counts.
-                uint size = cursor.U32();
-                cursor.Skip(4);
-                if (size < 26 || size > int.MaxValue || cursor.Remaining < size + 6L) break;
+                uint size;
+                if (UseBrowser)
+                {
+                    var header = cursor.Bytes(16);
+                    size = BinaryPrimitives.ReadUInt32LittleEndian(header[8..]);
+                    if (size == 0 && _batch.Count != 0 && header.IndexOfAnyExcept((byte)0) < 0
+                        && TryNextBlock(cursor, leave)) continue;
+                }
+                else
+                {
+                    cursor.Skip(8); // The main walk validates flags and counts.
+                    size = cursor.U32();
+                    cursor.Skip(4);
+                }
+                if (size < 26 || size > int.MaxValue || cursor.Remaining - leave < size + 6L) break;
                 if (cursor.U32() is not (101 or 102 or 103)) break;
                 cursor.Skip(4);
                 long lengthWithMember = packedBytes + sizeof(int) + size - 8;

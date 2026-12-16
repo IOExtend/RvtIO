@@ -300,6 +300,8 @@ public class PartitionFramingFuzzTests
         var buffers = new PartitionFraming.InflateBuffers((packet, output) =>
         {
             calls++;
+            int expectedCount = calls == 3 ? 128 : calls == 4 && !reject ? 4 : 3;
+            Assert.Equal(expectedCount, BinaryPrimitives.ReadInt32LittleEndian(packet));
             byte[] result = DecodeBatch(packet.ToArray());
             Assert.Equal(result.Length, output.Length);
             packet.Clear();
@@ -312,8 +314,11 @@ public class PartitionFramingFuzzTests
             return true;
         });
 
-        // Grow both buffers, then read smaller batches, including a separate partition.
-        ReadPartition([RandomBytes(17, 1), RandomBytes(PagedGzipStream.PageDataLength + 7, 2), [3, 4], [5]]);
+        // Grow both buffers, then cross the packet limit inside a keyed block.
+        // A rejected packet must disable batching only for that partition.
+        ReadPartition([RandomBytes(17, 1)]);
+        ReadPartition([RandomBytes(PagedGzipStream.PageDataLength + 7, 2)]);
+        ReadPartition([.. Enumerable.Range(0, 44).Select(i => new byte[] { (byte)i, 5 })]);
         Assert.Equal(reject ? 3 : 4, calls);
         ReadPartition([[6, 7, 8]]);
         Assert.Equal(reject ? 4 : 5, calls);
@@ -351,6 +356,83 @@ public class PartitionFramingFuzzTests
             Assert.Equal(0, input.BackwardSeeks);
             Assert.Equal(expected.Count, streamed.Count);
             for (int i = 0; i < expected.Count; i++) Assert.Equal(expected[i], streamed[i]);
+        }
+    }
+
+    [Theory]
+    [InlineData(0U, 0U, 1)]
+    [InlineData(65_000U, 40_000U, 1)]
+    [InlineData(20U * 1024 * 1024, 10U * 1024 * 1024, 2)]
+    [InlineData(uint.MaxValue, uint.MaxValue, 2)]
+    public void BrowserInflationCountsSignaturesAndEmptyBlocksAgainstTheReplayWindow(uint bytes, uint chars, int batches)
+    {
+        var project = CoverageCensusTests.Block(false, CoverageCensusTests.R(1, [7]));
+        var family = CoverageCensusTests.Block(true, CoverageCensusTests.R(2, [8]));
+        byte[] payload = CoverageCensusTests.Partition(project, family, family);
+        // Replace the first signature and keep only the keyed header and empty segment of the middle block.
+        int second = CoverageCensusTests.Partition(project).Length - 10;
+        int third = CoverageCensusTests.Partition(project, family).Length - 10;
+        long middle = second + (long)bytes + 2L * chars;
+        byte[] tail = payload[(third - 28)..];
+        long length = middle + 28 + tail.Length;
+        using var input = new SparsePartitionStream(Physical(length - 1) + 1);
+        input.Set(0, payload[..(second - 8)]);
+        input.Set(second - 8, BitConverter.GetBytes(bytes));
+        input.Set(second - 4L + bytes, BitConverter.GetBytes(chars));
+        input.Set(middle, payload[second..(second + 28)]);
+        input.Set(middle + 8, new byte[4]); // No owners in the empty block.
+        input.Set(middle + 28, tail);
+
+        int calls = 0;
+        var seen = new List<(int Block, int Channel, ulong Owner)>();
+        Assert.True(PartitionFraming.WalkStream(input, FramingTags(), 4,
+            record => seen.Add((record.Block, record.Channel, record.Owner)), out var failure, out int blocks,
+            onSegment: _ => { }, verifiedPayloadLength: length, inflateBatch: packet =>
+            {
+                calls++;
+                return DecodeBatch(packet);
+            }), failure);
+        Assert.Equal(3, blocks);
+        Assert.Equal(new[] { (0, 101, 1UL), (0, 102, 1UL), (0, 103, 1UL), (2, 101, 2UL), (2, 102, 2UL), (2, 103, 2UL) }, seen);
+        Assert.Equal(batches, calls);
+        Assert.Equal(0, input.BackwardSeeks);
+    }
+
+    [Fact]
+    public void BrowserInflationKeepsTheOrderOfCallbacksAndErrorsAtBlockBoundaries()
+    {
+        var project = CoverageCensusTests.Block(false, CoverageCensusTests.R(1, [7]));
+        var family = CoverageCensusTests.Block(true, CoverageCensusTests.R(2, [8]));
+        byte[] payload = CoverageCensusTests.Partition(project, family, family);
+        int second = CoverageCensusTests.Partition(project).Length - 10;
+        // Cut or damage every field from the empty segment through the next segment header.
+        for (int i = second - 28; i < second + 28 + 26; i++)
+        {
+            Check(payload[..i]);
+            payload[i] ^= 0x80;
+            Check(payload);
+            payload[i] ^= 0x80;
+        }
+        // A repeated key must still stop the walk before the duplicate block's callbacks.
+        int third = CoverageCensusTests.Partition(project, family).Length - 10;
+        payload[third + 12] = payload[second + 12];
+        Check(payload);
+
+        static void Check(byte[] raw)
+        {
+            Assert.Equal(Trace(raw, null), Trace(raw, DecodeBatch));
+        }
+
+        static List<string> Trace(byte[] raw, Func<byte[], byte[]>? inflate)
+        {
+            using var input = new MemoryStream(raw, writable: false);
+            var events = new List<string>();
+            bool ok = PartitionFraming.WalkStream(input, FramingTags(), 4,
+                record => events.Add($"{record.Block} {record.Key} {record.Channel} {record.Owner} {record.Offset}"),
+                out var failure, out int blocks, onSegment: segment => events.Add(Convert.ToHexString(segment)),
+                verifiedPayloadLength: raw.Length, inflateBatch: inflate);
+            events.Add($"{ok} {failure} {blocks}");
+            return events;
         }
     }
 
@@ -508,7 +590,17 @@ public class PartitionFramingFuzzTests
     {
         private readonly Dictionary<long, byte> contents = [];
         public override long Length => length;
-        public override long Position { get; set; }
+        private long position;
+        internal int BackwardSeeks { get; private set; }
+        public override long Position
+        {
+            get => position;
+            set
+            {
+                if (value < position) BackwardSeeks++;
+                position = value;
+            }
+        }
         public override bool CanRead => true;
         public override bool CanSeek => true;
         public override bool CanWrite => false;
