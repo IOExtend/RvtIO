@@ -45,6 +45,50 @@ public class NwcExportTests
     }
 
     [Fact]
+    public void NativeExportWritesMoreThanTwoGiBOfUncompressedGeometry()
+    {
+        var root = new NwcNode { Id = 0, Name = "Model", Class = "Model" };
+        var owner = new NwcNode { Id = 1, Name = "Lines", Class = "LcRevitElement", Parent = root };
+        root.Children.Add(owner);
+        NwcVector[] vertices = [new(0, 0, 0), new(1, 0, 0)];
+        int[] indices = Enumerable.Range(0, 180_000).Select(index => index % 2).ToArray();
+
+        // The meshes share their input buffers, but their serialized positions alone exceed 2 GiB.
+        NwcMesh[] meshes = Enumerable.Range(1, 1_000).Select(id => new NwcMesh
+        {
+            Id = id,
+            Name = owner.Name,
+            Node = owner,
+            Vertices = vertices,
+            Indices = [],
+            LineIndices = indices,
+        }).ToArray();
+        var document = NwcDocument.Create(
+            fileInfo: new NwcFileInfo { SourcePath = "model.rvt", LengthUnit = NwcLengthUnit.Meters },
+            meshes: meshes, rootNode: root);
+
+        string path = TestFiles.Scratch("native-large-geometry.nwc");
+        try
+        {
+            NwcExport.Save(document, path, native: true);
+
+            var reopened = NwcDocument.Open(path, new()
+            {
+                Strict = true,
+                ReadMeshes = false,
+                ReadTransforms = false,
+                KeepStreamCatalog = false,
+                MaxTotalDecompressedBytes = 3L << 30,
+            });
+            Assert.NotNull(reopened.DbCache?.Find(@"cache\LcOpNwdGeometry"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void NavisworksCommandOpensTheExactCacheItCreates()
     {
         string directory = Path.GetFullPath(Path.GetTempPath());

@@ -92,6 +92,8 @@ API between minor releases.
 
 ### Fixed
 
+- Native NWC export uses NwcIO 0.21.0 to compress geometry in chunks, avoiding the 2 GiB limit on the
+  uncompressed geometry buffer.
 - A family is no longer reported as having an incomplete shape (`unknown-geometry` in `MeshSet.FamilyGaps`, which also
   refuses to compute its types) because a dimension or constraint, a work plane or work grid, a graphic or dimension style
   or a parameter of it stores geometry of its own: none of those is part of the shape. A nested family that holds nothing
