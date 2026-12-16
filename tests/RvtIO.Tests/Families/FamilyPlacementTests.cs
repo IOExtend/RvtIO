@@ -279,8 +279,7 @@ public class FamilyPlacementTests
         Assert.Equal($"{kind} {tag} of instance 60 measured by 62", held.Detail);
     }
 
-    // Unlike a reference plane through the origin, which is the origin in any type, a face through it is where the shape of the
-    // saved type has it: another type of the family it is of can move it.
+    // A face through the saved origin can move in another type.
     [Fact]
     public void AFaceThroughTheOriginIsHeldToo()
     {
@@ -309,13 +308,12 @@ public class FamilyPlacementTests
             "unrecognized-reference", "reference of 62 to tag 16 of element 60");
     }
 
-    // A plane through the origin is the origin in any type: it holds nothing.
     [Fact]
-    public void APlaneThroughTheOriginHoldsNothing()
+    public void APlaneThroughTheSavedOriginIsHeldAtZero()
     {
         var model = Built(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 1, -1))));
 
-        Assert.Empty(model.HeldPlanes);
+        Assert.Equal(0, Assert.Single(Assert.Single(model.HeldPlanes).Offsets).Offset);
     }
 
     [Fact]

@@ -302,11 +302,13 @@ public class FamilyNestedFormTests
 
     // A plane of a symbol that no number of its history names is the one reference plane of the loaded family that its tag
     // names: the tags 0 to 8 are the "Is Reference" settings, of which 2 is the right side.
-    [Fact]
-    public void AHeldPlaneThatItsNameTellsStandsWhereEachTypePutsIt()
+    [Theory]
+    [InlineData("named")]
+    [InlineData("named at origin")]
+    public void AHeldPlaneThatItsNameTellsStandsWhereEachTypePutsIt(string tie)
     {
         var document = AlignedHost(turned: false, numbered: false, hidden: false, asLine: false, sketch: null, centred: false,
-            tie: "named", Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
+            tie, Type(radius: 3), Type(radius: 5), Type(radius: 3, width: 5));
 
         AssertStandsAgainstTheSide(document, turned: false);
     }
@@ -454,13 +456,23 @@ public class FamilyNestedFormTests
             {
                 Planes = [.. loaded.Planes.Select(plane => plane.ElementId == Right ? plane with { ReferenceName = 1 } : plane)],
             };
-        if (tie == "named")
+        if (tie is "named" or "named at origin")
             loaded = loaded with
             {
                 Planes = [.. loaded.Planes.Select(plane => plane.ElementId == Right ? plane with { ReferenceName = Plane } : plane)],
             };
         bool face = tie.StartsWith("face", StringComparison.Ordinal);
-        double at = tie == "face beside" ? 1.2 : 1.5;
+        double at = tie == "face beside" ? 1.2 : tie == "named at origin" ? 0 : 1.5;
+        if (tie == "named at origin")
+        {
+            // Translate the loaded leaf, compensating in the placement so the saved geometry stays the same.
+            double[] Shift(double[] p) => [p[0] - 1.5, p[1], p[2]];
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes.Select(p => p with { Origin = Shift(p.Origin) })],
+                Lines = [.. loaded.Lines.Select(l => l with { Start = Shift(l.Start), End = Shift(l.End) })],
+            };
+        }
         if (sketch != null)
             loaded = loaded with
             {
@@ -472,7 +484,7 @@ public class FamilyNestedFormTests
         var byNumber = new Dictionary<int, long> { [Plane] = Numbered };
         var none = new Dictionary<int, long>();
         var symbol = new FamilySymbolRecord(SymbolId, 999, [], sketch == null && !face
-            ? new Dictionary<int, FamilyLocalPlane> { [Plane] = new([1.5, 0, 0], [1, 0, 0]) }
+            ? new Dictionary<int, FamilyLocalPlane> { [Plane] = new([at, 0, 0], [1, 0, 0]) }
             : new Dictionary<int, FamilyLocalPlane>())
         {
             Faces = face

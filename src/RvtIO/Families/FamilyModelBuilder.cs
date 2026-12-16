@@ -1472,8 +1472,8 @@ internal static class FamilyModelBuilder
                 if (AxisOf(Turned(plane.Normal)) != axis) throw Unsupported(what);
                 // The stand is a turn or a reflection, so the plane is as far from the point along its turned normal as in the symbol.
                 double distance = Enumerable.Range(0, 3).Sum(i => plane.Normal[i] * plane.Origin[i]);
-                return Math.Abs(distance) <= Tolerance ? OriginNode(instance, axis)
-                    : HeldNode(instance, tag, axis, Turned(plane.Normal)[axis] * distance, what);
+                // A plane through the saved origin can move when the loaded family changes type.
+                return HeldNode(instance, tag, axis, Turned(plane.Normal)[axis] * distance, what);
             }
             // A face of the stored shape or a reference line is where the saved type has it even through the origin. A tag both
             // have does not say which is measured.
