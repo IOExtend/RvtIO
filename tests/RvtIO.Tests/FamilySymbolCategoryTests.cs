@@ -280,6 +280,117 @@ public class FamilySymbolCategoryTests
         Assert.Contains(RvtDocument.FromInfo(info).Collector().OfCategory(BuiltIns.BuiltInCategory.OST_Doors), e => e.Id == family.Id);
     }
 
+    // The scan of the references stops at a symbol that has the category of its family: it does not look past it for another
+    // reference to guess from, as main does not look past the first element that has a category.
+    [Theory]
+    [InlineData(1500, 1800, 1550)]
+    [InlineData(1500, 1550, 1800)]
+    [InlineData(1550, 1500, 1800)]
+    public void PostProcess_GivesAnInstanceOfAMasterThatStoresItsOwnCategoryTheCategoryOfTheMaster(int first, int second, int third)
+    {
+        var master = new Element { Id = 1550, Name = "Oak", CategoryId = Doors, Category = "OST_Doors", References = [1700] };
+        var sibling = new Element { Id = 1500, Name = "Birch", References = [1700] };
+        var window = new Element { Id = 1800, Name = "Window", CategoryId = (int)BuiltIns.BuiltInCategory.OST_Windows };
+        var instance = new Element { Id = 1100, Name = "Window", References = [first, second, third] };
+        var state = State(symbolFamily: 1600, familyCategory: Doors, offset: 1000);
+        state.NativeParams[1550] = new TfBlockDeserializer.NativeParams();
+        state.NativeParams[1550].Fields["1829:m_familyId"] = 1600;
+        state.NativeParams[1100] = new TfBlockDeserializer.NativeParams();
+        state.NativeParams[1100].Fields["m_masterSymbolId"] = 1550;
+        state.ElementNameTable[1550] = "Oak";
+        state.ElementNameTable[1500] = "Birch";
+        var info = Info(Material(1700, "Material name"), master, sibling, window, instance);
+
+        ElementBuilder.PostProcess(info, state);
+        var document = RvtDocument.FromInfo(info);
+
+        Assert.Equal(1550, instance.TypeId);
+        Assert.Equal(Doors, instance.CategoryId);
+        // The reader leaves the name the file stores; the document gives the occurrence the name of its type.
+        Assert.Equal("Oak", document.GetElement(1100)!.Name);
+        Assert.Contains(document.Collector().OfCategory(BuiltIns.BuiltInCategory.OST_Doors), e => e.Id == instance.Id);
+        Assert.DoesNotContain(document.Collector().OfCategory(BuiltIns.BuiltInCategory.OST_Windows), e => e.Id == instance.Id);
+    }
+
+    // A graphic style that refers to a symbol of a family with a category takes none from a reference after it: neither an element
+    // of another category nor the material that main would have guessed, which the reader takes back.
+    [Theory]
+    [InlineData(1500, 1800, 1700, false)]
+    [InlineData(1500, 1700, 1800, false)]
+    [InlineData(1500, 1800, 1700, true)]
+    [InlineData(1500, 1700, 1800, true)]
+    public void Document_KeepsAGraphicStyleOutOfTheReferencesPastASymbolOfAFamily(int first, int second, int third, bool transitive)
+    {
+        var symbol = new Element { Id = 1500, References = [1700] };
+        var window = new Element { Id = 1800, CategoryId = (int)BuiltIns.BuiltInCategory.OST_Windows };
+        var between = new Element { Id = 1900, References = [first, second, third] };
+        var style = new Element { Id = 100, References = transitive ? [1900] : [first, second, third] };
+        var state = State(symbolFamily: 1600, familyCategory: Doors, offset: 1000);
+        state.ElemClassIdx[100] = 2050;
+        var info = Info(Material(1700, "Material name"), symbol, window, between, style);
+
+        ElementBuilder.PostProcess(info, state);
+        var document = RvtDocument.FromInfo(info);
+
+        Assert.Null(style.CategoryId);
+        Assert.Equal(-1, style.ParameterById(-1140362)?.Value);
+        Assert.Equal(-1, style.ParameterById(-1140363)?.Value);
+        foreach (var category in new[] { BuiltIns.BuiltInCategory.OST_Doors, BuiltIns.BuiltInCategory.OST_Windows })
+            Assert.DoesNotContain(document.Collector().OfCategory(category), e => e.Id == style.Id);
+    }
+
+    // A symbol is a definition and is never placed: the references that give an insert its host give a symbol none.
+    [Fact]
+    public void PostProcess_GivesNoHostToASymbolThatTookTheCategoryOfItsFamily()
+    {
+        var wall = new Element { Id = 1900, CategoryId = (int)BuiltIns.BuiltInCategory.OST_Walls, Category = "OST_Walls" };
+        var symbol = new Element { Id = 1500, References = [1700, 1900, 1600] };
+        var insert = new Element { Id = 1100, References = [1700, 1900, 1600] };
+        var state = State(symbolFamily: 1600, familyCategory: Doors, offset: 1000);
+        state.NativeParams[1100] = new TfBlockDeserializer.NativeParams();
+        state.NativeParams[1100].Fields["m_masterSymbolId"] = 1500;
+
+        ElementBuilder.PostProcess(Info(Material(1700, "Material name"), wall, symbol, insert), state);
+
+        Assert.Equal(Doors, symbol.CategoryId);
+        Assert.Null(symbol.HostId);
+        Assert.Equal(Doors, insert.CategoryId);
+        Assert.Equal(1900, insert.HostId);
+    }
+
+    // A family that stores its own category is a family definition whether or not the reader had to give it one: a reference to
+    // the symbol of another family makes it no occurrence of that symbol, and it keeps the name it has.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Document_KeepsTheNameOfAFamilyWithItsOwnCategoryThatRefersToTheSymbolOfAnotherFamily(bool refersToAnother)
+    {
+        var material = Material(1700, "Material name");
+        var own = new Element { Id = 1550, Name = "Own symbol", References = [1700, 1650] };
+        var other = new Element { Id = 1500, Name = "Birch", References = [1700, 1600] };
+        var family = new Element
+        {
+            Id = 1650, Name = "Family name", CategoryId = Doors, Category = "OST_Doors",
+            References = refersToAnother ? [1550, 1500, 1700] : [1550, 1700],
+        };
+        var state = State(symbolFamily: 1600, familyCategory: Doors, offset: 1000);
+        state.NativeParams[1550] = new TfBlockDeserializer.NativeParams();
+        state.NativeParams[1550].Fields["1829:m_familyId"] = 1650;
+        state.NativeParams[1650] = new TfBlockDeserializer.NativeParams();
+        state.NativeParams[1650].Fields["1773:m_categoryId"] = Doors;
+        state.ElementNameTable[1500] = "Birch";
+        state.ElementNameTable[1550] = "Own symbol";
+        var info = Info(material, own, other, family);
+
+        ElementBuilder.PostProcess(info, state);
+        var document = RvtDocument.FromInfo(info);
+
+        Assert.True(family.TypeId <= 0);
+        Assert.Equal("Family name", family.Name);
+        Assert.True(document.GetElement(1650)!.FamilyTypeId <= 0);
+        Assert.Equal("Family name", document.GetElement(1650)!.Name);
+    }
+
     [Fact]
     public void PostProcess_GivesAFamilyThatRefersToAMaterialItsStoredCategory()
     {

@@ -6987,6 +6987,8 @@ internal static partial class ElementBuilder
         if (state != null)
             foreach (var e in rvtInfo.Elements)
             {
+                // Whatever category it has now, an element that stores one of a family is a family definition.
+                e.IsFamilyDefinition = StoresFamilyCategory(e.Id, state);
                 if (!e.CategoryId.HasValue) e.FamilyCategoryToRestore = StoredFamilyCategory(e.Id, state);
                 if (state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("1829:m_familyId", out int family) != true) continue;
                 e.SymbolFamilyId = family;
@@ -7047,8 +7049,10 @@ internal static partial class ElementBuilder
                 if (e.CategoryId.HasValue || e.References == null) continue;
                 foreach (var refId in e.References)
                 {
-                    // Only a type link conveys a family category. Ownership and style references do not.
-                    if (refId == e.Id || familyCategorized.Contains(refId)) continue;
+                    // Only a type link conveys a family category. Ownership and style references do not, and the scan does not look
+                    // past such a symbol for another reference to guess from: main stops at the first element that has a category.
+                    if (refId == e.Id) continue;
+                    if (familyCategorized.Contains(refId)) break;
                     if (elemByIdLookup.TryGetValue(refId, out var source) && source.CategoryId is int category
                         && !NoPropagateCategories.Contains(category))
                     {
@@ -7285,7 +7289,8 @@ internal static partial class ElementBuilder
             "OST_GenericModel", "OST_StructuralColumns", "OST_CurtainWallPanels" };
         foreach (var e in rvtInfo.Elements)
         {
-            if (e.SerializedHostId.HasValue) continue;
+            // A symbol is a definition, never placed: it has no host, whatever its references say.
+            if (e.SerializedHostId.HasValue || e.SymbolFamilyId.HasValue) continue;
             if (e.Category == null || !insertCategories.Contains(e.Category)) continue;
             if (e.References == null) continue;
             foreach (var refId in e.References)
@@ -7874,6 +7879,7 @@ internal static partial class ElementBuilder
             foreach (var family in rvtInfo.Elements)
             {
                 // Placeholders added after propagation were not in the initial scan.
+                family.IsFamilyDefinition |= StoresFamilyCategory(family.Id, state);
                 if (!family.CategoryId.HasValue) family.FamilyCategoryToRestore ??= StoredFamilyCategory(family.Id, state);
                 if (family.FamilyCategoryToRestore is not int stored) continue;
                 family.CategoryId = stored;
@@ -8084,6 +8090,10 @@ internal static partial class ElementBuilder
             else e.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, cat));
         }
     }
+
+    /// <summary>Whether the file stores a category record of a family (FamilyBase.m_categoryId) for the element, whichever it is.</summary>
+    private static bool StoresFamilyCategory(int id, ParsingState state) =>
+        id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.ContainsKey("1773:m_categoryId") == true;
 
     /// <summary>The category the file stores for a family (FamilyBase.m_categoryId); null when the element is none or
     /// states none.</summary>

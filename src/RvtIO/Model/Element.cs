@@ -255,8 +255,13 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal int? FamilyCategoryToRestore { get; set; }
 
-        // A restored family is a definition, not a type or an occurrence. Ownership is not a type link either.
-        internal bool CanInferTypeFrom(Element other) => !FamilyCategoryToRestore.HasValue && !other.FamilyCategoryToRestore.HasValue
+        // The file stores the category of a family for this element: it is a family definition, whatever category it has.
+        [JsonIgnore]
+        internal bool IsFamilyDefinition { get; set; }
+
+        // A family is a definition, not a type or an occurrence, with its category restored or stored. Ownership is not a type
+        // link either.
+        internal bool CanInferTypeFrom(Element other) => !IsFamilyDefinition && !other.IsFamilyDefinition
             && SymbolFamilyId != other.Id && other.SymbolFamilyId != Id;
 
         /// <summary>Family.m_bIsHostBased as stored (wall/ceiling/floor/roof-hosted family templates).</summary>
