@@ -1191,6 +1191,80 @@ public class ElementParameterArchiveTests
     }
 
     [Fact]
+    public void ArchivedInstancesSkipMissingOffsetsAndAppendNewHostsWithoutRestoringLists()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var hosted = new Element
+        {
+            Id = 1, NativeMasterSymbolId = 8, SerializedHostId = 42, IsCurtainMemberInstance = true,
+            InstanceOriginZ = 6, Transform = new InstanceTransform { Origin = [0, 0, 9] },
+            Parameters = [new() { Id = -1001370, StorageType = StorageType.Double, Value = 4.5 }],
+        };
+        var noHost = new Element
+        {
+            Id = 2, NativeMasterSymbolId = 8, Transform = new InstanceTransform { Origin = [0, 0, 9] },
+            Parameters = [new() { Id = -1001360, StorageType = StorageType.Double, Value = 3.0 }],
+        };
+        var info = new RevitFileInfo { Elements = [hosted, noHost] };
+        archive.Archive(hosted);
+        archive.Archive(noHost);
+
+        ElementBuilder.ApplyInstancePlacementParameters(info, null, archiveParameters: archive.Archive);
+
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(new[] { -1001370, -1002108 }, hosted.ReadParameters.Select(p => p.Id));
+        Assert.Equal(new object?[] { 4.5, 42 }, hosted.ReadParameters.Select(p => p.Value));
+        Assert.Equal(3.0, Assert.Single(noHost.ReadParameters).Value);
+        hosted.SerializedHostId = 43;
+        ElementBuilder.ApplyInstancePlacementParameters(info, null, archiveParameters: archive.Archive);
+        Assert.Equal(43, Assert.Single(hosted.ReadParameters, p => p.Id == -1002108).Value);
+    }
+
+    [Fact]
+    public void ArchivedOffsetIsUpdatedWithoutAHostOrElevation()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var instance = new Element
+        {
+            Id = 1, NativeMasterSymbolId = 8, InstanceOriginZ = 6,
+            Parameters = [new() { Id = -1001364, StorageType = StorageType.Double, Value = 0.0 }],
+        };
+        var info = new RevitFileInfo { Elements = [instance] };
+        archive.Archive(instance);
+        ElementBuilder.ApplyInstancePlacementParameters(info, null, archiveParameters: archive.Archive);
+        var offset = Assert.Single(instance.ReadParameters);
+        Assert.Equal(-1001364, offset.Id);
+        Assert.Equal(6.0, offset.Value);
+    }
+
+    [Fact]
+    public void AppendedFreeHostEnablesAnArchivedElevationEdit()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var free = new Element
+        {
+            Id = 1, NativeMasterSymbolId = 8, SerializedHostId = 42,
+            Transform = new InstanceTransform { Origin = [0, 0, 9] },
+            Parameters =
+            [
+                new() { Id = -1001352, StorageType = StorageType.ElementId, Value = 6 },
+                new() { Id = -1001360, StorageType = StorageType.Double, Value = 0.0 },
+            ],
+        };
+        var info = new RevitFileInfo
+        {
+            Elements = [free, new Element { Id = 8, SymbolFamilyId = 10 }, new Element { Id = 10, FamilyIsHostBased = false },
+                new Element { Id = 6, Parameters = [new() { Id = -1007102, StorageType = StorageType.Double, Value = 2.0 }] }],
+        };
+        archive.Archive(free);
+        ElementBuilder.ApplyInstancePlacementParameters(info, null, archiveParameters: archive.Archive);
+        Assert.Equal(new object?[] { 6, 7.0, -1 }, free.ReadParameters.Select(p => p.Value));
+    }
+
+    [Fact]
     public void MissingCurveParametersAppendWithoutReadingAndKeepDeferredEditsAndSharedDefaults()
     {
         using var scratch = new CountedScratch();

@@ -2621,6 +2621,12 @@ internal static partial class ElementBuilder
                 value = hostBased && !workPlane ? host : -1;
             }
             if (value is not int hostId) return;
+            if (archiveParameters != null && e.ReadParameters is Element.IArchivedParameters archived
+                && archived.HasGeometryParameter(-1002108) == false)
+            {
+                archived.AppendDefaults([BipHelpers.MakeBipParam(-1002108, "HOST_ID_PARAM", StorageType.ElementId, hostId)]);
+                return;
+            }
             var existing = e.Parameters.FirstOrDefault(p => p.Id == -1002108);
             if (existing != null) { existing.Value = hostId; existing.StorageType = StorageType.ElementId; }
             else e.Parameters.Add(BipHelpers.MakeBipParam(-1002108, "HOST_ID_PARAM", StorageType.ElementId, hostId));
@@ -2640,6 +2646,11 @@ internal static partial class ElementBuilder
             }
             var origin = e.Transform?.Origin;
             if (originZ == null && origin is not { Length: 3 }) return;
+            // A stored instance can only need an edit for its own offset or an unhosted elevation.
+            if (archiveParameters != null && e.ReadParameters is Element.IArchivedParameters archived
+                && (originZ == null || archived.HasGeometryParameter(-1001364) == false)
+                && (origin is not { Length: 3 } || archived.HasGeometryParameter(-1001360) == false
+                    || archived.HasGeometryParameter(-1002108) == false)) return;
 
             // Read the first occurrence of each field together. Copy an archived list only for an edit.
             int offsetIndex = -1, elevationIndex = -1, index = 0;
@@ -2896,15 +2907,66 @@ internal static partial class ElementBuilder
         return null;
     }
 
+    // Many pipes and fittings refer to the same systems, types and segments.
+    // Keep only the fields used in this pass. Resident records remain live.
+    private sealed class MepParameterLookup(NativeParameterStore store)
+    {
+        private readonly Dictionary<int, (string Name, int TypeId)?>? systems = store.UsesScratch ? [] : null;
+        private readonly Dictionary<int, (string Abbreviation, int? BasicType)>? types = store.UsesScratch ? [] : null;
+        private readonly Dictionary<int, Segment>? segments = store.UsesScratch ? [] : null;
+
+        internal (string Name, int TypeId)? System(int id)
+        {
+            if (systems != null && systems.TryGetValue(id, out var cached)) return cached;
+            if (!store.TryGetValue((uint)id, out var system)) return null;
+            (string Name, int TypeId)? result = system.StringFields.TryGetValue("3170:m_strName", out var name)
+                && system.Fields.TryGetValue("3170:m_typeId", out int typeId) ? (name, typeId) : null;
+            systems?.Add(id, result);
+            return result;
+        }
+
+        internal (string Abbreviation, int? BasicType) SystemType(int id)
+        {
+            if (types != null && types.TryGetValue(id, out var cached)) return cached;
+            if (!store.TryGetValue((uint)id, out var type)) return ("", null);
+            (string Abbreviation, int? BasicType) result = (type.StringFields.GetValueOrDefault("3190:m_abbreviation") ?? "",
+                type.Fields.TryGetValue("3190:m_basicSystemType", out int basic) ? basic : null);
+            types?.Add(id, result);
+            return result;
+        }
+
+        internal readonly record struct Segment(int? Material, int? Schedule, double? Roughness,
+            bool HasDescription, string? Description);
+
+        internal Segment PipeSegment(int id)
+        {
+            if (segments != null && segments.TryGetValue(id, out var cached)) return cached;
+            if (!store.TryGetValue((uint)id, out var segment)) return default;
+            var result = new Segment(
+                segment.Fields.TryGetValue("2968:m_materialId", out int material) ? material : null,
+                segment.Fields.TryGetValue("2967:m_scheduleTypeId", out int schedule) ? schedule : null,
+                segment.DoubleFields.TryGetValue("2968:m_roughness", out double roughness) ? roughness : null,
+                segment.StringFields.TryGetValue("2968:m_description", out var description), description);
+            segments?.Add(id, result);
+            return result;
+        }
+    }
+
     /// <summary>MEP system membership of ducts (3148) and pipes (3210).</summary>
     internal static void ApplyMepSystemParams(RevitFileInfo info, ParsingState state, Lookup.RevitSystemFamilyNames? names)
     {
+        var lookup = new MepParameterLookup(state.NativeParams);
+        bool tracePorts = Environment.GetEnvironmentVariable("RVTIO_PORT_DBG") != null;
         foreach (var e in ElementsWithParameterEdits(info.Elements, state.ArchiveSceneParameters))
         {
-            // Family instances, ducts and pipes can contribute even without a system field.
             ushort curveClass = state.ElemClassIdx.GetValueOrDefault((uint)e.Id);
-            var required = curveClass is 1794 or 3148 or 3210
-                ? NativeParameterStore.Features.None : NativeParameterStore.Features.MepSystem;
+            var required = curveClass switch
+            {
+                // Reprocessing an instance with saved connectors must still clear stale results.
+                1794 when !tracePorts && e.SerializedMepConnectors == null => NativeParameterStore.Features.FamilyMep,
+                1794 or 3148 or 3210 => NativeParameterStore.Features.None,
+                _ => NativeParameterStore.Features.MepSystem,
+            };
             if (!state.NativeParams.TryGetValueHaving((uint)e.Id, required, out var np)) continue;
             if (np.Fields.TryGetValue("3190:m_basicSystemType", out int basicType))
             {
@@ -2929,7 +2991,7 @@ internal static partial class ElementBuilder
             if (curveClass == 1794)
             {
                 ApplyFamilyInstanceConnectors(e, np);
-                ApplyFamilyInstanceSystemParams(e, np, state, names);
+                ApplyFamilyInstanceSystemParams(e, np, lookup, names);
                 continue;
             }
             if (curveClass is not (3148 or 3210)) continue;
@@ -2953,18 +3015,17 @@ internal static partial class ElementBuilder
                     SetParam(e, -1114124, "RBS_LOSS_COEFFICIENT", StorageType.Double, storedCoefficient);
                 }
             }
-            else if (np.Fields.TryGetValue("602:m_idSegment", out int segmentId) && segmentId > 0
-                && state.NativeParams.TryGetValue((uint)segmentId, out var segment))
+            else if (np.Fields.TryGetValue("602:m_idSegment", out int segmentId) && segmentId > 0)
             {
-                // PipeSegment: material, schedule/type, roughness and description.
-                if (segment.Fields.TryGetValue("2968:m_materialId", out int segmentMaterial))
-                    SetParam(e, -1140202, "RBS_PIPE_MATERIAL_PARAM", StorageType.ElementId, segmentMaterial);
-                if (segment.Fields.TryGetValue("2967:m_scheduleTypeId", out int segmentSchedule))
-                    SetParam(e, -1140200, "RBS_PIPE_CLASS_PARAM", StorageType.ElementId, segmentSchedule);
-                if (segment.DoubleFields.TryGetValue("2968:m_roughness", out double segmentRoughness))
-                    SetParam(e, -1140204, "RBS_PIPE_ROUGHNESS_PARAM", StorageType.Double, segmentRoughness);
-                if (segment.StringFields.TryGetValue("2968:m_description", out string? segmentDescription))
-                    SetParam(e, -1140279, "RBS_SEGMENT_DESCRIPTION_PARAM", StorageType.String, segmentDescription);
+                var segment = lookup.PipeSegment(segmentId);
+                if (segment.Material is int material)
+                    SetParam(e, -1140202, "RBS_PIPE_MATERIAL_PARAM", StorageType.ElementId, material);
+                if (segment.Schedule is int schedule)
+                    SetParam(e, -1140200, "RBS_PIPE_CLASS_PARAM", StorageType.ElementId, schedule);
+                if (segment.Roughness is double roughness)
+                    SetParam(e, -1140204, "RBS_PIPE_ROUGHNESS_PARAM", StorageType.Double, roughness);
+                if (segment.HasDescription)
+                    SetParam(e, -1140279, "RBS_SEGMENT_DESCRIPTION_PARAM", StorageType.String, segment.Description!);
             }
             var connectors = new List<(int System, int Section, int Direction)>();
             for (int k = 0; np.Fields.TryGetValue($"3556#{k}:m_idSystem", out int connectorSystem); k++)
@@ -2974,22 +3035,16 @@ internal static partial class ElementBuilder
             int typeParam = curveClass == 3148 ? -1140333 : -1140334;
             string typeParamName = curveClass == 3148 ? "RBS_DUCT_SYSTEM_TYPE_PARAM" : "RBS_PIPING_SYSTEM_TYPE_PARAM";
             int systemId = connectors[0].System;
-            if (systemId > 0 && state.NativeParams.TryGetValue((uint)systemId, out var system)
-                && system.StringFields.TryGetValue("3170:m_strName", out string? systemName)
-                && system.Fields.TryGetValue("3170:m_typeId", out int systemType))
+            if (systemId > 0 && lookup.System(systemId) is { } system)
             {
-                SetParam(e, -1140324, "RBS_SYSTEM_NAME_PARAM", StorageType.String, systemName);
-                SetParam(e, typeParam, typeParamName, StorageType.ElementId, systemType);
-                string abbreviation = "";
-                if (state.NativeParams.TryGetValue((uint)systemType, out var type))
-                {
-                    abbreviation = type.StringFields.GetValueOrDefault("3190:m_abbreviation") ?? "";
-                    if (type.Fields.TryGetValue("3190:m_basicSystemType", out int systemBasic)
-                        && Lookup.RevitSystemFamilyNames.SystemClassification(systemBasic) is { } classification
-                        && names?.Get(classification) is string classificationText)
-                        SetParam(e, -1140325, "RBS_SYSTEM_CLASSIFICATION_PARAM", StorageType.String, classificationText);
-                }
-                SetParam(e, -1150468, "RBS_DUCT_PIPE_SYSTEM_ABBREVIATION_PARAM", StorageType.String, abbreviation);
+                SetParam(e, -1140324, "RBS_SYSTEM_NAME_PARAM", StorageType.String, system.Name);
+                SetParam(e, typeParam, typeParamName, StorageType.ElementId, system.TypeId);
+                var type = lookup.SystemType(system.TypeId);
+                if (type.BasicType is int systemBasic
+                    && Lookup.RevitSystemFamilyNames.SystemClassification(systemBasic) is { } classification
+                    && names?.Get(classification) is string classificationText)
+                    SetParam(e, -1140325, "RBS_SYSTEM_CLASSIFICATION_PARAM", StorageType.String, classificationText);
+                SetParam(e, -1150468, "RBS_DUCT_PIPE_SYSTEM_ABBREVIATION_PARAM", StorageType.String, type.Abbreviation);
                 int section;
                 if (curveClass == 3148)
                 {
@@ -3115,7 +3170,7 @@ internal static partial class ElementBuilder
         if (connectors.Count > 0) e.SerializedMepConnectors = connectors;
     }
 
-    private static void ApplyFamilyInstanceSystemParams(Element e, TfBlockDeserializer.NativeParams np, ParsingState state,
+    private static void ApplyFamilyInstanceSystemParams(Element e, TfBlockDeserializer.NativeParams np, MepParameterLookup lookup,
         Lookup.RevitSystemFamilyNames? names)
     {
         if (e.CategoryId is not (-2008010 or -2008013 or -2008016 or -2008049 or -2008055 or -2008099 or -2001160)) return;
@@ -3129,18 +3184,15 @@ internal static partial class ElementBuilder
         var types = new List<int>();
         foreach (int systemId in systems)
         {
-            if (!state.NativeParams.TryGetValue((uint)systemId, out var system)
-                || !system.StringFields.TryGetValue("3170:m_strName", out string? name)
-                || !system.Fields.TryGetValue("3170:m_typeId", out int typeId)) return;
-            if (!systemNames.Contains(name)) systemNames.Add(name);
-            types.Add(typeId);
+            if (lookup.System(systemId) is not { } system) return;
+            if (!systemNames.Contains(system.Name)) systemNames.Add(system.Name);
+            types.Add(system.TypeId);
         }
         SetParam(e, -1140324, "RBS_SYSTEM_NAME_PARAM", StorageType.String, string.Join(",", systemNames));
         int typeParam = prefix == "2381" ? -1140333 : -1140334;
         SetParam(e, typeParam, prefix == "2381" ? "RBS_DUCT_SYSTEM_TYPE_PARAM" : "RBS_PIPING_SYSTEM_TYPE_PARAM",
             StorageType.ElementId, systems.Count == 1 ? types[0] : -1);
-        var abbreviations = types.Select(t => state.NativeParams.TryGetValue((uint)t, out var type)
-            ? type.StringFields.GetValueOrDefault("3190:m_abbreviation") ?? "" : "").Distinct();
+        var abbreviations = types.Select(t => lookup.SystemType(t).Abbreviation).Distinct();
         SetParam(e, -1150468, "RBS_DUCT_PIPE_SYSTEM_ABBREVIATION_PARAM", StorageType.String, string.Join(",", abbreviations));
         var texts = new List<string>();
         foreach (var (_, kind) in connectors)
@@ -3674,7 +3726,7 @@ internal static partial class ElementBuilder
         private bool hasEditedBy;
         private byte geometryParameters;
 
-        // Presence alone decides whether these derived values may be appended.
+        // Presence decides whether a derived value can be appended or a placement edit is possible.
         private static byte GeometryBit(int id) => id switch
         {
             -1004005 => 1,  // CURVE_ELEM_LENGTH
@@ -3683,11 +3735,14 @@ internal static partial class ElementBuilder
             -1006211 => 8,  // BUILDING_CURVE_GSTYLE_PLUS_INVISIBLE
             -1012805 => 16, // HOST_AREA_COMPUTED
             -1012806 => 32, // HOST_VOLUME_COMPUTED
+            -1001364 => 64, // INSTANCE_FREE_HOST_OFFSET_PARAM
+            -1001360 => 128, // INSTANCE_ELEVATION_PARAM
             _ => 0,
         };
 
         internal readonly bool? HasGeometryParameter(int id)
         {
+            if (id == -1002108) return hasHost;
             byte bit = GeometryBit(id);
             return bit == 0 ? null : (geometryParameters & bit) != 0;
         }

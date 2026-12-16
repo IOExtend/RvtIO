@@ -57,6 +57,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         MepSystem = 1 << 17,
         ConnectorGraph = 1 << 18,
         ProjectDefinition = 1 << 19,
+        FamilyMep = 1 << 20,
     }
 
     private readonly record struct Entry(NativeParams? Resident, PartitionChunks.Chunk? Stored,
@@ -78,12 +79,17 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         if (value.ViewFilters is { Count: > 0 }) features |= Features.ViewFilters;
         if (value.ParameterFilter != null) features |= Features.ParameterFilter;
         if (value.CapturedDoubleFields?.ContainsKey("3934:m_headLocation@0") == true) features |= Features.PlanTag;
-        if (value.CapturedStringFields?.ContainsKey("3170:m_strName") == true) features |= Features.MepSystem;
+        if (value.CapturedStringFields?.ContainsKey("3170:m_strName") == true)
+            features |= Features.MepSystem | Features.FamilyMep;
         if (fields.Count == 0) return features;
         if (IsProjectDefinition(value)) features |= Features.ProjectDefinition;
         if (fields.ContainsKey("3190:m_basicSystemType") || fields.ContainsKey("4215:m_bDefault")
-            || fields.ContainsKey("3471:m_zoneElementId")) features |= Features.MepSystem;
-        if (fields.ContainsKey("1219:m_idSystemType") || fields.ContainsKey("771#0:m_nIndex")) features |= Features.ConnectorGraph;
+            || fields.ContainsKey("3471:m_zoneElementId")) features |= Features.MepSystem | Features.FamilyMep;
+        // Family instances can name a system even without a complete connector manager.
+        bool connectors = fields.ContainsKey("771#0:m_nIndex");
+        if (connectors || fields.ContainsKey("2381#0:m_idSystem") || fields.ContainsKey("2382#0:m_idSystem"))
+            features |= Features.FamilyMep;
+        if (connectors || fields.ContainsKey("1219:m_idSystemType")) features |= Features.ConnectorGraph;
         if (fields.ContainsKey("1990:m_attrId")) features |= Features.PlanTag;
         if (fields.ContainsKey("3702:m_stairsLinkElementId")) features |= Features.StairPath;
         if (fields.ContainsKey("693:m_roomColorScheme")) features |= Features.RoomColorScheme;
@@ -108,6 +114,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         }
     }
 
+    internal bool UsesScratch => backing != null;
     public int Count => entries.Count;
     public IEnumerable<uint> Keys => entries.Keys;
     public IEnumerable<NativeParams> Values => entries.Values.Select(Read);

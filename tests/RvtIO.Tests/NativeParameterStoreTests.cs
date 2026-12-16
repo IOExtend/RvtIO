@@ -46,11 +46,34 @@ public class NativeParameterStoreTests
         Assert.True(store.TryGetValueHaving(4, NativeParameterStore.Features.MepSystem, out _));
         Assert.Equal(!archived, store.TryGetValueHaving(4, NativeParameterStore.Features.ConnectorGraph, out _));
         Assert.Equal(!archived, store.TryGetValueHaving(5, NativeParameterStore.Features.MepSystem, out _));
+        ElementBuilder.ApplyMepSystemParams(info, state, null);
+        Assert.Null(fitting.SerializedMepConnectors);
         ElementBuilder.ApplyConnectorGraph(info, state);
         Assert.Null(curve.SerializedCurveSystemTypeId);
         Assert.Null(fitting.SerializedConnectorGraph);
         Assert.Null(fitting.SerializedConnectorSystems);
         Assert.Null(fitting.SerializedConnectorModes);
+    }
+
+    [Fact]
+    public void ArchivedFamilyMepIncludesSystemFieldsAndIndependentConnectorInputs()
+    {
+        using var scratch = new MemoryStream();
+        var store = new NativeParameterStore(new PartitionChunks.Backing(scratch));
+        store[1] = new() { StringFields = { ["3170:m_strName"] = "Supply" } };
+        store[2] = new() { Fields = { ["3190:m_basicSystemType"] = 0 } };
+        store[3] = new() { Fields = { ["4215:m_bDefault"] = 0 } };
+        store[4] = new() { Fields = { ["3471:m_zoneElementId"] = 3 } };
+        store[5] = new() { Fields = { ["771#0:m_nIndex"] = 0 } };
+        store[6] = new() { Fields = { ["2381#0:m_idSystem"] = -1 } };
+        store[7] = new() { Fields = { ["2382#0:m_idSystem"] = 1 } };
+        store[8] = new() { Fields = { ["m_famId"] = 9 } };
+        store[9] = new();
+
+        Assert.Equal(new uint[] { 1, 2, 3, 4, 5, 6, 7 },
+            store.Having(NativeParameterStore.Features.FamilyMep).Select(entry => entry.Key));
+        Assert.Equal(new uint[] { 1, 2, 3, 4 },
+            store.Having(NativeParameterStore.Features.MepSystem).Select(entry => entry.Key));
     }
 
     [Fact]
