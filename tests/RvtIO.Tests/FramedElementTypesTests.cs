@@ -153,6 +153,24 @@ public class FramedElementTypesTests
     }
 
     [Theory]
+    // the category the element had when the types were guessed decides, not the one the reader reports afterwards
+    [InlineData(BuiltInCategory.OST_DetailComponents, BuiltInCategory.OST_GenericAnnotation, 20)]
+    [InlineData(BuiltInCategory.OST_Doors, BuiltInCategory.OST_DetailComponents, 99)]
+    public void ADetailComponentIsOneByTheCategoryBeforeItWasReplaced(
+        BuiltInCategory before, BuiltInCategory now, long expected)
+    {
+        var fixture = new Fixture();
+        fixture.Add("FamilyInstance", 10, w => fixture.Id(w, 20));
+        fixture.Add("FamilySymbol", 20);
+        var element = new Element
+        {
+            Id = 10, TypeId = 99, CategoryId = (int)now, Replaced = new((int)before, before.ToString(), false),
+        };
+
+        Assert.Equal(expected, fixture.Apply(element));
+    }
+
+    [Theory]
     [InlineData(4, 1, false, false, false, true)]
     [InlineData(8, 1, false, false, false, true)]
     [InlineData(4, 0, false, false, false, false)]

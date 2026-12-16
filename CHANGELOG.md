@@ -128,6 +128,10 @@ API between minor releases.
   elements that refer to a material were given it: a family now reports the category the file stores for it, the others
   none (`CategoryId` is null, `ELEM_CATEGORY_PARAM` is -1). A family symbol whose own record states no category takes
   the category of its family, and so do the elements typed to it.
+- Every family now reports in `CategoryId` the category the file stores for it, not one guessed from what it refers to
+  (sheets, viewports and others). Its `ELEM_CATEGORY_PARAM` is empty (-1) unless its header states a category, as in Revit.
+  Elements that took such a guess from a family, mostly the styles, fonts and parameter definitions of its own document,
+  report none unless their header states one; an instance of a nested family has the category of the family of its symbol.
 
 ## [0.9.0] - 2026-12-15
 

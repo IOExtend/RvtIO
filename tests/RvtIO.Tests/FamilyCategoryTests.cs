@@ -1,0 +1,281 @@
+using RvtIO.Internal;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+/// <summary>A family reports the category the file stores for it, and what referred to it does not keep the category that was
+/// guessed for the family from its references.</summary>
+public class FamilyCategoryTests
+{
+    private const int Sheets = -2003100, Materials = -2000700, GenericAnnotation = -2000150, TitleBlocks = -2000280;
+    private const int ReferencePlanes = -2000530;
+    private const int SheetId = 900, FamilyId = 600, SymbolId = 500;
+    private const ushort MaterialElemClass = 2486, RefPlaneClass = 0x0D44;
+
+    [Fact]
+    public void PostProcess_GivesAFamilyItsStoredCategoryInsteadOfTheOneItsReferencesGive()
+    {
+        var family = new Element
+        {
+            Id = FamilyId, TypeId = -1, Name = "Family name", References = [SheetId],
+            Parameters = [CategoryParameter(-1140362, -1), CategoryParameter(-1140363, -1)],
+        };
+
+        ElementBuilder.PostProcess(Info(family, Sheet()), State());
+
+        Assert.Equal(TitleBlocks, family.CategoryId);
+        Assert.Equal("OST_TitleBlocks", family.Category);
+        // the parameter of a family itself is empty in Revit: its header states no category
+        Assert.Equal(-1, family.ParameterById(-1140362)?.Value);
+        Assert.Equal(-1, family.ParameterById(-1140363)?.Value);
+        Assert.True(family.ParameterById(-1140362)?.HasNoRevitValue);
+        Assert.Equal("Family name", family.Name);
+    }
+
+    [Fact]
+    public void PostProcess_GivesNoCategoryToAnElementThatOnlyTookItFromAFamily()
+    {
+        var family = Family();
+        // a font of the family, and a style that reaches the family only through the font
+        var font = new Element { Id = 100, TypeId = -1, Name = "Font", References = [FamilyId], Parameters = [CategoryParameter(-1140362, Sheets)] };
+        var style = new Element { Id = 101, TypeId = -1, References = [100] };
+
+        ElementBuilder.PostProcess(Info(family, Sheet(), font, style), State());
+
+        Assert.Equal(TitleBlocks, family.CategoryId);
+        foreach (var element in new[] { font, style })
+        {
+            Assert.Null(element.CategoryId);
+            Assert.Null(element.Category);
+        }
+        Assert.Equal(-1, font.ParameterById(-1140362)?.Value);
+        Assert.True(font.ParameterById(-1140362)?.HasNoRevitValue);
+        Assert.Equal("Font", font.Name);
+    }
+
+    [Fact]
+    public void PostProcess_KeepsTheCategoryOfAnElementThatDidNotTakeItFromAFamily()
+    {
+        var note = new Element { Id = 100, TypeId = -1, References = [SheetId] };
+
+        ElementBuilder.PostProcess(Info(Family(), Sheet(), note), State());
+
+        Assert.Equal(Sheets, note.CategoryId);
+    }
+
+    [Fact]
+    public void PostProcess_GivesAnInstanceThatRefersToAFamilyTheCategoryOfItsSymbolsFamily()
+    {
+        // an instance of a nested family inside the document of another one: it refers to its owner family before its symbol
+        var symbol = new Element { Id = SymbolId, TypeId = -1 };
+        var instance = new Element { Id = 100, TypeId = -1, References = [FamilyId, SymbolId] };
+        var state = State();
+        state.NativeParams[SymbolId] = Record(("1829:m_familyId", 601));
+        state.NativeParams[601] = Record(("1773:m_categoryId", GenericAnnotation));
+        state.NativeParams[100] = Record(("2237:m_symbolId", SymbolId));
+
+        ElementBuilder.PostProcess(Info(Family(), Sheet(), instance, symbol), state);
+
+        Assert.Equal(GenericAnnotation, instance.CategoryId);
+        Assert.Equal("OST_GenericAnnotation", instance.Category);
+        Assert.Equal(GenericAnnotation, symbol.CategoryId);
+    }
+
+    [Fact]
+    public void PostProcess_GivesNoCategoryToAnElementTypedToAFamily()
+    {
+        // one family has a category when the elements typed to it take it, the other gets one from its references only later
+        var early = new Element { Id = FamilyId, TypeId = -1, CategoryId = Sheets, Category = "OST_Sheets" };
+        var late = new Element { Id = 601, TypeId = -1, References = [SheetId] };
+        var first = new Element { Id = 100, TypeId = FamilyId };
+        var second = new Element { Id = 101, TypeId = 601 };
+        var state = State();
+        state.NativeParams[601] = Record(("1773:m_categoryId", GenericAnnotation));
+
+        ElementBuilder.PostProcess(Info(early, late, Sheet(), first, second), state);
+
+        Assert.Equal(GenericAnnotation, late.CategoryId);
+        Assert.Null(first.CategoryId);
+        Assert.Null(second.CategoryId);
+        Assert.Equal(-1, second.ParameterById(-1140362)?.Value);
+    }
+
+    [Fact]
+    public void PostProcess_KeepsTheTypeAndTheNameOfAnElementWhoseCategoryItTakesBack()
+    {
+        var font = new Element { Id = 100, TypeId = 700, Name = "Font", References = [FamilyId] };
+        var named = new Element { Id = 700, TypeId = -1, Name = "Type name" };
+
+        ElementBuilder.PostProcess(Info(Family(), Sheet(), font, named), State());
+
+        Assert.Null(font.CategoryId);
+        Assert.Equal(700, font.TypeId);
+        Assert.Equal("Type name", font.Name);
+    }
+
+    [Fact]
+    public void PostProcess_KeepsTheMaterialCategoryOfAnElementWithItsOwnAppearance()
+    {
+        var painted = new Element { Id = 100, TypeId = -1, References = [FamilyId] };
+        var state = State();
+        state.MaterialAppearances[100] = new MaterialAppearance(null, 0, 0, 0, 0);
+
+        ElementBuilder.PostProcess(Info(Family(), Sheet(), painted), state);
+
+        Assert.Equal(Materials, painted.CategoryId);
+    }
+
+    [Fact]
+    public void PostProcess_KeepsTheCategoryTakenFromATypeThatItsClassStates()
+    {
+        // the plane is guessed from the family first and gets the category of its class afterwards
+        var plane = new Element { Id = 100, TypeId = -1, References = [FamilyId] };
+        var typed = new Element { Id = 101, TypeId = 100 };
+        var state = State();
+        state.ElemClassIdx[100] = RefPlaneClass;
+
+        ElementBuilder.PostProcess(Info(Family(), Sheet(), plane, typed), state);
+
+        Assert.Equal(ReferencePlanes, plane.CategoryId);
+        Assert.Equal(ReferencePlanes, typed.CategoryId);
+    }
+
+    [Fact]
+    public void PostProcess_KeepsTheCategoryTheClassOrTheHeaderStates()
+    {
+        var material = new Element { Id = 100, TypeId = -1, References = [FamilyId] };
+        var headed = new Element { Id = 101, TypeId = -1, References = [FamilyId], NativeHeaderCategoryId = GenericAnnotation };
+        var state = State();
+        state.ElemClassIdx[100] = MaterialElemClass;
+
+        ElementBuilder.PostProcess(Info(Family(), Sheet(), material, headed), state);
+
+        Assert.Equal(Materials, material.CategoryId);
+        Assert.Equal(GenericAnnotation, headed.CategoryId);
+    }
+
+    [Theory]
+    // a family record without a category, a category that is no built-in one
+    [InlineData(null)]
+    [InlineData(-1)]
+    public void PostProcess_LeavesAFamilyWithoutAStoredCategoryAsItsReferencesGiveIt(int? stored)
+    {
+        var family = Family();
+        var state = new ParsingState();
+        var record = new TfBlockDeserializer.NativeParams();
+        if (stored is int category) record.Fields["1773:m_categoryId"] = category;
+        state.NativeParams[FamilyId] = record;
+
+        ElementBuilder.PostProcess(Info(family, Sheet()), state);
+
+        Assert.Equal(Sheets, family.CategoryId);
+    }
+
+    [Fact]
+    public void Document_KeepsTheCategoryParameterOfAFamilyEmpty()
+    {
+        var info = Info(Family(), Sheet());
+        ElementBuilder.PostProcess(info, State());
+
+        var family = RvtDocument.FromInfo(info).GetElement(FamilyId)!;
+
+        Assert.Equal(TitleBlocks, family.CategoryId);
+        Assert.Equal(-1, family.LookupParameter("ELEM_CATEGORY_PARAM")?.Value);
+        Assert.True(family.LookupParameter("ELEM_CATEGORY_PARAM")?.HasNoRevitValue);
+    }
+
+    [Fact]
+    public void PostProcess_GivesAFamilyThatHadNoCategoryBothCategoryParametersEmpty()
+    {
+        // nothing gives this family a category or a parameter before the stored one does
+        var family = new Element { Id = FamilyId, TypeId = -1, References = [SheetId] };
+
+        ElementBuilder.PostProcess(Info(family, Sheet()), State());
+
+        foreach (int id in new[] { -1140362, -1140363 })
+        {
+            Assert.Equal(-1, family.ParameterById(id)?.Value);
+            Assert.True(family.ParameterById(id)?.HasNoRevitValue);
+        }
+    }
+
+    [Fact]
+    public void Document_ReportsNoCategoryInTheParameterOfAnElementThatOnlyTookItFromAFamily()
+    {
+        // no parameters of its own: the reader adds none to an element that still had a category when it added them
+        var font = new Element { Id = 100, TypeId = -1, References = [FamilyId] };
+        var info = Info(Family(), Sheet(), font);
+        ElementBuilder.PostProcess(info, State());
+
+        var read = RvtDocument.FromInfo(info).GetElement(100)!;
+
+        Assert.Null(read.CategoryId);
+        Assert.Equal(-1, read.LookupParameter("ELEM_CATEGORY_PARAM")?.Value);
+        Assert.True(read.LookupParameter("ELEM_CATEGORY_PARAM")?.HasNoRevitValue);
+    }
+
+    [Fact]
+    public void Document_GuessesNoNewTypeForAnElementWhoseCategoryWasTakenBack()
+    {
+        // the font had the family's guessed category when the types were guessed; the other element never had one
+        var font = new Element { Id = 101, TypeId = -1, Name = "Font", References = [FamilyId, 700] };
+        var info = Info(Family(), Sheet(), font, new Element { Id = 700, TypeId = -1, Name = "Other" });
+        ElementBuilder.PostProcess(info, State());
+
+        var read = RvtDocument.FromInfo(info).GetElement(101)!;
+
+        Assert.Null(read.CategoryId);
+        Assert.True(read.FamilyTypeId <= 0);
+    }
+
+    [Theory]
+    // an element of Sheets keeps its own name, and so does a family that was taken for a material
+    [InlineData(Sheets, "OST_Sheets", false)]
+    [InlineData(Materials, "OST_Materials", true)]
+    public void Document_KeepsTheNameByTheCategoryBeforeItWasReplaced(int before, string name, bool family)
+    {
+        var element = new Element
+        {
+            Id = 101, TypeId = -1, Name = "Own name", Parameters = [TypeParameter(700)], Replaced = new(before, name, family),
+        };
+        var named = new Element { Id = 700, TypeId = -1, Name = "Type name" };
+
+        var document = RvtDocument.FromInfo(Info(element, named));
+
+        Assert.Equal("Own name", document.GetElement(101)!.Name);
+    }
+
+    /// <summary>A project with one family, which stores Title Blocks.</summary>
+    private static ParsingState State()
+    {
+        var state = new ParsingState();
+        state.NativeParams[FamilyId] = Record(("1773:m_categoryId", TitleBlocks));
+        return state;
+    }
+
+    private static TfBlockDeserializer.NativeParams Record((string Key, int Value) field)
+    {
+        var record = new TfBlockDeserializer.NativeParams();
+        record.Fields[field.Key] = field.Value;
+        return record;
+    }
+
+    private static Element Family() => new() { Id = FamilyId, TypeId = -1, References = [SheetId] };
+
+    private static Element Sheet() => new() { Id = SheetId, TypeId = -1, CategoryId = Sheets, Category = "OST_Sheets" };
+
+    private static RevitFileInfo Info(params Element[] elements)
+    {
+        var info = new RevitFileInfo();
+        info.Elements.AddRange(elements);
+        return info;
+    }
+
+    private static Parameter TypeParameter(int typeId)
+        => BipHelpers.MakeBipParam(-1002050, "ELEM_TYPE_PARAM", StorageType.ElementId, typeId);
+
+    private static Parameter CategoryParameter(int parameterId, int category)
+        => BipHelpers.MakeBipParam(parameterId, "ELEM_CATEGORY_PARAM", StorageType.ElementId, category);
+}

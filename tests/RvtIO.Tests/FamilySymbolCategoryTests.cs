@@ -234,8 +234,9 @@ public class FamilySymbolCategoryTests
 
         Assert.Equal(Doors, family.CategoryId);
         Assert.Equal("OST_Doors", family.Category);
-        Assert.Equal(Doors, family.ParameterById(-1140362)?.Value);
-        Assert.Equal(Doors, family.ParameterById(-1140363)?.Value);
+        // the parameter of a family itself is its header category, and this one states none
+        Assert.Equal(-1, family.ParameterById(-1140362)?.Value);
+        Assert.Equal(-1, family.ParameterById(-1140363)?.Value);
         Assert.Equal(Doors, symbol.CategoryId);
         Assert.Null(owner.CategoryId);
         Assert.Contains(document.Collector().OfCategory(BuiltIns.BuiltInCategory.OST_Doors), e => e.Id == family.Id);
@@ -275,8 +276,9 @@ public class FamilySymbolCategoryTests
         ElementBuilder.PostProcess(info, State(symbolFamily: 1600, familyCategory: Doors, offset: 1000));
 
         Assert.Equal(Doors, family.CategoryId);
-        Assert.Equal(Doors, family.ParameterById(-1140362)?.Value);
-        Assert.Equal(Doors, family.ParameterById(-1140363)?.Value);
+        // the parameter of a family itself is its header category, and this one states none
+        Assert.Equal(-1, family.ParameterById(-1140362)?.Value);
+        Assert.Equal(-1, family.ParameterById(-1140363)?.Value);
         Assert.Contains(RvtDocument.FromInfo(info).Collector().OfCategory(BuiltIns.BuiltInCategory.OST_Doors), e => e.Id == family.Id);
     }
 
@@ -403,7 +405,8 @@ public class FamilySymbolCategoryTests
 
         Assert.Equal(GenericAnnotation, family.CategoryId);
         Assert.Equal("OST_GenericAnnotation", family.Category);
-        Assert.Equal(GenericAnnotation, family.ParameterById(-1140362)?.Value);
+        // unlike that of a symbol, the parameter of a family itself is its header category
+        Assert.Equal(-1, family.ParameterById(-1140362)?.Value);
         Assert.Null(definition.CategoryId);
     }
 
