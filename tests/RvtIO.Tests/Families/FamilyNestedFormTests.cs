@@ -407,6 +407,26 @@ public class FamilyNestedFormTests
         Assert.Equal(refusal, ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Detail);
     }
 
+    [Theory]
+    [InlineData("centre", null)]
+    [InlineData("named at origin", "plane 2 of instance 80 measured by 62")]
+    [InlineData("centre chosen", "plane 1 of instance 80 measured by 62")]
+    public void AHiddenTypeCanOmitTheWidthOfAnInstanceHeldByAFixedCentre(string tie, string? refusal)
+    {
+        RvtFamilyType Visible(RvtFamilyType type) => type with { Parameters = [.. type.Parameters, Key(Chooser, SymbolId)] };
+        var hidden = Type(3, shows: 0);
+        if (tie != "centre chosen")
+            hidden = hidden with { Parameters = [.. hidden.Parameters.Where(parameter => parameter.Id != Radius)] };
+        var document = AlignedHost(turned: false, numbered: false, hidden: false, asLine: false, sketch: null, centred: false,
+            tie, Visible(Type(3)), hidden, Visible(Type(4)));
+
+        for (int index = 0; index < 3; index++)
+            Assert.Equal(refusal, ElementMeshes.ComputeFamilyType(document, index).Refusal?.Detail);
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [0, 1, 2], 1);
+        Assert.Equal(refusal, program.Refusal?.Detail);
+        if (refusal == null) Assert.NotNull(program.Data);
+    }
+
     // The centre of the instance is against the right side of the host in a type of each width of the instance and of the host.
     [Fact]
     public void AnInstanceHeldByAPinnedPlaneAtItsOriginStandsOnIt()
@@ -570,7 +590,8 @@ public class FamilyNestedFormTests
             [
                 .. leaf.Associations, new(Instance, RadiusOfInstance, Radius),
                 .. tie == "centre chosen" ? [new FamilyAssociation(Instance, -1, Chooser)] : Array.Empty<FamilyAssociation>(),
-                .. hidden ? [new FamilyAssociation(Instance, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows)] : Array.Empty<FamilyAssociation>(),
+                .. hidden || types.Any(type => type.Parameters.Any(p => p.Id == Shows && Equals(p.Value, 0))) && !unshown
+                    ? [new FamilyAssociation(Instance, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows)] : Array.Empty<FamilyAssociation>(),
             ],
         };
         if (tie.StartsWith("face and plane", StringComparison.Ordinal))

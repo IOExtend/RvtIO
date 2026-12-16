@@ -698,8 +698,8 @@ public static class ElementMeshes
         // The formulas of loaded profile families that are calculated for each type replace the hold of those profiles as saved.
         var profile = FamilyProfileValues.Of(model, types);
         model = profile.Release(model);
-        // A plane of an instance that no type shows, which stays at its origin, holds nothing.
-        model = FamilyHeldPlaces.WithoutUnshown(model, family, types, data => FamilyNested.Prepare(data, document.RawData).Shape);
+        // A missing input cannot move a plane that stays at the instance origin.
+        model = FamilyHeldPlaces.WithoutFixedOrigins(model, family, types, data => FamilyNested.Prepare(data, document.RawData).Shape);
         if (UntoldHeldPlane(model, types) is { } untold) return No(untold.Code, untold.Detail);
         // A material a type gives a parameter that takes the faces of a combination is not read: which faces get it is not.
         RvtFamilyRefusal? FaceMaterial(IReadOnlyDictionary<long, double> values) =>

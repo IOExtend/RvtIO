@@ -142,13 +142,13 @@ internal static class FamilyHeldPlaces
     private sealed record Source(int? Variable, double Stored, double Sign, FamilyLocalPlane? Plane = null, BuiltOn? Faces = null,
         FamilyPlaneRecord? Datum = null);
 
-    /// <summary>The model without the holds of planes that stay at the origin (<see cref="StaysAtOrigin"/>) of instances that no
-    /// type shows. Such an instance is not placed, so <see cref="Calculate"/> does not come to it.</summary>
+    /// <summary>Release fixed origin planes before checking inputs when an instance is never placed or a type omits an
+    /// input. Other placements are checked by <see cref="Calculate"/> with their already prepared shapes.</summary>
     /// <param name="model">The model of the family.</param>
     /// <param name="family">The family it is of.</param>
     /// <param name="types">Its types.</param>
     /// <param name="prepare">The loaded family of a document, or null when it cannot be computed.</param>
-    internal static FamilyModel WithoutUnshown(FamilyModel model, FamilyData family, RvtFamilyTypes types,
+    internal static FamilyModel WithoutFixedOrigins(FamilyModel model, FamilyData family, RvtFamilyTypes types,
         Func<NestedFamilyData, NestedShape?> prepare)
     {
         var records = family.Records!;
@@ -160,18 +160,22 @@ internal static class FamilyHeldPlaces
 
         bool Stays(FamilyHeldPlane held)
         {
-            if (held.Offsets.Count == 0 || model.Placements.Any(item => item.ElementId == held.ElementId)
+            if (held.Offsets.Count == 0 || held.Offsets.Any(offset => Math.Abs(offset.Offset) > Tolerance)
                 || held.Inputs.Any(input => FamilyNested.GivesText(types, input))
                 || records.Instances?.FirstOrDefault(item => item.Id == held.ElementId) is not { } instance
                 || records.Symbols?.FirstOrDefault(item => item.Id == instance.SymbolId) is not { } symbol
                 || documents.Where(document => document.Link.HostFamilyId == symbol.FamilyId).ToList() is not [var data])
                 return false;
+            var placement = model.Placements.SingleOrDefault(item => item.ElementId == held.ElementId);
+            values ??= [.. types.Types.Select(ElementMeshes.ValuesOf)];
+            if (placement != null && held.Inputs.All(input => FamilyNested.TellsApart(types, values, input))) return false;
             if (!shapes.TryGetValue(data, out var shape)) shapes[data] = shape = prepare(data);
             if (shape == null) return false;
-            var placement = new FamilyPlacement(instance.Id, instance.SymbolId, instance.MasterSymbolId, [], instance.Basis, null);
+            placement = placement == null
+                ? new FamilyPlacement(instance.Id, instance.SymbolId, instance.MasterSymbolId, [], instance.Basis, null)
+                : FamilyNested.Turned(shape, placement, records);
             return Sources(records, placement, held, shape, data.Data.Records!) is { } sources
-                && StaysAtOrigin(records, placement, held, shape, sources,
-                    values ??= [.. types.Types.Select(ElementMeshes.ValuesOf)]);
+                && StaysAtOrigin(records, placement, held, shape, sources, values);
         }
     }
 
