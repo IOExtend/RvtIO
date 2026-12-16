@@ -3,6 +3,7 @@ using RvtIO.Families;
 using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests.Families;
@@ -392,6 +393,7 @@ public class FamilyNestedFormTests
     [InlineData("centre chosen", SymbolId, null)]
     [InlineData("centre chosen", 999, "plane 1 of instance 80 measured by 62")]
     [InlineData("centre unshown", SymbolId, null)]
+    [InlineData("centre idle text unshown", SymbolId, null)]
     [InlineData("named at origin unshown", SymbolId, "plane 2 of instance 80 measured by 62")]
     public void APlaneAtTheOriginOfAnInstanceThatIsNotComputedIsHeldOnlyWhereItCanMove(string tie, int chosen, string? refusal)
     {
@@ -623,15 +625,26 @@ public class FamilyNestedFormTests
             [Width] = new(Width, StorageType.Double, null, false, new(3)),
             [Height] = new(Height, StorageType.Double, null, false, new(2)),
         };
+        var map = new Dictionary<long, long> { [RadiusOfInstance] = Width };
+        if (tie == "centre idle text unshown")
+        {
+            const int Caption = 114, CaptionOfInstance = 558;
+            map[CaptionOfInstance] = Caption;
+            rows[Caption] = new(Caption, StorageType.String, null, false, new(Text: "a"));
+            host = host with { Associations = [.. host.Associations, new(Instance, CaptionOfInstance, Caption)] };
+            var text = new Parameter { Id = Caption, StorageType = StorageType.String, Value = "a" };
+            types = [.. types.Select(type => type with { Parameters = [.. type.Parameters, text] })];
+        }
         var nested = new NestedFamilyData(
-            new LoadedFamily(999, 1, 5, new Dictionary<long, long> { [RadiusOfInstance] = Width }),
+            new LoadedFamily(999, 1, 5, map),
             new FamilyData
             {
                 Elements = [new(Form, "ExtrusionElem", true, true, false, true, false)],
                 Types = new(0, [new("loaded", [Number(Width, 3), Number(Height, 2)])]),
                 Records = loaded,
             },
-            new FamilyFormulas(null!, null!, rows, []));
+            new FamilyFormulas(null!, new WideBlockWalker.Walk(), rows, []));
+        var table = new RvtFamilyTypes(0, types);
         info.Family = new FamilyData
         {
             Elements =
@@ -639,7 +652,8 @@ public class FamilyNestedFormTests
                 new(SyntheticFamily.Extrusion, "ExtrusionElem", true, true, false, true, false),
                 new(Instance, "FamilyInstance", true, true, false, true, hidden, DrawnInViewsOnly: unshown),
             ],
-            Types = new(0, types), Records = host, Nested = unshown ? null : [nested], Unshown = unshown ? [nested] : null,
+            Types = table, Records = FamilyNested.WithoutIdleTexts(host, unshown ? null : [nested], table, unshown ? [nested] : null),
+            Nested = unshown ? null : [nested], Unshown = unshown ? [nested] : null,
         };
         return RvtDocument.FromInfo(info);
     }
