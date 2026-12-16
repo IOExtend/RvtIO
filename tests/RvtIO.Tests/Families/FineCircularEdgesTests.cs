@@ -14,20 +14,24 @@ public sealed class FineCircularEdgesTests
     private static int Faces(RvtDocument document) =>
         document.RawData.Elements.Sum(element => element.Geometry?.Faces.Count ?? 0);
 
-    // The faces of the file that each element draws, in however many pieces; a placed copy keeps the face handle in its mesh
-    // marker. Both reads give the elements in the order of the file.
-    private static IEnumerable<(int Element, uint Face)> SourceFaces(RvtDocument document) =>
-        document.RawData.Elements.SelectMany((element, index) => (element.Geometry?.Faces ?? [])
-            .Select(face => (index, face.SourceFace != 0 ? face.SourceFace : face.MeshMarker)));
+    // The faces of the file that each element draws, in however many pieces. A face is told by its element, the Geometry node that
+    // owns it and its handle: a placed copy keeps the handle of the face it copies (in its mesh marker), and appending it gives
+    // its faces a node of their own, so two nodes of one element can own faces with the same handle. Both reads give the elements
+    // in the order of the file.
+    private static IEnumerable<(int Element, int Node, uint Face)> SourceFaces(RvtDocument document) =>
+        document.RawData.Elements.SelectMany((element, index) => SourceFaces(element.Geometry, index));
 
-    // The corners of the faces that lie on a circular edge of their face.
-    private static int PointsOnCircles(RvtDocument document) =>
+    private static IEnumerable<(int Element, int Node, uint Face)> SourceFaces(RvtIO.Model.GeometryData? geometry, int element) =>
+        (geometry?.Faces ?? []).Select(face => (element, face.GeometryNode, face.SourceFace != 0 ? face.SourceFace : face.MeshMarker));
+
+    // The corners of the faces that lie on the supporting circle of a circular edge of their face (not only on its span).
+    private static int PointsOnSupportingCircles(RvtDocument document) =>
         document.RawData.Elements.SelectMany(element => element.Geometry?.Faces ?? [])
             .Where(face => face.MeshArcs is { Count: > 0 })
             .Sum(face => (face.OuterVertices ?? []).Concat((face.InnerVertices ?? []).SelectMany(ring => ring))
-                .Count(point => face.MeshArcs!.Any(arc => OnCircle(arc, point))));
+                .Count(point => face.MeshArcs!.Any(arc => OnSupportingCircle(arc, point))));
 
-    private static bool OnCircle(Arc arc, double[] point)
+    private static bool OnSupportingCircle(Arc arc, double[] point)
     {
         double[] d = [point[0] - arc.Centre[0], point[1] - arc.Centre[1], point[2] - arc.Centre[2]];
         double[] normal =
@@ -50,20 +54,42 @@ public sealed class FineCircularEdgesTests
         foreach (string path in FamilyFiles.All())
         {
             RvtDocument without = Open(path, false), with = Open(path, true);
-            // No file has fewer corners on its circles with the option, and no face of the file is lost. The pieces of its faces
-            // can still be fewer: a cylinder whose other circle keeps its stored points is cut at both samplings without the
-            // option (see the test below).
+            // No face of the file is lost. The pieces of its faces can still be fewer: a cylinder whose other circle keeps its
+            // stored points is cut at both samplings without the option (see the test below). Nor is a file known to have more
+            // corners on its circles with the option: it keeps the points the file stores, which are fewer than the low detail
+            // sampling takes for a circle stored in few segments (see the sparse test below). Only the corpus as a whole, which
+            // stores denser edges, is expected to grow.
             int lost = SourceFaces(without).Except(SourceFaces(with)).Count();
             Assert.True(lost == 0, $"{path}: {lost} faces are drawn only without the option");
-            int withOption = PointsOnCircles(with), withoutOption = PointsOnCircles(without);
-            Assert.True(withOption >= withoutOption, $"{path}: {withoutOption} points on circles became {withOption}");
-            finePoints += withOption;
-            plainPoints += withoutOption;
+            finePoints += PointsOnSupportingCircles(with);
+            plainPoints += PointsOnSupportingCircles(without);
             fineFaces += Faces(with);
             plainFaces += Faces(without);
         }
         Assert.True(finePoints > plainPoints);
         Assert.True(fineFaces > plainFaces);
+    }
+
+    // A face that a placed copy gives back is told from the face it copies: losing only the copy's face is seen.
+    [Fact]
+    public void TheLossOfOnlyTheFaceOfAPlacedCopyIsSeen()
+    {
+        // The faces 10 to 15 of a node, and a placed copy of the same faces, which appending gives a node of its own.
+        static RvtIO.Model.GeometryData WithCopy(params uint[] copied)
+        {
+            RvtIO.Model.GeoFace Face(uint handle) => new() { GeometryNode = 1, SourceFace = handle };
+            var geometry = new RvtIO.Model.GeometryData { Faces = Enumerable.Range(10, 6).Select(handle => Face((uint)handle)).ToList() };
+            ElementBuilder.AppendPlacedGeometry(geometry, new RvtIO.Model.GeometryData { Faces = copied.Select(Face).ToList() });
+            return geometry;
+        }
+
+        var whole = WithCopy(10, 11, 12, 13, 14, 15);
+        Assert.Empty(SourceFaces(whole, 0).Except(SourceFaces(WithCopy(10, 11, 12, 13, 14, 15), 0)));
+
+        var lost = Assert.Single(SourceFaces(whole, 0).Except(SourceFaces(WithCopy(10, 11, 13, 14, 15), 0)));
+        Assert.Equal((0, 2, 12u), lost);
+        // the face of the node it copies does not stand for it
+        Assert.Contains((0, 1, 12u), SourceFaces(WithCopy(10, 11, 13, 14, 15), 0));
     }
 
     private const int StoredSegments = 12, LowDetailSegments = 7;
@@ -96,7 +122,30 @@ public sealed class FineCircularEdgesTests
         static double Distance(double[] point) => Math.Sqrt(point[0] * point[0] + point[1] * point[1]);
     }
 
-    private static GRepData StackedCylinder(bool fine)
+    // The same cylinder stored in fewer segments than the low detail level takes for a half circle. With the option every authored
+    // sample stays: each cap keeps its stored points on the circle and each band is cut at them only, though the low detail
+    // sampling would put more points on the circle (so a file is not expected to gain corners on its circles, only to keep them).
+    [Fact]
+    public void ACircleStoredInFewSegmentsKeepsEveryAuthoredSample()
+    {
+        const int sparse = LowDetailSegments - 1;
+        GRepData with = StackedCylinder(fine: true, sparse);
+
+        foreach (uint band in new uint[] { 12, 13, 14, 15 })
+            Assert.Equal(sparse, with.Faces.Count(face => face.SourceFace == band));
+        foreach (uint cap in new uint[] { 10, 11 })
+        {
+            var points = Assert.Single(with.Faces, face => face.SourceFace == cap).Vertices!;
+            Assert.Equal(2 * sparse, points.Count);
+            for (int sample = 0; sample < 2 * sparse; sample++)
+            {
+                double angle = Math.PI * sample / sparse;
+                Assert.Contains(points, point => Math.Abs(point[0] - Math.Cos(angle)) < 1e-9 && Math.Abs(point[1] - Math.Sin(angle)) < 1e-9);
+            }
+        }
+    }
+
+    private static GRepData StackedCylinder(bool fine, int stored = StoredSegments)
     {
         var c = new GRepParserV2.Cur { RootTightBoundingBox = [-1, -1, 0, 1, 1, 2] };
         // the Geometry node 7, its faces 10..15 and their loops 101..106
@@ -155,12 +204,12 @@ public sealed class FineCircularEdgesTests
         Func<double, GRepParserV2.EdgeUV> OnCap(double z) => u => new() { UA = u, VA = z, UB = Math.Cos(u), VB = Math.Sin(u) };
         Func<double, GRepParserV2.EdgeUV> Between(double v) => u => new() { UA = u, VA = v, UB = u, VB = v };
         Func<double, GRepParserV2.EdgeUV> Seam(double uA, double uB) => v => new() { UA = uA, VA = v, UB = uB, VB = v };
-        Edge(201, 12, 10, (207, 103), (202, 101), OnCap(0), 0, Math.PI, StoredSegments);
-        Edge(202, 13, 10, (208, 104), (101, 201), OnCap(0), Math.PI, 2 * Math.PI, StoredSegments);
-        Edge(203, 14, 11, (210, 209), (102, 204), OnCap(2), Math.PI, 0, StoredSegments);
-        Edge(204, 15, 11, (209, 210), (203, 102), OnCap(2), 2 * Math.PI, Math.PI, StoredSegments);
-        Edge(205, 12, 14, (208, 207), (209, 105), Between(1), Math.PI, 0, StoredSegments);
-        Edge(206, 13, 15, (207, 208), (210, 106), Between(1), 2 * Math.PI, Math.PI, StoredSegments);
+        Edge(201, 12, 10, (207, 103), (202, 101), OnCap(0), 0, Math.PI, stored);
+        Edge(202, 13, 10, (208, 104), (101, 201), OnCap(0), Math.PI, 2 * Math.PI, stored);
+        Edge(203, 14, 11, (210, 209), (102, 204), OnCap(2), Math.PI, 0, stored);
+        Edge(204, 15, 11, (209, 210), (203, 102), OnCap(2), 2 * Math.PI, Math.PI, stored);
+        Edge(205, 12, 14, (208, 207), (209, 105), Between(1), Math.PI, 0, stored);
+        Edge(206, 13, 15, (207, 208), (210, 106), Between(1), 2 * Math.PI, Math.PI, stored);
         Edge(207, 12, 13, (205, 201), (104, 206), Seam(Math.PI, Math.PI), 0, 1, 1);
         Edge(208, 13, 12, (206, 202), (103, 205), Seam(2 * Math.PI, 0), 0, 1, 1);
         Edge(209, 14, 15, (203, 205), (106, 204), Seam(Math.PI, Math.PI), 1, 2, 1);
