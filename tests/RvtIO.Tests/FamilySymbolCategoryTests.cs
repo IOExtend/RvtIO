@@ -85,6 +85,32 @@ public class FamilySymbolCategoryTests
     }
 
     [Fact]
+    public void Document_DoesNotTreatACategorizedFamilyAndItsSymbolAsEachOthersType()
+    {
+        var family = new Element { Id = 1600, CategoryId = Doors, Category = "OST_Doors", Name = "Family name", References = [1500, 1700] };
+        var symbol = new Element { Id = 1500, Name = "Symbol name", References = [1700, 1600] };
+        var instance = new Element { Id = 1100, References = [1500] };
+        var state = State(symbolFamily: 1600, familyCategory: Doors, offset: 1000);
+        var native = new TfBlockDeserializer.NativeParams();
+        native.Fields["m_masterSymbolId"] = 1500;
+        state.NativeParams[1100] = native;
+        var info = Info(Material(1700, "Material name"), family, symbol, instance);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal("Family name", family.Name);
+        Assert.Equal("Symbol name", symbol.Name);
+        Assert.NotEqual(symbol.Id, family.TypeId);
+        Assert.NotEqual(family.Id, symbol.TypeId);
+        var document = RvtDocument.FromInfo(info);
+        Assert.NotEqual(symbol.Id, family.FamilyTypeId);
+        Assert.NotEqual(family.Id, symbol.FamilyTypeId);
+        Assert.Equal("Family name", document.GetElement(1600)!.Name);
+        Assert.Equal("Symbol name", document.GetElement(1500)!.Name);
+        Assert.Equal("Symbol name", document.GetElement(1100)!.Name);
+    }
+
+    [Fact]
     public void Document_KeepsAuthoredNamesWhenFamilyAndSymbolReferenceEachOther()
     {
         var family = new Element { Id = 600, Name = "Family name", References = [500, 700] };

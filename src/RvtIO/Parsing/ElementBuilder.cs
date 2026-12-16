@@ -1868,6 +1868,7 @@ internal static partial class ElementBuilder
         // the type id of the element where that names a type of its category and the guess is of another one, as the later fix of
         // the type parameters (EnrichTypeLevelBips) makes them follow it; otherwise the element has none.
         bool NoType(int id) => state?.StoresNoType((uint)id) == true;
+        bool Ownership(Element e, int id) => byId.TryGetValue(id, out var target) && e.IsFamilyOwnershipLink(target);
         int TypeOfGuess(Element e, int guess)
         {
             if (!NoType(guess)) return guess;
@@ -1911,7 +1912,7 @@ internal static partial class ElementBuilder
             seenRefs.Clear();
             foreach (var r in e.References)
             {
-                if (r <= 1000 || !seenRefs.Add(r)) continue;
+                if (r <= 1000 || !seenRefs.Add(r) || Ownership(e, r)) continue;
                 ref var votes = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(refCat, r, out bool exists);
                 if (!exists) votes.Category = c;
                 votes.Total++;
@@ -1928,7 +1929,7 @@ internal static partial class ElementBuilder
             {
                 // No category to disambiguate by - only trust a referenced known type.
                 foreach (var r in e.References!)
-                    if (r > 1000 && r != e.Id && seed.Contains(r)) { chosen = r; break; }
+                    if (r > 1000 && r != e.Id && seed.Contains(r) && !Ownership(e, r)) { chosen = r; break; }
             }
             else
             {
@@ -1939,7 +1940,7 @@ internal static partial class ElementBuilder
                     if (r <= 1000 || r == e.Id) continue;
                     // candidate's own category must be compatible (null or same) - excludes
                     // levels/phases.
-                    if (byId.TryGetValue(r, out var re) && re.CategoryId.HasValue && re.CategoryId != C) continue;
+                    if (byId.TryGetValue(r, out var re) && (e.IsFamilyOwnershipLink(re) || re.CategoryId.HasValue && re.CategoryId != C)) continue;
 
                     refCat.TryGetValue(r, out var votes);
                     int n = votes.Category == C ? votes.Count : otherCategories.GetValueOrDefault((r, C));
@@ -6985,9 +6986,9 @@ internal static partial class ElementBuilder
         if (state != null)
             foreach (var e in rvtInfo.Elements)
             {
-                if (e.CategoryId.HasValue
-                    || state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("1829:m_familyId", out int family) != true
-                    || StoredFamilyCategory(family, state) is not int stored) continue;
+                if (state.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("1829:m_familyId", out int family) != true) continue;
+                e.SymbolFamilyId = family;
+                if (e.CategoryId.HasValue || StoredFamilyCategory(family, state) is not int stored) continue;
                 e.CategoryId = stored;
                 if (BuiltInCategoryNames.Lookup.TryGetValue(stored, out var storedName)) e.Category = storedName;
                 SetCategoryParams(e, stored);
@@ -7216,7 +7217,7 @@ internal static partial class ElementBuilder
                 {
                     if (refId == e.Id) continue;
                     if (!elemByIdLookup.TryGetValue(refId, out var refElem)) continue;
-                    if (refElem.CategoryId == e.CategoryId)
+                    if (refElem.CategoryId == e.CategoryId && !e.IsFamilyOwnershipLink(refElem))
                     {
                         // Prefer the lowest-ID candidate (types are typically created before
                         // instances)

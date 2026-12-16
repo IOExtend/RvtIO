@@ -182,7 +182,7 @@ public class RvtDocument
                 {
                     if (refId <= 0 || refId == elem.Id) continue;
                     if (!_elemById.TryGetValue(refId, out var refElem)) continue;
-                    if (GuessCategory(refElem) != GuessCategory(elem)) continue;
+                    if (GuessCategory(refElem) != GuessCategory(elem) || elem.IsFamilyOwnershipLink(refElem)) continue;
 
                     // Known type element: best match
                     if (_typeElementIds.Contains(refId) || namedAsNoType.Contains(refId))

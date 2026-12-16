@@ -251,6 +251,9 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal int? SymbolFamilyId { get; set; }
 
+        // A family and its symbol can share a category without either being the other's type.
+        internal bool IsFamilyOwnershipLink(Element other) => SymbolFamilyId == other.Id || other.SymbolFamilyId == Id;
+
         /// <summary>Family.m_bIsHostBased as stored (wall/ceiling/floor/roof-hosted family templates).</summary>
         [JsonIgnore]
         internal bool? FamilyIsHostBased { get; set; }
