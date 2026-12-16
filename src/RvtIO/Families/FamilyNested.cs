@@ -429,7 +429,22 @@ internal static class FamilyNested
         }).ToList();
         // The corners alone do not tell the face of a cut from a round one: a face on a round surface is a patch of a surface
         // that the faces built of it lie on.
-        var built = Faces(solution, placement).ToLookup(face => face.Key, face => face.Face);
+        IEnumerable<double[]> Samples(FamilyFaceKey key, GeoFace facet)
+        {
+            var ring = facet.OuterVertices!;
+            foreach (var point in ring) yield return point;
+            // Arcs already have interior samples. On a straight profile sample the generators, not the chords of the rims.
+            if (key.Kind != FamilyFaceKind.Side || revolution.Arcs?[key.Loop][key.Segment] != null) yield break;
+            var axis = placement.Basis[revolution.Axis];
+            for (int i = 0; i < ring.Count; i++)
+            {
+                var (a, b) = (ring[i], ring[(i + 1) % ring.Count]);
+                if (Math.Abs(Enumerable.Range(0, 3).Sum(j => (b[j] - a[j]) * axis[j])) > SavedTolerance)
+                    yield return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+            }
+        }
+        var built = Faces(solution, placement).SelectMany(face => Samples(face.Key, face.Face), (face, point) => (face.Key, point))
+            .ToLookup(sample => sample.Key, sample => sample.point);
         var representatives = new Dictionary<FamilyFaceKey, GeoFace>();
         bool Patch(FamilyFaceKey key, GeoFace face, bool flat)
         {
@@ -439,7 +454,7 @@ internal static class FamilyNested
             var surface = original.Surface;
             // A dome can share the entire rim of a disc without lying in its plane.
             if (flat) return surface == null && !original.CurvedSurface;
-            return surface != null && built[key].SelectMany(facet => facet.OuterVertices!).All(point =>
+            return surface != null && built[key].All(point =>
                 surface.TryLocate(point, out var nearest, out _, out _, out _)
                 && Enumerable.Range(0, 3).All(i => Math.Abs(nearest[i] - point[i]) <= SavedTolerance));
         }

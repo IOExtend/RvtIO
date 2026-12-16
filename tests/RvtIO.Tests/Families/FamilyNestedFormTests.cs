@@ -104,6 +104,18 @@ public class FamilyNestedFormTests
         Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Code);
     }
 
+    [Fact]
+    public void ABarrelThatMeetsBothRimsOfACylinderIsNotItsSide()
+    {
+        var document = Resized(2, Identity);
+        double[] centre = [Origin[0], Origin[1], Origin[2] + 1];
+        var sphere = ExactSurface.RevolvedCircle(centre, Identity[0], Identity[1], Identity[2], 0, 0, Math.Sqrt(5));
+        foreach (var face in document.GetElement(Instance)!.Geometry!.Faces.Where(face => face.Surface != null))
+            face.Surface = sphere;
+
+        Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Code);
+    }
+
     // A cylinder cut by a plane along its axis has its flat face on corners of the cylinder: the corners alone do not tell it
     // from the whole one.
     [Fact]
