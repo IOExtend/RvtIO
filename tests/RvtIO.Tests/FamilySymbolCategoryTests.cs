@@ -111,6 +111,33 @@ public class FamilySymbolCategoryTests
     }
 
     [Fact]
+    public void Document_DoesNotTreatASiblingSymbolAsAnOccurrenceType()
+    {
+        var oak = new Element { Id = 1500, Name = "Oak", References = [1700, 1600, 1400] };
+        var birch = new Element { Id = 1400, Name = "Birch", References = [1700, 1600] };
+        var family = new Element { Id = 1600, References = [1500, 1400] };
+        var instance = new Element { Id = 1100, References = [1500] };
+        var state = State(symbolFamily: 1600, familyCategory: Doors, offset: 1000);
+        state.NativeParams[1400] = new TfBlockDeserializer.NativeParams();
+        state.NativeParams[1400].Fields["1829:m_familyId"] = 1600;
+        state.NativeParams[1100] = new TfBlockDeserializer.NativeParams();
+        state.NativeParams[1100].Fields["m_masterSymbolId"] = 1500;
+        state.ElementNameTable[1500] = "Oak";
+        state.ElementNameTable[1400] = "Birch";
+        var info = Info(oak, birch, family, instance, Material(1700, "Material name"));
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.True(oak.TypeId <= 0);
+        Assert.Equal("Oak", oak.Name);
+        var document = RvtDocument.FromInfo(info);
+        Assert.True(document.GetElement(1500)!.FamilyTypeId <= 0);
+        Assert.Equal("Oak", document.GetElement(1500)!.Name);
+        Assert.Equal("Birch", document.GetElement(1400)!.Name);
+        Assert.Equal("Oak", document.GetElement(1100)!.Name);
+    }
+
+    [Fact]
     public void Document_KeepsAuthoredNamesWhenFamilyAndSymbolReferenceEachOther()
     {
         var family = new Element { Id = 600, Name = "Family name", References = [500, 700] };

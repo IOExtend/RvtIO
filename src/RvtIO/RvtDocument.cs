@@ -172,7 +172,7 @@ public class RvtDocument
             // An element whose earlier guess named a graphic style or a category element has no type and gets no other guess;
             // nor does a graphic style or a category element itself, which the file stores without one.
             if (elem.FamilyTypeId <= 0 && elem.TypeGuessOnNoType == 0 && elem.NativeRecordClass is not (2050 or 632)
-                && elem.References != null && elem.References.Count > 0)
+                && !elem.SymbolFamilyId.HasValue && elem.References != null && elem.References.Count > 0)
             {
                 // Look for a referenced element with same category that:
                 // a) is already known as a type (in _typeElementIds), OR

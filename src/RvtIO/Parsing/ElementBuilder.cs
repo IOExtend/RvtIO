@@ -1882,7 +1882,7 @@ internal static partial class ElementBuilder
         // (e.g. 277), below the >1000 cutoff of the voting heuristic underneath.
         foreach (var e in CollectionsMarshal.AsSpan(info.Elements))
         {
-            if (e.CategoryId != -2000261 || e.References is not { Count: > 0 }) continue;
+            if (e.CategoryId != -2000261 || e.SymbolFamilyId.HasValue || e.References is not { Count: > 0 }) continue;
             int t = e.References[0];
             if (t <= 0 || TypeParamOf(e) > 0) continue;
             t = TypeOfGuess(e, t);
@@ -1906,7 +1906,8 @@ internal static partial class ElementBuilder
             int t = TypeParamOf(e);
             if (t > 0) seed.Add(t);
             if (e.TypeGuessOnNoType > 1000) seed.Add(e.TypeGuessOnNoType);
-            if (e.References is not { Count: > 0 }) continue;
+            // Symbol definitions reference other symbols without being occurrences of them.
+            if (e.SymbolFamilyId.HasValue || e.References is not { Count: > 0 }) continue;
             if (t <= 0 && e.TypeGuessOnNoType == 0 && !NoType(e.Id)) unresolved.Add(e); // a style or a category element has no type
             if (e.CategoryId is not int c) continue;
             seenRefs.Clear();
@@ -7211,7 +7212,7 @@ internal static partial class ElementBuilder
                 { resolved = v; break; }
             }
             // Room separation lines reference other boundaries, but have no Revit type.
-            if (resolved == null && e.References != null && e.CategoryId.HasValue
+            if (resolved == null && !e.SymbolFamilyId.HasValue && e.References != null && e.CategoryId.HasValue
                 && e.CategoryId != (int)BuiltIns.BuiltInCategory.OST_RoomSeparationLines)
             {
                 foreach (var refId in e.References)
