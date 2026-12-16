@@ -901,8 +901,17 @@ public static class ElementMeshes
             .Concat(model.Sweeps.Select(sweep => sweep.VisibilityParameterId))
             .Concat(model.Placements.Select(placement => placement.VisibilityParameterId)).OfType<long>())
             if (!values.ContainsKey(visibility)) return Missing(visibility);
+        // A void shows nothing of its own: its geometry is required only while a combination that cuts with it is shown.
+        var visible = model.Extrusions.Select(extrusion => (extrusion.ElementId, extrusion.VisibilityParameterId))
+            .Concat(model.Revolutions.Select(revolution => (revolution.ElementId, revolution.VisibilityParameterId)))
+            .Concat(model.Sweeps.Select(sweep => (sweep.ElementId, sweep.VisibilityParameterId)))
+            .Where(form => IsShown(form.VisibilityParameterId, values)).Select(form => form.ElementId).ToHashSet();
+        var cutters = model.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
+        var required = model.Combinations.Where(combination => combination.Members.All(visible.Contains))
+            .SelectMany(combination => combination.Voids).ToHashSet();
+        bool Shown(int id, long? visibility) => IsShown(visibility, values) && (!cutters.Contains(id) || required.Contains(id));
         var revolutions = new List<FamilyRevolution>();
-        foreach (var revolution in model.Revolutions.Where(revolution => IsShown(revolution.VisibilityParameterId, values)))
+        foreach (var revolution in model.Revolutions.Where(revolution => Shown(revolution.ElementId, revolution.VisibilityParameterId)))
         {
             var (turned, untaken) = revolution.TurnedBy(values);
             if (turned == null) return (null, untaken);
@@ -910,9 +919,9 @@ public static class ElementMeshes
         }
         var shown = model with
         {
-            Extrusions = [.. model.Extrusions.Where(extrusion => IsShown(extrusion.VisibilityParameterId, values))],
+            Extrusions = [.. model.Extrusions.Where(extrusion => Shown(extrusion.ElementId, extrusion.VisibilityParameterId))],
             Revolutions = revolutions,
-            Sweeps = [.. model.Sweeps.Where(sweep => IsShown(sweep.VisibilityParameterId, values))],
+            Sweeps = [.. model.Sweeps.Where(sweep => Shown(sweep.ElementId, sweep.VisibilityParameterId))],
         };
         foreach (long finish in shown.Extrusions.Select(extrusion => extrusion.MaterialParameterId)
             .Concat(shown.Revolutions.Select(revolution => revolution.MaterialParameterId))

@@ -22,13 +22,25 @@
   // A placed instance: its visibility parameter, and the count of the array it is a member of (data written before there were
   // arrays has none). A count the file does not store the members for is refused in C#.
   // The forms of a model that a type shows: those it does not hide, each revolution turned to the angles it gives.
-  const shownOf = (model, values) => ({
-    ...model,
-    extrusions: model.extrusions.filter((extrusion) => isShown(extrusion.visibility, values)),
-    revolutions: model.revolutions.filter((revolution) => isShown(revolution.visibility, values))
-      .map((revolution) => turnedBy(revolution, values)),
-    sweeps: model.sweeps.filter((sweep) => isShown(sweep.visibility, values)),
-  });
+  // A void shows nothing of its own: its geometry is required only while a combination that cuts with it is shown.
+  const shownOf = (model, values) => {
+    const visible = new Set();
+    for (const form of [...model.extrusions, ...model.revolutions, ...model.sweeps])
+      if (isShown(form.visibility, values)) visible.add(form.id);
+    const combinations = model.combinations ?? [];
+    const cutters = new Set(combinations.flatMap((combination) => combination.voids ?? []));
+    const required = new Set();
+    for (const combination of combinations)
+      if (combination.members.every((member) => visible.has(member)))
+        for (const part of combination.voids ?? []) required.add(part);
+    const shown = (form) => visible.has(form.id) && (!cutters.has(form.id) || required.has(form.id));
+    return {
+      ...model,
+      extrusions: model.extrusions.filter(shown),
+      revolutions: model.revolutions.filter(shown).map((revolution) => turnedBy(revolution, values)),
+      sweeps: model.sweeps.filter(shown),
+    };
+  };
   const placementShown = (placement, values) => isShown(placement.visibility, values)
     && (placement.array === undefined || values.get(placement.array.count) > placement.array.index);
 

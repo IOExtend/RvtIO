@@ -1098,6 +1098,65 @@ public class FamilyTypeProgramTests
         Assert.True(Triangles(true) > Triangles(false), $"{Triangles(true)} against {Triangles(false)}");
     }
 
+    // A void cut from a plate is required only while a combination that cuts with it is shown.
+    [SkippableFact]
+    public void AHiddenCutDoesNotRequireItsUnconstrainedVoidAsInCSharp()
+    {
+        const int Plate = 50, Void = 52;
+        FamilyVariable[] variables =
+        [
+            new(-2, true), new(2, true), new(-2, true), new(2, true), new(0, true), new(2, false),
+            new(-1, false), new(1, false), new(-1, false), new(1, false), new(0.5, false), new(1.5, false),
+        ];
+        var plate = Box(Plate, 0, 1, 2, 3, 4, 5) with { VisibilityParameterId = Visible };
+        var cutter = Box(Void, 6, 7, 8, 9, 10, 11);
+        var model = new FamilyModel(variables, [new([new(5, 1)], Height, 1, 0, 70)], [plate, cutter])
+        {
+            Combinations = [new(60, [Plate, Void]) { Voids = [Void] }],
+        };
+        var prepared = Prepared(model) with { Elements = [60] };
+
+        var codes = AssertSame(prepared, [(Visible, 1), (Height, 2)], [(Visible, 0), (Height, 2)], [(Visible, 0), (Height, 4)]);
+
+        Assert.Equal(["underdetermined", "", ""], codes);
+        Assert.Equal("52", ElementMeshes.ComputeShape(prepared, null,
+            new Dictionary<long, double> { [Visible] = 1, [Height] = 2 }, MaterialOf, 0).Refusal!.Detail);
+        Assert.Empty(Assert.Single(ElementMeshes.ComputeShape(prepared, null,
+            new Dictionary<long, double> { [Visible] = 0, [Height] = 4 }, MaterialOf, 0).Elements!).Meshes);
+    }
+
+    // A void shared by two combinations stays required while one of them is shown, and cuts only that one.
+    [SkippableFact]
+    public void ASharedVoidIsKeptWhileOneOfItsCombinationsIsShownAsInCSharp()
+    {
+        const long First = 201, Second = 202;
+        FamilyVariable[] variables =
+        [
+            new(0, true), new(4, true), new(0, true), new(4, true), new(0, true), new(1, true),
+            new(6, true), new(10, true), new(2, true), new(8, true), new(1, true), new(3, true), new(0.5, true), new(1.5, true),
+        ];
+        var model = new FamilyModel(variables, [],
+        [
+            Box(50, 0, 1, 2, 3, 4, 5) with { VisibilityParameterId = First },
+            Box(51, 6, 7, 2, 3, 4, 5) with { VisibilityParameterId = Second },
+            Box(52, 8, 9, 10, 11, 12, 13),
+        ])
+        {
+            Combinations = [new(60, [50, 52]) { Voids = [52] }, new(61, [51, 52]) { Voids = [52] }],
+        };
+        var prepared = Cut(model, _ => 7) with { Elements = [60, 61] };
+
+        var codes = AssertSame(prepared, [(First, 1), (Second, 0)], [(First, 0), (Second, 1)], [(First, 0), (Second, 0)]);
+
+        Assert.Equal(["", "", ""], codes);
+        Dictionary<int, int> Counts(long first, long second) => ElementMeshes.ComputeShape(prepared, null,
+            new Dictionary<long, double> { [First] = first, [Second] = second }, MaterialOf, 0).Elements!
+            .ToDictionary(element => element.ElementId, element => element.Meshes.Count);
+        Assert.Equal(new Dictionary<int, int> { [60] = 1, [61] = 0 }, Counts(1, 0));
+        Assert.Equal(new Dictionary<int, int> { [60] = 0, [61] = 1 }, Counts(0, 1));
+        Assert.Equal(new Dictionary<int, int> { [60] = 0, [61] = 0 }, Counts(0, 0));
+    }
+
     // A thin round hole that touches a side from inside is not closed as cut, and is refused; a wide one is computed.
     [SkippableFact]
     public void AHoleThatTouchesASideIsComputedOrRefusedAsInCSharp()
