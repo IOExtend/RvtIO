@@ -1189,6 +1189,26 @@ public class FamilyTypeProgramTests
         Assert.Empty(Assert.Single(ElementMeshes.ComputeFamilyType(shownSaved, 1, smooth: true).Elements!).Meshes);
     }
 
+    [SkippableFact]
+    public void AStoredCutKeepsItsPaintedFloorOnlyAtTheSavedSizeAsInCSharp()
+    {
+        var records = FamilyCombinationTests.CutRecords(constrainedVoid: true, savedHidden: true) with { HasPaint = true };
+        var document = FamilyCombinationTests.CutDocument(records, FamilyCombinationTests.CutTypes(0, (2, 1), (3, 1)),
+            savedHidden: true, floorPaint: 401);
+        var shown = ElementMeshes.ComputeFamilyType(document, 1, smooth: true);
+        var resized = ElementMeshes.ComputeFamilyType(document, 2, smooth: true);
+        var meshes = Assert.Single(shown.Elements!).Meshes;
+        Assert.Equal(22, Assert.Single(meshes, mesh => mesh.MaterialId == 0).Indices.Length / 3);
+        var floor = Assert.Single(meshes, mesh => mesh.MaterialId == 401);
+        Assert.Equal(2, floor.Indices.Length / 3);
+        Assert.All(floor.Positions.Chunk(3), point => Assert.Equal(1, point[2]));
+        Assert.Equal("saved-state-mismatch", resized.Refusal?.Code);
+
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [1, 2], Scale);
+        Assert.Contains(401, program.MaterialIds);
+        Assert.Equal(1, Compare([shown, resized], Run(program.Data!), "synthetic", document.RawData.Family!.Prepared!));
+    }
+
     // The page is given the shape the file stores only where a type may need it: one shaped as saved that the model refuses, or
     // that shows what the saved type does not.
     [Fact]

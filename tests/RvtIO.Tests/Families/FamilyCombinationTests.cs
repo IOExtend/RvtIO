@@ -764,7 +764,7 @@ public class FamilyCombinationTests
         return records with { UsedParameters = new HashSet<long> { WidthParameter, HeightParameter } };
     }
 
-    internal static RvtDocument CutDocument(FamilyRecords records, RvtFamilyTypes types, bool savedHidden)
+    internal static RvtDocument CutDocument(FamilyRecords records, RvtFamilyTypes types, bool savedHidden, int? floorPaint = null)
     {
         var model = FamilyModelBuilder.Build(records).Model!;
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
@@ -781,6 +781,11 @@ public class FamilyCombinationTests
         }
         List<GeoFace> Member(int form) => FamilyCombine.Shape(model, form, positions, 0);
         var joined = FamilyCombine.Join([Member(Extrusion)], [Member(CutVoid)], _ => 0)!;
+        if (floorPaint is int paint)
+        {
+            info.Elements.Add(new Element { Id = paint, UniqueId = "paint", CategoryId = -2000700 });
+            joined.Single(face => face.OuterVertices!.All(point => point[2] == 1)).RenderStyleId = paint;
+        }
         var combinationGeometry = new GeometryData();
         combinationGeometry.Faces.AddRange(joined);
         info.Elements.Add(new Element { Id = Combination, UniqueId = "combination", Geometry = combinationGeometry });

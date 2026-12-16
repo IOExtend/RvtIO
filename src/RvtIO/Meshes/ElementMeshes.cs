@@ -796,6 +796,15 @@ public static class ElementMeshes
             face => MaterialOf(document, Finished(face, null)));
         if (cut == null) return No(mismatch!.Code, mismatch.Detail);
         model = cut;
+        // Join takes every cut face's material from a solid. Without a paint-to-face map we can verify this only
+        // where the solids and the stored cut all have one material. Otherwise keep the stored faces at the saved size.
+        if (records.HasPaint)
+            foreach (var combination in model.Combinations.Where(item => item.Voids.Count > 0))
+            {
+                var solids = combination.Members.Except(combination.Voids).SelectMany(id => storedFaces[id]);
+                if (solids.Concat(storedFaces[combination.ElementId]).Select(face => MaterialOf(document, face)).Distinct().Skip(1).Any())
+                    return No("saved-state-mismatch", $"element {combination.ElementId}");
+            }
         IReadOnlyList<RvtFamilyRefusal?> texts = model.HeldPlanes.Count == 0 ? [] : MovedTexts(model, types);
         if (model.FaceMaterialParameters.Count > 0)
             texts = [.. types.Types.Select((type, index) => texts.ElementAtOrDefault(index) ?? FaceMaterial(ValuesOf(type)))];
