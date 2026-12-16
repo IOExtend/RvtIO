@@ -111,6 +111,61 @@
     return used;
   };
 
+  // Maximise the smallest radius by simplex until it is positive. Each radius is the minimum plus a
+  // nonnegative slack (keys after the model variables). Initially the smallest has zero slack.
+  const fitRadii = (radii, positions) => {
+    const count = positions.length;
+    const minimum = radii.reduce((a, b) => b.right < a.right ? b : a);
+    addTo(minimum, count, fractionOf(1));
+    const basis = new Map();
+    for (const row of radii) {
+      if (row === minimum) continue;
+      subtract(row, minimum, fractionOf(1));
+      basis.set(count + basis.size + 1, row);
+    }
+    while (minimum.right <= TOLERANCE) {
+      // Free coordinates can move either way. Break ties by variable index (Bland's rule).
+      let enter = Infinity;
+      for (const [key, value] of minimum.coefficients) {
+        if (key < count || numberOf(value) < 0) enter = Math.min(enter, key);
+      }
+      if (enter === Infinity) return;
+      const gain = -numberOf(minimum.coefficients.get(enter));
+      let leave = -1, limit = Infinity;
+      for (const [key, row] of basis) {
+        const term = row.coefficients.get(enter);
+        if (key < count || term === undefined || numberOf(term) * gain <= 0) continue;
+        const step = Math.max(0, row.right) / Math.abs(numberOf(term));
+        if (step < limit || (step === limit && key < leave)) {
+          leave = key;
+          limit = step;
+        }
+      }
+      if (leave < 0) {
+        const step = (1 - minimum.right) / gain;
+        if (enter < count) positions[enter] += step;
+        for (const row of basis.values()) {
+          const term = row.coefficients.get(enter);
+          if (term !== undefined) row.right -= numberOf(term) * step;
+        }
+        break;
+      }
+      const pivot = basis.get(leave);
+      basis.delete(leave);
+      addTo(pivot, leave, fractionOf(1));
+      const divisor = pivot.coefficients.get(enter);
+      for (const [key, value] of pivot.coefficients) pivot.coefficients.set(key, divide(value, divisor));
+      pivot.right /= numberOf(divisor);
+      for (const row of [...basis.values(), minimum]) {
+        const factor = row.coefficients.get(enter);
+        if (factor !== undefined) subtract(row, pivot, factor);
+      }
+      pivot.coefficients.delete(enter);
+      basis.set(enter, pivot);
+    }
+    for (const [key, row] of basis) if (key < count) positions[key] += row.right;
+  };
+
   const solve = (model, values) => {
     const targets = [];
     for (const equation of model.equations) {
@@ -285,27 +340,14 @@
     if (undetermined.length > 0) return refusalOfIds('underdetermined', undetermined);
 
     const positions = model.stored.slice();
-    // Intersect the bounds on each free coordinate t from held radii of the form constant + slope*t.
-    const bounds = new Map();
-    for (const [, , , , radius, angle] of arcEnds) {
-      if (angle === null || determined(radius)) continue;
-      let free = radius, constant = 0, slope = 1;
-      const row = pivots.get(radius);
-      if (row !== undefined) {
-        if (row.coefficients.size !== 2) continue; // Check the resulting witness below for multi-variable radii.
-        const [key, value] = [...row.coefficients].find(([key]) => key !== radius);
-        free = key;
-        constant = row.right;
-        slope = -numberOf(value);
-      }
-      const limit = (TOLERANCE - constant) / slope;
-      const [low, high] = bounds.get(free) ?? [-Infinity, Infinity];
-      bounds.set(free, slope > 0 ? [Math.max(low, limit), high] : [low, Math.min(high, limit)]);
+    const radii = [];
+    for (const radius of new Set(arcEnds.filter((end) => end[5] !== null).map((end) => end[4]))) {
+      if (determined(radius)) continue;
+      const row = reduce({ coefficients: new Map([[radius, fractionOf(-1)]]), right: 0 });
+      for (const [key, value] of row.coefficients) row.right -= numberOf(value) * positions[key];
+      radii.push(row);
     }
-    for (const [free, [low, high]] of bounds) {
-      if (!(low < high) || (positions[free] > low && positions[free] < high)) continue;
-      positions[free] = low === -Infinity ? high - 1 : high === Infinity ? low + 1 : low / 2 + high / 2;
-    }
+    if (radii.some((row) => row.right <= TOLERANCE)) fitRadii(radii, positions);
     for (const [pivot, row] of pivots) {
       let sum = 0;
       for (const [variable, value] of row.coefficients) if (variable !== pivot) sum += numberOf(value) * positions[variable];

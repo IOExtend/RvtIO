@@ -199,28 +199,18 @@ internal static class FamilySolver
         if (undetermined.Count > 0) return Refused("underdetermined", undetermined);
 
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        // Intersect the bounds on each free coordinate t from held radii of the form constant + slope*t.
-        var bounds = new Dictionary<int, (double Low, double High)>();
-        foreach (var end in model.ArcEnds)
+        var radii = new List<Row>();
+        foreach (int radius in model.ArcEnds.Where(end => end.Angle != null).Select(end => end.Radius).Distinct())
         {
-            if (end.Angle == null || Determined(end.Radius)) continue;
-            int free = end.Radius;
-            double constant = 0, slope = 1;
-            if (pivots.TryGetValue(end.Radius, out var row))
-            {
-                if (row.Coefficients.Count != 2) continue; // Check the resulting witness below for multi-variable radii.
-                var term = row.Coefficients.First(term => term.Key != end.Radius);
-                (free, constant, slope) = (term.Key, row.Right, -term.Value.Value);
-            }
-            double limit = (Tolerance - constant) / slope;
-            var (low, high) = bounds.GetValueOrDefault(free, (double.NegativeInfinity, double.PositiveInfinity));
-            bounds[free] = slope > 0 ? (Math.Max(low, limit), high) : (low, Math.Min(high, limit));
+            if (Determined(radius)) continue;
+            // Express the radius in changes from the stored free coordinates.
+            var row = new Row();
+            row.Add(radius, new Fraction(-1));
+            Reduce(row);
+            foreach (var (key, value) in row.Coefficients) row.Right -= value.Value * positions[key];
+            radii.Add(row);
         }
-        foreach (var (free, (low, high)) in bounds)
-        {
-            if (!(low < high) || positions[free] > low && positions[free] < high) continue;
-            positions[free] = double.IsNegativeInfinity(low) ? high - 1 : double.IsPositiveInfinity(high) ? low + 1 : low / 2 + high / 2;
-        }
+        if (radii.Any(row => row.Right <= Tolerance)) FitRadii(radii, positions);
         foreach (var (pivot, row) in pivots)
             positions[pivot] = row.Right - row.Coefficients.Where(term => term.Key != pivot)
                 .Sum(term => term.Value.Value * positions[term.Key]);
@@ -241,6 +231,56 @@ internal static class FamilySolver
                 !(Math.Abs(positions[variable] - model.Variables[variable].Stored) <= Tolerance))) is { } moved)
             return Refused("unverified-anchor", [moved.ElementId]);
         return new(positions, null);
+    }
+
+    // Maximise the smallest radius by simplex until it is positive. Each radius is the minimum plus a
+    // nonnegative slack (keys after the model variables). Initially the smallest has zero slack.
+    private static void FitRadii(List<Row> radii, double[] positions)
+    {
+        int count = positions.Length;
+        var minimum = radii.MinBy(row => row.Right)!;
+        minimum.Add(count, new Fraction(1));
+        var basis = new Dictionary<int, Row>();
+        foreach (var row in radii.Where(row => row != minimum))
+        {
+            row.Subtract(minimum, new Fraction(1));
+            basis.Add(count + basis.Count + 1, row);
+        }
+        while (minimum.Right <= Tolerance)
+        {
+            // Free coordinates can move either way. Break ties by variable index (Bland's rule).
+            int enter = minimum.Coefficients.Where(t => t.Key < count || t.Value.Value < 0)
+                .Select(t => t.Key).DefaultIfEmpty(-1).Min();
+            if (enter < 0) return;
+            double gain = -minimum.Coefficients[enter].Value;
+            int leave = -1;
+            double limit = double.PositiveInfinity;
+            foreach (var (key, row) in basis)
+            {
+                if (key < count || !row.Coefficients.TryGetValue(enter, out var term) || term.Value * gain <= 0) continue;
+                double step = Math.Max(0, row.Right) / Math.Abs(term.Value);
+                if (step < limit || step == limit && key < leave) (leave, limit) = (key, step);
+            }
+            if (leave < 0)
+            {
+                // No slack limits this direction. Choose a finite step and substitute it in the basic coordinates.
+                double step = (1 - minimum.Right) / gain;
+                if (enter < count) positions[enter] += step;
+                foreach (var row in basis.Values)
+                    if (row.Coefficients.TryGetValue(enter, out var term)) row.Right -= term.Value * step;
+                break;
+            }
+            var pivot = basis[leave];
+            basis.Remove(leave);
+            pivot.Add(leave, new Fraction(1));
+            pivot.Divide(pivot.Coefficients[enter]);
+            foreach (var row in basis.Values.Append(minimum))
+                if (row.Coefficients.TryGetValue(enter, out var factor)) row.Subtract(pivot, factor);
+            pivot.Coefficients.Remove(enter);
+            basis.Add(enter, pivot);
+        }
+        foreach (var (key, row) in basis)
+            if (key < count) positions[key] += row.Right;
     }
 
     private static bool OnCircle(FamilyArcEnd end, double[] positions)

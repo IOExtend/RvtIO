@@ -265,6 +265,43 @@ public class FamilyTypeProgramTests
     }
 
     [SkippableFact]
+    public void ThreeReferenceRadiiShareTheTotalInEitherOrder()
+    {
+        foreach (int[] ids in new int[][] { [166, 167, 168], [168, 167, 166] })
+        {
+            var chain = SyntheticArcs.Disc();
+            double x = 0;
+            for (int i = 0; i < ids.Length; i++)
+            {
+                int id = ids[i];
+                double radius = (i + 1) * 0.25;
+                chain = chain with
+                {
+                    Lines = [.. chain.Lines, SyntheticArcs.Arc(id, 160, [x, 0, 0], radius, 0, Math.PI / 2)],
+                    Constraints = [.. chain.Constraints, new(160, "VarSketchArcEndAngleConstrObj")],
+                    ArcEndAngles = [.. chain.ArcEndAngles!, new(160, id, 0)],
+                    AngularDimensions = [.. chain.AngularDimensions ?? [],
+                        new(180 + i, [new(id, 0, 0), new(id, 0, 1)], -1, Math.PI / 2, 12, 1, false)],
+                    Dimensions = [.. chain.Dimensions,
+                        SyntheticFamily.Alignment(190 + i, 0, i == 0 ? (1, 0, -1) : (ids[i - 1], 0, 0), (id, 1, -1)),
+                        SyntheticFamily.Alignment(200 + i, 1, (4, 0, -1), (id, 1, -1))],
+                };
+                x += radius;
+            }
+            var model = Model(chain.Add(SyntheticFamily.Linear(210, 0, 8, [(1, 0, -1), (ids[2], 0, 0)], [0], [Width], [x])));
+            var codes = AssertSame(Prepared(model), [(Height, 2), (Diameter, 2), (Width, 1.125)],
+                [(Height, 2), (Diameter, 2), (Width, 0)]);
+            Assert.Equal(["", "inconsistent"], codes);
+            var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Height] = 2, [Diameter] = 2, [Width] = 1.125 });
+            var radii = model.ArcEnds.Where(end => ids.Contains(end.SourceElementId)).Select(end => end.Radius).Distinct()
+                .Select(index => solution.Positions![index]).ToArray();
+            Assert.Equal(3, radii.Length);
+            Assert.All(radii, radius => Assert.True(radius > 0));
+            Assert.Equal(1.125, radii.Sum(), 1e-12);
+        }
+    }
+
+    [SkippableFact]
     public void CoupledReferenceRadiiMustBothBePositiveOnThePageAndInCSharp()
     {
         // The held ends point outwards from centres one foot apart, so their distance is 1 + r1 + r2.
