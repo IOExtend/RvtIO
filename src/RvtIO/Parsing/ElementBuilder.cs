@@ -4076,7 +4076,7 @@ internal static partial class ElementBuilder
                     else if (field.Key.StartsWith(explicitHostPrefix, StringComparison.Ordinal)) (explicitHosts ??= new()).Add(field);
                 }
             }
-            nativeFieldRows.Sort();
+            IntegerSort.Sort(nativeFieldRows);
             foreach (int ordinal in nativeFieldRows)
             {
                 string key = TfBlockDeserializer.ListFactFieldKeys[ordinal];
@@ -4846,7 +4846,7 @@ internal static partial class ElementBuilder
             if (state != null && state.LevelElevCandidates.TryGetValue((uint)e.Id, out double mc)) cand = mc;
             else if (wallVotes.TryGetValue(e.Id, out var vs) && vs.Count > 0)
             {
-                vs.Sort();
+                IntegerSort.Sort(vs);
                 cand = vs[vs.Count / 2];
             }
             if (cand is double cv)

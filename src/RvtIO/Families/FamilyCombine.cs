@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Geometry.Meshing;
 using RvtIO.Model;
 
@@ -85,7 +86,7 @@ internal static class FamilyCombine
         {
             var found = new List<int>();
             if (_branches.Count > 0) Visit(0);
-            found.Sort();
+            IntegerSort.Sort(found);
             return found;
 
             void Visit(int branch)

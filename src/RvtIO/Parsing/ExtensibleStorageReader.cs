@@ -1,6 +1,7 @@
 using System.Globalization;
 using ICSharpCode.SharpZipLib.Checksum;
 using OpenMcdf;
+using RvtIO.Internal;
 using RvtIO.Model;
 
 namespace RvtIO.Parsing;
@@ -97,9 +98,13 @@ internal static class ExtensibleStorageReader
         if (recovered.Count == 0) return recovered;
 
         // The framing index has already dropped any copies resolved by the increment table.
-        foreach (var group in parts.SelectMany(part => part.Items)
-            .Where(item => item.Channel == 102 && recovered.ContainsKey(item.Owner)).GroupBy(item => item.Owner))
-            if (group.Count() != 1) recovered.Remove(group.Key);
+        var copies = new FastMap<ulong, int>(recovered.Count);
+        foreach (var part in parts)
+            foreach (var item in part.Items)
+                if (item.Channel == 102 && recovered.ContainsKey(item.Owner))
+                    copies.GetValueRefOrAddDefault(item.Owner, out _)++;
+        foreach (var (owner, count) in copies)
+            if (count != 1) recovered.Remove(owner);
         return recovered;
     }
 

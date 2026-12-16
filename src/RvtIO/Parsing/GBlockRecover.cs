@@ -1,3 +1,5 @@
+using RvtIO.Internal;
+
 namespace RvtIO.Parsing;
 
 /// <summary>
@@ -332,7 +334,7 @@ internal static class GBlockRecover
             reason = (recordGrammar ? "r-" : "b-") + (survivors.Count == 0 ? "no-survivors" : "too-many-survivors");
             return null;
         }
-        survivors.Sort();
+        IntegerSort.Sort(survivors);
 
         var unique = new List<long>();
         var seen = new HashSet<string>();
