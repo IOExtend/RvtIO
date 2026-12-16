@@ -3813,7 +3813,7 @@ internal static partial class GRepParserV2
                     if (gridB.SplitV)
                         AddFractions(first.VB, second.VB, gridB.V, periodic: false);
                 }
-                fractions.Sort();
+                IntegerSort.Sort(fractions);
                 double previousFraction = 0;
                 foreach (double fraction in fractions)
                 {
@@ -5492,7 +5492,7 @@ internal static partial class GRepParserV2
         vSamples.AddRange(vKnots.Where(v => v > vMin && v < vMax));
         static void SortUnique(List<double> values)
         {
-            values.Sort();
+            IntegerSort.Sort(values);
             double span = values.Count > 1 ? Math.Abs(values[^1] - values[0]) : 0;
             double eps = Math.Max(1e-12, span * 1e-12);
             for (int i = values.Count - 1; i > 0; i--)
@@ -5711,7 +5711,7 @@ internal static partial class GRepParserV2
                 foreach (var node in profileNodes)
                     if (node.T >= vMin - eps && node.T <= vMax + eps)
                         vSamples.Add(Math.Clamp(node.T, vMin, vMax));
-                vSamples.Sort();
+                IntegerSort.Sort(vSamples);
                 for (int i = vSamples.Count - 1; i > 0; i--)
                     if (vSamples[i] - vSamples[i - 1] <= eps) vSamples.RemoveAt(i);
             }
@@ -5810,7 +5810,7 @@ internal static partial class GRepParserV2
             if (IsFinite(a) && a >= min - eps && a <= max + eps) values.Add(Math.Clamp(a, min, max));
             if (IsFinite(b) && b >= min - eps && b <= max + eps) values.Add(Math.Clamp(b, min, max));
         }
-        values.Sort();
+        IntegerSort.Sort(values);
         var result = new List<double>(values.Count);
         foreach (double value in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(values))
             if (result.Count == 0 || value - result[^1] > eps)
@@ -5834,7 +5834,7 @@ internal static partial class GRepParserV2
         if (curve.HermiteNodes is { Count: > 0 } nodes)
             samples.AddRange(nodes.Select(node => node.T)
                 .Where(value => value > min && value < max));
-        samples.Sort();
+        IntegerSort.Sort(samples);
         double duplicateEpsilon = Math.Max(1e-12, (max - min) * 1e-12);
         for (int index = samples.Count - 1; index > 0; index--)
             if (samples[index] - samples[index - 1] <= duplicateEpsilon)
@@ -6526,7 +6526,7 @@ internal static partial class GRepParserV2
                         if (OnSegment(ring.Original[sample], first, second)) onEdge.Add(sample);
                         return false;
                     });
-                onEdge.Sort();
+                IntegerSort.Sort(onEdge);
                 var chain = onEdge.Select(sample => ring.Original[sample])
                     .OrderBy(point => (point[0] - first[0]) * (point[0] - first[0])
                         + (point[1] - first[1]) * (point[1] - first[1]))
@@ -6990,7 +6990,7 @@ internal static partial class GRepParserV2
                     samples.Add(Math.Clamp(value, min, max));
             }
         }
-        samples.Sort();
+        IntegerSort.Sort(samples);
         for (int index = samples.Count - 1; index > 0; index--)
             if (samples[index] - samples[index - 1] <= eps)
                 samples.RemoveAt(index);
@@ -7037,7 +7037,7 @@ internal static partial class GRepParserV2
 
         AddSerializedCurveSamples(a1);
         AddSerializedCurveSamples(a2);
-        uSamples.Sort();
+        IntegerSort.Sort(uSamples);
         double sampleEps = Math.Max(1e-10, Math.Abs(du) * 1e-10);
         for (int i = uSamples.Count - 1; i > 0; i--)
             if (uSamples[i] - uSamples[i - 1] <= sampleEps)
