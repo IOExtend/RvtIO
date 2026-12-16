@@ -243,6 +243,30 @@ public class FamilyTypeProgramTests
     }
 
     [SkippableFact]
+    public void CoupledReferenceRadiiMustBothBePositiveOnThePageAndInCSharp()
+    {
+        // The held ends point outwards from centres one foot apart, so their distance is 1 + r1 + r2.
+        var disc = Model(SyntheticArcs.Disc());
+        int left = disc.Variables.Count, right = left + 1, r1 = left + 2, r2 = left + 3, zero = left + 4, one = left + 5;
+        var model = disc with
+        {
+            Variables = [.. disc.Variables, new(-0.5, false), new(1.5, false), new(0.5, false), new(0.5, false), new(0, true), new(1, true)],
+            Equations = [.. disc.Equations,
+                new([new(left, 1), new(r1, 1)], null, 1, 0, 166),
+                new([new(right, 1), new(r2, -1)], null, 1, 1, 167),
+                new([new(right, 1), new(left, -1)], Width, 1, 0, 168)],
+            ArcEnds = [.. disc.ArcEnds, new(left, zero, zero, zero, r1, Math.PI, 166), new(right, zero, one, zero, r2, 0, 167)],
+        };
+        var codes = AssertSame(Prepared(model), [(Height, 2), (Diameter, 2), (Width, 0.75)],
+            [(Height, 2), (Diameter, 2), (Width, 1)], [(Height, 2), (Diameter, 2), (Width, 1.25)]);
+        Assert.Equal(["inconsistent", "inconsistent", ""], codes);
+
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Height] = 2, [Diameter] = 2, [Width] = 1.25 });
+        Assert.True(solution.Positions![r1] > 0 && solution.Positions[r2] > 0);
+        Assert.Equal(0.25, solution.Positions[r1] + solution.Positions[r2], 1e-12);
+    }
+
+    [SkippableFact]
     public void ArcsAreComputedAsInCSharp()
     {
         var disc = AssertSame(Prepared(Model(SyntheticArcs.Disc())),

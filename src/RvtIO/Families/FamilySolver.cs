@@ -7,7 +7,7 @@ namespace RvtIO.Families;
 /// Solves the relations of a family for the values of one type. Each coefficient is a double, which is a whole number times
 /// a power of two, so which variables the relations determine is found exactly: the coefficients are eliminated as
 /// fractions, and the right sides go through the same operations in double. A weak relation holds only what the others leave free; weak ones that disagree are a
-/// contradiction. A variable the relations leave free keeps its stored value. The end of an arc that lies on its circle where
+/// contradiction. A free variable keeps its stored value where that permits positive held radii. The end of an arc that lies on its circle where
 /// the relations leave it a coordinate, or a line to move along (<see cref="FamilyArcEnd"/>), takes it from the circle once its
 /// centre and radius are known, and the relations go on from there.
 /// </summary>
@@ -199,9 +199,31 @@ internal static class FamilySolver
         if (undetermined.Count > 0) return Refused("underdetermined", undetermined);
 
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        // Intersect the bounds on each free coordinate t from held radii of the form constant + slope*t.
+        var bounds = new Dictionary<int, (double Low, double High)>();
+        foreach (var end in model.ArcEnds)
+        {
+            if (end.Angle == null || Determined(end.Radius)) continue;
+            int free = end.Radius;
+            double constant = 0, slope = 1;
+            if (pivots.TryGetValue(end.Radius, out var row))
+            {
+                if (row.Coefficients.Count != 2) continue; // Check the resulting witness below for multi-variable radii.
+                var term = row.Coefficients.First(term => term.Key != end.Radius);
+                (free, constant, slope) = (term.Key, row.Right, -term.Value.Value);
+            }
+            double limit = (Tolerance - constant) / slope;
+            var (low, high) = bounds.GetValueOrDefault(free, (double.NegativeInfinity, double.PositiveInfinity));
+            bounds[free] = slope > 0 ? (Math.Max(low, limit), high) : (low, Math.Min(high, limit));
+        }
+        foreach (var (free, (low, high)) in bounds)
+        {
+            if (!(low < high) || positions[free] > low && positions[free] < high) continue;
+            positions[free] = double.IsNegativeInfinity(low) ? high - 1 : double.IsPositiveInfinity(high) ? low + 1 : low / 2 + high / 2;
+        }
         foreach (var (pivot, row) in pivots)
             positions[pivot] = row.Right - row.Coefficients.Where(term => term.Key != pivot)
-                .Sum(term => term.Value.Value * model.Variables[term.Key].Stored);
+                .Sum(term => term.Value.Value * positions[term.Key]);
 
         var broken = all.Where(e => (!yielding.Contains(e) || model.Equations[e].MustHold) && !(Math.Abs(
                 model.Equations[e].Terms.Sum(term => term.Coefficient * positions[term.Variable]) - targets[e]) <= Tolerance))
@@ -211,7 +233,7 @@ internal static class FamilySolver
                     && !OnCircle(end, positions))
                 .Select(end => (long)end.SourceElementId))
             // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
-            .Concat(model.ArcEnds.Where(end => end.Angle != null && Determined(end.Radius) && !(positions[end.Radius] > Tolerance))
+            .Concat(model.ArcEnds.Where(end => end.Angle != null && !(positions[end.Radius] > Tolerance))
                 .Select(end => (long)end.SourceElementId)).ToList();
         if (broken.Count > 0) return Refused("inconsistent", broken);
         // A group no element of a checked kind holds may not move: where it goes would depend on which element Revit holds.

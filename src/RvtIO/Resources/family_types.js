@@ -285,9 +285,30 @@
     if (undetermined.length > 0) return refusalOfIds('underdetermined', undetermined);
 
     const positions = model.stored.slice();
+    // Intersect the bounds on each free coordinate t from held radii of the form constant + slope*t.
+    const bounds = new Map();
+    for (const [, , , , radius, angle] of arcEnds) {
+      if (angle === null || determined(radius)) continue;
+      let free = radius, constant = 0, slope = 1;
+      const row = pivots.get(radius);
+      if (row !== undefined) {
+        if (row.coefficients.size !== 2) continue; // Check the resulting witness below for multi-variable radii.
+        const [key, value] = [...row.coefficients].find(([key]) => key !== radius);
+        free = key;
+        constant = row.right;
+        slope = -numberOf(value);
+      }
+      const limit = (TOLERANCE - constant) / slope;
+      const [low, high] = bounds.get(free) ?? [-Infinity, Infinity];
+      bounds.set(free, slope > 0 ? [Math.max(low, limit), high] : [low, Math.min(high, limit)]);
+    }
+    for (const [free, [low, high]] of bounds) {
+      if (!(low < high) || (positions[free] > low && positions[free] < high)) continue;
+      positions[free] = low === -Infinity ? high - 1 : high === Infinity ? low + 1 : low / 2 + high / 2;
+    }
     for (const [pivot, row] of pivots) {
       let sum = 0;
-      for (const [variable, value] of row.coefficients) if (variable !== pivot) sum += numberOf(value) * model.stored[variable];
+      for (const [variable, value] of row.coefficients) if (variable !== pivot) sum += numberOf(value) * positions[variable];
       positions[pivot] = row.right - sum;
     }
     const broken = all.filter((e) => {
@@ -299,7 +320,7 @@
     // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
     for (const [u, v, centreU, centreV, radiusOf, angle, source] of arcEnds) {
       // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
-      if (angle !== null && determined(radiusOf) && !(positions[radiusOf] > TOLERANCE)) broken.push(source);
+      if (angle !== null && !(positions[radiusOf] > TOLERANCE)) broken.push(source);
       if (![u, v, centreU, centreV, radiusOf].every(determined)) continue;
       const du = positions[u] - positions[centreU];
       const dv = positions[v] - positions[centreV];
