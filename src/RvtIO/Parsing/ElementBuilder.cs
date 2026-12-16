@@ -7001,8 +7001,10 @@ internal static partial class ElementBuilder
         {
             if (e.CategoryId.HasValue) continue;
 
-            // Previously resolved type element id (never an ElemRec history value), else ELEM_TYPE_PARAM from the record body.
-            var type = e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var typed) && typed.CategoryId.HasValue ? typed
+            // ApplyNativeParams sets TypeId later. Use the stored symbol now, before a reference can mask its family category.
+            var type = state?.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("m_masterSymbolId", out int master) == true
+                && master > 0 && familyCategorized.Contains(master) && elemByIdLookup.TryGetValue(master, out var symbol) ? symbol
+                : e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var typed) && typed.CategoryId.HasValue ? typed
                 : e.ParameterById(-1002050)?.Value is int tpId && elemByIdLookup.TryGetValue(tpId, out var named)
                     && named.CategoryId.HasValue ? named : null;
             if (type?.CategoryId is not int inherited) continue;

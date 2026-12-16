@@ -36,6 +36,31 @@ public class FamilySymbolCategoryTests
         Assert.Equal(Materials, material.CategoryId);
     }
 
+    [Theory]
+    [InlineData(700, 500)]
+    [InlineData(500, 700)]
+    public void PostProcess_UsesTheStoredMasterSymbolBeforeReferenceGuesses(int first, int second)
+    {
+        var symbol = new Element { Id = 500, References = [700] };
+        var instance = new Element { Id = 100, References = [first, second] };
+        var explicitCategory = new Element { Id = 101, CategoryId = GenericAnnotation, References = [first, second] };
+        var state = State(symbolFamily: 600, familyCategory: Doors);
+        foreach (uint id in new uint[] { 100, 101 })
+        {
+            var native = new TfBlockDeserializer.NativeParams();
+            native.Fields["m_masterSymbolId"] = 500;
+            state.NativeParams[id] = native;
+        }
+
+        ElementBuilder.PostProcess(Info(Material(700, "Material name"), symbol, instance, explicitCategory), state);
+
+        Assert.Equal(500, instance.TypeId);
+        Assert.Equal(Doors, instance.CategoryId);
+        Assert.Equal(Doors, instance.ParameterById(-1140362)?.Value);
+        Assert.Equal(Doors, instance.ParameterById(-1140363)?.Value);
+        Assert.Equal(GenericAnnotation, explicitCategory.CategoryId);
+    }
+
     [Fact]
     public void Document_GuessesNoNewTypeAfterTheMaterialCategoryIsTakenBack()
     {
