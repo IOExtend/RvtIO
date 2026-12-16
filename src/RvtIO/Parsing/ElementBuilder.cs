@@ -7866,6 +7866,16 @@ internal static partial class ElementBuilder
         if (!releaseExportData) Parameter.ResolveZeroElementIds(rvtInfo, state);
         // Last, so that the passes above do with these elements what they did before; only their category changes.
         WithdrawMaterialGuesses(materialGuesses, state);
+        // A family referencing only its symbols may never get a material guess. Read its own category
+        // after propagation so arbitrary references to the family cannot inherit it.
+        if (state != null)
+            foreach (var family in rvtInfo.Elements)
+            {
+                if (family.CategoryId.HasValue || StoredFamilyCategory(family.Id, state) is not int stored) continue;
+                family.CategoryId = stored;
+                family.Category = BuiltInCategoryNames.Lookup.GetValueOrDefault(stored);
+                SetCategoryParams(family, stored);
+            }
         // NOTE: PropagateFamilyTypeValues remains disabled. The chain rule that works perfectly for
         // instance 0x0702 values (value of entry K belongs to chain[K] = next entry's binKey) does
         // NOT generalize to type-level 0x0725 values.
@@ -8139,10 +8149,10 @@ internal static partial class ElementBuilder
     private static void SetCategoryParams(Element e, int category)
     {
         var cp = e.ParameterById(-1140362);
-        if (cp != null) { cp.Value = category; cp.StorageType = StorageType.ElementId; }
+        if (cp != null) { cp.Value = category; cp.StorageType = StorageType.ElementId; cp.HasNoRevitValue = false; }
         else e.Parameters.Add(BipHelpers.MakeBipParam(-1140362, "ELEM_CATEGORY_PARAM", StorageType.ElementId, category));
         var cpm = e.ParameterById(-1140363);
-        if (cpm != null) { cpm.Value = category; cpm.StorageType = StorageType.ElementId; }
+        if (cpm != null) { cpm.Value = category; cpm.StorageType = StorageType.ElementId; cpm.HasNoRevitValue = false; }
         else e.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, category));
     }
 

@@ -173,6 +173,29 @@ public class FamilySymbolCategoryTests
         Assert.Equal("Annotation name", document.GetElement(100)!.Name);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Document_ReportsTheStoredFamilyCategoryWithOrWithoutADirectMaterialReference(bool direct)
+    {
+        var family = new Element { Id = 1600, References = direct ? [1500, 1700] : [1500] };
+        var symbol = new Element { Id = 1500, References = [1700, 1600] };
+        var owner = new Element { Id = 1100, References = [1500, 1600] };
+        var state = State(symbolFamily: 1600, familyCategory: Doors, offset: 1000);
+        var info = Info(Material(1700, "Material name"), family, symbol, owner);
+
+        ElementBuilder.PostProcess(info, state);
+        var document = RvtDocument.FromInfo(info);
+
+        Assert.Equal(Doors, family.CategoryId);
+        Assert.Equal("OST_Doors", family.Category);
+        Assert.Equal(Doors, family.ParameterById(-1140362)?.Value);
+        Assert.Equal(Doors, family.ParameterById(-1140363)?.Value);
+        Assert.Equal(Doors, symbol.CategoryId);
+        Assert.Null(owner.CategoryId);
+        Assert.Contains(document.Collector().OfCategory(BuiltIns.BuiltInCategory.OST_Doors), e => e.Id == family.Id);
+    }
+
     [Fact]
     public void PostProcess_GivesAFamilyThatRefersToAMaterialItsStoredCategory()
     {
