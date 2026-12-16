@@ -710,15 +710,17 @@ public static class ElementMeshes
         if (FaceMaterial(saved) is { } unsupported) return No(unsupported.Code, unsupported.Detail);
         foreach (var (id, length) in profile.Values[types.CurrentIndex]) saved[id] = length;
         var joined = CombinationOf(model);
+        // A void shows nothing of its own: the visibility of the saved type is that of the solids of its combination.
+        var cutters = model.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
         bool Differs(int id, long? visibility) => IsShown(visibility, saved) == hidden.Contains(joined.GetValueOrDefault(id, id));
         if (!listed.Select(item => item.Element.Id).Order()
                 .SequenceEqual(model.Extrusions.Select(e => e.ElementId).Concat(model.Revolutions.Select(r => r.ElementId))
                     .Concat(model.Sweeps.Select(s => s.ElementId))
                     .Where(id => !joined.ContainsKey(id)).Concat(model.Combinations.Select(combination => combination.ElementId))
                     .Concat(model.Placements.Select(placement => placement.ElementId)).Order())
-            || model.Extrusions.Any(extrusion => Differs(extrusion.ElementId, extrusion.VisibilityParameterId))
-            || model.Revolutions.Any(revolution => Differs(revolution.ElementId, revolution.VisibilityParameterId))
-            || model.Sweeps.Any(sweep => Differs(sweep.ElementId, sweep.VisibilityParameterId))
+            || model.Extrusions.Any(extrusion => !cutters.Contains(extrusion.ElementId) && Differs(extrusion.ElementId, extrusion.VisibilityParameterId))
+            || model.Revolutions.Any(revolution => !cutters.Contains(revolution.ElementId) && Differs(revolution.ElementId, revolution.VisibilityParameterId))
+            || model.Sweeps.Any(sweep => !cutters.Contains(sweep.ElementId) && Differs(sweep.ElementId, sweep.VisibilityParameterId))
             || model.Placements.Any(placement => Differs(placement.ElementId, placement.VisibilityParameterId)))
             return No("saved-state-mismatch", "the forms of the saved type");
 
