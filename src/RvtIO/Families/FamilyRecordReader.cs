@@ -109,18 +109,28 @@ internal static class FamilyRecordReader
         };
     }
 
-    /// <summary>The documents of the families of the instances that no type shows and a dimension names, those that can be read;
-    /// null when there are none.</summary>
+    internal static SortedSet<long> UnshownFamilies(FamilyRecords relations)
+    {
+        var instances = relations.Instances ?? [];
+        // Sketch planes and instance origins can follow a nested plane without a dimension naming it.
+        var hosts = relations.Extrusions.Select(form => form.PlaneHost)
+            .Concat((relations.Revolutions ?? []).Select(form => form.PlaneHost))
+            .Concat((relations.Sweeps ?? []).Select(form => form.PathHost))
+            .Concat(instances.Where(instance => instance.HostId > 0).Select(instance => instance.Host));
+        var measured = relations.Dimensions.SelectMany(dimension => dimension.References)
+            .Concat(hosts.OfType<FamilyReference>()).Select(reference => reference.ElementId).ToHashSet();
+        var symbols = (relations.Symbols ?? []).ToDictionary(symbol => symbol.Id);
+        return new SortedSet<long>(instances
+            .Where(instance => !instance.Shown && measured.Contains(instance.Id) && symbols.ContainsKey(instance.SymbolId))
+            .Select(instance => symbols[instance.SymbolId].FamilyId));
+    }
+
+    /// <summary>Readable documents of unshown instances referenced by dimensions or work planes, or null if none.</summary>
     private static IReadOnlyList<NestedFamilyData>? ReadUnshown(RootStorage root, RevitFileInfo info, ElementIdMap? ids,
         long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, FamilyRecords relations,
         IReadOnlyList<NestedFamilyData>? shown)
     {
-        var measured = relations.Dimensions.SelectMany(dimension => dimension.References).Select(reference => reference.ElementId)
-            .ToHashSet();
-        var symbols = (relations.Symbols ?? []).ToDictionary(symbol => symbol.Id);
-        var wanted = new SortedSet<long>(relations.Instances!
-            .Where(instance => !instance.Shown && measured.Contains(instance.Id) && symbols.ContainsKey(instance.SymbolId))
-            .Select(instance => symbols[instance.SymbolId].FamilyId));
+        var wanted = UnshownFamilies(relations);
         wanted.ExceptWith(shown?.Select(data => data.Link.HostFamilyId) ?? []);
         if (wanted.Count == 0 || NestedFamilies.Read(root, currentCopies, ownerId) is not ({ } loaded, null)) return null;
         var documents = new List<NestedFamilyData>();

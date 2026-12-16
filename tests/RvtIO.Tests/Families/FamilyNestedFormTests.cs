@@ -393,6 +393,7 @@ public class FamilyNestedFormTests
     [InlineData("centre chosen", SymbolId, null)]
     [InlineData("centre chosen", 999, "plane 1 of instance 80 measured by 62")]
     [InlineData("centre unshown", SymbolId, null)]
+    [InlineData("level unshown", SymbolId, null)]
     [InlineData("centre idle text unshown", SymbolId, null)]
     [InlineData("centre pinned passed text", SymbolId, null)]
     [InlineData("centre pinned passed text unshown", SymbolId, null)]
@@ -665,6 +666,20 @@ public class FamilyNestedFormTests
                     ? [new FamilyAssociation(Instance, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows)] : Array.Empty<FamilyAssociation>(),
             ],
         };
+        if (tie == "level unshown")
+        {
+            loaded = loaded with { Numbered = new Dictionary<long, int> { [Numbered] = 7 } };
+            host = host with
+            {
+                Dimensions = leaf.Dimensions,
+                Extrusions = [leaf.Extrusions[0] with { PlaneHost = new(Instance, 7, -1) }],
+                Symbols = [symbol with
+                {
+                    Planes = new Dictionary<int, FamilyLocalPlane> { [7] = new([0, 0, 0], [0, 0, 1]) },
+                    PlaneNumbers = new Dictionary<int, long> { [7] = Numbered },
+                }],
+            };
+        }
         if (tie.StartsWith("face and plane", StringComparison.Ordinal))
         {
             // Width fixes the spacing, not the location of either plane along Y.
@@ -742,6 +757,7 @@ public class FamilyNestedFormTests
                 Records = loaded,
             },
             new FamilyFormulas(null!, new WideBlockWalker.Walk(), rows, []));
+        if (unshown) Assert.Contains(nested.Link.HostFamilyId, FamilyRecordReader.UnshownFamilies(host));
         var table = new RvtFamilyTypes(0, types);
         info.Family = new FamilyData
         {
