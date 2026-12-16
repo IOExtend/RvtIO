@@ -2385,7 +2385,7 @@ internal static partial class ElementBuilder
             if (includeFamily && !(archived?.HasFamilyParameter ?? element.ReadParameters.Any(p => p.Id == -1002051)))
                 additions.Add(BipHelpers.MakeBipParam(-1002051, "ELEM_FAMILY_PARAM", StorageType.ElementId, typeId));
             if (additions.Count == 0) return;
-            if (archived != null) archived.AppendTypeParameters(additions);
+            if (archived != null) archived.AppendDefaults(CollectionsMarshal.AsSpan(additions));
             else element.Parameters.AddRange(additions);
 
             void Add(BuiltIns.BuiltInParameter id, string name)
@@ -3397,7 +3397,14 @@ internal static partial class ElementBuilder
         {
             if (e.SerializedOwnerDbViewId is not int ownerView
                 || !classByElement.TryGetValue((uint)e.Id, out var cls) || cls != 838) continue; // CurveElem
-            SetParam(e, -1004011, "CURVE_IS_DETAIL", StorageType.Integer, ownerView > 0 ? 1 : 0);
+            int detail = ownerView > 0 ? 1 : 0;
+            if (archiveParameters != null && e.ReadParameters is Element.IArchivedParameters archived
+                && archived.HasGeometryParameter(-1004011) == false)
+            {
+                archived.AppendDefaults([BipHelpers.MakeBipParam(-1004011, "CURVE_IS_DETAIL", StorageType.Integer, detail)]);
+                e.BoundingBoxDimensionParamIds?.Remove(-1004011);
+            }
+            else SetParam(e, -1004011, "CURVE_IS_DETAIL", StorageType.Integer, detail);
             archiveParameters?.Invoke(e);
         }
     }
@@ -3566,6 +3573,23 @@ internal static partial class ElementBuilder
         return byId;
     }
 
+    private static bool AddGeometryDefault<T>(Element e, Action<Element>? archive, int id, string name,
+        StorageType storage, T value, bool approximate = false) where T : struct
+    {
+        var archived = archive != null ? e.ReadParameters as Element.IArchivedParameters : null;
+        bool? present = archived?.HasGeometryParameter(id);
+        if (present == true) return false;
+        if (present == null)
+            foreach (var existing in e.ReadParameters)
+                if (existing.Id == id) return false;
+
+        var parameter = BipHelpers.MakeBipParam(id, name, storage, value);
+        parameter.IsApproximate = approximate;
+        if (present == false) archived!.AppendDefaults([parameter]);
+        else e.Parameters.Add(parameter);
+        return true;
+    }
+
     private static void SetParam(Element e, int id, string name, StorageType storage, object value)
     {
         var existing = e.Parameters.FirstOrDefault(p => p.Id == id);
@@ -3648,6 +3672,26 @@ internal static partial class ElementBuilder
         private bool hasCategory, hasCategoryMt, hasFamily, hasHost, hasOffset;
         private int emittedCategory;
         private bool hasEditedBy;
+        private byte geometryParameters;
+
+        // Presence alone decides whether these derived values may be appended.
+        private static byte GeometryBit(int id) => id switch
+        {
+            -1004005 => 1,  // CURVE_ELEM_LENGTH
+            -1004011 => 2,  // CURVE_IS_DETAIL
+            -1006210 => 4,  // BUILDING_CURVE_GSTYLE
+            -1006211 => 8,  // BUILDING_CURVE_GSTYLE_PLUS_INVISIBLE
+            -1012805 => 16, // HOST_AREA_COMPUTED
+            -1012806 => 32, // HOST_VOLUME_COMPUTED
+            _ => 0,
+        };
+
+        internal readonly bool? HasGeometryParameter(int id)
+        {
+            byte bit = GeometryBit(id);
+            return bit == 0 ? null : (geometryParameters & bit) != 0;
+        }
+
         internal bool HasDesignOption { get; private set; }
         internal bool HasDesignOptionName { get; private set; }
         private bool hasDemolishedPhase;
@@ -3675,6 +3719,7 @@ internal static partial class ElementBuilder
                 case -1013201: HasDesignOption = true; break;
                 case -1013200: HasDesignOptionName = true; break;
                 case -1012101: hasDemolishedPhase = true; break;
+                default: geometryParameters |= GeometryBit(parameter.Id); break;
             }
         }
 
@@ -4391,7 +4436,7 @@ internal static partial class ElementBuilder
     private static bool IsCurtainMember(int? categoryId) => categoryId is -2000170 or -2000171;
 
     /// <summary>Computed area/volume for curtain-wall members.</summary>
-    private static void AddCurtainQuantities(RevitFileInfo info, Action<Element>? archiveParameters)
+    internal static void AddCurtainQuantities(RevitFileInfo info, Action<Element>? archiveParameters)
     {
         foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
         {
@@ -4402,8 +4447,8 @@ internal static partial class ElementBuilder
 
             void Add(int id, string name, double val)
             {
-                if (val > 1e-9 && !e.ReadParameters.Any(p => p.Id == id))
-                    e.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.Double, val));
+                if (val > 1e-9)
+                    AddGeometryDefault(e, archiveParameters, id, name, StorageType.Double, val);
             }
 
             if (shell is { } exact)
@@ -5731,13 +5776,14 @@ internal static partial class ElementBuilder
     /// Constant/default parameters the Revit API reports on views, datums and dimensions, each
     /// constant for the whole file.
     /// </summary>
-    private static void AddViewAndDatumDefaults(RevitFileInfo info, Action<Element>? archiveParameters)
+    internal static void AddViewAndDatumDefaults(RevitFileInfo info, Action<Element>? archiveParameters)
     {
         // VIEW_PHASE: views report the model's dominant phase - derive it as the most common
         // PHASE_CREATED value across all elements.
         int? domPhase = null;
 
-        var existing = new HashSet<int>();
+        var existing = new Dictionary<int, int>();
+        var additions = new List<Parameter>();
         foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
         {
             if (e.CategoryId is not int c) continue;
@@ -5746,10 +5792,16 @@ internal static partial class ElementBuilder
             bool dimension = c is -2000260 or -2000261 or -2000262 || e.Dimension != null;
             if (!view && !datum && !dimension && c is not (-2009645 or -2000045)) continue;
             existing.Clear();
-            foreach (var p in e.ReadParameters) existing.Add(p.Id);
+            var archived = archiveParameters != null ? e.ReadParameters as Element.IArchivedParameters : null;
+            if (archived == null || !archived.TryIndexBuiltIns(existing))
+            {
+                archived = null;
+                foreach (var p in e.ReadParameters) existing.TryAdd(p.Id, 0);
+            }
+            additions.Clear();
             void Add(int id, string name, StorageType st, object val)
             {
-                if (!existing.Contains(id)) e.Parameters.Add(BipHelpers.MakeBipParam(id, name, st, val));
+                if (!existing.ContainsKey(id)) additions.Add(BipHelpers.MakeBipParam(id, name, st, val));
             }
 
             if (view)
@@ -5790,6 +5842,10 @@ internal static partial class ElementBuilder
             }
             if (c == -2000530) // CLines: subcategory always reports the CLines category itself
                 Add(-1006220, "CLINE_SUBCATEGORY", StorageType.ElementId, -2000530);
+
+            if (additions.Count == 0) continue;
+            if (archived != null) archived.AppendDefaults(CollectionsMarshal.AsSpan(additions));
+            else e.Parameters.AddRange(additions);
         }
     }
 
@@ -5850,12 +5906,9 @@ internal static partial class ElementBuilder
                 len = Math.Max(bb[3] - bb[0], Math.Max(bb[4] - bb[1], bb[5] - bb[2]));
                 approximate = true;
             }
-            if (len <= 1e-9 || e.ReadParameters.Any(parameter => parameter.Id == -1004005)) continue;
-
-            var param = BipHelpers.MakeBipParam(-1004005, "CURVE_ELEM_LENGTH", StorageType.Double, len);
-            param.IsApproximate = approximate;
-            e.Parameters.Add(param);
-            archiveParameters?.Invoke(e);
+            if (len <= 1e-9) continue;
+            if (AddGeometryDefault(e, archiveParameters, -1004005, "CURVE_ELEM_LENGTH", StorageType.Double, len, approximate))
+                archiveParameters?.Invoke(e);
         }
     }
 
@@ -8933,7 +8986,7 @@ internal static partial class ElementBuilder
         EditedByUserCats.Contains(category) ? user : EditedByEmptyCats.Contains(category) ? "" : null;
 
     /// <summary>Emit the captured curve line style as BUILDING_CURVE_GSTYLE / _PLUS_INVISIBLE.</summary>
-    private static void ApplyCapturedCurveStyles(RevitFileInfo info, ParsingState? state)
+    internal static void ApplyCapturedCurveStyles(RevitFileInfo info, ParsingState? state)
     {
         if (state == null) return;
         foreach (var e in ElementsWithParameterEdits(info.Elements, state.ArchiveSceneParameters))
@@ -8943,14 +8996,11 @@ internal static partial class ElementBuilder
             int sty = 0;
             if (state.DetailCurveStyles.TryGetValue(eid, out int d) && d > 0) sty = d;
             else if (state.CurveGeometry.TryGetValue(eid, out var g) && g.GStyle > 0) sty = g.GStyle;
-            if (state.CurveGeometry.TryGetValue(eid, out var cgl) && cgl.Length > 1e-9
-                && e.ReadParameters.All(p => p.Id != -1004005))
-                e.Parameters.Add(BipHelpers.MakeBipParam(-1004005, "CURVE_ELEM_LENGTH", StorageType.Double, cgl.Length));
+            if (state.CurveGeometry.TryGetValue(eid, out var cgl) && cgl.Length > 1e-9)
+                AddGeometryDefault(e, state.ArchiveSceneParameters, -1004005, "CURVE_ELEM_LENGTH", StorageType.Double, cgl.Length);
             if (sty <= 0) continue;
-            if (e.ReadParameters.All(p => p.Id != -1006210))
-                e.Parameters.Add(BipHelpers.MakeBipParam(-1006210, "BUILDING_CURVE_GSTYLE", StorageType.ElementId, sty));
-            if (e.ReadParameters.All(p => p.Id != -1006211))
-                e.Parameters.Add(BipHelpers.MakeBipParam(-1006211, "BUILDING_CURVE_GSTYLE_PLUS_INVISIBLE", StorageType.ElementId, sty));
+            AddGeometryDefault(e, state.ArchiveSceneParameters, -1006210, "BUILDING_CURVE_GSTYLE", StorageType.ElementId, sty);
+            AddGeometryDefault(e, state.ArchiveSceneParameters, -1006211, "BUILDING_CURVE_GSTYLE_PLUS_INVISIBLE", StorageType.ElementId, sty);
         }
     }
 
@@ -8960,11 +9010,8 @@ internal static partial class ElementBuilder
         // Analytical model categories (surfaces/sticks), excluding nodes (-2009645) which don't
         // carry the param in the export.
         var analyticalCats = new HashSet<int> { -2009640, -2009641, -2009642, -2009643, -2009644, -2009646, -2009649 };
-        void AddIfMissing(Element e, int id, string name, int val)
-        {
-            if (e.ReadParameters.All(p => p.Id != id))
-                e.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.Integer, val));
-        }
+        void AddIfMissing(Element e, int id, string name, int val) =>
+            AddGeometryDefault(e, state?.ArchiveSceneParameters, id, name, StorageType.Integer, val);
         foreach (var e in ElementsWithParameterEdits(info.Elements, state?.ArchiveSceneParameters))
         {
             bool curveOwner = state != null && e.Id > 0
@@ -10362,7 +10409,7 @@ internal static partial class ElementBuilder
                     pendingParameters.Add(parameter);
                     mask |= 1u << i;
                 }
-                archived.AppendTypeParameters(pendingParameters, archiveDefaults.Length <= 32 ? mask : 0);
+                archived.AppendDefaults(CollectionsMarshal.AsSpan(pendingParameters), archiveDefaults.Length <= 32 ? mask : 0);
             }
             else
             {

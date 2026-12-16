@@ -1191,6 +1191,141 @@ public class ElementParameterArchiveTests
     }
 
     [Fact]
+    public void MissingCurveParametersAppendWithoutReadingAndKeepDeferredEditsAndSharedDefaults()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Id = 7, CategoryId = -2000171, SerializedOwnerDbViewId = 12,
+            BoundingBox = [0, 0, 0, 1, 1, 12], BoundingBoxDimensionParamIds = [-1004011],
+            Parameters = [new() { Id = -1012100, StorageType = StorageType.ElementId, Value = 4 }],
+        };
+        var info = new RevitFileInfo { Elements = [element] };
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        state.CurveGeometry[7] = (32, 13, null, null);
+        state.DetailCurveStyles[7] = 33;
+        archive.Archive(element);
+        Assert.True(element.TryReplaceArchivedPhase(created: true, 9));
+        Assert.True(element.TryAppendArchivedWorkset(5));
+
+        ElementBuilder.AddCurveLengths(info, archive.Archive);
+        ElementBuilder.ApplyDetailCurveFlag(info, new Dictionary<uint, ushort> { [7] = 838 }, archive.Archive);
+        ElementBuilder.AddCurtainQuantities(info, archive.Archive);
+        ElementBuilder.ApplyCapturedCurveStyles(info, state);
+        int writes = scratch.Writes;
+        ElementBuilder.AddCurveLengths(info, archive.Archive);
+        ElementBuilder.AddCurtainQuantities(info, archive.Archive);
+        ElementBuilder.ApplyCapturedCurveStyles(info, state);
+
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(writes, scratch.Writes);
+        Assert.Empty(element.BoundingBoxDimensionParamIds!);
+        Assert.False(element.CanSkipArchivedValueFinalization);
+        Assert.Equal(new object?[] { 9, 5, 12.0, 1, 25.0, 12.0, 33, 33 }, element.ReadParameters.Select(p => p.Value));
+        Assert.True(element.ReadParameters[2].IsApproximate);
+        Assert.Equal(new[] { -1004005, -1004011, -1012805, -1012806, -1006210, -1006211 },
+            element.ReadParameters.Skip(2).Select(p => p.Id));
+    }
+
+    [Fact]
+    public void StoredCurveValuesWinExceptForTheFirstDetailFlagAndRemovedIdsCanBeAddedAgain()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Id = 7, SerializedOwnerDbViewId = -1, Location = new LocationCurve { Length = 5 },
+            Parameters =
+            [
+                new() { Id = -1004005, Value = 0.0, StorageType = StorageType.Double },
+                new() { Id = -1004011, Value = "old", StorageType = StorageType.String, IsReadOnly = true },
+                new() { Id = -1004011, Value = 2, StorageType = StorageType.Integer },
+                new() { Id = -1006211, Value = 17, StorageType = StorageType.ElementId },
+            ],
+        };
+        var info = new RevitFileInfo { Elements = [element] };
+        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
+        state.CurveGeometry[7] = (22, 6, null, null);
+        archive.Archive(element);
+        ElementBuilder.AddCurveLengths(info, archive.Archive);
+        Assert.Equal(0, scratch.Reads);
+        ElementBuilder.ApplyDetailCurveFlag(info, new Dictionary<uint, ushort> { [7] = 838 }, archive.Archive);
+        Assert.Equal(0, element.ReadParameters[1].Value);
+        Assert.True(element.ReadParameters[1].IsReadOnly);
+        Assert.Equal(StorageType.Integer, element.ReadParameters[1].StorageType);
+        ElementBuilder.ApplyCapturedCurveStyles(info, state);
+        Assert.Equal(new object?[] { 0.0, 0, 2, 17, 22 }, element.ReadParameters.Select(p => p.Value));
+        element.Parameters.RemoveAt(0);
+        archive.Archive(element);
+        ElementBuilder.AddCurveLengths(info, archive.Archive);
+        Assert.Equal(5.0, element.ReadParameters[^1].Value);
+    }
+
+    [Fact]
+    public void DeferredUnitsDoNotApplyToALaterCurveLength()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var element = new Element
+        {
+            Location = new LocationCurve { Length = 5 },
+            Parameters = [new() { Id = 7, StorageType = StorageType.Double, Value = 4.0 }],
+        };
+        archive.Archive(element);
+        Assert.True(ElementParameterArchive.TryDeferDisplayUnits(element, Parameter.ZeroReferenceKinds.None,
+            _ => new Parameter.Metadata(Symbol: "cm")));
+        ElementBuilder.AddCurveLengths(new RevitFileInfo { Elements = [element] }, archive.Archive);
+        Assert.Equal("cm", element.ReadParameters[0].UnitSymbol);
+        Assert.Equal(5.0, element.ReadParameters[1].Value);
+        Assert.Null(element.ReadParameters[1].UnitSymbol);
+    }
+
+    [Theory]
+    [InlineData(-2000279, false)]
+    [InlineData(-2000045, false)]
+    [InlineData(-2000045, true)]
+    [InlineData(-2000530, false)]
+    [InlineData(-2000261, false)]
+    public void ArchivedDatumAndCurveDefaultsMatchResidentOrderAndRespectUnitScope(int category, bool deferUnits)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var stored = Make();
+        var resident = Make();
+        archive.Archive(stored);
+        if (deferUnits)
+            Assert.True(ElementParameterArchive.TryDeferDisplayUnits(stored, Parameter.ZeroReferenceKinds.None,
+                _ => new Parameter.Metadata(Symbol: "cm")));
+        var info = new RevitFileInfo { Elements = [stored] };
+        ElementBuilder.AddViewAndDatumDefaults(info, archive.Archive);
+        ElementBuilder.AddViewAndDatumDefaults(info, archive.Archive);
+        ElementBuilder.AddViewAndDatumDefaults(new RevitFileInfo { Elements = [resident] }, null);
+
+        Assert.Equal(Snapshot(resident), Snapshot(stored));
+        if (category == -2000279)
+            Assert.Equal(19, Assert.Single(stored.ReadParameters, p => p.Id == -1012102).Value);
+        Assert.Equal(deferUnits ? "cm" : null, stored.ReadParameters[0].UnitSymbol);
+        Assert.All(stored.ReadParameters.Skip(1), parameter => Assert.Null(parameter.UnitSymbol));
+        Assert.IsAssignableFrom<Element.IArchivedParameters>(stored.ReadParameters);
+
+        Element Make() => new()
+        {
+            CategoryId = category,
+            Parameters =
+            [
+                new() { Id = 7, StorageType = StorageType.Double, Value = 4.0 },
+                new() { Id = -1012100, StorageType = StorageType.ElementId, Value = 19 },
+                new() { Id = -1006009, StorageType = StorageType.ElementId, Value = 144 },
+                new() { Id = -1006009, StorageType = StorageType.ElementId, Value = 145 },
+            ],
+        };
+
+        static (int, object?, StorageType, string?)[] Snapshot(Element element) =>
+            element.ReadParameters.Select(p => (p.Id, p.Value, p.StorageType, p.DefinitionName)).ToArray();
+    }
+
+    [Fact]
     public void ASharedTypePrefixDoesNotConsumeTheSpaceForDesignOptionAndEditor()
     {
         using var scratch = new CountedScratch();

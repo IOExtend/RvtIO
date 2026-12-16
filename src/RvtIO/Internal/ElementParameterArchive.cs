@@ -837,19 +837,18 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public void ApplyCategoryAndFamilyDefaults(int? category, List<Parameter> additions)
         {
             facts.Values.CategoryFamily.AddMissing(category, additions);
-            AppendDefaults(additions);
+            AppendDefaults(CollectionsMarshal.AsSpan(additions));
         }
 
-        public void AppendTypeParameters(List<Parameter> additions, uint commonDefaults) =>
-            AppendDefaults(additions, commonDefaults);
+        public bool? HasGeometryParameter(int id) =>
+            UnitChange == null ? facts.Values.CategoryFamily.HasGeometryParameter(id) : null;
 
-        private void AppendDefaults(List<Parameter> additions, uint commonDefaults = 0)
+        public void AppendDefaults(ReadOnlySpan<Parameter> all, uint commonDefaults = 0)
         {
-            if (additions.Count == 0) return;
+            if (all.IsEmpty) return;
 
             try
             {
-                var all = CollectionsMarshal.AsSpan(additions);
                 var shared = commonDefaults == 0 ? null : store.ShareTypeDefaults(commonDefaults, all);
                 if (Tail != null) store.output.Write(Tail.Bytes);
                 foreach (var parameter in all[..(all.Length - (shared?.Count ?? 0))])
