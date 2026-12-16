@@ -277,6 +277,17 @@ public class FamilyNestedFormTests
         AssertStandsAgainstTheSide(document, turned);
     }
 
+    [Theory]
+    [InlineData("face and plane")]
+    [InlineData("face and plane reversed")]
+    public void AHeldFaceDoesNotDetermineAnIndependentPlane(string tie)
+    {
+        var document = AlignedHost(false, true, false, false, null, false, tie, Type(radius: 3), Type(radius: 5));
+
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
+        Assert.Equal("unsupported-construct", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Code);
+    }
+
     // A face on whose plane the loaded family builds nothing stays held as saved.
     [Fact]
     public void AHeldFaceThatTheLoadedFamilyDoesNotBuildRefusesTheType()
@@ -438,6 +449,25 @@ public class FamilyNestedFormTests
                 .. hidden ? [new FamilyAssociation(Instance, (long)BuiltInParameter.IS_VISIBLE_PARAM, Shows)] : Array.Empty<FamilyAssociation>(),
             ],
         };
+        if (tie.StartsWith("face and plane", StringComparison.Ordinal))
+        {
+            // Width fixes the spacing, not the location of either plane along Y.
+            var spacing = SyntheticFamily.Linear(64, 1, 8, [(91, 0, -1), (92, 0, -1)], [0], [Width], [3]);
+            if (tie.EndsWith("reversed", StringComparison.Ordinal))
+                spacing = spacing with { Axis = [0, -1, 0], References = [.. spacing.References.Reverse()] };
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes, new(91, "RefPlane", 12, [0, -2.5, 0], [0, 1, 0]),
+                    new(92, "RefPlane", 12, [0, 0.5, 0], [0, 1, 0])],
+                Dimensions = [.. loaded.Dimensions, spacing],
+                Numbered = new Dictionary<long, int> { [Numbered] = 92 },
+            };
+            host = host with
+            {
+                Symbols = [symbol with { Planes = new Dictionary<int, FamilyLocalPlane> { [Plane] = new([0, 0.5, 0], [0, 1, 0]) } }],
+                Dimensions = [.. host.Dimensions, SyntheticFamily.Alignment(63, 1, (6, 0, -1), (Instance, Plane, -1))],
+            };
+        }
         var (model, refusal) = FamilyModelBuilder.Build(loaded);
         Assert.Null(refusal);
         var (hostModel, hostRefusal) = FamilyModelBuilder.Build(leaf);

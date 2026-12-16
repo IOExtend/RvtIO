@@ -52,9 +52,7 @@ internal static class FamilyHeldPlaces
                 continue;
             }
             var asked = sources.Select(source => source.Variable).OfType<int>().ToList();
-            // A face is read off the whole shape, so then everything is solved.
-            var wanted = sources.Any(source => source.Plane != null) ? null : asked;
-            var (atSaved, _) = FamilyNested.Solve(shape, placement, records, prepared.SavedValues!, stored, wanted);
+            var (atSaved, _) = FamilyNested.Solve(shape, placement, records, prepared.SavedValues!, stored, asked);
             if (atSaved != null)
                 sources = [.. sources.Select(source =>
                     source.Plane is { } plane ? source with { Faces = On(atSaved, placement, plane) } : source)];
@@ -72,7 +70,7 @@ internal static class FamilyHeldPlaces
                 for (int i = 0; i < ids.Count; i++) computed[index][ids[i]] = held.Offsets[i].Offset;
                 // A type that gives the instance what the saved one does has it as saved.
                 if (held.Inputs.All(input => Of(values[index], input) == Of(prepared.SavedValues!, input))) continue;
-                var (solution, _) = FamilyNested.Solve(shape, placement, records, values[index], stored, wanted);
+                var (solution, _) = FamilyNested.Solve(shape, placement, records, values[index], stored, asked);
                 var found = solution == null ? null
                     : Enumerable.Range(0, ids.Count).Select(i => Placed(solution, placement, held.Offsets[i].Axis, sources[i])).ToList();
                 if (found == null || !found.All(double.IsFinite))
