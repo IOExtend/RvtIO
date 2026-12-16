@@ -184,7 +184,7 @@ public class RecordRoutingTests
     }
 
     [Fact]
-    public void TheTableIsFollowedOnlyWhereItNamesTheLatestHolderOrTheCopiesAreIdentical()
+    public void WithoutATakerTheTableIsFollowedOnlyWhereItNamesTheLatestHolderOrTheCopiesAreIdentical()
     {
         var schema = FormatsSchema.TryParse(Schema())!;
         var table = Parse(Table(Rows));   // episodes 827 to 846 route to increment 2, 847 to increment 3
@@ -209,6 +209,69 @@ public class RecordRoutingTests
         };
         var current = RecordRouting.Current(census, rows, table);
         Assert.Equal(new Dictionary<ulong, int> { [1] = 2, [3] = 2, [7] = 3 }, current);
+    }
+
+    // later saves took elements out of earlier increments: the counts left are what those partition streams still hold
+    private static readonly (int, int, (int, int)[])[] TakenRows =
+    [
+        (0, 10, [(-1, 10)]),                  // 0: never taken from, so its superseded copies stay
+        (1, 0, [(-1, 5), (2, 0)]),            // 1: emptied by 2
+        (2, 0, [(-1, 6), (3, 0)]),            // 2: emptied by 3
+        (3, 1, [(-1, 7), (4, 1)]),            // 3: 4 took all but one
+        (4, 8, [(-1, 8)]),
+        (5, 0, [(-1, 9), (6, 2), (7, 0)]),    // 5: 6 took most of it, 7 the rest
+        (6, 3, [(-1, 3)]),
+        (7, 2, [(-1, 2)]),
+    ];
+
+    [Fact]
+    public void AnElementItsIncrementNoLongerHoldsIsReadFromTheLatestHolderTheHistoriesLeadTo()
+    {
+        var table = Parse(Table(TakenRows));
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        var rows = new List<ElemTableLayout.Row>();
+        void Element(int id, int modified, params int[] partitions)
+        {
+            rows.Add(new(id, id, 0, 0, -1, modified));
+            census.Holders[(ulong)id] = [.. partitions];
+            foreach (int partition in partitions)
+            {
+                census.StreamLengths[partition] = 100;
+                census.Digests[((ulong)id, partition)] = [(byte)partition]; // every copy differs
+            }
+        }
+        Element(1, 3, 0, 4);    // 3 gave it away to 4
+        Element(2, 3, 0, 3);    // 3 still holds it: the table names the latest holder
+        Element(3, 3, 0, 2);    // the only holders are older than the modification: every copy stays
+        Element(4, 3, 0, 6);    // no history leads from 3 to 6: every copy stays
+        Element(5, 1, 0, 4);    // taken three times: 1 to 2 to 3 to 4
+        Element(6, 5, 0, 6);    // the emptied 5 is routed on to 7, yet 6 took from 5 as well
+        Element(7, 1, 0, 3, 4); // the table names 3, which holds it, and 4 differs: every copy stays, as before
+        Element(8, 5, 5, 6);    // the emptied 5 still holds it, against its own row: every copy stays
+
+        Assert.Equal(new Dictionary<ulong, int> { [1] = 4, [2] = 3, [5] = 4, [6] = 6 }, RecordRouting.Current(census, rows, table));
+        // a permutation of the episodes is not interpreted: only what the table names directly is taken
+        Assert.Equal(new Dictionary<ulong, int> { [2] = 3 }, RecordRouting.Current(census, rows, table with { Permutation = [(1L, 2L)] }));
+    }
+
+    [Fact]
+    public void AnIncrementsTakersAreTheSavesItsHistoryLeadsTo()
+    {
+        var table = Parse(Table(TakenRows));
+        Assert.Equal([2, 3, 4], DocumentIncrementTable.Takers(table, 1).Order());
+        Assert.Equal([6, 7], DocumentIncrementTable.Takers(table, 5).Order());
+        Assert.Empty(DocumentIncrementTable.Takers(table, 4));
+        // a save that left the count as it was took nothing, and a save the table does not have is no holder
+        Assert.Equal([2], DocumentIncrementTable.Takers(Parse(Table([(0, 3, [(-1, 5), (1, 5), (2, 3)]), (1, 2, [(-1, 2)]), (2, 2, [(-1, 2)])])), 0));
+        Assert.Empty(DocumentIncrementTable.Takers(Parse(Table([(0, 0, [(-1, 5), (9, 0)])])), 0));
+        // a history whose count rises, or does not end at the increment's count, leads nowhere
+        Assert.Empty(DocumentIncrementTable.Takers(Parse(Table([(0, 9, [(-1, 5), (1, 9)]), (1, 2, [(-1, 2)])])), 0));
+        Assert.Empty(DocumentIncrementTable.Takers(Parse(Table([(0, 3, [(-1, 5), (1, 2)]), (1, 2, [(-1, 2)])])), 0));
+        Assert.Equal(1, DocumentIncrementTable.IncrementOf(table, 1));
+        Assert.Equal(-1, DocumentIncrementTable.IncrementOf(table, 8));
     }
 
     [Fact]

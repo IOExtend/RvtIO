@@ -8,10 +8,15 @@ namespace RvtIO.Parsing;
 ///
 /// The rule, checked on real files: the element row's m_lastModificationDate selects an increment through
 /// Global/DocumentIncrementTable (<see cref="DocumentIncrementTable.Route"/>), the increment ordinal is the number of the partition
-/// stream, and that partition's copy is current. The table is followed only where the copy it names is the latest holder's copy or has
-/// its bytes (measured: 1,559 of the 1,570 ids whose copies differ, and 10 more); any other case keeps every copy, as the reader did
-/// before. Copies that are byte-identical in all three channels are interchangeable: the one in the stream the reader decompresses
-/// first stays.
+/// stream, and that partition's copy is current. The table is followed where the copy it names is the latest holder's copy or has
+/// its bytes (measured: 1,559 of the 1,570 ids whose copies differ, and 10 more).
+/// A partition stream holds as many elements, of every block, as its increment row counts, so a later save that takes elements
+/// from an increment also takes them out of its stream. Where neither the increment of the element's episode nor the one the table
+/// names for it holds the element, every copy in an earlier partition is older than the element's last modification, and the latest
+/// holder's copy is current when the table's version histories lead to it from the episode's increment
+/// (<see cref="DocumentIncrementTable.Takers"/>). A table with a permutation of the episodes is not followed this way.
+/// Any other case keeps every copy. Copies that are byte-identical in all three channels are interchangeable: the one in the stream
+/// the reader decompresses first stays.
 /// Records of the keyed content blocks (loaded family documents) are never project elements and are not touched.
 /// An element without an ElemTable row, or a table that does not decode, leaves every copy in place.
 /// </summary>
@@ -139,6 +144,7 @@ internal static class RecordRouting
         var byId = new Dictionary<ulong, ElemTableLayout.Row>(rows.Count);
         foreach (var row in rows) byId[(ulong)row.Id] = row;
         var current = new Dictionary<ulong, int>();
+        var takers = new Dictionary<int, HashSet<int>>();   // by the increment an element was last written in
         foreach (var (owner, partitions) in census.Holders)
         {
             if (partitions.Count < 2 || !byId.TryGetValue(owner, out var row)) continue;
@@ -150,14 +156,29 @@ internal static class RecordRouting
             if (digests.All(d => d.AsSpan().SequenceEqual(digests[0])))
                 keep = partitions.OrderByDescending(p => census.StreamLengths[p]).ThenBy(p => p).First();
             // Differing copies: the table is followed where its copy has the content of the latest holder's copy (it is that copy in
-            // 1,559 of 1,570 ids, and the same bytes in 10 more). Where it names another copy or none, nothing proves it and every copy
-            // stays, as before.
+            // 1,559 of 1,570 ids, and the same bytes in 10 more).
             else if (routed is int r && partitions.Contains(r) && digests[partitions.IndexOf(r)].AsSpan().SequenceEqual(digests[partitions.IndexOf(partitions.Max())]))
                 keep = partitions.Max();
+            // The increment it names no longer holds the element: a later save took it, to the latest holder when the histories lead
+            // there. A permutation of the episodes is not interpreted.
+            else if (routed is int gone && !partitions.Contains(gone) && table.Permutation.Count == 0
+                && TakenToLatest(row.LastModificationDate!.Value, partitions))
+                keep = partitions.Max();
+            // Where the table names another copy or none, nothing proves it and every copy stays.
             else continue;
             current[owner] = keep;
         }
         return current;
+
+        // The increment of the episode no longer holds the element, and its version histories lead to the latest holder.
+        bool TakenToLatest(int episode, List<int> holders)
+        {
+            int written = DocumentIncrementTable.IncrementOf(table, episode);
+            // an increment that still holds it contradicts the redirect the table named
+            if (holders.Contains(written)) return false;
+            if (!takers.TryGetValue(written, out var reached)) takers[written] = reached = DocumentIncrementTable.Takers(table, written);
+            return reached.Contains(holders.Max());
+        }
     }
 
     /// <summary>Byte ranges (in the inflated stream of the partition) of the records that are not the current copy.</summary>
