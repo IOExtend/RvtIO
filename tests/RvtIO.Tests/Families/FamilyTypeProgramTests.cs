@@ -243,6 +243,89 @@ public class FamilyTypeProgramTests
     }
 
     [SkippableFact]
+    public void AnAlignedArcStaysInTheDiscPlaneOnThePageAndInCSharp()
+    {
+        var disc = SyntheticArcs.Disc();
+        var aligned = disc with
+        {
+            Lines = [.. disc.Lines, SyntheticArcs.Arc(166, 160, [0, 0, 0], 1, 0, Math.PI / 2)],
+            Constraints = [.. disc.Constraints, new(160, "VarSketchArcEndAngleConstrObj")],
+            ArcEndAngles = [.. disc.ArcEndAngles!, new(160, 166, 0)],
+            AngularDimensions = [new(193, [new(166, 0, 0), new(166, 0, 1)], -1, Math.PI / 2, 12, 1, false)],
+            ArcAlignments = [new(195, new(41, 0, -1), new(166, 0, -1), 14)],
+        };
+        foreach (bool lockStart in new[] { true, false })
+        {
+            var measured = aligned.Add(SyntheticFamily.Linear(196, 2, 8, [(166, 0, 1), (8, 0, -1)], [0], [Offset], [2]));
+            if (lockStart) measured = measured.Add(SyntheticFamily.Alignment(197, 2, (7, 0, -1), (166, 0, 0)));
+            var codes = AssertSame(Prepared(Model(measured)), [(Height, 2), (Diameter, 2), (Offset, 2)],
+                [(Height, 3), (Diameter, 2), (Offset, 2)], [(Height, 3), (Diameter, 2), (Offset, 3)]);
+            Assert.Equal(["", "inconsistent", ""], codes);
+        }
+    }
+
+    [SkippableFact]
+    public void ThreeReferenceRadiiShareTheTotalInEitherOrder()
+    {
+        foreach (int[] ids in new int[][] { [166, 167, 168], [168, 167, 166] })
+        {
+            var chain = SyntheticArcs.Disc();
+            double x = 0;
+            for (int i = 0; i < ids.Length; i++)
+            {
+                int id = ids[i];
+                double radius = (i + 1) * 0.25;
+                chain = chain with
+                {
+                    Lines = [.. chain.Lines, SyntheticArcs.Arc(id, 160, [x, 0, 0], radius, 0, Math.PI / 2)],
+                    Constraints = [.. chain.Constraints, new(160, "VarSketchArcEndAngleConstrObj")],
+                    ArcEndAngles = [.. chain.ArcEndAngles!, new(160, id, 0)],
+                    AngularDimensions = [.. chain.AngularDimensions ?? [],
+                        new(180 + i, [new(id, 0, 0), new(id, 0, 1)], -1, Math.PI / 2, 12, 1, false)],
+                    Dimensions = [.. chain.Dimensions,
+                        SyntheticFamily.Alignment(190 + i, 0, i == 0 ? (1, 0, -1) : (ids[i - 1], 0, 0), (id, 1, -1)),
+                        SyntheticFamily.Alignment(200 + i, 1, (4, 0, -1), (id, 1, -1))],
+                };
+                x += radius;
+            }
+            var model = Model(chain.Add(SyntheticFamily.Linear(210, 0, 8, [(1, 0, -1), (ids[2], 0, 0)], [0], [Width], [x])));
+            var codes = AssertSame(Prepared(model), [(Height, 2), (Diameter, 2), (Width, 1.125)],
+                [(Height, 2), (Diameter, 2), (Width, 0)]);
+            Assert.Equal(["", "inconsistent"], codes);
+            var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Height] = 2, [Diameter] = 2, [Width] = 1.125 });
+            var radii = model.ArcEnds.Where(end => ids.Contains(end.SourceElementId)).Select(end => end.Radius).Distinct()
+                .Select(index => solution.Positions![index]).ToArray();
+            Assert.Equal(3, radii.Length);
+            Assert.All(radii, radius => Assert.True(radius > 0));
+            Assert.Equal(1.125, radii.Sum(), 1e-12);
+        }
+    }
+
+    [SkippableFact]
+    public void CoupledReferenceRadiiMustBothBePositiveOnThePageAndInCSharp()
+    {
+        // The held ends point outwards from centres one foot apart, so their distance is 1 + r1 + r2.
+        var disc = Model(SyntheticArcs.Disc());
+        int left = disc.Variables.Count, right = left + 1, r1 = left + 2, r2 = left + 3, zero = left + 4, one = left + 5;
+        var model = disc with
+        {
+            Variables = [.. disc.Variables, new(-0.5, false), new(1.5, false), new(0.5, false), new(0.5, false), new(0, true), new(1, true)],
+            Equations = [.. disc.Equations,
+                new([new(left, 1), new(r1, 1)], null, 1, 0, 166),
+                new([new(right, 1), new(r2, -1)], null, 1, 1, 167),
+                new([new(right, 1), new(left, -1)], Width, 1, 0, 168)],
+            ArcEnds = [.. disc.ArcEnds, new(left, zero, zero, zero, r1, Math.PI, 166), new(right, zero, one, zero, r2, 0, 167)],
+        };
+        var codes = AssertSame(Prepared(model), [(Height, 2), (Diameter, 2), (Width, 0.75)],
+            [(Height, 2), (Diameter, 2), (Width, 1)], [(Height, 2), (Diameter, 2), (Width, 1.25)]);
+        Assert.Equal(["inconsistent", "inconsistent", ""], codes);
+
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Height] = 2, [Diameter] = 2, [Width] = 1.25 });
+        Assert.True(solution.Positions![r1] > 0 && solution.Positions[r2] > 0);
+        Assert.Equal(0.25, solution.Positions[r1] + solution.Positions[r2], 1e-12);
+    }
+
+    [SkippableFact]
     public void ArcsAreComputedAsInCSharp()
     {
         var disc = AssertSame(Prepared(Model(SyntheticArcs.Disc())),
@@ -626,6 +709,19 @@ public class FamilyTypeProgramTests
             Angled(Math.PI / 4), Angled(Math.PI / 2));
         Assert.Equal(["", "", "", "", "degenerate-geometry", "degenerate-geometry", "degenerate-geometry"], turned);
         Assert.Equal(["", ""], turnedBack);
+        // A radius that an arc of another sketch holds, given to the path by an alignment of the two arcs.
+        var aligned = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Aligned())),
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.SweepAngle, Math.PI / 2)],
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.7), (SyntheticSweep.SweepAngle, Math.PI / 2)]);
+        Assert.Equal(["", ""], aligned);
+        // A followed arc of which a type turns the radius inside out.
+        (long, double)[] Followed(double radius) =>
+        [
+            (Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.SweepAngle, Math.PI / 2),
+            (SyntheticSweep.ArcRadius, radius),
+        ];
+        var followed = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Followed())), Followed(0.5), Followed(-0.5), Followed(0));
+        Assert.Equal(["", "inconsistent", "inconsistent"], followed);
         // The end faces of a circle the file stores looking into the solid, on a straight path and on an arc.
         var roundModel = SyntheticSweep.Built(SyntheticSweep.Round(4));
         var roundTurned = AssertSame(Prepared(roundModel with { Sweeps = [Assert.Single(roundModel.Sweeps) with { CapsTurned = FamilyEnds.Both }] }),

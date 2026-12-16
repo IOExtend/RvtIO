@@ -1,3 +1,4 @@
+using RvtIO.Meshes;
 using RvtIO.Model;
 
 namespace RvtIO.Families;
@@ -657,14 +658,15 @@ internal static class FamilySweepBuilder
         // Round each corner an arc of the path rounds the profile is carried on a quarter turn, in flat facets; along an arc that is
         // the whole path, as far as it turns. Cut as the file cuts it, each arc of the profile has its own divisions. Cut smooth,
         // every corner is on the surface and all the arcs have the divisions of the finest edge: corners on chords beside them
-        // would show as grooves along the edges.
+        // would show as grooves along the edges. Shown, no division turns more than the faces of the file are smoothed to.
         bool chords = sweep.RingsByRule && facetsPerTurn == 0;
         foreach (var ring in Rings(sweep, positions))
         {
             // The edge swept from a corner of the profile is cut by its radius.
             int Edge((double U, double V) point) => ArcDivisions(ring.Angle, ring.Radius - ring.Q * point.U);
             int divisions = sweep.RingsByRule && !chords
-                ? outlines.SelectMany(outline => Joints(outline.Segments).Select(corner => Edge(outline.Points[corner]))).Max()
+                ? Math.Max((int)Math.Ceiling(ring.Angle / SurfaceRefinement.MaxAngle - 1e-9),
+                    outlines.SelectMany(outline => Joints(outline.Segments).Select(corner => Edge(outline.Points[corner]))).Max())
                 : ring.Divisions;
             if (divisions > MaxDivisions) return ([], []);
             var even = Enumerable.Range(0, divisions + 1).Select(division => ring.Angle * division / divisions).ToArray();

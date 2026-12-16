@@ -111,6 +111,61 @@
     return used;
   };
 
+  // Maximise the smallest radius by simplex until it is positive. Each radius is the minimum plus a
+  // nonnegative slack (keys after the model variables). Initially the smallest has zero slack.
+  const fitRadii = (radii, positions) => {
+    const count = positions.length;
+    const minimum = radii.reduce((a, b) => b.right < a.right ? b : a);
+    addTo(minimum, count, fractionOf(1));
+    const basis = new Map();
+    for (const row of radii) {
+      if (row === minimum) continue;
+      subtract(row, minimum, fractionOf(1));
+      basis.set(count + basis.size + 1, row);
+    }
+    while (minimum.right <= TOLERANCE) {
+      // Free coordinates can move either way. Break ties by variable index (Bland's rule).
+      let enter = Infinity;
+      for (const [key, value] of minimum.coefficients) {
+        if (key < count || numberOf(value) < 0) enter = Math.min(enter, key);
+      }
+      if (enter === Infinity) return;
+      const gain = -numberOf(minimum.coefficients.get(enter));
+      let leave = -1, limit = Infinity;
+      for (const [key, row] of basis) {
+        const term = row.coefficients.get(enter);
+        if (key < count || term === undefined || numberOf(term) * gain <= 0) continue;
+        const step = Math.max(0, row.right) / Math.abs(numberOf(term));
+        if (step < limit || (step === limit && key < leave)) {
+          leave = key;
+          limit = step;
+        }
+      }
+      if (leave < 0) {
+        const step = (1 - minimum.right) / gain;
+        if (enter < count) positions[enter] += step;
+        for (const row of basis.values()) {
+          const term = row.coefficients.get(enter);
+          if (term !== undefined) row.right -= numberOf(term) * step;
+        }
+        break;
+      }
+      const pivot = basis.get(leave);
+      basis.delete(leave);
+      addTo(pivot, leave, fractionOf(1));
+      const divisor = pivot.coefficients.get(enter);
+      for (const [key, value] of pivot.coefficients) pivot.coefficients.set(key, divide(value, divisor));
+      pivot.right /= numberOf(divisor);
+      for (const row of [...basis.values(), minimum]) {
+        const factor = row.coefficients.get(enter);
+        if (factor !== undefined) subtract(row, pivot, factor);
+      }
+      pivot.coefficients.delete(enter);
+      basis.set(enter, pivot);
+    }
+    for (const [key, row] of basis) if (key < count) positions[key] += row.right;
+  };
+
   // A line that holds an end of an arc is the last resort (FamilySolver): it is used only for the values that are not solved
   // without it.
   const solve = (model, values) => {
@@ -300,9 +355,17 @@
     if (undetermined.length > 0) return refusalOfIds('underdetermined', undetermined);
 
     const positions = model.stored.slice();
+    const radii = [];
+    for (const radius of new Set(arcEnds.filter((end) => end[5] !== null).map((end) => end[4]))) {
+      if (determined(radius)) continue;
+      const row = reduce({ coefficients: new Map([[radius, fractionOf(-1)]]), right: 0 });
+      for (const [key, value] of row.coefficients) row.right -= numberOf(value) * positions[key];
+      radii.push(row);
+    }
+    if (radii.some((row) => row.right <= TOLERANCE)) fitRadii(radii, positions);
     for (const [pivot, row] of pivots) {
       let sum = 0;
-      for (const [variable, value] of row.coefficients) if (variable !== pivot) sum += numberOf(value) * model.stored[variable];
+      for (const [variable, value] of row.coefficients) if (variable !== pivot) sum += numberOf(value) * positions[variable];
       positions[pivot] = row.right - sum;
     }
     const broken = all.filter((e) => {
@@ -313,6 +376,8 @@
     }).map((e) => model.equations[e].source);
     // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
     for (const [u, v, centreU, centreV, radiusOf, angle, source] of arcEnds) {
+      // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
+      if (angle !== null && !(positions[radiusOf] > TOLERANCE)) broken.push(source);
       if (![u, v, centreU, centreV, radiusOf].every(determined)) continue;
       const du = positions[u] - positions[centreU];
       const dv = positions[v] - positions[centreV];
@@ -594,6 +659,9 @@
   // their chords names a step for each arc.
   const DEFAULT_STEP = Math.PI / 8;
   const ringDivisions = (angle, step) => Math.max(1, Math.ceil(angle / step - 1e-9));
+
+  // How far a division of a shown sweep may turn along an arc (SurfaceRefinement.MaxAngle).
+  const SHOWN_STEP = 6 * Math.PI / 180;
 
   // The equal divisions of an edge that is an arc of a radius (feet) through angle: as many as keep each chord within 1.5945 mm of
   // it, and two at least (FamilySweepBuilder.ArcDivisions).
@@ -1235,13 +1303,14 @@
     }
     // Round each corner an arc of the path rounds the profile is carried on a quarter turn, in flat facets; along an arc that is the
     // whole path, as far as it turns. Cut as the file cuts it, each arc of the profile has its own divisions. Cut smooth, every
-    // corner is on the surface and all the arcs have the divisions of the finest edge.
+    // corner is on the surface and all the arcs have the divisions of the finest edge, no division turning more than SHOWN_STEP.
     const chords = sweep.ringsByRule && !(facetsPerTurn > 0);
     for (const ring of ringsOf(sweep, positions)) {
       // The edge swept from a corner of the profile is cut by its radius.
       const edge = (point) => arcDivisions(ring.angle, ring.radius - ring.q * point[0]);
       const divisions = sweep.ringsByRule && !chords
-        ? Math.max(...shapes.flatMap(({ points, segments }) => joints(segments).map((corner) => edge(points[corner]))))
+        ? Math.max(Math.ceil(ring.angle / SHOWN_STEP - 1e-9),
+          ...shapes.flatMap(({ points, segments }) => joints(segments).map((corner) => edge(points[corner]))))
         : ringDivisions(ring.angle, ring.step);
       const even = Array.from({ length: divisions + 1 }, (_, division) => ring.angle * division / divisions);
       shapes.forEach(({ points, segments }, loop) => {

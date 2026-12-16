@@ -83,6 +83,10 @@ internal sealed record FamilyEllipseAngle(int SketchId, int LineId, int Paramete
 internal sealed record FamilyRadialDimension(int Id, FamilyReference Arc, long ParameterId, double Value, long Flags,
     long SegmentFlags, bool Driven, long StyleType);
 
+/// <summary>A locked alignment of two arcs (<c>ArcAlignment</c>): the two are one circle, whatever a type gives it; where
+/// each of them starts and ends is not part of it.</summary>
+internal sealed record FamilyArcAlignment(int Id, FamilyReference First, FamilyReference Second, long Flags);
+
 /// <summary>A segment of an angular dimension: the two lines or planes it measures between, its label (-1 for none), the
 /// angle it holds in radians, the flags of the dimension and of the segment, and whether the family's dimension manager
 /// computes it from others. A dimension of several segments is one such record for each, all with its id.</summary>
@@ -321,6 +325,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>The parameters of ellipses that their sketches hold at an angle, in sketches without points.</summary>
     public IReadOnlyList<FamilyEllipseAngle> EllipseAngles { get; init; } = [];
+
+    /// <summary>The locked alignments of two arcs.</summary>
+    public IReadOnlyList<FamilyArcAlignment> ArcAlignments { get; init; } = [];
 
     /// <summary>Whether an element of the family has paint on a face: it stays whatever material a parameter gives.</summary>
     public bool HasPaint { get; init; }

@@ -7,7 +7,7 @@ namespace RvtIO.Families;
 /// Solves the relations of a family for the values of one type. Each coefficient is a double, which is a whole number times
 /// a power of two, so which variables the relations determine is found exactly: the coefficients are eliminated as
 /// fractions, and the right sides go through the same operations in double. A weak relation holds only what the others leave free; weak ones that disagree are a
-/// contradiction. A variable the relations leave free keeps its stored value. The end of an arc that lies on its circle where
+/// contradiction. A free variable keeps its stored value where that permits positive held radii. The end of an arc that lies on its circle where
 /// the relations leave it a coordinate, or a line to move along (<see cref="FamilyArcEnd"/>), takes it from the circle once its
 /// centre and radius are known, and the relations go on from there. A line is the last resort: it is used only for the values
 /// that are not solved without it, and then only once nothing else places more.
@@ -217,9 +217,21 @@ internal static class FamilySolver
         if (undetermined.Count > 0) return Refused("underdetermined", undetermined);
 
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var radii = new List<Row>();
+        foreach (int radius in model.ArcEnds.Where(end => end.Angle != null).Select(end => end.Radius).Distinct())
+        {
+            if (Determined(radius)) continue;
+            // Express the radius in changes from the stored free coordinates.
+            var row = new Row();
+            row.Add(radius, new Fraction(-1));
+            Reduce(row);
+            foreach (var (key, value) in row.Coefficients) row.Right -= value.Value * positions[key];
+            radii.Add(row);
+        }
+        if (radii.Any(row => row.Right <= Tolerance)) FitRadii(radii, positions);
         foreach (var (pivot, row) in pivots)
             positions[pivot] = row.Right - row.Coefficients.Where(term => term.Key != pivot)
-                .Sum(term => term.Value.Value * model.Variables[term.Key].Stored);
+                .Sum(term => term.Value.Value * positions[term.Key]);
 
         var broken = all.Where(e => (!yielding.Contains(e) || model.Equations[e].MustHold) && !(Math.Abs(
                 model.Equations[e].Terms.Sum(term => term.Coefficient * positions[term.Variable]) - targets[e]) <= Tolerance))
@@ -227,6 +239,9 @@ internal static class FamilySolver
             // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
             .Concat(model.ArcEnds.Where(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }.All(Determined)
                     && !OnCircle(end, positions))
+                .Select(end => (long)end.SourceElementId))
+            // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
+            .Concat(model.ArcEnds.Where(end => end.Angle != null && !(positions[end.Radius] > Tolerance))
                 .Select(end => (long)end.SourceElementId)).ToList();
         if (broken.Count > 0) return Refused("inconsistent", broken);
         // A group no element of a checked kind holds may not move: where it goes would depend on which element Revit holds.
@@ -234,6 +249,56 @@ internal static class FamilySolver
                 !(Math.Abs(positions[variable] - model.Variables[variable].Stored) <= Tolerance))) is { } moved)
             return Refused("unverified-anchor", [moved.ElementId]);
         return new(positions, null);
+    }
+
+    // Maximise the smallest radius by simplex until it is positive. Each radius is the minimum plus a
+    // nonnegative slack (keys after the model variables). Initially the smallest has zero slack.
+    private static void FitRadii(List<Row> radii, double[] positions)
+    {
+        int count = positions.Length;
+        var minimum = radii.MinBy(row => row.Right)!;
+        minimum.Add(count, new Fraction(1));
+        var basis = new Dictionary<int, Row>();
+        foreach (var row in radii.Where(row => row != minimum))
+        {
+            row.Subtract(minimum, new Fraction(1));
+            basis.Add(count + basis.Count + 1, row);
+        }
+        while (minimum.Right <= Tolerance)
+        {
+            // Free coordinates can move either way. Break ties by variable index (Bland's rule).
+            int enter = minimum.Coefficients.Where(t => t.Key < count || t.Value.Value < 0)
+                .Select(t => t.Key).DefaultIfEmpty(-1).Min();
+            if (enter < 0) return;
+            double gain = -minimum.Coefficients[enter].Value;
+            int leave = -1;
+            double limit = double.PositiveInfinity;
+            foreach (var (key, row) in basis)
+            {
+                if (key < count || !row.Coefficients.TryGetValue(enter, out var term) || term.Value * gain <= 0) continue;
+                double step = Math.Max(0, row.Right) / Math.Abs(term.Value);
+                if (step < limit || step == limit && key < leave) (leave, limit) = (key, step);
+            }
+            if (leave < 0)
+            {
+                // No slack limits this direction. Choose a finite step and substitute it in the basic coordinates.
+                double step = (1 - minimum.Right) / gain;
+                if (enter < count) positions[enter] += step;
+                foreach (var row in basis.Values)
+                    if (row.Coefficients.TryGetValue(enter, out var term)) row.Right -= term.Value * step;
+                break;
+            }
+            var pivot = basis[leave];
+            basis.Remove(leave);
+            pivot.Add(leave, new Fraction(1));
+            pivot.Divide(pivot.Coefficients[enter]);
+            foreach (var row in basis.Values.Append(minimum))
+                if (row.Coefficients.TryGetValue(enter, out var factor)) row.Subtract(pivot, factor);
+            pivot.Coefficients.Remove(enter);
+            basis.Add(enter, pivot);
+        }
+        foreach (var (key, row) in basis)
+            if (key < count) positions[key] += row.Right;
     }
 
     private static bool OnCircle(FamilyArcEnd end, double[] positions)

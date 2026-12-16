@@ -1071,8 +1071,9 @@ public class FamilySweepTests
             double tube = Math.Sqrt(radial * radial + Math.Pow(corner[2] - 0.1, 2));
             Assert.True(Math.Abs(tube - 0.1) < 1e-9 || hollow && Math.Abs(tube - 0.05) < 1e-9, $"{tube}");
         });
-        // The edge furthest from the centre, of 0.7 ft, is cut in five: so is every arc of the profile.
-        Assert.Equal(2 + (hollow ? 2 : 1) * 720 * 5, faces.Count);
+        // By its chords the edge furthest from the centre, of 0.7 ft, is cut in five. Shown, no division of the radian turns
+        // more than the 6 degrees to which the faces of the file are smoothed: ten of them, in every arc of the profile.
+        Assert.Equal(2 + (hollow ? 2 : 1) * 720 * 10, faces.Count);
     }
 
     // Faces cut in other divisions than the chords of the edges give are not a cut of the arc: it is refused.
@@ -1636,6 +1637,135 @@ public class FamilySweepTests
         AssertRefused(turned with { Sweeps = [turned.Sweeps![0] with { ProfileNormal = [1, 0, 0] }] }, "unsupported-construct", "profile plane of 50");
     }
 
+    // A welded elbow draws its bend with no dimension of its own: an alignment gives the path arc the circle of an arc of another
+    // sketch, which two radii as long as the bend hold, so a type bends the path by the radius of that arc.
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(0.7)]
+    public void AnArcAlignedToAnArcOfAnotherSketchTakesItsCentreAndRadius(double bend)
+    {
+        (long, double)[] values = [(Width, 2), (Height, 2), (Depth, 0.2), (Bend, bend), (SweepAngle, Math.PI / 2)];
+
+        Assert.Equal(Volume(Faces(Turned(), 48, values)), Volume(Faces(Aligned(), 48, values)), 1e-9);
+    }
+
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(0.7)]
+    public void ARadialLabelOnAnAlignedArcDrivesTheBendWithoutConstructionLines(double bend)
+    {
+        var aligned = Aligned();
+        var turned = Turned();
+        var labelled = aligned with
+        {
+            Lines = [.. aligned.Lines.Where(line => line.Id is not (167 or 168))],
+            Joints = turned.Joints,
+            Dimensions = turned.Dimensions,
+            Constraints = [.. turned.Constraints, new(160, "VarSketchArcEndAngleConstrObj")],
+            RadialDimensions = [.. aligned.RadialDimensions!, new(92, new(166, 0, -1), Bend, 0.5, 12, 0, false, 0)],
+            Referrers = [.. aligned.Referrers, new(92, "RadialDim", "ArcRef.GeomRef.m_elemId", 166)],
+        };
+        (long, double)[] values = [(Width, 2), (Height, 2), (Depth, 0.2), (Bend, bend), (SweepAngle, Math.PI / 2)];
+
+        Assert.Equal(Volume(Faces(turned, 48, values)), Volume(Faces(labelled, 48, values)), 1e-9);
+    }
+
+    [Fact]
+    public void AnAlignmentOfArcsThatIsNotReadOrDoesNotHoldIsRefused()
+    {
+        var aligned = Aligned();
+
+        AssertRefused(aligned with { ArcAlignments = [] }, "unrecognized-reference", "ArcAlignment 195");
+        // The two arcs are not one circle as drawn.
+        AssertRefused(aligned with
+        {
+            Lines = [.. aligned.Lines.Select(line => line.Id == 166 ? line with { Arc = line.Arc! with { Radius = 0.6 } } : line)],
+        }, "inconsistent", "195");
+        AssertRefused(aligned with { ArcAlignments = [aligned.ArcAlignments[0] with { Flags = 1 }] },
+            "unrecognized-reference", "flags 1 of dimension 195");
+        // The angle of the arc that holds the circle is not one a type may turn: the label stays the angle the file has.
+        Assert.NotNull(Compute(aligned, (Width, 2), (Height, 2), (Depth, 0.2), (Bend, 0.5), (SweepAngle, Math.PI / 4)).Refusal);
+    }
+
+    // Such an arc is followed only where the sketch holds an end of it at its angle and a label or a lock holds its span: a
+    // lock of one coordinate of an end does not say that the arc cannot turn, and neither does an angle that holds nothing.
+    [Fact]
+    public void AnAlignedArcThatMayTurnOrSpanAnotherAngleIsRefused()
+    {
+        var aligned = Aligned();
+
+        AssertRefused(aligned with
+        {
+            ArcEndAngles = [.. aligned.ArcEndAngles!.Where(angle => angle.ArcLineId != 166)],
+            Dimensions = [.. aligned.Dimensions, SyntheticFamily.Alignment(198, 0, (2, 0, -1), (166, 0, 0))],
+        }, "unsupported-construct", "curve 166");
+        AssertRefused(aligned with
+        {
+            AngularDimensions = [.. aligned.AngularDimensions!.Select(angle => angle.Id == 193 ? angle with { ParameterId = -1 } : angle)],
+        }, "unsupported-construct", "curve 166");
+    }
+
+    // Arcs that nothing follows are not made one circle: the alignment moves nothing that is computed.
+    [Fact]
+    public void AnAlignmentOfArcsThatTakeNoPartIsNotRelated()
+    {
+        var turned = Turned();
+        var arc = new FamilyArc([2, 0, 0], [1, 0, 0], [0, 0, 1], 0.5, Math.PI, Math.PI / 2);
+        var loose = turned with
+        {
+            Lines = [.. turned.Lines, new(180, 170, false, [1.5, 0, 0], [2, 0, 0.5], arc), new(181, 170, false, [1.5, 0, 0], [2, 0, 0.5], arc)],
+            Referrers =
+            [
+                .. turned.Referrers, new(182, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 180),
+                new(182, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 181),
+            ],
+        } with { ArcAlignments = [new(182, new(180, 0, -1), new(181, 0, -1), 14)] };
+        (long, double)[] values = [(Width, 2), (Height, 2), (Depth, 0.2), (Bend, 0.5), (SweepAngle, Math.PI / 2)];
+
+        Assert.Equal(Volume(Faces(turned, 48, values)), Volume(Faces(loose, 48, values)), 1e-9);
+    }
+
+    // A reference arc of the sketch of the circle that no alignment ties to the path: it is followed where locks of one plane
+    // to its centre and to an end hold that end at its angle, as the sketch would. Its labelled radius is then related.
+    [Fact]
+    public void AReferenceArcAnEndOfWhichLocksHoldAtItsAngleIsFollowed()
+    {
+        var aligned = Aligned();
+        var locked = Followed();
+
+        Assert.Contains(Built(locked).Equations, equation => equation.ParameterId == ArcRadius);
+        // Without one of the two locks nothing holds the end, and the arc may turn.
+        foreach (int held in new[] { 177, 179 })
+            AssertRefused(locked with { Dimensions = [.. locked.Dimensions.Where(dimension => dimension.Id != held)] },
+                "unrecognized-reference", "AngularDim 178");
+        // The two locks are of one point or plane: two points of one line are not one thing.
+        AssertRefused(locked with
+        {
+            Dimensions =
+            [
+                .. locked.Dimensions.Where(dimension => dimension.Id is not (177 or 179)),
+                SyntheticFamily.Alignment(177, 2, (168, 0, 0), (176, 1, -1)), SyntheticFamily.Alignment(179, 2, (168, 0, 1), (176, 0, 0)),
+            ],
+        }, "unrecognized-reference", "AngularDim 178");
+
+        // A type that turns the radius inside out is refused: no contour of the arc would refuse it.
+        var model = Built(locked);
+        string? Refusal(double radius) => FamilySolver.Solve(model, new Dictionary<long, double>
+        {
+            [Width] = 2, [Height] = 2, [Depth] = 0.2, [Bend] = 0.5, [SweepAngle] = Math.PI / 2, [ArcRadius] = radius,
+        }).Refusal?.Code;
+        Assert.Equal([null, "inconsistent", "inconsistent"], new[] { 0.5, -0.5, 0 }.Select(Refusal));
+
+        // Without its radius the centre has to be held along both axes of the arc: else a type could grow it or carry it along.
+        var unsized = locked with { RadialDimensions = aligned.RadialDimensions };
+        AssertRefused(unsized, "unrecognized-reference", "AngularDim 178");
+        var centred = unsized with
+        {
+            Dimensions = [.. unsized.Dimensions, SyntheticFamily.Alignment(181, 0, (167, 0, -1), (176, 1, -1))],
+        };
+        Assert.Contains(Built(centred).Equations, equation => equation.SourceElementId == 176);
+    }
+
     // What the arc is held by: a join of the end the angle places would name where the path goes on from there, and without what holds the
     // end the sketch holds, or the radius, the sweep is not placed.
     [Fact]
@@ -1770,6 +1900,7 @@ public class FamilySweepTests
         {
             AngularDimensions = [.. slid.AngularDimensions!, new(95, [new(81, 0, -1), new(2, 0, -1)], -1, 1, 12, 0, false)],
         }, measured[0], measured[1] + "95");
+        AssertRefused(slid with { ArcAlignments = [new(96, new(81, 0, -1), new(65, 0, -1), 14)] }, measured[0], measured[1] + "96");
     }
 
     // A profile at the end the sketch holds, or of a sweep that is not along one arc, is as the file has it: nothing is moved.
@@ -2672,6 +2803,63 @@ internal static class SyntheticSweep
                 new(93, "AngularDim", "SketchMembership.GroupMembership.m_groupId", 60),
             ],
             Sweeps = [sweep with { Path = [new(65, backwards)] }],
+        };
+    }
+
+    /// <summary>The sweep of <see cref="Turned"/> whose bend radius no dimension of its path arc holds: a quarter arc of a
+    /// sketch of its own, between two radii of which one is as long as <see cref="Bend"/>, holds its circle, and an alignment
+    /// of the two arcs gives it to the path.</summary>
+    public static FamilyRecords Aligned()
+    {
+        var records = Turned();
+        var arc = new FamilyArc([-0.5, 0, 0], [1, 0, 0], [0, 0, 1], 0.5, Math.PI, Math.PI / 2);
+        return records with
+        {
+            Lines = [.. records.Lines, new(166, 160, false, [-1, 0, 0], [-0.5, 0, 0.5], arc),
+                new(167, 160, true, [-0.5, 0, 0], [-0.5, 0, 0.5]), new(168, 160, true, [-0.5, 0, 0], [-1, 0, 0])],
+            Joints = [.. records.Joints, new(166, 1, 167, 1), new(166, 0, 168, 1), new(167, 0, 168, 0)],
+            ArcEndAngles = [.. records.ArcEndAngles!, new(160, 166, 0)],
+            Constraints = [.. records.Constraints, new(160, "VarSketchArcEndAngleConstrObj"), new(160, "VarSketchPPConstrObj"),
+                new(160, "VarSketchHorVerConstrObj")],
+            Dimensions =
+            [
+                .. records.Dimensions,
+                SyntheticFamily.Linear(194, 0, 12, [(168, 0, 0), (168, 0, 1)], [1], [Bend], [0.5]),
+                SyntheticFamily.Alignment(196, 0, (2, 0, -1), (168, 0, 1)), SyntheticFamily.Alignment(197, 2, (7, 0, -1), (168, 0, 1)),
+            ],
+            RadialDimensions = [.. records.RadialDimensions!.Where(radial => radial.Id != 92)],
+            AngularDimensions = [.. records.AngularDimensions!, new(193, [new(166, 0, 0), new(166, 0, 1)], SweepAngle, Math.PI / 2, 12, 0, false)],
+            Referrers =
+            [
+                .. records.Referrers.Where(referrer => referrer.RecordId != 92),
+                new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 65), new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 166),
+                new(193, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 166),
+                new(193, "AngularDim", "SketchMembership.GroupMembership.m_groupId", 160),
+            ],
+            // The sketch of the arc stands where that of the path does.
+            SketchPlanes = new Dictionary<int, FamilySketchPlane> { [160] = new([0, 1, 0], records.Sweeps![0].PathHost) },
+        } with { ArcAlignments = [new(195, new(65, 0, -1), new(166, 0, -1), 14)] };
+    }
+
+    public const long ArcRadius = 5000;
+
+    /// <summary><see cref="Aligned"/> with a reference arc (176) of the sketch of the circle drawn as the arc 166: the plane
+    /// across z is locked to its centre and to the end where it leaves it along x, its span is an angle (178) and its radius
+    /// is labelled <see cref="ArcRadius"/>.</summary>
+    public static FamilyRecords Followed()
+    {
+        var aligned = Aligned();
+        return aligned with
+        {
+            Lines = [.. aligned.Lines, new(176, 160, true, [-1, 0, 0], [-0.5, 0, 0.5], aligned.Lines.Single(line => line.Id == 166).Arc)],
+            Dimensions =
+            [
+                .. aligned.Dimensions, SyntheticFamily.Alignment(177, 2, (7, 0, -1), (176, 1, -1)),
+                SyntheticFamily.Alignment(179, 2, (7, 0, -1), (176, 0, 0)),
+            ],
+            RadialDimensions = [.. aligned.RadialDimensions!, new(180, new(176, 0, -1), ArcRadius, 0.5, 12, 1, false, 0)],
+            AngularDimensions = [.. aligned.AngularDimensions!, new(178, [new(176, 0, 0), new(176, 0, 1)], SweepAngle, Math.PI / 2, 12, 0, false)],
+            Referrers = [.. aligned.Referrers, new(178, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 176)],
         };
     }
 

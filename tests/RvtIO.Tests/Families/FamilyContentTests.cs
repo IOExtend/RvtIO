@@ -17,6 +17,14 @@ public sealed class FamilyContentTests
     [InlineData("CurveElem", false, true, false, true, false, "Excluded", null)]
     [InlineData("NonPlanarSketch", false, true, false, true, false, "Excluded", null)]
     [InlineData("FamilySymbol", false, true, false, true, false, "Excluded", null)]
+    // Constraints, dimensions, work planes, styles and parameters are no part of the shape, read or not.
+    [InlineData("Alignment", false, true, false, null, null, "Excluded", null)]
+    [InlineData("LinearDimString", false, true, false, null, null, "Excluded", null)]
+    [InlineData("SketchPlane", false, true, false, null, null, "Excluded", null)]
+    [InlineData("SketchGrid", false, true, false, null, null, "Excluded", null)]
+    [InlineData("GStyleElem", false, true, false, null, null, "Excluded", null)]
+    [InlineData("DimensionStyle", false, true, false, null, null, "Excluded", null)]
+    [InlineData("ParamElemFamily", false, true, false, null, null, "Excluded", null)]
     // A void is never shown: the shape it cuts is the geometry of the combination.
     [InlineData("ExtrusionElem", true, true, true, true, false, "Excluded", null)]
     [InlineData("ExtrusionElem", true, true, false, false, false, "Excluded", null)]
