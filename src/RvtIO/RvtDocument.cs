@@ -155,7 +155,7 @@ public class RvtDocument
             {
                 // That of a family is its header category in Revit, not the category the family stores.
                 int value = elem.Replaced is not { OfFamily: true } ? elem.CategoryId ?? -1
-                    : elem.NativeHeaderCategoryId is int header && header < -1 ? header : -1;
+                    : elem.NativeHeaderCategoryId is int header && header != -1 ? header : -1;
                 elem.Parameters.Add(new Parameter
                 {
                     Id = (int)BuiltInParameter.ELEM_CATEGORY_PARAM,

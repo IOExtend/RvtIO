@@ -8086,12 +8086,16 @@ internal static partial class ElementBuilder
     private static bool StoresFamilyCategory(int id, ParsingState state) =>
         id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.ContainsKey("1773:m_categoryId") == true;
 
-    /// <summary>The category the file stores for a family (FamilyBase.m_categoryId); null when the element is none or
-    /// states none.</summary>
-    private static int? StoredFamilyCategory(int id, ParsingState state) =>
+    /// <summary>The category value the file stores for a family (FamilyBase.m_categoryId): -1 when the family stores
+    /// none; null when the element is none or the field was not decoded.</summary>
+    private static int? DecodedFamilyCategory(int id, ParsingState state) =>
         id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.TryGetValue("1773:m_categoryId", out int category) == true
-        && category < -1
             ? category : null;
+
+    /// <summary>The category the file stores for a family (FamilyBase.m_categoryId); null when the element is none,
+    /// states none (-1), or the field was not decoded.</summary>
+    private static int? StoredFamilyCategory(int id, ParsingState state) =>
+        DecodedFamilyCategory(id, state) is int category && category != -1 ? category : null;
 
     /// <summary>The category <see cref="FixCategoryFromClassIdx"/> gives an element whatever category it has: that of its
     /// framed record, of its header in a file of Revit 2027 read by its own schema, or of its class. Null when it has none.</summary>
@@ -8107,7 +8111,7 @@ internal static partial class ElementBuilder
     /// <summary>Notes that an element took its category from a family, directly or through another element that did.</summary>
     private static void NoteFamilySource(HashSet<int> fromFamily, Element element, int source, ParsingState? state)
     {
-        if (state != null && (fromFamily.Contains(source) || StoredFamilyCategory(source, state) != null)) fromFamily.Add(element.Id);
+        if (state != null && (fromFamily.Contains(source) || StoresFamilyCategory(source, state))) fromFamily.Add(element.Id);
     }
 
     /// <summary>
@@ -8121,12 +8125,13 @@ internal static partial class ElementBuilder
         if (state == null) return;
         foreach (var e in elements)
         {
-            int? header = e.NativeHeaderCategoryId is int stated && stated < -1 ? stated : null;
+            int? header = e.NativeHeaderCategoryId is int stated && stated != -1 ? stated : null;
             // placeholders added after propagation were not marked at the start
             e.IsFamilyDefinition |= StoresFamilyCategory(e.Id, state);
-            if (StoredFamilyCategory(e.Id, state) is int own)
+            if (StoresFamilyCategory(e.Id, state))
             {
-                if (!e.CategoryId.HasValue) e.FamilyCategoryToRestore ??= own;
+                int? own = StoredFamilyCategory(e.Id, state);
+                if (!e.CategoryId.HasValue && own.HasValue) e.FamilyCategoryToRestore ??= own;
                 // a family restored like this reports both category parameters, empty where it had neither
                 if (e.FamilyCategoryToRestore.HasValue) SetCategoryParams(e, header ?? -1);
                 ReplaceCategory(e, own, family: true);
@@ -8141,11 +8146,22 @@ internal static partial class ElementBuilder
         }
     }
 
-    /// <summary>The stored category of the family of an instance's symbol; null for any other element.</summary>
-    private static int? CategoryOfSymbolFamily(int id, ParsingState state) =>
-        state.NativeParams.GetValueOrDefault((uint)id)?.Fields.TryGetValue("2237:m_symbolId", out int symbol) == true
-        && state.NativeParams.GetValueOrDefault((uint)symbol)?.Fields.TryGetValue("1829:m_familyId", out int family) == true
-            ? StoredFamilyCategory(family, state) : null;
+    /// <summary>The stored category of the family of an instance's master or display symbol; null for any other element.</summary>
+    private static int? CategoryOfSymbolFamily(int id, ParsingState state)
+    {
+        if (state.NativeParams.GetValueOrDefault((uint)id) is not { } record) return null;
+        // A family instance names its master symbol (FamilyInstance.m_masterSymbolId); another instance names the symbol
+        // of its own display (InstanceInfo.m_symbolId). Both go through the symbol to its family; no guessed type is used.
+        foreach (string key in new[] { "m_masterSymbolId", "1794:m_masterSymbolId", "2237:m_symbolId" })
+            if (record.Fields.TryGetValue(key, out int symbol) && symbol > 0
+                && state.NativeParams.GetValueOrDefault((uint)symbol) is { } symbolRecord
+                && (symbolRecord.Fields.TryGetValue("1829:m_familyId", out int family)
+                    || symbolRecord.Fields.TryGetValue("m_familyId", out family))
+                && family > 0
+                && DecodedFamilyCategory(family, state) is int stored)
+                return stored == -1 ? null : stored;
+        return null;
+    }
 
     /// <summary>Gives an element another category, or none, in its ELEM_CATEGORY_PARAM and _MT too where it has them, and
     /// notes what it had before for <see cref="RvtDocument"/>.</summary>

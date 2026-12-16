@@ -157,9 +157,8 @@ public class FamilyCategoryTests
     }
 
     [Theory]
-    // a family record without a category, a category that is no built-in one
+    // a family record whose category field was not decoded
     [InlineData(null)]
-    [InlineData(-1)]
     public void PostProcess_LeavesAFamilyWithoutAStoredCategoryAsItsReferencesGiveIt(int? stored)
     {
         var family = Family();
@@ -171,6 +170,126 @@ public class FamilyCategoryTests
         ElementBuilder.PostProcess(Info(family, Sheet()), state);
 
         Assert.Equal(Sheets, family.CategoryId);
+    }
+
+    [Fact]
+    public void PostProcess_GivesNoCategoryToAFamilyThatStoresNoneAndToWhatTookItsGuess()
+    {
+        var family = Family();
+        var font = new Element
+        {
+            Id = 100, TypeId = -1, Name = "Font", References = [FamilyId],
+            Parameters = [CategoryParameter(-1140362, Sheets), CategoryParameter(-1140363, Sheets)],
+        };
+        var state = new ParsingState();
+        state.NativeParams[FamilyId] = Record(("1773:m_categoryId", -1));
+
+        var info = Info(family, Sheet(), font);
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Null(family.CategoryId);
+        Assert.Null(family.Category);
+        Assert.Null(font.CategoryId);
+        foreach (int id in new[] { -1140362, -1140363 })
+        {
+            Assert.Equal(-1, font.ParameterById(id)?.Value);
+            Assert.True(font.ParameterById(id)?.HasNoRevitValue);
+        }
+        var document = RvtDocument.FromInfo(info);
+        Assert.DoesNotContain(document.Collector().OfCategory(BuiltIns.BuiltInCategory.OST_Sheets),
+            element => element.Id == FamilyId || element.Id == 100);
+        var read = document.GetElement(FamilyId)!;
+        Assert.Null(read.CategoryId);
+        Assert.Equal(-1, read.LookupParameter("ELEM_CATEGORY_PARAM")?.Value);
+        Assert.True(read.LookupParameter("ELEM_CATEGORY_PARAM")?.HasNoRevitValue);
+    }
+
+    [Fact]
+    public void PostProcess_KeepsAPositiveHeaderCategoryInBothCategoryParameters()
+    {
+        var family = new Element
+        {
+            Id = FamilyId, TypeId = -1, References = [SheetId], NativeHeaderCategoryId = 2301,
+        };
+
+        ElementBuilder.PostProcess(Info(family, Sheet()), State());
+
+        Assert.Equal(TitleBlocks, family.CategoryId);
+        foreach (int id in new[] { -1140362, -1140363 })
+        {
+            Assert.Equal(2301, family.ParameterById(id)?.Value);
+            Assert.False(family.ParameterById(id)?.HasNoRevitValue ?? true);
+        }
+    }
+
+    [Fact]
+    public void Document_KeepsAPositiveHeaderCategoryInTheCategoryParameter()
+    {
+        // the family already had a category, so the reader adds no category parameter: the document supplies it
+        var family = new Element
+        {
+            Id = FamilyId, TypeId = -1, CategoryId = Sheets, Category = "OST_Sheets",
+            References = [SheetId], NativeHeaderCategoryId = 2301,
+        };
+        var info = Info(family, Sheet());
+        ElementBuilder.PostProcess(info, State());
+
+        var read = RvtDocument.FromInfo(info).GetElement(FamilyId)!;
+
+        Assert.Equal(TitleBlocks, read.CategoryId);
+        Assert.Equal(2301, read.LookupParameter("ELEM_CATEGORY_PARAM")?.Value);
+        Assert.False(read.LookupParameter("ELEM_CATEGORY_PARAM")?.HasNoRevitValue ?? true);
+    }
+
+    [Theory]
+    [InlineData("m_masterSymbolId")]
+    [InlineData("1794:m_masterSymbolId")]
+    public void PostProcess_GivesANestedInstanceTheCategoryOfItsMasterSymbolsFamilyWhenItsDisplaySymbolIsUnread(string masterKey)
+    {
+        // an instance of a nested generic annotation in the document of a title block: its owner family comes first in its
+        // references, its display symbol has no decoded record, and only its master symbol names the family
+        var family = Family();
+        var master = new Element { Id = SymbolId, TypeId = -1, CategoryId = GenericAnnotation, Category = "OST_GenericAnnotation" };
+        var instance = new Element
+        {
+            Id = 100, TypeId = -1, References = [FamilyId, SymbolId],
+            Parameters = [CategoryParameter(-1140362, Sheets), CategoryParameter(-1140363, Sheets)],
+        };
+        var state = State();
+        state.NativeParams[SymbolId] = Record(("1829:m_familyId", 601));
+        state.NativeParams[601] = Record(("1773:m_categoryId", GenericAnnotation));
+        state.NativeParams[100] = Record((masterKey, SymbolId));
+        state.NativeParams[100].Fields["2237:m_symbolId"] = 999;
+
+        ElementBuilder.PostProcess(Info(family, Sheet(), instance, master), state);
+
+        Assert.Equal(GenericAnnotation, instance.CategoryId);
+        Assert.Equal("OST_GenericAnnotation", instance.Category);
+        Assert.Equal(GenericAnnotation, instance.ParameterById(-1140362)?.Value);
+        Assert.Equal(GenericAnnotation, instance.ParameterById(-1140363)?.Value);
+    }
+
+    [Fact]
+    public void PostProcess_UsesTheMasterSymbolFamilyRatherThanTheGuessedType()
+    {
+        var family = Family();
+        var guessed = new Element { Id = 700, TypeId = -1, CategoryId = Sheets, Category = "OST_Sheets", References = [SheetId] };
+        var master = new Element { Id = SymbolId, TypeId = -1, CategoryId = GenericAnnotation, Category = "OST_GenericAnnotation" };
+        var instance = new Element
+        {
+            Id = 100, TypeId = 700, References = [FamilyId],
+            Parameters = [CategoryParameter(-1140362, Sheets)],
+        };
+        var state = State();
+        state.NativeParams[700] = Record(("1773:m_categoryId", Sheets));
+        state.NativeParams[SymbolId] = Record(("1829:m_familyId", 601));
+        state.NativeParams[601] = Record(("1773:m_categoryId", GenericAnnotation));
+        state.NativeParams[100] = Record(("1794:m_masterSymbolId", SymbolId));
+
+        ElementBuilder.PostProcess(Info(family, Sheet(), guessed, master, instance), state);
+
+        Assert.Equal(GenericAnnotation, instance.CategoryId);
+        Assert.Equal(GenericAnnotation, instance.ParameterById(-1140362)?.Value);
     }
 
     [Fact]
