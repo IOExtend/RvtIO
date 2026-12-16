@@ -39,8 +39,9 @@ public class FamilyTypeProgramTests
     // uses it.
     [Theory]
     // The saved values tell a type that moves a plane of an instance or the profile of a sweep (FamilyHeldPlane); C# writes that
-    // refusal for each type, as it does for a type that gives another text to one of them (MovedTexts).
-    [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces Model MovedTexts Nested Refusal SavedValues")]
+    // refusal for each type, as it does for a type that gives another text to one of them (MovedTexts). The shape the file stores,
+    // for the types shaped as saved that the model does not compute (StoredShape), is written as a program of its own.
+    [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces Model MovedTexts Nested Refusal SavedValues StoredShape")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
     [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Material Why")]
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
@@ -1097,6 +1098,189 @@ public class FamilyTypeProgramTests
         Assert.Equal([""], codes);
         // The pocket takes the top of each plate and puts its four walls and its floor in its place.
         Assert.True(Triangles(true) > Triangles(false), $"{Triangles(true)} against {Triangles(false)}");
+    }
+
+    // A void cut from a plate is required only while a combination that cuts with it is shown.
+    [SkippableFact]
+    public void AHiddenCutDoesNotRequireItsUnconstrainedVoidAsInCSharp()
+    {
+        const int Plate = 50, Void = 52;
+        FamilyVariable[] variables =
+        [
+            new(-2, true), new(2, true), new(-2, true), new(2, true), new(0, true), new(2, false),
+            new(-1, false), new(1, false), new(-1, false), new(1, false), new(0.5, false), new(1.5, false),
+        ];
+        var plate = Box(Plate, 0, 1, 2, 3, 4, 5) with { VisibilityParameterId = Visible };
+        var cutter = Box(Void, 6, 7, 8, 9, 10, 11);
+        var model = new FamilyModel(variables, [new([new(5, 1)], Height, 1, 0, 70)], [plate, cutter])
+        {
+            Combinations = [new(60, [Plate, Void]) { Voids = [Void] }],
+        };
+        var prepared = Prepared(model) with { Elements = [60] };
+
+        var codes = AssertSame(prepared, [(Visible, 1), (Height, 2)], [(Visible, 0), (Height, 2)], [(Visible, 0), (Height, 4)]);
+
+        Assert.Equal(["underdetermined", "", ""], codes);
+        Assert.Equal("52", ElementMeshes.ComputeShape(prepared, null,
+            new Dictionary<long, double> { [Visible] = 1, [Height] = 2 }, MaterialOf, 0).Refusal!.Detail);
+        Assert.Empty(Assert.Single(ElementMeshes.ComputeShape(prepared, null,
+            new Dictionary<long, double> { [Visible] = 0, [Height] = 4 }, MaterialOf, 0).Elements!).Meshes);
+    }
+
+    // A void shared by two combinations stays required while one of them is shown, and cuts only that one.
+    [SkippableFact]
+    public void ASharedVoidIsKeptWhileOneOfItsCombinationsIsShownAsInCSharp()
+    {
+        const long First = 201, Second = 202;
+        FamilyVariable[] variables =
+        [
+            new(0, true), new(4, true), new(0, true), new(4, true), new(0, true), new(1, true),
+            new(6, true), new(10, true), new(2, true), new(8, true), new(1, true), new(3, true), new(0.5, true), new(1.5, true),
+        ];
+        var model = new FamilyModel(variables, [],
+        [
+            Box(50, 0, 1, 2, 3, 4, 5) with { VisibilityParameterId = First },
+            Box(51, 6, 7, 2, 3, 4, 5) with { VisibilityParameterId = Second },
+            Box(52, 8, 9, 10, 11, 12, 13),
+        ])
+        {
+            Combinations = [new(60, [50, 52]) { Voids = [52] }, new(61, [51, 52]) { Voids = [52] }],
+        };
+        var prepared = Cut(model, _ => 7) with { Elements = [60, 61] };
+
+        var codes = AssertSame(prepared, [(First, 1), (Second, 0)], [(First, 0), (Second, 1)], [(First, 0), (Second, 0)]);
+
+        Assert.Equal(["", "", ""], codes);
+        Dictionary<int, int> Counts(long first, long second) => ElementMeshes.ComputeShape(prepared, null,
+            new Dictionary<long, double> { [First] = first, [Second] = second }, MaterialOf, 0).Elements!
+            .ToDictionary(element => element.ElementId, element => element.Meshes.Count);
+        Assert.Equal(new Dictionary<int, int> { [60] = 1, [61] = 0 }, Counts(1, 0));
+        Assert.Equal(new Dictionary<int, int> { [60] = 0, [61] = 1 }, Counts(0, 1));
+        Assert.Equal(new Dictionary<int, int> { [60] = 0, [61] = 0 }, Counts(0, 0));
+    }
+
+    // A type shaped as saved that the model cannot compute is the shape the file stores, in the page as in C#, where the types
+    // that differ in shape from the saved type are the model's own: a hidden one is empty, a shown one is refused.
+    [SkippableFact]
+    public void ATypeShapedAsSavedThatTheModelCannotComputeIsTheStoredShapeAsInCSharp()
+    {
+        // The saved cut is hidden and its void is not held; a type shows it at the same height.
+        var hiddenSaved = FamilyCombinationTests.CutDocument(FamilyCombinationTests.CutRecords(constrainedVoid: false, savedHidden: true),
+            FamilyCombinationTests.CutTypes(0, (2, 1)), savedHidden: true);
+        // The saved cut is visible and so is its void's, which is not held; a type hides it at another height, another shows it.
+        var shownSaved = FamilyCombinationTests.CutDocument(
+            FamilyCombinationTests.CutRecords(constrainedVoid: false, savedHidden: false, voidBound: true),
+            FamilyCombinationTests.CutTypes(1, (3, 0), (3, 1)), savedHidden: false);
+
+        foreach (var (document, expectedCodes) in new[] { (hiddenSaved, new[] { "", "" }), (shownSaved, new[] { "", "", "underdetermined" }) })
+        {
+            var indexes = Enumerable.Range(0, expectedCodes.Length).ToList();
+            var expected = indexes.Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToList();
+            var program = ElementMeshes.BuildFamilyTypeProgram(document, indexes, Scale);
+            Assert.True(program.Data != null, program.Refusal?.Detail);
+
+            Assert.Equal(expectedCodes, expected.Select(type => type.Refusal?.Code ?? ""));
+            var stored = document.RawData.Family!.Prepared!.StoredShape!.Value!;
+            Assert.Equal(expectedCodes.Count(code => code == ""), Compare(expected, Run(program.Data!), "synthetic", stored));
+        }
+        Assert.Equal(2, FamilyCombinationTests.Highest(Assert.Single(
+            ElementMeshes.ComputeFamilyType(hiddenSaved, 1, smooth: true).Elements!)), 9);
+        Assert.Equal(2, FamilyCombinationTests.Highest(Assert.Single(
+            ElementMeshes.ComputeFamilyType(shownSaved, 0, smooth: true).Elements!)), 9);
+        Assert.Empty(Assert.Single(ElementMeshes.ComputeFamilyType(shownSaved, 1, smooth: true).Elements!).Meshes);
+    }
+
+    [SkippableFact]
+    public void AStoredCutKeepsItsPaintedFloorOnlyAtTheSavedSizeAsInCSharp()
+    {
+        var records = FamilyCombinationTests.CutRecords(constrainedVoid: true, savedHidden: true) with { HasPaint = true };
+        var document = FamilyCombinationTests.CutDocument(records, FamilyCombinationTests.CutTypes(0, (2, 1), (3, 1)),
+            savedHidden: true, floorPaint: 401);
+        var shown = ElementMeshes.ComputeFamilyType(document, 1, smooth: true);
+        var resized = ElementMeshes.ComputeFamilyType(document, 2, smooth: true);
+        var meshes = Assert.Single(shown.Elements!).Meshes;
+        Assert.Equal(22, Assert.Single(meshes, mesh => mesh.MaterialId == 0).Indices.Length / 3);
+        var floor = Assert.Single(meshes, mesh => mesh.MaterialId == 401);
+        Assert.Equal(2, floor.Indices.Length / 3);
+        Assert.All(floor.Positions.Chunk(3), point => Assert.Equal(1, point[2]));
+        Assert.Equal("saved-state-mismatch", resized.Refusal?.Code);
+
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [1, 2], Scale);
+        Assert.Contains(401, program.MaterialIds);
+        Assert.Equal(1, Compare([shown, resized], Run(program.Data!), "synthetic", document.RawData.Family!.Prepared!));
+    }
+
+    // Paint on a solid goes to the cut it is joined into, and a material parameter does not take it off: the cut of a family with
+    // paint and a shared material parameter is computed in every type, the painted face keeping its paint, as it is without the
+    // paint check. Paint on the cut itself is no paint of a solid, and nothing here says where it lies: nothing is computed.
+    [SkippableFact]
+    public void TheCutOfAPaintedSolidUnderAMaterialParameterIsComputedAsInCSharp()
+    {
+        const int Concrete = 401, Steel = 402, Paint = 403, Other = 404;
+        var records = FamilyCombinationTests.PaintedCutRecords(Paint);
+        var types = FamilyCombinationTests.CutTypesWithFinish(Concrete, (3, Steel), (2, Steel));
+        var saved = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Visible] = 1, [Finish] = Concrete };
+        var document = FamilyCombinationTests.CutDocument(records, types, savedHidden: false, savedValues: saved,
+            materials: [Concrete, Steel, Paint]);
+
+        var expected = Enumerable.Range(0, 3).Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToList();
+
+        Assert.All(expected, type => Assert.True(type.Refusal == null, type.Refusal?.Detail));
+        foreach (var (type, solid) in expected.Zip(new[] { Concrete, Steel, Steel }))
+        {
+            var meshes = Assert.Single(type.Elements!).Meshes;
+            // The bottom of the lower box, its face at the start, is painted; every other face has what the parameter gives.
+            var floor = Assert.Single(meshes, mesh => mesh.MaterialId == Paint);
+            Assert.Equal(2, floor.Indices.Length / 3);
+            Assert.All(floor.Positions.Chunk(3), point => Assert.Equal(-1, point[2]));
+            Assert.All(meshes.Where(mesh => mesh.MaterialId != Paint), mesh => Assert.Equal(solid, mesh.MaterialId));
+        }
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [0, 1, 2], Scale);
+        Assert.True(program.Data != null, program.Refusal?.Detail);
+        Assert.Contains(Paint, program.MaterialIds);
+        Assert.Equal(3, Compare(expected, Run(program.Data!), "synthetic", document.RawData.Family!.Prepared!));
+
+        // The floor of the cut is painted in the file and no solid has that paint: the shape the cut takes from its solids is not
+        // the stored one, and no type is computed.
+        var painted = FamilyCombinationTests.CutDocument(records, types, savedHidden: false, floorPaint: Other, savedValues: saved,
+            materials: [Concrete, Steel, Paint]);
+        Assert.All(Enumerable.Range(0, 3), index =>
+            Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(painted, index, smooth: true).Refusal?.Code));
+        Assert.Equal("saved-state-mismatch", ElementMeshes.BuildFamilyTypeProgram(painted, [0, 1, 2], Scale).Refusal?.Code);
+    }
+
+    // The page is given the shape the file stores only where a type may need it: one shaped as saved that the model refuses, or
+    // that shows what the saved type does not.
+    [Fact]
+    public void ThePageIsGivenTheStoredShapeOnlyWhereATypeMayNeedIt()
+    {
+        static bool Stored(RvtDocument document, int types) =>
+            JsonNode.Parse(ElementMeshes.BuildFamilyTypeProgram(document, [.. Enumerable.Range(0, types)], Scale).Data!)!
+                .AsObject().ContainsKey("stored");
+        var records = FamilyCombinationTests.CutRecords(constrainedVoid: true, savedHidden: false);
+
+        // The model computes each type, and no type shows a form the saved type does not.
+        Assert.False(Stored(FamilyCombinationTests.CutDocument(records, FamilyCombinationTests.CutTypes(1, (3, 1), (2, 1)),
+            savedHidden: false), 3));
+        // A type that shows what the saved type hides may be one the model cannot compute.
+        Assert.True(Stored(FamilyCombinationTests.CutDocument(records, FamilyCombinationTests.CutTypes(0, (2, 1)),
+            savedHidden: true), 2));
+        // The model cannot solve the saved type.
+        Assert.True(Stored(FamilyCombinationTests.CutDocument(
+            FamilyCombinationTests.CutRecords(constrainedVoid: false, savedHidden: false), FamilyCombinationTests.CutTypes(1, (2, 1)),
+            savedHidden: false), 2));
+    }
+
+    [SkippableFact]
+    public void ATangentCutThatFailsOnlyWhenSmoothKeepsTheStoredFacesOnThePage()
+    {
+        var document = FamilyCombinationTests.CutDocument(FamilyCombinationTests.TangentCut(),
+            FamilyCombinationTests.CutTypes(1, (2, 1)), savedHidden: false);
+        var smooth = ElementMeshes.ComputeFamilyType(document, 1, smooth: true);
+        Assert.Equal(64, Assert.Single(smooth.Elements!).Meshes.Sum(mesh => mesh.Indices.Length / 3));
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [1], Scale);
+        var stored = document.RawData.Family!.Prepared!.StoredShape!.Value!;
+        Assert.Equal(1, Compare([smooth], Run(program.Data!), "synthetic", stored));
     }
 
     // A thin round hole that touches a side from inside is not closed as cut, and is refused; a wide one is computed.

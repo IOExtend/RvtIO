@@ -103,6 +103,12 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     /// addition to its own numbers (<c>ElementMeshes.ValuesIn</c>).</summary>
     public IReadOnlyList<IReadOnlyDictionary<long, double>> ComputedValues { get; init; } = [];
 
+    /// <summary>For a model that computes the types: the family as the file stores it, for the types shaped as saved
+    /// (<c>ElementMeshes.ShapedAsSaved</c>) that the model does not compute; made at first use, and null where the file does not
+    /// hold the shape whole or what is shown or takes a material is not known to do so. Null for a family that is only taken as
+    /// saved.</summary>
+    public Lazy<FamilyPreparation?>? StoredShape { get; init; }
+
     /// <summary>The plane held as saved (<see cref="FamilyHeldPlane"/>) that the values of a type move, as the refusal of the
     /// type; null when they move none.</summary>
     public RvtFamilyRefusal? MovedPlane(IReadOnlyDictionary<long, double> values)

@@ -8,6 +8,12 @@ API between minor releases.
 
 ### Added
 
+- The types of a family that shows and hides a solid form cut by a void (a combination with a visibility parameter) can now
+  be computed: the void shows nothing of its own, so the parameter need not be on it. Before, such types were refused
+  (`unrecognized-reference`), but for those that keep the saved shape, which were drawn from the faces the file stores and
+  are now computed too. The types of such families were compared with types exported from Revit 2022 and agree to 0.01 mm.
+  A type shaped as the saved one that the relations cannot solve (a cut whose void the sketch does not hold, shown by the type
+  only) takes the faces the file stores, in a page as in C#.
 - The types of a family with a sweep that bends through a quarter arc held by its own angular dimension, not by angles or
   tangent constraints at its ends, can now be computed: a locked or labelled dimension of 90° between the two ends keeps the arc
   a quarter, and a type that gives a labelled one another angle is refused. The profile may be drawn across an arc between two
