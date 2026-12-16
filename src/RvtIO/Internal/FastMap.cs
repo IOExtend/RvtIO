@@ -51,6 +51,13 @@ internal sealed class FastMap<TKey, TValue> : IReadOnlyDictionary<TKey, TValue> 
         foreach (var (key, value) in source) Add(key, value);
     }
 
+    /// <summary>A copy of <paramref name="source"/>, in its order; it walks the struct enumerator, since the interface one is an iterator
+    /// that the browser build runs in its interpreter for value types.</summary>
+    public FastMap(FastMap<TKey, TValue> source) : this(source.Count)
+    {
+        foreach (var (key, value) in source) Add(key, value);
+    }
+
     public int Count => _count - _freeCount;
 
     public TValue this[TKey key]

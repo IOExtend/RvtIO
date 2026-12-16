@@ -31,7 +31,7 @@ internal static class ProductRules
     /// inherit the parameter during parameter propagation without referencing that phase.</summary>
     internal static bool HasProjectPhaseReference(Element e)
     {
-        int? phase = e.Parameters.FirstOrDefault(p => p.Id == -1012100)?.Value is int n ? n : null; // PHASE_CREATED
+        int? phase = e.ParameterById(-1012100)?.Value is int n ? n : null; // PHASE_CREATED
         // Id 0 is a phase of Revit 2023 and later (the first project phase, a row of its
         // element table); the earlier layouts number phases from 1.
         return phase is > 0 && (e.References?.Contains(phase.Value) == true || e.SerializedCreatedPhaseId == phase.Value)
@@ -42,11 +42,16 @@ internal static class ProductRules
     internal static HashSet<int> TypeElementIds(IEnumerable<Element> elements)
     {
         var typeElementIds = new HashSet<int>();
-        foreach (var e in elements)
-            foreach (var p in e.Parameters)
+        foreach (var e in elements) AddTypeElementIds(e, typeElementIds);
+        return typeElementIds;
+
+        // apart: an enumerator's finally keeps the browser build from inlining in the method that holds it
+        static void AddTypeElementIds(Element e, HashSet<int> typeElementIds)
+        {
+            foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(e.Parameters))
                 if (p.Id is -1002050 or -1002052 && p.Value is int typeId && typeId > 0)
                     typeElementIds.Add(typeId);
-        return typeElementIds;
+        }
     }
 
     /// <summary>A family instance placed by its FamilyInstance transform whose category is unknown or generic.</summary>

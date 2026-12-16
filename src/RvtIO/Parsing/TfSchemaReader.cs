@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using OpenMcdf;
+using RvtIO.Internal;
 
 namespace RvtIO.Parsing;
 
@@ -250,7 +251,7 @@ internal static class TfSchemaReader
                 string name = Name(false);
                 Body(counter++, name);
             }
-            return [.. order.OrderBy(c => c.Id)];
+            return IntegerSort.OrderBy(order, c => c.Id);
         }
     }
 

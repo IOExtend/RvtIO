@@ -11,8 +11,21 @@ internal static partial class RebarReader
     private const string Trailing = "trailing";
 
     /// <summary>The inclusion flags of the bar positions (RebarInstBase.m_includedBars), empty when the walk captured none.</summary>
-    private static List<long> IncludedFlags(IEnumerable<WideBlockWalker.Capture> captures) =>
-        captures.Where(c => c.Key.StartsWith(WideBlockWalker.AllItemsKeyPrefix + "RebarInstBase.m_includedBars@", StringComparison.Ordinal)).Select(c => c.Integer).ToList();
+    private static List<long> IncludedFlags(List<WideBlockWalker.Capture> captures)
+    {
+        // a span loop: LINQ over the capture struct runs in the interpreter of the browser build
+        const string prefix = WideBlockWalker.AllItemsKeyPrefix + "RebarInstBase.m_includedBars@";
+        var flags = new List<long>();
+        foreach (ref readonly var c in CollectionsMarshal.AsSpan(captures)) if (c.Key.StartsWith(prefix, StringComparison.Ordinal)) flags.Add(c.Integer);
+        return flags;
+    }
+
+    /// <summary>Whether every index lies in [0, count).</summary>
+    private static bool AllBelow(List<int> indexes, int count)
+    {
+        foreach (int i in CollectionsMarshal.AsSpan(indexes)) if (i < 0 || i >= count) return false;
+        return true;
+    }
 
     /// <summary>The real value captured under the key, null when the walk captured none.</summary>
     private static double? RealOf(List<WideBlockWalker.Capture>? captures, string key)
@@ -202,11 +215,17 @@ internal static partial class RebarReader
         if ((IntegerOf(caps, "RebarInstBase.m_endTreatmentTypeId0") ?? -1) != -1 || (IntegerOf(caps, "RebarInstBase.m_endTreatmentTypeId1") ?? -1) != -1
             || IntegerOf(caps, "RebarInstBase.m_couplerId@0") != -1 || IntegerOf(caps, "RebarInstBase.m_couplerId@1") != -1
             || (RealOf(caps, "RebarInstBase.m_orientationAngleAtStart") ?? 0) != 0 || (RealOf(caps, "RebarInstBase.m_orientationAngleAtEnd") ?? 0) != 0) return null;
-        var ids = caps.Where(c => c.Key == "std::pair< ElementId, ParamVectorIterator >.first").Select(c => c.Integer).ToList();
-        var indexes = caps.Where(c => c.Key == "ParamVectorIterator.m_index").Select(c => (int)c.Integer).ToList();
-        var doubles = caps.Where(c => c.Key.StartsWith(WideBlockWalker.AllItemsKeyPrefix + "ParamVectorValues.m_doubles@", StringComparison.Ordinal) && c.Kind == WideBlockWalker.CaptureKind.Real)
-            .Select(c => c.Real).ToList();
-        if (ids.Count != indexes.Count || ids.Count == 0 || ids.Distinct().Count() != ids.Count || indexes.Any(i => i < 0 || i >= doubles.Count)) return null;
+        var ids = new List<long>();
+        var indexes = new List<int>();
+        var doubles = new List<double>();
+        const string doublesPrefix = WideBlockWalker.AllItemsKeyPrefix + "ParamVectorValues.m_doubles@";
+        foreach (ref readonly var c in CollectionsMarshal.AsSpan(caps))
+        {
+            if (c.Key == "std::pair< ElementId, ParamVectorIterator >.first") ids.Add(c.Integer);
+            if (c.Key == "ParamVectorIterator.m_index") indexes.Add((int)c.Integer);
+            if (c.Key.StartsWith(doublesPrefix, StringComparison.Ordinal) && c.Kind == WideBlockWalker.CaptureKind.Real) doubles.Add(c.Real);
+        }
+        if (ids.Count != indexes.Count || ids.Count == 0 || new HashSet<long>(ids).Count != ids.Count || !AllBelow(indexes, doubles.Count)) return null;
         var trfs = Transforms(caps);
         if (!trfs.TryGetValue(Trailing, out var frame) || frame.Count != 1) return null;
         // a count from the file sizes the lists below

@@ -1392,13 +1392,23 @@ namespace RvtIO.Model
         /// </summary>
         public InstanceTransform? Transform { get; set; }
 
+        /// <summary>The first parameter with the given id (<see cref="Parameter.Id"/>), or null.</summary>
+        internal Parameter? ParameterById(int id)
+        {
+            foreach (var parameter in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
+                if (parameter.Id == id) return parameter;
+            return null;
+        }
+
         /// <summary>
         /// Find the first parameter with the given name.
         /// Matches against Definition.Name (display name).
         /// </summary>
         public Parameter? LookupParameter(string name)
         {
-            foreach (var p in Parameters)
+            // Keep failing on a null list as the List enumerator did; AsSpan(null) is empty.
+            if (Parameters is null) throw new NullReferenceException();
+            foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 if (p.DefinitionName == name) return p;
             return null;
         }
@@ -1409,7 +1419,8 @@ namespace RvtIO.Model
         public Parameter? LookupParameter(BuiltIns.BuiltInParameter bip)
         {
             int bipId = (int)bip;
-            foreach (var p in Parameters)
+            if (Parameters is null) throw new NullReferenceException();
+            foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 if (p.DefinitionId == bipId) return p;
             return null;
         }
@@ -1420,7 +1431,8 @@ namespace RvtIO.Model
         public IReadOnlyList<Parameter> GetParameters(string name)
         {
             var result = new List<Parameter>();
-            foreach (var p in Parameters)
+            if (Parameters is null) throw new NullReferenceException();
+            foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 if (p.DefinitionName == name) result.Add(p);
             return result;
         }
@@ -1434,7 +1446,8 @@ namespace RvtIO.Model
         {
             get
             {
-                foreach (var p in Parameters)
+                if (Parameters is null) throw new NullReferenceException();
+                foreach (var p in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Parameters))
                 {
                     if (p.DefinitionName is "ELEM_TYPE_PARAM" && p.Value is int id && id > 0)
                         return id;

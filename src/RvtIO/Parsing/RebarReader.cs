@@ -550,27 +550,40 @@ internal static partial class RebarReader
     {
         if (!walk.Exact) return null;
         if (walk.RootPointers?.TryGetValue("Element.m_cellList", out int cells) != true)
-            return walk.Captures.Any(c => c.AtRoot && c.Key == "Element.m_cellList"
-                && c.Kind == WideBlockWalker.CaptureKind.PointerClass && c.Integer == 0) ? EmptyVisibility : null;
+            return HasNullCellList(walk.Captures) ? EmptyVisibility : null;
         if (walker.Class(walk.Queue[cells])?.Name != "CellList") return null;
-        var visibility = Children(walk, cells).Where(i => walker.Class(walk.Queue[i])?.Name == "RebarVisibilityCell")
-            .Take(2).ToArray();
-        if (visibility.Length == 0) return EmptyVisibility;
-        if (visibility is not [var index] || Views("m_showSolidViewIds") is not { } solid
+        // plain loops here: LINQ over the capture struct runs in the interpreter of the browser build
+        int index = -1, found = 0;
+        if (cells < walk.QueueEnd.Count)
+            for (int i = walk.QueueCountAtStart[cells]; i < walk.QueueEnd[cells] && found < 2; i++)
+                if (walker.Class(walk.Queue[i])?.Name == "RebarVisibilityCell") { if (found++ == 0) index = i; }
+        if (found == 0) return EmptyVisibility;
+        if (found != 1 || Views("m_showSolidViewIds") is not { } solid
             || Views("m_detailViewIds") is not { } unobscured) return null;
         return solid.Count + unobscured.Count == 0 ? EmptyVisibility : new(solid, unobscured);
 
         HashSet<int>? Views(string field)
         {
             string key = WideBlockWalker.AllItemsKeyPrefix + "RebarVisibilityCell." + field;
-            var count = walk.Captures.FirstOrDefault(c => c.QueueIndex == index && c.Key == key + "#");
-            if (count.Key == null) return null;
+            string countKey = key + "#";
+            var captures = CollectionsMarshal.AsSpan(walk.Captures);
+            int at = -1;
+            for (int i = 0; i < captures.Length; i++) if (captures[i].QueueIndex == index && captures[i].Key == countKey) { at = i; break; }
+            if (at < 0) return null;
             var views = new HashSet<int>();
-            foreach (var capture in walk.Captures.Where(c => c.QueueIndex == index && c.Field == field && c.Key != key + "#"))
-                if (capture is not { Kind: WideBlockWalker.CaptureKind.Integer, Integer: > 0 and <= int.MaxValue and long id }
-                    || !views.Add((int)id)) return null;
-            return count.Integer == views.Count ? views : null;
+            foreach (ref readonly var capture in captures)
+                if (capture.QueueIndex == index && capture.Field == field && capture.Key != countKey
+                    && (capture is not { Kind: WideBlockWalker.CaptureKind.Integer, Integer: > 0 and <= int.MaxValue and long id } || !views.Add((int)id))) return null;
+            return captures[at].Integer == views.Count ? views : null;
         }
+    }
+
+    /// <summary>Whether the root captured a null Element.m_cellList pointer.</summary>
+    private static bool HasNullCellList(List<WideBlockWalker.Capture> captures)
+    {
+        foreach (ref readonly var c in CollectionsMarshal.AsSpan(captures))
+            if (c.AtRoot && c.Key == "Element.m_cellList" && c.Kind == WideBlockWalker.CaptureKind.PointerClass && c.Integer == 0) return true;
+        return false;
     }
 
     private static readonly RebarViewVisibility EmptyVisibility = new(new HashSet<int>(), new HashSet<int>());
