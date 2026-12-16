@@ -398,6 +398,8 @@ public class FamilyNestedFormTests
     // The centre stays where locked relations that no width gives hold it, or where a pin holds it whatever else is aligned to it.
     [InlineData("centre locked", SymbolId, null)]
     [InlineData("centre locked unshown", SymbolId, null)]
+    [InlineData("centre spaced", SymbolId, null)]
+    [InlineData("centre spaced unshown", SymbolId, null)]
     [InlineData("centre aligned", SymbolId, null)]
     [InlineData("centre aligned unshown", SymbolId, null)]
     [InlineData("centre pinned", SymbolId, null)]
@@ -426,6 +428,7 @@ public class FamilyNestedFormTests
     [InlineData("named at origin", "plane 2 of instance 80 measured by 62")]
     [InlineData("centre chosen", "plane 1 of instance 80 measured by 62")]
     [InlineData("centre locked", null)]
+    [InlineData("centre spaced", null)]
     [InlineData("centre aligned", null)]
     [InlineData("centre pinned", null)]
     [InlineData("centre unpinned", "plane 1 of instance 80 measured by 62")]
@@ -449,6 +452,7 @@ public class FamilyNestedFormTests
     [Theory]
     [InlineData("centre")]
     [InlineData("centre locked")]
+    [InlineData("centre spaced")]
     [InlineData("centre aligned")]
     [InlineData("centre pinned")]
     public void AnInstanceHeldByAPinnedPlaneAtItsOriginStandsOnIt(string tie)
@@ -572,6 +576,16 @@ public class FamilyNestedFormTests
             {
                 Planes = [.. loaded.Planes, new(91, "RefPlane", 12, [-1, 0, 0], [1, 0, 0], Pinned: true)],
                 Dimensions = [.. loaded.Dimensions, SyntheticFamily.Linear(64, 0, 12, [(91, 0, -1), (1, 0, -1)], [1], [-1], [1])],
+            };
+        // Only together do equal spacing and the locked second gap place the centre from the pinned first plane.
+        if (tie.StartsWith("centre spaced", StringComparison.Ordinal))
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes, new(91, "RefPlane", 12, [-1, 0, 0], [1, 0, 0], Pinned: true),
+                    new(92, "RefPlane", 12, [1, 0, 0], [1, 0, 0])],
+                Dimensions = [.. loaded.Dimensions,
+                    SyntheticFamily.Linear(64, 0, 136, [(91, 0, -1), (1, 0, -1), (92, 0, -1)], [2, 2], [-1, -1], [1, 1]),
+                    SyntheticFamily.Linear(65, 0, 12, [(1, 0, -1), (92, 0, -1)], [1], [-1], [1])],
             };
         if (tie.StartsWith("centre aligned", StringComparison.Ordinal))
             loaded = loaded with

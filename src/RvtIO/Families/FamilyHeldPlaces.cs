@@ -211,8 +211,7 @@ internal static class FamilyHeldPlaces
     /// <summary>The coordinates of a loaded family that no type moves, by variable, and where each stands. A pinned plane or a
     /// level is one, whatever else is said of it. So is an anchor that no group of an unverified stay lists (<see cref="FamilyStay"/>):
     /// Revit may let go of the anchor of such a group and hold another element, so it proves nothing of its own. And so is
-    /// what a relation that no parameter gives and that is locked places from coordinates already known: the solver puts it where
-    /// the relation says in every type.</summary>
+    /// what the locked relations together place from those coordinates without any parameter.</summary>
     private static Dictionary<int, double> FixedCoordinates(FamilyModel model, FamilyRecords nested)
     {
         var known = new Dictionary<int, double>();
@@ -223,20 +222,7 @@ internal static class FamilyHeldPlaces
             if (model.Variables[variable].Anchored && nested.Planes.Any(plane => plane.ElementId == place.ElementId
                     && plane.Origin.Length > 0 && (plane.Pinned || plane.ClassName == "Level")))
                 known[variable] = model.Variables[variable].Stored;
-        // An unlocked dimension is weak: it yields to the others and places nothing for sure.
-        var relations = model.Equations.Where(equation => !equation.IsWeak && equation.ParameterId == null).ToList();
-        for (bool changed = true; changed;)
-        {
-            changed = false;
-            foreach (var relation in relations)
-            {
-                var open = relation.Terms.Where(term => !known.ContainsKey(term.Variable)).GroupBy(term => term.Variable).ToList();
-                if (open is not [var unknown] || !(Math.Abs(unknown.Sum(term => term.Coefficient)) > Tolerance)) continue;
-                double rest = relation.Terms.Where(term => known.ContainsKey(term.Variable)).Sum(term => term.Coefficient * known[term.Variable]);
-                known[unknown.Key] = (relation.Constant - rest) / unknown.Sum(term => term.Coefficient);
-                changed = true;
-            }
-        }
+        FamilySolver.AddFixedCoordinates(model, known);
         return known;
     }
 
