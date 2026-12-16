@@ -172,7 +172,7 @@ public class RvtDocument
             // An element whose earlier guess named a graphic style or a category element has no type and gets no other guess;
             // nor does a graphic style or a category element itself, which the file stores without one.
             if (elem.FamilyTypeId <= 0 && elem.TypeGuessOnNoType == 0 && elem.NativeRecordClass is not (2050 or 632)
-                && elem.References != null && elem.References.Count > 0)
+                && !elem.SymbolFamilyId.HasValue && elem.References != null && elem.References.Count > 0)
             {
                 // Look for a referenced element with same category that:
                 // a) is already known as a type (in _typeElementIds), OR
@@ -182,7 +182,7 @@ public class RvtDocument
                 {
                     if (refId <= 0 || refId == elem.Id) continue;
                     if (!_elemById.TryGetValue(refId, out var refElem)) continue;
-                    if (refElem.CategoryId != elem.CategoryId) continue;
+                    if (GuessCategory(refElem) != GuessCategory(elem) || !elem.CanInferTypeFrom(refElem)) continue;
 
                     // Known type element: best match
                     if (_typeElementIds.Contains(refId) || namedAsNoType.Contains(refId))
@@ -234,6 +234,10 @@ public class RvtDocument
         }
     }
 
+    /// <summary>The category the type guess compares, see <see cref="Element.MaterialsCategoryWithdrawn"/>.</summary>
+    private static int? GuessCategory(Element e) =>
+        e.MaterialsCategoryWithdrawn ? (int)BuiltIns.BuiltInCategory.OST_Materials : e.CategoryId;
+
     /// <summary>
     /// In Revit API, element.Name for instances returns the type name.
     /// Fill in empty element names from type elements where possible.
@@ -254,6 +258,8 @@ public class RvtDocument
             // never gives it a name, as in the name pass of the reader. An element that only carries the category of materials,
             // which it gets from what it refers to, is no material.
             if (elem.NativeRecordClass is 2486) continue;
+            // A family restored to its stored category owns its name. The old Materials guess cannot supply it.
+            if (elem.MaterialsCategoryWithdrawn && elem.CategoryId.HasValue) continue;
             int typeId = elem.FamilyTypeId;
             if (typeId <= 0) continue;
             if (!_elemById.TryGetValue(typeId, out var typeElem)) continue;
