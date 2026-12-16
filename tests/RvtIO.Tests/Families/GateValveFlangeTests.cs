@@ -108,8 +108,10 @@ public class GateValveFlangeTests
         int index = types.FindIndex(candidate => candidate.Name == type);
         Assert.Null(ElementMeshes.ComputeFamilyType(document, index).Refusal);
         var prepared = family.Prepared!;
-        var values = ElementMeshes.ValuesOf(types[index]);
+        // What a type is given includes where the flanges put the planes the host measures them by.
+        var values = ElementMeshes.ValuesIn(prepared, family.Types!, index);
         var host = FamilySolver.Solve(prepared.Model!, values);
+        Assert.Null(host.Refusal);
         var placement = prepared.Model!.Placements.Single(item => item.ElementId == placementId);
         var (nested, refusal) = FamilyNested.Solve(prepared.Nested![placementId].Shape, placement, family.Records!, values, host.Positions!);
         Assert.Null(refusal);
@@ -190,7 +192,8 @@ public class GateValveFlangeTests
     }
 
     // The type of the host that chooses another type of the loaded family for a flange has a flange this code does not know: that
-    // type is refused, and the others are drawn.
+    // type is refused, and the others are drawn. The host measures a plane of that flange, which is then not placed for the type,
+    // so the refusal names that plane.
     [SkippableFact]
     public void ATypeThatChoosesAnotherTypeForAFlangeIsRefusedAlone()
     {
@@ -204,7 +207,7 @@ public class GateValveFlangeTests
 
         Assert.Null(refused.Elements);
         Assert.Equal("unsupported-construct", refused.Refusal!.Code);
-        Assert.Contains("10164283", refused.Refusal.Detail);
+        Assert.Contains($"of instance {DinRight} measured by", refused.Refusal.Detail);
         Assert.Null(saved.Refusal);
     }
 

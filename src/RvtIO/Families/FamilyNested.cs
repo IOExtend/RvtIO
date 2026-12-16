@@ -536,7 +536,7 @@ internal static class FamilyNested
 
     /// <summary>What gives an instance its parameters: its own associations and those of its symbols. What shows or hides the
     /// instance is not one of them (it is <see cref="FamilyPlacement.VisibilityParameterId"/>).</summary>
-    private static IEnumerable<FamilyAssociation> AssociationsOf(FamilyPlacement placement, FamilyRecords host) =>
+    internal static IEnumerable<FamilyAssociation> AssociationsOf(FamilyPlacement placement, FamilyRecords host) =>
         host.Associations.Where(association => association.ElementId == placement.ElementId
                 && association.ElementPropertyId != (long)BuiltInParameter.IS_VISIBLE_PARAM)
             .Concat(SymbolAssociations(placement, host))

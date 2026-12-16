@@ -698,6 +698,8 @@ public static class ElementMeshes
         // The formulas of loaded profile families that are calculated for each type replace the hold of those profiles as saved.
         var profile = FamilyProfileValues.Of(model, types);
         model = profile.Release(model);
+        // A plane of an instance that no type shows, which stays at its origin, holds nothing.
+        model = FamilyHeldPlaces.WithoutUnshown(model, family, types, data => FamilyNested.Prepare(data, document.RawData).Shape);
         if (UntoldHeldPlane(model, types) is { } untold) return No(untold.Code, untold.Detail);
         // A material a type gives a parameter that takes the faces of a combination is not read: which faces get it is not.
         RvtFamilyRefusal? FaceMaterial(IReadOnlyDictionary<long, double> values) =>
@@ -756,6 +758,8 @@ public static class ElementMeshes
         var shapes = new Dictionary<long, (NestedShape? Shape, RvtFamilyRefusal? Refusal)>();
         var computed = new Dictionary<int, NestedPlacementState>();
         var carried = new Dictionary<int, CarriedInstance>();
+        // The loaded families that are read for instances that are not computed from them.
+        var unmatched = new Dictionary<int, NestedShape>();
         foreach (var placement in model.Placements)
         {
             // An imported drawing is the same in every type that shows it.
@@ -783,6 +787,7 @@ public static class ElementMeshes
             }
             var (state, refusal) = shape.Shape == null ? (null, shape.Refusal)
                 : Computed(shape.Shape, standing, records, saved, positions, held, face => MaterialOf(document, face));
+            if (state == null && shape.Shape != null) unmatched[placement.ElementId] = shape.Shape;
             if (state != null) computed[placement.ElementId] = state;
             else if (held != null && FamilyNested.Carry(data, document.RawData, standing, records, types, positions, held, refusal!)
                          is { } kept) carried[placement.ElementId] = kept;
@@ -794,7 +799,7 @@ public static class ElementMeshes
             else return No(refusal!);
         }
         // What the loaded families place of the planes held as saved is calculated for each type.
-        return FamilyHeldPlaces.Calculate(prepared with { Nested = computed, Carried = carried }, family, types);
+        return FamilyHeldPlaces.Calculate(prepared with { Nested = computed, Carried = carried }, family, types, unmatched);
     }
 
     /// <summary>An instance computed from its loaded family, once the instance at the saved type is the faces the file stores for

@@ -99,11 +99,38 @@ internal static class FamilyRecordReader
         var (nested, nestedError) = block == 0 && relations?.Instances?.Any(instance => instance.Shown) == true
             ? ReadNested(root, info, ids, ownerId, currentCopies, relations) : (null, null);
         if (nested != null && types != null) relations = FamilyNested.WithoutIdleTexts(relations!, nested, types);
+        var unshown = block == 0 && relations?.Instances != null
+            ? ReadUnshown(root, info, ids, ownerId, currentCopies, relations, nested) : null;
         return new FamilyData
         {
             Elements = facts, ElementRecordsRead = elementsRead, Types = types, TypesError = typesError, Records = relations,
-            Nested = nested, NestedError = nestedError, HostStandIn = standIn,
+            Nested = nested, NestedError = nestedError, Unshown = unshown, HostStandIn = standIn,
         };
+    }
+
+    /// <summary>The documents of the families of the instances that no type shows and a dimension names, those that can be read;
+    /// null when there are none.</summary>
+    private static IReadOnlyList<NestedFamilyData>? ReadUnshown(RootStorage root, RevitFileInfo info, ElementIdMap? ids,
+        long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, FamilyRecords relations,
+        IReadOnlyList<NestedFamilyData>? shown)
+    {
+        var measured = relations.Dimensions.SelectMany(dimension => dimension.References).Select(reference => reference.ElementId)
+            .ToHashSet();
+        var symbols = (relations.Symbols ?? []).ToDictionary(symbol => symbol.Id);
+        var wanted = new SortedSet<long>(relations.Instances!
+            .Where(instance => !instance.Shown && measured.Contains(instance.Id) && symbols.ContainsKey(instance.SymbolId))
+            .Select(instance => symbols[instance.SymbolId].FamilyId));
+        wanted.ExceptWith(shown?.Select(data => data.Link.HostFamilyId) ?? []);
+        if (wanted.Count == 0 || NestedFamilies.Read(root, currentCopies, ownerId) is not ({ } loaded, null)) return null;
+        var documents = new List<NestedFamilyData>();
+        foreach (var link in wanted.Select(family => loaded.Where(item => item.HostFamilyId == family).ToList())
+                     .Where(links => links.Count == 1).Select(links => links[0]))
+        {
+            var data = Read(root, info, ids, link.OwnerId, currentCopies, link.Block);
+            var (formulas, _) = FamilyFormulas.Read(root, link.OwnerId, ids, currentCopies, link.Block);
+            if (formulas != null) documents.Add(new(link, data, formulas));
+        }
+        return documents;
     }
 
     /// <summary>The shown instances without geometry whose loaded families draw nothing in any type.</summary>

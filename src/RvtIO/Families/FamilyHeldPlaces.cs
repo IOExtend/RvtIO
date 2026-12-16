@@ -5,7 +5,8 @@ namespace RvtIO.Families;
 /// <summary>Where the loaded family places what a model holds as saved (<see cref="FamilyHeldPlane"/>), the offsets of the
 /// hold are calculated for each type: each becomes a number of its own that a type is given, as a calculated profile length is
 /// (<see cref="FamilyProfileFormulas"/>). It is done only for an instance that is computed from its loaded family, which shows
-/// that the family is what the instance is. An offset is taken from a loaded family only when what it holds is known there:
+/// that the family is what the instance is; but a hold of planes that stay at the origin, which needs no such proof, is dropped
+/// (<c>StaysAtOrigin</c>). An offset is taken from a loaded family only when what it holds is known there:
 /// <list type="bullet">
 /// <item>the reference plane (for a plane of the symbol) or the straight line (for a line of it) that the number the history of
 /// the symbol gives its tag names; a plane whose tag has no number and is a name of the "Is Reference" setting is the one
@@ -24,7 +25,10 @@ internal static class FamilyHeldPlaces
     /// <param name="prepared">A preparation whose model reproduces the saved state, with its instances placed.</param>
     /// <param name="family">The family it is of.</param>
     /// <param name="types">Its types.</param>
-    internal static FamilyPreparation Calculate(FamilyPreparation prepared, FamilyData family, RvtFamilyTypes types)
+    /// <param name="carried">The loaded families of the instances taken as the file stores them, where they are read, by element
+    /// of the instance. Only a plane that stays at the origin is taken from them (<see cref="StaysAtOrigin"/>).</param>
+    internal static FamilyPreparation Calculate(FamilyPreparation prepared, FamilyData family, RvtFamilyTypes types,
+        IReadOnlyDictionary<int, NestedShape> carried)
     {
         var model = prepared.Model!;
         var records = family.Records!;
@@ -42,11 +46,19 @@ internal static class FamilyHeldPlaces
         foreach (var held in model.HeldPlanes)
         {
             var placement = model.Placements.SingleOrDefault(item => item.ElementId == held.ElementId);
-            var shape = prepared.Nested?.GetValueOrDefault(held.ElementId)?.Shape;
+            var computedShape = prepared.Nested?.GetValueOrDefault(held.ElementId)?.Shape;
+            var shape = computedShape ?? carried.GetValueOrDefault(held.ElementId);
             if (placement == null || shape == null || held.Offsets.Count == 0
                 || held.Inputs.Any(input => FamilyNested.GivesText(types, input))
                 || Sources(records, placement, held, shape, family.Nested!
                     .Single(candidate => candidate.Link.HostFamilyId == shape.Link.HostFamilyId).Data.Records!) is not { } sources)
+            {
+                kept.Add(held);
+                continue;
+            }
+            // A plane that is where the instance stands in every type holds nothing.
+            if (StaysAtOrigin(records, placement, held, shape, sources, values)) continue;
+            if (computedShape == null)
             {
                 kept.Add(held);
                 continue;
@@ -128,6 +140,53 @@ internal static class FamilyHeldPlaces
     // What gives an offset: a variable of the loaded family (or its stored coordinate) the way the stand turns it, or the faces
     // on a plane of the host.
     private sealed record Source(int? Variable, double Stored, double Sign, FamilyLocalPlane? Plane = null, BuiltOn? Faces = null);
+
+    /// <summary>The model without the holds of planes that stay at the origin (<see cref="StaysAtOrigin"/>) of instances that no
+    /// type shows. Such an instance is not placed, so <see cref="Calculate"/> does not come to it.</summary>
+    /// <param name="model">The model of the family.</param>
+    /// <param name="family">The family it is of.</param>
+    /// <param name="types">Its types.</param>
+    /// <param name="prepare">The loaded family of a document, or null when it cannot be computed.</param>
+    internal static FamilyModel WithoutUnshown(FamilyModel model, FamilyData family, RvtFamilyTypes types,
+        Func<NestedFamilyData, NestedShape?> prepare)
+    {
+        var records = family.Records!;
+        var documents = (family.Nested ?? []).Concat(family.Unshown ?? []).ToList();
+        var shapes = new Dictionary<NestedFamilyData, NestedShape?>(ReferenceEqualityComparer.Instance);
+        List<Dictionary<long, double>>? values = null;
+        var kept = model.HeldPlanes.Where(held => !Stays(held)).ToList();
+        return kept.Count == model.HeldPlanes.Count ? model : model with { HeldPlanes = kept };
+
+        bool Stays(FamilyHeldPlane held)
+        {
+            if (held.Offsets.Count == 0 || model.Placements.Any(item => item.ElementId == held.ElementId)
+                || held.Inputs.Any(input => FamilyNested.GivesText(types, input))
+                || records.Instances?.FirstOrDefault(item => item.Id == held.ElementId) is not { } instance
+                || records.Symbols?.FirstOrDefault(item => item.Id == instance.SymbolId) is not { } symbol
+                || documents.Where(document => document.Link.HostFamilyId == symbol.FamilyId).ToList() is not [var data])
+                return false;
+            if (!shapes.TryGetValue(data, out var shape)) shapes[data] = shape = prepare(data);
+            if (shape == null) return false;
+            var placement = new FamilyPlacement(instance.Id, instance.SymbolId, instance.MasterSymbolId, [], instance.Basis, null);
+            return Sources(records, placement, held, shape, data.Data.Records!) is { } sources
+                && StaysAtOrigin(records, placement, held, shape, sources,
+                    values ??= [.. types.Types.Select(ElementMeshes.ValuesOf)]);
+        }
+    }
+
+    /// <summary>Whether every offset of a hold is a plane through the origin that nothing in the loaded family moves, which no
+    /// type can then move off the point the instance stands at. It needs no solution of the loaded family, so it is so for an
+    /// instance that is not computed from it too. A parameter that chooses the type of the loaded family may give the instance a
+    /// family of another kind, whose planes are not known: every type has to choose one of this family.</summary>
+    private static bool StaysAtOrigin(FamilyRecords records, FamilyPlacement placement, FamilyHeldPlane held, NestedShape shape,
+        List<Source> sources, IReadOnlyList<IReadOnlyDictionary<long, double>> values) =>
+        FamilyNested.AssociationsOf(placement, records).Where(association => association.ElementPropertyId == -1)
+            .All(chooser => values.All(type => type.TryGetValue(chooser.FamilyParameterId, out double chosen)
+                && records.Symbols!.Any(symbol => symbol.Id == chosen && symbol.FamilyId == shape.Link.HostFamilyId)))
+        // What has no variable is a source only when it stays (Sources); a variable stays where it is anchored.
+        && held.Offsets.Zip(sources).All(pair => pair.Second.Plane == null
+            && Math.Abs(pair.First.Offset) <= Tolerance && Math.Abs(pair.Second.Stored) <= Tolerance
+            && (pair.Second.Variable is not int variable || shape.Model.Variables[variable].Anchored));
 
     /// <summary>Where each offset of a hold comes from in the loaded family of the instance: the variable that places it, or the
     /// stored coordinate of a plane that stays, and the way the stand turns it, or the plane of the host that a held face of the
