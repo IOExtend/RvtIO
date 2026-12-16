@@ -764,6 +764,32 @@ public class FamilyCombinationTests
         return records with { UsedParameters = new HashSet<long> { WidthParameter, HeightParameter } };
     }
 
+    internal static FamilyRecords TangentCut()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var cut = CutRecords(constrainedVoid: true, savedHidden: false);
+        double[] centre = [-1.48, 0, 0];
+        var hole = SyntheticArcs.Disc().Extrusions[0] with
+        {
+            Id = CutVoid, SketchId = 70,
+            ProfileCurves = new Dictionary<int, FamilyProfileCurve> { [0] = new(71, false), [1] = new(72, false) },
+            FaceFacets = new Dictionary<int, int> { [2] = 6, [3] = 6 },
+        };
+        return cut with
+        {
+            Extrusions = [.. leaf.Extrusions, hole],
+            Lines = [.. leaf.Lines, SyntheticArcs.Arc(71, 70, centre, 0.02, 0, Math.PI),
+                SyntheticArcs.Arc(72, 70, centre, 0.02, Math.PI, 2 * Math.PI)],
+            Joints = [.. leaf.Joints, new(71, 1, 72, 0), new(72, 1, 71, 0)],
+            ArcEndAngles = [new(70, 71, 0), new(70, 71, 1), new(70, 72, 0), new(70, 72, 1)],
+            RadialDimensions = [new(85, new(71, 0, -1), -1, 0.02, 12, 1, false, 0)],
+            Dimensions = [.. leaf.Dimensions,
+                SyntheticFamily.Linear(80, 0, 12, [(2, 0, -1), (71, 1, -1)], [1], [-1], [0.02]),
+                SyntheticFamily.Alignment(81, 1, (4, 0, -1), (71, 1, -1)),
+                SyntheticFamily.Alignment(84, 2, (8, 0, -1), (CutVoid, 0, -1))],
+        };
+    }
+
     internal static RvtDocument CutDocument(FamilyRecords records, RvtFamilyTypes types, bool savedHidden, int? floorPaint = null)
     {
         var model = FamilyModelBuilder.Build(records).Model!;

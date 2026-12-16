@@ -1231,6 +1231,18 @@ public class FamilyTypeProgramTests
             savedHidden: false), 2));
     }
 
+    [SkippableFact]
+    public void ATangentCutThatFailsOnlyWhenSmoothKeepsTheStoredFacesOnThePage()
+    {
+        var document = FamilyCombinationTests.CutDocument(FamilyCombinationTests.TangentCut(),
+            FamilyCombinationTests.CutTypes(1, (2, 1)), savedHidden: false);
+        var smooth = ElementMeshes.ComputeFamilyType(document, 1, smooth: true);
+        Assert.Equal(64, Assert.Single(smooth.Elements!).Meshes.Sum(mesh => mesh.Indices.Length / 3));
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [1], Scale);
+        var stored = document.RawData.Family!.Prepared!.StoredShape!.Value!;
+        Assert.Equal(1, Compare([smooth], Run(program.Data!), "synthetic", stored));
+    }
+
     // A thin round hole that touches a side from inside is not closed as cut, and is refused; a wide one is computed.
     [SkippableFact]
     public void AHoleThatTouchesASideIsComputedOrRefusedAsInCSharp()

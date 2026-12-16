@@ -297,9 +297,9 @@ public static class ElementMeshes
         var none = new bool[typeIndexes.Count];
         if (prepared.StoredShape == null || records == null) return (none, null);
         var saved = ValuesIn(prepared, types, types.CurrentIndex);
-        // Whether the model refuses the saved type, without cutting its circles finer.
+        // A cut that closes with the stored facets can fail with the finer circles the page draws.
         bool? unsolved = null;
-        bool SavedUnsolved() => unsolved ??= ComputeShape(prepared, records, saved, materialOf, 0,
+        bool SavedUnsolved() => unsolved ??= ComputeShape(prepared, records, saved, materialOf, SmoothFacets,
             prepared.MovedTexts.ElementAtOrDefault(types.CurrentIndex)).Refusal != null;
         var maybe = typeIndexes.Select((index, at) => ShapedAsSaved(types, records, index)
             && (prepared.MovedPlane(values[at]) != null || prepared.MovedTexts.ElementAtOrDefault(index) != null
