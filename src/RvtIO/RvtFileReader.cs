@@ -1174,8 +1174,8 @@ public partial class RvtFileReader
         var tableTiming = traceBuild && onElementBuilt != null ? new ElementBuilder.TableElementTiming() : null;
         long tableStart = traceBuild ? Stopwatch.GetTimestamp() : 0;
         var tableEntries = state.ElemTable.Where(x => familyContent?.ContainsKey(x.Key) != true).OrderBy(x => x.Key).ToArray();
-        if (state.ReadSourceSceneGeometry && state.WideSchema != null
-            && (state.GrepBlocks.SceneMeshFactsOnly || (_options.ArchiveExportGeometry != null && state.PartitionScratch != null)))
+        if (state.ReadSourceSceneGeometry && (state.GrepBlocks.SceneMeshFactsOnly
+            || (state.WideSchema != null && _options.ArchiveExportGeometry != null && state.PartitionScratch != null)))
         {
             var elements = BuildSourceSceneTable(tableEntries, state, tableTiming, element =>
             {
@@ -1515,9 +1515,10 @@ public partial class RvtFileReader
         {
             if (!placements.TryGetValue(entries[index].Key, out var group)) continue;
             var symbol = Build(index);
-            // Archiving replaces the face and mesh-node lists. Keep the originals
-            // only for this group, including any shared-corner lookup on the copy.
-            var local = symbol.Geometry?.ShallowCopy();
+            // Narrow records use ordinary placement, reusing the replayed symbol while
+            // its instances are built together. Only wide records use the local faces
+            // directly, so only those need a copy before archiving replaces the lists.
+            var local = state.WideSchema == null ? null : symbol.Geometry?.ShallowCopy();
             archive(symbol);
             var source = local == null ? null : new ElementBuilder.DirectSymbol(local, symbol.Geometry!.ReadFaces);
             foreach (int placement in group) archive(Build(placement, source));

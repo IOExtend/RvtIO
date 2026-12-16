@@ -1025,6 +1025,60 @@ public class ElementBuilderGeometryTests
     }
 
     [Fact]
+    public void NarrowSceneGroupsPlacementsAndKeepsTheOriginalElementSlots()
+    {
+        using var scratch = new MemoryStream();
+        var backing = new PartitionChunks.Backing(scratch);
+        var blocks = new GRepBlockStore(new GeometryReplayArchive(backing, sceneMeshFactsOnly: true));
+        var state = new ParsingState
+        {
+            GrepBlocks = blocks, ReadSourceSceneGeometry = true, KeepExportProvenance = false,
+            ScratchSymbolPlacementGeometry = ElementBuilder.CacheScratchSymbolGeometry(false),
+        };
+        var stored = new PartitionChunks.Block([], 0, 0, null);
+        blocks.Set(4, TriangleAt(2), stored);
+        blocks.Set(5, TriangleAt(3), stored);
+        blocks[1] = Placement(5, 10);
+        blocks[2] = Placement(4, 20);
+        blocks[3] = Placement(5, 30);
+        var store = new GeometryFaceStore(backing);
+        List<int> archived = [];
+        var elements = RvtFileReader.BuildSourceSceneTable(
+            [new(1, 0), new(2, 0), new(3, 0), new(4, 0), new(5, 0)], state, null, element =>
+            {
+                archived.Add(element.Id);
+                store.Archive(element);
+            });
+
+        Assert.Equal([4, 2, 5, 1, 3], archived);
+        Assert.Equal([1, 2, 3, 4, 5], elements.Select(element => element.Id));
+        Assert.Equal([13d, 22d, 33d, 2d, 3d],
+            elements.Select(element => Assert.Single(element.Geometry!.ReadFaces).OuterVertices![0][0]));
+    }
+
+    [Fact]
+    public void NarrowSceneKeepsMissingAndOutOfTableSymbolsOnTheNormalPath()
+    {
+        var state = new ParsingState { ReadSourceSceneGeometry = true, KeepExportProvenance = false };
+        var blocks = state.GrepBlocks;
+        blocks[1] = Placement(9, 10);
+        blocks[2] = Placement(8, 20);
+        blocks[3] = Placement(1, 30);
+        blocks[4] = Placement(9, 40);
+        blocks[4].Instances[0].Transform[0] = 2;
+        blocks[9] = TriangleAt(2);
+        List<int> archived = [];
+        var elements = RvtFileReader.BuildSourceSceneTable(
+            [new(1, 0), new(2, 0), new(3, 0), new(4, 0)], state, null, element => archived.Add(element.Id));
+
+        Assert.Equal([1, 2, 3, 4], archived);
+        Assert.Equal(12, Assert.Single(elements[0].Geometry!.Faces).OuterVertices![0][0]);
+        Assert.True(elements[1].Geometry!.UnresolvedSymbol);
+        Assert.Equal(42, Assert.Single(elements[2].Geometry!.Faces).OuterVertices![0][0]);
+        Assert.Equal(44, Assert.Single(elements[3].Geometry!.Faces).OuterVertices![0][0]);
+    }
+
+    [Fact]
     public void WideScenePlacesFromOneLocalSymbolAndArchivesEachElementOnceInTableSlots()
     {
         using var scratch = new MemoryStream();
