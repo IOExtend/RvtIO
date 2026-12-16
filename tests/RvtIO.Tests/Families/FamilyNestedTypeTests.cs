@@ -77,6 +77,17 @@ public sealed class FamilyNestedTypeTests
         else Assert.Contains(detail, refusal!.Detail);
     }
 
+    [Fact]
+    public void AChosenTypeCannotLoseTheSavedDepthToTheCurrentType()
+    {
+        var shape = Shape([(0.4, 9), (0.5, 3), (0.7, 9)]);
+        Assert.IsType<Dictionary<long, double>>(shape.Types[2]).Remove(Depth);
+        var host = Host((Saved, 0.5), (Other, 0.7)) with { Associations = [new(Instance, -1, Choice)] };
+
+        Assert.Equal(3, Values(shape, host, (Choice, Saved)).Values![Depth]);
+        Assert.Contains("may not change what the instance has", Values(shape, host, (Choice, Other)).Refusal?.Detail);
+    }
+
     // The host's parameters reach the loaded family through the symbol the instance is saved with.
     [Fact]
     public void AChosenTypeWithOtherParametersAssociatedIsRefused()

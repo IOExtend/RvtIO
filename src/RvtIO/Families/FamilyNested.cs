@@ -247,9 +247,11 @@ internal static class FamilyNested
             // does not hold must be what the saved one gives.
             var held = Typed(shape, own);
             var driven = shape.Formulas.Driven;
-            if (Untyped(shape, held, input, true) is not { } kept || untyped.Keys.Any(id => !typed.ContainsKey(id)
+            if (Untyped(shape, held, input, true) is not { } kept
+                || kept.Keys.Union(held.Keys).Union(untyped.Keys).Any(id => !typed.ContainsKey(id)
                     && !input.ContainsKey(id) && !reporting.Contains(id) && !driven.Contains(id)
-                    && !((held.TryGetValue(id, out double before) || kept.TryGetValue(id, out before)) && before == untyped[id])))
+                    && !(untyped.TryGetValue(id, out double after)
+                        && (held.TryGetValue(id, out double before) || kept.TryGetValue(id, out before)) && before == after)))
                 return No("unsupported-construct", $"the type chosen for instance {instance} may not change what the instance has");
         }
         double? Given(long id) => input.TryGetValue(id, out double value) ? value
