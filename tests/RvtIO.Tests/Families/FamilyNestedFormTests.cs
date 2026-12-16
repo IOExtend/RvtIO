@@ -387,6 +387,7 @@ public class FamilyNestedFormTests
     // so does one of an instance that a parameter may give a family of another kind.
     [Theory]
     [InlineData("centre", SymbolId, null)]
+    [InlineData("provisional", SymbolId, "plane 2 of instance 80 measured by 62")]
     [InlineData("named at origin", SymbolId, "plane 2 of instance 80 measured by 62")]
     [InlineData("centre chosen", SymbolId, null)]
     [InlineData("centre chosen", 999, "plane 1 of instance 80 measured by 62")]
@@ -510,6 +511,13 @@ public class FamilyNestedFormTests
             {
                 Planes = [.. loaded.Planes.Select(plane => plane.ElementId == Right ? plane with { ReferenceName = Plane } : plane)],
             };
+        if (tie == "provisional")
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes, new(91, "RefPlane", Plane, [0, 0, 0], [1, 0, 0])],
+                Dimensions = [.. loaded.Dimensions, SyntheticFamily.Alignment(64, 0, (91, 0, -1), (Right, 0, -1))
+                    with { SegmentFlags = [0] }],
+            };
         bool face = tie.StartsWith("face", StringComparison.Ordinal);
         bool centre = tie.StartsWith("centre", StringComparison.Ordinal);
         // An instance that no type shows: a symbol drawn in views, say.
@@ -517,7 +525,7 @@ public class FamilyNestedFormTests
         // The tags 1 and 2 of the planes of a symbol name its centre and its right side.
         int tag = centre ? 1 : Plane;
         bool atOrigin = tie.StartsWith("named at origin", StringComparison.Ordinal);
-        double at = tie == "face beside" ? 1.2 : centre || atOrigin ? 0 : 1.5;
+        double at = tie == "face beside" ? 1.2 : centre || atOrigin || tie == "provisional" ? 0 : 1.5;
         if (atOrigin)
         {
             // Translate the loaded leaf, compensating in the placement so the saved geometry stays the same.

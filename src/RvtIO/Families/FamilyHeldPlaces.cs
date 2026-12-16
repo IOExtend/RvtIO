@@ -139,7 +139,8 @@ internal static class FamilyHeldPlaces
 
     // What gives an offset: a variable of the loaded family (or its stored coordinate) the way the stand turns it, or the faces
     // on a plane of the host.
-    private sealed record Source(int? Variable, double Stored, double Sign, FamilyLocalPlane? Plane = null, BuiltOn? Faces = null);
+    private sealed record Source(int? Variable, double Stored, double Sign, FamilyLocalPlane? Plane = null, BuiltOn? Faces = null,
+        FamilyPlaneRecord? Datum = null);
 
     /// <summary>The model without the holds of planes that stay at the origin (<see cref="StaysAtOrigin"/>) of instances that no
     /// type shows. Such an instance is not placed, so <see cref="Calculate"/> does not come to it.</summary>
@@ -183,10 +184,11 @@ internal static class FamilyHeldPlaces
         FamilyNested.AssociationsOf(placement, records).Where(association => association.ElementPropertyId == -1)
             .All(chooser => values.All(type => type.TryGetValue(chooser.FamilyParameterId, out double chosen)
                 && records.Symbols!.Any(symbol => symbol.Id == chosen && symbol.FamilyId == shape.Link.HostFamilyId)))
-        // What has no variable is a source only when it stays (Sources); a variable stays where it is anchored.
-        && held.Offsets.Zip(sources).All(pair => pair.Second.Plane == null
+        // A solver anchor can be provisional. Only a fixed datum can bypass the solve.
+        && held.Offsets.Zip(sources).All(pair => pair.Second.Datum is { Stays: true }
             && Math.Abs(pair.First.Offset) <= Tolerance && Math.Abs(pair.Second.Stored) <= Tolerance
-            && (pair.Second.Variable is not int variable || shape.Model.Variables[variable].Anchored));
+            && (pair.Second.Variable is not int variable || shape.Model.Variables[variable].Anchored
+                && !shape.Model.Stays.Any(stay => !stay.Verified && stay.Variables.Contains(variable))));
 
     /// <summary>Where each offset of a hold comes from in the loaded family of the instance: the variable that places it, or the
     /// stored coordinate of a plane that stays, and the way the stand turns it, or the plane of the host that a held face of the
@@ -237,7 +239,7 @@ internal static class FamilyHeldPlaces
             // Only what the relations of the loaded family name, or what cannot move, is known not to move unseen.
             if (variable == null && !(plane is { Stays: true } || line != null && SketchStays(nested, shape.Model, line.SketchId, along)))
                 return null;
-            sources.Add(new(variable, saved, Math.Sign(placement.Basis[along][offset.Axis])));
+            sources.Add(new(variable, saved, Math.Sign(placement.Basis[along][offset.Axis]), Datum: plane));
         }
         return sources;
     }
