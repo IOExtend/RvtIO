@@ -70,6 +70,25 @@ public class FamilyNestedFormTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void PatchesOfOneSideMustAgreeOnTheSymbolMaterial(bool conflicting, bool reversed)
+    {
+        var document = Resized(2, Identity);
+        var faces = document.GetElement(Instance)!.Geometry!.Faces;
+        var side = faces.Where(face => face.Surface != null).ToList();
+        foreach (var face in side) face.NestedRenderStyleId = Concrete;
+        if (conflicting) side[0].NestedRenderStyleId = Steel;
+        if (reversed) faces.Reverse();
+
+        var computed = ElementMeshes.ComputeFamilyType(document, 1);
+        if (conflicting) Assert.Equal("saved-state-mismatch", computed.Refusal?.Code);
+        else Assert.Contains(Meshes(computed), mesh => mesh.MaterialId == Concrete);
+    }
+
     [Fact]
     public void AFlatCapAndADomeWithTheSameRimAreNotInterchangeable()
     {

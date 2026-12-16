@@ -808,13 +808,19 @@ public static class ElementMeshes
         var (solution, refusal) = FamilyNested.Solve(shape, placement, records, saved, positions);
         if (solution == null) return (null, refusal);
         if (held == null) return Mismatch();
+        var given = FamilyNested.GivenByHost(shape, placement, records);
+        // A shared key has one stored material and, when the host can clear it, one graphics-style fallback.
+        bool SameFinish(int element, FamilyFaceKey key, GeoFace first, GeoFace next) =>
+            materialOf(first) == materialOf(next)
+            && (shape.FinishOf(element, key) is not long parameter || !given.Contains(parameter)
+                || materialOf(Given(first, null)) == materialOf(Given(next, null)));
         // The faces the loaded family builds are one for one those the host holds; else, when the loaded family is solved as it is
         // saved, those its document stores are; else those the host holds lie on the surfaces of a round one.
-        if ((BuiltFaces(solution, placement, held) ?? FamilyNested.SavedFaces(solution, placement, held)
-                ?? FamilyNested.RevolvedFaces(solution, placement, held)) is not { } stored)
+        if ((BuiltFaces(solution, placement, held, SameFinish) ?? FamilyNested.SavedFaces(solution, placement, held)
+                ?? FamilyNested.RevolvedFaces(solution, placement, held, SameFinish)) is not { } stored)
             return Mismatch();
         // A face that takes its material from a parameter is drawn in the one the saved type gives it.
-        var state = new NestedPlacementState(shape, stored) { Given = FamilyNested.GivenByHost(shape, placement, records) };
+        var state = new NestedPlacementState(shape, stored) { Given = given };
         foreach (var ((element, key), face) in stored)
             if (state.FinishOf(element, key) is long parameter
                 && materialOf(face) != materialOf(Given(face, (int)solution.Values[parameter])))
@@ -825,7 +831,7 @@ public static class ElementMeshes
     /// <summary>The face of <paramref name="held"/> that each face the loaded family builds is, placed; null when they are not one
     /// for one.</summary>
     private static Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? BuiltFaces(NestedSolution solution,
-        FamilyPlacement placement, IReadOnlyList<GeoFace> held)
+        FamilyPlacement placement, IReadOnlyList<GeoFace> held, Func<int, FamilyFaceKey, GeoFace, GeoFace, bool> sameFinish)
     {
         var left = held.ToList();
         var stored = new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>();
@@ -834,7 +840,8 @@ public static class ElementMeshes
             int found = left.FindIndex(candidate => FamilySavedState.SameShape(face, candidate));
             if (found < 0) return null;
             // The flat faces of one curved side share a key: the first gives the style.
-            stored.TryAdd((elementId, key), left[found]);
+            if (!stored.TryAdd((elementId, key), left[found])
+                && !sameFinish(elementId, key, stored[(elementId, key)], left[found])) return null;
             left.RemoveAt(found);
         }
         return left.Count > 0 ? null : stored;

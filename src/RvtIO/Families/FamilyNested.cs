@@ -411,7 +411,7 @@ internal static class FamilyNested
     /// <see cref="FamilyRevolutionBuilder.Match"/>) and not one for one with the faces built. Null when the loaded family draws
     /// anything else, or the faces are not those of these surfaces.</summary>
     internal static Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? RevolvedFaces(NestedSolution solution,
-        FamilyPlacement placement, IReadOnlyList<GeoFace> held)
+        FamilyPlacement placement, IReadOnlyList<GeoFace> held, Func<int, FamilyFaceKey, GeoFace, GeoFace, bool> sameFinish)
     {
         // shortcut: one revolution; several forms need the held faces told apart between them first.
         if (solution.Shown is not { Revolutions: [var revolution], Extrusions.Count: 0, Sweeps.Count: 0 }
@@ -430,17 +430,21 @@ internal static class FamilyNested
         // The corners alone do not tell the face of a cut from a round one: a face on a round surface is a patch of a surface
         // that the faces built of it lie on.
         var built = Faces(solution, placement).ToLookup(face => face.Key, face => face.Face);
+        var representatives = new Dictionary<FamilyFaceKey, GeoFace>();
         bool Patch(FamilyFaceKey key, GeoFace face, bool flat)
         {
-            var surface = held[back.IndexOf(face)].Surface;
+            var original = held[back.IndexOf(face)];
+            if (!representatives.TryAdd(key, original)
+                && !sameFinish(revolution.ElementId, key, representatives[key], original)) return false;
+            var surface = original.Surface;
             // A dome can share the entire rim of a disc without lying in its plane.
             if (flat) return surface == null;
             return surface != null && built[key].SelectMany(facet => facet.OuterVertices!).All(point =>
                 surface.TryLocate(point, out var nearest, out _, out _, out _)
                 && Enumerable.Range(0, 3).All(i => Math.Abs(nearest[i] - point[i]) <= SavedTolerance));
         }
-        return FamilyRevolutionBuilder.Match(revolution, solution.Positions, back, patch: Patch)
-            ?.ToDictionary(surface => (revolution.ElementId, surface.Key), surface => held[back.IndexOf(surface.Value)]);
+        return FamilyRevolutionBuilder.Match(revolution, solution.Positions, back, patch: Patch) == null ? null
+            : representatives.ToDictionary(surface => (revolution.ElementId, surface.Key), surface => surface.Value);
     }
 
     /// <summary>Whether the numbers of the types (<paramref name="numbers"/>, as <see cref="ElementMeshes.ValuesOf"/> gives them)
