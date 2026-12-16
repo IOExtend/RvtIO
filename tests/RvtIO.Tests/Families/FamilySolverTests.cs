@@ -194,6 +194,45 @@ public class FamilySolverTests
         Assert.Equal(u + 0.5, solution.Positions[7], 1e-12); // what the end places follows it
     }
 
+    // Two ends of arcs about (0, 0) share U. The upper one is on the slanted line u + v = 7; V of the lower one is that of a plane
+    // the height holds, through a locked or an unlocked dimension. The circle through the lower end places U, whichever of the two
+    // is listed first.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void AKnownCoordinateOfAnotherEndComesBeforeASlantedLine(bool reversed, bool unlocked)
+    {
+        // The centre, the radius, the shared U, V of the upper end, the ends of the extrusion, V of the lower end and the plane.
+        FamilyVariable[] variables =
+        [
+            new(0, true), new(0, true), new(5, false), new(3, false), new(4, false), new(0, true), new(0.1, true), new(-4, false),
+            new(-4, false),
+        ];
+        FamilyEquation[] equations =
+        [
+            new([new(2, 1)], Radius, 1, 0, 11),
+            new([new(8, 1)], Height, -1, 0, 12),
+            Constant(7, 13, (3, 1), (4, 1)),
+            Constant(0, 14, (7, 1), (8, -1)) with { IsWeak = unlocked },
+        ];
+        FamilyArcEnd[] ends = [new(3, 4, 0, 1, 2, null, 31), new(3, 7, 0, 1, 2, null, 32)];
+        if (reversed) Array.Reverse(ends);
+        var extrusion = new FamilyExtrusion(20, [[new(0, 1, -1), new(3, 7, -1), new(3, 4, -1)]], 2, 5, 6,
+            new Dictionary<FamilyFaceKey, int>(), null, null);
+        var model = new FamilyModel(variables, equations, [extrusion]) { ArcEnds = ends };
+
+        var solution = FamilySolver.Solve(model, ArcValues(Math.Sqrt(37), 1));
+
+        Assert.Null(solution.Refusal);
+        Assert.Equal(6, solution.Positions![3], 1e-12);
+        Assert.Equal(1, solution.Positions[4], 1e-12);
+        Assert.Equal(-1, solution.Positions[7], 1e-12);
+        // With the lower V at -2 the circle and the line give the two ends different U. An unlocked dimension yields there instead.
+        if (!unlocked) Assert.Equal("inconsistent", FamilySolver.Solve(model, ArcValues(Math.Sqrt(37), 2)).Refusal!.Code);
+    }
+
     [Fact]
     public void ALineTheCircleDoesNotReachIsInconsistent() =>
         Assert.Equal(new RvtFamilyRefusal("inconsistent", "30"), FamilySolver.Solve(ArcModel(), ArcValues(0.5)).Refusal);
