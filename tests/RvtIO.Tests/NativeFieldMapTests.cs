@@ -253,4 +253,66 @@ public class NativeFieldMapTests
         Assert.Equal([new("m_id", 8), new("1794:m_symbolId", 10)], other.Fields.ToArray());
         Assert.Equal(2, layouts.Count);
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(64)]
+    [InlineData(NativeFieldLayouts.MaxKeys)]
+    public void LayoutProbesThroughCollisionsAndKeepsTheOriginalSlots(int count)
+    {
+        // Every key has the same length, first eight characters and last four characters.
+        var keys = Enumerable.Range(0, count).Select(i => $"prefix__{i:D3}tail").ToArray();
+        var layout = new NativeFieldLayouts().LayoutOf(keys, keys.Length);
+
+        for (int i = 0; i < keys.Length; i++)
+        {
+            Assert.True(layout.TryGetSlot(new string(keys[i].AsSpan()), out int slot));
+            Assert.Equal(i, slot);
+        }
+        Assert.False(layout.TryGetSlot("prefix__---tail", out _));
+    }
+
+    [Fact]
+    public void LayoutComparesShortAndOverlappingKeysOrdinally()
+    {
+        string[] keys = ["", "\0", "a", "A", "abcdefg", "abcdefgh", "abcdefghi", "abc\0efghi", "abcdefghijk"];
+        var layout = new NativeFieldLayouts().LayoutOf(keys, keys.Length);
+        for (int i = 0; i < keys.Length; i++)
+        {
+            Assert.True(layout.TryGetSlot(keys[i], out int slot));
+            Assert.Equal(i, slot);
+        }
+        Assert.False(layout.TryGetSlot("ABC", out _));
+    }
+
+    [Fact]
+    public void InvalidWorkerKeysDoNotPublishALayout()
+    {
+        var layouts = new NativeFieldLayouts();
+        string[] keys = ["prefix__0tail", "prefix__1tail", new string("prefix__1tail".AsSpan())];
+        Assert.Throws<ArgumentException>(() => layouts.LayoutOf(keys, keys.Length));
+        keys[2] = null!;
+        Assert.Throws<ArgumentNullException>("key", () => layouts.LayoutOf(keys, keys.Length));
+
+        Assert.Equal(0, layouts.Count);
+        Assert.Equal(keys.Take(2), layouts.LayoutOf(keys, 2).Keys);
+    }
+
+    [Fact]
+    public void NullKeysFailWithoutExpandingTheCompactMap()
+    {
+        var map = new NativeFieldMap<int> { ["field"] = 5 };
+        map.Compact(new NativeFieldLayouts());
+
+        Assert.Throws<ArgumentNullException>("key", () => map[null!]);
+        Assert.Throws<ArgumentNullException>("key", () => map[null!] = 1);
+        Assert.Throws<ArgumentNullException>("key", () => map.TryGetValue(null!, out _));
+        Assert.Throws<ArgumentNullException>("key", () => map.ContainsKey(null!));
+        Assert.Throws<ArgumentNullException>("key", () => map.Add(null!, 1));
+        Assert.Throws<ArgumentNullException>("key", () => map.Remove(null!));
+        Assert.True(map.IsCompact);
+        Assert.Equal(5, map["field"]);
+    }
 }

@@ -1,6 +1,9 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace RvtIO.Parsing;
 
@@ -44,14 +47,14 @@ internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValu
         get
         {
             if (_dictionary is { } dictionary) return dictionary[key];
-            return _layout!.Slots.TryGetValue(key, out int slot) ? _values![slot]
+            return _layout!.TryGetSlot(key, out int slot) ? _values![slot]
                 : throw new KeyNotFoundException($"The given key '{key}' was not present in the dictionary.");
         }
         set
         {
             if (_dictionary == null)
             {
-                if (_layout!.Slots.TryGetValue(key, out int slot))
+                if (_layout!.TryGetSlot(key, out int slot))
                 {
                     _values![slot] = value;
                     return;
@@ -67,7 +70,7 @@ internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValu
     public bool TryGetValue(string key, [MaybeNullWhen(false)] out TValue value)
     {
         if (_dictionary is { } dictionary) return dictionary.TryGetValue(key, out value);
-        if (_layout!.Slots.TryGetValue(key, out int slot))
+        if (_layout!.TryGetSlot(key, out int slot))
         {
             value = _values![slot];
             return true;
@@ -80,13 +83,13 @@ internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValu
 
     public TValue GetValueOrDefault(string key, TValue defaultValue) => TryGetValue(key, out var value) ? value : defaultValue;
 
-    public bool ContainsKey(string key) => _dictionary?.ContainsKey(key) ?? _layout!.Slots.ContainsKey(key);
+    public bool ContainsKey(string key) => _dictionary?.ContainsKey(key) ?? _layout!.TryGetSlot(key, out _);
 
     public void Add(string key, TValue value)
     {
         if (_dictionary == null)
         {
-            if (_layout!.Slots.ContainsKey(key)) throw new ArgumentException($"An item with the same key has already been added. Key: {key}");
+            if (_layout!.TryGetSlot(key, out _)) throw new ArgumentException($"An item with the same key has already been added. Key: {key}");
             Expand();
         }
         _dictionary!.Add(key, value);
@@ -99,7 +102,7 @@ internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValu
     {
         if (_dictionary == null)
         {
-            if (!_layout!.Slots.ContainsKey(key))
+            if (!_layout!.TryGetSlot(key, out _))
             {
                 value = default;
                 return false;
@@ -185,13 +188,73 @@ internal sealed class NativeFieldLayout
     internal static readonly NativeFieldLayout Empty = new([]);
 
     internal readonly string[] Keys;
-    internal readonly Dictionary<string, int> Slots;
+
+    // Each occupied cell holds the field slot plus one. Leave at least three quarters
+    // of the cells empty so that probing for absent fields usually stops early.
+    private readonly int[] _table;
+    private readonly int _shift;
 
     internal NativeFieldLayout(string[] keys)
     {
         Keys = keys;
-        Slots = new Dictionary<string, int>(keys.Length);
-        for (int index = 0; index < keys.Length; index++) Slots.Add(keys[index], index);
+        int capacity = checked((int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, keys.Length) * 4));
+        _table = new int[capacity];
+        _shift = 64 - BitOperations.Log2((uint)capacity);
+        int mask = _table.Length - 1;
+        for (int index = 0; index < keys.Length; index++)
+        {
+            int place = Place(keys[index]);
+            while (_table[place] != 0)
+            {
+                // Worker replies supply keys directly, without first building a dictionary.
+                if (string.Equals(keys[_table[place] - 1], keys[index]))
+                    throw new ArgumentException($"An item with the same key has already been added. Key: {keys[index]}");
+                place = (place + 1) & mask;
+            }
+            _table[place] = index + 1;
+        }
+    }
+
+    internal bool TryGetSlot(string key, out int slot)
+    {
+        var table = _table;
+        int mask = table.Length - 1;
+        for (int place = Place(key); ; place = (place + 1) & mask)
+        {
+            int taken = table[place];
+            if (taken == 0)
+            {
+                slot = -1;
+                return false;
+            }
+            if (string.Equals(Keys[taken - 1], key))
+            {
+                slot = taken - 1;
+                return true;
+            }
+        }
+    }
+
+    // The class prefix and field suffix narrow the search. Only a full ordinal
+    // comparison decides equality, including for keys that differ in the middle.
+    private int Place(string key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        const ulong Mix = 0x9E3779B97F4A7C15;
+        int length = key.Length;
+        ulong hash = (ulong)length * Mix;
+        ref char first = ref MemoryMarshal.GetReference(key.AsSpan());
+        if (length >= 8)
+        {
+            hash = (hash ^ Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<char, byte>(ref first))) * Mix;
+            hash = (hash ^ Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref first, 4)))) * Mix;
+            hash = (hash ^ Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref first, length - 4)))) * Mix;
+        }
+        else
+        {
+            for (int index = 0; index < length; index++) hash = (hash ^ Unsafe.Add(ref first, index)) * Mix;
+        }
+        return (int)(hash >> _shift);
     }
 }
 
