@@ -70,6 +70,18 @@ public class FamilyNestedFormTests
         }
     }
 
+    [Fact]
+    public void AFlatCapAndADomeWithTheSameRimAreNotInterchangeable()
+    {
+        var document = Resized(2, Identity);
+        var cap = document.GetElement(Instance)!.Geometry!.Faces.First(face => face.Surface == null);
+        double[] centre = [.. Enumerable.Range(0, 3).Select(i => cap.OuterVertices!.Average(point => point[i]))];
+        cap.Surface = ExactSurface.RevolvedCircle(centre, Identity[0], Identity[1], Identity[2], 0, 0, 2);
+
+        Assert.Null(ElementMeshes.ComputeFamilyType(Resized(2, Identity), 1).Refusal);
+        Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Code);
+    }
+
     // A cylinder cut by a plane along its axis has its flat face on corners of the cylinder: the corners alone do not tell it
     // from the whole one.
     [Fact]

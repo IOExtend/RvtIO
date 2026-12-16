@@ -430,11 +430,16 @@ internal static class FamilyNested
         // The corners alone do not tell the face of a cut from a round one: a face on a round surface is a patch of a surface
         // that the faces built of it lie on.
         var built = Faces(solution, placement).ToLookup(face => face.Key, face => face.Face);
-        bool Patch(FamilyFaceKey key, GeoFace face) => held[back.IndexOf(face)].Surface is { } surface
-            && built[key].SelectMany(facet => facet.OuterVertices!).All(point =>
+        bool Patch(FamilyFaceKey key, GeoFace face, bool flat)
+        {
+            var surface = held[back.IndexOf(face)].Surface;
+            // A dome can share the entire rim of a disc without lying in its plane.
+            if (flat) return surface == null;
+            return surface != null && built[key].SelectMany(facet => facet.OuterVertices!).All(point =>
                 surface.TryLocate(point, out var nearest, out _, out _, out _)
                 && Enumerable.Range(0, 3).All(i => Math.Abs(nearest[i] - point[i]) <= SavedTolerance));
-        return FamilyRevolutionBuilder.Match(revolution, solution.Positions, back, round: Patch)
+        }
+        return FamilyRevolutionBuilder.Match(revolution, solution.Positions, back, patch: Patch)
             ?.ToDictionary(surface => (revolution.ElementId, surface.Key), surface => held[back.IndexOf(surface.Value)]);
     }
 
