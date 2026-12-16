@@ -2836,6 +2836,8 @@ internal static class SyntheticSweep
                 new(193, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 166),
                 new(193, "AngularDim", "SketchMembership.GroupMembership.m_groupId", 160),
             ],
+            // The sketch of the arc stands where that of the path does.
+            SketchPlanes = new Dictionary<int, FamilySketchPlane> { [160] = new([0, 1, 0], records.Sweeps![0].PathHost) },
         } with { ArcAlignments = [new(195, new(65, 0, -1), new(166, 0, -1), 14)] };
     }
 

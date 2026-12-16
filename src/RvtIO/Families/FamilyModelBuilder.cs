@@ -1935,9 +1935,15 @@ internal static class FamilyModelBuilder
             var own = formed.Select(line => line.Id).ToHashSet();
             foreach (var line in formed)
                 if (line.CircleId is int circle) own.Add(circle);
-            var tied = records.ArcAlignments
-                .SelectMany(a => new[] { (Arc: a.First.ElementId, Other: a.Second.ElementId), (Arc: a.Second.ElementId, Other: a.First.ElementId) })
-                .Where(pair => own.Contains(pair.Other)).Select(pair => pair.Arc).ToHashSet();
+            // What alignments tie to an arc of a form, at once or through other aligned arcs.
+            var tied = own.ToHashSet();
+            for (bool grew = true; grew;)
+            {
+                grew = false;
+                foreach (var alignment in records.ArcAlignments)
+                    if (tied.Contains(alignment.First.ElementId) != tied.Contains(alignment.Second.ElementId))
+                        grew = tied.Add(alignment.First.ElementId) | tied.Add(alignment.Second.ElementId);
+            }
             var named = records.Dimensions.SelectMany(dimension => dimension.References).Select(reference => reference.ElementId)
                 .Concat(tied).Where(id => !own.Contains(id) && !_apartLines.Contains(id)).Distinct().Order();
             foreach (int id in named)
@@ -2002,6 +2008,22 @@ internal static class FamilyModelBuilder
         // neither arc is followed gives nothing that is computed, and is refused where it matters (CheckReferrers).
         private void RelateAlignedArcs()
         {
+            // The alignment joins the planes of the two sketches, which would carry what one stands on along with the other.
+            // So both must stand on the same: a form's sketch where its form does, any other where it is read with the sketch.
+            var formed = new Dictionary<int, FamilyReference?>();
+            foreach (var (sketch, host) in _extrusions.Values.Select(e => (e.SketchId, e.PlaneHost))
+                         .Concat(_revolutions.Values.Select(r => (r.SketchId, r.PlaneHost)))
+                         .Concat(_sweeps.Values.Select(s => (s.PathSketchId, s.PathHost))))
+                formed[sketch] = host;
+            FamilyReference? StandsOn(FamilySketchLine line)
+            {
+                var host = formed.TryGetValue(line.SketchId, out var of) ? of
+                    : records.SketchPlanes.TryGetValue(line.SketchId, out var sketch) ? sketch.Host
+                    : throw Unsupported($"sketch plane of curve {line.Id}");
+                // A datum plane is one place, whatever a reference names of it.
+                return host is { } named && _planes.TryGetValue(named.ElementId, out var datum) && datum.Origin.Length > 0
+                    ? new(named.ElementId, -1, -1) : host;
+            }
             foreach (var alignment in records.ArcAlignments)
             {
                 if (!IsProfileArc(alignment.First.ElementId) && !IsProfileArc(alignment.Second.ElementId)) continue;
@@ -2017,6 +2039,7 @@ internal static class FamilyModelBuilder
                     if (!IsProfileArc(line.Id)) throw Unsupported($"curve {line.Id}");
                 if (!SameCircle(first.Arc!, second.Arc!) || AxisOf(Normal(first.Arc!)) is not int axis)
                     throw new Refused("inconsistent", id);
+                if (StandsOn(first) != StandsOn(second)) throw Unsupported($"sketch planes of {id}");
                 Merge(ArcPlane(first, axis), ArcPlane(second, axis), alignment.Id);
                 foreach (int component in new[] { (axis + 1) % 3, (axis + 2) % 3 })
                     _equations.Add(new([(Centre(first, component), 1), (Centre(second, component), -1)], null, 1, 0, alignment.Id, false));

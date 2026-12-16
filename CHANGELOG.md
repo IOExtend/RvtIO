@@ -31,9 +31,10 @@ API between minor releases.
   group agree. A reference line is not told from a model line in the file and was not compared. The oldest element of any
   other kind, a face splitter's line, a group of the profile family of a sweep (solved at the numbers of the host), an unlocked
   alignment, an array and a plane a slanted dimension is measured on still refuse as before. The page computes the same.
-- A locked alignment of two arcs (`ArcAlignment`) is read: the two arcs are one circle in every type. A quarter arc that
-  no form is drawn from is followed where a dimension measures it or such an alignment ties it to an arc of a form, its own
-  angle holds its span, and one end of it is held at its angle, by the sketch or by locks of one plane or line to its
+- A locked alignment of two arcs (`ArcAlignment`) is read: the two arcs are one circle in every type. The sketches of the
+  two must stand on the same plane or face, else the family is refused. A quarter arc that no form is drawn from is followed
+  where a dimension measures it or such an alignment ties it to an arc of a form, at once or through other such arcs, its
+  own angle holds its span, and one end of it is held at its angle, by the sketch or by locks of one plane or line to its
   centre and to that end. Where no alignment ties it to a form, its radius is also held by a label or a lock, or its centre
   along both its axes. A sweep whose path takes its radius from such an arc has its types computed; before, the family was
   refused (`unrecognized-reference`). A type in which the radius of an arc held at an angle is not above zero is refused
