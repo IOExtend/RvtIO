@@ -433,6 +433,72 @@ public class FamilyCombinationTests
             "unrecognized-reference", "GeomCombination 99");
     }
 
+    private const int Splitter = 71, SplitterSketch = 70, SplitterLine = 72;
+
+    // A face splitter: a sketch of one straight line on a face of the combination, the ends of which stick to its faces.
+    private static FamilyRecords Split(string? unknown = null) => Leaf(Of(Extrusion)) is var leaf ? leaf with
+    {
+        Lines = [.. leaf.Lines, new(SplitterLine, SplitterSketch, true, [-1.5, -0.5, 1], [1.5, -0.5, 1])],
+        Dimensions = [.. leaf.Dimensions, SyntheticFamily.Alignment(35, 2, (8, 0, -1), (Splitter, 0, -1))],
+        Referrers =
+        [
+            .. leaf.Referrers,
+            new(Splitter, "FaceSplitter", "FaceSplitter.m_sketchId", SplitterSketch),
+            new(Splitter, "FaceSplitter", "Pick.ElemPick.m_elemId", Combination),
+            new(Combination, "FamilyGeomCombination", "FaceSplittingGStep.FaceSplittingGStep.m_faceSplitterId", Splitter),
+            new(SplitterLine, "CurveElem", "SketchStickToEndRefCurveData.GeomRef.m_elemId", Combination),
+            new(SplitterLine, "CurveElem", "SketchMembership.GroupMembership.m_groupId", SplitterSketch),
+            new(SplitterSketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", SplitterLine),
+            .. unknown == null ? [] : new[] { new FamilyReferrer(Splitter, "FaceSplitter", unknown, Extrusion) },
+        ],
+    } : throw new InvalidOperationException();
+
+    // A dimension to a face splitter holds the line of its sketch: the splitter is that line, and cuts what its pick names.
+    [Fact]
+    public void ADimensionToAFaceSplitterHoldsTheLineOfItsSketch()
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Split());
+
+        Assert.Null(refusal?.Detail);
+        Assert.Contains(model!.Equations, equation => equation.SourceElementId == 35);
+    }
+
+    [Fact]
+    public void ASplitterLineHeldByAnEdgeOfTheExtrusionIsRefused()
+    {
+        var split = Split();
+        AssertRefused(split with
+        {
+            Referrers = [.. split.Referrers, new(SplitterLine, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", Extrusion)],
+        }, "unrecognized-reference", $"CurveElem {SplitterLine}");
+    }
+
+    // A splitter makes regions of a face, which are not drawn: where the file holds a mark that paints a face, one of the regions
+    // may be what it paints, so the family is refused.
+    [Fact]
+    public void AFaceSplitterInAFileThatPaintsFacesIsRefused()
+    {
+        AssertRefused(Split() with { HasPaint = true }, "unsupported-construct", "paint of the faces of a split combination");
+        // Paint with no splitter is read as before.
+        Assert.Null(FamilyModelBuilder.Build(Leaf(Of(Extrusion)) with { HasPaint = true }).Refusal);
+    }
+
+    // A parameter that gives a face of a combination its material (a property no built-in names) is carried, for the types that
+    // store a material for it to be refused; on any other element it is still not read.
+    [Fact]
+    public void AParameterThatGivesTheFacesOfACombinationTheirMaterialIsCarried()
+    {
+        var model = FamilyModelBuilder.Build(Leaf(Of(Extrusion)) with { Associations = [new(Combination, -1, 300)] }).Model!;
+
+        Assert.Equal([300L], model.FaceMaterialParameters);
+        AssertRefused(Leaf(Of(Extrusion)) with { Associations = [new(Extrusion, -1, 300)] }, "unrecognized-reference", "association -1 of element 50");
+    }
+
+    // What a splitter refers to beyond its sketch and the combination it cuts is not read.
+    [Fact]
+    public void AFaceSplitterThatRefersToAnotherFormOfTheModelIsRefused() =>
+        AssertRefused(Split("FaceSplitter.m_other"), "unrecognized-reference", "FaceSplitter 71");
+
     private static FamilyModel Joined()
     {
         var model = FamilyModelBuilder.Build(Leaf(Of(Extrusion))).Model!;
@@ -462,6 +528,19 @@ public class FamilyCombinationTests
         // Each face of a member is the stored face of the member: the combination adds no face of its own.
         Assert.NotEmpty(matched.Faces!);
         Assert.All(matched.Faces!.Keys, key => Assert.Equal(Extrusion, key.ElementId));
+    }
+
+    // A face a form gives no material is drawn with the one its graphics style gives, which the file may store on the face too.
+    [Fact]
+    public void AFaceWithNoMaterialIsStoredWithTheMaterialItsStyleGives()
+    {
+        var model = Joined();
+        var stored = Stored(Built(model), Built(model));
+        var values = new Dictionary<long, double> { [100] = 3, [101] = 2 };
+
+        Assert.Null(FamilySavedState.Match(model, values, (_, _) => 0, stored, _ => Material).Refusal);
+        Assert.Equal("saved-state-mismatch", FamilySavedState.Match(model, values, (_, _) => 0, stored, _ => Material + 1).Refusal!.Code);
+        Assert.Equal("saved-state-mismatch", FamilySavedState.Match(model, values, (_, _) => 0, stored).Refusal!.Code);
     }
 
     [Fact]

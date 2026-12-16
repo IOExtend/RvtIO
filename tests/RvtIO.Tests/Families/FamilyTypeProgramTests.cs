@@ -46,12 +46,14 @@ public class FamilyTypeProgramTests
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
     // instances and the profiles of sweeps held as saved are checked in C#, which writes the refusal of each type that moves one;
     // the formulas of loaded profile families are calculated in C#, which gives each type the lengths they give it (ComputedValues). Where the planes of a model are (Places) is read in C#
-    // only, for the model of a loaded family (FamilyHeldPlaces).
+    // only, for the model of a loaded family (FamilyHeldPlaces). The parameters that give the faces of a combination a material
+    // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one.
     [InlineData(typeof(FamilyModel),
-        "ArcEnds Combinations Equations Extrusions HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
+        "ArcEnds Combinations Equations Extrusions FaceMaterialParameters HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]
-    [InlineData(typeof(FamilyStay), "ElementId Variables")]
-    [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingSteps Steps Turn VisibilityParameterId")]
+    // A verified stay refuses no type, so the page is told of the others only.
+    [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
+    [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingsByRule Steps Turn VisibilityParameterId")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
@@ -241,6 +243,89 @@ public class FamilyTypeProgramTests
     }
 
     [SkippableFact]
+    public void AnAlignedArcStaysInTheDiscPlaneOnThePageAndInCSharp()
+    {
+        var disc = SyntheticArcs.Disc();
+        var aligned = disc with
+        {
+            Lines = [.. disc.Lines, SyntheticArcs.Arc(166, 160, [0, 0, 0], 1, 0, Math.PI / 2)],
+            Constraints = [.. disc.Constraints, new(160, "VarSketchArcEndAngleConstrObj")],
+            ArcEndAngles = [.. disc.ArcEndAngles!, new(160, 166, 0)],
+            AngularDimensions = [new(193, [new(166, 0, 0), new(166, 0, 1)], -1, Math.PI / 2, 12, 1, false)],
+            ArcAlignments = [new(195, new(41, 0, -1), new(166, 0, -1), 14)],
+        };
+        foreach (bool lockStart in new[] { true, false })
+        {
+            var measured = aligned.Add(SyntheticFamily.Linear(196, 2, 8, [(166, 0, 1), (8, 0, -1)], [0], [Offset], [2]));
+            if (lockStart) measured = measured.Add(SyntheticFamily.Alignment(197, 2, (7, 0, -1), (166, 0, 0)));
+            var codes = AssertSame(Prepared(Model(measured)), [(Height, 2), (Diameter, 2), (Offset, 2)],
+                [(Height, 3), (Diameter, 2), (Offset, 2)], [(Height, 3), (Diameter, 2), (Offset, 3)]);
+            Assert.Equal(["", "inconsistent", ""], codes);
+        }
+    }
+
+    [SkippableFact]
+    public void ThreeReferenceRadiiShareTheTotalInEitherOrder()
+    {
+        foreach (int[] ids in new int[][] { [166, 167, 168], [168, 167, 166] })
+        {
+            var chain = SyntheticArcs.Disc();
+            double x = 0;
+            for (int i = 0; i < ids.Length; i++)
+            {
+                int id = ids[i];
+                double radius = (i + 1) * 0.25;
+                chain = chain with
+                {
+                    Lines = [.. chain.Lines, SyntheticArcs.Arc(id, 160, [x, 0, 0], radius, 0, Math.PI / 2)],
+                    Constraints = [.. chain.Constraints, new(160, "VarSketchArcEndAngleConstrObj")],
+                    ArcEndAngles = [.. chain.ArcEndAngles!, new(160, id, 0)],
+                    AngularDimensions = [.. chain.AngularDimensions ?? [],
+                        new(180 + i, [new(id, 0, 0), new(id, 0, 1)], -1, Math.PI / 2, 12, 1, false)],
+                    Dimensions = [.. chain.Dimensions,
+                        SyntheticFamily.Alignment(190 + i, 0, i == 0 ? (1, 0, -1) : (ids[i - 1], 0, 0), (id, 1, -1)),
+                        SyntheticFamily.Alignment(200 + i, 1, (4, 0, -1), (id, 1, -1))],
+                };
+                x += radius;
+            }
+            var model = Model(chain.Add(SyntheticFamily.Linear(210, 0, 8, [(1, 0, -1), (ids[2], 0, 0)], [0], [Width], [x])));
+            var codes = AssertSame(Prepared(model), [(Height, 2), (Diameter, 2), (Width, 1.125)],
+                [(Height, 2), (Diameter, 2), (Width, 0)]);
+            Assert.Equal(["", "inconsistent"], codes);
+            var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Height] = 2, [Diameter] = 2, [Width] = 1.125 });
+            var radii = model.ArcEnds.Where(end => ids.Contains(end.SourceElementId)).Select(end => end.Radius).Distinct()
+                .Select(index => solution.Positions![index]).ToArray();
+            Assert.Equal(3, radii.Length);
+            Assert.All(radii, radius => Assert.True(radius > 0));
+            Assert.Equal(1.125, radii.Sum(), 1e-12);
+        }
+    }
+
+    [SkippableFact]
+    public void CoupledReferenceRadiiMustBothBePositiveOnThePageAndInCSharp()
+    {
+        // The held ends point outwards from centres one foot apart, so their distance is 1 + r1 + r2.
+        var disc = Model(SyntheticArcs.Disc());
+        int left = disc.Variables.Count, right = left + 1, r1 = left + 2, r2 = left + 3, zero = left + 4, one = left + 5;
+        var model = disc with
+        {
+            Variables = [.. disc.Variables, new(-0.5, false), new(1.5, false), new(0.5, false), new(0.5, false), new(0, true), new(1, true)],
+            Equations = [.. disc.Equations,
+                new([new(left, 1), new(r1, 1)], null, 1, 0, 166),
+                new([new(right, 1), new(r2, -1)], null, 1, 1, 167),
+                new([new(right, 1), new(left, -1)], Width, 1, 0, 168)],
+            ArcEnds = [.. disc.ArcEnds, new(left, zero, zero, zero, r1, Math.PI, 166), new(right, zero, one, zero, r2, 0, 167)],
+        };
+        var codes = AssertSame(Prepared(model), [(Height, 2), (Diameter, 2), (Width, 0.75)],
+            [(Height, 2), (Diameter, 2), (Width, 1)], [(Height, 2), (Diameter, 2), (Width, 1.25)]);
+        Assert.Equal(["inconsistent", "inconsistent", ""], codes);
+
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Height] = 2, [Diameter] = 2, [Width] = 1.25 });
+        Assert.True(solution.Positions![r1] > 0 && solution.Positions[r2] > 0);
+        Assert.Equal(0.25, solution.Positions[r1] + solution.Positions[r2], 1e-12);
+    }
+
+    [SkippableFact]
     public void ArcsAreComputedAsInCSharp()
     {
         var disc = AssertSame(Prepared(Model(SyntheticArcs.Disc())),
@@ -300,6 +385,109 @@ public class FamilyTypeProgramTests
 
         Assert.Equal(["", "", "inconsistent"], cut);
         Assert.Equal(["", ""], held);
+    }
+
+    // The same plate with the end only a slanted line holds (u + v = 1.4), which the circle meets twice: on the side of the line the
+    // saved end is on, the third type with a circle that does not reach the line, the fourth with the end saved between the meetings.
+    [SkippableFact]
+    public void AnEndOnASlantedLineIsPlacedAsInCSharp()
+    {
+        FamilyModel Plate(double storedU, double storedV) => new(
+            [new(0, true), new(0, true), new(1, false), new(storedU, false), new(storedV, false), new(0, true), new(0.1, true),
+                new(storedU + 0.5, false)],
+            [new([new(2, 1)], Radius, 1, 0, 70), new([new(3, 1), new(4, 1)], null, 1, 1.4, 71), new([new(7, 1), new(3, -1)], null, 1, 0.5, 72)],
+            [new FamilyExtrusion(50, [[new(0, 1, -1), new(7, 1, -1), new(3, 4, -1)]], 2, 5, 6, new Dictionary<FamilyFaceKey, int>(),
+                null, null)])
+        { ArcEnds = [new(3, 4, 0, 1, 2, null, 60)] };
+
+        var near = AssertSame(Prepared(Plate(0.8, 0.6)), [(Radius, 1)], [(Radius, 1.3)], [(Radius, 0.5)]);
+        var other = AssertSame(Prepared(Plate(0.6, 0.8)), [(Radius, 1.3)]);
+        var midway = AssertSame(Prepared(Plate(0.7, 0.7)), [(Radius, 1.3)]);
+        // The centre moves with the second parameter and the line with it: the end keeps the side it has from the centre.
+        var plate = Plate(0.8, 0.6);
+        var moved = AssertSame(Prepared(plate with
+        {
+            Variables = [new(0, false), .. plate.Variables.Skip(1)],
+            Equations = [.. plate.Equations.Where(equation => equation.SourceElementId != 71), new([new(0, 1)], Height, 1, 0, 73),
+                new([new(3, 1), new(4, 1), new(0, -1)], null, 1, 1.4, 71)],
+        }), [(Radius, 1), (Height, 0)], [(Radius, 1), (Height, 0.3)]);
+
+        Assert.Equal(["", "", "inconsistent"], near);
+        Assert.Equal([""], other);
+        Assert.Equal(["underdetermined"], midway);
+        Assert.Equal(["", ""], moved);
+    }
+
+    // Two ends of arcs about (0, 0) share U, the upper one on u + v = 7 and V of the lower one that of a plane the height holds:
+    // the circle through the lower end places U, whichever of the two is listed first.
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void AKnownCoordinateOfAnotherEndComesBeforeASlantedLineAsInCSharp(bool reversed, bool unlocked)
+    {
+        FamilyVariable[] variables =
+        [
+            new(0, true), new(0, true), new(5, false), new(3, false), new(4, false), new(0, true), new(0.1, true), new(-4, false),
+            new(-4, false),
+        ];
+        FamilyEquation[] equations =
+        [
+            new([new(2, 1)], Radius, 1, 0, 70),
+            new([new(8, 1)], Height, -1, 0, 71),
+            new([new(3, 1), new(4, 1)], null, 1, 7, 72),
+            new([new(7, 1), new(8, -1)], null, 1, 0, 73) { IsWeak = unlocked },
+        ];
+        FamilyArcEnd[] ends = [new(3, 4, 0, 1, 2, null, 60), new(3, 7, 0, 1, 2, null, 61)];
+        if (reversed) Array.Reverse(ends);
+        var plate = new FamilyModel(variables, equations, [new FamilyExtrusion(50, [[new(0, 1, -1), new(3, 7, -1), new(3, 4, -1)]],
+            2, 5, 6, new Dictionary<FamilyFaceKey, int>(), null, null)]) { ArcEnds = ends };
+
+        // In the second type an unlocked dimension yields to the circle and the line, where a locked one contradicts them.
+        Assert.Equal(["", unlocked ? "" : "inconsistent"], AssertSame(Prepared(plate), [(Radius, Math.Sqrt(37)), (Height, 1)],
+            [(Radius, Math.Sqrt(37)), (Height, 2)]));
+    }
+
+    [SkippableTheory]
+    [InlineData(3, 4)]
+    [InlineData(4, 3)]
+    public void AnArcEndOnANearlyHorizontalLineIsIndependentOfPivotOrder(int u, int v)
+    {
+        FamilyVariable[] variables = [new(0, true), new(10, true), new(1, true), default, default, new(0, true), new(0.1, true)];
+        variables[u] = new(0.8, false);
+        variables[v] = new(10.6, false);
+        var plate = new FamilyModel(variables, [new([new(u, 0.00001), new(v, 1)], null, 1, 10.600008, 71)],
+            [new FamilyExtrusion(50, [[new(0, 1, -1), new(u, 1, -1), new(u, v, -1)]], 2, 5, 6,
+                new Dictionary<FamilyFaceKey, int>(), null, null)])
+        { ArcEnds = [new(u, v, 0, 1, 2, null, 60)] };
+
+        var solution = FamilySolver.Solve(plate, new Dictionary<long, double>());
+        Assert.Null(solution.Refusal);
+        Assert.Equal(0.8, solution.Positions![u], 1e-6);
+        Assert.Equal(10.6, solution.Positions[v], 1e-6);
+        Assert.Equal([""], AssertSame(Prepared(plate), [[]]));
+    }
+
+    [SkippableTheory]
+    [InlineData(3, 4)]
+    [InlineData(4, 3)]
+    public void AnArcEndOnATangentIsIndependentOfPivotOrder(int u, int v)
+    {
+        FamilyVariable[] variables = [new(0, true), new(0, true), new(100, false), default, default, new(0, true), new(0.1, true)];
+        variables[u] = new(60, false);
+        variables[v] = new(80, false);
+        var plate = new FamilyModel(variables, [new([new(2, 1)], Radius, 1, 0, 70), new([new(u, 0.75), new(v, 1)], null, 1, 125, 71)],
+            [new FamilyExtrusion(50, [[new(0, 1, -1), new(u, 1, -1), new(u, v, -1)]], 2, 5, 6,
+                new Dictionary<FamilyFaceKey, int>(), null, null)])
+        { ArcEnds = [new(u, v, 0, 1, 2, null, 60)] };
+
+        var solution = FamilySolver.Solve(plate, new Dictionary<long, double> { [Radius] = 100 });
+        Assert.Null(solution.Refusal);
+        Assert.Equal(60, solution.Positions![u], 1e-10);
+        Assert.Equal(80, solution.Positions[v], 1e-10);
+        // A slightly larger circle really does meet the line twice, equally far from the saved end.
+        Assert.Equal(["", "underdetermined"], AssertSame(Prepared(plate), [(Radius, 100)], [(Radius, 100.00000001)]));
     }
 
     // Arcs of no whole quarters, whose ends lie where lines meet their circles: a plate cut by them, and a turn of a profile with one.
@@ -521,6 +709,19 @@ public class FamilyTypeProgramTests
             Angled(Math.PI / 4), Angled(Math.PI / 2));
         Assert.Equal(["", "", "", "", "degenerate-geometry", "degenerate-geometry", "degenerate-geometry"], turned);
         Assert.Equal(["", ""], turnedBack);
+        // A radius that an arc of another sketch holds, given to the path by an alignment of the two arcs.
+        var aligned = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Aligned())),
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.SweepAngle, Math.PI / 2)],
+            [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.7), (SyntheticSweep.SweepAngle, Math.PI / 2)]);
+        Assert.Equal(["", ""], aligned);
+        // A followed arc of which a type turns the radius inside out.
+        (long, double)[] Followed(double radius) =>
+        [
+            (Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.SweepAngle, Math.PI / 2),
+            (SyntheticSweep.ArcRadius, radius),
+        ];
+        var followed = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Followed())), Followed(0.5), Followed(-0.5), Followed(0));
+        Assert.Equal(["", "inconsistent", "inconsistent"], followed);
         // The end faces of a circle the file stores looking into the solid, on a straight path and on an arc.
         var roundModel = SyntheticSweep.Built(SyntheticSweep.Round(4));
         var roundTurned = AssertSame(Prepared(roundModel with { Sweeps = [Assert.Single(roundModel.Sweeps) with { CapsTurned = FamilyEnds.Both }] }),
@@ -528,7 +729,7 @@ public class FamilyTypeProgramTests
         var arcModel = SyntheticSweep.Built(SyntheticSweep.Turned());
         var arcTurned = AssertSame(Prepared(arcModel with
             {
-                Sweeps = [SyntheticSweep.CutAs(Assert.Single(arcModel.Sweeps), [Math.PI / 6], 9) with { CapsTurned = FamilyEnds.Both }],
+                Sweeps = [SyntheticSweep.CutAs(Assert.Single(arcModel.Sweeps), 9) with { CapsTurned = FamilyEnds.Both }],
             }), Angled(Math.PI / 2), Angled(Math.PI / 3), Angled(0.2));
         Assert.Equal(["", "", "degenerate-geometry"], roundTurned);
         // Data written before the ends were told apart says true where both are turned: the script reads it so.
@@ -546,23 +747,37 @@ public class FamilyTypeProgramTests
             [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.Reach, 0.7)],
             [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.Reach, 1.5)]);
         Assert.Equal(["", "degenerate-geometry"], folded);
-        // Arcs cut as their faces in the file say: each arc of the path in divisions of a step of its own, the circle in nine facets to a
-        // half. A type that turns the arc through another angle cuts it in as many of the step as it takes.
+        // Arcs cut as their faces in the file say, by the chords of the edges of the profile, the circle in nine facets to a half. A type
+        // that turns the arc through another angle, or gives it another radius, cuts it anew.
         var turnModel = SyntheticSweep.Built(SyntheticSweep.Turned());
-        var cutTurn = AssertSame(Prepared(turnModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(turnModel.Sweeps), [Math.PI / 6], 9)] }),
+        var cutTurn = AssertSame(Prepared(turnModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(turnModel.Sweeps), 9)] }),
             Angled(Math.PI / 2), Angled(Math.PI / 3), Angled(1), Angled(Math.PI), Angled(0.2));
         Assert.Equal(["", "", "", "", ""], cutTurn);
         var foldModel = SyntheticSweep.Folded();
-        var cutFold = AssertSame(Prepared(foldModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(foldModel.Sweeps), [Math.PI / 4, Math.PI / 6, Math.PI / 2], 9)] }),
+        var cutFold = AssertSame(Prepared(foldModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(foldModel.Sweeps), 9)] }),
             [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.Reach, 0.7)]);
         Assert.Equal([""], cutFold);
-        // The arc the file cuts in 7 divisions of an angle that is no tidy part of a turn: 7 divisions of the step, not 8 for the float
-        // error of the quotient of the angle by it.
-        double odd = 13 * Math.PI / 180;
-        var oddModel = SyntheticSweep.Built(SyntheticSweep.Turned(odd));
-        var cutOdd = AssertSame(Prepared(oddModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(oddModel.Sweeps), [odd / 7], 9)] }),
-            Angled(odd));
-        Assert.Equal([""], cutOdd);
+        // A profile whose halves meet nearest to and furthest from the centre: each edge is cut in divisions of its own, and the
+        // corners of one on a line of the other are on its chords.
+        var poleModel = SyntheticSweep.Oriented(2, new FamilyStep(0, 1), 1);
+        var cutPoles = AssertSame(Prepared(poleModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(poleModel.Sweeps), 9)] }),
+            [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 1)], [(SyntheticSweep.Bend, 0.6), (SyntheticSweep.SweepAngle, 2)],
+            [(SyntheticSweep.Bend, 1.3), (SyntheticSweep.SweepAngle, 3)], [(SyntheticSweep.Bend, 0.15), (SyntheticSweep.SweepAngle, 0.2)]);
+        Assert.Equal(["", "", "", ""], cutPoles);
+        var excessive = AssertSame(Prepared(poleModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(poleModel.Sweeps), 9)] }),
+            [(SyntheticSweep.Bend, 18211807.29117827), (SyntheticSweep.SweepAngle, Math.PI)]);
+        Assert.Equal(["degenerate-geometry"], excessive);
+        // Asked for no facets of its own, the script cuts the arc by the chords too.
+        var flat = Prepared(poleModel with { Sweeps = [SyntheticSweep.CutAs(Assert.Single(poleModel.Sweeps), 9)] });
+        var asSaved = new Dictionary<long, double> { [SyntheticSweep.Bend] = 0.6, [SyntheticSweep.SweepAngle] = 1 };
+        var (flatData, _) = FamilyTypeProgram.Describe(flat, null, [asSaved], MaterialOf, IsMaterial, Scale, 0);
+        Assert.Equal(1, Compare([ElementMeshes.ComputeShape(flat, null, asSaved, MaterialOf, 0)], Run(flatData), "synthetic", flat));
+        // Data written before the arcs were cut by the chords names a step for each arc: the script cuts it so.
+        var (uncut, _) = FamilyTypeProgram.Describe(Prepared(turnModel), null,
+            [Angled(Math.PI / 2).ToDictionary(value => value.Item1, value => value.Item2)], MaterialOf, IsMaterial, Scale, ElementMeshes.SmoothFacets);
+        Assert.Contains("\"ringsByRule\":false", uncut);
+        int Triangles(string data) => Run(data)[0].Elements!.Sum(element => element.Meshes.Sum(mesh => mesh.Indices.Length / 3));
+        Assert.True(Triangles(uncut.Replace("\"ringsByRule\":false", "\"ringSteps\":[0.5235987755982988]")) < Triangles(uncut));
         Assert.Equal(["", "", "degenerate-geometry", "degenerate-geometry"], bent);
         Assert.Equal(["", "", "degenerate-geometry"], elbow);
 
@@ -646,6 +861,16 @@ public class FamilyTypeProgramTests
         var codes = AssertSame(Prepared(SyntheticSweep.Built(loose)), Angled(Math.PI / 4), Angled(Math.PI / 3));
 
         Assert.Equal(["", "unverified-anchor"], codes);
+    }
+
+    // A group held by its oldest element of a verified kind is moved by a type that changes its width, here with a model line
+    // holding the right side: the page is told no stay for it, as C# refuses none.
+    [SkippableFact]
+    public void AGroupHeldByAModelLineMovesAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(SyntheticFamily.HeldByModelLine())), [(Width, 3), (Height, 2)], [(Width, 4), (Height, 2)]);
+
+        Assert.Equal(["", ""], codes);
     }
 
     [SkippableFact]
@@ -1110,7 +1335,7 @@ public class FamilyTypeProgramTests
     {
         var model = SyntheticSweep.Oriented(1, new FamilyStep(0, 1), 1);
         var round = Assert.Single(model.Sweeps);
-        round = SyntheticSweep.CutAs(round, round.RingSteps, facets);
+        round = SyntheticSweep.CutAs(round, facets) with { RingsByRule = false };
         // The same profile along a leg that turns a right angle after the length of a parameter.
         int far = model.Variables.Count;
         var start = round.Path[0];

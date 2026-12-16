@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
@@ -70,7 +71,7 @@ internal static partial class PartitionFraming
                 for (int i = 1; i < at.Length; i++) at[i] = at[i - 1] + Segments[i - 1].Length;
                 starts = at;
             }
-            int s = Array.BinarySearch(starts, item.Offset);
+            int s = IntegerSort.BinarySearch<long>(starts, item.Offset);
             if (s < 0) s = ~s - 1;
             while (s < starts.Length - 1 && starts[s + 1] <= item.Offset && Segments[s].Length == 0) s++;
             int from = (int)(item.Offset - starts[s]);
@@ -176,7 +177,7 @@ internal static partial class PartitionFraming
                 }
                 Require((blocks != 0 || pointer == 0) && keys.Add(key), "map-key");
                 onBlock?.Begin(blocks, key, expectedOwners);
-                HashSet<ulong>[] owners = [new(), new(), new()];
+                FastSet<ulong>[] owners = [new(), new(), new()];
                 uint? chainIndex = null;
                 long countSum = 0, sizeSum = 0;
                 while (true)

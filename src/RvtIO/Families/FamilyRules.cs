@@ -11,10 +11,12 @@ internal static class FamilyRules
     internal const long ShownInFineFlag = 0x8000;
 
     /// <summary>The classes whose geometry is never part of the shape of a family: the hosts of a family template, lines and
-    /// sketches, reference planes, openings (they cut a host) and type definitions.</summary>
+    /// sketches, reference and work planes, openings (they cut a host), dimensions and constraints, parameters, styles and
+    /// type definitions.</summary>
     internal static bool IsNeverShown(string className) =>
         className is "CurveElem" or "NonPlanarSketch" or "RefPlane" or "Opening" or "FamilySymbol" or ImportSymbolClass
-        || TfClassNames.IsSubclassOf(className, "HostObj");
+            or "SketchPlane" or "SketchGrid" or "GStyleElem" or "DimensionStyle" or "ParamElemFamily"
+        || TfClassNames.IsSubclassOf(className, "HostObj") || TfClassNames.IsSubclassOf(className, "Dimension");
 
     /// <summary>The class of a drawing imported into a family: geometry of its own that places its drawing, an element of
     /// <see cref="ImportSymbolClass"/>.</summary>

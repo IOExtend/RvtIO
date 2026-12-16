@@ -194,6 +194,24 @@ public class FamilyLoadedProfileTests
         Assert.Equal(("unverified-anchor", "50"), (moved?.Code, moved?.Detail));
     }
 
+    // The profile is solved at the numbers the host gives it, which the verified holds of a family do not cover: a group of it
+    // that they move from where its drawing stores it is refused, whatever plane is the oldest element that holds it.
+    [Fact]
+    public void AGroupOfAProfileThatTheNumbersOfTheHostMoveIsRefusedAsBefore()
+    {
+        var rectangle = Rectangle();
+        var loose = Swept(rectangle with
+        {
+            Records = rectangle.Records with
+            {
+                Planes = [.. rectangle.Records.Planes.Select(plane => plane.ElementId == 1 ? plane with { ReferenceName = 12 } : plane)],
+            },
+            Values = new Dictionary<long, double> { [Inside] = 0.3, [Thickness] = 0.25 },
+        });
+
+        AssertRefused(loose, "unsupported-construct", "unverified-anchor");
+    }
+
     // A length of the profile the host does not drive keeps the value the host holds for it, whatever a formula of the profile
     // gives it, as long as the host drives nothing the formula could follow.
     [Fact]

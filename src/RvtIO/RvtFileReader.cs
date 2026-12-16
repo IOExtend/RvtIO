@@ -85,6 +85,7 @@ public partial class RvtFileReader
         progress?.Report(new("metadata"));
         var diag = _options.DiagnosticOutput;
         using var diagnosticScope = DiagnosticSink.Use(diag);
+        using var gzipCache = PagedGzipStream.ReadCache.Use(root);
         var sw = System.Diagnostics.Stopwatch.StartNew();
         void LogPhase(string name) { diag?.WriteLine($"[{sw.Elapsed.TotalSeconds:F1}s] {name}"); }
 
@@ -223,6 +224,19 @@ public partial class RvtFileReader
         frames.Clear();
     }
 
+    // The rows of the element table in id order, without those of a family document. A loop and an id sort: LINQ over the
+    // table's pairs runs interpreted in the browser build.
+    private static KeyValuePair<uint, uint>[] TableEntriesInIdOrder(FastMap<uint, uint> table, FastMap<uint, int>? familyContent)
+    {
+        var ids = new List<uint>(table.Count);
+        foreach (uint id in table.Keys)
+            if (familyContent?.ContainsKey(id) != true) ids.Add(id);
+        IntegerSort.Sort(ids);
+        var entries = new KeyValuePair<uint, uint>[ids.Count];
+        for (int index = 0; index < entries.Length; index++) entries[index] = new(ids[index], table[ids[index]]);
+        return entries;
+    }
+
     private (RevitFileInfo Info, ParsingState State) ParseModel(
         RootStorage root,
         List<byte[]> chunks,
@@ -313,7 +327,12 @@ public partial class RvtFileReader
 
         // With the option, the geometry of a record outside an exact element table waits until something kept refers to it.
         if (projectElementsOnly && elemTableIsExact && state.WideSchema == null)
-            state.RecordsNotReferredTo = state.Records.Keys.Where(id => !state.ElemTable.ContainsKey(id)).ToHashSet();
+        {
+            var notReferred = new HashSet<uint>();
+            foreach (uint id in state.Records.Keys)
+                if (!state.ElemTable.ContainsKey(id)) notReferred.Add(id);
+            state.RecordsNotReferredTo = notReferred;
+        }
         var unreadableGReps = GRepParserV2.IsDecodeTracingEnabled() ? null : new HashSet<BlockParser.GRepRange>();
         var blockGeometry = ParseBlocks(state, diag, progress, unreadableGReps,
             overlapGeometry: progress == null && unreadableGReps != null
@@ -357,10 +376,10 @@ public partial class RvtFileReader
 
         void ScanElementStrings()
         {
-            var partialResults = new Dictionary<uint, List<string>>?[chunks.Count];
+            var partialResults = new FastMap<uint, List<string>>?[chunks.Count];
             Parallel.For(0, chunks.Count, chunkIndex =>
             {
-                var localStrings = new Dictionary<uint, List<string>>();
+                var localStrings = new FastMap<uint, List<string>>();
                 StringScanner.ScanChunk(chunks[chunkIndex], scanIds, localStrings, namesAndCaptionsOnly: releasePartitions);
                 if (localStrings.Count > 0) partialResults[chunkIndex] = localStrings;
             });
@@ -934,15 +953,19 @@ public partial class RvtFileReader
         LogPhase("Parameter keys remapped");
         // of the releases other than 2022 a file lists the elements of its element table only (the record and stream heuristics
         // also find ids of the loaded families' own documents); a family of 32-bit ids in the 2022 layout builds the others apart
-        var extraRecordIds = !state.BuildsRecordsOutsideTheTable ? new List<uint>() : state.Records.Keys
-            .Where(k => !state.ElemTable.ContainsKey(k))
-            .OrderBy(k => k).ToList();
+        var extraRecordIds = new List<uint>();
+        if (state.BuildsRecordsOutsideTheTable)
+        {
+            foreach (uint id in state.Records.Keys)
+                if (!state.ElemTable.ContainsKey(id)) extraRecordIds.Add(id);
+            IntegerSort.Sort(extraRecordIds);
+        }
 
         state.SymbolPlacementGeometry = new(ReferenceEqualityComparer.Instance);
         state.ReaderParameterDefinitions = ElementBuilder.ReaderParameterDefinitions(state);
         // With the option, the elements of the table that are content of a family document wait with the records outside it.
         var familyContent = state.FamilyDocumentElements;
-        var tableEntries = state.ElemTable.Where(x => familyContent?.ContainsKey(x.Key) != true).OrderBy(x => x.Key).ToArray();
+        var tableEntries = TableEntriesInIdOrder(state.ElemTable, familyContent);
         BuildOrderedElements(tableEntries.Length, rvtInfo.Elements, (index, parameterIds) =>
             ElementBuilder.CreateElemTableElement(tableEntries[index].Key, tableEntries[index].Value, state, parameterIds));
 
@@ -1220,6 +1243,13 @@ public partial class RvtFileReader
 
     internal static void MergeElemScanStringsInChunkOrder(
         Dictionary<uint, List<string>>?[] partialResults,
+        Dictionary<uint, List<string>> elemScanStrings, bool namesAndCaptionsOnly = false) =>
+        MergeElemScanStringsInChunkOrder(
+            Array.ConvertAll(partialResults, partial => partial == null ? null : new FastMap<uint, List<string>>(partial)),
+            elemScanStrings, namesAndCaptionsOnly);
+
+    internal static void MergeElemScanStringsInChunkOrder(
+        FastMap<uint, List<string>>?[] partialResults,
         Dictionary<uint, List<string>> elemScanStrings, bool namesAndCaptionsOnly = false)
     {
         // HashSet-backed dedupe: rebar-heavy models attribute thousands of strings per
@@ -1257,6 +1287,7 @@ public partial class RvtFileReader
         void LogPhase(string name) { diag?.WriteLine($"[{sw.Elapsed.TotalSeconds:F1}s] {name}"); }
 
         using var root = RootStorage.OpenRead(rvtPath);
+        using var gzipCache = PagedGzipStream.ReadCache.Use(root);
 
         var elemTable = ElemTableReader.Read(root, out var elemWorksets, out _, out bool elemTableIsExact, out var ids,
             allowWideIds: root.TryOpenStorage("Partitions", out _),
@@ -2204,8 +2235,13 @@ public partial class RvtFileReader
             }
         }
 
-        var extraCount = state.Records.Keys.Count(k => !state.ElemTable.ContainsKey(k));
-        diag?.WriteLine($"Records: {state.Records.Count} ({state.Records.Count - extraCount} in ElemTable + {extraCount} discovered)");
+        if (diag != null)
+        {
+            int extraCount = 0;
+            foreach (uint id in state.Records.Keys)
+                if (!state.ElemTable.ContainsKey(id)) extraCount++;
+            diag.WriteLine($"Records: {state.Records.Count} ({state.Records.Count - extraCount} in ElemTable + {extraCount} discovered)");
+        }
 
     }
 
@@ -3512,9 +3548,17 @@ public partial class RvtFileReader
             var followed = new HashSet<uint>();
             while (true)
             {
-                var kept = state.ElemTable.Keys.Concat(state.Records.Keys).Where(id => !notReferredTo.Contains(id))
-                    .Concat(state.GrepBlocks.Keys).Where(followed.Add).ToList();
-                var wave = ReachOutsideTheElementTable(state, [], reached, kept).Where(notReferredTo.Contains).ToHashSet();
+                // Plain loops: LINQ over the maps' id keys runs interpreted in the browser build.
+                var kept = new List<uint>();
+                foreach (uint id in state.ElemTable.Keys)
+                    if (!notReferredTo.Contains(id) && followed.Add(id)) kept.Add(id);
+                foreach (uint id in state.Records.Keys)
+                    if (!notReferredTo.Contains(id) && followed.Add(id)) kept.Add(id);
+                foreach (uint id in state.GrepBlocks.Keys)
+                    if (followed.Add(id)) kept.Add(id);
+                var wave = new HashSet<uint>();
+                foreach (uint id in ReachOutsideTheElementTable(state, [], reached, kept))
+                    if (notReferredTo.Contains(id)) wave.Add(id);
                 if (wave.Count == 0) break;
                 notReferredTo.ExceptWith(wave);
                 foreach (var pass in state.CollectedGReps ?? [])
@@ -3976,9 +4020,9 @@ public partial class RvtFileReader
     }
 
     /// <summary>The first 8 bytes (as stored by <see cref="Guid"/> construction from bytes) of every GUID, as a cheap pre-filter.</summary>
-    internal static HashSet<ulong> BuildGuidPrefixSet(IEnumerable<Guid> guids)
+    internal static FastSet<ulong> BuildGuidPrefixSet(IEnumerable<Guid> guids)
     {
-        var set = new HashSet<ulong>();
+        var set = new FastSet<ulong>();
         Span<byte> buf = stackalloc byte[16];
         foreach (var g in guids)
         {
@@ -3990,7 +4034,7 @@ public partial class RvtFileReader
 
     /// <summary>A bit for the low 16 bits of each prefix. It is built here and not in the scan, because the
     /// set enumerator's try/finally would stop the browser build from inlining anything in the scan loop.</summary>
-    private static ulong[] LowBitFilter(HashSet<ulong> prefixes)
+    private static ulong[] LowBitFilter(FastSet<ulong> prefixes)
     {
         var lowBits = new ulong[1024];
         foreach (ulong prefix in prefixes) lowBits[(int)(prefix >> 6) & 1023] |= 1UL << (int)(prefix & 63);
@@ -3999,7 +4043,7 @@ public partial class RvtFileReader
 
     /// <summary>Scans one record chunk at every even offset for [GUID:16][elemId:4] where the GUID has a caption; the last match wins.
     /// No allocation per offset: a GUID can be a key only if its first 8 bytes are in <paramref name="prefixes"/>.</summary>
-    internal static void MapRecordChunkGuids(byte[] chunk, Dictionary<Guid, string> guidToCaption, HashSet<ulong> prefixes,
+    internal static void MapRecordChunkGuids(byte[] chunk, Dictionary<Guid, string> guidToCaption, FastSet<ulong> prefixes,
         HashSet<uint> knownIds, Dictionary<Guid, uint> guidToElemId)
     {
         if (prefixes.Count == 0) return;

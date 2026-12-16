@@ -7,9 +7,10 @@ namespace RvtIO.Families;
 /// Solves the relations of a family for the values of one type. Each coefficient is a double, which is a whole number times
 /// a power of two, so which variables the relations determine is found exactly: the coefficients are eliminated as
 /// fractions, and the right sides go through the same operations in double. A weak relation holds only what the others leave free; weak ones that disagree are a
-/// contradiction. A variable the relations leave free keeps its stored value. The end of an arc that lies on its circle where
-/// the relations leave it a coordinate (<see cref="FamilyArcEnd"/>) takes it from the circle once its centre and radius are
-/// known, and the relations go on from there.
+/// contradiction. A free variable keeps its stored value where that permits positive held radii. The end of an arc that lies on its circle where
+/// the relations leave it a coordinate, or a line to move along (<see cref="FamilyArcEnd"/>), takes it from the circle once its
+/// centre and radius are known, and the relations go on from there. A line is the last resort: it is used only for the values
+/// that are not solved without it, and then only once nothing else places more.
 /// </summary>
 internal static class FamilySolver
 {
@@ -20,6 +21,14 @@ internal static class FamilySolver
     /// <param name="asked">Variables the relations have to determine besides those the forms use.</param>
     public static FamilySolution Solve(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly = false,
         IReadOnlyList<int>? asked = null)
+    {
+        var solution = SolveOnce(model, values, structureOnly, asked, alongLines: false);
+        return solution.Refusal == null || !model.ArcEnds.Any(end => end.Angle == null)
+            ? solution : SolveOnce(model, values, structureOnly, asked, alongLines: true);
+    }
+
+    private static FamilySolution SolveOnce(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
+        IReadOnlyList<int>? asked, bool alongLines)
     {
         var targets = new double[model.Equations.Count];
         for (int e = 0; e < model.Equations.Count; e++)
@@ -67,8 +76,60 @@ internal static class FamilySolver
             row.Add(variable, new Fraction(1));
             Hold(Reduce(row));
         }
+        // The line the relations hold an end of an arc on, when they leave its two coordinates one variable t to move with:
+        // u = u0 + u1·t and v = v0 + v1·t. A variable no relation places is its own t.
+        (int Free, double U0, double U1, double V0, double V1)? LineOf(FamilyArcEnd end)
+        {
+            int? free = null;
+            bool Along(int variable, out double constant, out double slope)
+            {
+                int own = variable;
+                (constant, slope) = (0, 1);
+                if (pivots.TryGetValue(variable, out var row))
+                {
+                    var rest = row.Coefficients.Where(term => term.Key != variable).ToList();
+                    if (rest.Count != 1) return false;
+                    (own, constant, slope) = (rest[0].Key, row.Right, -rest[0].Value.Value);
+                }
+                if (free is int other && other != own) return false;
+                free = own;
+                return true;
+            }
+            return Along(end.U, out double u0, out double u1) && Along(end.V, out double v0, out double v1) && free is int t
+                ? (t, u0, u1, v0, v1) : null;
+        }
+        // An end that only a line holds is where the line meets its circle: the meeting nearest to where the end was from the
+        // centre as saved (as for an end a line cuts), which has no side to go to when both are as near.
+        FamilySolution? PlaceOnLine(FamilyArcEnd end, (int Free, double U0, double U1, double V0, double V1) line)
+        {
+            double radius = Value(end.Radius), du = line.U0 - Value(end.CenterU), dv = line.V0 - Value(end.CenterV);
+            double length = Math.Sqrt(line.U1 * line.U1 + line.V1 * line.V1);
+            double distance = Math.Abs(du * line.V1 - dv * line.U1) / length;
+            // False for a value that is not a number too: the line misses the circle.
+            if (!(distance <= radius + Tolerance) && !structureOnly)
+                return Refused("inconsistent", [end.SourceElementId]);
+            // Measure from the closest point so a distant intercept cannot cancel the chord in the discriminant.
+            double closest = -(line.U1 * du + line.V1 * dv) / length;
+            // At a tangent the square root amplifies a few rounding errors into two distinct meetings.
+            double gap = radius - distance;
+            double roundoff = 8 * (Math.BitIncrement(1.0) - 1.0) * Math.Max(radius, distance);
+            double halfChord = gap <= roundoff ? 0 : Math.Sqrt(gap * (radius + distance));
+            double first = (closest - halfChord) / length, second = (closest + halfChord) / length;
+            double savedU = model.Variables[end.U].Stored - model.Variables[end.CenterU].Stored;
+            double savedV = model.Variables[end.V].Stored - model.Variables[end.CenterV].Stored;
+            double Away(double t)
+            {
+                double fromU = du + line.U1 * t - savedU, fromV = dv + line.V1 * t - savedV;
+                return Math.Sqrt(fromU * fromU + fromV * fromV);
+            }
+            double near = Away(first), far = Away(second);
+            if (Math.Abs(near - far) <= Tolerance && halfChord > Tolerance && !structureOnly)
+                return Refused("underdetermined", [end.SourceElementId]);
+            Place(line.Free, near <= far ? first : second);
+            return null;
+        }
         // Places the ends of arcs whose circle is known and that the relations leave free on one coordinate, or on both when the
-        // sketch holds them at their angle, as long as that places more: what an end places follows it. When the relations leave
+        // sketch holds them at their angle, or on a slanted line (LineOf), as long as that places more: what an end places follows it. When the relations leave
         // the radius of an arc free, and place both its ends, one of them held at its angle, the circle is the one through them
         // that has that direction at the held end: from the centre c = held − r·(cos, sin) and |other − c| = r, so that
         // r = −|d|² / (2·d·(cos, sin)) for d = other − held. It is looked for only once the weak relations have held what they
@@ -78,6 +139,9 @@ internal static class FamilySolver
             for (bool placed = true; placed;)
             {
                 placed = false;
+                // The first end that only a line holds. It waits until nothing else places more, as another end may fix one of
+                // its coordinates.
+                (FamilyArcEnd End, (int Free, double U0, double U1, double V0, double V1) Line)? waiting = null;
                 foreach (var end in model.ArcEnds)
                 {
                     if (throughEnds && end.Angle is double held && !Determined(end.Radius) && Determined(end.U) && Determined(end.V)
@@ -98,7 +162,12 @@ internal static class FamilySolver
                     }
                     if (!Determined(end.CenterU) || !Determined(end.CenterV) || !Determined(end.Radius)) continue;
                     var (knowsU, knowsV) = (Determined(end.U), Determined(end.V));
-                    if (knowsU && knowsV || end.Angle == null && !knowsU && !knowsV) continue;
+                    if (knowsU && knowsV) continue;
+                    if (end.Angle == null && !knowsU && !knowsV)
+                    {
+                        if (alongLines && waiting == null && LineOf(end) is { } line) waiting = (end, line);
+                        continue;
+                    }
                     double radius = Value(end.Radius);
                     if (end.Angle is double angle)
                     {
@@ -122,6 +191,11 @@ internal static class FamilySolver
                     Place(across, Value(acrossCentre) + (double.IsNaN(saved) ? double.NaN : Math.Sign(saved)) * root);
                     placed = true;
                 }
+                if (!placed && waiting is { } last)
+                {
+                    if (PlaceOnLine(last.End, last.Line) is { } miss) return miss;
+                    placed = true;
+                }
             }
             return null;
         }
@@ -143,9 +217,21 @@ internal static class FamilySolver
         if (undetermined.Count > 0) return Refused("underdetermined", undetermined);
 
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var radii = new List<Row>();
+        foreach (int radius in model.ArcEnds.Where(end => end.Angle != null).Select(end => end.Radius).Distinct())
+        {
+            if (Determined(radius)) continue;
+            // Express the radius in changes from the stored free coordinates.
+            var row = new Row();
+            row.Add(radius, new Fraction(-1));
+            Reduce(row);
+            foreach (var (key, value) in row.Coefficients) row.Right -= value.Value * positions[key];
+            radii.Add(row);
+        }
+        if (radii.Any(row => row.Right <= Tolerance)) FitRadii(radii, positions);
         foreach (var (pivot, row) in pivots)
             positions[pivot] = row.Right - row.Coefficients.Where(term => term.Key != pivot)
-                .Sum(term => term.Value.Value * model.Variables[term.Key].Stored);
+                .Sum(term => term.Value.Value * positions[term.Key]);
 
         var broken = all.Where(e => (!yielding.Contains(e) || model.Equations[e].MustHold) && !(Math.Abs(
                 model.Equations[e].Terms.Sum(term => term.Coefficient * positions[term.Variable]) - targets[e]) <= Tolerance))
@@ -153,13 +239,66 @@ internal static class FamilySolver
             // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
             .Concat(model.ArcEnds.Where(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }.All(Determined)
                     && !OnCircle(end, positions))
+                .Select(end => (long)end.SourceElementId))
+            // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
+            .Concat(model.ArcEnds.Where(end => end.Angle != null && !(positions[end.Radius] > Tolerance))
                 .Select(end => (long)end.SourceElementId)).ToList();
         if (broken.Count > 0) return Refused("inconsistent", broken);
         // A group no element of a checked kind holds may not move: where it goes would depend on which element Revit holds.
-        if (!structureOnly && model.Stays.FirstOrDefault(stay => stay.Variables.Any(variable =>
+        if (!structureOnly && model.Stays.FirstOrDefault(stay => !stay.Verified && stay.Variables.Any(variable =>
                 !(Math.Abs(positions[variable] - model.Variables[variable].Stored) <= Tolerance))) is { } moved)
             return Refused("unverified-anchor", [moved.ElementId]);
         return new(positions, null);
+    }
+
+    // Maximise the smallest radius by simplex until it is positive. Each radius is the minimum plus a
+    // nonnegative slack (keys after the model variables). Initially the smallest has zero slack.
+    private static void FitRadii(List<Row> radii, double[] positions)
+    {
+        int count = positions.Length;
+        var minimum = radii.MinBy(row => row.Right)!;
+        minimum.Add(count, new Fraction(1));
+        var basis = new Dictionary<int, Row>();
+        foreach (var row in radii.Where(row => row != minimum))
+        {
+            row.Subtract(minimum, new Fraction(1));
+            basis.Add(count + basis.Count + 1, row);
+        }
+        while (minimum.Right <= Tolerance)
+        {
+            // Free coordinates can move either way. Break ties by variable index (Bland's rule).
+            int enter = minimum.Coefficients.Where(t => t.Key < count || t.Value.Value < 0)
+                .Select(t => t.Key).DefaultIfEmpty(-1).Min();
+            if (enter < 0) return;
+            double gain = -minimum.Coefficients[enter].Value;
+            int leave = -1;
+            double limit = double.PositiveInfinity;
+            foreach (var (key, row) in basis)
+            {
+                if (key < count || !row.Coefficients.TryGetValue(enter, out var term) || term.Value * gain <= 0) continue;
+                double step = Math.Max(0, row.Right) / Math.Abs(term.Value);
+                if (step < limit || step == limit && key < leave) (leave, limit) = (key, step);
+            }
+            if (leave < 0)
+            {
+                // No slack limits this direction. Choose a finite step and substitute it in the basic coordinates.
+                double step = (1 - minimum.Right) / gain;
+                if (enter < count) positions[enter] += step;
+                foreach (var row in basis.Values)
+                    if (row.Coefficients.TryGetValue(enter, out var term)) row.Right -= term.Value * step;
+                break;
+            }
+            var pivot = basis[leave];
+            basis.Remove(leave);
+            pivot.Add(leave, new Fraction(1));
+            pivot.Divide(pivot.Coefficients[enter]);
+            foreach (var row in basis.Values.Append(minimum))
+                if (row.Coefficients.TryGetValue(enter, out var factor)) row.Subtract(pivot, factor);
+            pivot.Coefficients.Remove(enter);
+            basis.Add(enter, pivot);
+        }
+        foreach (var (key, row) in basis)
+            if (key < count) positions[key] += row.Right;
     }
 
     private static bool OnCircle(FamilyArcEnd end, double[] positions)

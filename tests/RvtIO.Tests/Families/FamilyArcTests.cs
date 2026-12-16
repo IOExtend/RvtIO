@@ -80,6 +80,108 @@ public class FamilyArcTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnAlignedQuarterArcSizesBothHalvesOfACircle(bool closed)
+    {
+        var disc = closed ? SyntheticArcs.ClosedDisc() : SyntheticArcs.Disc();
+        var aligned = disc with
+        {
+            Lines = [.. disc.Lines, SyntheticArcs.Arc(166, 160, [0, 0, 0], 1, 0, Math.PI / 2)],
+            Constraints = [.. disc.Constraints, new(160, "VarSketchArcEndAngleConstrObj")],
+            ArcEndAngles = [.. disc.ArcEndAngles!, new(160, 166, 0)],
+            AngularDimensions = [new(193, [new(166, 0, 0), new(166, 0, 1)], -1, Math.PI / 2, 12, 1, false)],
+            ArcAlignments = [new(195, new(41, 0, -1), new(166, 0, -1), 14)],
+            RadialDimensions = [],
+            Referrers = [.. disc.Referrers.Where(r => r.RecordId != 25),
+                new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 41), new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 166)],
+            Dimensions = [.. disc.Dimensions, SyntheticFamily.Linear(194, 0, 12, [(1, 0, -1), (166, 0, 0)], [1], [Radius], [1])],
+        };
+
+        foreach (double radius in new[] { 1, 1.5 })
+        {
+            var (model, positions) = Solve(aligned, (Radius, radius));
+            Assert.All(model.Extrusions[0].Arcs![0], arc => Assert.Equal(radius, positions[arc!.Value.Radius], 1e-12));
+        }
+    }
+
+    // The only label is on the far arc of a chain: 41 of the disc, 166 aligned to it and 176 aligned to 166 alone.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALabelAtTheEndOfAChainOfAlignedArcsSizesTheDisc(bool reversed)
+    {
+        var chain = Chain();
+        if (reversed) chain = chain with { ArcAlignments = [.. chain.ArcAlignments.Reverse()] };
+
+        foreach (double radius in new[] { 1, 1.5 })
+        {
+            var (model, positions) = Solve(chain, (Radius, radius));
+            Assert.All(model.Extrusions[0].Arcs![0], arc => Assert.Equal(radius, positions[arc!.Value.Radius], 1e-12));
+        }
+    }
+
+    // The alignment would join the planes of the two sketches, and with them what each of the two stands on.
+    [Theory]
+    [InlineData(8)]
+    [InlineData(0)]
+    public void AnAlignmentOfArcsWhoseSketchesStandApartIsRefused(int plane) =>
+        AssertRefused(Chain() with
+        {
+            SketchPlanes = new Dictionary<int, FamilySketchPlane> { [160] = new([0, 0, 1], plane > 0 ? new(plane, -1, -1) : null) },
+        }, "unsupported-construct", "sketch planes of 195");
+
+    // What a sketch whose plane is not read stands on is unknown.
+    [Fact]
+    public void AnAlignmentOfAnArcWhoseSketchPlaneIsNotReadIsRefused() =>
+        AssertRefused(Chain() with { SketchPlanes = new Dictionary<int, FamilySketchPlane>() },
+            "unsupported-construct", "sketch plane of curve 166");
+
+    // So is what a curve of no sketch stands on. Locks hold its end at its angle without an alignment, and it is computed.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFollowedArcOfNoSketchIsRefusedOnlyWhereItIsAligned(bool aligned)
+    {
+        var disc = SyntheticArcs.Disc();
+        var loose = disc with
+        {
+            Lines = [.. disc.Lines, SyntheticArcs.Arc(166, 0, [0, 0, 0], 1, 0, Math.PI / 2)],
+            AngularDimensions = [new(193, [new(166, 0, 0), new(166, 0, 1)], -1, Math.PI / 2, 12, 1, false)],
+            Dimensions = [.. disc.Dimensions,
+                SyntheticFamily.Alignment(190, 1, (4, 0, -1), (166, 1, -1)), SyntheticFamily.Alignment(191, 1, (4, 0, -1), (166, 0, 0))],
+            RadialDimensions = [.. disc.RadialDimensions!, new(196, new(166, 0, -1), Radius, 1, 12, 0, false, 0)],
+            Referrers = [.. disc.Referrers, new(196, "RadialDim", "ArcRef.GeomRef.m_elemId", 166)],
+        };
+
+        if (!aligned) Model(loose);
+        else AssertRefused(loose with { ArcAlignments = [new(195, new(41, 0, -1), new(166, 0, -1), 14)] },
+            "unsupported-construct", "sketch plane of curve 166");
+    }
+
+    /// <summary>The disc with the quarter arcs 166 and 176 of a sketch of their own, aligned in a row to its half 41; the only
+    /// radius label is on 176.</summary>
+    private static FamilyRecords Chain()
+    {
+        var disc = SyntheticArcs.Disc();
+        int[] arcs = [166, 176];
+        return disc with
+        {
+            Lines = [.. disc.Lines, .. arcs.Select(id => SyntheticArcs.Arc(id, 160, [0, 0, 0], 1, 0, Math.PI / 2))],
+            Constraints = [.. disc.Constraints, new(160, "VarSketchArcEndAngleConstrObj")],
+            ArcEndAngles = [.. disc.ArcEndAngles!, .. arcs.Select(id => new FamilyArcEndAngle(160, id, 0))],
+            AngularDimensions = [.. arcs.Select((id, i) =>
+                new FamilyAngularDimension(193 + i, [new(id, 0, 0), new(id, 0, 1)], -1, Math.PI / 2, 12, 1, false))],
+            ArcAlignments = [new(195, new(41, 0, -1), new(166, 0, -1), 14), new(197, new(166, 0, -1), new(176, 0, -1), 14)],
+            RadialDimensions = [new(196, new(176, 0, -1), Radius, 1, 12, 0, false, 0)],
+            Referrers = [.. disc.Referrers.Where(r => r.RecordId != 25),
+                new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 41), new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 166),
+                new(197, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 166), new(197, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 176),
+                new(196, "RadialDim", "ArcRef.GeomRef.m_elemId", 176)],
+        };
+    }
+
     [Fact]
     public void ADiameterOfAClosedArcSetsTheRadiusOfBothHalves()
     {
@@ -1155,6 +1257,26 @@ public class FamilyArcTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FacetsOfOneArcCannotUseDifferentFallbackMaterials(bool first)
+    {
+        var model = Model(SyntheticArcs.Disc());
+        var keys = new List<FamilyFaceKey>();
+        var stored = FamilyExtrusionBuilder.Faces(model.Extrusions[0], model.Variables.Select(v => v.Stored).ToArray(),
+            key => { keys.Add(key); return 7; });
+        var arc = stored.Zip(keys).GroupBy(pair => pair.Second).First(group => group.Count() > 1);
+        var other = (first ? arc.First() : arc.Last()).First;
+        other.RenderStyleId = null;
+        var values = new Dictionary<long, double> { [Height] = 2, [Diameter] = 2 };
+        var faces = new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = stored };
+
+        Assert.Null(FamilySavedState.Match(model, values, (_, _) => -1, faces, _ => 7).Refusal);
+        var result = FamilySavedState.Match(model, values, (_, _) => -1, faces, face => face == other ? 9 : 7);
+        Assert.Equal("saved-state-mismatch", result.Refusal?.Code);
+    }
+
     [Fact]
     public void AStoredCylinderWithOtherFacetsIsAMismatch()
     {
@@ -1247,7 +1369,11 @@ internal static class SyntheticArcs
                 new(42, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 41),
                 new(40, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", 41),
             ], [], new HashSet<long>(), [], [new FamilyRadialDimension(25, new(41, 0, -1), parameter, value, 12, 0, false, style)],
-            EndAngles(41, 42));
+            EndAngles(41, 42))
+        {
+            // The sketch of the reference arcs that tests add to the circle is on the level too.
+            SketchPlanes = new Dictionary<int, FamilySketchPlane> { [160] = new([0, 0, 1], new(7, -1, -1)) },
+        };
     }
 
     /// <summary>The circle of <see cref="Disc"/> drawn as the four quarters 41 to 44: the points where they join are on the

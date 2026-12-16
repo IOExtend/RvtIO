@@ -147,9 +147,11 @@ internal static class ViewPhaseVisibility
         internal static ElementGroups Of(RevitFileInfo info)
         {
             var groups = new ElementGroups(DesignOptions.Of(info.Elements), [], [], [], [], [], []);
-            foreach (var element in info.Elements) groups.ById.TryAdd(element.Id, element);
+            var elements = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(info.Elements);
+            groups.ById.EnsureCapacity(elements.Length);
+            foreach (var element in elements) groups.ById.TryAdd(element.Id, element);
             var phased = PhaseSources(info);
-            foreach (var element in info.Elements)
+            foreach (var element in elements)
             {
                 if (element.NativeHeaderDesignOptionId is int option and > 0) Add(groups.ByOption, option, element.Id);
                 if (IsAnalyticalModel(element.CategoryId)) groups.Analytical.Add(element.Id);
@@ -216,7 +218,7 @@ internal static class ViewPhaseVisibility
     // The reader fills a view without a stored value with a default; only the view's own value counts.
     private static int? Stored(Element? view, BuiltInParameter parameter) =>
         view?.NativeStoredParameterIds?.Contains((int)parameter) == true
-            ? view.Parameters.FirstOrDefault(p => p.Id == (int)parameter)?.Value as int?
+            ? view.ParameterById((int)parameter)?.Value as int?
             : null;
 }
 

@@ -167,6 +167,40 @@ public sealed class FamilySceneTests
     private static RvtFamilyType Type(string name, double width, params Parameter[] more) =>
         new(name, [Value(100, StorageType.Double, width), Value(101, StorageType.Double, 2.0), .. more]);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnlyAnExplicitlyUnsetCombinationFaceMaterialAllowsComputation(bool unread)
+    {
+        const int combination = 60;
+        Parameter FinishOf(int id) => Value(300, StorageType.ElementId, id);
+        var finish = unread ? new Parameter { Id = 300, StorageType = StorageType.None } : FinishOf(7);
+        var info = Computed([Type("saved", 3, FinishOf(-1)), Type("wide", 4, FinishOf(-1)), Type("other", 4, finish)],
+            SyntheticFamily.Leaf() with { Combinations = [new(combination, [Extrusion])], Associations = [new(combination, -1, 300)] });
+        var family = info.Family!;
+        info.Elements.Add(new Element { Id = combination, Geometry = info.Elements.Single(e => e.Id == Extrusion).Geometry });
+        info.Family = new FamilyData
+        {
+            Types = family.Types, Records = family.Records,
+            Elements = [Assert.Single(family.Elements) with { CombinationMember = true },
+                new(combination, "FamilyGeomCombination", true, true, false, true, false, Members: [Extrusion])],
+        };
+        var document = RvtDocument.FromInfo(info);
+        var wide = ElementMeshes.ComputeFamilyType(document, 1);
+        Assert.Null(wide.Refusal);
+        var x = Assert.Single(wide.Elements!).Meshes.SelectMany(mesh => mesh.Positions.Chunk(3)).Select(point => point[0]).ToList();
+        Assert.Equal(4, x.Max() - x.Min(), 1e-6);
+        Assert.Null(ElementMeshes.ComputeFamilyType(document, 0).Refusal);
+        Assert.Equal("unsupported-construct", ElementMeshes.ComputeFamilyType(document, 2).Refusal?.Code);
+
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [2, 1, 0], 1);
+        using var data = JsonDocument.Parse(program.Data!);
+        var types = data.RootElement.GetProperty("types");
+        Assert.Equal("unsupported-construct", types[0].GetProperty("refusal").GetProperty("code").GetString());
+        Assert.False(types[1].TryGetProperty("refusal", out _));
+        Assert.False(types[2].TryGetProperty("refusal", out _));
+    }
+
     private static RvtSceneResult Scene(RevitFileInfo info)
     {
         var document = RvtDocument.FromInfo(info);

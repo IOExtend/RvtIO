@@ -64,7 +64,8 @@ internal static class FamilyProfileSlide
         bool Mixed(IEnumerable<FamilyReference> references) =>
             references.Any(reference => drawn.Contains(reference.ElementId)) && !references.All(reference => drawn.Contains(reference.ElementId));
         var mixed = records.Dimensions.Where(dimension => Mixed(dimension.References)).Select(dimension => dimension.Id)
-            .Concat((records.AngularDimensions ?? []).Where(angle => Mixed(angle.References)).Select(angle => angle.Id)).ToList();
+            .Concat((records.AngularDimensions ?? []).Where(angle => Mixed(angle.References)).Select(angle => angle.Id))
+            .Concat(records.ArcAlignments.Where(alignment => Mixed([alignment.First, alignment.Second])).Select(alignment => alignment.Id)).ToList();
         if (mixed.Count > 0)
         {
             unsupported = $"profile of {sweep.Id} measured by {mixed.Min()}";

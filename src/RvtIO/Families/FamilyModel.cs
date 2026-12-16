@@ -170,10 +170,10 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
     /// <summary>Set for a path that is one arc of any angle (<c>Path</c> and <c>Steps</c> then hold its one corner and one step).</summary>
     public FamilyTurn? Turn { get; init; }
 
-    /// <summary>How far each arc of the path turns in one division, in radians: the arc that is the whole path first, then the arcs
-    /// round the corners in order. An arc is cut in as many divisions of its step as it takes to turn through its angle; the file says
-    /// the step (see <see cref="FamilySweepBuilder"/>), and an arc that has none is cut in divisions of 22.5 degrees.</summary>
-    public IReadOnlyList<double> RingSteps { get; init; } = [];
+    /// <summary>Whether the arcs of the path are cut as the file cuts them: each arc of the profile in the lines of the divisions of
+    /// both its edges, which are as many as keep their chords near enough (see <see cref="FamilySweepBuilder.ArcDivisions"/>). Its
+    /// faces say so (see <see cref="FamilySweepBuilder"/>); without them an arc of the path is cut in divisions of 22.5 degrees.</summary>
+    public bool RingsByRule { get; init; }
 
     /// <summary>The end faces of an open path that the file stores looking into the solid (see
     /// <see cref="FamilySweepBuilder"/>); they are then built so, in every type.</summary>
@@ -245,9 +245,12 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
 /// Which element Revit holds then was not established, but it holds one where it is stored. The relations of a group measure
 /// only distances within it, so a type whose relations the stored places of the group already meet leaves it where it is,
 /// whichever element holds it. The model holds the oldest, <c>ElementId</c>, and a type that moves any of <c>Variables</c> from
-/// its stored value is refused.
+/// its stored value is refused. A group that is <c>Verified</c> is held by its oldest element, an ordinary reference plane or a
+/// straight line of a sketch of its own that holds no form (one the Revit API called a model line), which Revit held in every
+/// type of the families it was compared with: a type may move the rest of it. It is still listed, for a family that lays this one
+/// into its own (the group stays where the host has it there, and a profile is solved with every stay unverified).
 /// </summary>
-internal sealed record FamilyStay(IReadOnlyList<int> Variables, int ElementId);
+internal sealed record FamilyStay(IReadOnlyList<int> Variables, int ElementId, bool Verified = false);
 
 /// <summary>
 /// A plane of a placed instance of a loaded family that misses the point the instance stands at, or a planar face of the shape
@@ -302,6 +305,10 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     public IReadOnlyList<FamilyCombination> Combinations { get; init; } = [];
 
     public IReadOnlyList<FamilyPlacement> Placements { get; init; } = [];
+
+    /// <summary>The parameters that give faces of combinations their material: a type that stores a material for one is not
+    /// read, as which faces get it is not.</summary>
+    public IReadOnlyList<long> FaceMaterialParameters { get; init; } = [];
 
     /// <summary>The ends of arcs that lie on their circles where the relations alone do not put them (see <see cref="FamilyArcEnd"/>).</summary>
     public IReadOnlyList<FamilyArcEnd> ArcEnds { get; init; } = [];

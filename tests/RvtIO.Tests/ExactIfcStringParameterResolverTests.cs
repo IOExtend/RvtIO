@@ -65,6 +65,30 @@ public class ExactIfcStringParameterResolverTests
         Assert.Equal("Same", identicalResult.Value);
     }
 
+    [Theory]
+    [InlineData("IfcExportAs", StorageType.String, "IfcWall")]
+    [InlineData("ifc export as", StorageType.String, "IfcWall")]
+    [InlineData("IfcExportAs", StorageType.String, "")]
+    [InlineData("IfcExportAs", StorageType.String, null)]
+    [InlineData("IfcExportAs", StorageType.String, "{Element.Name}")]
+    [InlineData("IFCTYPE [TYPE]", StorageType.Integer, 3)]
+    [InlineData("IfcExportType", StorageType.Double, double.NaN)]
+    [InlineData("IfcExportAsSomething", StorageType.String, "IfcWall")]
+    [InlineData("Reference", StorageType.String, "IfcWall")]
+    public void AnyPresent_MatchesResolveForEveryName(string name, StorageType storageType, object? value)
+    {
+        string[] names = ["IfcExportAs", "IfcExportType", "IfcType",
+            "IfcExportAs[Type]", "IfcExportType[Type]", "IfcType[Type]"];
+        var element = ElementWithParameter(name, storageType, value);
+        element.Parameters.Add(Parameter("IfcType", StorageType.String, "", 20));
+
+        bool expected = names.Any(propertyName =>
+            ExactIfcStringParameterResolver.Resolve(element, propertyName).State
+                != ExactIfcStringParameterState.Absent);
+
+        Assert.Equal(expected, ExactIfcStringParameterResolver.AnyPresent(element, names));
+    }
+
     private static Element ElementWithParameter(
         string name, StorageType storageType, object? value) => new()
     {

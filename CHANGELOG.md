@@ -6,16 +6,99 @@ API between minor releases.
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
-- Native NWC export uses NwcIO 0.21.0 to compress geometry in chunks, avoiding the 2 GiB limit on the
-  uncompressed geometry buffer.
+- The types of a family with an arc whose end only a slanted line holds (the sketch holds neither end at an angle, and the
+  relations leave the end one variable to move with) can now be computed when the radius changes: the end is where that line
+  meets the circle, the meeting nearer to the end as saved. A line that misses the circle is refused (`inconsistent`), and so is
+  an end saved as far from one meeting as from the other (`underdetermined`). Before, such an end kept its saved offset from the
+  centre, which contradicted a new radius and refused the type. The page computes the same. The points of types of one
+  such family were compared with types exported from Revit 2022 and agree to 0.001 mm.
+- A family with a face splitter (a one-line sketch that cuts a face of a combination into regions) is read past it: a
+  dimension or an alignment to the splitter holds the line of its sketch, the records that tie the splitter to its
+  combination are known, a length with the flags of an array's spacing (12 and the bit 0x40) that is locked, unlabelled
+  and of two references is read as the locked length it is, and a parameter that gives the faces of a combination a
+  material is carried, so that a type that stores a material for it is refused. The regions are not drawn: a family that
+  has a splitter and a mark painting a face is refused (`unsupported-construct`), as the mark may paint a region. A form
+  whose material parameter holds no material (-1) is also checked against the stored faces by the material its graphics
+  style gives, which Revit draws them with; before, such a form was refused unless its stored faces had no material of
+  their own. No type of our sample families changed shape or gained a switch.
+- A group of related positions that no level, pinned plane, centre or origin plane or host holds is now held, where the file
+  stores it, by its oldest element when that is a reference plane or a straight line of a sketch of its own that holds no form,
+  and a type may move the rest of the group instead of being refused (`unverified-anchor`). In the types of the families it
+  was compared with, Revit 2022 kept such planes and such a line (one its API calls a model line) where they were and moved
+  the other positions of the group exactly as the solver does; the extents of the solids of a family whose types move such a
+  group agree. A reference line is not told from a model line in the file and was not compared. The oldest element of any
+  other kind, a face splitter's line, a group of the profile family of a sweep (solved at the numbers of the host), an unlocked
+  alignment, an array and a plane a slanted dimension is measured on still refuse as before. The page computes the same.
+- A locked alignment of two arcs (`ArcAlignment`) is read: the two arcs are one circle in every type. The sketches of the
+  two must stand on the same plane or face, else the family is refused. A quarter arc that no form is drawn from is followed
+  where a dimension measures it or such an alignment ties it to an arc of a form, at once or through other such arcs, its
+  own angle holds its span, and one end of it is held at its angle, by the sketch or by locks of one plane or line to its
+  centre and to that end. Where no alignment ties it to a form, its radius is also held by a label or a lock, or its centre
+  along both its axes. A sweep whose path takes its radius from such an arc has its types computed; before, the family was
+  refused (`unrecognized-reference`). A type in which the radius of an arc held at an angle is not above zero is refused
+  (`inconsistent`). The page needs no new data. The types of a welded elbow were compared with types exported from
+  Revit 2022 and their edge points agree to 0.001 mm.
 
 ### Changed
 
 - The shipped schema classes are looked up by their class ID in an array instead of a hash table, and the field chain of
   a class is kept in the same array. An ID below zero or beyond the array is still answered from the table, so what is
   read is unchanged.
+- The string scan of the element names, the scan of a record chunk for GUIDs and the owner census of the partition framing
+  keep their id maps and sets in the internal map and in a matching internal set, which call the key's `Equals` and
+  `GetHashCode` directly, instead of in a `Dictionary` and a `HashSet`. Both enumerate in the order the library's
+  collections do, so what is read is unchanged.
+- The geometry reader keeps its id-keyed maps in the same internal map, and the maps and sets of lattice points and node
+  pairs of its ring graph, of its check for a closed shell and of its periodic edges in structs that compare and hash their
+  integers directly. A face orders its rings, and picks the larger outer cycle, with a loop and a stable insertion sort
+  instead of LINQ, and a ring of up to 64 points tests its sides for a repeat pairwise instead of through a set. The maps
+  enumerate in the order a `Dictionary` does and the sort keeps equal areas in ring order, so what is read is unchanged.
+- The search of a block for a view's crop box jumps with a vectorized search to the next byte that can be the top byte
+  of a unit basis row, checks the top bytes of the first row before it reads any double, and takes the square root of a
+  row only when its squared length is near 1. The boxes found are unchanged.
+- The classification of coplanar rings into outer rings and holes collects and sorts the rings with loops and a stable
+  insertion sort instead of LINQ, and finds the parent of a ring by walking back to the smallest larger ring that holds
+  it, so it tests fewer pairs. The regions found are unchanged; only a ring with infinite coordinates may no longer make
+  the test of an unrelated pair throw.
+- A read of a file keeps the decoded schema stream (`Formats/Latest`) and the decoded global stream (`Global/Latest`)
+  until the read ends and gives each caller its own copy, instead of inflating and checking the same stream again for
+  every caller. The other streams are decoded as before, and what is read is unchanged.
+- The vertices of a closed shell, which its volume and face areas are measured from, are looked up in blocks of eight
+  tolerance cells instead of in 27 single cells. The vertex a point gets is unchanged, also where a coordinate is so
+  large that its cell index runs past the range of a `long`.
+- The slot of a named record field is found in a table of its layout's own, an open-addressing array of slots indexed by
+  a hash of the key's length, first eight and last four characters, instead of in a `Dictionary<string, int>`. A match
+  is still a full ordinal comparison of the key, so every lookup gives the answer it gave before.
+- The view settings of a file (hidden elements and categories, draw order, view filters, shaded, opaque and section
+  views, halftone and MEP hidden-line settings) are read from the native parameters in one pass with loops instead of
+  about 25 LINQ pipelines, and the lists of a record's double and string fields are created with
+  `Interlocked.CompareExchange` instead of `LazyInitializer`. What is read is unchanged.
+- The faces the geometry reader drops as repeats are matched by a key that holds their quantized corners, and those of
+  their openings, as numbers, instead of by a Base64 string built for each face. The same faces are merged as before.
+- The passes at the end of a read look up a parameter by its id with a scan of the element's parameter list, and walk
+  elements and parameters as spans, instead of with LINQ and list enumerators. A lookup still gives the first parameter
+  with the id, so what is read is unchanged.
+- The arc of a sweep's path is now cut the way Revit cuts it: an edge that is an arc gets as many equal divisions as keep each
+  chord within 1.5945 mm of it, two at least, and a facet of the profile runs between the lines of both of its edges, a corner
+  of one edge on a line of the other lying on the chord of its own division. Cut smooth, as a viewer shows it, every corner is on
+  the surface, in the divisions of the finest edge, and no division turns more than the 6 degrees to which the surfaces of
+  the file are smoothed. Before, the cut was one step per arc read from the stored faces, so a sweep
+  whose edges are cut differently (a bend whose circle splits nearest to and furthest from the centre) was refused
+  (`unsupported-construct`), and a type with another radius or angle kept the saved step. The page computes the same, and its
+  data names `ringsByRule` instead of `ringSteps`. The divisions were read from swept tubes made by Revit 2022; other releases
+  were not checked.
+
+### Fixed
+
+- Native NWC export uses NwcIO 0.21.0 to compress geometry in chunks, avoiding the 2 GiB limit on the
+  uncompressed geometry buffer.
+- A family is no longer reported as having an incomplete shape (`unknown-geometry` in `MeshSet.FamilyGaps`, which also
+  refuses to compute its types) because a dimension or constraint, a work plane or work grid, a graphic or dimension style
+  or a parameter of it stores geometry of its own: none of those is part of the shape. A nested family that holds nothing
+  but such elements is now known to draw nothing, so its instances are left out instead of being reported as
+  `missing-geometry`.
 
 ## [0.9.0] - 2026-12-15
 

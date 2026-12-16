@@ -158,8 +158,11 @@ internal static partial class TfBlockDeserializer
         private Dictionary<string, string>? _stringFields;
         public Dictionary<string, double>? CapturedDoubleFields => _doubleFields;
         public Dictionary<string, string>? CapturedStringFields => _stringFields;
-        public Dictionary<string, double> DoubleFields => LazyInitializer.EnsureInitialized(ref _doubleFields);
-        public Dictionary<string, string> StringFields => LazyInitializer.EnsureInitialized(ref _stringFields);
+        // Not LazyInitializer: its generic path runs in the browser runtime's interpreter.
+        public Dictionary<string, double> DoubleFields
+            => Volatile.Read(ref _doubleFields) ?? Interlocked.CompareExchange(ref _doubleFields, new(), null) ?? _doubleFields;
+        public Dictionary<string, string> StringFields
+            => Volatile.Read(ref _stringFields) ?? Interlocked.CompareExchange(ref _stringFields, new(), null) ?? _stringFields;
 
         /// <summary>FamilyParams.m_params items in stored order (family parameters of the element).</summary>
         public NativeRows<NamedParamRecord> NamedParams;
@@ -9170,11 +9173,13 @@ internal static partial class TfBlockDeserializer
             unprefixedTailValid, unprefixedTailStart);
         if (candidates.Count > 1)
         {
-            int earliestTail = candidates.Min(candidate => candidate.Value.TailStart);
-            foreach (var key in candidates
-                         .Where(candidate => candidate.Value.TailStart != earliestTail)
-                         .Select(candidate => candidate.Key).ToList())
-                candidates.Remove(key);
+            // Loops: LINQ over these value pairs runs interpreted in the browser build.
+            int earliestTail = int.MaxValue;
+            foreach (var candidate in candidates) earliestTail = Math.Min(earliestTail, candidate.Value.TailStart);
+            var later = new List<(int End, int CurveSize)>();
+            foreach (var candidate in candidates)
+                if (candidate.Value.TailStart != earliestTail) later.Add(candidate.Key);
+            foreach (var key in later) candidates.Remove(key);
         }
         // Counted and legacy-terminated carvings that reach the same step tail consume the same bytes; as for the edge
         // table, the current counted format wins.

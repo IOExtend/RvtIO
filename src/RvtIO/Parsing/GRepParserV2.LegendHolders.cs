@@ -23,7 +23,7 @@ internal static partial class GRepParserV2
         var shown = ShownItems(c);
         var fillings = (c.DetailFillCandidates ?? []).ToLookup(candidate => candidate.FaceIndex);
         Dictionary<uint, List<int>>? loopsByFace = null;
-        Dictionary<uint, EdgeRec?>? edges = null;
+        FastMap<uint, EdgeRec?>? edges = null;
         var fills = new List<DetailSymbolFill>();
         for (int index = 0; index < c.Queue.Count; index++)
         {

@@ -731,7 +731,7 @@ public class FamilyModelBuilderTests
         Assert.Null(Solve(helper, 4).Refusal);
     }
 
-    // The X group is held by the centre plane, the oldest in it; without that setting no anchor of a checked kind holds it.
+    // The X group is held by the centre plane, the oldest in it; without that setting that plane still holds it as the oldest.
     private static FamilyRecords Unanchored()
     {
         var leaf = SyntheticFamily.Leaf();
@@ -749,13 +749,73 @@ public class FamilyModelBuilderTests
         Assert.Equal((anchoredStart, anchoredEnd), (start, end));
     }
 
-    // A type that moves the group: where it goes depends on which element holds it.
+    // A type that moves the group: the oldest element of the group holds it where it is stored. Revit did so in the files it was
+    // compared with, for an ordinary reference plane whatever its "Is Reference" setting says, so the centre goes on holding
+    // the left and right sides equally far from it.
     [Fact]
-    public void AGroupWithoutAVerifiedAnchorRefusesATypeThatMovesIt()
+    public void TheOldestPlaneOfAGroupHoldsItWhateverItsSetting()
     {
-        var refusal = Solve(Unanchored(), 4).Refusal;
+        var (corners, start, end) = Shape(Unanchored(), 4);
+        var (anchoredCorners, anchoredStart, anchoredEnd) = Shape(SyntheticFamily.Leaf(), 4);
 
-        Assert.Equal(("unverified-anchor", "1"), (refusal?.Code, refusal?.Detail));
+        Assert.Equal(anchoredCorners, corners);
+        Assert.Equal((anchoredStart, anchoredEnd), (start, end));
+    }
+
+    [Fact]
+    public void WideElementIdsKeepTheCentrePlaneAsTheOldest()
+    {
+        var leaf = Unanchored();
+        var ids = new Parsing.ElementIdMap([]);
+        // Allocate descending keys for the sketch lines, then the three planes in source order.
+        var keys = new[] { 41, 42, 43, 44, 1, 2, 3 }.ToDictionary(id => id, id => ids.Key((long)int.MaxValue + id));
+        int Key(int id) => keys.GetValueOrDefault(id, id);
+        var form = Assert.Single(leaf.Extrusions);
+        var wide = leaf with
+        {
+            SourceIds = keys.Values.ToDictionary(key => key, ids.SourceId),
+            Planes = [.. leaf.Planes.Select(p => p with { ElementId = Key(p.ElementId) })],
+            Dimensions = [.. leaf.Dimensions.Select(d => d with
+            {
+                References = [.. d.References.Select(r => r with { ElementId = Key(r.ElementId) })],
+            })],
+            Lines = [.. leaf.Lines.Select(l => l with { Id = Key(l.Id) })],
+            Joints = [.. leaf.Joints.Select(j => j with { LineId = Key(j.LineId), OtherLineId = Key(j.OtherLineId) })],
+            Extrusions = [form with { ProfileCurves = form.ProfileCurves.ToDictionary(p => p.Key,
+                p => p.Value with { LineId = Key(p.Value.LineId) }) }],
+            Referrers = [.. leaf.Referrers.Select(r => r with { RecordId = Key(r.RecordId), TargetId = Key(r.TargetId) })],
+        };
+
+        Assert.Equal(Shape(leaf, 4).Corners, Shape(wide, 4).Corners);
+    }
+
+    // The oldest element is a line of a sketch that holds no form (a model line), aligned with the right side: it holds the
+    // group in Revit as well, so a wider type moves the centre and the left side and leaves the line and the right side.
+    [Fact]
+    public void AModelLineThatIsTheOldestHoldsItsGroup()
+    {
+        var (corners, _, _) = Shape(SyntheticFamily.HeldByModelLine(), 4);
+
+        Assert.Equal([(-2.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-2.5, 0.5)], corners);
+    }
+
+    // A line of the profile of a form that is older than everything else holds nothing established: a type that moves the
+    // group is refused.
+    [Fact]
+    public void ALineOfAProfileThatIsTheOldestDoesNotHoldItsGroup()
+    {
+        const int line = -5;
+        var records = Unanchored();
+        records = records with
+        {
+            Lines = [.. records.Lines, new(line, 40, true, [0, 0, 0], [1.5, 0, 0])],
+            Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(35, 0, (3, 0, -1), (line, 0, 1))],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", $"{line}"), (refusal?.Code, refusal?.Detail));
     }
 
     [Fact]
@@ -876,6 +936,38 @@ public class FamilyModelBuilderTests
         var (_, start, end) = Shape(records, 3, 5);
 
         Assert.Equal((0, 5), (start, end));
+    }
+
+    // Revit 2022 writes the flags of an array's spacing (76) on one locked unlabelled length too, which holds a reference plane at a
+    // face of the host (the frame of a window): it holds its length as any locked one, in every type.
+    [Fact]
+    public void ALockedUnlabelledLengthWithTheFlags76HoldsItsLength()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24 ? d with { Flags = 76, SegmentFlags = [1], ParameterIds = [-1] } : d).ToList(),
+        };
+
+        var (_, start, end) = Shape(records, 3, 5);
+
+        Assert.Equal((0, 2), (start, end));
+    }
+
+    // Any other length with them is not recognised, as one that no array lists always was.
+    [Theory]
+    [InlineData(0, -1)] // unlocked
+    [InlineData(1, Height)] // labelled
+    public void AnyOtherLengthWithTheFlags76Refuses(long segment, long parameter)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Dimensions = leaf.Dimensions.Select(d => d.Id == 24
+                ? d with { Flags = 76, SegmentFlags = [segment], ParameterIds = [parameter] } : d).ToList(),
+        };
+
+        AssertRefused(records, "unrecognized-reference", "flags 76 of dimension 24");
     }
 
     // The length of a beam or of a line-based family is the length of its instance: Revit labels the dimension that sets it with
@@ -1327,6 +1419,20 @@ internal static class SyntheticFamily
         {
             Dimensions = [.. leaf.Dimensions.Select(d => d.Id == 20 ? d with { SegmentFlags = [3, 3] } : d),
                 .. rightLocked ? new[] { Linear(25, 0, 12, [(1, 0, -1), (3, 0, -1)], [1], [-1], [1.5]) } : []],
+        };
+    }
+
+    /// <summary>The leaf whose first plane is an ordinary one (no centre plane holds the width), with a model line (-5, a sketch of
+    /// its own, older than every plane) from the middle to the right side, aligned with that side: the line holds the group.</summary>
+    public static FamilyRecords HeldByModelLine()
+    {
+        const int line = -5, sketch = 60;
+        var leaf = Leaf();
+        return leaf with
+        {
+            Planes = [.. leaf.Planes.Select(plane => plane.ElementId == 1 ? plane with { ReferenceName = 12 } : plane)],
+            Lines = [.. leaf.Lines, new(line, sketch, true, [0, 0, 0], [1.5, 0, 0])],
+            Dimensions = [.. leaf.Dimensions, Alignment(35, 0, (3, 0, -1), (line, 0, 1))],
         };
     }
 

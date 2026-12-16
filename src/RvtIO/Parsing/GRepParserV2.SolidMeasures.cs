@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using RvtIO.Internal;
 using RvtIO.Geometry.Meshing;
 
 namespace RvtIO.Parsing;
@@ -5,12 +7,12 @@ namespace RvtIO.Parsing;
 internal static partial class GRepParserV2
 {
     private static (double Volume, double Area, int Count)? MeasureClosedSourceBodies(Cur c, HashSet<uint> faces,
-        Dictionary<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace, bool volumeOnly = false, bool rawCoedges = false)
+        FastMap<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace, bool volumeOnly = false, bool rawCoedges = false)
     {
         var nodeByFace = ResolveGeometryNodes(c.Queue, c.QueueLinks, c.ObjectGInfo);
         if (faces.Any(face => !nodeByFace.ContainsKey(face))) return null;
         var selected = faces.ToDictionary(face => face, face => nodeByFace[face]);
-        var closed = ClosedNodes(ContourEdges(c), selected);
+        var closed = ClosedNodes(CollectionsMarshal.AsSpan(ContourEdges(c)), selected);
         var edges = EdgesByHandle(c);
         double volume = 0, area = 0;
         int count = 0;
@@ -29,8 +31,13 @@ internal static partial class GRepParserV2
     }
 
     // Edges with neither next link are detached from the saved contour after a cut.
-    private static IEnumerable<(uint FaceA, uint FaceB)> ContourEdges(Cur c)
-        => c.Edges.Where(edge => edge.NextA != 0 || edge.NextB != 0).Select(edge => (edge.FaceA, edge.FaceB));
+    private static List<(uint FaceA, uint FaceB)> ContourEdges(Cur c)
+    {
+        // a list, not LINQ: the browser build runs iterators over value tuples in its interpreter
+        var edges = new List<(uint FaceA, uint FaceB)>();
+        foreach (var edge in c.Edges) if (edge.NextA != 0 || edge.NextB != 0) edges.Add((edge.FaceA, edge.FaceB));
+        return edges;
+    }
 
     private static (double Area, double Volume)? MeasureTrimmedRuledFace(Cur c, SurfaceRec surface, Pt3 reference,
         IReadOnlyList<FaceArea.Coedge> coedges)
@@ -108,7 +115,7 @@ internal static partial class GRepParserV2
     }
 
     private static (double Area, double Volume)? MeasureEllipticalExtrusion(Cur c, IEnumerable<uint> handles,
-        Dictionary<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace, Dictionary<uint, EdgeRec?> edges,
+        FastMap<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace, FastMap<uint, EdgeRec?> edges,
         bool volumeOnly)
     {
         const double tolerance = 1e-9;
@@ -208,7 +215,7 @@ internal static partial class GRepParserV2
     }
 
     private static (double Top, double Bottom)? MeasureHorizontalCaps(Cur c, HashSet<uint> faces,
-        Dictionary<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace)
+        FastMap<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace)
     {
         double top = 0, bottom = 0;
         var edges = EdgesByHandle(c);
@@ -229,8 +236,8 @@ internal static partial class GRepParserV2
     /// made of planes, cylinders, cones and supported surfaces of revolution, ruled surfaces or Hermite surfaces.</summary>
     // shortcut: unsupported surface kinds retain polygon quantities until their surface integrals are decoded.
     private static (double Area, double Volume)? MeasureAnalyticSolid(Cur c, IEnumerable<uint> handles,
-        Dictionary<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace,
-        Dictionary<uint, EdgeRec?> edges, bool measureRevolved, bool rawCoedges = false)
+        FastMap<uint, SurfaceRec> surfaces, Dictionary<uint, List<int>> loopsByFace,
+        FastMap<uint, EdgeRec?> edges, bool measureRevolved, bool rawCoedges = false)
     {
         var faces = handles.ToList();
         if (faces.Count == 0 || !surfaces.TryGetValue(faces[0], out var first)
@@ -267,7 +274,7 @@ internal static partial class GRepParserV2
     }
     /// <summary>The Geometry nodes that are closed shells: every serialized Edge of a Face of the node joins two Faces of that node, so the
     /// signed volume of its faces means something (an open sheet has none).</summary>
-    internal static HashSet<int> ClosedNodes(IEnumerable<(uint FaceA, uint FaceB)> edges, IReadOnlyDictionary<uint, (int Node, int Style)> nodeByFace)
+    internal static HashSet<int> ClosedNodes(ReadOnlySpan<(uint FaceA, uint FaceB)> edges, IReadOnlyDictionary<uint, (int Node, int Style)> nodeByFace)
     {
         static bool Valid(uint handle) => handle != 0 && handle != 0xFFFFFFFF;
         var touched = new HashSet<int>();

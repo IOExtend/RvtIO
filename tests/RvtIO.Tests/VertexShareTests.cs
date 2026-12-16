@@ -1,3 +1,4 @@
+using RvtIO.Internal;
 using RvtIO.Parsing;
 using Xunit;
 
@@ -78,7 +79,7 @@ public class VertexShareTests
 public class ConnectedSlotsTests
 {
     // a ring of two Edges on the Face 10 (the other side: 20 and 30, loops that are not part of the test), the sentinel of the loop is 99
-    private static (Dictionary<uint, GRepParserV2.EdgeRec?> Edges, Dictionary<uint, (uint First, uint Last, uint Face)> Loops) Ring(byte flags2 = 6)
+    private static (FastMap<uint, GRepParserV2.EdgeRec?> Edges, Dictionary<uint, (uint First, uint Last, uint Face)> Loops) Ring(byte flags2 = 6)
     {
         var e1 = new GRepParserV2.EdgeRec { Handle = 1, FaceA = 10, FaceB = 20, Flags = 6, NextA = 2, PrevA = 99, NextB = 98, PrevB = 98 };
         var e2 = new GRepParserV2.EdgeRec { Handle = 2, FaceA = 10, FaceB = 30, Flags = flags2, NextA = 99, PrevA = 1, NextB = 97, PrevB = 97 };
