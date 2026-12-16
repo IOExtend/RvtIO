@@ -106,7 +106,7 @@ internal static class FamilyModelBuilder
         // ties no group of a coordinate to another, but settles one of them where the other two are settled (see Anchor).
         private sealed record Equation(List<(int Node, double Coefficient)> Terms, long? Parameter, int Sign, double Constant,
             int Source, bool IsWeak, bool IsOffset = false, bool IsAssumed = false, bool IsSlope = false, bool IsMixed = false, bool MustHold = false,
-            (int Tag, int Axis)? Held = null);
+            (int Tag, int Axis)? Held = null, bool WorkPlane = false);
 
         // The ends of arcs that the sketch holds at no angle, of a circle drawn as several arcs.
         private readonly HashSet<(int Line, int End)> _unheldEnds = [];
@@ -1523,7 +1523,8 @@ internal static class FamilyModelBuilder
                     int followed = Resolve(followedReference, axis, instance.Id);
                     if (double.IsNaN(_nodes[followed].Stored)) _nodes[followed].Stored = instance.Origin[axis];
                     // An alignment moves an instance off the offset it has from its work plane: the offset yields to it.
-                    _equations.Add(new([(node, 1), (followed, -1)], null, 1, instance.Origin[axis] - _nodes[followed].Stored, instance.Id, true));
+                    _equations.Add(new([(node, 1), (followed, -1)], null, 1, instance.Origin[axis] - _nodes[followed].Stored,
+                        instance.Id, true, WorkPlane: true));
                 }
                 else _nodes[Root(node)].Anchored = true;
             }
@@ -3034,7 +3035,7 @@ internal static class FamilyModelBuilder
             }
             var equations = _equations.Select(e => new FamilyEquation(
                 [.. e.Terms.Select(term => new FamilyTerm(Variable(term.Node), term.Coefficient))],
-                e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, e.MustHold)).ToList();
+                e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, e.MustHold, e.WorkPlane)).ToList();
 
             // An arc of a profile in the plane square to the axis, run from its end when the loop runs it that way. One of any turn
             // runs between the corners of the loop (Quarters 0).

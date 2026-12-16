@@ -105,12 +105,15 @@ public class FamilyPlacementTests
     }
 
     // An instance on a work plane stands as far from what the plane follows as it stood.
-    [Fact]
-    public void AnInstanceOnAWorkPlaneFollowsWhatThePlaneFollows()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInstanceOnAWorkPlaneFollowsWhatThePlaneFollows(bool measured)
     {
         var onTop = new FamilyInstanceRecord(Instance, Symbol, Symbol, [1.5, 0.25, 2.5], Identity, Host, new(8, 0, -1), [0, 0, 1],
             Shown: true);
-        var model = Built(WithInstance(SyntheticFamily.Leaf(), instance: onTop));
+        var dimension = SyntheticFamily.Linear(62, 2, 8, [(7, 0, -1), (Instance, 4, -1)], [FamilyRules.UnlockedSegmentFlag], [-1], [2.5]);
+        var model = Built(WithInstance(SyntheticFamily.Leaf(), measured ? dimension : null, onTop));
 
         var placement = Assert.Single(model.Placements);
         Assert.Equal(7.5, Solved(model, height: 7)[placement.Origin[2]], 1e-9);
