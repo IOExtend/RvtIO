@@ -809,6 +809,26 @@ public class FamilyCombinationTests
         Assert.Equal(3, Highest(resizedMesh), 9);
     }
 
+    // A family whose saved cut does not solve from its relations is still the shape the file stores where the type is
+    // shaped as saved, and a type that changes its size is not drawn with those faces.
+    [Fact]
+    public void ASavedCutThatDoesNotSolveIsKeptForTypesShapedAsSaved()
+    {
+        var records = CutRecords(constrainedVoid: false, savedHidden: false);
+        var types = CutTypes(otherHeight: 3, savedVisible: 1, otherVisible: 1);
+        var document = CutDocument(records, types, savedHidden: false);
+
+        var saved = ElementMeshes.ComputeFamilyType(document, 0);
+        var resized = ElementMeshes.ComputeFamilyType(document, 1);
+
+        Assert.True(saved.Refusal == null, saved.Refusal?.Detail);
+        var savedMesh = Assert.Single(saved.Elements!);
+        Assert.NotEmpty(savedMesh.Meshes);
+        Assert.Equal(2, Highest(savedMesh), 9);
+        Assert.Equal("underdetermined", resized.Refusal?.Code);
+        Assert.Contains("52", resized.Refusal!.Detail);
+    }
+
     // What the file stores for the joined shape is held against its members by its box: a joined shape that is not that of the
     // two members is no combination of them, and the family is not computed.
     [SkippableFact]
