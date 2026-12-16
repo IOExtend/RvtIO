@@ -1036,6 +1036,75 @@ public class ElementParameterArchiveTests
             element.ReadParameters.Select(p => (p.Id, p.DefinitionName, p.Value, p.StorageType)).ToArray();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RepeatedLevelLabelsReadEachLevelOnceIncludingAnEmptyFirstName(bool workPlane)
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var names = Lookup.RevitSystemFamilyNames.ForTests(new Dictionary<Lookup.SystemFamilyKind, string>(),
+            texts: new Dictionary<Lookup.RevitUiText, string> { [Lookup.RevitUiText.LevelFamily] = "Level" });
+        var first = new Element { Id = 1, IsNativeLevel = true, Parameters = [Named(-1007101, "LEVEL_NAME", "Ground")] };
+        var second = new Element
+        {
+            Id = 2, IsNativeLevel = true,
+            Parameters = [Named(-1007101, "LEVEL_NAME", ""), Named(-1007101, "LEVEL_NAME", "Ignored")],
+        };
+        archive.Archive(first);
+        archive.Archive(second);
+        var info = new RevitFileInfo
+        {
+            Elements = [first, second, new Element { Id = 11, SketchPlaneDatumId = 1 }, new Element { Id = 12, SketchPlaneDatumId = 2 }],
+        };
+        foreach (int level in new[] { 1, 2, 1, 2 })
+            info.Elements.Add(new Element
+            {
+                Id = 20 + info.Elements.Count, NativeMasterSymbolId = 7, SerializedHostId = -1, AssocSketchPlaneId = 10 + level,
+                Parameters = [Named(-1001352, "FAMILY_LEVEL_PARAM", level), Named(-1001363, "INSTANCE_FREE_HOST_PARAM", "old")],
+            });
+
+        if (workPlane) ElementBuilder.ApplyWorkPlaneLabels(info, names, archiveParameters: archive.Archive);
+        else ElementBuilder.ApplyHostLabels(info, names, null, archiveParameters: archive.Archive);
+
+        Assert.Equal(2, scratch.Reads);
+        int id = workPlane ? -1001380 : -1001363;
+        foreach (var instance in info.Elements.Skip(4))
+        {
+            if (instance.AssocSketchPlaneId == 11)
+                Assert.Equal("Level : Ground", Assert.Single(instance.ReadParameters, p => p.Id == id).Value);
+            else
+                Assert.DoesNotContain(instance.ReadParameters, p => p.Id == id);
+        }
+    }
+
+    [Fact]
+    public void RepeatedFaceHostsReadThePanelAndItsTypeOnce()
+    {
+        using var scratch = new CountedScratch();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var names = Lookup.RevitSystemFamilyNames.ForTests(new Dictionary<Lookup.SystemFamilyKind, string>());
+        var type = new Element
+        {
+            Id = 1, Parameters = [Named(-1002001, "SYMBOL_NAME_PARAM", "Type"), Named(-1002002, "SYMBOL_FAMILY_NAME_PARAM", "Panel")],
+        };
+        var panel = new Element { Id = 2, TypeId = 1, Parameters = [Named(-1140078, "RBS_ELEC_PANEL_NAME", "LP")] };
+        archive.Archive(type);
+        archive.Archive(panel);
+        static Element Instance(int id) => new()
+        {
+            Id = id, SerializedHostId = 2,
+            Parameters = [Named(-1001363, "INSTANCE_FREE_HOST_PARAM", "old"), Named(-1002108, "HOST_ID_PARAM", -1)],
+        };
+        var info = new RevitFileInfo { Elements = [type, panel, Instance(3), Instance(4)] };
+
+        ElementBuilder.ApplyHostLabels(info, names, null, archiveParameters: archive.Archive);
+
+        Assert.Equal(2, scratch.Reads);
+        foreach (var instance in info.Elements.Skip(2))
+            Assert.Equal("Panel : LP", Assert.Single(instance.ReadParameters, p => p.Id == -1001363).Value);
+    }
+
     private static Parameter Named(int id, string name, object? value) =>
         new() { Id = id, Definition = new Definition { Name = name }, Value = value };
 

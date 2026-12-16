@@ -270,14 +270,14 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, Dictionary<int, double>> ElemBipDoubles { get; set; } = new();
     public Dictionary<uint, Dictionary<uint, string>> ElemParamStrings { get; set; } = new();
     public Dictionary<uint, Dictionary<int, int>> ElemBipInts { get; set; } = new();
-    private ElementValueStore<int, double>? storedBipDoubles;
+    internal ElementValueStore<int, double>? StoredBipDoubles { get; private set; }
     private ElementValueStore<int, int>? storedBipInts;
     private ElementValueStore<uint, string>? storedParamStrings;
 
     internal void ArchiveElementValues()
     {
         if (KeepExportProvenance || PartitionScratch is not { } scratch) return;
-        storedBipDoubles = new(scratch, ElemBipDoubles, static (w, v) => w.Write(v), static (w, v) => w.Write(v),
+        StoredBipDoubles = new(scratch, ElemBipDoubles, static (w, v) => w.Write(v), static (w, v) => w.Write(v),
             static r => r.ReadInt32(), static r => r.ReadDouble());
         ElemBipDoubles = new();
         storedBipInts = new(scratch, ElemBipInts, static (w, v) => w.Write(v), static (w, v) => w.Write(v),
@@ -289,7 +289,7 @@ internal class ParsingState : JsonReadFacts
     }
 
     internal bool TryReadBipDoubles(uint owner, [NotNullWhen(true)] out Dictionary<int, double>? values) =>
-        storedBipDoubles != null ? storedBipDoubles.TryGetValue(owner, out values) : ElemBipDoubles.TryGetValue(owner, out values);
+        StoredBipDoubles != null ? StoredBipDoubles.TryGetValue(owner, out values) : ElemBipDoubles.TryGetValue(owner, out values);
 
     internal bool TryReadBipInts(uint owner, [NotNullWhen(true)] out Dictionary<int, int>? values) =>
         storedBipInts != null ? storedBipInts.TryGetValue(owner, out values) : ElemBipInts.TryGetValue(owner, out values);
@@ -303,7 +303,7 @@ internal class ParsingState : JsonReadFacts
         HeaderCategories = new();
         HeaderDesignOptions = new();
         ElemBaseFields = new();
-        storedBipDoubles = null;
+        StoredBipDoubles = null;
         storedBipInts = null;
         storedParamStrings = null;
         ElemBipDoubles = new();

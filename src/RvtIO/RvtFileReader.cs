@@ -1366,7 +1366,7 @@ public partial class RvtFileReader
         ElementBuilder.ApplyValidatedStairOccurrenceNames(rvtInfo.Elements, familyNames, elementsById);
         ElementBuilder.ApplyHostLabels(rvtInfo, systemFamilyNames, state.ElemClassIdx, elementsById, archiveParameters,
             useStoredLevelHosts: _options.SceneOnly && state.ReadSourceSceneGeometry && state.WideSchema != null);
-        ElementBuilder.ApplyWorkPlaneLabels(rvtInfo, systemFamilyNames, archiveParameters: archiveParameters);
+        ElementBuilder.ApplyWorkPlaneLabels(rvtInfo, systemFamilyNames, elementsById, archiveParameters);
         ElementBuilder.ApplyColumnLocationMarks(rvtInfo, state.OwnDocumentUnitOptions?.Value, state.ElemClassIdx);
         ElementBuilder.ApplyMepSystemParams(rvtInfo, state, systemFamilyNames);
         if (!_options.SceneOnly)
@@ -1515,12 +1515,15 @@ public partial class RvtFileReader
         {
             if (!placements.TryGetValue(entries[index].Key, out var group)) continue;
             var symbol = Build(index);
-            // Narrow records use ordinary placement, reusing the replayed symbol while
-            // its instances are built together. Only wide records use the local faces
-            // directly, so only those need a copy before archiving replaces the lists.
-            var local = state.WideSchema == null ? null : symbol.Geometry?.ShallowCopy();
+            // Keep the local lists for this group before archiving replaces them. A narrow
+            // symbol can itself have gained a transform-only placement during construction.
+            // Such a symbol no longer represents just the faces of its block.
+            bool wide = state.WideSchema != null && !state.R22View;
+            var local = wide || state.GrepBlocks.SceneMeshFactsOnly && symbol.Geometry is { FacesOnDemand: null, Instances: null }
+                ? symbol.Geometry?.ShallowCopy() : null;
             archive(symbol);
-            var source = local == null ? null : new ElementBuilder.DirectSymbol(local, symbol.Geometry!.ReadFaces);
+            // Narrow records leave whole placements to demand from the original blocks.
+            var source = local == null ? null : new ElementBuilder.DirectSymbol(local, wide ? symbol.Geometry!.ReadFaces : null);
             foreach (int placement in group) archive(Build(placement, source));
         }
         // Includes placements whose symbols were not in this table.
@@ -5705,7 +5708,7 @@ public partial class RvtFileReader
         _ => ("", 1.0),
     };
 
-    /// <summary>Rewrite instance ElemParamStrings/ElemBipDoubles user-param entries to use the
+    /// <summary>Rewrite instance ElemParamStrings user-param entries to use the
     /// project param def ID instead of the binary "family-local" key found in 0x702 blocks.
     /// Looks up each instance's typeId in FamilyParamMaps.</summary>
     private static void RemapInstanceParamKeys(ParsingState state, TextWriter? diag)
@@ -5716,9 +5719,8 @@ public partial class RvtFileReader
             return;
         }
         int remappedStrings = 0, remappedDoubles = 0, droppedNoMap = 0;
-        var candidateEids = new HashSet<uint>(state.ElemParamStrings.Keys);
-        foreach (var eid in state.ElemBipDoubles.Keys) candidateEids.Add(eid);
-        foreach (var eid in candidateEids)
+        // Double values already have project IDs. Only owners of strings need a lookup.
+        foreach (var eid in state.ElemParamStrings.Keys.ToArray())
         {
             // Find the actual project type/symbol ID. ElemTable has no type column,
             // so resolve via ELEM_TYPE_PARAM / SYMBOL_ID_PARAM extracted

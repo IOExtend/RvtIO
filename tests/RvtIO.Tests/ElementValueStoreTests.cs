@@ -61,6 +61,32 @@ public class ElementValueStoreTests
     }
 
     [Fact]
+    public void TemporaryRowsReuseOnlyTheMatchingExtentAfterACacheCollision()
+    {
+        using var scratch = new MeasuredScratch();
+        var shared = new Dictionary<int, double> { [-1] = 7 };
+        var source = new Dictionary<uint, Dictionary<int, double>> { [1] = shared, [2] = shared };
+        for (uint i = 3; i <= 66; i++) source[i] = new() { [-1] = i };
+        var store = new ElementValueStore<int, double>(new PartitionChunks.Backing(scratch), source,
+            static (w, v) => w.Write(v), static (w, v) => w.Write(v), static r => r.ReadInt32(), static r => r.ReadDouble());
+
+        double Read(uint owner)
+        {
+            var reader = new ParameterArchiveReader(store.ReadTemporarily(store.RowOf(owner)));
+            Assert.Equal(1, reader.ReadInt32());
+            Assert.Equal(-1, reader.ReadInt32());
+            return reader.ReadDouble();
+        }
+
+        Assert.Equal(7, Read(1));
+        Assert.Equal(7, Read(2));
+        Assert.Equal(16, scratch.BytesRead);
+        Assert.Equal(66, Read(66));
+        Assert.Equal(7, Read(1));
+        Assert.Equal(48, scratch.BytesRead);
+    }
+
+    [Fact]
     public void PagedBuildMapsKeepTypesOrderingAndTextAcrossPages()
     {
         using var scratch = new MemoryStream();

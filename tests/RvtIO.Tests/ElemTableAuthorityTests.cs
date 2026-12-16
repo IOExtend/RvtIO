@@ -199,6 +199,84 @@ public class ElemTableAuthorityTests
         Assert.DoesNotContain(parameters, p => p.Id == 501);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BodyIntegersKeepTheirSlotsAndUseTheFirstStoredValuePerKey(bool archived)
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState { KeepExportProvenance = !archived };
+        state.Records[100] = new ElementRecord
+        {
+            ElemId = 100, References = [100, 400, 300, 300, 200],
+            BipParams =
+            [
+                new(-11, "TEST_COUNT", 4, null), new(-12, "TEST_LEVEL_PARAM", 4, -1),
+                new(-13, "TEST_COUNT", 4, 8), new(-14, "TEST_LEVEL_PARAM", 4, -1),
+                new(-15, "TEST_COUNT", 4, 7), new(-11, "TEST_COUNT", 4, 1),
+            ],
+        };
+        state.ElemBipInts[100] = new() { [-13] = 9 };
+        state.ElemBipInts[300] = new() { [-11] = 0, [-13] = 3, [-16] = 42 };
+        state.ElemBipInts[200] = new() { [-11] = 5, [-12] = 6 };
+        if (archived)
+        {
+            state.Chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+            state.ArchiveElementValues();
+        }
+
+        var parameters = ElementBuilder.CreateElemTableElement(100, 0, state, new()).Parameters;
+
+        Assert.Equal([-11, -12, -13, -14, -15], parameters.Take(5).Select(p => p.Id));
+        Assert.Equal([0, 6, 9, -1, 7], parameters.Take(5).Select(p => Assert.IsType<int>(p.Value)));
+        Assert.Equal(StorageType.ElementId, parameters[1].StorageType);
+        Assert.All(parameters.Take(3), p => Assert.True(p.HasRevitValue));
+        Assert.False(parameters[3].HasRevitValue);
+        Assert.DoesNotContain(parameters, p => p.Id == -16);
+    }
+
+    [Fact]
+    public void ArchivedReferencesKeepDistinctRowsAcrossPagesAndOversizedMaps()
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState
+        {
+            KeepExportProvenance = false, Chunks = new PartitionChunks(new PartitionChunks.Backing(scratch)),
+        };
+        state.Records[1] = new ElementRecord { ElemId = 1, References = [2, 3, 4, 5, 6, 7, 8, 9] };
+        state.ElemBipDoubles[1] = state.ElemBipDoubles[2] = new() { [-11] = 1 };
+        state.ElemBipDoubles[3] = state.ElemBipDoubles[4] = new() { [-12] = -0.0, [22] = 3 };
+        var large = state.ElemBipDoubles[5] = Enumerable.Range(1, 6000).ToDictionary(i => i, i => (double)i);
+        large[-13] = 4;
+        state.ElemBipDoubles[6] = new() { [-14] = 5 };
+        state.ElemBipDoubles[7] = new();
+        state.ElemBipDoubles[8] = new() { [-12] = 7, [-15] = 8 };
+        state.ArchiveElementValues();
+
+        var parameters = ElementBuilder.CreateElemTableElement(1, 0, state, new()).Parameters;
+
+        Assert.Equal([-11, -12, -13, -14, -15], parameters.Take(5).Select(p => p.Id));
+        Assert.Equal([1d, -0d, 4d, 5d, 8d], parameters.Take(5).Select(p => Assert.IsType<double>(p.Value)));
+        Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits((double)parameters[1].Value!));
+        Assert.DoesNotContain(parameters, p => p.Id > 0);
+    }
+
+    [Fact]
+    public void InvalidReferencedDoubleCountIsRejectedBeforePropagation()
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState
+        {
+            KeepExportProvenance = false, Chunks = new PartitionChunks(new PartitionChunks.Backing(scratch)),
+        };
+        state.Records[1] = new ElementRecord { ElemId = 1, References = [2] };
+        state.ElemBipDoubles[2] = new() { [-11] = 9 };
+        state.ArchiveElementValues();
+        scratch.GetBuffer()[0] = 2;
+
+        Assert.Throws<InvalidDataException>(() => ElementBuilder.CreateElemTableElement(1, 0, state, new()));
+    }
+
     [Fact]
     public void MissingReferencedDoublesKeepTheBodyValuesAndFlags()
     {

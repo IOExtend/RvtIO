@@ -10,7 +10,7 @@ namespace RvtIO.Parsing;
 
 internal static partial class ElementBuilder
 {
-    internal sealed record DirectSymbol(GeometryData Local, IReadOnlyList<GeoFace> Stored);
+    internal sealed record DirectSymbol(GeometryData Local, IReadOnlyList<GeoFace>? Stored);
 
     internal enum GeometryDetail { Fine, Coarse, Medium, CoarseQuantities }
 
@@ -49,26 +49,28 @@ internal static partial class ElementBuilder
                 && grep.Instances.Count == 1 && ownFaceCount == 0 && grep.FaceCount == 0
                 && !FinalizationReadsFaces(elem.CategoryId) && !BuildReadsFacesOfTheBlock(elem.CategoryId)
                 && instance.SymbolElemId > 0 && instance.Transform.Length >= 12
-                && state.GrepBlocks.PlacementOf((uint)instance.SymbolElemId) is { Instances.Count: 0 }
-                && state.GrepBlocks.TryGetCachedFinePlacement((uint)instance.SymbolElemId, instance.Transform,
-                    ScaledComponentFaceBudget, out var cached)
-                && cached is { Local: { Faces.Count: >= 3 } single, Box: null, Instances.Count: 0 })
+                && state.GrepBlocks.PlacementOf((uint)instance.SymbolElemId) is { Instances.Count: 0 })
             {
+                // An ungrouped placement can still reuse a cached local symbol.
+                if (direct == null && state.GrepBlocks.TryGetCachedFinePlacement((uint)instance.SymbolElemId,
+                    instance.Transform, ScaledComponentFaceBudget, out var cached)
+                    && cached is { Local: { Faces.Count: >= 3 } single, Box: null, Instances.Count: 0 })
+                {
+                    direct = single;
+                    corners = cache?.Get(single);
+                }
                 // A second, transform-only placement is never added to three or more faces.
-                // Reuse this local symbol even if the checks require ordinary placement.
-                direct = single;
-                corners = cache?.Get(single);
-                if (WholePlacementFacts(single.Faces, instance.Transform, grep.BoundingBox,
+                if (direct != null && WholePlacementFacts(direct.Faces, instance.Transform, grep.BoundingBox,
                     out _, out _, cache, corners) is { } facts)
                 {
-                    AppendWholePlacement(elem.Geometry, single, instance, state);
+                    AppendWholePlacement(elem.Geometry, direct, instance, state);
                     LeavePlacedFacesToDemand(elem, owner, grep, state, transformOnly: true, known: facts);
                     return;
                 }
             }
             // A whole direct symbol already has its polygons in the archive. Keep only
             // the placed topology and the facts needed before a page is read.
-            if (directSymbol != null && ownFaceCount == 0 && grep.Instances.Count == 1
+            if (directSymbol?.Stored != null && ownFaceCount == 0 && grep.Instances.Count == 1
                 && WholePlacementFacts(directSymbol.Local.Faces, instance.Transform, grep.BoundingBox,
                     out bool untaken, out bool bypass, cache, corners) is { } whole
                 && GeometryFaceStore.PlacedFaces(directSymbol.Stored, whole.Count, instance,
@@ -112,7 +114,7 @@ internal static partial class ElementBuilder
         if (unresolvedNested.Value) elem.Geometry.UnresolvedSymbol = true;
         if (ownFaceCount == 0 && expandedTopLevel.Count > 0)
             elem.Geometry.ExactMappedInstances = expandedTopLevel;
-        if (directSymbol != null && ownFaceCount == 0 && grep.Instances.Count == 1 && !elem.Geometry.PlacedSymbolClipped)
+        if (directSymbol?.Stored != null && ownFaceCount == 0 && grep.Instances.Count == 1 && !elem.Geometry.PlacedSymbolClipped)
             GeometryFaceStore.ArchivePlacement(elem.Geometry, directSymbol.Stored, grep.Instances[0], clipBounds);
     }
 
@@ -2347,7 +2349,7 @@ internal static partial class ElementBuilder
             // header outline (ApplyHeaderBoundingBoxes).
             elem.Geometry = OwnGeometry(elemId, grepDataForElem, state);
             elem.LightSourceGeometry = BuildLightSourceGeometry(grepDataForElem, state);
-            ExpandInstanceGeometry(elem, grepDataForElem, state, deferFor: elemId);
+            ExpandInstanceGeometry(elem, grepDataForElem, state, directSymbol: directSymbol, deferFor: elemId);
             if (timing != null) timing.GeometryCount++;
         }
         if (timing != null) timing.GeometryPlacement += TableElementTiming.Advance(ref started);
@@ -2813,6 +2815,8 @@ internal static partial class ElementBuilder
             else if (group.CategoryId == -2001340) group.SerializedUiFamilyLabel = names.Get(Lookup.RevitUiText.TopographySurface);
         }
         byId ??= IndexElements(info.Elements);
+        var levelLabels = new Dictionary<Element, string?>(ReferenceEqualityComparer.Instance);
+        var hostLabels = new Dictionary<Element, string?>(ReferenceEqualityComparer.Instance);
         foreach (var e in ElementsWithParameterEdits(info.Elements, archiveParameters))
         {
             Parameter host;
@@ -2860,7 +2864,12 @@ internal static partial class ElementBuilder
                         hostElement = hostElement.SketchPlaneDatumId is int faceOwner && byId.TryGetValue(faceOwner, out var owner)
                             && !owner.IsNativeLevel && owner.CategoryId != ReferencePlaneCategoryId && owner.CategoryId != GridsCategoryId
                             ? owner : null;
-                    if (hostElement != null) label = FamilyAndTypeLabel(hostElement, byId);
+                    // Panels of one type can have different names.
+                    if (hostElement != null && !hostLabels.TryGetValue(hostElement, out label))
+                    {
+                        label = FamilyAndTypeLabel(hostElement, byId);
+                        hostLabels.Add(hostElement, label);
+                    }
                 }
             }
             else if (e.NativeMasterSymbolId != null && e.ReadParameters.FirstOrDefault(p => p.Id == -1001352)?.Value is int levelId)
@@ -2871,9 +2880,18 @@ internal static partial class ElementBuilder
 
         string? LevelLabel(int levelId) =>
             levelId > 0 && byId.TryGetValue(levelId, out var level) && level.IsNativeLevel
-                && level.ReadParameters.FirstOrDefault(p => p.Id == -1007101)?.Value is string { Length: > 0 } levelName
-                && names.Get(Lookup.RevitUiText.LevelFamily) is string levelFamily
-                ? levelFamily + " : " + levelName : null;
+                ? ReadLevelLabel(level, names, levelLabels) : null;
+    }
+
+    // Neither label pass changes LEVEL_NAME. Interleaved instance reads would otherwise
+    // evict the same level's parameter list from the archive on every lookup.
+    private static string? ReadLevelLabel(Element level, Lookup.RevitSystemFamilyNames names, Dictionary<Element, string?> labels)
+    {
+        if (labels.TryGetValue(level, out var label)) return label;
+        label = level.ReadParameters.FirstOrDefault(p => p.Id == -1007101)?.Value is string { Length: > 0 } levelName
+            && names.Get(Lookup.RevitUiText.LevelFamily) is string levelFamily ? levelFamily + " : " + levelName : null;
+        labels.Add(level, label);
+        return label;
     }
 
     /// <summary>
@@ -2885,11 +2903,10 @@ internal static partial class ElementBuilder
     {
         if (names == null) return;
         byId ??= IndexElements(info.Elements);
+        var levelLabels = new Dictionary<Element, string?>(ReferenceEqualityComparer.Instance);
         string? DatumLabel(Element datum)
         {
-            if (datum.IsNativeLevel)
-                return datum.ReadParameters.FirstOrDefault(p => p.Id == -1007101)?.Value is string { Length: > 0 } levelName
-                    && names.Get(Lookup.RevitUiText.LevelFamily) is string levelFamily ? levelFamily + " : " + levelName : null;
+            if (datum.IsNativeLevel) return ReadLevelLabel(datum, names, levelLabels);
             return datum.CategoryId == ReferencePlaneCategoryId && !string.IsNullOrEmpty(datum.Name)
                 && names.Get(Lookup.RevitUiText.ReferencePlane) is string planeFamily ? planeFamily + " : " + datum.Name : null;
         }
@@ -2925,9 +2942,10 @@ internal static partial class ElementBuilder
         // The name of an electrical panel is its Panel Name (RBS_ELEC_PANEL_NAME, the element name
         // of electrical equipment), not the name of its type; the name of any other element is not
         // read here (the stored element name is not reliable for floors).
+        string? panelName = NonEmpty(element.ReadParameters.FirstOrDefault(p => p.Id == -1140078)?.Value as string);
         string? ownName = NonEmpty(type.ReadParameters.FirstOrDefault(p => p.Id == -1002001)?.Value as string) ?? NonEmpty(type.Name);
-        string? panelName = NonEmpty(element.ReadParameters.FirstOrDefault(p => p.Id == -1140078)?.Value as string)
-            ?? (element.CategoryId == -2001040 && NonEmpty(element.Name) is { } instanceName && instanceName != ownName ? instanceName : null);
+        if (panelName == null && element.CategoryId == -2001040 && NonEmpty(element.Name) is { } instanceName && instanceName != ownName)
+            panelName = instanceName;
         // Electrical equipment is named by its panel name; where the file gives none that is known
         // here, the type name would be wrong.
         if (panelName == null && element.CategoryId == -2001040) return null;
@@ -10964,6 +10982,7 @@ internal static partial class ElementBuilder
     {
         if (rec.BipParams.Count == 0) return null;
         Dictionary<int, Parameter>? pendingDoubles = null;
+        List<Parameter>? pendingInts = null;
         foreach (var b in rec.BipParams)
         {
             if (b.BipId == 0 || !seenIds.Add(b.BipId)) continue;
@@ -10997,19 +11016,7 @@ internal static partial class ElementBuilder
                         (pendingDoubles ??= new()).Add(b.BipId, param);
                     else if (param.Value == null && rec.References.Count > 0
                         && (param.StorageType == StorageType.Integer || param.StorageType == StorageType.ElementId))
-                    {
-                        foreach (var refId in rec.References)
-                        {
-                            if (refId == elemId) continue;
-                            if (state.TryReadBipInts(refId, out var refBipInts)
-                                && refBipInts.TryGetValue(b.BipId, out int refIv))
-                            {
-                                param.Value = refIv;
-                                resolvedStored = true;
-                                break;
-                            }
-                        }
-                    }
+                        (pendingInts ??= new()).Add(param);
                     if (param.Value == null)
                         param.Value = b.Value is int value ? Parameter.BoxParsedValue(value) : null;
                 }
@@ -11036,6 +11043,24 @@ internal static partial class ElementBuilder
                 }
             }
             elem.Parameters.Add(param);
+        }
+        if (pendingInts != null)
+        {
+            // Search each referenced map once for all missing integers. Assigning
+            // Value clears the fallback's no-value flag, including for stored zero.
+            foreach (uint refId in rec.References)
+            {
+                if (refId == elemId || !state.TryReadBipInts(refId, out var values)) continue;
+                for (int i = pendingInts.Count - 1; i >= 0; i--)
+                {
+                    var parameter = pendingInts[i];
+                    if (!values.TryGetValue(parameter.Id, out int value)) continue;
+                    parameter.Value = value;
+                    pendingInts[i] = pendingInts[^1];
+                    pendingInts.RemoveAt(pendingInts.Count - 1);
+                }
+                if (pendingInts.Count == 0) break;
+            }
         }
         return pendingDoubles;
     }
@@ -11099,26 +11124,52 @@ internal static partial class ElementBuilder
     private static void AddPropagatedBipDoubles(Element elem, uint elemId, ParsingState state, HashSet<int> existing,
         Dictionary<int, Parameter>? pendingDoubles = null)
     {
-        if (!state.Records.TryGetValue(elemId, out var rec) || rec.References.Count == 0) return;
-        foreach (var refId in rec.References)
+        if (!state.Records.TryGetValue(elemId, out var rec)) return;
+        var references = rec.References;
+        if (references.Count == 0) return;
+        var store = state.StoredBipDoubles;
+        var own = store?.RowOf(elemId) ?? default;
+        var previous = own;
+        for (int i = 0; i < references.Count; i++)
         {
+            uint refId = references[i];
             if (refId == elemId) continue;
-            if (!state.TryReadBipDoubles(refId, out var refBipDbls)) continue;
-            foreach (var (bipKey, bipVal) in refBipDbls)
+            if (store != null)
             {
-                // User parameters belong only to their own element.
-                if (bipKey >= 0) continue;
-                if (existing.Add(bipKey))
+                // AddBipDoubles already applied our row. Inherited maps can
+                // share it or a previously applied row under another owner.
+                var row = store.RowOf(refId);
+                if (row.Length == 0 || row == own || row == previous) continue;
+                previous = row;
+                var bytes = store.ReadTemporarily(row);
+                if (!bytes.IsEmpty)
                 {
-                    BipNames.Lookup.TryGetValue(bipKey, out string? bipName);
-                    elem.Parameters.Add(BipHelpers.MakeBipParam(bipKey, bipName, StorageType.Double, bipVal));
+                    var reader = new ParameterArchiveReader(bytes);
+                    int count = reader.ReadInt32();
+                    if ((long)count * (sizeof(int) + sizeof(double)) != reader.Remaining)
+                        throw new InvalidDataException("Invalid archived double parameter count.");
+                    for (int j = 0; j < count; j++) Apply(reader.ReadInt32(), reader.ReadDouble());
+                    continue;
                 }
-                else if (pendingDoubles != null && pendingDoubles.Remove(bipKey, out var parameter))
-                {
-                    // Only the first referenced owner with this key replaces the body fallback.
-                    parameter.StorageType = StorageType.Double;
-                    parameter.Value = bipVal;
-                }
+            }
+            if (state.TryReadBipDoubles(refId, out var values))
+                foreach (var (key, value) in values) Apply(key, value);
+        }
+
+        void Apply(int bipKey, double bipVal)
+        {
+            // User parameters belong only to their own element.
+            if (bipKey >= 0) return;
+            if (existing.Add(bipKey))
+            {
+                BipNames.Lookup.TryGetValue(bipKey, out string? bipName);
+                elem.Parameters.Add(BipHelpers.MakeBipParam(bipKey, bipName, StorageType.Double, bipVal));
+            }
+            else if (pendingDoubles != null && pendingDoubles.Remove(bipKey, out var parameter))
+            {
+                // Only the first referenced owner with this key replaces the body fallback.
+                parameter.StorageType = StorageType.Double;
+                parameter.Value = bipVal;
             }
         }
     }

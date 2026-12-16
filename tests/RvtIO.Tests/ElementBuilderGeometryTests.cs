@@ -1038,6 +1038,7 @@ public class ElementBuilderGeometryTests
         var stored = new PartitionChunks.Block([], 0, 0, null);
         blocks.Set(4, TriangleAt(2), stored);
         blocks.Set(5, TriangleAt(3), stored);
+        blocks.BeginFinePlacementCache(_ => throw new InvalidOperationException("The group already has local faces."));
         blocks[1] = Placement(5, 10);
         blocks[2] = Placement(4, 20);
         blocks[3] = Placement(5, 30);
@@ -1054,6 +1055,67 @@ public class ElementBuilderGeometryTests
         Assert.Equal([1, 2, 3, 4, 5], elements.Select(element => element.Id));
         Assert.Equal([13d, 22d, 33d, 2d, 3d],
             elements.Select(element => Assert.Single(element.Geometry!.ReadFaces).OuterVertices![0][0]));
+    }
+
+    [Fact]
+    public void NarrowSceneReusesLocalFacesForDeferredAndClippedPlacements()
+    {
+        using var scratch = new MemoryStream();
+        var backing = new PartitionChunks.Backing(scratch);
+        var blocks = new GRepBlockStore(new GeometryReplayArchive(backing, sceneMeshFactsOnly: true));
+        var state = new ParsingState
+        {
+            GrepBlocks = blocks, ReadSourceSceneGeometry = true, KeepExportProvenance = false,
+            PlacedFaces = new(), ScratchPlacementCorners = new(),
+        };
+        var stored = new PartitionChunks.Block([], 0, 0, null);
+        var symbol = MeasuredTriangleAt(2, volume: 5);
+        symbol.IsOpenSurface = true;
+        symbol.Faces.Add(TriangleAt(4).Faces[0]);
+        symbol.Faces.Add(TriangleAt(6).Faces[0]);
+        blocks.Set(3, symbol, stored);
+        blocks.Set(1, Placement(3, -2), stored);
+        var clipped = Placement(3, 10);
+        clipped.BoundingBox = [12, 0, 0, 12.5, 1, 1];
+        blocks.Set(2, clipped, stored);
+        blocks.BeginFinePlacementCache(_ => throw new InvalidOperationException("The group already has local faces."));
+        var store = new GeometryFaceStore(backing);
+        var elements = RvtFileReader.BuildSourceSceneTable(
+            [new(1, 0), new(2, 0), new(3, 0)], state, null, store.Archive);
+
+        var whole = elements[0].Geometry!;
+        Assert.Equal(3, whole.FacesOnDemand!.Count);
+        Assert.Equal(5, Assert.Single(whole.NodeMeasures!).Volume);
+        Assert.True(elements[1].Geometry!.PlacedSymbolClipped);
+        Assert.Equal(12.5, Assert.Single(elements[1].Geometry!.ReadFaces).OuterVertices!.Max(p => p[0]));
+        state.PlacedFaces.Detach(state);
+        state.ReleaseDecodedGeometry();
+        Assert.Equal([0d, 2d, 4d], whole.Faces.Select(face => face.OuterVertices![0][0]));
+    }
+
+    [Fact]
+    public void NarrowSceneDoesNotPlaceFacesAddedToTheSymbolByItsTransformRecord()
+    {
+        using var scratch = new MemoryStream();
+        var backing = new PartitionChunks.Backing(scratch);
+        var state = new ParsingState
+        {
+            GrepBlocks = new(new GeometryReplayArchive(backing, sceneMeshFactsOnly: true)),
+            ReadSourceSceneGeometry = true, KeepExportProvenance = false,
+        };
+        state.GrepBlocks[1] = Placement(2, 10);
+        state.GrepBlocks[2] = TriangleAt(1);
+        state.GrepBlocks[3] = TriangleAt(5);
+        state.FamilyInstanceTransforms[2] = new FamilyInstanceData
+        {
+            SymbolId = 3, Trf = [1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 0, 0],
+        };
+        var store = new GeometryFaceStore(backing);
+        var elements = RvtFileReader.BuildSourceSceneTable(
+            [new(1, 0), new(2, 0), new(3, 0)], state, null, store.Archive);
+
+        Assert.Equal([1d, 25d], elements[1].Geometry!.ReadFaces.Select(face => face.OuterVertices![0][0]));
+        Assert.Equal(11, Assert.Single(elements[0].Geometry!.ReadFaces).OuterVertices![0][0]);
     }
 
     [Fact]
