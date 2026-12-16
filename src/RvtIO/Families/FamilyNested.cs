@@ -388,7 +388,8 @@ internal static class FamilyNested
     /// is left. A face of the model is the host face that its stored face is. Null when the loaded family is not solved as it is
     /// saved, or the faces are not those.</summary>
     internal static Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? SavedFaces(NestedSolution solution,
-        FamilyPlacement placement, IReadOnlyList<GeoFace> held, Func<int, FamilyFaceKey, GeoFace, GeoFace, bool> sameFinish)
+        FamilyPlacement placement, IReadOnlyList<GeoFace> held, Func<int, FamilyFaceKey, GeoFace, GeoFace, bool> sameFinish,
+        Func<int, FamilyFaceKey, GeoFace, bool> matchesSurface)
     {
         var shape = solution.Shape;
         static bool Same(double value, double saved) => Math.Abs(value - saved) <= SavedTolerance;
@@ -404,8 +405,11 @@ internal static class FamilyNested
             return null;
         var result = new Dictionary<(int, FamilyFaceKey), GeoFace>();
         foreach (var (element, key, patch) in shape.Matched)
-            if (correspond.TryGetValue(patch, out var host) && !result.TryAdd((element, key), host)
-                && !sameFinish(element, key, result[(element, key)], host)) return null;
+        {
+            if (!correspond.TryGetValue(patch, out var host)) continue;
+            if (!matchesSurface(element, key, host)) return null;
+            if (!result.TryAdd((element, key), host) && !sameFinish(element, key, result[(element, key)], host)) return null;
+        }
         return result;
     }
 
@@ -415,7 +419,8 @@ internal static class FamilyNested
     /// <see cref="FamilyRevolutionBuilder.Match"/>) and not one for one with the faces built. Null when the loaded family draws
     /// anything else, or the faces are not those of these surfaces.</summary>
     internal static Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? RevolvedFaces(NestedSolution solution,
-        FamilyPlacement placement, IReadOnlyList<GeoFace> held, Func<int, FamilyFaceKey, GeoFace, GeoFace, bool> sameFinish)
+        FamilyPlacement placement, IReadOnlyList<GeoFace> held, Func<int, FamilyFaceKey, GeoFace, GeoFace, bool> sameFinish,
+        Func<int, FamilyFaceKey, GeoFace, bool> matchesSurface)
     {
         // shortcut: one revolution; several forms need the held faces told apart between them first.
         if (solution.Shown is not { Revolutions: [var revolution], Extrusions.Count: 0, Sweeps.Count: 0 }
@@ -431,36 +436,14 @@ internal static class FamilyNested
             InnerVertices = face.InnerVertices?.Select(hole => hole.Select(Local).ToList()).ToList(),
             RenderStyleId = face.RenderStyleId,
         }).ToList();
-        // The corners alone do not tell the face of a cut from a round one: a face on a round surface is a patch of a surface
-        // that the faces built of it lie on.
-        IEnumerable<double[]> Samples(FamilyFaceKey key, GeoFace facet)
-        {
-            var ring = facet.OuterVertices!;
-            foreach (var point in ring) yield return point;
-            // Arcs already have interior samples. On a straight profile sample the generators, not the chords of the rims.
-            if (key.Kind != FamilyFaceKind.Side || revolution.Arcs?[key.Loop][key.Segment] != null) yield break;
-            var axis = placement.Basis[revolution.Axis];
-            for (int i = 0; i < ring.Count; i++)
-            {
-                var (a, b) = (ring[i], ring[(i + 1) % ring.Count]);
-                if (Math.Abs(Enumerable.Range(0, 3).Sum(j => (b[j] - a[j]) * axis[j])) > SavedTolerance)
-                    yield return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
-            }
-        }
-        var built = Faces(solution, placement).SelectMany(face => Samples(face.Key, face.Face), (face, point) => (face.Key, point))
-            .ToLookup(sample => sample.Key, sample => sample.point);
         var representatives = new Dictionary<FamilyFaceKey, GeoFace>();
         bool Patch(FamilyFaceKey key, GeoFace face, bool flat)
         {
             var original = held[back.IndexOf(face)];
             if (!representatives.TryAdd(key, original)
                 && !sameFinish(revolution.ElementId, key, representatives[key], original)) return false;
-            var surface = original.Surface;
-            // A dome can share the entire rim of a disc without lying in its plane.
-            if (flat) return surface == null && !original.CurvedSurface;
-            return surface != null && built[key].All(point =>
-                surface.TryLocate(point, out var nearest, out _, out _, out _)
-                && Enumerable.Range(0, 3).All(i => Math.Abs(nearest[i] - point[i]) <= SavedTolerance));
+            // Without matching loops a curved patch needs an exact surface, not just corners on the rims.
+            return (flat || original.Surface != null) && matchesSurface(revolution.ElementId, key, original);
         }
         if (FamilyRevolutionBuilder.Match(revolution, solution.Positions, back, patch: Patch) == null) return null;
         // Even one strip can reach both rims. Every edge, including split edges, must have a second incident patch.
@@ -474,6 +457,44 @@ internal static class FamilyNested
             return null;
         }
         return representatives.ToDictionary(surface => (revolution.ElementId, surface.Key), surface => surface.Value);
+    }
+
+    // Matching loops suffice for faceted copies, but must not override surface evidence on any patch.
+    internal static Func<int, FamilyFaceKey, GeoFace, bool> SurfaceCheck(NestedSolution solution, FamilyPlacement placement,
+        IReadOnlyList<(int ElementId, FamilyFaceKey Key, GeoFace Face)> built)
+    {
+        if (solution.Shown.Revolutions.Count == 0) return (_, _, _) => true;
+        var turns = solution.Shown.Revolutions.ToDictionary(turn => turn.ElementId);
+        var curved = turns.Values.SelectMany(turn => FamilyRevolutionBuilder.CurvedKeys(turn, solution.Positions)
+            .Select(key => (turn.ElementId, key))).ToHashSet();
+        var samples = built.Where(face => curved.Contains((face.ElementId, face.Key)))
+            .SelectMany(face => Samples(turns[face.ElementId], face.Key, face.Face), (face, point) => (face.ElementId, face.Key, point))
+            .ToLookup(sample => (sample.ElementId, sample.Key), sample => sample.point);
+        return Matches;
+
+        bool Matches(int element, FamilyFaceKey key, GeoFace face)
+        {
+            if (!turns.ContainsKey(element) || face.Surface == null && !face.CurvedSurface) return true;
+            // A dome can share the entire rim of a disc without lying in its plane.
+            return face.Surface is { } surface && samples.Contains((element, key)) && samples[(element, key)].All(point =>
+                surface.TryLocate(point, out var nearest, out _, out _, out _)
+                && Enumerable.Range(0, 3).All(i => Math.Abs(nearest[i] - point[i]) <= SavedTolerance));
+        }
+
+        IEnumerable<double[]> Samples(FamilyRevolution revolution, FamilyFaceKey key, GeoFace facet)
+        {
+            var ring = facet.OuterVertices!;
+            foreach (var point in ring) yield return point;
+            // Arcs already have interior samples. On a straight profile sample the generators, not the chords of the rims.
+            if (key.Kind != FamilyFaceKind.Side || revolution.Arcs?[key.Loop][key.Segment] != null) yield break;
+            var axis = placement.Basis[revolution.Axis];
+            for (int i = 0; i < ring.Count; i++)
+            {
+                var (a, b) = (ring[i], ring[(i + 1) % ring.Count]);
+                if (Math.Abs(Enumerable.Range(0, 3).Sum(j => (b[j] - a[j]) * axis[j])) > SavedTolerance)
+                    yield return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+            }
+        }
     }
 
     /// <summary>Whether the numbers of the types (<paramref name="numbers"/>, as <see cref="ElementMeshes.ValuesOf"/> gives them)

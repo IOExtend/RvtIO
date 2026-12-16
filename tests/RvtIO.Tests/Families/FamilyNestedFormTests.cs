@@ -108,17 +108,21 @@ public class FamilyNestedFormTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AFlatCapAndADomeWithTheSameRimAreNotInterchangeable(bool exact)
+    [InlineData(true, 18, 2)]
+    [InlineData(false, 18, 2)]
+    [InlineData(true, 36, 1)]
+    [InlineData(false, 36, 1)]
+    [InlineData(true, 36, 2)]
+    [InlineData(false, 36, 2)]
+    public void AFlatCapAndADomeWithTheSameRimAreNotInterchangeable(bool exact, int facets, double radius)
     {
-        var document = Resized(2, Identity);
+        var document = Resized(radius, Identity, facets: facets, savedRadius: radius);
         var cap = document.GetElement(Instance)!.Geometry!.Faces.First(face => face.Surface == null);
         double[] centre = [.. Enumerable.Range(0, 3).Select(i => cap.OuterVertices!.Average(point => point[i]))];
-        if (exact) cap.Surface = ExactSurface.RevolvedCircle(centre, Identity[0], Identity[1], Identity[2], 0, 0, 2);
+        if (exact) cap.Surface = ExactSurface.RevolvedCircle(centre, Identity[0], Identity[1], Identity[2], 0, 0, radius);
         else cap.CurvedSurface = true;
 
-        Assert.Null(ElementMeshes.ComputeFamilyType(Resized(2, Identity), 1).Refusal);
+        Assert.Null(ElementMeshes.ComputeFamilyType(Resized(radius, Identity, facets: facets, savedRadius: radius), 1).Refusal);
         Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Code);
     }
 
@@ -135,12 +139,15 @@ public class FamilyNestedFormTests
         Assert.Equal("saved-state-mismatch", ElementMeshes.ComputeFamilyType(document, 1).Refusal?.Code);
     }
 
-    [Fact]
-    public void ABarrelThatMeetsBothRimsOfACylinderIsNotItsSide()
+    [Theory]
+    [InlineData(18, 2)]
+    [InlineData(36, 1)]
+    [InlineData(36, 2)]
+    public void ABarrelThatMeetsBothRimsOfACylinderIsNotItsSide(int facets, double radius)
     {
-        var document = Resized(2, Identity);
+        var document = Resized(radius, Identity, facets: facets, savedRadius: radius);
         double[] centre = [Origin[0], Origin[1], Origin[2] + 1];
-        var sphere = ExactSurface.RevolvedCircle(centre, Identity[0], Identity[1], Identity[2], 0, 0, Math.Sqrt(5));
+        var sphere = ExactSurface.RevolvedCircle(centre, Identity[0], Identity[1], Identity[2], 0, 0, Math.Sqrt(radius * radius + 1));
         foreach (var face in document.GetElement(Instance)!.Geometry!.Faces.Where(face => face.Surface != null))
             face.Surface = sphere;
 
@@ -160,12 +167,13 @@ public class FamilyNestedFormTests
     }
 
     /// <summary>The host of the cylinder with its instance turned by <paramref name="basis"/>, the first type giving it the
-    /// radius 2 and the second 3, and the faces the file holds for it those of the radius <paramref name="radius"/>: its round
+    /// radius <paramref name="savedRadius"/> and the second 3, and the faces held at <paramref name="radius"/>: its round
     /// side as patches of that cylinder and its ends flat. With <paramref name="cut"/> part of the side is replaced by one face
     /// with the surface <paramref name="patch"/> (null for a flat face) on the two edges that bound the part.</summary>
-    private static RvtDocument Resized(double radius, double[][] basis, bool cut = false, ExactSurface? patch = null)
+    private static RvtDocument Resized(double radius, double[][] basis, bool cut = false, ExactSurface? patch = null,
+        int facets = 2 * FamilyRevolutionBuilder.Facets, double savedRadius = 2)
     {
-        var document = Host(Cylinder(), Type(radius: 2), Type(radius: 3));
+        var document = Host(Cylinder(), Type(radius: savedRadius), Type(radius: 3));
         var family = document.RawData.Family!;
         var records = family.Records!;
         document.RawData.Family = new FamilyData
@@ -176,7 +184,7 @@ public class FamilyNestedFormTests
         var (model, _) = FamilyModelBuilder.Build(Cylinder());
         var positions = FamilySolver.Solve(model!, new Dictionary<long, double> { [Width] = radius, [Height] = 2 }).Positions!;
         var revolution = Assert.Single(model!.Revolutions);
-        var faces = FamilyRevolutionBuilder.Faces(revolution, positions, _ => 0, 2 * FamilyRevolutionBuilder.Facets);
+        var faces = FamilyRevolutionBuilder.Faces(revolution, positions, _ => 0, facets);
         int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
         double[] centre = new double[3];
         (centre[across], centre[normal]) = (positions[revolution.AxisPosition], positions[revolution.PlanePosition]);

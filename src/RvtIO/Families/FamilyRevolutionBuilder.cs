@@ -491,6 +491,9 @@ internal static class FamilyRevolutionBuilder
     private sealed record Surface(FamilyFaceKey Key, (double R, double V) Start, (double R, double V) End,
         Func<(double R, double V), bool> Holds, bool Flat);
 
+    internal static IEnumerable<FamilyFaceKey> CurvedKeys(FamilyRevolution revolution, IReadOnlyList<double> positions) =>
+        Surfaces(revolution, positions).Where(surface => !surface.Flat).Select(surface => surface.Key);
+
     private static List<Surface> Surfaces(FamilyRevolution revolution, IReadOnlyList<double> positions)
     {
         var profiles = Profiles(revolution, positions);
