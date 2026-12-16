@@ -61,6 +61,29 @@ public class FamilySymbolCategoryTests
         Assert.Equal(GenericAnnotation, explicitCategory.CategoryId);
     }
 
+    [Theory]
+    [InlineData(-1002050, "ELEM_TYPE_PARAM")]
+    [InlineData(-1002000, "SYMBOL_ID_PARAM")]
+    [InlineData(-1002052, "ELEM_FAMILY_AND_TYPE_PARAM")]
+    public void PostProcess_PreservesTheStoredTypeParameterBeforeMaterialReferences(int id, string name)
+    {
+        var symbol = new Element { Id = 1500, References = [1700] };
+        var instance = new Element
+        {
+            Id = 1100, References = [1700, 1500],
+            Parameters = [BipHelpers.MakeBipParam(id, name, StorageType.ElementId, 1500)],
+        };
+        var state = State(symbolFamily: 1600, familyCategory: Doors, offset: 1000);
+
+        ElementBuilder.PostProcess(Info(Material(1700, "Material name"), symbol, instance), state);
+
+        Assert.Equal(1500, instance.TypeId);
+        Assert.Equal(1500, instance.ParameterById(id)?.Value);
+        Assert.Equal(Doors, instance.CategoryId);
+        Assert.Equal(Doors, instance.ParameterById(-1140362)?.Value);
+        Assert.Equal(Doors, instance.ParameterById(-1140363)?.Value);
+    }
+
     [Fact]
     public void Document_KeepsAuthoredNamesWhenFamilyAndSymbolReferenceEachOther()
     {
@@ -199,16 +222,16 @@ public class FamilySymbolCategoryTests
         Assert.Equal(Materials, other.CategoryId);
     }
 
-    private static ParsingState State(int? symbolFamily, int? familyCategory)
+    private static ParsingState State(int? symbolFamily, int? familyCategory, uint offset = 0)
     {
         var state = new ParsingState();
-        state.ElemClassIdx[700] = MaterialElemClass;
+        state.ElemClassIdx[offset + 700] = MaterialElemClass;
         var symbol = new TfBlockDeserializer.NativeParams();
         if (symbolFamily is int family) symbol.Fields["1829:m_familyId"] = family;
-        state.NativeParams[500] = symbol;
+        state.NativeParams[offset + 500] = symbol;
         var stored = new TfBlockDeserializer.NativeParams();
         if (familyCategory is int category) stored.Fields["1773:m_categoryId"] = category;
-        state.NativeParams[600] = stored;
+        state.NativeParams[offset + 600] = stored;
         return state;
     }
 

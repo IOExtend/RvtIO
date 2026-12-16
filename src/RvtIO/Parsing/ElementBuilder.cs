@@ -6994,8 +6994,8 @@ internal static partial class ElementBuilder
                 familyCategorized.Add(e.Id);
             }
 
-        // Inherit category from type element or references Phase 1: TypeId and ELEM_TYPE_PARAM
-        // (safe, direct type->instance)
+        // Phase 1: direct type links, in the same parameter order as TypeId resolution below.
+        ReadOnlySpan<int> typeParamIds = [-1002050, -1002000, -1002052];
         var materialGuesses = new List<Element>();   // given Materials below, see WithdrawMaterialGuesses
         foreach (var e in rvtInfo.Elements)
         {
@@ -7005,8 +7005,17 @@ internal static partial class ElementBuilder
             var type = state?.NativeParams.GetValueOrDefault((uint)e.Id)?.Fields.TryGetValue("m_masterSymbolId", out int master) == true
                 && master > 0 && familyCategorized.Contains(master) && elemByIdLookup.TryGetValue(master, out var symbol) ? symbol
                 : e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var typed) && typed.CategoryId.HasValue ? typed
-                : e.ParameterById(-1002050)?.Value is int tpId && elemByIdLookup.TryGetValue(tpId, out var named)
-                    && named.CategoryId.HasValue ? named : null;
+                : null;
+            if (type == null)
+            {
+                foreach (int paramId in typeParamIds)
+                {
+                    if (FindParameterById(e.Parameters, paramId)?.Value is not int tpId || tpId <= 0
+                        || !elemByIdLookup.TryGetValue(tpId, out var named) || !named.CategoryId.HasValue) continue;
+                    type = named;
+                    break;
+                }
+            }
             if (type?.CategoryId is not int inherited) continue;
             e.CategoryId = inherited;
             e.Category = type.Category;
@@ -7179,10 +7188,7 @@ internal static partial class ElementBuilder
 
         ComputeWallSolids(rvtInfo.Elements);
 
-        // Resolve TypeId independently: ElemTable contains no type element id. Resolution priority:
-        // 1. ELEM_TYPE_PARAM value if it references a real element of the same category 2.
-        // SYMBOL_ID_PARAM value (same check) 3.
-        ReadOnlySpan<int> typeParamIds = [-1002050, -1002000, -1002052];
+        // Resolve TypeId independently: ElemTable contains no type element id.
         foreach (var e in rvtInfo.Elements)
         {
             // The file stores no type for a graphic style or a category element: what its references would give is a guess about
