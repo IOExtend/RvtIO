@@ -101,7 +101,10 @@ internal static class FamilySolver
                 return Refused("inconsistent", [end.SourceElementId]);
             // Measure from the closest point so a distant intercept cannot cancel the chord in the discriminant.
             double closest = -(line.U1 * du + line.V1 * dv) / length;
-            double halfChord = Math.Sqrt(Math.Max(0, (radius - distance) * (radius + distance)));
+            // At a tangent the square root amplifies a few rounding errors into two distinct meetings.
+            double gap = radius - distance;
+            double roundoff = 8 * (Math.BitIncrement(1.0) - 1.0) * Math.Max(radius, distance);
+            double halfChord = gap <= roundoff ? 0 : Math.Sqrt(gap * (radius + distance));
             double first = (closest - halfChord) / length, second = (closest + halfChord) / length;
             double savedU = model.Variables[end.U].Stored - model.Variables[end.CenterU].Stored;
             double savedV = model.Variables[end.V].Stored - model.Variables[end.CenterV].Stored;

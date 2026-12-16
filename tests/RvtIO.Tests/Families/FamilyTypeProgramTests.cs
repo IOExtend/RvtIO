@@ -355,6 +355,27 @@ public class FamilyTypeProgramTests
         Assert.Equal([""], AssertSame(Prepared(plate), [[]]));
     }
 
+    [SkippableTheory]
+    [InlineData(3, 4)]
+    [InlineData(4, 3)]
+    public void AnArcEndOnATangentIsIndependentOfPivotOrder(int u, int v)
+    {
+        FamilyVariable[] variables = [new(0, true), new(0, true), new(100, false), default, default, new(0, true), new(0.1, true)];
+        variables[u] = new(60, false);
+        variables[v] = new(80, false);
+        var plate = new FamilyModel(variables, [new([new(2, 1)], Radius, 1, 0, 70), new([new(u, 0.75), new(v, 1)], null, 1, 125, 71)],
+            [new FamilyExtrusion(50, [[new(0, 1, -1), new(u, 1, -1), new(u, v, -1)]], 2, 5, 6,
+                new Dictionary<FamilyFaceKey, int>(), null, null)])
+        { ArcEnds = [new(u, v, 0, 1, 2, null, 60)] };
+
+        var solution = FamilySolver.Solve(plate, new Dictionary<long, double> { [Radius] = 100 });
+        Assert.Null(solution.Refusal);
+        Assert.Equal(60, solution.Positions![u], 1e-10);
+        Assert.Equal(80, solution.Positions[v], 1e-10);
+        // A slightly larger circle really does meet the line twice, equally far from the saved end.
+        Assert.Equal(["", "underdetermined"], AssertSame(Prepared(plate), [(Radius, 100)], [(Radius, 100.00000001)]));
+    }
+
     // Arcs of no whole quarters, whose ends lie where lines meet their circles: a plate cut by them, and a turn of a profile with one.
     [SkippableFact]
     public void ArcsOfAnyTurnAreComputedAsInCSharp()

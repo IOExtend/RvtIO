@@ -192,7 +192,10 @@
       }
       // Measure from the closest point so a distant intercept cannot cancel the chord in the discriminant.
       const closest = -(line.u1 * du + line.v1 * dv) / length;
-      const halfChord = Math.sqrt(Math.max(0, (radius - distance) * (radius + distance)));
+      // At a tangent the square root amplifies a few rounding errors into two distinct meetings.
+      const gap = radius - distance;
+      const roundoff = 8 * Number.EPSILON * Math.max(radius, distance);
+      const halfChord = gap <= roundoff ? 0 : Math.sqrt(gap * (radius + distance));
       const first = (closest - halfChord) / length;
       const second = (closest + halfChord) / length;
       const savedU = model.stored[u] - model.stored[centreU];
