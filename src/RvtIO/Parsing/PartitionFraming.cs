@@ -46,6 +46,7 @@ internal static class PartitionFraming
 
     internal readonly record struct FamilyItem(string ContentKey, ProjectItem Item);
 
+    // A bounded read can supply just the first 16 bytes, or fewer if the segment ends inside the header.
     internal delegate byte[]? CrossingRecordBuffer(ReadOnlySpan<byte> prefix, int length);
     /// <summary>The inflated segment is borrowed for the duration of the callback.</summary>
     internal delegate void StreamSegmentSink(ReadOnlySpan<byte> segment);
@@ -176,8 +177,25 @@ internal static class PartitionFraming
                 return Segments[index];
             }
 
-            var copy = borrow?.Invoke(ReadSegment(s).AsSpan(from, segmentLength - from), item.Length) ?? new byte[item.Length];
-            for (int done = 0; done < item.Length; s++, from = 0)
+            int done = 0;
+            byte[] copy;
+            if (borrow != null && boundUncachedRead && !PartitionChunks.Backing.IsCacheable(segmentLength)
+                && Segments is PartitionChunks { Store: { } firstBacking } firstSegments
+                && firstSegments.Reference(s) is { Memory: null } firstChunk)
+            {
+                // Only the header selects the buffer. Copy the rest directly into it,
+                // even when most of a large record lies in the first segment.
+                done = Math.Min(16, segmentLength - from);
+                Span<byte> prefix = stackalloc byte[done];
+                firstBacking.ReadSlice(firstChunk, from, prefix);
+                copy = borrow(prefix, item.Length) ?? new byte[item.Length];
+                prefix.CopyTo(copy);
+                from += done;
+                if (from == segmentLength) { s++; from = 0; }
+            }
+            else copy = borrow?.Invoke(ReadSegment(s).AsSpan(from, segmentLength - from), item.Length) ?? new byte[item.Length];
+
+            for (; done < item.Length; s++, from = 0)
             {
                 int length = PartitionChunks.LengthAt(Segments, s);
                 int n = Math.Min(item.Length - done, length - from);

@@ -591,6 +591,51 @@ public class R22TranscoderTests
     }
 
     [Theory]
+    [InlineData(2, false)]
+    [InlineData(16, true)]
+    [InlineData(25, true)]
+    [InlineData(100, false)]
+    public void CrossingBorrowReadsTheExactUncachedPrefixOnce(int prefixLength, bool lendBuffer)
+    {
+        using var stream = new CountingReadStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(stream));
+        byte[] expected = Enumerable.Range(1, prefixLength + 3).Select(i => (byte)i).ToArray();
+        var segment = new byte[PartitionChunks.Backing.CacheLimit + 1];
+        int offset = segment.Length - prefixLength;
+        expected.AsSpan(0, prefixLength).CopyTo(segment.AsSpan(offset));
+        segments.Add(segment);
+        segments.Add([]);
+        segments.Add(expected[prefixLength..]);
+        var item = new PartitionFraming.ProjectItem(103, 7, offset, expected.Length);
+        var frame = new PartitionFraming.Framed(segments, [item], 4);
+        var output = new byte[expected.Length + 1];
+        output[^1] = 0xFF;
+        int calls = 0;
+        byte[]? Borrow(ReadOnlySpan<byte> prefix, int length)
+        {
+            calls++;
+            Assert.Equal(expected[..Math.Min(prefixLength, 16)], prefix.ToArray());
+            Assert.Equal(expected.Length, length);
+            return lendBuffer ? output : null;
+        }
+
+        var (data, start, copied) = frame.Bytes(item, out var stored, Borrow, boundUncachedRead: true,
+            buffer: new PartitionFraming.SegmentBuffer());
+
+        Assert.Equal(1, calls);
+        Assert.True(copied);
+        Assert.Null(stored);
+        Assert.Equal(0, start);
+        if (lendBuffer) Assert.Same(output, data);
+        else Assert.Equal(expected.Length, data.Length);
+        Assert.Equal(0xFF, output[^1]);
+        Assert.Equal(expected, data.AsSpan(start, expected.Length).ToArray());
+        Assert.Equal(expected.Length, stream.BytesRead);
+        int headerBytes = Math.Min(16, prefixLength);
+        Assert.Equal(Math.Max(3, Math.Max(headerBytes, prefixLength - headerBytes)), stream.LargestRead);
+    }
+
+    [Theory]
     [InlineData(false, false, false, true)]
     [InlineData(false, false, false, true, 0xFFFE)]
     [InlineData(true, false, false, false)]
