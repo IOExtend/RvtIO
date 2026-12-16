@@ -2796,10 +2796,8 @@
     };
   };
 
-  globalThis.familyTypeProgram = async (json) => {
-    // The numbers that are not finite are written as their text.
-    const data = JSON.parse(json, (key, value) =>
-      value === 'NaN' || value === 'Infinity' || value === '-Infinity' ? Number(value) : value);
+  // The program of one shape of the family: the model computes each type, or the shape the file stores (data.stored) does.
+  const programOf = async (data) => {
     const { facets, scale } = data;
     // Data written before there were sweeps has no list of them, for the family or for one loaded into it.
     const withSweeps = (written) => ({ ...written, sweeps: written.sweeps ?? [] });
@@ -2929,5 +2927,22 @@
     };
 
     return { count: data.types.length, compute };
+  };
+
+  globalThis.familyTypeProgram = async (json) => {
+    // The numbers that are not finite are written as their text.
+    const data = JSON.parse(json, (key, value) =>
+      value === 'NaN' || value === 'Infinity' || value === '-Infinity' ? Number(value) : value);
+    const own = await programOf(data);
+    if (data.stored === undefined) return own;
+    // A type shaped as saved that the model refuses is the shape the file stores, which C# gives for the types that may be.
+    const stored = await programOf(data.stored);
+    return {
+      count: own.count,
+      compute: (index) => {
+        const answer = own.compute(index);
+        return answer.refusal && data.types[index].fromStored ? stored.compute(index) : answer;
+      },
+    };
   };
 })();

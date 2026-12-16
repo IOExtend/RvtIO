@@ -12,6 +12,8 @@ API between minor releases.
   be computed: the void shows nothing of its own, so the parameter need not be on it. Before, such types were refused
   (`unrecognized-reference`), but for those that keep the saved shape, which were drawn from the faces the file stores and
   are now computed too. The types of such families were compared with types exported from Revit 2022 and agree to 0.01 mm.
+  A type shaped as the saved one that the relations cannot solve (a cut whose void the sketch does not hold, shown by the type
+  only) takes the faces the file stores, in a page as in C#.
 - The types of a family with an arc whose end only a slanted line holds (the sketch holds neither end at an angle, and the
   relations leave the end one variable to move with) can now be computed when the radius changes: the end is where that line
   meets the circle, the meeting nearer to the end as saved. A line that misses the circle is refused (`inconsistent`), and so is

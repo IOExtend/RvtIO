@@ -217,7 +217,8 @@ public static class ElementMeshes
     /// computed from the relations of the family, or why it is not computed. The relations are used only when they and the
     /// forms built from them reproduce what the file stores for the type it was saved at. Where they do not, the types that differ
     /// from the saved type in no parameter that the family reads, other than to show a form or give it a material, are the shape
-    /// the file stores, with what each shows and the materials it gives; the other types are refused.</summary>
+    /// the file stores, with what each shows and the materials it gives; the other types are refused. Where they do, a type of that
+    /// kind that they do not compute is the shape the file stores too.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The document has no family type of that index.</exception>
     public static RvtFamilyTypeMeshes ComputeFamilyType(RvtDocument document, int typeIndex) =>
@@ -244,8 +245,11 @@ public static class ElementMeshes
             throw new ArgumentOutOfRangeException(nameof(typeIndex), typeIndex, "The document has no family type of this index.");
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
         if (prepared.Refusal is { } refused) return new(null, refused);
-        return ComputeShape(prepared, family.Records, ValuesIn(prepared, types, typeIndex), face => MaterialOf(document, face),
+        var computed = ComputeShape(prepared, family.Records, ValuesIn(prepared, types, typeIndex), face => MaterialOf(document, face),
             facetsPerTurn, prepared.MovedTexts.ElementAtOrDefault(typeIndex));
+        // A type shaped as saved that the model does not compute is the shape the file stores.
+        if (computed.Refusal == null || StoredFor(prepared, types, family.Records, typeIndex) is not { } stored) return computed;
+        return ComputeShape(stored, family.Records, ValuesIn(stored, types, typeIndex), face => MaterialOf(document, face), facetsPerTurn);
     }
 
     /// <summary>What a page needs to compute the types <paramref name="typeIndexes"/> of <see cref="RvtDocument.FamilyTypes"/>
@@ -266,11 +270,56 @@ public static class ElementMeshes
             throw new ArgumentOutOfRangeException(nameof(typeIndexes), "The document has no family type of an index.");
         var prepared = family.Prepared ??= PrepareFamily(document, family, types);
         if (prepared.Refusal is { } refused) return new(null, [], [], refused);
-        var (data, materials) = FamilyTypeProgram.Describe(prepared, family.Records,
-            [.. typeIndexes.Select(index => ValuesIn(prepared, types, index))], face => MaterialOf(document, face),
+        Func<GeoFace, int> materialOf = face => MaterialOf(document, face);
+        IReadOnlyList<IReadOnlyDictionary<long, double>> values = [.. typeIndexes.Select(index => ValuesIn(prepared, types, index))];
+        // The page computes each type; one that may be the shape the file stores falls back to it where the model refuses it.
+        var (fromStored, stored) = MayBeStored(prepared, types, family.Records, typeIndexes, values, materialOf);
+        string? storedData = null;
+        IReadOnlyList<int> storedMaterials = [];
+        if (stored != null)
+            (storedData, storedMaterials) = FamilyTypeProgram.Describe(stored, family.Records,
+                [.. typeIndexes.Select(index => ValuesIn(stored, types, index))], materialOf, id => IsMaterial(document, id),
+                unitsPerFoot, SmoothFacets);
+        var (data, materials) = FamilyTypeProgram.Describe(prepared, family.Records, values, materialOf,
             id => IsMaterial(document, id), unitsPerFoot, SmoothFacets,
-            [.. typeIndexes.Select(index => prepared.MovedTexts.ElementAtOrDefault(index))]);
-        return new(data, prepared.Elements, materials, null);
+            [.. typeIndexes.Select(index => prepared.MovedTexts.ElementAtOrDefault(index))], storedData, fromStored);
+        return new(data, prepared.Elements, [.. materials.Union(storedMaterials).Order()], null);
+    }
+
+    /// <summary>The types of a page that may be the shape the file stores, and that shape: those shaped as saved
+    /// (<see cref="ShapedAsSaved"/>) that the model may not compute, because it does not solve the saved type, the type shows
+    /// other forms than the saved type does or the values of the type alone refuse it. A page computes each type with the model
+    /// and takes the stored shape where it refuses a type of those. None, with no shape, where the file does not give one.</summary>
+    private static (bool[] Types, FamilyPreparation? Shape) MayBeStored(FamilyPreparation prepared, RvtFamilyTypes types,
+        FamilyRecords? records, IReadOnlyList<int> typeIndexes, IReadOnlyList<IReadOnlyDictionary<long, double>> values,
+        Func<GeoFace, int> materialOf)
+    {
+        var none = new bool[typeIndexes.Count];
+        if (prepared.StoredShape == null || records == null) return (none, null);
+        var saved = ValuesIn(prepared, types, types.CurrentIndex);
+        // Whether the model refuses the saved type, without cutting its circles finer.
+        bool? unsolved = null;
+        bool SavedUnsolved() => unsolved ??= ComputeShape(prepared, records, saved, materialOf, 0,
+            prepared.MovedTexts.ElementAtOrDefault(types.CurrentIndex)).Refusal != null;
+        var maybe = typeIndexes.Select((index, at) => ShapedAsSaved(types, records, index)
+            && (prepared.MovedPlane(values[at]) != null || prepared.MovedTexts.ElementAtOrDefault(index) != null
+                || prepared.UnstoredCount(values[at]) != null || prepared.UnmadeTurn(values[at]) != null
+                || !ShowsAsSaved(prepared.Model!, values[at], saved) || SavedUnsolved())).ToArray();
+        return maybe.Contains(true) && prepared.StoredShape.Value is { } shape ? (maybe, shape) : (none, null);
+    }
+
+    /// <summary>Whether a type shows the forms and instances that the saved type does, and has the numbers that a form is shown
+    /// or takes a material by, so that the model computes it as it computes the saved type.</summary>
+    private static bool ShowsAsSaved(FamilyModel model, IReadOnlyDictionary<long, double> values, IReadOnlyDictionary<long, double> saved)
+    {
+        var forms = model.Extrusions.Select(form => (form.VisibilityParameterId, form.MaterialParameterId))
+            .Concat(model.Revolutions.Select(form => (form.VisibilityParameterId, form.MaterialParameterId)))
+            .Concat(model.Sweeps.Select(form => (form.VisibilityParameterId, form.MaterialParameterId)));
+        bool Given(long? parameter) => parameter is not long id || values.ContainsKey(id) == saved.ContainsKey(id);
+        return forms.All(form => Given(form.VisibilityParameterId) && Given(form.MaterialParameterId)
+                && IsShown(form.VisibilityParameterId, values) == IsShown(form.VisibilityParameterId, saved))
+            && model.Placements.All(placement => Given(placement.VisibilityParameterId)
+                && IsShown(placement, values) == IsShown(placement, saved));
     }
 
     /// <summary>The shape of a prepared family for the values of one type. Its twin in a page is <c>family_types.js</c>:
@@ -486,13 +535,21 @@ public static class ElementMeshes
     private static FamilyPreparation PrepareFamily(RvtDocument document, FamilyData family, RvtFamilyTypes types)
     {
         var modelled = Modelled(document, family, types);
-        // Types alike in shape are the shape the file stores where the model refuses the saved type, or cannot compute it;
-        // in a mixed family only the types shaped as saved are, and the others keep the refusal.
-        var refusal = modelled.Refusal ?? ComputeShape(modelled, family.Records!,
-            ValuesIn(modelled, types, types.CurrentIndex), face => MaterialOf(document, face), 0).Refusal;
-        if (refusal == null) return modelled;
-        return AsSaved(document, family, types, refusal) ?? modelled;
+        // Where the model refuses the saved type, the types shaped as saved are the shape the file stores and the others keep the
+        // refusal.
+        if (modelled.Refusal != null) return AsSaved(document, family, types, modelled.Refusal) ?? modelled;
+        // Where it is built, it computes each type; one shaped as saved that it does not compute is the shape the file stores.
+        return modelled with
+        {
+            StoredShape = new(() => SavedShape(document, family, types) is { } saved && saved.Elements.SequenceEqual(modelled.Elements)
+                ? saved : null),
+        };
     }
+
+    /// <summary>The shape the file stores, for the type at <paramref name="index"/> that the model does not compute, where the type is
+    /// shaped as saved (<see cref="ShapedAsSaved"/>); null for any other type or where the file does not give that shape.</summary>
+    private static FamilyPreparation? StoredFor(FamilyPreparation prepared, RvtFamilyTypes types, FamilyRecords? records, int index) =>
+        prepared.StoredShape != null && records != null && ShapedAsSaved(types, records, index) ? prepared.StoredShape.Value : null;
 
     /// <summary>Whether there are types to switch between that differ in nothing the family reads: each parameter that its
     /// records name or that a loaded family follows is stored alike in all of them. An array takes its count from the
@@ -536,10 +593,24 @@ public static class ElementMeshes
     private static FamilyPreparation? AsSaved(RvtDocument document, FamilyData family, RvtFamilyTypes types,
         RvtFamilyRefusal? other)
     {
+        if (family.Records is not { } records || other == null && !ShapeAlike(types, records)
+            || SavedShape(document, family, types) is not { } saved) return null;
+        return saved with
+        {
+            MovedTexts = other == null ? []
+                : [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index) ? null : other)],
+        };
+    }
+
+    /// <summary>The family as the file stores it, for the types that differ from the saved type in nothing it reads
+    /// (<see cref="ShapedAsSaved"/>): each element taken as it is, shown where the type shows it and with the materials the type
+    /// gives. Null where there are no types to switch between, the file does not hold that shape whole or what is shown or takes a
+    /// material is not known to do so (<see cref="Switches"/>, <see cref="Finishes"/>).</summary>
+    private static FamilyPreparation? SavedShape(RvtDocument document, FamilyData family, RvtFamilyTypes types)
+    {
         if (!family.ElementRecordsRead || family.Records is not { } records) return null;
         // There have to be types to switch between; the saved type is not shaped as saved where what the family reads is unknown.
-        if (types.Types.Count < 2 || !ShapedAsSaved(types, records, types.CurrentIndex)
-            || other == null && !ShapeAlike(types, records)) return null;
+        if (types.Types.Count < 2 || !ShapedAsSaved(types, records, types.CurrentIndex)) return null;
         var (listed, hidden, gaps) = FamilyElements(document.RawData, family);
         if (gaps.Length > 0) return null;
         if (Switches(records, types, family.Elements, listed.Select(item => item.Element.Id).ToHashSet(), hidden)
@@ -568,12 +639,7 @@ public static class ElementMeshes
             Placements = [.. elements.Select(id => new FamilyPlacement(id, 0, 0, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                 switches.TryGetValue(id, out long shows) ? shows : null))],
         };
-        return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null)
-        {
-            Carried = carried,
-            MovedTexts = other == null ? []
-                : [.. types.Types.Select((_, index) => ShapedAsSaved(types, records, index) ? null : other)],
-        };
+        return new(model, new Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>(), elements, null) { Carried = carried };
     }
 
     /// <summary>The parameter that shows and hides each element of <paramref name="listed"/>, for the parameters that the types

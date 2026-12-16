@@ -700,21 +700,32 @@ public class FamilyCombinationTests
         TypeValue((int)VisibleParameter, StorageType.Integer, visible),
     ]);
 
-    private static RvtFamilyTypes CutTypes(double otherHeight, int savedVisible, int otherVisible)
+    private static RvtFamilyTypes CutTypes(double otherHeight, int savedVisible, int otherVisible) =>
+        CutTypes(savedVisible, (otherHeight, otherVisible));
+
+    // The saved type, at the height 2, and the types after it at the heights and with the visibility given.
+    internal static RvtFamilyTypes CutTypes(int savedVisible, params (double Height, int Visible)[] others)
     {
         var storedAlike = new HashSet<long> { WidthParameter };
-        if (savedVisible == otherVisible) storedAlike.Add(VisibleParameter);
-        var otherAlike = new HashSet<long> { WidthParameter };
-        if (otherHeight == 2) otherAlike.Add(HeightParameter);
-        if (savedVisible == otherVisible) otherAlike.Add(VisibleParameter);
-        return new RvtFamilyTypes(0, [CutType("saved", 2, savedVisible), CutType("other", otherHeight, otherVisible)])
+        if (others.All(other => other.Visible == savedVisible)) storedAlike.Add(VisibleParameter);
+        if (others.All(other => other.Height == 2)) storedAlike.Add(HeightParameter);
+        var alikeSaved = new List<IReadOnlySet<long>> { new HashSet<long> { WidthParameter, HeightParameter, VisibleParameter } };
+        foreach (var (height, visible) in others)
+        {
+            var alike = new HashSet<long> { WidthParameter };
+            if (height == 2) alike.Add(HeightParameter);
+            if (visible == savedVisible) alike.Add(VisibleParameter);
+            alikeSaved.Add(alike);
+        }
+        return new RvtFamilyTypes(0, [CutType("saved", 2, savedVisible), .. others.Select((other, index) => CutType("other" + index, other.Height, other.Visible))])
         {
             StoredAlike = storedAlike,
-            AlikeSaved = [new HashSet<long> { WidthParameter, HeightParameter, VisibleParameter }, otherAlike],
+            AlikeSaved = alikeSaved,
         };
     }
 
-    private static FamilyRecords CutRecords(bool constrainedVoid, bool savedHidden)
+    // The visibility parameter is also on the void where voidBound is set.
+    internal static FamilyRecords CutRecords(bool constrainedVoid, bool savedHidden, bool voidBound = false)
     {
         var leaf = SyntheticFamily.Leaf();
         // A rectangle in x 0..1.5 and y 0..0.5, extruded from Z=1 to the top plane of the box.
@@ -747,12 +758,13 @@ public class FamilyCombinationTests
             Extrusions = [.. leaf.Extrusions, voidExtrusion],
             Referrers = [.. leaf.Referrers, new(CutVoid, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", 70)],
             Combinations = [new(Combination, [Extrusion, CutVoid], Voids: [CutVoid])],
-            Associations = [new(Extrusion, -1006205, VisibleParameter), new(Combination, -1006205, VisibleParameter)],
+            Associations = [new(Extrusion, -1006205, VisibleParameter), new(Combination, -1006205, VisibleParameter),
+                .. voidBound ? [new FamilyAssociation(CutVoid, -1006205, VisibleParameter)] : Array.Empty<FamilyAssociation>()],
         };
         return records with { UsedParameters = new HashSet<long> { WidthParameter, HeightParameter } };
     }
 
-    private static RvtDocument CutDocument(FamilyRecords records, RvtFamilyTypes types, bool savedHidden)
+    internal static RvtDocument CutDocument(FamilyRecords records, RvtFamilyTypes types, bool savedHidden)
     {
         var model = FamilyModelBuilder.Build(records).Model!;
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
@@ -778,7 +790,7 @@ public class FamilyCombinationTests
         return RvtDocument.FromInfo(info);
     }
 
-    private static double Highest(ElementMesh mesh) =>
+    internal static double Highest(ElementMesh mesh) =>
         mesh.Meshes.SelectMany(part => part.Positions.Chunk(3)).Max(corner => corner[2]);
 
     // A visible or hidden cut of the saved type follows its solid in the types that change its size, whether the saved
@@ -827,6 +839,45 @@ public class FamilyCombinationTests
         Assert.Equal(2, Highest(savedMesh), 9);
         Assert.Equal("underdetermined", resized.Refusal?.Code);
         Assert.Contains("52", resized.Refusal!.Detail);
+    }
+
+    // The saved type hides a cut whose void the sketch does not hold, so that the model computes it without the void: a type
+    // that only shows the cut is the shape the file stores, as the saved type has it, where the model cannot solve the void.
+    [Fact]
+    public void ATypeThatOnlyShowsTheHiddenSavedCutIsTheShapeTheFileStores()
+    {
+        var records = CutRecords(constrainedVoid: false, savedHidden: true);
+        var document = CutDocument(records, CutTypes(0, (2, 1)), savedHidden: true);
+
+        var saved = ElementMeshes.ComputeFamilyType(document, 0);
+        var shown = ElementMeshes.ComputeFamilyType(document, 1);
+
+        Assert.True(saved.Refusal == null, saved.Refusal?.Detail);
+        Assert.Empty(Assert.Single(saved.Elements!).Meshes);
+        Assert.True(shown.Refusal == null, shown.Refusal?.Detail);
+        var mesh = Assert.Single(shown.Elements!);
+        Assert.NotEmpty(mesh.Meshes);
+        Assert.Equal(2, Highest(mesh), 9);
+    }
+
+    // A type that differs in shape from the saved type is computed by the model, though the saved cut is the shape the file
+    // stores: it is empty where it hides the cut and refused where it shows the cut that its void does not solve.
+    [Fact]
+    public void ATypeThatDiffersInShapeIsComputedWhereTheSavedCutIsTheShapeTheFileStores()
+    {
+        var records = CutRecords(constrainedVoid: false, savedHidden: false, voidBound: true);
+        var document = CutDocument(records, CutTypes(1, (3, 0), (3, 1)), savedHidden: false);
+
+        var saved = ElementMeshes.ComputeFamilyType(document, 0);
+        var hidden = ElementMeshes.ComputeFamilyType(document, 1);
+        var shown = ElementMeshes.ComputeFamilyType(document, 2);
+
+        Assert.True(saved.Refusal == null, saved.Refusal?.Detail);
+        Assert.Equal(2, Highest(Assert.Single(saved.Elements!)), 9);
+        Assert.True(hidden.Refusal == null, hidden.Refusal?.Detail);
+        Assert.Empty(Assert.Single(hidden.Elements!).Meshes);
+        Assert.Equal("underdetermined", shown.Refusal?.Code);
+        Assert.Contains("52", shown.Refusal!.Detail);
     }
 
     // What the file stores for the joined shape is held against its members by its box: a joined shape that is not that of the

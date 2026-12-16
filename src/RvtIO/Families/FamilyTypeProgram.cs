@@ -18,10 +18,14 @@ internal static class FamilyTypeProgram
     /// <summary>The data of a prepared family for the types with the values <paramref name="types"/>, in their order, and the
     /// materials a mesh of those types can have. <paramref name="moved"/> is, in the same order, the refusal of a type that gives
     /// another text than the saved type to an input of a held plane, or that differs from the saved type in a family taken as
-    /// saved (<see cref="FamilyPreparation.MovedTexts"/>), which a page does not compute; null or short for none.</summary>
+    /// saved (<see cref="FamilyPreparation.MovedTexts"/>), which a page does not compute; null or short for none.
+    /// <paramref name="stored"/> is the data of the shape the file stores, as this describes it for the same types, and
+    /// <paramref name="fromStored"/>, in the same order, whether a type of them is taken from it where the model refuses it
+    /// (<see cref="FamilyPreparation.StoredShape"/>).</summary>
     public static (string Data, IReadOnlyList<int> MaterialIds) Describe(FamilyPreparation prepared, FamilyRecords? records,
         IReadOnlyList<IReadOnlyDictionary<long, double>> types, Func<GeoFace, int> materialOf, Func<int, bool> isMaterial,
-        double unitsPerFoot, int facetsPerTurn, IReadOnlyList<RvtFamilyRefusal?>? moved = null)
+        double unitsPerFoot, int facetsPerTurn, IReadOnlyList<RvtFamilyRefusal?>? moved = null, string? stored = null,
+        IReadOnlyList<bool>? fromStored = null)
     {
         var model = prepared.Model!;
         var nested = prepared.Nested ?? new Dictionary<int, NestedPlacementState>();
@@ -141,6 +145,7 @@ internal static class FamilyTypeProgram
                 if ((prepared.MovedPlane(values) ?? moved?.ElementAtOrDefault(index) ?? prepared.UnstoredCount(values)
                         ?? prepared.UnmadeTurn(values)) is { } untaken)
                     Refusal(untaken);
+                if (stored != null && fromStored?.ElementAtOrDefault(index) == true) json.WriteBoolean("fromStored", true);
                 json.WriteStartObject("nested");
                 foreach (var placement in model.Placements)
                 {
@@ -159,6 +164,12 @@ internal static class FamilyTypeProgram
                 json.WriteEndObject();
             }
             json.WriteEndArray();
+            // The shape the file stores, for the types that fall back to it: a program as this one, for the same types.
+            if (stored != null)
+            {
+                json.WritePropertyName("stored");
+                json.WriteRawValue(stored);
+            }
             json.WriteEndObject();
 
             // JSON has no number for the values that are not finite: they are written as the text a page reads back as the number.

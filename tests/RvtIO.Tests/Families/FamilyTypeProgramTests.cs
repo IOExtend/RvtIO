@@ -39,8 +39,9 @@ public class FamilyTypeProgramTests
     // uses it.
     [Theory]
     // The saved values tell a type that moves a plane of an instance or the profile of a sweep (FamilyHeldPlane); C# writes that
-    // refusal for each type, as it does for a type that gives another text to one of them (MovedTexts).
-    [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces Model MovedTexts Nested Refusal SavedValues")]
+    // refusal for each type, as it does for a type that gives another text to one of them (MovedTexts). The shape the file stores,
+    // for the types shaped as saved that the model does not compute (StoredShape), is written as a program of its own.
+    [InlineData(typeof(FamilyPreparation), "Carried ComputedValues Elements Faces Model MovedTexts Nested Refusal SavedValues StoredShape")]
     // The faces of a carried instance, cut or not, are triangulated in C#, which writes the triangles.
     [InlineData(typeof(CarriedInstance), "Cut Faces Inputs Material Why")]
     // The forms no type draws are compared with the saved state in C# only; what they tie is among the equations. The planes of
@@ -1155,6 +1156,59 @@ public class FamilyTypeProgramTests
         Assert.Equal(new Dictionary<int, int> { [60] = 1, [61] = 0 }, Counts(1, 0));
         Assert.Equal(new Dictionary<int, int> { [60] = 0, [61] = 1 }, Counts(0, 1));
         Assert.Equal(new Dictionary<int, int> { [60] = 0, [61] = 0 }, Counts(0, 0));
+    }
+
+    // A type shaped as saved that the model cannot compute is the shape the file stores, in the page as in C#, where the types
+    // that differ in shape from the saved type are the model's own: a hidden one is empty, a shown one is refused.
+    [SkippableFact]
+    public void ATypeShapedAsSavedThatTheModelCannotComputeIsTheStoredShapeAsInCSharp()
+    {
+        // The saved cut is hidden and its void is not held; a type shows it at the same height.
+        var hiddenSaved = FamilyCombinationTests.CutDocument(FamilyCombinationTests.CutRecords(constrainedVoid: false, savedHidden: true),
+            FamilyCombinationTests.CutTypes(0, (2, 1)), savedHidden: true);
+        // The saved cut is visible and so is its void's, which is not held; a type hides it at another height, another shows it.
+        var shownSaved = FamilyCombinationTests.CutDocument(
+            FamilyCombinationTests.CutRecords(constrainedVoid: false, savedHidden: false, voidBound: true),
+            FamilyCombinationTests.CutTypes(1, (3, 0), (3, 1)), savedHidden: false);
+
+        foreach (var (document, expectedCodes) in new[] { (hiddenSaved, new[] { "", "" }), (shownSaved, new[] { "", "", "underdetermined" }) })
+        {
+            var indexes = Enumerable.Range(0, expectedCodes.Length).ToList();
+            var expected = indexes.Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToList();
+            var program = ElementMeshes.BuildFamilyTypeProgram(document, indexes, Scale);
+            Assert.True(program.Data != null, program.Refusal?.Detail);
+
+            Assert.Equal(expectedCodes, expected.Select(type => type.Refusal?.Code ?? ""));
+            var stored = document.RawData.Family!.Prepared!.StoredShape!.Value!;
+            Assert.Equal(expectedCodes.Count(code => code == ""), Compare(expected, Run(program.Data!), "synthetic", stored));
+        }
+        Assert.Equal(2, FamilyCombinationTests.Highest(Assert.Single(
+            ElementMeshes.ComputeFamilyType(hiddenSaved, 1, smooth: true).Elements!)), 9);
+        Assert.Equal(2, FamilyCombinationTests.Highest(Assert.Single(
+            ElementMeshes.ComputeFamilyType(shownSaved, 0, smooth: true).Elements!)), 9);
+        Assert.Empty(Assert.Single(ElementMeshes.ComputeFamilyType(shownSaved, 1, smooth: true).Elements!).Meshes);
+    }
+
+    // The page is given the shape the file stores only where a type may need it: one shaped as saved that the model refuses, or
+    // that shows what the saved type does not.
+    [Fact]
+    public void ThePageIsGivenTheStoredShapeOnlyWhereATypeMayNeedIt()
+    {
+        static bool Stored(RvtDocument document, int types) =>
+            JsonNode.Parse(ElementMeshes.BuildFamilyTypeProgram(document, [.. Enumerable.Range(0, types)], Scale).Data!)!
+                .AsObject().ContainsKey("stored");
+        var records = FamilyCombinationTests.CutRecords(constrainedVoid: true, savedHidden: false);
+
+        // The model computes each type, and no type shows a form the saved type does not.
+        Assert.False(Stored(FamilyCombinationTests.CutDocument(records, FamilyCombinationTests.CutTypes(1, (3, 1), (2, 1)),
+            savedHidden: false), 3));
+        // A type that shows what the saved type hides may be one the model cannot compute.
+        Assert.True(Stored(FamilyCombinationTests.CutDocument(records, FamilyCombinationTests.CutTypes(0, (2, 1)),
+            savedHidden: true), 2));
+        // The model cannot solve the saved type.
+        Assert.True(Stored(FamilyCombinationTests.CutDocument(
+            FamilyCombinationTests.CutRecords(constrainedVoid: false, savedHidden: false), FamilyCombinationTests.CutTypes(1, (2, 1)),
+            savedHidden: false), 2));
     }
 
     // A thin round hole that touches a side from inside is not closed as cut, and is refused; a wide one is computed.
