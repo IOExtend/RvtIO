@@ -78,6 +78,20 @@ public class GRepParserV2Tests
         });
     }
 
+    [Fact]
+    public void DirectContextRecoveryDependsOnAnInlineRootWithoutChildObjects()
+    {
+        // A pointer field could produce geometry before the tail scan.
+        Assert.True(TfBlockDeserializer.SerializationFields(2006) is [
+            { Name: "m_GInfo" },
+            { Name: "m_applicationId", Type: 8, Mods: 96 },
+            { Name: "m_outline", Type: 14, Mods: 0, Ref: 297 },
+            { Name: "m_trf", Type: 14, Mods: 0, Ref: 78 },
+            { Name: "m_handleId", Type: 14, Mods: 0, Ref: 20 }]);
+        Assert.True(TfBlockDeserializer.SerializationFields(297) is [{ Type: 13, Mods: 16 }]);
+        Assert.True(TfBlockDeserializer.SerializationFields(78) is [{ Type: 13, Mods: 16 }, { Type: 7, Mods: 16 }]);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

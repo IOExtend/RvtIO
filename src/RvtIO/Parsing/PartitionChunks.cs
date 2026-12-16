@@ -249,6 +249,9 @@ internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) :
             this.length = length;
         }
 
+        internal (WindowSource Source, long Start, int Length)? WindowRange =>
+            source is WindowSource window ? (window, start, length) : null;
+
         internal StoredRange? SingleChunkRange()
         {
             if (source is WindowSource window) return window.SingleChunkRange(start, length);

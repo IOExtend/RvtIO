@@ -4431,6 +4431,7 @@ public partial class RvtFileReader
             int foundSketch = 0;
             byte[] curveBuffer = [];
             var scanGReps = new List<RecoveryJob>();
+            GRepParserV2.DirectContextRecovery? directContext = null;
             bool scanSlices = dumpGrepEids.Count == 0 && !GRepParserV2.IsDecodeTracingEnabled();
             if (paged && scanSlices)
             {
@@ -4482,7 +4483,13 @@ public partial class RvtFileReader
                     VisitTarget(seg, start, size, cls, id, block);
                 }
                 else if (!state.GrepBlocks.ContainsKey(id))
+                {
+                    // Check oversized targets before materializing a separate worker packet for each.
+                    if (size + 16 + BrowserPendingGeometry.FrameHeaderSize > BrowserPendingGeometry.MaxPacketBytes
+                        && !state.CollectPrintGraphics && !DiagnosticSink.IsActive
+                        && (directContext ??= new()).CanSkip(cls, block)) return;
                     scanGReps.Add(new RecoveryJob(block, size, id));
+                }
             }
 
             void VisitTarget(byte[] seg, int bs, uint ds, ushort cls, uint eid, PartitionChunks.Block block)

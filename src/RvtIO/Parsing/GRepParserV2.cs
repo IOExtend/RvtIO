@@ -1389,22 +1389,71 @@ internal static partial class GRepParserV2
             if (MeshDiagSeen.Add(line)) File.AppendAllText(MeshDiagPath!, line);
     }
 
+    private const int GInfoSize = 16;
+
+    // GInfoBlob anchor: [tag][ctrl=0][gstyle][known flags].
+    private static int NextGInfoAnchor(byte[] data, int start, int end)
+    {
+        for (int off = start; off + GInfoSize <= end; off++)
+        {
+            // Every accepted flag starts with 04 on little-endian machines.
+            if (BitConverter.IsLittleEndian)
+            {
+                int skip = data.AsSpan(off + 12, end - off - (GInfoSize - 1)).IndexOf((byte)0x04);
+                if (skip < 0) break;
+                off += skip;
+            }
+            if (BitConverter.ToInt32(data, off + 4) != 0) continue;
+            uint flags = BitConverter.ToUInt32(data, off + 12);
+            if (flags is not (0x80004 or 0x88004 or 0x88204 or 0x1080004 or 0x1088004)) continue;
+            int style = BitConverter.ToInt32(data, off + 8);
+            if (style != -1 && (style <= 0 || style >= 0x1000000)) continue;
+            int tag = BitConverter.ToInt32(data, off);
+            if (tag >= -1 && tag < 0x100000) return off;
+        }
+        return -1;
+    }
+
+    internal sealed class DirectContextRecovery
+    {
+        private byte[]? buffer;
+        private PartitionChunks.WindowSource? source;
+        private long from, until;
+
+        // GDirectContext3D contains only inline values. No child enters the walk,
+        // so only HarvestTail can supply geometry. Keep any possible anchor.
+        internal bool CanSkip(ushort classId, PartitionChunks.Block block)
+        {
+            if (classId != 2006 || block.WindowRange is not { } range) return false;
+            buffer ??= new byte[64 * 1024];
+            long start = range.Start, end = start + range.Length;
+            if (range.Source != source || start < from || start > until)
+            {
+                source = range.Source;
+                from = until = start;
+            }
+
+            // The target scan can find overlapping blocks at successive offsets.
+            // Recheck the seam so even an anchor spanning two reads is visible.
+            while (until < end)
+            {
+                long position = Math.Max(from, until - (GInfoSize - 1));
+                int count = (int)Math.Min(buffer.Length, end - position);
+                range.Source.Read(position, buffer.AsSpan(0, count));
+                if (NextGInfoAnchor(buffer, 0, count) >= 0) return false;
+                until = position + count;
+            }
+            return true;
+        }
+    }
+
     /// <summary>Anchor-to-anchor structural parse of an unwalked region.</summary>
     private static void HarvestTail(Cur c)
     {
         var d = c.D;
         var anchors = new List<int>();
-        for (int off = c.Pos; off + 16 <= c.BlockEnd; off++)
-        {
-            if (BitConverter.ToInt32(d, off + 4) != 0) continue;
-            uint fl = BitConverter.ToUInt32(d, off + 12);
-            if (fl is not (0x80004 or 0x88004 or 0x88204 or 0x1080004 or 0x1088004)) continue;
-            int gs = BitConverter.ToInt32(d, off + 8);
-            if (gs != -1 && (gs <= 0 || gs >= 0x1000000)) continue;
-            int tag = BitConverter.ToInt32(d, off);
-            if (tag < -1 || tag >= 0x100000) continue;
+        for (int off = c.Pos; (off = NextGInfoAnchor(d, off, c.BlockEnd)) >= 0; off++)
             anchors.Add(off);
-        }
         if (anchors.Count < 4) return;
 
         int edges0 = c.Edges.Count, surfs0 = c.HarvestSurf.Count;
@@ -2773,23 +2822,9 @@ internal static partial class GRepParserV2
 
         int anchorsTried = 0;
         int anchorCap = Math.Max(160, (c.BlockEnd - c.BlockStart) / 1024);
-        for (int off = c.Pos + 1; off + 16 <= c.BlockEnd && anchorsTried < anchorCap; off++)
+        for (int off = c.Pos + 1; anchorsTried < anchorCap && (off = NextGInfoAnchor(c.D, off, c.BlockEnd)) >= 0; off++)
         {
-            // Every accepted anchor flag ends in 04, at the first flag byte on disk.
-            if (BitConverter.IsLittleEndian)
-            {
-                int skip = c.D.AsSpan(off + 12, c.BlockEnd - off - 15).IndexOf((byte)0x04);
-                if (skip < 0) break;
-                off += skip;
-            }
-            // GInfoBlob anchor: [tag][ctrl=0][gstyle][known flags].
-            if (BitConverter.ToInt32(c.D, off + 4) != 0) continue;
-            uint fl = BitConverter.ToUInt32(c.D, off + 12);
-            if (fl is not (0x80004 or 0x88004 or 0x88204 or 0x1080004 or 0x1088004)) continue;
-            int gs = BitConverter.ToInt32(c.D, off + 8);
-            if (gs != -1 && (gs <= 0 || gs >= 0x1000000)) continue;
             int tag = BitConverter.ToInt32(c.D, off);
-            if (tag < -1 || tag >= 0x100000) continue;
             anchorsTried++;
 
             // Tag-jump first: the anchor's tag maps to a queue ordinal per class.

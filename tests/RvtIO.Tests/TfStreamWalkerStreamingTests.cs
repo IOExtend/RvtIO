@@ -608,6 +608,64 @@ public class TfStreamWalkerStreamingTests
     }
 
     [Fact]
+    public void DirectContextRecoverySharesOnlyProvenEmptyRangesOfOneSource()
+    {
+        using var scratch = new TrackingScratch();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        const int length = 96 * 1024;
+        var bytes = new byte[length + 100];
+        BitConverter.GetBytes((ushort)2006).CopyTo(bytes, 12);
+        chunks.Add(bytes);
+        var source = new PartitionChunks.WindowSource(chunks);
+        var recovery = new GRepParserV2.DirectContextRecovery();
+        var block = new PartitionChunks.Block(source, 0, length);
+
+        Assert.False(recovery.CanSkip(2007, block));
+        Assert.False(recovery.CanSkip(2006, new(bytes, 0, length, null)));
+        Assert.Equal(0, scratch.ReadBytes);
+        Assert.True(recovery.CanSkip(2006, block));
+        Assert.Null(GRepParserV2.Parse(bytes, 0, length - 16));
+        int read = scratch.ReadBytes;
+        Assert.True(recovery.CanSkip(2006, new(source, 30, length - 30)));
+        Assert.Equal(read, scratch.ReadBytes);
+        Assert.True(recovery.CanSkip(2006, new(source, 20, length)));
+        Assert.Equal(read + 20 + 15, scratch.ReadBytes);
+
+        // A different window can have an anchor at the same offset.
+        BitConverter.GetBytes(-1).CopyTo(bytes, 8);
+        BitConverter.GetBytes(0x80004).CopyTo(bytes, 12);
+        var other = new PartitionChunks();
+        other.Add(bytes);
+        Assert.False(recovery.CanSkip(2006, new(new PartitionChunks.WindowSource(other), 0, length)));
+    }
+
+    [Theory]
+    [InlineData(0x80004)]
+    [InlineData(0x88004)]
+    [InlineData(0x88204)]
+    [InlineData(0x1080004)]
+    [InlineData(0x1088004)]
+    public void DirectContextRecoveryKeepsAnchorsAcrossReadAndCandidateBoundaries(int flags)
+    {
+        const int seam = 64 * 1024;
+        for (int split = 1; split < 16; split++)
+        {
+            byte[] bytes = new byte[seam - split + 16];
+            BitConverter.GetBytes(0xFFFFF).CopyTo(bytes, seam - split);
+            BitConverter.GetBytes(1).CopyTo(bytes, seam - split + 8);
+            BitConverter.GetBytes(flags).CopyTo(bytes, seam - split + 12);
+            var chunks = new PartitionChunks();
+            chunks.Add(bytes[..seam]);
+            chunks.Add(bytes[seam..]);
+            var source = new PartitionChunks.WindowSource(chunks);
+            var recovery = new GRepParserV2.DirectContextRecovery();
+            Assert.True(recovery.CanSkip(2006, new(source, 0, seam)));
+            Assert.False(recovery.CanSkip(2006, new(source, split, bytes.Length - split)));
+            Assert.False(new GRepParserV2.DirectContextRecovery().CanSkip(2006, new(source, 0, bytes.Length)));
+        }
+    }
+
+    [Fact]
     public void ScratchBlockReadsFetchOnlyTheirRangeOutsideTheChunkCache()
     {
         using var scratch = new TrackingScratch();
