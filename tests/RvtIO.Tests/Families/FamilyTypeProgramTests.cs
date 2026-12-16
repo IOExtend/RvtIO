@@ -243,6 +243,28 @@ public class FamilyTypeProgramTests
     }
 
     [SkippableFact]
+    public void AnAlignedArcStaysInTheDiscPlaneOnThePageAndInCSharp()
+    {
+        var disc = SyntheticArcs.Disc();
+        var aligned = disc with
+        {
+            Lines = [.. disc.Lines, SyntheticArcs.Arc(166, 160, [0, 0, 0], 1, 0, Math.PI / 2)],
+            Constraints = [.. disc.Constraints, new(160, "VarSketchArcEndAngleConstrObj")],
+            ArcEndAngles = [.. disc.ArcEndAngles!, new(160, 166, 0)],
+            AngularDimensions = [new(193, [new(166, 0, 0), new(166, 0, 1)], -1, Math.PI / 2, 12, 1, false)],
+            ArcAlignments = [new(195, new(41, 0, -1), new(166, 0, -1), 14)],
+        };
+        foreach (bool lockStart in new[] { true, false })
+        {
+            var measured = aligned.Add(SyntheticFamily.Linear(196, 2, 8, [(166, 0, 1), (8, 0, -1)], [0], [Offset], [2]));
+            if (lockStart) measured = measured.Add(SyntheticFamily.Alignment(197, 2, (7, 0, -1), (166, 0, 0)));
+            var codes = AssertSame(Prepared(Model(measured)), [(Height, 2), (Diameter, 2), (Offset, 2)],
+                [(Height, 3), (Diameter, 2), (Offset, 2)], [(Height, 3), (Diameter, 2), (Offset, 3)]);
+            Assert.Equal(["", "inconsistent", ""], codes);
+        }
+    }
+
+    [SkippableFact]
     public void CoupledReferenceRadiiMustBothBePositiveOnThePageAndInCSharp()
     {
         // The held ends point outwards from centres one foot apart, so their distance is 1 + r1 + r2.

@@ -289,6 +289,12 @@ internal static class FamilyModelBuilder
                 .Where(measured => _planes.ContainsKey(measured.First.ElementId)).Select(measured => measured.Second).ToList();
             RelateArcs(axes, turns);
             RelateAlignedArcs();
+            // A sweep profile has no solved station along its path, nor a blend top a separate sketch plane.
+            foreach (var (sketch, axis) in _sweeps.Values.Select(s => (s.ProfileSketchId, _shapes[s.Id].Along))
+                         .Concat(_extrusions.Values.Where(e => e.Blend != null).Select(e => (e.Blend!.TopSketchId, axes[e.Id]))))
+                if (_keys.TryGetValue(("arc plane", sketch, axis), out int plane)
+                    && dimensions.Any(d => d.Nodes.Any(node => Root(node) == Root(plane))))
+                    throw Unsupported($"sketch plane of {sketch}");
             RelateSlopes();
             foreach (var (measuring, across) in _measuredAcross.Where(measured => !_heldSlopes.Contains(measured.Line)))
                 throw Unsupported($"slanted dimension {Text(measuring)} measured to line {across}");
@@ -1130,6 +1136,7 @@ internal static class FamilyModelBuilder
             (int Axis, int Normal) turn)
         {
             int plane = PlaneNode(revolution.PlaneHost, revolution.PlaneOrigin[turn.Normal], turn.Normal, revolution.Id);
+            PlaceArcPlane(revolution.SketchId, turn.Normal, plane, revolution.Id);
             int axisPosition = Slot(_lines[revolution.AxisLineId], -1, 3 - turn.Axis - turn.Normal);
             // The corner between two curves of a loop is where the first stops and the second starts: their join.
             var corners = revolution.Loops.Select(loop => Enumerable.Range(0, loop.Count).Select(i =>
@@ -1847,6 +1854,7 @@ internal static class FamilyModelBuilder
                 var line = _lines[id];
                 int axis = AxisOf(Normal(line.Arc!))!.Value;
                 RelateQuarter(line, axis);
+                ArcPlane(line, axis);
                 // No contour is drawn from it whose checks would refuse a radius that a type turns inside out: its ends are checked.
                 var shape = Shape(line, axis);
                 foreach (var (end, direction) in new[] { (0, shape.StartDirection), (1, shape.EndDirection) })
@@ -1977,6 +1985,19 @@ internal static class FamilyModelBuilder
             && one.ElementId == line.Id && other.ElementId == line.Id && one.SubTag != other.SubTag
             && Math.Abs(angle.Value - Math.Abs(line.Arc!.EndAngle - line.Arc.StartAngle)) <= Tolerance;
 
+        // Both ends share the normal coordinate of the sketch, even when only one end is measured.
+        private int ArcPlane(FamilySketchLine line, int axis)
+        {
+            int plane = Keyed(("arc plane", line.SketchId, axis), line.Arc!.Center[axis], line.Id);
+            for (int end = 0; end < 2; end++) Merge(plane, Slot(line, end, axis), line.Id);
+            return plane;
+        }
+
+        private void PlaceArcPlane(int sketch, int axis, int plane, int source)
+        {
+            if (_keys.TryGetValue(("arc plane", sketch, axis), out int node)) Merge(plane, node, source);
+        }
+
         // Two arcs a locked alignment holds are one circle in every type: their centres and radii are the same. One of which
         // neither arc is followed gives nothing that is computed, and is refused where it matters (CheckReferrers).
         private void RelateAlignedArcs()
@@ -1996,6 +2017,7 @@ internal static class FamilyModelBuilder
                     if (!IsProfileArc(line.Id)) throw Unsupported($"curve {line.Id}");
                 if (!SameCircle(first.Arc!, second.Arc!) || AxisOf(Normal(first.Arc!)) is not int axis)
                     throw new Refused("inconsistent", id);
+                Merge(ArcPlane(first, axis), ArcPlane(second, axis), alignment.Id);
                 foreach (int component in new[] { (axis + 1) % 3, (axis + 2) % 3 })
                     _equations.Add(new([(Centre(first, component), 1), (Centre(second, component), -1)], null, 1, 0, alignment.Id, false));
                 _equations.Add(new([(Radius(first), 1), (Radius(second), -1)], null, 1, 0, alignment.Id, false));
@@ -2818,6 +2840,7 @@ internal static class FamilyModelBuilder
         {
             int way = Math.Sign(extrusion.PlaneNormal[axis]);
             int plane = PlaneNode(extrusion.PlaneHost, extrusion.PlaneOrigin[axis], axis, extrusion.Id);
+            PlaceArcPlane(extrusion.SketchId, axis, plane, extrusion.Id);
 
             int start = Cap(extrusion, false), end = Cap(extrusion, true);
             bool blend = extrusion.Blend != null;
