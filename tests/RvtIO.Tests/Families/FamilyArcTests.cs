@@ -80,6 +80,32 @@ public class FamilyArcTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnAlignedQuarterArcSizesBothHalvesOfACircle(bool closed)
+    {
+        var disc = closed ? SyntheticArcs.ClosedDisc() : SyntheticArcs.Disc();
+        var aligned = disc with
+        {
+            Lines = [.. disc.Lines, SyntheticArcs.Arc(166, 160, [0, 0, 0], 1, 0, Math.PI / 2)],
+            Constraints = [.. disc.Constraints, new(160, "VarSketchArcEndAngleConstrObj")],
+            ArcEndAngles = [.. disc.ArcEndAngles!, new(160, 166, 0)],
+            AngularDimensions = [new(193, [new(166, 0, 0), new(166, 0, 1)], -1, Math.PI / 2, 12, 1, false)],
+            ArcAlignments = [new(195, new(41, 0, -1), new(166, 0, -1), 14)],
+            RadialDimensions = [],
+            Referrers = [.. disc.Referrers.Where(r => r.RecordId != 25),
+                new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 41), new(195, "ArcAlignment", "ArcRef.GeomRef.m_elemId", 166)],
+            Dimensions = [.. disc.Dimensions, SyntheticFamily.Linear(194, 0, 12, [(1, 0, -1), (166, 0, 0)], [1], [Radius], [1])],
+        };
+
+        foreach (double radius in new[] { 1, 1.5 })
+        {
+            var (model, positions) = Solve(aligned, (Radius, radius));
+            Assert.All(model.Extrusions[0].Arcs![0], arc => Assert.Equal(radius, positions[arc!.Value.Radius], 1e-12));
+        }
+    }
+
     [Fact]
     public void ADiameterOfAClosedArcSetsTheRadiusOfBothHalves()
     {

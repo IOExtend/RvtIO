@@ -1925,6 +1925,8 @@ internal static class FamilyModelBuilder
         private IEnumerable<int> HeldArcs(IReadOnlyList<FamilySketchLine> formed)
         {
             var own = formed.Select(line => line.Id).ToHashSet();
+            foreach (var line in formed)
+                if (line.CircleId is int circle) own.Add(circle);
             var tied = records.ArcAlignments
                 .SelectMany(a => new[] { (Arc: a.First.ElementId, Other: a.Second.ElementId), (Arc: a.Second.ElementId, Other: a.First.ElementId) })
                 .Where(pair => own.Contains(pair.Other)).Select(pair => pair.Arc).ToHashSet();
