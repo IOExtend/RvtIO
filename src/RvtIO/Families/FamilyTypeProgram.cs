@@ -304,6 +304,7 @@ internal static class FamilyTypeProgram
                     Number("constant", equation.Constant);
                     json.WriteNumber("source", equation.SourceElementId);
                     json.WriteBoolean("weak", equation.IsWeak);
+                    if (equation.WorkPlane) json.WriteBoolean("workPlane", true);
                     json.WriteBoolean("offset", equation.IsOffset);
                     json.WriteBoolean("mustHold", equation.MustHold);
                     json.WriteEndObject();

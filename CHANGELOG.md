@@ -14,6 +14,25 @@ API between minor releases.
   are now computed too. The types of such families were compared with types exported from Revit 2022 and agree to 0.01 mm.
   A type shaped as the saved one that the relations cannot solve (a cut whose void the sketch does not hold, shown by the type
   only) takes the faces the file stores, in a page as in C#.
+- The types of a family with a sweep that bends through a quarter arc held by its own angular dimension, not by angles or
+  tangent constraints at its ends, can now be computed: a locked or labelled dimension of 90° between the two ends keeps the arc
+  a quarter, and a type that gives a labelled one another angle is refused. The profile may be drawn across an arc between two
+  straight legs, and an end cap that the file numbers by its profile loop is read as one. A nested family of one revolved form
+  that the host places at other values than its own is computed when the faces the host file stores for it lie on its round
+  surfaces, each round one a patch of that surface, though they are not one for one the faces computed; before, such an instance was drawn only as saved, and a type
+  that changed it was refused (`saved-state-mismatch`). The page computes the same. In the types of one such family, every point
+  Revit 2022 gives for them lies on the computed shape within 0.001 mm.
+- The types of a family that has a loaded family of several types can now be computed: the numbers that the chosen type of the
+  loaded family holds in the host tell which of its types give the rest, which must agree. A type chosen in place of the saved
+  one may differ only in what it holds, with the same parameters associated, and a text that the loaded family uses may not
+  differ between its types. Where the loaded family is one straight sweep through its origin that runs back along its x axis
+  (the one direction verified) and the chosen type has its profile turned, the instance is turned about the path. A dimension
+  or an alignment of the host to a face of the stored shape of an instance, or to a reference plane that its "Is Reference"
+  setting names, is calculated for each type from the faces and planes of the loaded family; an alignment moves an instance on
+  a work plane off the offset it had from it; and a text that the host gives a loaded family that does nothing with it no
+  longer refuses the types. Before, such types were refused (`unsupported-construct`). The page computes the same, but for the
+  points it takes from the file, which it keeps in single precision. The types of one such family were compared with types
+  exported from Revit 2022 and agree to 0.001 mm.
 - The types of a family with an arc whose end only a slanted line holds (the sketch holds neither end at an angle, and the
   relations leave the end one variable to move with) can now be computed when the radius changes: the end is where that line
   meets the circle, the meeting nearer to the end as saved. A line that misses the circle is refused (`inconsistent`), and so is
@@ -98,6 +117,8 @@ API between minor releases.
 
 ### Fixed
 
+- Native NWC export uses NwcIO 0.21.0 to compress geometry in chunks, avoiding the 2 GiB limit on the
+  uncompressed geometry buffer.
 - A family is no longer reported as having an incomplete shape (`unknown-geometry` in `MeshSet.FamilyGaps`, which also
   refuses to compute its types) because a dimension or constraint, a work plane or work grid, a graphic or dimension style
   or a parameter of it stores geometry of its own: none of those is part of the shape. A nested family that holds nothing

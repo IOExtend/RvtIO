@@ -59,7 +59,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
     [InlineData(typeof(FamilyVariable), "Anchored Stored")]
-    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SourceElementId Terms")]
+    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SourceElementId Terms WorkPlane")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
     [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials OutwardCircles Paint Start VisibilityParameterId")]
@@ -77,8 +77,9 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyFaceKind), "EndCap Side StartCap")]
     // Given says which materials the host gives: the program writes the parameter of only those faces.
     [InlineData(typeof(NestedPlacementState), "Given Shape Stored")]
-    // Link, formulas and type values of a loaded family are read in C# only.
-    [InlineData(typeof(NestedShape), "Formulas Link Matched Model Stored TypeValues")]
+    // Link, formulas, types and type values of a loaded family are read in C# only; what turns its profile turns the basis of a
+    // placement, which the page is given.
+    [InlineData(typeof(NestedShape), "Formulas Link Matched Model Stored TurnedBy TypeValues Types")]
     public void TheModelHasNoMemberThePageWasNotToldOf(Type type, string members)
     {
         var found = (type.IsEnum ? Enum.GetNames(type) : type
@@ -1358,7 +1359,10 @@ public class FamilyTypeProgramTests
     [SkippableFact]
     public void AnInstanceTakenFromTheFileIsMovedAsInCSharp()
     {
-        var model = new FamilyModel([new(0, true), new(0, true), new(1, false)], [new([new(2, 1)], Height, 1, 0, 70)], [])
+        // The unlocked height measurement yields to the offset from the moving work plane.
+        var model = new FamilyModel([new(0, true), new(0, true), new(1, false), new(1, false)],
+            [new([new(3, 1)], Height, 1, 0, 70), new([new(2, 1)], null, 1, 1, 71, IsWeak: true),
+                new([new(2, 1), new(3, -1)], null, 1, 0, 80, IsWeak: true, WorkPlane: true)], [])
         {
             Placements = [new(80, 61, 61, [0, 1, 2], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], Visible)],
         };

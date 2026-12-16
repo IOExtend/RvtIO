@@ -344,9 +344,10 @@ internal static class FamilyRevolutionBuilder
     /// the file leaves a corner out (see <see cref="Circles"/> and <see cref="OnChord"/>). The way a stored face faces is not
     /// compared: the file stores the caps of a circle facing inward and one half of the side of a cone facing into the solid, so
     /// the way the solid goes is held by the loops (<see cref="Holds"/>). With <paramref name="shapeOnly"/> the materials are
-    /// not compared.</summary>
+    /// not compared. <paramref name="patch"/> checks each face against its key and whether the surface is flat.</summary>
     internal static Dictionary<FamilyFaceKey, GeoFace>? Match(FamilyRevolution revolution, IReadOnlyList<double> positions,
-        IReadOnlyList<GeoFace> stored, int? material = null, bool shapeOnly = false, Func<GeoFace, int>? styled = null)
+        IReadOnlyList<GeoFace> stored, int? material = null, bool shapeOnly = false, Func<GeoFace, int>? styled = null,
+        Func<FamilyFaceKey, GeoFace, bool, bool>? patch = null)
     {
         int axis = revolution.Axis, normal = revolution.Normal, across = 3 - axis - normal;
         double centre = positions[revolution.AxisPosition], plane = positions[revolution.PlanePosition];
@@ -392,7 +393,7 @@ internal static class FamilyRevolutionBuilder
                 if (polar.Any(point => point.R > Tolerance && !turn.Holds(point.Angle, point.R))) return null;
                 if (turn.EndOf(polar, face.OuterVertices?.Count ?? 0, surfaces) is { } end)
                 {
-                    if (!MatchMaterial(end, face)) return null;
+                    if (patch?.Invoke(end, face, true) == false || !MatchMaterial(end, face)) return null;
                     continue;
                 }
             }
@@ -404,6 +405,7 @@ internal static class FamilyRevolutionBuilder
                 && (surface.Flat || reach > Tolerance)).ToList();
             if (onSurface.Count != 1) return null;
             var key = onSurface[0].Key;
+            if (patch?.Invoke(key, face, onSurface[0].Flat) == false) return null;
             if (!MatchMaterial(key, face)) return null;
             reached[key].AddRange(polar.Select(point => (point.R, point.V)));
             if (turn != null)
@@ -488,6 +490,9 @@ internal static class FamilyRevolutionBuilder
     /// axis, position along it); <c>Flat</c> for a line at one position along the axis.</summary>
     private sealed record Surface(FamilyFaceKey Key, (double R, double V) Start, (double R, double V) End,
         Func<(double R, double V), bool> Holds, bool Flat);
+
+    internal static IEnumerable<FamilyFaceKey> CurvedKeys(FamilyRevolution revolution, IReadOnlyList<double> positions) =>
+        Surfaces(revolution, positions).Where(surface => !surface.Flat).Select(surface => surface.Key);
 
     private static List<Surface> Surfaces(FamilyRevolution revolution, IReadOnlyList<double> positions)
     {

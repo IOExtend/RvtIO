@@ -203,9 +203,14 @@ internal static class FamilySolver
         var all = Enumerable.Range(0, model.Equations.Count).ToList();
         foreach (int e in all.Where(e => !model.Equations[e].IsWeak)) Hold(Reduced(e));
         if (PlaceArcEnds(false) is { } strongMiss) return strongMiss;
-        // A weak equation about nothing the strong ones leave free yields to them. The others must all hold together.
-        var yielding = all.Where(e => model.Equations[e].IsWeak && Reduced(e).Coefficients.Count == 0).ToHashSet();
-        foreach (int e in all.Where(e => model.Equations[e].IsWeak && !yielding.Contains(e))) Hold(Reduced(e));
+        // Work-plane offsets yield to driving constraints, but precede unlocked dimensions. Peers must hold together.
+        var yielding = new HashSet<int>();
+        foreach (bool workPlane in new[] { true, false })
+        {
+            var group = all.Where(e => model.Equations[e].IsWeak && model.Equations[e].WorkPlane == workPlane);
+            yielding.UnionWith(group.Where(e => Reduced(e).Coefficients.Count == 0));
+            foreach (int e in group.Where(e => !yielding.Contains(e))) Hold(Reduced(e));
+        }
         if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
         var undetermined = model.Extrusions.Where(extrusion => !UsedBy(extrusion).All(Determined))
             .Select(extrusion => (long)extrusion.ElementId)

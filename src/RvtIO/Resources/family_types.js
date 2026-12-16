@@ -353,9 +353,13 @@
     for (const e of all) if (!model.equations[e].weak) hold(reduced(e));
     const strongMiss = placeArcEnds(false);
     if (strongMiss !== null) return strongMiss;
-    // A weak equation about nothing the strong ones leave free yields to them. The others must all hold together.
-    const yielding = new Set(all.filter((e) => model.equations[e].weak && reduced(e).coefficients.size === 0));
-    for (const e of all) if (model.equations[e].weak && !yielding.has(e)) hold(reduced(e));
+    // Work-plane offsets yield to driving constraints, but precede unlocked dimensions. Peers must hold together.
+    const yielding = new Set();
+    for (const workPlane of [true, false]) {
+        const group = all.filter((e) => model.equations[e].weak && !!model.equations[e].workPlane === workPlane);
+        for (const e of group) if (reduced(e).coefficients.size === 0) yielding.add(e);
+        for (const e of group) if (!yielding.has(e)) hold(reduced(e));
+    }
     const weakMiss = placeArcEnds(true);
     if (weakMiss !== null) return weakMiss;
     const undetermined = [

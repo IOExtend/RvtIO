@@ -105,16 +105,33 @@ public class FamilyPlacementTests
     }
 
     // An instance on a work plane stands as far from what the plane follows as it stood.
-    [Fact]
-    public void AnInstanceOnAWorkPlaneFollowsWhatThePlaneFollows()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInstanceOnAWorkPlaneFollowsWhatThePlaneFollows(bool measured)
     {
         var onTop = new FamilyInstanceRecord(Instance, Symbol, Symbol, [1.5, 0.25, 2.5], Identity, Host, new(8, 0, -1), [0, 0, 1],
             Shown: true);
-        var model = Built(WithInstance(SyntheticFamily.Leaf(), instance: onTop));
+        var dimension = SyntheticFamily.Linear(62, 2, 8, [(7, 0, -1), (Instance, 4, -1)], [FamilyRules.UnlockedSegmentFlag], [-1], [2.5]);
+        var model = Built(WithInstance(SyntheticFamily.Leaf(), measured ? dimension : null, onTop));
 
         var placement = Assert.Single(model.Placements);
         Assert.Equal(7.5, Solved(model, height: 7)[placement.Origin[2]], 1e-9);
         Assert.Equal(0.25, Solved(model, height: 7)[placement.Origin[1]], 1e-9);
+    }
+
+    // An alignment along the normal of its work plane moves an instance off the offset it has from that plane: here the work
+    // plane follows the centre plane, which stays, and the instance goes with the right side of the box.
+    [Fact]
+    public void AnAlignmentMovesAnInstanceOffTheOffsetFromItsWorkPlane()
+    {
+        var onCentre = new FamilyInstanceRecord(Instance, Symbol, Symbol, [1.5, 0.25, 2], Identity, Host, new(1, 0, -1), [1, 0, 0],
+            Shown: true);
+        var model = Built(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 1, -1)), onCentre));
+
+        var placement = Assert.Single(model.Placements);
+        Assert.Equal(1.5, Solved(model, width: 3)[placement.Origin[0]], 1e-9);
+        Assert.Equal(4, Solved(model, width: 8)[placement.Origin[0]], 1e-9);
     }
 
     // An instance that is not shown in any type is no part of the shape: what places it places nothing.
@@ -262,8 +279,7 @@ public class FamilyPlacementTests
         Assert.Equal($"{kind} {tag} of instance 60 measured by 62", held.Detail);
     }
 
-    // Unlike a reference plane through the origin, which is the origin in any type, a face through it is where the shape of the
-    // saved type has it: another type of the family it is of can move it.
+    // A face through the saved origin can move in another type.
     [Fact]
     public void AFaceThroughTheOriginIsHeldToo()
     {
@@ -292,13 +308,12 @@ public class FamilyPlacementTests
             "unrecognized-reference", "reference of 62 to tag 16 of element 60");
     }
 
-    // A plane through the origin is the origin in any type: it holds nothing.
     [Fact]
-    public void APlaneThroughTheOriginHoldsNothing()
+    public void APlaneThroughTheSavedOriginIsHeldAtZero()
     {
         var model = Built(WithInstance(SyntheticFamily.Leaf(), SyntheticFamily.Alignment(62, 0, (3, 0, -1), (Instance, 1, -1))));
 
-        Assert.Empty(model.HeldPlanes);
+        Assert.Equal(0, Assert.Single(Assert.Single(model.HeldPlanes).Offsets).Offset);
     }
 
     [Fact]
