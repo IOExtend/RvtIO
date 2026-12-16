@@ -255,8 +255,9 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal int? FamilyCategoryToRestore { get; set; }
 
-        // A family and its symbol can share a category without either being the other's type.
-        internal bool IsFamilyOwnershipLink(Element other) => SymbolFamilyId == other.Id || other.SymbolFamilyId == Id;
+        // A restored family is a definition, not a type or an occurrence. Ownership is not a type link either.
+        internal bool CanInferTypeFrom(Element other) => !FamilyCategoryToRestore.HasValue && !other.FamilyCategoryToRestore.HasValue
+            && SymbolFamilyId != other.Id && other.SymbolFamilyId != Id;
 
         /// <summary>Family.m_bIsHostBased as stored (wall/ceiling/floor/roof-hosted family templates).</summary>
         [JsonIgnore]

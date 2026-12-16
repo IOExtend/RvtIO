@@ -1868,7 +1868,7 @@ internal static partial class ElementBuilder
         // the type id of the element where that names a type of its category and the guess is of another one, as the later fix of
         // the type parameters (EnrichTypeLevelBips) makes them follow it; otherwise the element has none.
         bool NoType(int id) => state?.StoresNoType((uint)id) == true;
-        bool Ownership(Element e, int id) => byId.TryGetValue(id, out var target) && e.IsFamilyOwnershipLink(target);
+        bool Excluded(Element e, int id) => byId.TryGetValue(id, out var target) && !e.CanInferTypeFrom(target);
         int TypeOfGuess(Element e, int guess)
         {
             if (!NoType(guess)) return guess;
@@ -1884,7 +1884,7 @@ internal static partial class ElementBuilder
         {
             if (e.CategoryId != -2000261 || e.SymbolFamilyId.HasValue || e.References is not { Count: > 0 }) continue;
             int t = e.References[0];
-            if (t <= 0 || TypeParamOf(e) > 0) continue;
+            if (t <= 0 || TypeParamOf(e) > 0 || Excluded(e, t)) continue;
             t = TypeOfGuess(e, t);
             if (t <= 0) continue;
             AddBipIfMissing(e, -1002050, "ELEM_TYPE_PARAM", t);
@@ -1913,7 +1913,7 @@ internal static partial class ElementBuilder
             seenRefs.Clear();
             foreach (var r in e.References)
             {
-                if (r <= 1000 || !seenRefs.Add(r) || Ownership(e, r)) continue;
+                if (r <= 1000 || !seenRefs.Add(r) || Excluded(e, r)) continue;
                 ref var votes = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(refCat, r, out bool exists);
                 if (!exists) votes.Category = c;
                 votes.Total++;
@@ -1930,7 +1930,7 @@ internal static partial class ElementBuilder
             {
                 // No category to disambiguate by - only trust a referenced known type.
                 foreach (var r in e.References!)
-                    if (r > 1000 && r != e.Id && seed.Contains(r) && !Ownership(e, r)) { chosen = r; break; }
+                    if (r > 1000 && r != e.Id && seed.Contains(r) && !Excluded(e, r)) { chosen = r; break; }
             }
             else
             {
@@ -1941,7 +1941,7 @@ internal static partial class ElementBuilder
                     if (r <= 1000 || r == e.Id) continue;
                     // candidate's own category must be compatible (null or same) - excludes
                     // levels/phases.
-                    if (byId.TryGetValue(r, out var re) && (e.IsFamilyOwnershipLink(re) || re.CategoryId.HasValue && re.CategoryId != C)) continue;
+                    if (byId.TryGetValue(r, out var re) && (!e.CanInferTypeFrom(re) || re.CategoryId.HasValue && re.CategoryId != C)) continue;
 
                     refCat.TryGetValue(r, out var votes);
                     int n = votes.Category == C ? votes.Count : otherCategories.GetValueOrDefault((r, C));
@@ -7219,7 +7219,7 @@ internal static partial class ElementBuilder
                 {
                     if (refId == e.Id) continue;
                     if (!elemByIdLookup.TryGetValue(refId, out var refElem)) continue;
-                    if (refElem.CategoryId == e.CategoryId && !e.IsFamilyOwnershipLink(refElem))
+                    if (refElem.CategoryId == e.CategoryId && e.CanInferTypeFrom(refElem))
                     {
                         // Prefer the lowest-ID candidate (types are typically created before
                         // instances)
@@ -7873,8 +7873,9 @@ internal static partial class ElementBuilder
         if (state != null)
             foreach (var family in rvtInfo.Elements)
             {
-                var category = family.FamilyCategoryToRestore ?? (family.CategoryId.HasValue ? null : StoredFamilyCategory(family.Id, state));
-                if (category is not int stored) continue;
+                // Placeholders added after propagation were not in the initial scan.
+                if (!family.CategoryId.HasValue) family.FamilyCategoryToRestore ??= StoredFamilyCategory(family.Id, state);
+                if (family.FamilyCategoryToRestore is not int stored) continue;
                 family.CategoryId = stored;
                 family.Category = BuiltInCategoryNames.Lookup.GetValueOrDefault(stored);
                 SetCategoryParams(family, stored);

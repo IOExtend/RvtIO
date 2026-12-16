@@ -242,6 +242,27 @@ public class FamilySymbolCategoryTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Document_DoesNotInferARestoredFamilyAsAnAnnotationType(bool direct)
+    {
+        var family = new Element { Id = 1600, Name = "Family name", References = direct ? [1500, 1700] : [1500] };
+        var symbol = new Element { Id = 1500, References = [1700, 1600] };
+        var annotation = new Element { Id = 1200, Name = "Annotation name", CategoryId = GenericAnnotation, References = [1600] };
+        var info = Info(family, symbol, annotation, Material(1700, "Material name"));
+        var state = State(symbolFamily: 1600, familyCategory: GenericAnnotation, offset: 1000);
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(GenericAnnotation, family.CategoryId);
+        Assert.True(annotation.TypeId <= 0);
+        Assert.Equal("Annotation name", annotation.Name);
+        var copy = RvtDocument.FromInfo(info).GetElement(1200)!;
+        Assert.True(copy.FamilyTypeId <= 0);
+        Assert.Equal("Annotation name", copy.Name);
+    }
+
+    [Theory]
     [InlineData(1800, 1700)]
     [InlineData(1700, 1800)]
     public void Document_PrefersStoredFamilyCategoryToReferenceOrder(int first, int second)
