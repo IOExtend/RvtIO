@@ -106,7 +106,7 @@ internal static class FamilyModelBuilder
         // ties no group of a coordinate to another, but settles one of them where the other two are settled (see Anchor).
         private sealed record Equation(List<(int Node, double Coefficient)> Terms, long? Parameter, int Sign, double Constant,
             int Source, bool IsWeak, bool IsOffset = false, bool IsAssumed = false, bool IsSlope = false, bool IsMixed = false, bool MustHold = false,
-            (int Tag, int Axis)? Held = null);
+            (int Tag, int Axis)? Held = null, bool WorkPlane = false);
 
         // The ends of arcs that the sketch holds at no angle, of a circle drawn as several arcs.
         private readonly HashSet<(int Line, int End)> _unheldEnds = [];
@@ -220,6 +220,8 @@ internal static class FamilyModelBuilder
         private readonly HashSet<FamilyAngularDimension> _turnAngles = [];
         // The angles that keep a slanted line of a profile at its slope (RelateSlopes).
         private readonly HashSet<FamilyAngularDimension> _slopeAngles = [];
+        // The arcs of paths that a dimension of their own keeps a quarter (MeasuredQuarter).
+        private readonly List<(int Arc, FamilyAngularDimension Angle)> _quarters = [];
         // The slanted lines that hold a slope, and those a dimension along no axis measures as a whole (with that dimension): such a
         // line is a place along the dimension only where it keeps its slope across it.
         private readonly HashSet<int> _heldSlopes = [];
@@ -313,6 +315,7 @@ internal static class FamilyModelBuilder
             PlaceHostFaces(dimensions);
             foreach (var (record, nodes) in dimensions) Relate(record, nodes);
             RelateRadii();
+            RelateQuarterAngles();
             // What no relation holds of an instance stands where the file left it.
             var origins = _instances.Values.Where(instance => instance.Shown).ToDictionary(instance => instance.Id,
                 instance => Enumerable.Range(0, 3).Select(axis => OriginNode(instance, axis)).ToArray());
@@ -808,18 +811,51 @@ internal static class FamilyModelBuilder
             var (starts, stops) = Tangents(arc, curve.Reversed, normal);
             if (!(Math.Abs(arc.Arc!.Center[normal] - sweep.PathOrigin[normal]) <= Tolerance)) throw Unsupported($"curve {arc.Id}");
             var held = HeldEnds(arc);
+            var quarter = held.All(end => end) ? null : MeasuredQuarter(arc);
             int tangents = 0;
             for (int end = 0; end < 2; end++)
             {
                 if (held[end]) continue;
                 int axis = (end == (curve.Reversed ? 1 : 0) ? starts : stops).Axis;
-                bool Leg(int id) => sweep.Path.Any(c => c.LineId == id) && _lines[id].Arc == null && Direction(_lines[id]) == axis;
-                if (!records.Joints.Any(j => j.End is 0 or 1 && j.OtherEnd is 0 or 1
-                        && (j.LineId == arc.Id && j.End == end && Leg(j.OtherLineId) || j.OtherLineId == arc.Id && j.OtherEnd == end && Leg(j.LineId))))
-                    throw Unsupported($"curve {arc.Id}");
-                tangents++;
+                bool OnPath(int id) => sweep.Path.Any(c => c.LineId == id);
+                bool Leg(int id) => OnPath(id) && _lines[id].Arc == null && Direction(_lines[id]) == axis;
+                bool Meets(Func<int, bool> other) => records.Joints.Any(j => j.End is 0 or 1 && j.OtherEnd is 0 or 1
+                    && (j.LineId == arc.Id && j.End == end && other(j.OtherLineId) || j.OtherLineId == arc.Id && j.OtherEnd == end && other(j.LineId)));
+                if (Meets(Leg))
+                {
+                    if (quarter == null) tangents++;
+                }
+                // A dimension that keeps the arc a quarter stands for the angle and the tangent at an end: of a leg that meets
+                // the arc there, or of the end of the path, which no curve meets.
+                else if (quarter == null || Meets(OnPath)) throw Unsupported($"curve {arc.Id}");
+            }
+            if (quarter != null)
+            {
+                _turnAngles.Add(quarter);
+                _quarters.Add((arc.Id, quarter));
             }
             return tangents;
+        }
+
+        /// <summary>The dimension of its own that holds an arc to a quarter: it measures between the two ends and is locked or
+        /// labelled, not a report. Revit 2022 kept such an arc of a path as it is drawn, both ends in their directions, in every
+        /// type, with no angle of the sketch and no tangent constraint at either end, the path ending at one of them.</summary>
+        private FamilyAngularDimension? MeasuredQuarter(FamilySketchLine arc) =>
+            Angles.Where(angle => angle.References.Any(reference => reference.ElementId == arc.Id)).ToList() is [var own]
+            && !own.Driven && own.References.Count == 2 && own.References.Contains(new(arc.Id, 0, 0)) && own.References.Contains(new(arc.Id, 0, 1))
+            && FamilyRules.IsKnownDimensionFlags(false, own.Flags)
+            && (own.SegmentFlags == FamilyRules.LockedSegmentFlag || own.SegmentFlags == FamilyRules.UnlockedSegmentFlag && own.ParameterId != -1)
+            && Math.Abs(own.Value - Math.PI / 2) <= Tolerance ? own : null;
+
+        // A labelled quarter is a quarter in every type, or the type is refused: what else its value would turn is not known.
+        private void RelateQuarterAngles()
+        {
+            foreach (var (arc, angle) in _quarters.Where(quarter => quarter.Angle.ParameterId != -1))
+            {
+                int node = Keyed(("quarterangle", arc), angle.Value, angle.Id);
+                (_nodes[node].Length, _nodes[node].Anchored) = (true, true);
+                _equations.Add(new([(node, 1)], angle.ParameterId, 1, 0, angle.Id, false));
+            }
         }
 
         /// <summary>An arc that is the whole path of a sweep and has an angular dimension of its own that measures between its two
@@ -1436,8 +1472,8 @@ internal static class FamilyModelBuilder
                 if (AxisOf(Turned(plane.Normal)) != axis) throw Unsupported(what);
                 // The stand is a turn or a reflection, so the plane is as far from the point along its turned normal as in the symbol.
                 double distance = Enumerable.Range(0, 3).Sum(i => plane.Normal[i] * plane.Origin[i]);
-                return Math.Abs(distance) <= Tolerance ? OriginNode(instance, axis)
-                    : HeldNode(instance, tag, axis, Turned(plane.Normal)[axis] * distance, what);
+                // A plane through the saved origin can move when the loaded family changes type.
+                return HeldNode(instance, tag, axis, Turned(plane.Normal)[axis] * distance, what);
             }
             // A face of the stored shape or a reference line is where the saved type has it even through the origin. A tag both
             // have does not say which is measured.
@@ -1475,7 +1511,8 @@ internal static class FamilyModelBuilder
         }
 
         /// <summary>The coordinate along <paramref name="axis"/> of the point an instance stands at. An instance on a work plane
-        /// stands as far from what the plane follows as it stood; one on a plane that follows nothing keeps its place.</summary>
+        /// stands as far from what the plane follows as it stood, unless an alignment moves it off; one on a plane that follows
+        /// nothing keeps its place.</summary>
         private int OriginNode(FamilyInstanceRecord instance, int axis)
         {
             int node = Keyed(("origin", instance.Id, axis), instance.Origin[axis], instance.Id);
@@ -1485,7 +1522,9 @@ internal static class FamilyModelBuilder
                 {
                     int followed = Resolve(followedReference, axis, instance.Id);
                     if (double.IsNaN(_nodes[followed].Stored)) _nodes[followed].Stored = instance.Origin[axis];
-                    _equations.Add(new([(node, 1), (followed, -1)], null, 1, instance.Origin[axis] - _nodes[followed].Stored, instance.Id, false));
+                    // An alignment moves an instance off the offset it has from its work plane: the offset yields to it.
+                    _equations.Add(new([(node, 1), (followed, -1)], null, 1, instance.Origin[axis] - _nodes[followed].Stored,
+                        instance.Id, true, WorkPlane: true));
                 }
                 else _nodes[Root(node)].Anchored = true;
             }
@@ -2996,7 +3035,7 @@ internal static class FamilyModelBuilder
             }
             var equations = _equations.Select(e => new FamilyEquation(
                 [.. e.Terms.Select(term => new FamilyTerm(Variable(term.Node), term.Coefficient))],
-                e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, e.MustHold)).ToList();
+                e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, e.MustHold, e.WorkPlane)).ToList();
 
             // An arc of a profile in the plane square to the axis, run from its end when the loop runs it that way. One of any turn
             // runs between the corners of the loop (Quarters 0).

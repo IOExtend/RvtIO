@@ -98,6 +98,7 @@ internal static class FamilyRecordReader
         }
         var (nested, nestedError) = block == 0 && relations?.Instances?.Any(instance => instance.Shown) == true
             ? ReadNested(root, info, ids, ownerId, currentCopies, relations) : (null, null);
+        if (nested != null && types != null) relations = FamilyNested.WithoutIdleTexts(relations!, nested, types);
         return new FamilyData
         {
             Elements = facts, ElementRecordsRead = elementsRead, Types = types, TypesError = typesError, Records = relations,

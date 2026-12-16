@@ -1722,7 +1722,8 @@ internal static class FamilyRelationReader
         /// <summary>The side faces of a sweep by their geometry tags: the history of a face names the curve of the profile and
         /// the curve of the path it is swept along by their tags. A tag of a curve its sketch no longer holds names no face. The faces
         /// at the ends of a path that does not close name neither (keys 1 and 2, the way the caps of an extrusion are named): the
-        /// one at its start (false) and the one at its end (true).</summary>
+        /// one at its start (false) and the one at its end (true). Their second key is -1, or numbers the region of the profile
+        /// the face closes.</summary>
         private (Dictionary<int, FamilySideFace> Sides, Dictionary<int, bool> Ends) SideFaces(Record sweep, Func<long, int?> ofProfile,
             Func<long, int?> ofPath)
         {
@@ -1740,7 +1741,7 @@ internal static class FamilyRelationReader
             foreach (var (tag, keys) in history)
                 if (keys is [3, var across, var along] && ofProfile(across) is int line && ofPath(along) is int run
                         && !sides.TryAdd(tag, new(line, run))
-                    || keys is [1 or 2, -1, -1] && !ends.TryAdd(tag, keys[0] == 2))
+                    || keys is [1 or 2, _, -1] && !ends.TryAdd(tag, keys[0] == 2))
                     throw new Unread($"history of {sweep.Key}");
             return (sides, ends);
         }

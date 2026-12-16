@@ -208,9 +208,9 @@ public class GateValveFlangeTests
         Assert.Null(saved.Refusal);
     }
 
-    // A loaded family of several types is refused with its number of types: which type an instance is of cannot be told from one.
+    // Which type an instance is of is told by the numbers of its symbol, so the model keeps those of every type.
     [SkippableFact]
-    public void ALoadedFamilyOfSeveralTypesIsRefused()
+    public void ALoadedFamilyOfSeveralTypesKeepsTheNumbersOfEach()
     {
         var document = Fresh();
         var nested = document.RawData.Family!.Nested![0];
@@ -223,9 +223,8 @@ public class GateValveFlangeTests
 
         var (shape, refusal) = FamilyNested.Prepare(nested with { Data = two }, document.RawData);
 
-        Assert.Null(shape);
-        Assert.Equal("unsupported-construct", refusal!.Code);
-        Assert.Contains("2 types", refusal.Detail);
+        Assert.Null(refusal);
+        Assert.Equal(2, shape!.Types.Count);
     }
 
     // A box of 1 by 1 by 2 along x, placed with its x axis turned about (-1) or kept (1): it stands from 0 to 2 or from -2 to 0, and

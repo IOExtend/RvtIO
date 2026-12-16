@@ -19,11 +19,12 @@ internal static class FamilySavedState
     /// positions is; or why the stored state is not reproduced.</summary>
     internal static (FamilyModel? Model, Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal) Reproduce(
         FamilyModel model, IReadOnlyDictionary<long, double> values, Func<FamilyExtrusion, FamilyFaceKey, int> material,
-        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored, Func<GeoFace, int>? styled = null)
+        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored, Func<GeoFace, int>? styled = null,
+        List<(int ElementId, FamilyFaceKey Key, GeoFace Face)>? patches = null)
     {
         var (cut, refusal) = FamilySweepBuilder.Cut(model, stored);
         if (cut == null) return (null, null, refusal);
-        var (faces, mismatch, read) = Match(cut, values, material, stored, styled);
+        var (faces, mismatch, read) = Match(cut, values, material, stored, styled, patches);
         return faces == null ? (null, null, mismatch) : (read, faces, null);
     }
 
@@ -32,10 +33,12 @@ internal static class FamilySavedState
     /// <see cref="FamilyExtrusionBuilder.WithCaps"/>); or why the stored state is not reproduced. <paramref name="values"/> are
     /// those of the saved type, and <paramref name="material"/> gives the material of a face in it. A face that a form gives no
     /// material (a parameter that holds none) is drawn with the material its graphics style gives (<paramref name="styled"/>),
-    /// which is then what the stored face must have; without <paramref name="styled"/>, none.</summary>
+    /// which is then what the stored face must have; without <paramref name="styled"/>, none. For nested forms,
+    /// <paramref name="patches"/> collects every match before a shared key is reduced to one face.</summary>
     internal static (Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal, FamilyModel Model) Match(
         FamilyModel model, IReadOnlyDictionary<long, double> values, Func<FamilyExtrusion, FamilyFaceKey, int> material,
-        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored, Func<GeoFace, int>? styled = null)
+        IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored, Func<GeoFace, int>? styled = null,
+        List<(int ElementId, FamilyFaceKey Key, GeoFace Face)>? patches = null)
     {
         (Dictionary<(int, FamilyFaceKey), GeoFace>?, RvtFamilyRefusal?, FamilyModel) Mismatch(string detail) =>
             (null, new("saved-state-mismatch", detail), model);
@@ -82,6 +85,7 @@ internal static class FamilySavedState
                 if (found < 0) return Mismatch($"element {extrusion.ElementId}");
                 // A curved side keeps one style. A type can also clear a material set by the saved type.
                 var side = (extrusion.ElementId, key);
+                patches?.Add((extrusion.ElementId, key, left[found]));
                 if (!matched.TryAdd(side, left[found]) && styled != null
                     && (face.RenderStyleId is null or <= 0 || extrusion.MaterialParameterId != null)
                     && styled(matched[side]) != styled(left[found]))
@@ -102,7 +106,13 @@ internal static class FamilySavedState
                 else if (faces.Any(face => face.RenderStyleId is > 0 && face.RenderStyleId != styled?.Invoke(face)))
                     return Mismatch($"element {revolution.ElementId}");
             }
-            if (FamilyRevolutionBuilder.Match(revolution, positions, faces, finish, styled: styled) is not { } surfaces)
+            bool Collect(FamilyFaceKey key, GeoFace face, bool flat)
+            {
+                patches!.Add((revolution.ElementId, key, face));
+                return true;
+            }
+            if (FamilyRevolutionBuilder.Match(revolution, positions, faces, finish, styled: styled,
+                    patch: patches == null ? null : Collect) is not { } surfaces)
                 return Mismatch($"element {revolution.ElementId}");
             foreach (var (key, face) in surfaces) matched.Add((revolution.ElementId, key), face);
         }
@@ -118,6 +128,8 @@ internal static class FamilySavedState
                 || FamilySweepBuilder.Match(sweep, positions, faces, finish) is not { } style)
                 return Mismatch($"element {sweep.ElementId}");
             matched.Add((sweep.ElementId, FamilySweepBuilder.SideKey), style);
+            if (patches != null)
+                foreach (var face in faces) patches.Add((sweep.ElementId, FamilySweepBuilder.SideKey, face));
         }
         // Nothing of a form no type draws, nor of a void, is looked at but its shape: the styles of its faces are not compared,
         // and the file stores a void inside out.
