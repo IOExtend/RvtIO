@@ -7030,7 +7030,8 @@ internal static partial class ElementBuilder
             // A stored category, not a guess: report it as ELEM_CATEGORY_PARAM too.
             else if (familyCategorized.Contains(type.Id))
             {
-                SetCategoryParams(e, inherited);
+                // the parameters of a family follow its header, see SetFamilyCategoryParams
+                if (!e.IsFamilyDefinition) SetCategoryParams(e, inherited);
                 familyCategorized.Add(e.Id);
             }
         }
@@ -8132,11 +8133,9 @@ internal static partial class ElementBuilder
             {
                 int? own = StoredFamilyCategory(e.Id, state);
                 if (!e.CategoryId.HasValue && own.HasValue) e.FamilyCategoryToRestore ??= own;
-                // a family restored like this reports both category parameters, empty where it had neither
-                if (e.FamilyCategoryToRestore.HasValue) SetCategoryParams(e, header ?? -1);
                 ReplaceCategory(e, own, family: true);
-                // unlike that of its symbols, the category parameter of a family itself is its header category in Revit
-                SetCategoryValue(e, header);
+                // a family restored like this reports both category parameters, empty where it had neither
+                SetFamilyCategoryParams(e, e.NativeHeaderCategoryId, addEmpty: e.FamilyCategoryToRestore.HasValue);
             }
             else if (fromFamily.Contains(e.Id) && CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) == null)
                 ReplaceCategory(e, header
@@ -8164,13 +8163,36 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>Gives an element another category, or none, in its ELEM_CATEGORY_PARAM and _MT too where it has them, and
-    /// notes what it had before for <see cref="RvtDocument"/>.</summary>
+    /// notes what it had before for <see cref="RvtDocument"/>. The parameters of a family are left to
+    /// <see cref="SetFamilyCategoryParams"/>: they do not follow its category.</summary>
     private static void ReplaceCategory(Element e, int? category, bool family = false)
     {
         e.Replaced ??= new Element.ReplacedCategory(e.CategoryId, e.Category, family);
         e.CategoryId = category;
         e.Category = category is int id && BuiltInCategoryNames.Lookup.TryGetValue(id, out var name) ? name : null;
-        SetCategoryValue(e, category);
+        if (!family) SetCategoryValue(e, category);
+    }
+
+    /// <summary>
+    /// Sets ELEM_CATEGORY_PARAM and _MT of a family. Unlike those of its symbols they hold the category of its header in
+    /// Revit, -1 (empty) for a header that states none, not the category the family stores. A decoded header gives both,
+    /// added where missing; <paramref name="header"/> null, a header that was not read, keeps the values decoded from the
+    /// family itself and adds both, empty, only where <paramref name="addEmpty"/>.
+    /// </summary>
+    private static void SetFamilyCategoryParams(Element e, int? header, bool addEmpty)
+    {
+        foreach (var (id, name) in new[] { (-1140362, "ELEM_CATEGORY_PARAM"), (-1140363, "ELEM_CATEGORY_PARAM_MT") })
+        {
+            var p = e.ParameterById(id);
+            if (p == null)
+            {
+                if (header == null && !addEmpty) continue;
+                e.Parameters.Add(p = BipHelpers.MakeBipParam(id, name, StorageType.ElementId, header ?? -1));
+            }
+            else if (header is int stated) { p.Value = stated; p.StorageType = StorageType.ElementId; }
+            // an element id of -1 is no value
+            if (p.Value is -1) p.HasNoRevitValue = true;
+        }
     }
 
     /// <summary>Sets ELEM_CATEGORY_PARAM and _MT, where an element has them; without a category they report -1.</summary>
@@ -8212,7 +8234,7 @@ internal static partial class ElementBuilder
                     || type.CategoryId is not int category || category == -1) continue;
                 e.CategoryId = category;
                 e.Category = type.Category;
-                SetCategoryParams(e, category);
+                if (!e.IsFamilyDefinition) SetCategoryParams(e, category);
                 // by now a type whose class states its category has that one, not a guess
                 if (state != null && CategoryOfClass(type.Id, type.NativeHeaderCategoryId, state) == null)
                     NoteFamilySource(fromFamily, e, type.Id, state);

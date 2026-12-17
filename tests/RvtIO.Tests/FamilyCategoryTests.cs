@@ -242,6 +242,163 @@ public class FamilyCategoryTests
     }
 
     [Theory]
+    // the category of the header the own-schema reader gave the family, and one guessed from the sheet
+    [InlineData(2301, false)]
+    [InlineData(Sheets, true)]
+    public void PostProcess_GivesAFamilyWhoseHeaderIsReadBothCategoryParametersWhateverItHadBefore(int before, bool guessed)
+    {
+        var family = new Element
+        {
+            Id = FamilyId, TypeId = -1, CategoryId = before, Category = guessed ? "OST_Sheets" : null,
+            References = [SheetId], NativeHeaderCategoryId = 2301,
+        };
+
+        ElementBuilder.PostProcess(Info(family, Sheet()), State());
+
+        Assert.Equal(TitleBlocks, family.CategoryId);
+        foreach (int id in new[] { -1140362, -1140363 })
+        {
+            Assert.Equal(2301, family.ParameterById(id)?.Value);
+            Assert.False(family.ParameterById(id)?.HasNoRevitValue ?? true);
+        }
+    }
+
+    [Fact]
+    public void PostProcess_GivesAFamilyThatHadOnlyOneCategoryParameterTheHeaderCategoryInBoth()
+    {
+        var family = new Element
+        {
+            Id = FamilyId, TypeId = -1, CategoryId = Sheets, Category = "OST_Sheets", References = [SheetId],
+            NativeHeaderCategoryId = 2301, Parameters = [CategoryParameter(-1140362, Sheets)],
+        };
+
+        ElementBuilder.PostProcess(Info(family, Sheet()), State());
+
+        foreach (int id in new[] { -1140362, -1140363 })
+            Assert.Equal(2301, family.ParameterById(id)?.Value);
+        Assert.Single(family.Parameters, parameter => parameter.Id == -1140362);
+    }
+
+    [Theory]
+    // a header that states no category, with a family that stores one and with one that stores none
+    [InlineData(TitleBlocks, false)]
+    [InlineData(-1, false)]
+    [InlineData(TitleBlocks, true)]
+    [InlineData(-1, true)]
+    public void PostProcess_GivesAFamilyWhoseHeaderStatesNoCategoryBothCategoryParametersEmpty(int stored, bool categorized)
+    {
+        // a sheet guess comes first in the references of the family
+        var family = new Element
+        {
+            Id = FamilyId, TypeId = -1, References = [SheetId], NativeHeaderCategoryId = -1,
+            CategoryId = categorized ? Sheets : null, Category = categorized ? "OST_Sheets" : null,
+        };
+        var state = new ParsingState();
+        state.NativeParams[FamilyId] = Record(("1773:m_categoryId", stored));
+        var info = Info(family, Sheet());
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(stored == -1 ? (int?)null : TitleBlocks, family.CategoryId);
+        foreach (int id in new[] { -1140362, -1140363 })
+        {
+            Assert.Equal(-1, family.ParameterById(id)?.Value);
+            Assert.True(family.ParameterById(id)?.HasNoRevitValue);
+        }
+        var read = RvtDocument.FromInfo(info).GetElement(FamilyId)!;
+        Assert.Equal(-1, read.LookupParameter("ELEM_CATEGORY_PARAM")?.Value);
+        Assert.True(read.LookupParameter("ELEM_CATEGORY_PARAM")?.HasNoRevitValue);
+    }
+
+    [Theory]
+    // the stored category of the family, and none; before the passes the family had none, or the guess from the sheet
+    [InlineData(TitleBlocks, false)]
+    [InlineData(TitleBlocks, true)]
+    [InlineData(-1, false)]
+    [InlineData(-1, true)]
+    public void PostProcess_KeepsTheCategoryParametersDecodedFromAFamilyWhoseHeaderIsUnread(int stored, bool categorized)
+    {
+        var family = new Element
+        {
+            Id = FamilyId, TypeId = -1, References = [SheetId],
+            CategoryId = categorized ? Sheets : null, Category = categorized ? "OST_Sheets" : null,
+            Parameters = [CategoryParameter(-1140362, 2301), CategoryParameter(-1140363, 2301)],
+        };
+        var state = new ParsingState();
+        state.NativeParams[FamilyId] = Record(("1773:m_categoryId", stored));
+        var info = Info(family, Sheet());
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(stored == -1 ? (int?)null : TitleBlocks, family.CategoryId);
+        foreach (int id in new[] { -1140362, -1140363 })
+        {
+            Assert.Equal(2301, family.ParameterById(id)?.Value);
+            Assert.False(family.ParameterById(id)?.HasNoRevitValue ?? true);
+        }
+        var read = RvtDocument.FromInfo(info).GetElement(FamilyId)!;
+        Assert.Equal(2301, read.LookupParameter("ELEM_CATEGORY_PARAM")?.Value);
+        Assert.False(read.LookupParameter("ELEM_CATEGORY_PARAM")?.HasNoRevitValue ?? true);
+    }
+
+    [Fact]
+    public void PostProcess_LetsAHeaderThatStatesNoCategoryOverrideTheCategoryParametersDecodedFromAFamily()
+    {
+        var family = new Element
+        {
+            Id = FamilyId, TypeId = -1, References = [SheetId], NativeHeaderCategoryId = -1,
+            Parameters = [CategoryParameter(-1140362, 2301), CategoryParameter(-1140363, 2301)],
+        };
+
+        ElementBuilder.PostProcess(Info(family, Sheet()), State());
+
+        foreach (int id in new[] { -1140362, -1140363 })
+        {
+            Assert.Equal(-1, family.ParameterById(id)?.Value);
+            Assert.True(family.ParameterById(id)?.HasNoRevitValue);
+        }
+    }
+
+    [Fact]
+    public void PostProcess_KeepsTheCategoryParametersOfAFamilyWhoseTypeLinkLaterGetsACategory()
+    {
+        // the family is typed to a plane, which gets the category of its class only after the passes that guess from links
+        var family = new Element
+        {
+            Id = FamilyId, TypeId = 100, Parameters = [CategoryParameter(-1140362, 2301), CategoryParameter(-1140363, 2301)],
+        };
+        var plane = new Element { Id = 100, TypeId = -1 };
+        var state = State();
+        state.ElemClassIdx[100] = RefPlaneClass;
+
+        ElementBuilder.PostProcess(Info(family, plane), state);
+
+        Assert.Equal(TitleBlocks, family.CategoryId);
+        foreach (int id in new[] { -1140362, -1140363 })
+            Assert.Equal(2301, family.ParameterById(id)?.Value);
+    }
+
+    [Fact]
+    public void PostProcess_KeepsTheCategoryParametersOfAFamilyTypedToASymbolOfAnotherFamily()
+    {
+        var family = new Element
+        {
+            Id = FamilyId, TypeId = SymbolId, Parameters = [CategoryParameter(-1140362, 2301), CategoryParameter(-1140363, 2301)],
+        };
+        var symbol = new Element { Id = SymbolId, TypeId = -1 };
+        var state = State();
+        state.NativeParams[SymbolId] = Record(("1829:m_familyId", 601));
+        state.NativeParams[601] = Record(("1773:m_categoryId", GenericAnnotation));
+
+        ElementBuilder.PostProcess(Info(family, symbol), state);
+
+        Assert.Equal(GenericAnnotation, symbol.CategoryId);
+        Assert.Equal(TitleBlocks, family.CategoryId);
+        foreach (int id in new[] { -1140362, -1140363 })
+            Assert.Equal(2301, family.ParameterById(id)?.Value);
+    }
+
+    [Theory]
     [InlineData("m_masterSymbolId")]
     [InlineData("1794:m_masterSymbolId")]
     public void PostProcess_GivesANestedInstanceTheCategoryOfItsMasterSymbolsFamilyWhenItsDisplaySymbolIsUnread(string masterKey)
