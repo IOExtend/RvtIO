@@ -165,6 +165,14 @@ API between minor releases.
   ("Level 1 - Plan") is found through the level its view range cuts, so the plan of a level with nothing to print is no
   longer drawn with the content of another level. A curtain wall is still drawn by its panels alone when its panels
   stand off its location line and when its grid stops short of the walls it runs into.
+- A built-in integer or element id (the type, the family and type, a wall's structural usage or key reference) stored for
+  one element is no longer given to the elements whose records refer to it. A record that names another element does not say
+  that its value is inherited, and the values taken that way mostly came from elements of other categories: a pipe or a
+  duct was given the type of a fitting or a piece of equipment, a wall the type of a door in it, and the names and
+  families worked out from those types were wrong. An element now has only the integers read from its own data, and a
+  value of its own that a borrowed one had hidden shows again, as the structural usage of a wall and the load-bearing
+  property that follows from it. Where the file stores no type for an element, its name and family stay unresolved instead
+  of being those of another element.
 
 ## [0.9.0] - 2026-12-15
 

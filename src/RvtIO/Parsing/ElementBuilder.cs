@@ -10108,23 +10108,9 @@ internal static partial class ElementBuilder
                 }
                 else
                 {
-                    if (param.Value == null && rec.References.Count > 0
-                        && (param.StorageType == StorageType.Integer || param.StorageType == StorageType.ElementId))
-                    {
-                        foreach (var refId in rec.References)
-                        {
-                            if (refId == elemId) continue;
-                            if (state.ElemBipInts.TryGetValue(refId, out var refBipInts)
-                                && refBipInts.TryGetValue(b.BipId, out int refIv))
-                            {
-                                param.Value = refIv;
-                                resolvedStored = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (param.Value == null)
-                        param.Value = b.Value is int value ? Parameter.BoxParsedValue(value) : null;
+                    // A record names another element it refers to without saying the value is inherited, so what that element
+                    // stores is not this element's own: only the body's value is taken.
+                    param.Value = b.Value is int value ? Parameter.BoxParsedValue(value) : null;
                 }
                 if (!resolvedStored
                     && (param.Value == null
