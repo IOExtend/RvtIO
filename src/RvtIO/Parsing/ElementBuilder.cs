@@ -8131,6 +8131,8 @@ internal static partial class ElementBuilder
             e.IsFamilyDefinition |= StoresFamilyCategory(e.Id, state);
             if (StoresFamilyCategory(e.Id, state))
             {
+                // a record outside the element table was built without its header, which the reader decoded all the same
+                if (e.IsDiscovered) e.NativeHeaderCategoryId ??= state.HeaderCategories.GetValueOrDefault((uint)e.Id);
                 int? own = StoredFamilyCategory(e.Id, state);
                 if (!e.CategoryId.HasValue && own.HasValue) e.FamilyCategoryToRestore ??= own;
                 ReplaceCategory(e, own, family: true);

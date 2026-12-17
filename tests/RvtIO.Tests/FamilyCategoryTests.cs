@@ -341,6 +341,34 @@ public class FamilyCategoryTests
         Assert.False(read.LookupParameter("ELEM_CATEGORY_PARAM")?.HasNoRevitValue ?? true);
     }
 
+    [Theory]
+    // a header with a category, and one that states none
+    [InlineData(2301)]
+    [InlineData(-1)]
+    public void PostProcess_TakesTheHeaderOfAFamilyReadOutsideTheElementTable(int header)
+    {
+        // the record was found outside the element table, so the element was built without its header
+        var family = new Element
+        {
+            Id = FamilyId, TypeId = -1, References = [SheetId], IsDiscovered = true,
+            Parameters = [CategoryParameter(-1140362, 2499), CategoryParameter(-1140363, 2499)],
+        };
+        var state = State();
+        state.HeaderCategories[FamilyId] = header;
+        var info = Info(family, Sheet());
+
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(TitleBlocks, family.CategoryId);
+        foreach (int id in new[] { -1140362, -1140363 })
+        {
+            Assert.Equal(header, family.ParameterById(id)?.Value);
+            Assert.Equal(header == -1, family.ParameterById(id)?.HasNoRevitValue);
+        }
+        var read = RvtDocument.FromInfo(info).GetElement(FamilyId)!;
+        Assert.Equal(header, read.LookupParameter("ELEM_CATEGORY_PARAM")?.Value);
+    }
+
     [Fact]
     public void PostProcess_LetsAHeaderThatStatesNoCategoryOverrideTheCategoryParametersDecodedFromAFamily()
     {
