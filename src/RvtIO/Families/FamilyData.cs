@@ -29,6 +29,10 @@ internal sealed class FamilyData
     /// <summary>Why <see cref="Nested"/> is null for a family with a shown instance.</summary>
     internal string? NestedError { get; init; }
 
+    /// <summary>The families of instances that no type shows and that a dimension or an alignment names, with their documents;
+    /// those that cannot be read are left out. Only what they hold at their origin is taken from them.</summary>
+    internal IReadOnlyList<NestedFamilyData>? Unshown { get; init; }
+
     /// <summary>The form that stands for the face a family placed on one is hosted by; no instance of the family holds it.
     /// Null for another family, or when the record does not name it.</summary>
     internal int? HostStandIn { get; init; }
@@ -102,6 +106,12 @@ internal sealed record FamilyPreparation(FamilyModel? Model,
     /// loaded family places a held plane (<see cref="FamilyHeldPlaces"/>). Empty for a model with none. A type is given them in
     /// addition to its own numbers (<c>ElementMeshes.ValuesIn</c>).</summary>
     public IReadOnlyList<IReadOnlyDictionary<long, double>> ComputedValues { get; init; } = [];
+
+    /// <summary>For a model that computes the types: the family as the file stores it, for the types shaped as saved
+    /// (<c>ElementMeshes.ShapedAsSaved</c>) that the model does not compute; made at first use, and null where the file does not
+    /// hold the shape whole or what is shown or takes a material is not known to do so. Null for a family that is only taken as
+    /// saved.</summary>
+    public Lazy<FamilyPreparation?>? StoredShape { get; init; }
 
     /// <summary>The plane held as saved (<see cref="FamilyHeldPlane"/>) that the values of a type move, as the refusal of the
     /// type; null when they move none.</summary>

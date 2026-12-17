@@ -251,6 +251,19 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal int? SymbolFamilyId { get; set; }
 
+        // FamilyBase category to restore after propagation when the element had no category of its own.
+        [JsonIgnore]
+        internal int? FamilyCategoryToRestore { get; set; }
+
+        // The file stores the category of a family for this element: it is a family definition, whatever category it has.
+        [JsonIgnore]
+        internal bool IsFamilyDefinition { get; set; }
+
+        // A family is a definition, not a type or an occurrence, with its category restored or stored. Ownership is not a type
+        // link either.
+        internal bool CanInferTypeFrom(Element other) => !IsFamilyDefinition && !other.IsFamilyDefinition
+            && SymbolFamilyId != other.Id && other.SymbolFamilyId != Id;
+
         /// <summary>Family.m_bIsHostBased as stored (wall/ceiling/floor/roof-hosted family templates).</summary>
         [JsonIgnore]
         internal bool? FamilyIsHostBased { get; set; }
@@ -1184,6 +1197,10 @@ namespace RvtIO.Model
         /// <summary>The id of the graphic style or the category element that the guess of <see cref="TypeId"/> named (0: none did),
         /// which leaves the element without a type id.</summary>
         internal int TypeIdOnNoType { get; set; }
+
+        /// <summary>The reader took back the Materials category a reference or a type link had given this element. The type guess
+        /// of <see cref="RvtDocument"/> still compares it as one, so that only the category changes, no type and no name.</summary>
+        internal bool MaterialsCategoryWithdrawn { get; set; }
 
         /// <summary>Closed-shell quantities of the solids at the Coarse, Medium and Fine detail levels (index 0, 1, 2); null at a level whose
         /// solids are not all closed shells of plane faces. See <c>ElementBuilder.ApplyInstanceQuantities</c>.</summary>

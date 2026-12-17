@@ -98,12 +98,50 @@ internal static class FamilyRecordReader
         }
         var (nested, nestedError) = block == 0 && relations?.Instances?.Any(instance => instance.Shown) == true
             ? ReadNested(root, info, ids, ownerId, currentCopies, relations) : (null, null);
-        if (nested != null && types != null) relations = FamilyNested.WithoutIdleTexts(relations!, nested, types);
+        var unshown = block == 0 && relations?.Instances != null
+            ? ReadUnshown(root, info, ids, ownerId, currentCopies, relations, nested) : null;
+        if (types != null && (nested != null || unshown != null))
+            relations = FamilyNested.WithoutIdleTexts(relations!, nested, types, unshown);
         return new FamilyData
         {
             Elements = facts, ElementRecordsRead = elementsRead, Types = types, TypesError = typesError, Records = relations,
-            Nested = nested, NestedError = nestedError, HostStandIn = standIn,
+            Nested = nested, NestedError = nestedError, Unshown = unshown, HostStandIn = standIn,
         };
+    }
+
+    internal static SortedSet<long> UnshownFamilies(FamilyRecords relations)
+    {
+        var instances = relations.Instances ?? [];
+        // Sketch planes and instance origins can follow a nested plane without a dimension naming it.
+        var hosts = relations.Extrusions.Select(form => form.PlaneHost)
+            .Concat((relations.Revolutions ?? []).Select(form => form.PlaneHost))
+            .Concat((relations.Sweeps ?? []).Select(form => form.PathHost))
+            .Concat(instances.Where(instance => instance.HostId > 0).Select(instance => instance.Host));
+        var measured = relations.Dimensions.SelectMany(dimension => dimension.References)
+            .Concat(hosts.OfType<FamilyReference>()).Select(reference => reference.ElementId).ToHashSet();
+        var symbols = (relations.Symbols ?? []).ToDictionary(symbol => symbol.Id);
+        return new SortedSet<long>(instances
+            .Where(instance => !instance.Shown && measured.Contains(instance.Id) && symbols.ContainsKey(instance.SymbolId))
+            .Select(instance => symbols[instance.SymbolId].FamilyId));
+    }
+
+    /// <summary>Readable documents of unshown instances referenced by dimensions or work planes, or null if none.</summary>
+    private static IReadOnlyList<NestedFamilyData>? ReadUnshown(RootStorage root, RevitFileInfo info, ElementIdMap? ids,
+        long ownerId, IReadOnlyDictionary<ulong, int>? currentCopies, FamilyRecords relations,
+        IReadOnlyList<NestedFamilyData>? shown)
+    {
+        var wanted = UnshownFamilies(relations);
+        wanted.ExceptWith(shown?.Select(data => data.Link.HostFamilyId) ?? []);
+        if (wanted.Count == 0 || NestedFamilies.Read(root, currentCopies, ownerId) is not ({ } loaded, null)) return null;
+        var documents = new List<NestedFamilyData>();
+        foreach (var link in wanted.Select(family => loaded.Where(item => item.HostFamilyId == family).ToList())
+                     .Where(links => links.Count == 1).Select(links => links[0]))
+        {
+            var data = Read(root, info, ids, link.OwnerId, currentCopies, link.Block);
+            var (formulas, _) = FamilyFormulas.Read(root, link.OwnerId, ids, currentCopies, link.Block);
+            if (formulas != null) documents.Add(new(link, data, formulas));
+        }
+        return documents;
     }
 
     /// <summary>The shown instances without geometry whose loaded families draw nothing in any type.</summary>

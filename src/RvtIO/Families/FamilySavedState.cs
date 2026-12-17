@@ -169,8 +169,9 @@ internal static class FamilySavedState
     /// <summary>Whether the shape computed for a combination with voids is the one the file stores. Revit may cut the curved faces
     /// of it into facets of its own, so what is compared is the flat faces: the plane of each one the file stores is a plane of the
     /// shape, the two leave the same holes open in it, and they cover one area in it unless a curved face of the file comes to that
-    /// plane; where the file stores no curved face, the two cover one area in all.</summary>
-    internal static bool SameCut(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored)
+    /// plane; where the file stores no curved face, the two cover one area in all. With <paramref name="materialOf"/> the two must also
+    /// have the same materials: in each plane of a flat face of the file, and in all.</summary>
+    internal static bool SameCut(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored, Func<GeoFace, int>? materialOf = null)
     {
         static double[] Across(List<double[]> ring)
         {
@@ -208,6 +209,7 @@ internal static class FamilySavedState
             var theirs = left.Where(InPlane).ToList();
             var ours = built.Where(InPlane).ToList();
             if (ours.Count == 0) return false;
+            if (materialOf != null && !theirs.Select(materialOf).ToHashSet().SetEquals(ours.Select(materialOf))) return false;
             // The middle of a hole that its own faces leave open is open in the other too: a cut one of the two has and the other
             // has not shows here, however finely its walls are cut.
             int axis = Math.Abs(across[0]) >= Math.Max(Math.Abs(across[1]), Math.Abs(across[2])) ? 0
@@ -223,10 +225,17 @@ internal static class FamilySavedState
             });
             if (!OpenInBoth(theirs, ours) || !OpenInBoth(ours, theirs)) return false;
             // A curved face that comes to the plane bounds faces in it, which then have the facets of whoever cut them.
-            if (!curved.Exists(face => face.OuterVertices!.Count(Lies) >= 2) && Math.Abs(Covered(ours) - Covered(theirs)) > Slack(theirs))
+            bool facets = curved.Exists(face => face.OuterVertices!.Count(Lies) >= 2);
+            if (!facets && Math.Abs(Covered(ours) - Covered(theirs)) > Slack(theirs)) return false;
+            // Each material covers the same extent of the plane: a material that is in both is not enough where it is not in the same
+            // places, and no facets of a curved face blur that where none comes to the plane.
+            if (materialOf != null && !facets && theirs.Select(materialOf).Concat(ours.Select(materialOf)).Distinct().Any(material =>
+                    Math.Abs(Covered(ours.Where(face => materialOf(face) == material)) - Covered(theirs.Where(face => materialOf(face) == material)))
+                        > Slack(theirs)))
                 return false;
             left.RemoveAll(InPlane);
         }
+        if (materialOf != null && !stored.Select(materialOf).ToHashSet().SetEquals(built.Select(materialOf))) return false;
         return curved.Count > 0 || Math.Abs(Covered(built) - Covered(stored)) <= Slack(stored);
     }
 

@@ -2640,12 +2640,12 @@ internal static class FamilyModelBuilder
                     continue;
                 }
                 // The shape of a combination is that of its members: nothing else of it is read, but a material or a visibility
-                // that every member takes too, which is the same whichever of the two it is taken from. A void shows no material:
-                // the faces it cuts are of the solid they cut.
-                bool material = (BuiltInParameter)association.ElementPropertyId == BuiltInParameter.MATERIAL_ID_PARAM;
+                // that every solid member takes too, which is the same whichever of the two it is taken from. A void shows
+                // nothing: the faces it cuts are of the solid they cut.
                 if (_combinations.TryGetValue(association.ElementId, out var combination)
-                    && !((material || (BuiltInParameter)association.ElementPropertyId == BuiltInParameter.IS_VISIBLE_PARAM)
-                        && combination.Members.Except(material ? combination.Voids ?? [] : []).All(member =>
+                    && !((BuiltInParameter)association.ElementPropertyId
+                            is BuiltInParameter.MATERIAL_ID_PARAM or BuiltInParameter.IS_VISIBLE_PARAM
+                        && combination.Members.Except(combination.Voids ?? []).All(member =>
                             records.Associations.Contains(association with { ElementId = member }))))
                     throw Unrecognized($"association {association.ElementPropertyId} of element {association.ElementId}");
                 bool onExtrusion = _extrusions.ContainsKey(association.ElementId);

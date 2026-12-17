@@ -8,6 +8,12 @@ API between minor releases.
 
 ### Added
 
+- The types of a family that shows and hides a solid form cut by a void (a combination with a visibility parameter) can now
+  be computed: the void shows nothing of its own, so the parameter need not be on it. Before, such types were refused
+  (`unrecognized-reference`), but for those that keep the saved shape, which were drawn from the faces the file stores and
+  are now computed too. The types of such families were compared with types exported from Revit 2022 and agree to 0.01 mm.
+  A type shaped as the saved one that the relations cannot solve (a cut whose void the sketch does not hold, shown by the type
+  only) takes the faces the file stores, in a page as in C#.
 - The types of a family with a sweep that bends through a quarter arc held by its own angular dimension, not by angles or
   tangent constraints at its ends, can now be computed: a locked or labelled dimension of 90° between the two ends keeps the arc
   a quarter, and a type that gives a labelled one another angle is refused. The profile may be drawn across an arc between two
@@ -64,6 +70,13 @@ API between minor releases.
 
 - Downgrade workers can process records from the next partition block while the writer finishes the previous one.
   Block headers, records and end markers are still written in their original order.
+- A dimension or alignment to a reference plane of an instance of a loaded family that goes through the point the instance
+  stands at no longer takes the plane to stay there: the loaded family can move it, as its width does a right plane. The
+  plane holds nothing only where it is one that stays (pinned, a level, or a centre or origin plane) that no relation of the
+  loaded family moves, where a pin or a level always stays and so does what locked relations that no parameter gives tie to
+  one, and every type a parameter may give the instance, and both symbols of the instance, are of the same family, also for
+  an instance that is not computed or that no type shows. Where it is not known to stay, it is calculated for each type from
+  the loaded family, or held as saved, so that a type that changes the instance is refused (`unsupported-construct`).
 - The shipped schema classes are looked up by their class ID in an array instead of a hash table, and the field chain of
   a class is kept in the same array. An ID below zero or beyond the array is still answered from the table, so what is
   read is unchanged.
@@ -120,6 +133,10 @@ API between minor releases.
   or a parameter of it stores geometry of its own: none of those is part of the shape. A nested family that holds nothing
   but such elements is now known to draw nothing, so its instances are left out instead of being reported as
   `missing-geometry`.
+- Only a material reports the category `OST_Materials` now. Families, styles, fonts, parameter definitions and other
+  elements that refer to a material were given it: a family now reports the category the file stores for it, the others
+  none (`CategoryId` is null, `ELEM_CATEGORY_PARAM` is -1). A family symbol whose own record states no category takes
+  the category of its family, and so do the elements typed to it.
 
 ## [0.9.0] - 2026-12-15
 
