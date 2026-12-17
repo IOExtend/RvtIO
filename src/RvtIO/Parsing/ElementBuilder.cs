@@ -1750,6 +1750,10 @@ internal static partial class ElementBuilder
                         elem.Parameters.Add(BipHelpers.MakeBipParam(-1140363, "ELEM_CATEGORY_PARAM_MT", StorageType.ElementId, resolvedHeader));
                 }
             }
+            // No name table or string scan reaches this layout: a duct or piping system type has the name its own record
+            // stores, which the IFC export gives as the object type of its systems
+            if (state.IsSystemType(elemId) && StoredRecordName(elemId, state) is { } systemTypeName)
+                elem.Name = systemTypeName;
             return elem;
         }
 
