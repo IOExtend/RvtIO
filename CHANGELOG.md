@@ -133,8 +133,9 @@ API between minor releases.
   `missing-geometry`.
 - A type or a font element that had no name but a string found near its id now takes the name its own record stores.
   Many of them, mostly records of loaded family documents outside the element table, carried the name of another element,
-  such as that of a wall type on a dimension style. A sketch or a sketch plane outside the element table takes no such
-  string. IFC object types made from such a type name change with it.
+  such as that of a wall type on a dimension style. Nor does a record that stores a name take that of the element which
+  a link read as its type leads to: view types, arrowhead styles and fonts often did. A sketch or a sketch plane outside
+  the element table takes no such string. IFC object types made from such a type name change with it.
 - Only a material reports the category `OST_Materials` now. Families, styles, fonts, parameter definitions and other
   elements that refer to a material were given it: a family now reports the category the file stores for it, the others
   none (`CategoryId` is null, `ELEM_CATEGORY_PARAM` is -1). A family symbol whose own record states no category takes

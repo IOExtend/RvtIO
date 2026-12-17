@@ -7276,6 +7276,7 @@ internal static partial class ElementBuilder
         {
             if (!string.IsNullOrEmpty(e.Name))
                 idToName[e.Id] = e.Name;
+            e.StoresOwnName = state != null && StoredRecordName((uint)e.Id, state) != null;
         }
 
         // Type name propagation: instances get their Name from their type element
@@ -7284,6 +7285,7 @@ internal static partial class ElementBuilder
             // Materials are document definitions, not family instances. Their TypeId is an internal
             // material/asset link and must not replace the authored name.
             if (e.CategoryId is -2000700 or -2000220) continue;
+            if (e.StoresOwnName) continue;
             if (state?.StoresNoType((uint)e.Id) == true) continue; // it has no type
             if (e.TypeId > 0 && idToName.TryGetValue(e.TypeId, out var typeName))
             {
@@ -7528,7 +7530,7 @@ internal static partial class ElementBuilder
         foreach (var e in rvtInfo.Elements)
         {
             if (e.CategoryId == -2000220 || state.StoresNoType((uint)e.Id)) continue;
-            if (state.ElementNameTable.ContainsKey((uint)e.Id)) continue; // has own name
+            if (e.StoresOwnName || state.ElementNameTable.ContainsKey((uint)e.Id)) continue; // has own name
             var tp = e.ParameterById(-1002050);
             if (tp?.Value is int tid && tid > 0 && tid != e.Id
                 && state.ElementNameTable.TryGetValue((uint)tid, out var typeName))

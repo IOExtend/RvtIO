@@ -1,4 +1,6 @@
+using RvtIO.BuiltIns;
 using RvtIO.Internal;
+using RvtIO.Model;
 using RvtIO.Parsing;
 using Xunit;
 
@@ -66,6 +68,35 @@ public class RecordNameTests
         Assert.Equal("Nearby", ElementBuilder.ResolveElementName(32, state));
         Assert.Equal("Nearby", ElementBuilder.ResolveElementName(33, state));
     }
+
+    [Fact]
+    public void ARecordThatStoresItsName_TakesNoneOverItsTypeLink()
+    {
+        var type = new Element { Id = 11, TypeId = -1, Name = "Type name" };
+        var linkedByTypeId = new Element { Id = 30, TypeId = 11, Name = "Stored" };
+        var linkedByTypeParameter = new Element { Id = 31, TypeId = -1, Name = "Stored", Parameters = [TypeParameter(11)] };
+        var instance = new Element { Id = 40, TypeId = 11, Name = "Nearby" };
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([type, linkedByTypeId, linkedByTypeParameter, instance]);
+        var state = new ParsingState();
+        Record(state, 30, TextNoteType, ("3905:m_name", "Stored"));
+        Record(state, 31, TextNoteType, ("3905:m_name", "Stored"));
+        state.ElementNameTable[11] = "Type name";
+
+        ElementBuilder.PostProcess(info, state);
+        // the reader's pass and the document's each copy type names
+        Assert.Equal("Stored", linkedByTypeId.Name);
+        Assert.Equal("Stored", linkedByTypeParameter.Name);
+        Assert.Equal("Type name", instance.Name);
+        var copies = RvtDocument.FromInfo(info).Elements.ToDictionary(element => element.Id);
+
+        Assert.Equal("Stored", copies[30].Name);
+        Assert.Equal("Stored", copies[31].Name);
+        Assert.Equal("Type name", copies[40].Name);
+    }
+
+    private static Parameter TypeParameter(int typeId) =>
+        new() { Id = (int)BuiltInParameter.ELEM_TYPE_PARAM, StorageType = StorageType.ElementId, Value = typeId };
 
     private static void Record(ParsingState state, uint id, ushort classIndex, params (string Field, string Value)[] strings)
     {
