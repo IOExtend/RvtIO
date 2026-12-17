@@ -246,7 +246,6 @@ internal class ParsingState : JsonReadFacts
     public HashSet<uint> AllKnownIds { get; set; } = new();
     public Dictionary<uint, List<string>> ElemStrings { get; set; } = new();
     public Dictionary<uint, List<string>> ElemScanStrings { get; set; } = new();
-    // PrePropagateBipDoubles can share inherited maps. After that pass they are read-only.
     public Dictionary<uint, Dictionary<int, double>> ElemBipDoubles { get; set; } = new();
     public Dictionary<uint, Dictionary<uint, string>> ElemParamStrings { get; set; } = new();
     public Dictionary<uint, Dictionary<int, int>> ElemBipInts { get; set; } = new();

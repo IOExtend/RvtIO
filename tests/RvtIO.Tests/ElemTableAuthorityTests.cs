@@ -142,11 +142,12 @@ public class ElemTableAuthorityTests
         ElementBuilder.BuildElemTableElement(101, 0, state, info, scratch);
 
         var first = info.Elements[0].Parameters;
-        Assert.Equal([501, 502, -1001000, -1004005, -1001952], first.Take(5).Select(p => p.Id));
+        Assert.Equal([501, 502, -1001000, -1001952], first.Take(4).Select(p => p.Id));
         Assert.Equal("stored", Assert.Single(first, p => p.Id == 501).Value);
         Assert.Equal("first", Assert.Single(first, p => p.Id == 502).Value);
         Assert.Equal(1.0, Assert.Single(first, p => p.Id == -1001000).Value);
-        Assert.Equal(3.0, Assert.Single(first, p => p.Id == -1004005).Value);
+        // A double stored for the referenced element is that element's own.
+        Assert.DoesNotContain(first, p => p.Id == -1004005);
         Assert.Equal(9, Assert.Single(info.Elements[1].Parameters, p => p.Id == 502).Value);
     }
 

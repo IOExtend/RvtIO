@@ -1787,7 +1787,6 @@ internal static partial class ElementBuilder
 
         AddBipDoubles(elem, elemId, state, parameterIds);
         AddBipInts(elem, elemId, state, parameterIds);
-        AddPropagatedBipDoubles(elem, elemId, state, parameterIds);
         AddBaseFields(elem, elemId, state, parameterIds);
         AddComputedElementParams(elem, parameterIds);
 
@@ -5170,7 +5169,6 @@ internal static partial class ElementBuilder
 
         AddBipDoubles(elem, eid, state, parameterIds);
         AddBipInts(elem, eid, state, parameterIds);
-        AddPropagatedBipDoubles(elem, eid, state, parameterIds);
         AddBaseFields(elem, eid, state, parameterIds);
         AttachFamilyCutGeometry(elem, eid, state);
 
@@ -9388,7 +9386,7 @@ internal static partial class ElementBuilder
                 EnsureBip(-1001363, "INSTANCE_FREE_HOST_PARAM", StorageType.String, $"Уровень : {lvlE.Name}");
 
             // INSTANCE_ELEVATION_PARAM: instance elevation relative to its level. bbox.MinZ -
-            // level.elev. (LEVEL_ELEV is propagated through ElemBipDoubles as BIP -1007102.)
+            // level.elev.
             // Override existing -1 sentinel.
             if (GeometryBox(e) is { Length: 6 } box && firstLevelId > 0
                 && levelElevations.TryGetValue(firstLevelId, out double lvlElev))
@@ -9909,22 +9907,6 @@ internal static partial class ElementBuilder
                 else
                 {
                     if (param.Value == null && rec.References.Count > 0
-                        && (param.StorageType == StorageType.Double || param.StorageType == StorageType.None))
-                    {
-                        foreach (var refId in rec.References)
-                        {
-                            if (refId == elemId) continue;
-                            if (state.ElemBipDoubles.TryGetValue(refId, out var refBipDbls)
-                                && refBipDbls.TryGetValue(b.BipId, out double refDv))
-                            {
-                                if (param.StorageType == StorageType.None) param.StorageType = StorageType.Double;
-                                param.Value = refDv;
-                                resolvedStored = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (param.Value == null && rec.References.Count > 0
                         && (param.StorageType == StorageType.Integer || param.StorageType == StorageType.ElementId))
                     {
                         foreach (var refId in rec.References)
@@ -10020,31 +10002,6 @@ internal static partial class ElementBuilder
                 parameter.StorageType = StorageType.Integer;
                 parameter.Value = Parameter.BoxParsedValue(bipVal);
                 elem.Parameters.Add(parameter);
-            }
-        }
-    }
-
-    private static void AddPropagatedBipDoubles(Element elem, uint elemId, ParsingState state, HashSet<int> existing)
-    {
-        if (!state.Records.TryGetValue(elemId, out var rec) || rec.References.Count == 0) return;
-        foreach (var refId in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rec.References))
-        {
-            if (refId == elemId) continue;
-            if (!state.ElemBipDoubles.TryGetValue(refId, out var refBipDbls)) continue;
-            foreach (var (bipKey, bipVal) in refBipDbls)
-            {
-                if (bipKey < 0)
-                {
-                    if (!existing.Add(bipKey)) continue;
-                    BipNames.Lookup.TryGetValue(bipKey, out string? bipName);
-                    elem.Parameters.Add(BipHelpers.MakeBipParam(bipKey, bipName, StorageType.Double, bipVal));
-                }
-                else
-                {
-                    // Don't propagate user params (positive IDs) from referenced elements - they
-                    // belong to the referenced element, not the current one. User params are only
-                    // valid when extracted directly from 0x0702 blocks.
-                }
             }
         }
     }

@@ -51,8 +51,8 @@ rvtio print project.rvt sheets.pdf --all-sheets  # every numbered sheet
 `--list-views` prints the id, name, scale and level of every printable plan view and the id, name, scale and direction
 of every compass elevation. A detail view of a plan (a DBViewPlan drawn at 1:2 to 1:24) is left out: it is not the plan
 of its level. A plan view is a `DBViewPlan` of the
-file whose name matches a printable level (or whose stored elevation equals the level's); a section or an elevation is
-left out until its renderer exists.
+file whose name matches a printable level, or has "level" in it and whose view range cuts one; a section or an elevation
+is left out until its renderer exists.
 
 The library API is `RvtIO.Print.PlanPrinter`: `Levels(document)` returns the printable levels,
 `Render(document, levelId, scale, options)` returns a `PdfDocument` with one page, and

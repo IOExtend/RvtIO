@@ -34,8 +34,8 @@ public sealed record PlanLevel(int LevelId, string? Name, double? ElevationFeet)
     public string? SourceElementId { get; init; }
 }
 
-/// <summary>A view a plan can be printed for: a named plan view whose name or stored elevation matches a printable
-/// level. The scale is the view's own view scale.</summary>
+/// <summary>A view a plan can be printed for: a named plan view whose name matches a printable level, or a level plan
+/// named differently whose view range cuts one. The scale is the view's own view scale.</summary>
 /// <param name="ViewId">The element id of the view.</param>
 /// <param name="Name">The view name.</param>
 /// <param name="LevelId">The level the plan of the view is drawn from.</param>
@@ -434,8 +434,9 @@ public static partial class PlanPrinter
         return levels;
     }
 
-    /// <summary>The views a plan can be printed for: a named plan view whose name matches a printable level (or whose
-    /// stored elevation equals the level's). A section or an elevation is left out until its renderer exists.</summary>
+    /// <summary>The views a plan can be printed for: a named plan view whose name matches a printable level, or has
+    /// "level" in it and cuts one by its view range. A section or an elevation is left out until its renderer exists.
+    /// </summary>
     /// <param name="document">The opened document.</param>
     public static IReadOnlyList<PlanView> Views(RvtDocument document)
     {
@@ -459,20 +460,14 @@ public static partial class PlanPrinter
                     break;
                 }
             }
-            // The elevation fallback is for a level plan named differently from its level ("Level 1 - Plan"); a site
-            // view, a section or a 3D view shares the level elevation but is not the plan of that level.
+            // The fallback is for a level plan named differently from its level ("Level 1 - Plan"): the level its own
+            // view range cuts. The name test keeps out a site plan, which is cut from a level but is not its plan.
             if (levelId == null && name.Contains("level", StringComparison.OrdinalIgnoreCase)
-                && element.LookupParameter(BuiltInParameter.LEVEL_ELEV)?.Value is double elevation)
+                && document.RawData.PlanViewRanges?.GetValueOrDefault(element.Id) is (_, [var cut, ..])
+                && levels.FirstOrDefault(level => level.LevelId == cut) is { } cutLevel)
             {
-                foreach (var level in levels)
-                {
-                    if (level.ElevationFeet is double levelElevation && Math.Abs(levelElevation - elevation) < 1e-6)
-                    {
-                        levelId = level.LevelId;
-                        sourceLevelId = level.SourceElementId;
-                        break;
-                    }
-                }
+                levelId = cutLevel.LevelId;
+                sourceLevelId = cutLevel.SourceElementId;
             }
             if (levelId == null) continue;
             int scale = element.LookupParameter(BuiltInParameter.VIEW_SCALE)?.Value is int value && value > 0 ? value : 100;

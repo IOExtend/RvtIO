@@ -7,29 +7,6 @@ namespace RvtIO.Tests;
 public class WallWidthExtractorTests
 {
     [Fact]
-    public void InheritedDoublesShareTheFilteredSnapshotAndKeepWallWidthsLocal()
-    {
-        var state = new ParsingState();
-        state.ElemBipDoubles[10] = new() { [20] = 42, [-1001105] = 8 };
-        state.ElemBipDoubles[11] = new() { [-1001105] = 9, [-1001001] = 6 };
-        state.WallTypeWidths[12] = 0.75;
-        state.Records[20] = new ElementRecord { References = [10, 12], CategoryId = -2000011 };
-        state.Records[21] = new ElementRecord { References = [20] };
-        state.Records[22] = new ElementRecord { References = [10] };
-        state.Records[23] = new ElementRecord { References = [10, 11] };
-
-        RvtFileReader.PrePropagateBipDoubles(state, null);
-
-        var inherited = state.ElemBipDoubles[21];
-        Assert.Single(inherited);
-        Assert.Equal(8.0, inherited[-1001105]);
-        Assert.Same(inherited, state.ElemBipDoubles[22]);
-        Assert.Equal(0.75, state.ElemBipDoubles[20][-1001000]);
-        Assert.Equal(8.0, state.ElemBipDoubles[23][-1001105]);
-        Assert.Equal(6.0, state.ElemBipDoubles[23][-1001001]);
-    }
-
-    [Fact]
     public void Extract_KeepsFirstOrderedBlockGridBeforeRecordFallback()
     {
         var state = new ParsingState();
