@@ -10,7 +10,7 @@ namespace RvtIO.Tests;
 public class FamilyCategoryTests
 {
     private const int Sheets = -2003100, Materials = -2000700, GenericAnnotation = -2000150, TitleBlocks = -2000280;
-    private const int ReferencePlanes = -2000530;
+    private const int ReferencePlanes = -2000530, Doors = -2000023;
     private const int SheetId = 900, FamilyId = 600, SymbolId = 500;
     private const ushort MaterialElemClass = 2486, RefPlaneClass = 0x0D44;
 
@@ -367,6 +367,28 @@ public class FamilyCategoryTests
         }
         var read = RvtDocument.FromInfo(info).GetElement(FamilyId)!;
         Assert.Equal(header, read.LookupParameter("ELEM_CATEGORY_PARAM")?.Value);
+    }
+
+    [Theory]
+    // a reference whose category has a category parameter of its own (doors give door tags), and one without
+    [InlineData(Doors, "OST_Doors")]
+    [InlineData(Sheets, "OST_Sheets")]
+    public void PostProcess_GivesAFamilyWhoseHeaderIsUnreadNoCategoryParameterGuessedFromItsReferences(int category, string name)
+    {
+        var family = new Element { Id = FamilyId, TypeId = -1, References = [901] };
+        var referred = new Element { Id = 901, TypeId = -1, CategoryId = category, Category = name };
+        var info = Info(family, referred);
+
+        ElementBuilder.PostProcess(info, State());
+
+        Assert.Equal(TitleBlocks, family.CategoryId);
+        foreach (int id in new[] { -1140362, -1140363 })
+        {
+            Assert.Equal(-1, family.ParameterById(id)?.Value);
+            Assert.True(family.ParameterById(id)?.HasNoRevitValue);
+        }
+        var read = RvtDocument.FromInfo(info).GetElement(FamilyId)!;
+        Assert.Equal(-1, read.LookupParameter("ELEM_CATEGORY_PARAM")?.Value);
     }
 
     [Fact]

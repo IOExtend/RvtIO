@@ -3076,8 +3076,13 @@ internal static partial class ElementBuilder
                 e.Parameters.Add(BipHelpers.MakeBipParam(-1012101, "PHASE_DEMOLISHED", StorageType.ElementId, -1));
 
             int catVal = int.MinValue;
-            if (!e.CategoryId.HasValue) catVal = -1;
-            else if (HeuristicCatParamFix.TryGetValue(e.CategoryId.Value, out int fix)) catVal = fix;
+            // A family reports the category of its header in both, see SetFamilyCategoryParams: a guess from its category
+            // must not stand in for a header that was not read.
+            if (!e.IsFamilyDefinition)
+            {
+                if (!e.CategoryId.HasValue) catVal = -1;
+                else if (HeuristicCatParamFix.TryGetValue(e.CategoryId.Value, out int fix)) catVal = fix;
+            }
             if (catVal != int.MinValue)
             {
                 if (!hasCat)
