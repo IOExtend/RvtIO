@@ -27,6 +27,44 @@ internal static class FamilySolver
             ? solution : SolveOnce(model, values, structureOnly, asked, alongLines: true);
     }
 
+    /// <summary>Add coordinates uniquely determined by the locked relations that take no parameter.</summary>
+    internal static void AddFixedCoordinates(FamilyModel model, Dictionary<int, double> known)
+    {
+        var pivots = new Dictionary<int, Row>();
+        foreach (var equation in model.Equations.Where(e => !e.IsWeak && e.ParameterId == null))
+        {
+            var row = new Row { Right = equation.Constant };
+            foreach (var (variable, coefficient) in equation.Terms)
+            {
+                if (known.TryGetValue(variable, out double at)) row.Right -= coefficient * at;
+                else row.Add(variable, Fraction.Of(coefficient));
+            }
+            Reduce(row, pivots);
+            if (row.Coefficients.Count == 0 && !(Math.Abs(row.Right) <= Tolerance)) return;
+            Hold(row, pivots);
+        }
+        foreach (var (variable, row) in pivots)
+            if (row.Coefficients.Count == 1) known[variable] = row.Right;
+    }
+
+    private static Row Reduce(Row row, Dictionary<int, Row> pivots)
+    {
+        foreach (int variable in row.Coefficients.Keys.Where(pivots.ContainsKey).ToList())
+            row.Subtract(pivots[variable], row.Coefficients[variable]);
+        return row;
+    }
+
+    private static void Hold(Row row, Dictionary<int, Row> pivots)
+    {
+        // A row left without variables repeats or contradicts the others: the check of the equations tells which.
+        if (row.Coefficients.Count == 0) return;
+        int pivot = row.Coefficients.Keys.Min();
+        row.Divide(row.Coefficients[pivot]);
+        foreach (var other in pivots.Values)
+            if (other.Coefficients.TryGetValue(pivot, out var factor)) other.Subtract(row, factor);
+        pivots.Add(pivot, row);
+    }
+
     private static FamilySolution SolveOnce(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
         IReadOnlyList<int>? asked, bool alongLines)
     {
@@ -40,12 +78,7 @@ internal static class FamilySolver
         }
 
         var pivots = new Dictionary<int, Row>(); // reduced: each row holds its own pivot, with 1, and free variables
-        Row Reduce(Row row)
-        {
-            foreach (int variable in row.Coefficients.Keys.Where(pivots.ContainsKey).ToList())
-                row.Subtract(pivots[variable], row.Coefficients[variable]);
-            return row;
-        }
+
         Row Reduced(int e)
         {
             var row = new Row { Right = targets[e] };
@@ -54,17 +87,7 @@ internal static class FamilySolver
                 if (model.Variables[variable].Anchored) row.Right -= coefficient * model.Variables[variable].Stored;
                 else row.Add(variable, Fraction.Of(coefficient));
             }
-            return Reduce(row);
-        }
-        void Hold(Row row)
-        {
-            // A row left without variables repeats or contradicts the others: the check of the equations tells which.
-            if (row.Coefficients.Count == 0) return;
-            int pivot = row.Coefficients.Keys.Min();
-            row.Divide(row.Coefficients[pivot]);
-            foreach (var other in pivots.Values)
-                if (other.Coefficients.TryGetValue(pivot, out var factor)) other.Subtract(row, factor);
-            pivots.Add(pivot, row);
+            return Reduce(row, pivots);
         }
 
         bool Determined(int variable) =>
@@ -74,7 +97,7 @@ internal static class FamilySolver
         {
             var row = new Row { Right = value };
             row.Add(variable, new Fraction(1));
-            Hold(Reduce(row));
+            Hold(Reduce(row, pivots), pivots);
         }
         // The line the relations hold an end of an arc on, when they leave its two coordinates one variable t to move with:
         // u = u0 + u1·t and v = v0 + v1·t. A variable no relation places is its own t.
@@ -201,7 +224,7 @@ internal static class FamilySolver
         }
 
         var all = Enumerable.Range(0, model.Equations.Count).ToList();
-        foreach (int e in all.Where(e => !model.Equations[e].IsWeak)) Hold(Reduced(e));
+        foreach (int e in all.Where(e => !model.Equations[e].IsWeak)) Hold(Reduced(e), pivots);
         if (PlaceArcEnds(false) is { } strongMiss) return strongMiss;
         // Work-plane offsets yield to driving constraints, but precede unlocked dimensions. Peers must hold together.
         var yielding = new HashSet<int>();
@@ -209,7 +232,7 @@ internal static class FamilySolver
         {
             var group = all.Where(e => model.Equations[e].IsWeak && model.Equations[e].WorkPlane == workPlane);
             yielding.UnionWith(group.Where(e => Reduced(e).Coefficients.Count == 0));
-            foreach (int e in group.Where(e => !yielding.Contains(e))) Hold(Reduced(e));
+            foreach (int e in group.Where(e => !yielding.Contains(e))) Hold(Reduced(e), pivots);
         }
         if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
         var undetermined = model.Extrusions.Where(extrusion => !UsedBy(extrusion).All(Determined))
@@ -229,7 +252,7 @@ internal static class FamilySolver
             // Express the radius in changes from the stored free coordinates.
             var row = new Row();
             row.Add(radius, new Fraction(-1));
-            Reduce(row);
+            Reduce(row, pivots);
             foreach (var (key, value) in row.Coefficients) row.Right -= value.Value * positions[key];
             radii.Add(row);
         }

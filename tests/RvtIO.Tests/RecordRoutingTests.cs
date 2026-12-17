@@ -184,7 +184,7 @@ public class RecordRoutingTests
     }
 
     [Fact]
-    public void TheTableIsFollowedOnlyWhereItNamesTheLatestHolderOrTheCopiesAreIdentical()
+    public void WithoutATakerTheTableIsFollowedOnlyWhereItNamesTheLatestHolderOrTheCopiesAreIdentical()
     {
         var schema = FormatsSchema.TryParse(Schema())!;
         var table = Parse(Table(Rows));   // episodes 827 to 846 route to increment 2, 847 to increment 3
@@ -209,6 +209,201 @@ public class RecordRoutingTests
         };
         var current = RecordRouting.Current(census, rows, table);
         Assert.Equal(new Dictionary<ulong, int> { [1] = 2, [3] = 2, [7] = 3 }, current);
+    }
+
+    // later saves took elements out of earlier increments: the counts left are what those partition streams still hold
+    private static readonly (int, int, (int, int)[])[] TakenRows =
+    [
+        (0, 10, [(-1, 10)]),                  // 0: never taken from, so its superseded copies stay
+        (1, 0, [(-1, 5), (2, 0)]),            // 1: emptied by 2
+        (2, 0, [(-1, 6), (3, 0)]),            // 2: emptied by 3
+        (3, 1, [(-1, 7), (4, 1)]),            // 3: 4 took all but one
+        (4, 8, [(-1, 8)]),
+        (5, 0, [(-1, 9), (6, 2), (7, 0)]),    // 5: 6 took most of it, 7 the rest
+        (6, 3, [(-1, 3)]),
+        (7, 2, [(-1, 2)]),
+    ];
+
+    [Fact]
+    public void AnElementItsIncrementNoLongerHoldsIsReadFromTheLatestHolderTheHistoriesLeadTo()
+    {
+        var table = Parse(Table(TakenRows));
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        var rows = new List<ElemTableLayout.Row>();
+        void Element(int id, int modified, params int[] partitions)
+        {
+            rows.Add(new(id, id, 0, 0, -1, modified));
+            census.Holders[(ulong)id] = [.. partitions];
+            foreach (int partition in partitions)
+            {
+                census.StreamLengths[partition] = 100;
+                census.Digests[((ulong)id, partition)] = [(byte)partition]; // every copy differs
+            }
+        }
+        Element(1, 3, 0, 4);    // 3 gave it away to 4
+        Element(2, 3, 0, 3);    // 3 still holds it: the table names the latest holder
+        Element(3, 3, 0, 2);    // the only holders are older than the modification: every copy stays
+        Element(4, 3, 0, 6);    // no history leads from 3 to 6: every copy stays
+        Element(5, 1, 0, 4);    // taken three times: 1 to 2 to 3 to 4
+        Element(6, 5, 0, 6);    // the emptied 5 is routed on to 7, yet 6 took from 5 as well
+        Element(7, 1, 0, 3, 4); // the table names 3, which holds it, and 4 differs: every copy stays, as before
+        Element(8, 5, 5, 6);    // the emptied 5 still holds it, against its own row: every copy stays
+
+        Assert.Equal(new Dictionary<ulong, int> { [1] = 4, [2] = 3, [5] = 4, [6] = 6 }, RecordRouting.Current(census, rows, table));
+        // a permutation of the episodes is not interpreted: only what the table names directly is taken
+        Assert.Equal(new Dictionary<ulong, int> { [2] = 3 }, RecordRouting.Current(census, rows, table with { Permutation = [(1L, 2L)] }));
+    }
+
+    [Fact]
+    public void AnIncrementsTakersAreTheSavesItsHistoryLeadsTo()
+    {
+        var table = Parse(Table(TakenRows));
+        Assert.Equal([2, 3, 4], DocumentIncrementTable.Takers(table, 1).Order());
+        Assert.Equal([6, 7], DocumentIncrementTable.Takers(table, 5).Order());
+        Assert.Empty(DocumentIncrementTable.Takers(table, 4));
+        // a save that left the count as it was took nothing, and a save the table does not have is no holder
+        Assert.Equal([2], DocumentIncrementTable.Takers(Parse(Table([(0, 3, [(-1, 5), (1, 5), (2, 3)]), (1, 2, [(-1, 2)]), (2, 2, [(-1, 2)])])), 0));
+        Assert.Empty(DocumentIncrementTable.Takers(Parse(Table([(0, 0, [(-1, 5), (9, 0)])])), 0));
+        // a history whose count rises, or does not end at the increment's count, leads nowhere
+        Assert.Empty(DocumentIncrementTable.Takers(Parse(Table([(0, 9, [(-1, 5), (1, 9)]), (1, 2, [(-1, 2)])])), 0));
+        Assert.Empty(DocumentIncrementTable.Takers(Parse(Table([(0, 3, [(-1, 5), (1, 2)]), (1, 2, [(-1, 2)])])), 0));
+        Assert.Equal(1, DocumentIncrementTable.IncrementOf(table, 1));
+        Assert.Equal(-1, DocumentIncrementTable.IncrementOf(table, 8));
+    }
+
+    [Fact]
+    public void TheFirstRecordedCountIsABaselineSoAHistoryWithoutADropTakesNothing()
+    {
+        // an increment that still has one element, with and without a baseline: neither history records a decrease
+        var withoutBaseline = Parse(Table([(0, 5, [(-1, 5)]), (10, 1, [(2, 1)]), (20, 5, [(-1, 5)])]));
+        var withBaseline = Parse(Table([(0, 5, [(-1, 5)]), (10, 1, [(-1, 1), (2, 1)]), (20, 5, [(-1, 5)])]));
+        Assert.Empty(DocumentIncrementTable.Takers(withoutBaseline, 1));
+        Assert.Empty(DocumentIncrementTable.Takers(withBaseline, 1));
+        foreach (var table in new[] { withoutBaseline, withBaseline })
+            Assert.Empty(CurrentFor(table, 5, 0, 2));
+    }
+
+    [Fact]
+    public void AnEmptiedOrInconsistentDestinationHolderIsNotPruned()
+    {
+        // increment 1 gave elements to 2, which was emptied into 3
+        var emptied = Parse(Table([
+            (0, 5, [(-1, 5)]),
+            (10, 5, [(-1, 10), (2, 5)]),
+            (20, 0, [(-1, 5), (3, 0)]),
+            (30, 8, [(-1, 8)]),
+        ]));
+        // 2 is still a consistent intermediate, but its own row says its partition holds nothing
+        Assert.Equal([2, 3], DocumentIncrementTable.Takers(emptied, 1).Order());
+        Assert.Empty(CurrentFor(emptied, 5, 0, 2));
+        Assert.Equal(new Dictionary<ulong, int> { [10] = 3 }, CurrentFor(emptied, 5, 0, 3));
+
+        // increment 2's terminal count (4) disagrees with its row (5): its history leads nowhere and blocks the chain to 3
+        var inconsistent = Parse(Table([
+            (0, 5, [(-1, 5)]),
+            (10, 5, [(-1, 10), (2, 5)]),
+            (20, 5, [(-1, 9), (3, 4)]),
+            (30, 7, [(-1, 7)]),
+        ]));
+        Assert.Empty(DocumentIncrementTable.Takers(inconsistent, 1));
+        Assert.Empty(CurrentFor(inconsistent, 5, 0, 2));
+        Assert.Empty(CurrentFor(inconsistent, 5, 0, 3));
+    }
+
+    private static RecordRouting.Census Census(ulong owner, int[] partitions)
+    {
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        census.Holders[owner] = [.. partitions];
+        foreach (int partition in partitions)
+        {
+            census.StreamLengths[partition] = 100;
+            census.Digests[(owner, partition)] = [(byte)partition];
+        }
+        return census;
+    }
+
+    private static Dictionary<ulong, int> CurrentFor(DocumentIncrementTable.Table table, int modified, params int[] partitions) =>
+        RecordRouting.Current(Census(10, partitions), [new(10, 10, 0, 0, -1, modified)], table);
+
+    private static DocumentIncrementTable.Table ChainTable(int increments)
+    {
+        var rows = new List<DocumentIncrementTable.Increment>();
+        for (int index = 0; index < increments; index++)
+        {
+            int total = increments - index;
+            var versions = new List<DocumentIncrementTable.Version>
+            {
+                new(-1, index + 1 < increments ? total + 1 : total),
+            };
+            if (index + 1 < increments) versions.Add(new(index + 1, total));
+            rows.Add(new DocumentIncrementTable.Increment(index * 10, 1, total, versions));
+        }
+        return new DocumentIncrementTable.Table(rows, rows, []);
+    }
+
+    [Fact]
+    public void CurrentFollowsAMigrationChainToASharedHolderWithOneReverseWalk()
+    {
+        const int increments = 4096;
+        var table = ChainTable(increments);
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        int latest = increments - 1;
+        census.StreamLengths[0] = 100;
+        census.StreamLengths[latest] = 100;
+        var rows = new List<ElemTableLayout.Row>();
+        for (int source = 0; source < latest; source++)
+        {
+            ulong owner = (ulong)(source + 1);
+            int earlier = source == 0 ? 1 : 0;
+            census.Holders[owner] = [earlier, latest];
+            census.Digests[(owner, earlier)] = [1];
+            census.Digests[(owner, latest)] = [2];
+            rows.Add(new((int)owner, (int)owner, 0, 0, -1, source * 10));
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var current = RecordRouting.Current(census, rows, table);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(latest, current.Count);
+        Assert.All(current, pair => Assert.Equal(latest, pair.Value));
+        Assert.True(allocated < 64L * 1024 * 1024, $"routing allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void CurrentStopsAtItsRoutingBudgetAndRetainsTheRemainingCopies()
+    {
+        const int increments = 1024;
+        var table = ChainTable(increments);
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        for (int partition = 0; partition < increments; partition++) census.StreamLengths[partition] = 100;
+        var rows = new List<ElemTableLayout.Row>();
+        for (int source = 1; source < increments - 1; source++)
+        {
+            ulong owner = (ulong)(source + 1);
+            census.Holders[owner] = [0, source + 1];
+            census.Digests[(owner, 0)] = [1];
+            census.Digests[(owner, source + 1)] = [2];
+            rows.Add(new((int)owner, (int)owner, 0, 0, -1, source * 10));
+        }
+
+        var current = RecordRouting.Current(census, rows, table);
+
+        // the destinations do not share their predecessor walks, so the budget keeps the copies after a while
+        Assert.InRange(current.Count, 1, rows.Count - 1);
+        Assert.All(current, pair => Assert.Equal(census.Holders[pair.Key].Max(), pair.Value));
     }
 
     [Fact]

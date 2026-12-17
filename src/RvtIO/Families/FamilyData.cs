@@ -29,6 +29,10 @@ internal sealed class FamilyData
     /// <summary>Why <see cref="Nested"/> is null for a family with a shown instance.</summary>
     internal string? NestedError { get; init; }
 
+    /// <summary>The families of instances that no type shows and that a dimension or an alignment names, with their documents;
+    /// those that cannot be read are left out. Only what they hold at their origin is taken from them.</summary>
+    internal IReadOnlyList<NestedFamilyData>? Unshown { get; init; }
+
     /// <summary>The form that stands for the face a family placed on one is hosted by; no instance of the family holds it.
     /// Null for another family, or when the record does not name it.</summary>
     internal int? HostStandIn { get; init; }

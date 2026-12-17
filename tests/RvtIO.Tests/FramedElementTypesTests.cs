@@ -193,7 +193,7 @@ public class FramedElementTypesTests
             .Select(i => new DocumentIncrementTable.Increment(i, 1, 1, [])).ToArray();
         var table = new DocumentIncrementTable.Table(increments, increments, permutation ? [(1, 2)] : []);
         var typePartitions = FramedElementTypes.TypePartitionsWithoutRoutedCopy(
-            new Dictionary<ulong, List<int>> { [10] = [0, 2] }, rows, table, new Dictionary<ulong, int>());
+            new Dictionary<ulong, List<int>> { [10] = [0, 2] }, rows, table);
         var element = new Element
         {
             Id = 10, TypeId = 20, Name = "Earlier name", HostId = 32,
@@ -206,6 +206,43 @@ public class FramedElementTypesTests
         Assert.Equal(32, element.HostId);
         Assert.Equal(20, element.FamilyTypeId);
         Assert.Same(parameters, element.Parameters);
+    }
+
+    [Fact]
+    public void AHistoryRoutedFamilyRecoversItsTypeFromTheLatestHolderWhenEveryCopyIsKept()
+    {
+        var fixture = new Fixture();
+        fixture.Add("FamilyInstance", 10, w => fixture.Id(w, 20), partition: 0);
+        fixture.Add("FamilyInstance", 10, w => fixture.Id(w, 21), partition: 2);
+        fixture.Add("FamilySymbol", 20);
+        fixture.Add("SysPanelFamSym", 21);
+
+        var increments = new[]
+        {
+            new DocumentIncrementTable.Increment(0, 1, 5, [new DocumentIncrementTable.Version(-1, 5)]),
+            new DocumentIncrementTable.Increment(10, 1, 5, [new DocumentIncrementTable.Version(-1, 10), new DocumentIncrementTable.Version(2, 5)]),
+            new DocumentIncrementTable.Increment(20, 1, 6, [new DocumentIncrementTable.Version(-1, 6)]),
+        };
+        var table = new DocumentIncrementTable.Table(increments, increments, []);
+        var rows = new[] { new ElemTableLayout.Row(10, 10, 0, 0, -1, 5) };
+        var holders = new Dictionary<ulong, List<int>> { [10] = [0, 2] };
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(RecordRoutingTests.Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        census.Holders[10] = [0, 2];
+        census.StreamLengths[0] = 100;
+        census.StreamLengths[2] = 100;
+        census.Digests[(10, 0)] = [0];
+        census.Digests[(10, 2)] = [2];
+        var current = RecordRouting.Current(census, rows, table);
+        Assert.Equal(new Dictionary<ulong, int> { [10] = 2 }, current);
+
+        // keep-all-copies leaves both records in place: the fallback for the lost increment still recovers the latest holder's symbol
+        var typePartitions = FramedElementTypes.TypePartitionsWithoutRoutedCopy(holders, rows, table);
+        Assert.Equal(new Dictionary<ulong, int> { [10] = 2 }, typePartitions);
+        var element = new Element { Id = 10, TypeId = -1 };
+        Assert.Equal(21, fixture.Apply(element, wasRouted: true, typePartitions: typePartitions, recoverUnanchoredTypes: true));
     }
 
     [Fact]
