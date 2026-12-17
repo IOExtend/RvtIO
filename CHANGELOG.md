@@ -68,6 +68,8 @@ API between minor releases.
 
 ### Changed
 
+- Downgrade workers can process records from the next partition block while the writer finishes the previous one.
+  Block headers, records and end markers are still written in their original order.
 - A dimension or alignment to a reference plane of an instance of a loaded family that goes through the point the instance
   stands at no longer takes the plane to stay there: the loaded family can move it, as its width does a right plane. The
   plane holds nothing only where it is one that stays (pinned, a level, or a centre or origin plane) that no relation of the

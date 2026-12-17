@@ -65,34 +65,37 @@ internal static class DowngradePartitionRewriter
                 writer.BeginChain(channel, flags, opaque);
             });
 
+        Action<int, string, uint> beginBlock = (index, key, expectedOwners) =>
+        {
+            writer.InProjectBlock = key.Length == 0;
+            uint count = knownDropped.Count == 0 ? expectedOwners : keptCounts.GetValueOrDefault(index);
+            if (writer.InProjectBlock && projectEdits is not null)
+                count = checked(count + (uint)projectEdits.Additions.Count);
+            WriteHeader(key, count);
+        };
+        Action endBlock = () =>
+        {
+            segments.Flush();
+            Span<byte> empty = stackalloc byte[18];
+            empty.Clear();
+            BinaryPrimitives.WriteUInt16LittleEndian(empty, targetTags.SegmentMarker);
+            output.Write(empty);
+            Span<byte> signature = stackalloc byte[10];
+            signature.Clear();
+            BinaryPrimitives.WriteUInt16LittleEndian(signature, targetTags.SignatureMarker);
+            output.Write(signature);
+        };
+        // With record workers the block boundaries travel in the same order as the records, so the workers keep
+        // converting the next block while the writer is still emitting the previous one.
         var blocks = new PartitionFraming.BlockCallbacks(
-            (index, key, expectedOwners) =>
-            {
-                writer.InProjectBlock = key.Length == 0;
-                uint count = knownDropped.Count == 0 ? expectedOwners : keptCounts.GetValueOrDefault(index);
-                if (writer.InProjectBlock && projectEdits is not null)
-                    count = checked(count + (uint)projectEdits.Additions.Count);
-                WriteHeader(key, count);
-            },
+            pending is null ? beginBlock : (index, key, expectedOwners) => pending.Event(() => beginBlock(index, key, expectedOwners)),
             pending is null ? writer.BeginChain : pending.BeginChain,
             pending is null ? writer.FlushBatch : static () => { },
-            () =>
+            pending is null ? endBlock : () => pending.Event(() =>
             {
-                if (pending != null)
-                {
-                    pending.Drain();
-                    writer.FlushBatch();
-                }
-                segments.Flush();
-                Span<byte> empty = stackalloc byte[18];
-                empty.Clear();
-                BinaryPrimitives.WriteUInt16LittleEndian(empty, targetTags.SegmentMarker);
-                output.Write(empty);
-                Span<byte> signature = stackalloc byte[10];
-                signature.Clear();
-                BinaryPrimitives.WriteUInt16LittleEndian(signature, targetTags.SignatureMarker);
-                output.Write(signature);
-            });
+                writer.FlushBatch();
+                endBlock();
+            }));
         Action<PartitionFraming.Record> write = pending is null ? writer.Write : pending.Write;
         if (!PartitionFraming.WalkStream(stored, sourceTags, sourceWidth, write, out var sourceFailure, out _,
             blocks, chainBuffer, omitBodiesForOwners: knownDropped, validatePage: static (bytes, page) =>
@@ -102,6 +105,7 @@ internal static class DowngradePartitionRewriter
                     throw new InvalidDataException($"Partition stream fails page parity at page {page} ({status}).");
             }))
             throw new InvalidDataException($"Partition stream framing is invalid: {sourceFailure}.");
+        pending?.Drain();
         pending?.ReleaseBuffers();
         if (releaseSourceBuffer) chainBuffer.Capacity = 0;
 
@@ -291,6 +295,8 @@ internal static class DowngradePartitionRewriter
     private sealed class PendingRecords(DowngradeRecordBatch.IQueue queue, DowngradeRecordBatch.Operation operation,
         Action<PartitionFraming.Record, ReadOnlyMemory<byte>> consume, Action<int, uint, uint>? beginChain = null)
     {
+        private const int EventLength = -2;
+
         private readonly record struct Work(PartitionFraming.Record Record, int Offset, int Length, int Channel, uint Flags, uint Opaque);
 
         private sealed class Batch
@@ -302,6 +308,7 @@ internal static class DowngradePartitionRewriter
         }
 
         private readonly Queue<Batch> _submitted = new();
+        private readonly Queue<Action> _events = new();
         private readonly Stack<Batch> _free = new();
         private byte[] _output = new byte[DowngradeRecordBatch.OutputLimit];
         private Batch? _building;
@@ -319,6 +326,19 @@ internal static class DowngradePartitionRewriter
             }
             if (Current.Work.Count == DowngradeRecordBatch.EventLimit) Dispatch();
             Current.Work.Add(new(default, 0, -1, channel, flags, opaque));
+        }
+
+        internal void Event(Action action)
+        {
+            if (_failed)
+            {
+                Drain();
+                action();
+                return;
+            }
+            if (Current.Work.Count == DowngradeRecordBatch.EventLimit) Dispatch();
+            _events.Enqueue(action);
+            Current.Work.Add(new(default, 0, EventLength, 0, 0, 0));
         }
 
         internal void Write(PartitionFraming.Record record)
@@ -378,6 +398,11 @@ internal static class DowngradePartitionRewriter
             int position = 0;
             foreach (var work in batch.Work)
             {
+                if (work.Length == EventLength)
+                {
+                    _events.Dequeue()();
+                    continue;
+                }
                 if (work.Length < 0)
                 {
                     beginChain!(work.Channel, work.Flags, work.Opaque);

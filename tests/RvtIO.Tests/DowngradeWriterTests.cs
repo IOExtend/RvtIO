@@ -469,9 +469,13 @@ public sealed class DowngradeWriterTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RecordQueuePreservesChainsAndProjectEditsWithOrWithoutAValidReply(bool corruptReply)
+    // The family fits in the last project batch. With the larger project a bad reply
+    // switches to local conversion before the writer reaches the block boundary.
+    [InlineData(false, 6000, 3)]
+    [InlineData(true, 6000, 2)]
+    [InlineData(true, 8400, 2)]
+    public void RecordQueuePreservesChainsAndProjectEditsWithOrWithoutAValidReply(
+        bool corruptReply, int ownerCount, int expectedSubmissions)
     {
         using var source = RootStorage.OpenRead(Synthetic(2026, "queued-source.rvt"));
         using var profile = RootStorage.OpenRead(Synthetic(2023, "queued-profile.rvt"));
@@ -483,7 +487,7 @@ public sealed class DowngradeWriterTests : IDisposable
         var targetTags = PartitionFraming.TagsOf(new FormatsSchema(targetDoc))!.Value;
         ushort sourceTag = (ushort)sourceDoc.Classes.Single(c => c.Name == "SyntheticItem").Id;
         ushort targetTag = (ushort)targetDoc.Classes.Single(c => c.Name == "SyntheticItem").Id;
-        var elements = Enumerable.Range(1, 6000)
+        var elements = Enumerable.Range(1, ownerCount)
             .Select(i => ((ulong)i, sourceTag, BitConverter.GetBytes(i))).ToArray();
         var project = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: false, elements);
         project = project with
@@ -494,13 +498,13 @@ public sealed class DowngradeWriterTests : IDisposable
         var family = PartitionStreamEditorTests.MakeStandardBlock(8, keyed: true, [elements[0]]);
         byte[] stored = PartitionStreamEditorTests.BuildPartitionStream(8, sourceTags, project, family);
         var replacement = PartitionStreamEditorTests.TaggedBody(targetTag, BitConverter.GetBytes(-123));
-        var edits = new DowngradePartitionRewriter.ProjectEdits([new(7001, [replacement, replacement, replacement])],
+        var edits = new DowngradePartitionRewriter.ProjectEdits([new(9001, [replacement, replacement, replacement])],
             new Dictionary<(ulong, int), byte[]> { [(1, 102)] = replacement });
         var queue = new TestRecordQueue(corruptReply);
         Assert.True(queue.Configure(sourceSchema, targetSchema, [], [], 8, 2023));
 
         Assert.Equal(Rewrite(null), Rewrite(queue));
-        Assert.True(queue.Submissions >= 2);
+        Assert.Equal(expectedSubmissions, queue.Submissions);
         Assert.Equal(queue.Submissions, queue.Collections);
 
         var inspectors = new TestRecordQueue(corruptReply);
