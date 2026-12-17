@@ -1644,8 +1644,9 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>
-    /// Resolve an element's name. Priority: 1. Native 0xFFFF-block name 3. Block strings / scan
-    /// strings (heuristic, may be contaminated)
+    /// Resolve an element's name. Priority: 1. Name table 2. Native 0xFFFF-block or schema-walk name 3. Block strings
+    /// (heuristic) 4. The name its record stores 5. Scan strings (heuristic, may be contaminated). A system type takes
+    /// the name its record stores before the block strings.
     /// </summary>
     internal static string? ResolveElementName(uint eid, ParsingState state)
     {
@@ -1660,20 +1661,33 @@ internal static partial class ElementBuilder
             return nativeName;
         if (state.WideNames.TryGetValue(eid, out var wideName) && !string.IsNullOrWhiteSpace(wideName))
             return wideName;
-        // A duct or piping system type stores its name in its own SymbolInfo; what is left after it is a string found near
-        // its id, which can be another element's or a piece of one of its own
-        if (state.IsSystemType(eid)
-            && state.NativeParams.GetValueOrDefault(eid)?.StringFields.GetValueOrDefault("3905:m_name") is { } systemTypeName
-            && !string.IsNullOrWhiteSpace(systemTypeName))
+        // A duct or piping system type stores its name in its own SymbolInfo; the strings of its block and those found near
+        // its id can be another element's or a piece of one of its own, so the stored name comes before them
+        if (state.IsSystemType(eid) && StoredRecordName(eid, state) is { } systemTypeName)
             return systemTypeName;
         // what is left is a string found near the id of a category element: that of another element
         if (state.IsCategoryElement(eid)) return null;
         string? foundName = null;
         if (state.ElemStrings.TryGetValue(eid, out var blkStrs))
             foundName = blkStrs.FirstOrDefault(StringScanner.IsValidElementName);
-        if (foundName == null && state.ElemScanStrings.TryGetValue(eid, out var scanStrs))
-            foundName = scanStrs.FirstOrDefault(StringScanner.IsValidParamName);
-        return foundName;
+        if (foundName != null) return foundName;
+        if (StoredRecordName(eid, state) is { } stored) return stored;
+        // SketchPlane (3607) and VarSketch (4065) declare no name; outside the element table nothing else names such a
+        // record, so a string near its id is another one's
+        if (state.ElemClassIdx.GetValueOrDefault(eid) is 3607 or 4065 && !state.ElemTable.ContainsKey(eid)) return null;
+        return state.ElemScanStrings.TryGetValue(eid, out var scanStrs) ? scanStrs.FirstOrDefault(StringScanner.IsValidParamName) : null;
+    }
+
+    /// <summary>The name in the element's own record: SymbolInfo.m_name of a Symbol (106), Font.m_name of a FontElem (1926).
+    /// Another class holds a symbol info or a font as a value, whose name is not the name of the element.</summary>
+    private static string? StoredRecordName(uint eid, ParsingState state)
+    {
+        if (!state.NativeParams.TryGetValue(eid, out var record)) return null;
+        ushort recordClass = state.ElemClassIdx.GetValueOrDefault(eid);
+        string? name = recordClass == 1926 ? record.StringFields.GetValueOrDefault("1923:m_name")
+            : TfBlockDeserializer.IsSubclassOf(recordClass, 106) ? record.StringFields.GetValueOrDefault("3905:m_name")
+            : null;
+        return string.IsNullOrWhiteSpace(name) ? null : name;
     }
 
     public static void BuildElemTableElement(
@@ -7274,6 +7288,7 @@ internal static partial class ElementBuilder
         {
             if (!string.IsNullOrEmpty(e.Name))
                 idToName[e.Id] = e.Name;
+            e.StoresOwnName = state != null && StoredRecordName((uint)e.Id, state) != null;
         }
 
         // Type name propagation: instances get their Name from their type element
@@ -7282,6 +7297,7 @@ internal static partial class ElementBuilder
             // Materials are document definitions, not family instances. Their TypeId is an internal
             // material/asset link and must not replace the authored name.
             if (e.CategoryId is -2000700 or -2000220) continue;
+            if (e.StoresOwnName) continue;
             if (state?.HasNoType((uint)e.Id) == true) continue; // it has no type
             if (e.TypeId > 0 && idToName.TryGetValue(e.TypeId, out var typeName))
             {
@@ -7526,7 +7542,7 @@ internal static partial class ElementBuilder
         foreach (var e in rvtInfo.Elements)
         {
             if (e.CategoryId == -2000220 || state.HasNoType((uint)e.Id)) continue;
-            if (state.ElementNameTable.ContainsKey((uint)e.Id)) continue; // has own name
+            if (e.StoresOwnName || state.ElementNameTable.ContainsKey((uint)e.Id)) continue; // has own name
             var tp = e.ParameterById(-1002050);
             if (tp?.Value is int tid && tid > 0 && tid != e.Id
                 && state.ElementNameTable.TryGetValue((uint)tid, out var typeName))

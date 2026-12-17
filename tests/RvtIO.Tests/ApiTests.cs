@@ -1096,8 +1096,9 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
     {
         // both counts include id 172544, a load case by its header that Revit does not return as an element; a graphic
         // style and a category element have no name of their own here and are in neither, and a material keeps its own
-        // name instead of the name of the element that its type link guessed
-        Assert.Equal(38, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Бетон")));
+        // name instead of the name of the element that its type link guessed. A type or a font element that stores a name
+        // keeps that one, not a string found near its id
+        Assert.Equal(30, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("Бетон")));
         Assert.Equal(48, _doc.Elements.Count(e => e.Name != null && e.Name.Contains("300")));
         var material = _doc.GetElement(100935)!;
         Assert.Equal("OST_Materials", material.Category);
@@ -1928,8 +1929,8 @@ public class ReferenceApiTests : IClassFixture<MeshFileFixture>
     public void DeepInvestigate100907()
     {
         Assert.Equal(21, Enumerable.Range(100900, 21).Count(id => _doc.GetElement(id) != null));
-        // 265364, a revision cloud by its header, is not an element Revit returns
-        Assert.Equal([100900, 100901, 100902, 100903, 100904, 100905, 100906, 100907, 159004, 159005, 159006, 159007, 265364, 290112],
+        // a record that stores a name of its own does not take the wall type name found near its id
+        Assert.Equal([100900, 100901, 100902, 100903, 100904, 100905, 100906, 100907, 159004, 159005, 159006, 159007, 290112],
             _doc.Elements.Where(e => e.Name != null && e.Name.Contains("Трехслойные")).Select(e => e.Id).OrderBy(id => id));
         Assert.Equal(100907, _doc.GetElement(290112)!.TypeId);
         Assert.Null(_doc.GetElement(527));
