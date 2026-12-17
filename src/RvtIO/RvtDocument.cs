@@ -121,6 +121,9 @@ public class RvtDocument
         }
 
         SynthesizeMissingParams();
+        // A system type is a type whether or not an element names it as its own.
+        foreach (var e in info.Elements)
+            if (e.IsSystemType) _typeElementIds.Add(e.Id);
         info.AttachSourceElementIds();
         Parameter.ResolveZeroElementIds(_info);
 
@@ -175,8 +178,8 @@ public class RvtDocument
             // ELEM_TYPE_PARAM for elements that don't have it but reference a type element:
             // walls often don't get it from the binary, but their References include the type ID.
             // An element whose earlier guess named a graphic style or a category element has no type and gets no other guess;
-            // nor does a graphic style or a category element itself, which the file stores without one.
-            if (elem.FamilyTypeId <= 0 && elem.TypeGuessOnNoType == 0 && elem.NativeRecordClass is not (2050 or 632)
+            // nor does a graphic style, a category element or a system type itself, which the file stores without one.
+            if (elem.FamilyTypeId <= 0 && elem.TypeGuessOnNoType == 0 && !elem.HasNoType
                 && !elem.SymbolFamilyId.HasValue && elem.References != null && elem.References.Count > 0)
             {
                 // Look for a referenced element with same category that:
@@ -252,9 +255,8 @@ public class RvtDocument
             // level whose ELEM_TYPE_PARAM resolves to a wall type was renamed to that type, e.g. "8mm Head").
             if ((elem.Replaced is { } before ? before.Name : elem.Category) is "OST_Levels" or "OST_Views" or "OST_Grids"
                 or "OST_Rooms" or "OST_Sheets" or "OST_Areas" or "OST_TextNotes") continue;
-            // A graphic style (GStyleElem, class 2050) and a category element (class 632) have no type: a type link on
-            // them is a guess.
-            if (elem.NativeRecordClass is 2050 or 632) continue;
+            // A graphic style, a category element and a system type have no type: a type link on them is a guess.
+            if (elem.HasNoType) continue;
             // A material (MaterialElem, class 2486) is a document definition, not an instance: its type parameter is a guess and
             // never gives it a name, as in the name pass of the reader. An element that only carries the category of materials,
             // which it gets from what it refers to, is no material.
@@ -501,7 +503,8 @@ public class RvtDocument
         return new(_info.Elements.Where(e => idSet.Contains(e.Id)), _typeElementIds);
     }
 
-    /// <summary>Set of element IDs that are known type definitions (referenced by ELEM_TYPE_PARAM).</summary>
+    /// <summary>Set of element IDs that are known type definitions (referenced by ELEM_TYPE_PARAM, or duct and piping
+    /// system types, which no instance has to name).</summary>
     public IReadOnlySet<int> TypeElementIds => _typeElementIds;
 
 
