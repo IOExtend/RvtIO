@@ -275,6 +275,138 @@ public class RecordRoutingTests
     }
 
     [Fact]
+    public void TheFirstRecordedCountIsABaselineSoAHistoryWithoutADropTakesNothing()
+    {
+        // an increment that still has one element, with and without a baseline: neither history records a decrease
+        var withoutBaseline = Parse(Table([(0, 5, [(-1, 5)]), (10, 1, [(2, 1)]), (20, 5, [(-1, 5)])]));
+        var withBaseline = Parse(Table([(0, 5, [(-1, 5)]), (10, 1, [(-1, 1), (2, 1)]), (20, 5, [(-1, 5)])]));
+        Assert.Empty(DocumentIncrementTable.Takers(withoutBaseline, 1));
+        Assert.Empty(DocumentIncrementTable.Takers(withBaseline, 1));
+        foreach (var table in new[] { withoutBaseline, withBaseline })
+            Assert.Empty(CurrentFor(table, 5, 0, 2));
+    }
+
+    [Fact]
+    public void AnEmptiedOrInconsistentDestinationHolderIsNotPruned()
+    {
+        // increment 1 gave elements to 2, which was emptied into 3
+        var emptied = Parse(Table([
+            (0, 5, [(-1, 5)]),
+            (10, 5, [(-1, 10), (2, 5)]),
+            (20, 0, [(-1, 5), (3, 0)]),
+            (30, 8, [(-1, 8)]),
+        ]));
+        // 2 is still a consistent intermediate, but its own row says its partition holds nothing
+        Assert.Equal([2, 3], DocumentIncrementTable.Takers(emptied, 1).Order());
+        Assert.Empty(CurrentFor(emptied, 5, 0, 2));
+        Assert.Equal(new Dictionary<ulong, int> { [10] = 3 }, CurrentFor(emptied, 5, 0, 3));
+
+        // increment 2's terminal count (4) disagrees with its row (5): its history leads nowhere and blocks the chain to 3
+        var inconsistent = Parse(Table([
+            (0, 5, [(-1, 5)]),
+            (10, 5, [(-1, 10), (2, 5)]),
+            (20, 5, [(-1, 9), (3, 4)]),
+            (30, 7, [(-1, 7)]),
+        ]));
+        Assert.Empty(DocumentIncrementTable.Takers(inconsistent, 1));
+        Assert.Empty(CurrentFor(inconsistent, 5, 0, 2));
+        Assert.Empty(CurrentFor(inconsistent, 5, 0, 3));
+    }
+
+    private static RecordRouting.Census Census(ulong owner, int[] partitions)
+    {
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        census.Holders[owner] = [.. partitions];
+        foreach (int partition in partitions)
+        {
+            census.StreamLengths[partition] = 100;
+            census.Digests[(owner, partition)] = [(byte)partition];
+        }
+        return census;
+    }
+
+    private static Dictionary<ulong, int> CurrentFor(DocumentIncrementTable.Table table, int modified, params int[] partitions) =>
+        RecordRouting.Current(Census(10, partitions), [new(10, 10, 0, 0, -1, modified)], table);
+
+    private static DocumentIncrementTable.Table ChainTable(int increments)
+    {
+        var rows = new List<DocumentIncrementTable.Increment>();
+        for (int index = 0; index < increments; index++)
+        {
+            int total = increments - index;
+            var versions = new List<DocumentIncrementTable.Version>
+            {
+                new(-1, index + 1 < increments ? total + 1 : total),
+            };
+            if (index + 1 < increments) versions.Add(new(index + 1, total));
+            rows.Add(new DocumentIncrementTable.Increment(index * 10, 1, total, versions));
+        }
+        return new DocumentIncrementTable.Table(rows, rows, []);
+    }
+
+    [Fact]
+    public void CurrentFollowsAMigrationChainToASharedHolderWithOneReverseWalk()
+    {
+        const int increments = 4096;
+        var table = ChainTable(increments);
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        int latest = increments - 1;
+        census.StreamLengths[0] = 100;
+        census.StreamLengths[latest] = 100;
+        var rows = new List<ElemTableLayout.Row>();
+        for (int source = 0; source < latest; source++)
+        {
+            ulong owner = (ulong)(source + 1);
+            int earlier = source == 0 ? 1 : 0;
+            census.Holders[owner] = [earlier, latest];
+            census.Digests[(owner, earlier)] = [1];
+            census.Digests[(owner, latest)] = [2];
+            rows.Add(new((int)owner, (int)owner, 0, 0, -1, source * 10));
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var current = RecordRouting.Current(census, rows, table);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(latest, current.Count);
+        Assert.All(current, pair => Assert.Equal(latest, pair.Value));
+        Assert.True(allocated < 64L * 1024 * 1024, $"routing allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void CurrentStopsAtItsRoutingBudgetAndRetainsTheRemainingCopies()
+    {
+        const int increments = 1024;
+        var table = ChainTable(increments);
+        var census = new RecordRouting.Census
+        {
+            Schema = FormatsSchema.TryParse(Schema())!, Tags = new PartitionFraming.Tags(1, 2, 3, 4, 5), IdWidth = 4,
+        };
+        for (int partition = 0; partition < increments; partition++) census.StreamLengths[partition] = 100;
+        var rows = new List<ElemTableLayout.Row>();
+        for (int source = 1; source < increments - 1; source++)
+        {
+            ulong owner = (ulong)(source + 1);
+            census.Holders[owner] = [0, source + 1];
+            census.Digests[(owner, 0)] = [1];
+            census.Digests[(owner, source + 1)] = [2];
+            rows.Add(new((int)owner, (int)owner, 0, 0, -1, source * 10));
+        }
+
+        var current = RecordRouting.Current(census, rows, table);
+
+        // the destinations do not share their predecessor walks, so the budget keeps the copies after a while
+        Assert.InRange(current.Count, 1, rows.Count - 1);
+        Assert.All(current, pair => Assert.Equal(census.Holders[pair.Key].Max(), pair.Value));
+    }
+
+    [Fact]
     public void RemovesRecordRangesAcrossChunkBoundaries()
     {
         byte[][] chunks = [[0, 1, 2, 3, 4], [5, 6, 7, 8, 9], [10, 11, 12]];

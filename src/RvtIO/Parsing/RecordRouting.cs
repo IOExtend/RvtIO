@@ -14,7 +14,8 @@ namespace RvtIO.Parsing;
 /// from an increment also takes them out of its stream. Where neither the increment of the element's episode nor the one the table
 /// names for it holds the element, every copy in an earlier partition is older than the element's last modification, and the latest
 /// holder's copy is current when the table's version histories lead to it from the episode's increment
-/// (<see cref="DocumentIncrementTable.Takers"/>). A table with a permutation of the episodes is not followed this way.
+/// (<see cref="DocumentIncrementTable.Takers"/>) and the holder's own row is consistent and still holds elements. A table with a
+/// permutation of the episodes is not followed this way.
 /// Any other case keeps every copy. Copies that are byte-identical in all three channels are interchangeable: the one in the stream
 /// the reader decompresses first stays.
 /// Records of the keyed content blocks (loaded family documents) are never project elements and are not touched.
@@ -144,7 +145,10 @@ internal static class RecordRouting
         var byId = new Dictionary<ulong, ElemTableLayout.Row>(rows.Count);
         foreach (var row in rows) byId[(ulong)row.Id] = row;
         var current = new Dictionary<ulong, int>();
-        var takers = new Dictionary<int, HashSet<int>>();   // by the increment an element was last written in
+        DocumentIncrementTable.TakerGraph? edges = null;
+        var ancestors = new Dictionary<int, HashSet<int>>();   // the increments whose validated drops lead to a destination holder
+        long budget = 0, spent = 0, retained = 0;
+        bool exhausted = false;
         foreach (var (owner, partitions) in census.Holders)
         {
             if (partitions.Count < 2 || !byId.TryGetValue(owner, out var row)) continue;
@@ -170,14 +174,44 @@ internal static class RecordRouting
         }
         return current;
 
+        DocumentIncrementTable.TakerGraph Graph()
+        {
+            if (edges != null) return edges;
+            edges = DocumentIncrementTable.Edges(table);
+            // bound the shared walk and what it retains by the size of the table, so a long chain cannot grow quadratically
+            budget = 4L * (edges.IncrementCount + edges.EdgeCount) + 1024;
+            return edges;
+        }
+
         // The increment of the episode no longer holds the element, and its version histories lead to the latest holder.
         bool TakenToLatest(int episode, List<int> holders)
         {
+            if (exhausted) return false;
             int written = DocumentIncrementTable.IncrementOf(table, episode);
             // an increment that still holds it contradicts the redirect the table named
             if (holders.Contains(written)) return false;
-            if (!takers.TryGetValue(written, out var reached)) takers[written] = reached = DocumentIncrementTable.Takers(table, written);
-            return reached.Contains(holders.Max());
+            int latest = holders.Max();
+            var graph = Graph();
+            // the destination row must agree with the partition that physically holds the element: it is consistent and keeps elements
+            if (!graph.KeepsElements(latest)) return false;
+            if (ancestors.TryGetValue(latest, out var reached)) return reached.Contains(written);
+            // one reverse walk per destination answers every element that shares that latest holder
+            var set = new HashSet<int>();
+            var pending = new Stack<int>();
+            pending.Push(latest);
+            while (pending.Count > 0)
+            {
+                int node = pending.Pop();
+                foreach (int source in graph.PredecessorsOf(node))
+                {
+                    if (++spent > budget) { exhausted = true; return false; }
+                    if (set.Add(source)) pending.Push(source);
+                }
+            }
+            if (retained + set.Count > budget) { exhausted = true; return false; }
+            retained += set.Count;
+            ancestors[latest] = set;
+            return set.Contains(written);
         }
     }
 
