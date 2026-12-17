@@ -201,9 +201,11 @@ public class FamilyCombinationTests
             Associations = [new(Combination, -1002107, 200), .. member is long own ? [new FamilyAssociation(Extrusion, -1002107, own)] : Array.Empty<FamilyAssociation>()],
         }, "unrecognized-reference", "element 60");
 
-    // A void shows no material of its own: the faces it cuts take that of the solid they are of.
-    [Fact]
-    public void AMaterialOfTheCombinationThatOnlyItsVoidsDoNotTakeIsCarried()
+    // A void shows nothing of its own: the faces it cuts take the material of the solid they are of, and are hidden with it.
+    [Theory]
+    [InlineData(-1002107)] // material
+    [InlineData(-1006205)] // visibility
+    public void APropertyOfTheCombinationThatOnlyItsVoidsDoNotTakeIsCarried(long property)
     {
         const int Void = 52;
         var leaf = SyntheticFamily.Leaf();
@@ -212,30 +214,16 @@ public class FamilyCombinationTests
             Extrusions = [.. leaf.Extrusions, leaf.Extrusions[0] with { Id = Void }],
             Referrers = [.. leaf.Referrers, new(Void, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", 40)],
             Combinations = [new(Combination, [Extrusion, Void], Voids: [Void])],
-            Associations = [new(Extrusion, -1002107, 200), new(Combination, -1002107, 200)],
+            Associations = [new(Extrusion, property, 200), new(Combination, property, 200)],
         };
 
         var (model, refusal) = FamilyModelBuilder.Build(records);
 
         Assert.Null(refusal?.Detail);
-        Assert.Equal(200, model!.Extrusions.Single(extrusion => extrusion.ElementId == Extrusion).MaterialParameterId);
-    }
-
-    // Whether a void that a parameter does not hide follows the visibility of its combination is not established.
-    [Fact]
-    public void AVisibilityOfTheCombinationThatItsVoidDoesNotTakeIsRefused()
-    {
-        const int Void = 52;
-        var leaf = SyntheticFamily.Leaf();
-        var records = leaf with
-        {
-            Extrusions = [.. leaf.Extrusions, leaf.Extrusions[0] with { Id = Void }],
-            Referrers = [.. leaf.Referrers, new(Void, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", 40)],
-            Combinations = [new(Combination, [Extrusion, Void], Voids: [Void])],
-            Associations = [new(Extrusion, -1006205, 201), new(Combination, -1006205, 201)],
-        };
-
-        AssertRefused(records, "unrecognized-reference", $"association -1006205 of element {Combination}");
+        var solid = model!.Extrusions.Single(extrusion => extrusion.ElementId == Extrusion);
+        Assert.Equal(200, property == -1002107 ? solid.MaterialParameterId : solid.VisibilityParameterId);
+        AssertRefused(records with { Associations = [new(Combination, property, 200)] }, "unrecognized-reference",
+            $"association {property} of element {Combination}");
     }
 
     [Fact]
@@ -696,6 +684,310 @@ public class FamilyCombinationTests
             else
                 Assert.Empty(mesh.Meshes);
         }
+    }
+
+    // A combination of the box and a cut constrained to its planes, which follows its height: the cut is from Z=1 to the
+    // top of the box. The visibility parameter is on the solid and the combination, not on the void.
+    private const int CutVoid = 52;
+    private const long WidthParameter = 100, HeightParameter = 101, VisibleParameter = 201;
+
+    private static Parameter TypeValue(int id, StorageType storage, object value) =>
+        new(new Definition { Id = id, Name = "p" + id }) { Id = id, StorageType = storage, Value = value };
+
+    private static RvtFamilyType CutType(string name, double height, int visible) => new(name,
+    [
+        TypeValue((int)WidthParameter, StorageType.Double, 3.0), TypeValue((int)HeightParameter, StorageType.Double, height),
+        TypeValue((int)VisibleParameter, StorageType.Integer, visible),
+    ]);
+
+    private static RvtFamilyTypes CutTypes(double otherHeight, int savedVisible, int otherVisible) =>
+        CutTypes(savedVisible, (otherHeight, otherVisible));
+
+    // The saved type, at the height 2, and the types after it at the heights and with the visibility given.
+    internal static RvtFamilyTypes CutTypes(int savedVisible, params (double Height, int Visible)[] others)
+    {
+        var storedAlike = new HashSet<long> { WidthParameter };
+        if (others.All(other => other.Visible == savedVisible)) storedAlike.Add(VisibleParameter);
+        if (others.All(other => other.Height == 2)) storedAlike.Add(HeightParameter);
+        var alikeSaved = new List<IReadOnlySet<long>> { new HashSet<long> { WidthParameter, HeightParameter, VisibleParameter } };
+        foreach (var (height, visible) in others)
+        {
+            var alike = new HashSet<long> { WidthParameter };
+            if (height == 2) alike.Add(HeightParameter);
+            if (visible == savedVisible) alike.Add(VisibleParameter);
+            alikeSaved.Add(alike);
+        }
+        return new RvtFamilyTypes(0, [CutType("saved", 2, savedVisible), .. others.Select((other, index) => CutType("other" + index, other.Height, other.Visible))])
+        {
+            StoredAlike = storedAlike,
+            AlikeSaved = alikeSaved,
+        };
+    }
+
+    internal const long FinishParameter = 200;
+
+    // The saved type, at the height 2 and the material given, and the types after it at the heights and with the materials given;
+    // every one shows the cut.
+    internal static RvtFamilyTypes CutTypesWithFinish(int savedFinish, params (double Height, int Finish)[] others)
+    {
+        RvtFamilyType Type(string name, double height, int finish) => new(name,
+        [
+            TypeValue((int)WidthParameter, StorageType.Double, 3.0), TypeValue((int)HeightParameter, StorageType.Double, height),
+            TypeValue((int)VisibleParameter, StorageType.Integer, 1), TypeValue((int)FinishParameter, StorageType.ElementId, finish),
+        ]);
+        var storedAlike = new HashSet<long> { WidthParameter, VisibleParameter };
+        if (others.All(other => other.Height == 2)) storedAlike.Add(HeightParameter);
+        if (others.All(other => other.Finish == savedFinish)) storedAlike.Add(FinishParameter);
+        var alikeSaved = new List<IReadOnlySet<long>> { new HashSet<long> { WidthParameter, HeightParameter, VisibleParameter, FinishParameter } };
+        foreach (var (height, finish) in others)
+        {
+            var alike = new HashSet<long> { WidthParameter, VisibleParameter };
+            if (height == 2) alike.Add(HeightParameter);
+            if (finish == savedFinish) alike.Add(FinishParameter);
+            alikeSaved.Add(alike);
+        }
+        return new RvtFamilyTypes(0, [Type("saved", 2, savedFinish), .. others.Select((other, index) => Type("other" + index, other.Height, other.Finish))])
+        {
+            StoredAlike = storedAlike,
+            AlikeSaved = alikeSaved,
+        };
+    }
+
+    internal const int Lower = 51;
+
+    // The box the void cuts takes its material from a parameter, as does a second box under it that the void does not reach, whose
+    // face at the start (its bottom) is painted. Both are solids of the combination, and the void is cut from the whole.
+    internal static FamilyRecords PaintedCutRecords(int paint)
+    {
+        var cut = CutRecords(constrainedVoid: true, savedHidden: false);
+        var upper = cut.Extrusions.Single(form => form.Id == Extrusion);
+        FamilySketchLine[] lines =
+        [
+            new(81, 80, true, [-1.5, -0.5, 0], [1.5, -0.5, 0]), new(82, 80, true, [1.5, -0.5, 0], [1.5, 0.5, 0]),
+            new(83, 80, true, [1.5, 0.5, 0], [-1.5, 0.5, 0]), new(84, 80, true, [-1.5, 0.5, 0], [-1.5, -0.5, 0]),
+        ];
+        var lower = new FamilyExtrusionRecord(Lower, 80, -1, 0, [0, 0, 0], [0, 0, 1], new(7, 0, -1), [[0, 1, 2, 3]],
+            new Dictionary<int, FamilyProfileCurve> { [0] = new(81, false), [1] = new(82, false), [2] = new(83, false), [3] = new(84, false) },
+            upper.FaceHistory, upper.EdgeHistory, upper.FaceMaterials, null)
+        {
+            PaintedFaces = new Dictionary<int, int> { [1] = paint },
+        };
+        return cut with
+        {
+            HasPaint = true,
+            Lines = [.. cut.Lines, .. lines],
+            Joints = [.. cut.Joints, new(81, 1, 82, 0), new(82, 1, 83, 0), new(83, 1, 84, 0), new(84, 1, 81, 0)],
+            // The sides of its outline are aligned with the planes the outline of the box is.
+            Dimensions = [.. cut.Dimensions, SyntheticFamily.Alignment(90, 1, (5, 0, -1), (81, 0, -1)),
+                SyntheticFamily.Alignment(91, 0, (3, 0, -1), (82, 0, -1)), SyntheticFamily.Alignment(92, 1, (6, 0, -1), (83, 0, -1)),
+                SyntheticFamily.Alignment(93, 0, (2, 0, -1), (84, 0, -1))],
+            Extrusions = [.. cut.Extrusions, lower],
+            Referrers = [.. cut.Referrers, new(Lower, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", 80)],
+            Combinations = [new(Combination, [Lower, Extrusion, CutVoid], Voids: [CutVoid])],
+            // -1002107 is the material of an element, -1006205 whether it is shown.
+            Associations = [.. cut.Associations, new FamilyAssociation(Lower, -1006205, VisibleParameter),
+                new FamilyAssociation(Extrusion, -1002107, FinishParameter), new FamilyAssociation(Lower, -1002107, FinishParameter)],
+            UsedParameters = new HashSet<long> { WidthParameter, HeightParameter, FinishParameter },
+        };
+    }
+
+    // The visibility parameter is also on the void where voidBound is set.
+    internal static FamilyRecords CutRecords(bool constrainedVoid, bool savedHidden, bool voidBound = false)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        // A rectangle in x 0..1.5 and y 0..0.5, extruded from Z=1 to the top plane of the box.
+        FamilySketchLine[] lines = constrainedVoid
+            ? [
+                new(71, 70, true, [0, 0, 0], [1.5, 0, 0]), new(72, 70, true, [1.5, 0, 0], [1.5, 0.5, 0]),
+                new(73, 70, true, [1.5, 0.5, 0], [0, 0.5, 0]), new(74, 70, true, [0, 0.5, 0], [0, 0, 0]),
+            ]
+            : [
+                new(71, 70, true, [-0.5, -0.25, 0], [0.5, -0.25, 0]), new(72, 70, true, [0.5, -0.25, 0], [0.5, 0.25, 0]),
+                new(73, 70, true, [0.5, 0.25, 0], [-0.5, 0.25, 0]), new(74, 70, true, [-0.5, 0.25, 0], [-0.5, -0.25, 0]),
+            ];
+        var voidExtrusion = new FamilyExtrusionRecord(CutVoid, 70, 1, 2, [0, 0, 0], [0, 0, 1],
+            constrainedVoid ? new(7, 0, -1) : null, [[0, 1, 2, 3]],
+            new Dictionary<int, FamilyProfileCurve> { [0] = new(71, false), [1] = new(72, false), [2] = new(73, false), [3] = new(74, false) },
+            leaf.Extrusions[0].FaceHistory, leaf.Extrusions[0].EdgeHistory, leaf.Extrusions[0].FaceMaterials, null);
+        var alignments = constrainedVoid
+            ? new[]
+            {
+                SyntheticFamily.Alignment(80, 1, (4, 0, -1), (71, 0, -1)), SyntheticFamily.Alignment(81, 0, (3, 0, -1), (72, 0, -1)),
+                SyntheticFamily.Alignment(82, 1, (6, 0, -1), (73, 0, -1)), SyntheticFamily.Alignment(83, 0, (1, 0, -1), (74, 0, -1)),
+                SyntheticFamily.Alignment(84, 2, (8, 0, -1), (CutVoid, 0, -1)),
+            }
+            : [];
+        var records = leaf with
+        {
+            Lines = [.. leaf.Lines, .. lines],
+            Joints = [.. leaf.Joints, new(71, 1, 72, 0), new(72, 1, 73, 0), new(73, 1, 74, 0), new(74, 1, 71, 0)],
+            Dimensions = [.. leaf.Dimensions, .. alignments],
+            Extrusions = [.. leaf.Extrusions, voidExtrusion],
+            Referrers = [.. leaf.Referrers, new(CutVoid, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", 70)],
+            Combinations = [new(Combination, [Extrusion, CutVoid], Voids: [CutVoid])],
+            Associations = [new(Extrusion, -1006205, VisibleParameter), new(Combination, -1006205, VisibleParameter),
+                .. voidBound ? [new FamilyAssociation(CutVoid, -1006205, VisibleParameter)] : Array.Empty<FamilyAssociation>()],
+        };
+        return records with { UsedParameters = new HashSet<long> { WidthParameter, HeightParameter } };
+    }
+
+    internal static FamilyRecords TangentCut()
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var cut = CutRecords(constrainedVoid: true, savedHidden: false);
+        double[] centre = [-1.48, 0, 0];
+        var hole = SyntheticArcs.Disc().Extrusions[0] with
+        {
+            Id = CutVoid, SketchId = 70,
+            ProfileCurves = new Dictionary<int, FamilyProfileCurve> { [0] = new(71, false), [1] = new(72, false) },
+            FaceFacets = new Dictionary<int, int> { [2] = 6, [3] = 6 },
+        };
+        return cut with
+        {
+            Extrusions = [.. leaf.Extrusions, hole],
+            Lines = [.. leaf.Lines, SyntheticArcs.Arc(71, 70, centre, 0.02, 0, Math.PI),
+                SyntheticArcs.Arc(72, 70, centre, 0.02, Math.PI, 2 * Math.PI)],
+            Joints = [.. leaf.Joints, new(71, 1, 72, 0), new(72, 1, 71, 0)],
+            ArcEndAngles = [new(70, 71, 0), new(70, 71, 1), new(70, 72, 0), new(70, 72, 1)],
+            RadialDimensions = [new(85, new(71, 0, -1), -1, 0.02, 12, 1, false, 0)],
+            Dimensions = [.. leaf.Dimensions,
+                SyntheticFamily.Linear(80, 0, 12, [(2, 0, -1), (71, 1, -1)], [1], [-1], [0.02]),
+                SyntheticFamily.Alignment(81, 1, (4, 0, -1), (71, 1, -1)),
+                SyntheticFamily.Alignment(84, 2, (8, 0, -1), (CutVoid, 0, -1))],
+        };
+    }
+
+    // With <paramref name="savedValues"/> the faces of the solid are stored with the material its parameter or its paint gives each of
+    // them at the saved type, and the cut joined from them takes those; the <paramref name="materials"/> are elements of the document.
+    internal static RvtDocument CutDocument(FamilyRecords records, RvtFamilyTypes types, bool savedHidden, int? floorPaint = null,
+        IReadOnlyDictionary<long, double>? savedValues = null, IEnumerable<int>? materials = null)
+    {
+        var model = FamilyModelBuilder.Build(records).Model!;
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var info = new RevitFileInfo { FamilyOwnerId = 5, IsStandaloneFamily = true };
+        var facts = new List<FamilyElementFacts>();
+        var materialIn = savedValues == null ? null : ElementMeshes.MaterialIn(savedValues);
+        int Stored(FamilyExtrusion form, FamilyFaceKey key) => materialIn?.Invoke(form, key) ?? 0;
+        foreach (int material in materials ?? [])
+            info.Elements.Add(new Element { Id = material, UniqueId = "material" + material, CategoryId = -2000700 });
+        foreach (var extrusion in model.Extrusions)
+        {
+            var geometry = new GeometryData();
+            geometry.Faces.AddRange(FamilyExtrusionBuilder.Faces(extrusion, positions, key => Stored(extrusion, key)));
+            info.Elements.Add(new Element { Id = extrusion.ElementId, UniqueId = "x" + extrusion.ElementId, Geometry = geometry });
+            facts.Add(extrusion.ElementId is Extrusion or Lower
+                ? new FamilyElementFacts(extrusion.ElementId, "ExtrusionElem", true, true, false, true, savedHidden, CombinationMember: true)
+                : new FamilyElementFacts(extrusion.ElementId, "ExtrusionElem", true, true, true, true, false, CombinationMember: true));
+        }
+        List<GeoFace> Member(int form) => FamilyCombine.Shape(model, form, positions, 0);
+        var cut = model.Combinations.Single();
+        var joined = FamilyCombine.Join([.. cut.Members.Except(cut.Voids).Select(id =>
+            {
+                var solid = model.Extrusions.Single(form => form.ElementId == id);
+                return FamilyExtrusionBuilder.Faces(solid, positions, key => Stored(solid, key), allOut: true);
+            })], [Member(CutVoid)], face => Math.Max(face.RenderStyleId ?? 0, 0))!;
+        if (floorPaint is int paint)
+        {
+            info.Elements.Add(new Element { Id = paint, UniqueId = "paint", CategoryId = -2000700 });
+            joined.Single(face => face.OuterVertices!.All(point => point[2] == 1)).RenderStyleId = paint;
+        }
+        var combinationGeometry = new GeometryData();
+        combinationGeometry.Faces.AddRange(joined);
+        info.Elements.Add(new Element { Id = Combination, UniqueId = "combination", Geometry = combinationGeometry });
+        facts.Add(new FamilyElementFacts(Combination, "FamilyGeomCombination", true, true, false, true, savedHidden,
+            Members: [.. cut.Members]));
+        info.Family = new FamilyData { Elements = facts, ElementRecordsRead = true, Types = types, Records = records };
+        return RvtDocument.FromInfo(info);
+    }
+
+    internal static double Highest(ElementMesh mesh) =>
+        mesh.Meshes.SelectMany(part => part.Positions.Chunk(3)).Max(corner => corner[2]);
+
+    // A visible or hidden cut of the saved type follows its solid in the types that change its size, whether the saved
+    // combination is hidden or visible.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACutOfTheSavedTypeIsComputedInEverySize(bool savedHidden)
+    {
+        var records = CutRecords(constrainedVoid: true, savedHidden);
+        var types = CutTypes(otherHeight: 3, savedVisible: savedHidden ? 0 : 1, otherVisible: 1);
+        var document = CutDocument(records, types, savedHidden);
+
+        var saved = ElementMeshes.ComputeFamilyType(document, 0);
+        var resized = ElementMeshes.ComputeFamilyType(document, 1);
+
+        Assert.True(saved.Refusal == null, saved.Refusal?.Detail);
+        Assert.True(resized.Refusal == null, resized.Refusal?.Detail);
+        var savedMesh = Assert.Single(saved.Elements!);
+        var resizedMesh = Assert.Single(resized.Elements!);
+        if (savedHidden) Assert.Empty(savedMesh.Meshes);
+        else
+        {
+            Assert.NotEmpty(savedMesh.Meshes);
+            Assert.Equal(2, Highest(savedMesh), 9);
+        }
+        Assert.NotEmpty(resizedMesh.Meshes);
+        Assert.Equal(3, Highest(resizedMesh), 9);
+    }
+
+    // A family whose saved cut does not solve from its relations is still the shape the file stores where the type is
+    // shaped as saved, and a type that changes its size is not drawn with those faces.
+    [Fact]
+    public void ASavedCutThatDoesNotSolveIsKeptForTypesShapedAsSaved()
+    {
+        var records = CutRecords(constrainedVoid: false, savedHidden: false);
+        var types = CutTypes(otherHeight: 3, savedVisible: 1, otherVisible: 1);
+        var document = CutDocument(records, types, savedHidden: false);
+
+        var saved = ElementMeshes.ComputeFamilyType(document, 0);
+        var resized = ElementMeshes.ComputeFamilyType(document, 1);
+
+        Assert.True(saved.Refusal == null, saved.Refusal?.Detail);
+        var savedMesh = Assert.Single(saved.Elements!);
+        Assert.NotEmpty(savedMesh.Meshes);
+        Assert.Equal(2, Highest(savedMesh), 9);
+        Assert.Equal("underdetermined", resized.Refusal?.Code);
+        Assert.Contains("52", resized.Refusal!.Detail);
+    }
+
+    // The saved type hides a cut whose void the sketch does not hold, so that the model computes it without the void: a type
+    // that only shows the cut is the shape the file stores, as the saved type has it, where the model cannot solve the void.
+    [Fact]
+    public void ATypeThatOnlyShowsTheHiddenSavedCutIsTheShapeTheFileStores()
+    {
+        var records = CutRecords(constrainedVoid: false, savedHidden: true);
+        var document = CutDocument(records, CutTypes(0, (2, 1)), savedHidden: true);
+
+        var saved = ElementMeshes.ComputeFamilyType(document, 0);
+        var shown = ElementMeshes.ComputeFamilyType(document, 1);
+
+        Assert.True(saved.Refusal == null, saved.Refusal?.Detail);
+        Assert.Empty(Assert.Single(saved.Elements!).Meshes);
+        Assert.True(shown.Refusal == null, shown.Refusal?.Detail);
+        var mesh = Assert.Single(shown.Elements!);
+        Assert.NotEmpty(mesh.Meshes);
+        Assert.Equal(2, Highest(mesh), 9);
+    }
+
+    // A type that differs in shape from the saved type is computed by the model, though the saved cut is the shape the file
+    // stores: it is empty where it hides the cut and refused where it shows the cut that its void does not solve.
+    [Fact]
+    public void ATypeThatDiffersInShapeIsComputedWhereTheSavedCutIsTheShapeTheFileStores()
+    {
+        var records = CutRecords(constrainedVoid: false, savedHidden: false, voidBound: true);
+        var document = CutDocument(records, CutTypes(1, (3, 0), (3, 1)), savedHidden: false);
+
+        var saved = ElementMeshes.ComputeFamilyType(document, 0);
+        var hidden = ElementMeshes.ComputeFamilyType(document, 1);
+        var shown = ElementMeshes.ComputeFamilyType(document, 2);
+
+        Assert.True(saved.Refusal == null, saved.Refusal?.Detail);
+        Assert.Equal(2, Highest(Assert.Single(saved.Elements!)), 9);
+        Assert.True(hidden.Refusal == null, hidden.Refusal?.Detail);
+        Assert.Empty(Assert.Single(hidden.Elements!).Meshes);
+        Assert.Equal("underdetermined", shown.Refusal?.Code);
+        Assert.Contains("52", shown.Refusal!.Detail);
     }
 
     // What the file stores for the joined shape is held against its members by its box: a joined shape that is not that of the

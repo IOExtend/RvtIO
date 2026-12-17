@@ -56,6 +56,15 @@ internal sealed class FamilyFormulas
     /// <summary>Whether the document has the parameter.</summary>
     internal bool Defines(long id) => _rows.ContainsKey(id);
 
+    /// <summary>Whether the family holds a real number for <paramref name="id"/>: a length, an angle, a plain number.</summary>
+    internal bool IsReal(long id) => _rows.TryGetValue(id, out var row) && row.Storage == StorageType.Double;
+
+    /// <summary>Whether the family holds a text for <paramref name="id"/>.</summary>
+    internal bool IsText(long id) => _rows.TryGetValue(id, out var row) && row.Storage == StorageType.String;
+
+    /// <summary>Whether a formula names <paramref name="id"/>, in whichever branch of it.</summary>
+    internal bool Reads(long id) => _walk.Captures.Any(c => c.Key == "formula-reference" && c.Integer == id);
+
     /// <summary>The parameters a formula gives the value of.</summary>
     internal IReadOnlySet<long> Driven => _rows.Values.Where(row => row.Formula != null).Select(row => row.Id).ToHashSet();
 

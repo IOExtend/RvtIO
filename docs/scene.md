@@ -109,7 +109,9 @@ A type that is not the saved one is computed from the relations of the family (`
 why it has none. A form a type hides has no instances in it. The geometries and materials of the list are those the scene
 does not hold; their ids follow those of the scene. A family that is not computed from its relations still gives the types
 that differ from the saved type in no parameter the family reads: each has the shape the file stores, and the others have
-the refusal.
+the refusal. In a family that is computed, a type of that kind that the relations do not solve (a cut whose void the sketch
+does not hold, which the type shows and the saved type hides) has that shape as well; the page program of such a family
+carries it for those types.
 
 What is drawn of a family is smoother than what the file stores: where the file keeps a circle or a round surface as a few flat
 faces (eight facets for the circles of the flanges of the valve, 18 for a revolution), the scene and the computed types cut it

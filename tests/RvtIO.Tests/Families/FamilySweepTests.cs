@@ -1766,6 +1766,150 @@ public class FamilySweepTests
         Assert.Contains(Built(centred).Equations, equation => equation.SourceElementId == 176);
     }
 
+    // An arc of a path that turns a quarter keeps the directions of both its ends where a dimension of its own measures that
+    // quarter: Revit 2022 kept them so with no angle of the sketch and no tangent constraint holding either.
+    [Fact]
+    public void AnArcOfThePathThatADimensionMeasuresAQuarterNeedsNoAngleAtItsEnds()
+    {
+        var measured = Measured(Bent());
+
+        var held = Faces(Bent(), 48, BendValues);
+        var faces = Faces(measured, 48, [.. BendValues, (SweepAngle, Math.PI / 2)]);
+        Assert.Equal(held.Count, faces.Count);
+        Assert.Equal(Volume(held), Volume(faces), 1e-9);
+        // The dimension is a quarter in every type: another angle would turn an end, and which one the model does not say.
+        Assert.Equal("inconsistent", Compute(measured, [.. BendValues, (SweepAngle, 1)]).Refusal?.Code);
+        // A dimension that is no quarter, or that only reports the arc, holds nothing.
+        var angle = measured.AngularDimensions![0];
+        AssertRefused(measured with { AngularDimensions = [angle with { Value = 1 }] }, "unsupported-construct", "curve 65");
+        AssertRefused(measured with { AngularDimensions = [angle with { Driven = true }] }, "unsupported-construct", "curve 65");
+        // Neither locked nor labelled, it shows the angle and holds nothing.
+        AssertRefused(measured with { AngularDimensions = [angle with { ParameterId = -1 }] }, "unsupported-construct", "curve 65");
+    }
+
+    // Where a path stops as an arc no curve meets that end of it: Revit kept the measured quarter of such a path as well.
+    [Fact]
+    public void AnArcThatEndsAPathIsHeldThereByItsMeasuredQuarterAlone()
+    {
+        // The path starts with the arc, the profile drawn at its start.
+        static FamilyRecords Starting(FamilyRecords records, params int[] path)
+        {
+            var sweep = records.Sweeps![0];
+            return records with
+            {
+                Joints = [.. records.Joints.Where(joint => joint.LineId != 61)],
+                Sweeps = [sweep with
+                {
+                    Path = [.. path.Select(id => new FamilyProfileCurve(id, false))],
+                    SideFaces = sweep.SideFaces.Where(face => path.Contains(face.Value.PathLine)).ToDictionary(),
+                }],
+            };
+        }
+        var held = OnTheArc(Bent(), 0);
+        var measured = Measured(held);
+
+        var expected = Faces(Starting(held, 65, 62, 63), 48, BendValues);
+        var faces = Faces(Starting(measured, 65, 62, 63), 48, [.. BendValues, (SweepAngle, Math.PI / 2)]);
+        Assert.Equal(expected.Count, faces.Count);
+        Assert.Equal(Volume(expected), Volume(faces), 1e-9);
+
+        // The dimension stands for an angle or a tangent, not for a leg: an end that a curve running another way meets is not held.
+        var turned = measured with
+        {
+            Joints = [.. measured.Joints.Select(joint => joint is { LineId: 65, OtherLineId: 62 } ? joint with { OtherLineId = 63 } : joint)],
+        };
+        AssertRefused(Starting(turned, 65, 63), "unsupported-construct", "curve 65");
+    }
+
+    // A profile drawn at an end of an arc between two legs stays there, whichever end of the arc the sketch holds.
+    [Fact]
+    public void AProfileAtAnEndOfAnArcBetweenTwoLegsIsNotMoved()
+    {
+        foreach (double along in new[] { 0, Math.PI / 2 })
+        {
+            foreach (var held in new FamilyArcEndAngle[][] { [new(60, 65, 0)], [new(60, 65, 1)], [] })
+            {
+                var records = OnTheArc(Bent(), along) with { ArcEndAngles = held };
+                Assert.Same(records, FamilyProfileSlide.Apply(records, out string? detail));
+                Assert.Null(detail);
+            }
+        }
+    }
+
+    // A profile may be drawn anywhere on an arc of the path between two legs, in a plane across the arc there: here at the
+    // middle of the arc, as the elbow of a pipe draws its circle.
+    [Fact]
+    public void AProfileMayBeDrawnAtTheMiddleOfAnArcBetweenTwoLegs()
+    {
+        var expected = Faces(Bent(), 48, BendValues);
+
+        foreach (var faces in new[]
+        {
+            Faces(AtTheMiddle(Bent()), 48, BendValues),
+            // With no angle of the sketch at either end, and a dimension that measures the quarter.
+            Faces(AtTheMiddle(Measured(Bent())), 48, [.. BendValues, (SweepAngle, Math.PI / 2)]),
+        })
+        {
+            Assert.Equal(expected.Count, faces.Count);
+            Assert.Equal(Volume(expected), Volume(faces), 1e-9);
+            for (int axis = 0; axis < 3; axis++)
+            {
+                Assert.Equal(expected.Min(face => face.OuterVertices!.Min(corner => corner[axis])), faces.Min(face => face.OuterVertices!.Min(corner => corner[axis])), 1e-9);
+                Assert.Equal(expected.Max(face => face.OuterVertices!.Max(corner => corner[axis])), faces.Max(face => face.OuterVertices!.Max(corner => corner[axis])), 1e-9);
+            }
+        }
+    }
+
+    /// <summary><see cref="Bent"/> whose arc no angle of the sketch holds, and a dimension of its own measures the quarter it
+    /// turns, labelled <see cref="SweepAngle"/>.</summary>
+    private static FamilyRecords Measured(FamilyRecords records) => records with
+    {
+        ArcEndAngles = [],
+        Constraints = [.. records.Constraints.Where(c => c.ClassName != "VarSketchArcEndAngleConstrObj")],
+        AngularDimensions = [new(93, [new(65, 0, 0), new(65, 0, 1)], SweepAngle, Math.PI / 2, 12, 0, false)],
+        Referrers =
+        [
+            .. records.Referrers, new(93, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 65),
+            new(93, "AngularDim", "SketchMembership.GroupMembership.m_groupId", 60),
+        ],
+    };
+
+    /// <summary><see cref="Bent"/> with the profile of its first leg drawn at the middle of its arc.</summary>
+    private static FamilyRecords AtTheMiddle(FamilyRecords records) => OnTheArc(records, Math.PI / 4);
+
+    /// <summary><see cref="Bent"/> with the profile of its first leg drawn on its arc, at the angle <paramref name="along"/>
+    /// from the start of the arc: its plane, lines and dimensions moved to where the arc starts and turned about the centre of
+    /// the arc by that angle.</summary>
+    private static FamilyRecords OnTheArc(FamilyRecords records, double along)
+    {
+        var sweep = records.Sweeps![0];
+        // In the plane of the path (x, z), about the centre (-0.5, 1.5) of the arc, which starts 1.5 above the profile.
+        double c = Math.Cos(-along), s = Math.Sin(-along);
+        double[] Turn(double[] v) => [v[0] * c - v[2] * s, v[1], v[0] * s + v[2] * c];
+        double[] Point(double[] p)
+        {
+            double[] turned = Turn([p[0] + 0.5, p[1], p[2]]);
+            return [turned[0] - 0.5, turned[1], turned[2] + 1.5];
+        }
+        var profile = records.Lines.Where(line => line.SketchId == sweep.ProfileSketchId).Select(line => line.Id).ToHashSet();
+        var planes = sweep.ProfilePlanes.Select(plane => plane.ElementId).ToHashSet();
+        return records with
+        {
+            Lines = [.. records.Lines.Select(line => !profile.Contains(line.Id) ? line : line with
+            {
+                Start = Point(line.Start), End = Point(line.End),
+                Arc = line.Arc! with { Center = Point(line.Arc.Center), XAxis = Turn(line.Arc.XAxis), YAxis = Turn(line.Arc.YAxis) },
+            })],
+            Dimensions = [.. records.Dimensions.Select(d => d.References.Any(r => planes.Contains(r.ElementId)) ? d with { Axis = Turn(d.Axis) } : d)],
+            Referrers = [.. records.Referrers.Select(r => r.Field == "ProfileRefPlane.m_curveElemId" ? r with { TargetId = 65 } : r)],
+            Sweeps = [sweep with
+            {
+                ProfileLine = 65, ProfileOrigin = Point(sweep.ProfileOrigin), ProfileNormal = Turn(sweep.ProfileNormal),
+                ProfilePlanes = [.. sweep.ProfilePlanes.Select(plane => plane with { Origin = Point(plane.Origin), Normal = Turn(plane.Normal) })],
+            }],
+        };
+    }
+
     // What the arc is held by: a join of the end the angle places would name where the path goes on from there, and without what holds the
     // end the sketch holds, or the radius, the sweep is not placed.
     [Fact]

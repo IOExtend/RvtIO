@@ -16,7 +16,7 @@ internal readonly record struct FamilyTerm(int Variable, double Coefficient);
 /// below zero, where a labelled dimension may have no length but not less; so may an angle that its label holds.
 /// </summary>
 internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
-    int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MustHold = false);
+    int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MustHold = false, bool WorkPlane = false);
 
 /// <summary>The variables of a profile vertex; the component along the axis of its extrusion is not used.</summary>
 internal readonly record struct FamilyVertex(int X, int Y, int Z);
