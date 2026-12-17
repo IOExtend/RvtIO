@@ -135,6 +135,12 @@ API between minor releases.
   elements that refer to a material were given it: a family now reports the category the file stores for it, the others
   none (`CategoryId` is null, `ELEM_CATEGORY_PARAM` is -1). A family symbol whose own record states no category takes
   the category of its family, and so do the elements typed to it.
+- A file saved in several increments is now read from one copy of an element that a later save moved out of the
+  increment of its last modification: where the version histories of `Global/DocumentIncrementTable` lead from that
+  increment to the latest partition that holds the element, the copies in the other partitions are dropped. Before,
+  every copy was kept: a family export could lose nested components without a warning, and a project could take
+  values of such an element from a superseded copy. The types, names, categories and parameters of such elements can
+  differ from earlier output; `--keep-all-copies` still decodes every copy.
 
 ## [0.9.0] - 2026-12-15
 
