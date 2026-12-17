@@ -68,6 +68,8 @@ API between minor releases.
 
 ### Changed
 
+- Downgrade workers can process records from the next partition block while the writer finishes the previous one.
+  Block headers, records and end markers are still written in their original order.
 - A dimension or alignment to a reference plane of an instance of a loaded family that goes through the point the instance
   stands at no longer takes the plane to stay there: the loaded family can move it, as its width does a right plane. The
   plane holds nothing only where it is one that stays (pinned, a level, or a centre or origin plane) that no relation of the
@@ -135,6 +137,12 @@ API between minor releases.
   elements that refer to a material were given it: a family now reports the category the file stores for it, the others
   none (`CategoryId` is null, `ELEM_CATEGORY_PARAM` is -1). A family symbol whose own record states no category takes
   the category of its family, and so do the elements typed to it.
+- A file saved in several increments is now read from one copy of an element that a later save moved out of the
+  increment of its last modification: where the version histories of `Global/DocumentIncrementTable` lead from that
+  increment to the latest partition that holds the element, the copies in the other partitions are dropped. Before,
+  every copy was kept: a family export could lose nested components without a warning, and a project could take
+  values of such an element from a superseded copy. The types, names, categories and parameters of such elements can
+  differ from earlier output; `--keep-all-copies` still decodes every copy.
 - A built-in number (a double) stored for one element is no longer given to the elements whose records refer to it.
   Wall heights and offsets, dimension settings and material properties appeared on views, materials, viewports and other
   elements that do not store them, and which element got which depended on the order of the records, so that copies of a

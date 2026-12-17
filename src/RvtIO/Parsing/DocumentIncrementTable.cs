@@ -130,22 +130,123 @@ internal static class DocumentIncrementTable
     internal static int? Route(Table table, long episode)
     {
         var rows = table.Increments;
-        int index = -1;
-        for (int i = 0; i < rows.Count && index < 0; i++)
-            if (rows[i].Greatest >= episode) index = i;
+        int index = IncrementOf(table, episode);
         // a redirect always points to a later increment, so the walk ends after at most rows.Count steps
         while (index >= 0 && index < rows.Count)
         {
             var row = rows[index];
-            var versions = row.Versions;
-            bool chronological = versions.Zip(versions.Skip(1)).All(p => p.First.CausedBy < p.Second.CausedBy && p.First.TotalElements >= p.Second.TotalElements);
-            if (!chronological || versions.Any(v => v.CausedBy < -1)) return null;
-            var last = versions.Count > 0 ? versions[^1] : null;
-            if (last != null && last.TotalElements != row.TotalElements) return null;
+            if (!Consistent(row)) return null;
             if (row.TotalElements > 0) return index;
+            var last = row.Versions.Count > 0 ? row.Versions[^1] : null;
             if (last == null || last.CausedBy <= index || last.CausedBy >= rows.Count) return null;
             index = (int)last.CausedBy;
         }
         return null;
+    }
+
+    /// <summary>The first increment whose greatest episode reaches <paramref name="episode"/>: the save that wrote the elements
+    /// last modified then. -1 when the episode lies outside every increment.</summary>
+    internal static int IncrementOf(Table table, long episode)
+    {
+        for (int i = 0; i < table.Increments.Count; i++)
+            if (table.Increments[i].Greatest >= episode) return i;
+        return -1;
+    }
+
+    /// <summary>The later increments that took elements from increment <paramref name="source"/>, at once or through one
+    /// another: the version history of an increment names the next increment after a decrease of the count it still holds.
+    /// The first recorded count is only a baseline. An increment whose history is not consistent takes nothing and takes no
+    /// part.</summary>
+    internal static HashSet<int> Takers(Table table, int source) => Edges(table).Reachable(source);
+
+    /// <summary>The validated taker edges of <paramref name="table"/>, built once and shared by every query.</summary>
+    internal static TakerGraph Edges(Table table) => new(table);
+
+    /// <summary>A version history is chronological, its counts only fall, and the last one is the count of the increment.</summary>
+    private static bool Consistent(Increment row)
+    {
+        var versions = row.Versions;
+        return versions.Zip(versions.Skip(1)).All(p => p.First.CausedBy < p.Second.CausedBy && p.First.TotalElements >= p.Second.TotalElements)
+            && versions.All(v => v.CausedBy >= -1)
+            && (versions.Count == 0 || versions[^1].TotalElements == row.TotalElements);
+    }
+
+    /// <summary>The validated taking edges of one increment table: an edge runs from a consistent increment to a later
+    /// consistent increment its history names after the count it still holds fell. An increment whose history is not
+    /// consistent has no edge and is no destination.</summary>
+    internal sealed class TakerGraph
+    {
+        private readonly int[][] _successors;
+        private readonly int[][] _predecessors;
+        private readonly bool[] _keepsElements;
+
+        internal TakerGraph(Table table)
+        {
+            int count = table.Increments.Count;
+            var consistent = new bool[count];
+            _keepsElements = new bool[count];
+            for (int index = 0; index < count; index++)
+            {
+                consistent[index] = Consistent(table.Increments[index]);
+                _keepsElements[index] = consistent[index] && table.Increments[index].TotalElements > 0;
+            }
+            var successors = new List<int>?[count];
+            var predecessors = new List<int>?[count];
+            long edges = 0;
+            for (int index = 0; index < count; index++)
+            {
+                if (!consistent[index]) continue;
+                var versions = table.Increments[index].Versions;
+                for (int at = 1; at < versions.Count; at++)
+                {
+                    // the first recorded count is the baseline; a save that left the count as it was took nothing
+                    if (versions[at].TotalElements >= versions[at - 1].TotalElements) continue;
+                    long causedBy = versions[at].CausedBy;
+                    // only a later save takes from an increment, and an increment whose history is not consistent leads nowhere
+                    if (causedBy <= index || causedBy >= count || !consistent[(int)causedBy]) continue;
+                    int taker = (int)causedBy;
+                    (successors[index] ??= []).Add(taker);
+                    (predecessors[taker] ??= []).Add(index);
+                    edges++;
+                }
+            }
+            _successors = Compress(successors);
+            _predecessors = Compress(predecessors);
+            EdgeCount = edges;
+        }
+
+        internal int IncrementCount => _successors.Length;
+
+        internal long EdgeCount { get; }
+
+        /// <summary>Whether the increment row is consistent and still counts elements in its partition.</summary>
+        internal bool KeepsElements(int index) => (uint)index < (uint)_keepsElements.Length && _keepsElements[index];
+
+        /// <summary>The increments with a validated edge into <paramref name="destination"/>.</summary>
+        internal int[] PredecessorsOf(int destination)
+            => (uint)destination < (uint)_predecessors.Length ? _predecessors[destination] : [];
+
+        /// <summary>The increments reachable from <paramref name="source"/> through at least one edge.</summary>
+        internal HashSet<int> Reachable(int source)
+        {
+            var reached = new HashSet<int>();
+            if ((uint)source >= (uint)_successors.Length) return reached;
+            var pending = new Stack<int>();
+            pending.Push(source);
+            while (pending.Count > 0)
+            {
+                int index = pending.Pop();
+                foreach (int taker in _successors[index])
+                    if (reached.Add(taker)) pending.Push(taker);
+            }
+            return reached;
+        }
+
+        private static int[][] Compress(List<int>?[] edges)
+        {
+            var packed = new int[edges.Length][];
+            for (int index = 0; index < edges.Length; index++) packed[index] = edges[index] is { } list ? [.. list] : [];
+            return packed;
+        }
     }
 }

@@ -1933,7 +1933,7 @@ public partial class RvtFileReader
         var current = RecordRouting.Current(census, rows, table);
         diag?.WriteLine($"Record routing: {current.Count} elements are held by several partitions; {census.KeyedRecords} keyed-block records are not project elements");
         return new RoutingPlan(census, current, recoverTypeIds
-            ? FramedElementTypes.TypePartitionsWithoutRoutedCopy(census.Holders, rows, table, current)
+            ? FramedElementTypes.TypePartitionsWithoutRoutedCopy(census.Holders, rows, table)
             : null);
     }
 
