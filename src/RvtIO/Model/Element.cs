@@ -995,6 +995,16 @@ namespace RvtIO.Model
         /// record was not walked.</summary>
         internal int? NativeRecordClass { get; set; }
 
+        /// <summary>A duct or piping system type (RbsSystemType, class 3190).</summary>
+        [JsonIgnore]
+        internal bool IsSystemType => NativeRecordClass is { } recordClass
+            && Parsing.TfBlockDeserializer.IsSubclassOf(recordClass, 3190);
+
+        /// <summary>A graphic style (class 2050), a category element (632) or a system type: none of them has a type, so
+        /// none is guessed for it.</summary>
+        [JsonIgnore]
+        internal bool HasNoType => NativeRecordClass is 2050 or 632 || IsSystemType;
+
         /// <summary>The vertical extent of a Grid's datum plane in feet, [lowest, highest]: the V interval of
         /// <c>DatumPlane.m_pSurface</c> placed at its origin. The grid is put on the levels inside it.
         /// Null for other elements and planes that are not vertical.</summary>

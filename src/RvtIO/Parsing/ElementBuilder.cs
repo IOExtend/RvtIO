@@ -1660,6 +1660,12 @@ internal static partial class ElementBuilder
             return nativeName;
         if (state.WideNames.TryGetValue(eid, out var wideName) && !string.IsNullOrWhiteSpace(wideName))
             return wideName;
+        // A duct or piping system type stores its name in its own SymbolInfo; what is left after it is a string found near
+        // its id, which can be another element's or a piece of one of its own
+        if (state.IsSystemType(eid)
+            && state.NativeParams.GetValueOrDefault(eid)?.StringFields.GetValueOrDefault("3905:m_name") is { } systemTypeName
+            && !string.IsNullOrWhiteSpace(systemTypeName))
+            return systemTypeName;
         // what is left is a string found near the id of a category element: that of another element
         if (state.IsCategoryElement(eid)) return null;
         string? foundName = null;
@@ -1907,7 +1913,7 @@ internal static partial class ElementBuilder
             if (e.TypeGuessOnNoType > 1000) seed.Add(e.TypeGuessOnNoType);
             // Symbol definitions reference other symbols without being occurrences of them.
             if (e.SymbolFamilyId.HasValue || e.References is not { Count: > 0 }) continue;
-            if (t <= 0 && e.TypeGuessOnNoType == 0 && !NoType(e.Id)) unresolved.Add(e); // a style or a category element has no type
+            if (t <= 0 && e.TypeGuessOnNoType == 0 && state?.HasNoType((uint)e.Id) != true) unresolved.Add(e);
             if (e.CategoryId is not int c) continue;
             seenRefs.Clear();
             foreach (var r in e.References)
@@ -7205,9 +7211,9 @@ internal static partial class ElementBuilder
         // Resolve TypeId independently: ElemTable contains no type element id.
         foreach (var e in rvtInfo.Elements)
         {
-            // The file stores no type for a graphic style or a category element: what its references would give is a guess about
-            // something that has no type.
-            if (NoType(e.Id)) continue;
+            // The file stores no type for a graphic style, a category element or a system type: what its references would give
+            // is a guess about something that has no type.
+            if (state?.HasNoType((uint)e.Id) == true) continue;
             // Trust current TypeId only if it resolves to an element of the SAME category.
             // Otherwise it's likely a Tf-class index or a leaked phase/sentinel value.
             bool currentValid = e.TypeId > 0 && elemByIdLookup.TryGetValue(e.TypeId, out var curType)
@@ -7276,7 +7282,7 @@ internal static partial class ElementBuilder
             // Materials are document definitions, not family instances. Their TypeId is an internal
             // material/asset link and must not replace the authored name.
             if (e.CategoryId is -2000700 or -2000220) continue;
-            if (state?.StoresNoType((uint)e.Id) == true) continue; // it has no type
+            if (state?.HasNoType((uint)e.Id) == true) continue; // it has no type
             if (e.TypeId > 0 && idToName.TryGetValue(e.TypeId, out var typeName))
             {
                 // Instances always use type name; only keep existing name if no type available
@@ -7519,7 +7525,7 @@ internal static partial class ElementBuilder
         // reports its TYPE's name. Apply where the type name is table-backed.
         foreach (var e in rvtInfo.Elements)
         {
-            if (e.CategoryId == -2000220 || state.StoresNoType((uint)e.Id)) continue;
+            if (e.CategoryId == -2000220 || state.HasNoType((uint)e.Id)) continue;
             if (state.ElementNameTable.ContainsKey((uint)e.Id)) continue; // has own name
             var tp = e.ParameterById(-1002050);
             if (tp?.Value is int tid && tid > 0 && tid != e.Id

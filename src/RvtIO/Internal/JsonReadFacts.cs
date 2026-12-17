@@ -15,6 +15,11 @@ internal class JsonReadFacts
     internal bool StoresNoType(uint eid) => IsGraphicStyle(eid) || IsCategoryElement(eid);
     /// <summary>The element is a CategoryElem (class 632). Its name is the one its Category stores.</summary>
     internal bool IsCategoryElement(uint eid) => ElemClassIdx.GetValueOrDefault(eid) == 632;
+    /// <summary>The element is a duct or piping system type (RbsSystemType, class 3190).</summary>
+    internal bool IsSystemType(uint eid) => TfBlockDeserializer.IsSubclassOf(ElemClassIdx.GetValueOrDefault(eid), 3190);
+    /// <summary>The element has no type: what <see cref="StoresNoType"/> covers, and a system type, which is a type
+    /// itself. A type link guessed for a system type names another one, and its name would replace its own.</summary>
+    internal bool HasNoType(uint eid) => StoresNoType(eid) || IsSystemType(eid);
     /// <summary>The file's own schema, or null for the shipped 2022 layout.</summary>
     public FileSchema? WideSchema { get; set; }
     /// <summary>The element's own name from its root in the file's schema.</summary>
