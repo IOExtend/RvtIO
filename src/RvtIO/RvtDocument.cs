@@ -150,8 +150,12 @@ public class RvtDocument
         foreach (var elem in _info.Elements)
         {
             // ELEM_CATEGORY_PARAM is always available in the Revit API; synthesized from CategoryId.
-            if (elem.CategoryId.HasValue && elem.LookupParameter("ELEM_CATEGORY_PARAM") == null)
+            // An element whose category the reader took back keeps the parameter and reports -1 in it.
+            if ((elem.CategoryId.HasValue || elem.Replaced != null) && elem.LookupParameter("ELEM_CATEGORY_PARAM") == null)
             {
+                // That of a family is its header category in Revit, not the category the family stores.
+                int value = elem.Replaced is not { OfFamily: true } ? elem.CategoryId ?? -1
+                    : elem.NativeHeaderCategoryId is int header && header != -1 ? header : -1;
                 elem.Parameters.Add(new Parameter
                 {
                     Id = (int)BuiltInParameter.ELEM_CATEGORY_PARAM,
@@ -162,7 +166,8 @@ public class RvtDocument
                         Name = "ELEM_CATEGORY_PARAM"
                     },
                     StorageType = StorageType.Integer,
-                    Value = elem.CategoryId.Value,
+                    Value = value,
+                    HasNoRevitValue = value == -1,
                     IsReadOnly = true
                 });
             }
@@ -182,7 +187,7 @@ public class RvtDocument
                 {
                     if (refId <= 0 || refId == elem.Id) continue;
                     if (!_elemById.TryGetValue(refId, out var refElem)) continue;
-                    if (GuessCategory(refElem) != GuessCategory(elem) || !elem.CanInferTypeFrom(refElem)) continue;
+                    if (refElem.GuessCategoryId != elem.GuessCategoryId || !elem.CanInferTypeFrom(refElem)) continue;
 
                     // Known type element: best match
                     if (_typeElementIds.Contains(refId) || namedAsNoType.Contains(refId))
@@ -234,10 +239,6 @@ public class RvtDocument
         }
     }
 
-    /// <summary>The category the type guess compares, see <see cref="Element.MaterialsCategoryWithdrawn"/>.</summary>
-    private static int? GuessCategory(Element e) =>
-        e.MaterialsCategoryWithdrawn ? (int)BuiltIns.BuiltInCategory.OST_Materials : e.CategoryId;
-
     /// <summary>
     /// In Revit API, element.Name for instances returns the type name.
     /// Fill in empty element names from type elements where possible.
@@ -249,8 +250,8 @@ public class RvtDocument
         {
             // A level, a view, a grid, a room or a sheet carries its own name: a type lookup must not replace it (a
             // level whose ELEM_TYPE_PARAM resolves to a wall type was renamed to that type, e.g. "8mm Head").
-            if (elem.Category is "OST_Levels" or "OST_Views" or "OST_Grids" or "OST_Rooms" or "OST_Sheets"
-                or "OST_Areas" or "OST_TextNotes") continue;
+            if ((elem.Replaced is { } before ? before.Name : elem.Category) is "OST_Levels" or "OST_Views" or "OST_Grids"
+                or "OST_Rooms" or "OST_Sheets" or "OST_Areas" or "OST_TextNotes") continue;
             // A graphic style (GStyleElem, class 2050) and a category element (class 632) have no type: a type link on
             // them is a guess.
             if (elem.NativeRecordClass is 2050 or 632) continue;
@@ -259,7 +260,7 @@ public class RvtDocument
             // which it gets from what it refers to, is no material.
             if (elem.NativeRecordClass is 2486) continue;
             // A family restored to its stored category owns its name. The old Materials guess cannot supply it.
-            if (elem.MaterialsCategoryWithdrawn && elem.CategoryId.HasValue) continue;
+            if (elem.Replaced is { OfFamily: true, Id: (int)BuiltIns.BuiltInCategory.OST_Materials }) continue;
             int typeId = elem.FamilyTypeId;
             if (typeId <= 0) continue;
             if (!_elemById.TryGetValue(typeId, out var typeElem)) continue;

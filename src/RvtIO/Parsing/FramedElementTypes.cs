@@ -166,7 +166,7 @@ internal sealed class FramedElementTypes
     }
 
     private static HashSet<long> DetailOwners(ParsingState state, IReadOnlyList<Element> elements) =>
-        elements.Where(element => element.CategoryId == (int)BuiltInCategory.OST_DetailComponents)
+        elements.Where(element => element.GuessCategoryId == (int)BuiltInCategory.OST_DetailComponents)
             .Select(element => state.ElementIds?.SourceId(element.Id) ?? element.Id).ToHashSet();
 
     private static bool LocalId(ElementIdMap? ids, long sourceId, out int key)

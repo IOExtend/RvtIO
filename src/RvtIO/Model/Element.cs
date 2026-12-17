@@ -251,7 +251,7 @@ namespace RvtIO.Model
         [JsonIgnore]
         internal int? SymbolFamilyId { get; set; }
 
-        // FamilyBase category to restore after propagation when the element had no category of its own.
+        // FamilyBase category of a family that had no category of its own when the passes started.
         [JsonIgnore]
         internal int? FamilyCategoryToRestore { get; set; }
 
@@ -1198,9 +1198,17 @@ namespace RvtIO.Model
         /// which leaves the element without a type id.</summary>
         internal int TypeIdOnNoType { get; set; }
 
-        /// <summary>The reader took back the Materials category a reference or a type link had given this element. The type guess
-        /// of <see cref="RvtDocument"/> still compares it as one, so that only the category changes, no type and no name.</summary>
-        internal bool MaterialsCategoryWithdrawn { get; set; }
+        /// <summary>Set when the reader replaced or took back a guessed category of this element at the end of the read: what it
+        /// had before. What decides a type or a name later still goes by it, so that only the category changes, no type and
+        /// no name.</summary>
+        internal ReplacedCategory? Replaced { get; set; }
+
+        /// <summary>The category the passes that guess types and names compare, see <see cref="Replaced"/>.</summary>
+        internal int? GuessCategoryId => Replaced is { } before ? before.Id : CategoryId;
+
+        /// <summary>The category an element had before the reader replaced it. <paramref name="OfFamily"/> marks a family, whose
+        /// ELEM_CATEGORY_PARAM is its header category, not its category.</summary>
+        internal sealed record ReplacedCategory(int? Id, string? Name, bool OfFamily);
 
         /// <summary>Closed-shell quantities of the solids at the Coarse, Medium and Fine detail levels (index 0, 1, 2); null at a level whose
         /// solids are not all closed shells of plane faces. See <c>ElementBuilder.ApplyInstanceQuantities</c>.</summary>

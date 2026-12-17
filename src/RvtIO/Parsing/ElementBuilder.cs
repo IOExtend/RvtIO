@@ -3076,8 +3076,13 @@ internal static partial class ElementBuilder
                 e.Parameters.Add(BipHelpers.MakeBipParam(-1012101, "PHASE_DEMOLISHED", StorageType.ElementId, -1));
 
             int catVal = int.MinValue;
-            if (!e.CategoryId.HasValue) catVal = -1;
-            else if (HeuristicCatParamFix.TryGetValue(e.CategoryId.Value, out int fix)) catVal = fix;
+            // A family reports the category of its header in both, see SetFamilyCategoryParams: a guess from its category
+            // must not stand in for a header that was not read.
+            if (!e.IsFamilyDefinition)
+            {
+                if (!e.CategoryId.HasValue) catVal = -1;
+                else if (HeuristicCatParamFix.TryGetValue(e.CategoryId.Value, out int fix)) catVal = fix;
+            }
             if (catVal != int.MinValue)
             {
                 if (!hasCat)
@@ -7002,6 +7007,7 @@ internal static partial class ElementBuilder
         // Phase 1: direct type links, in the same parameter order as TypeId resolution below.
         ReadOnlySpan<int> typeParamIds = [-1002050, -1002000, -1002052];
         var materialGuesses = new List<Element>();   // given Materials below, see WithdrawMaterialGuesses
+        var fromFamily = new HashSet<int>();         // given a family's category below, see ApplyStoredFamilyCategories
         foreach (var e in rvtInfo.Elements)
         {
             // Use the same master for category and name inheritance, before ApplyNativeParams runs.
@@ -7024,11 +7030,13 @@ internal static partial class ElementBuilder
             if (type?.CategoryId is not int inherited) continue;
             e.CategoryId = inherited;
             e.Category = type.Category;
+            NoteFamilySource(fromFamily, e, type.Id, state);
             if (inherited == (int)BuiltIns.BuiltInCategory.OST_Materials) materialGuesses.Add(e);
             // A stored category, not a guess: report it as ELEM_CATEGORY_PARAM too.
             else if (familyCategorized.Contains(type.Id))
             {
-                SetCategoryParams(e, inherited);
+                // the parameters of a family follow its header, see SetFamilyCategoryParams
+                if (!e.IsFamilyDefinition) SetCategoryParams(e, inherited);
                 familyCategorized.Add(e.Id);
             }
         }
@@ -7059,6 +7067,7 @@ internal static partial class ElementBuilder
                         e.CategoryId = category;
                         e.Category = source.Category;
                         added++;
+                        NoteFamilySource(fromFamily, e, source.Id, state);
                         if (category == (int)BuiltIns.BuiltInCategory.OST_Materials) materialGuesses.Add(e);
                         break;
                     }
@@ -7688,7 +7697,7 @@ internal static partial class ElementBuilder
                 rvtInfo.Elements, state.NativeParams, state.ElemClassIdx);
         }
         FixCategoryFromClassIdx(rvtInfo, state);
-        PropagateInstanceCategoryFromType(rvtInfo, elemByIdLookup, materialGuesses);
+        PropagateInstanceCategoryFromType(rvtInfo, elemByIdLookup, materialGuesses, fromFamily, state);
         TraceElement(rvtInfo, "before-prune");
         PruneNativeFieldTableOutsideDomains(rvtInfo, state?.ElemClassIdx);
         TraceElement(rvtInfo, "after-prune");
@@ -7872,20 +7881,8 @@ internal static partial class ElementBuilder
         ApplyHeaderBoundingBoxes(rvtInfo, state);
         if (!releaseExportData) Parameter.ResolveZeroElementIds(rvtInfo, state);
         // Last, so that the passes above do with these elements what they did before; only their category changes.
+        ApplyStoredFamilyCategories(rvtInfo.Elements, fromFamily, state);
         WithdrawMaterialGuesses(materialGuesses, state);
-        // Reference order can produce a non-material guess too. Restore the stored category only
-        // after propagation so arbitrary references to the family cannot inherit it.
-        if (state != null)
-            foreach (var family in rvtInfo.Elements)
-            {
-                // Placeholders added after propagation were not in the initial scan.
-                family.IsFamilyDefinition |= StoresFamilyCategory(family.Id, state);
-                if (!family.CategoryId.HasValue) family.FamilyCategoryToRestore ??= StoredFamilyCategory(family.Id, state);
-                if (family.FamilyCategoryToRestore is not int stored) continue;
-                family.CategoryId = stored;
-                family.Category = BuiltInCategoryNames.Lookup.GetValueOrDefault(stored);
-                SetCategoryParams(family, stored);
-            }
         // NOTE: PropagateFamilyTypeValues remains disabled. The chain rule that works perfectly for
         // instance 0x0702 values (value of entry K belongs to chain[K] = next entry's binKey) does
         // NOT generalize to type-level 0x0725 values.
@@ -8095,12 +8092,16 @@ internal static partial class ElementBuilder
     private static bool StoresFamilyCategory(int id, ParsingState state) =>
         id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.ContainsKey("1773:m_categoryId") == true;
 
-    /// <summary>The category the file stores for a family (FamilyBase.m_categoryId); null when the element is none or
-    /// states none.</summary>
-    private static int? StoredFamilyCategory(int id, ParsingState state) =>
+    /// <summary>The category value the file stores for a family (FamilyBase.m_categoryId): -1 when the family stores
+    /// none; null when the element is none or the field was not decoded.</summary>
+    private static int? DecodedFamilyCategory(int id, ParsingState state) =>
         id > 0 && state.NativeParams.GetValueOrDefault((uint)id)?.Fields.TryGetValue("1773:m_categoryId", out int category) == true
-        && category < -1
             ? category : null;
+
+    /// <summary>The category the file stores for a family (FamilyBase.m_categoryId); null when the element is none,
+    /// states none (-1), or the field was not decoded.</summary>
+    private static int? StoredFamilyCategory(int id, ParsingState state) =>
+        DecodedFamilyCategory(id, state) is int category && category != -1 ? category : null;
 
     /// <summary>The category <see cref="FixCategoryFromClassIdx"/> gives an element whatever category it has: that of its
     /// framed record, of its header in a file of Revit 2027 read by its own schema, or of its class. Null when it has none.</summary>
@@ -8113,10 +8114,105 @@ internal static partial class ElementBuilder
             ? category : null;
     }
 
+    /// <summary>Notes that an element took its category from a family, directly or through another element that did.</summary>
+    private static void NoteFamilySource(HashSet<int> fromFamily, Element element, int source, ParsingState? state)
+    {
+        if (state != null && (fromFamily.Contains(source) || StoresFamilyCategory(source, state))) fromFamily.Add(element.Id);
+    }
+
     /// <summary>
-    /// A material is a material because the file stores it as one (its class, or its appearance block). Families, styles and
-    /// others refer to their materials without being one, so the Materials category such a reference or type link gave them
-    /// is taken back: a family has the category it stores, for the others the file states none.
+    /// A family has the category the file stores for it, while the passes above guess one from its references. An element
+    /// that took such a guess from a family is mostly part of that family's own document (a font, a style, a parameter
+    /// definition), not a type or an instance of it: it keeps only what the file states, the category of its header or, for
+    /// an instance, that of the family of its symbol.
+    /// </summary>
+    private static void ApplyStoredFamilyCategories(List<Element> elements, HashSet<int> fromFamily, ParsingState? state)
+    {
+        if (state == null) return;
+        foreach (var e in elements)
+        {
+            int? header = e.NativeHeaderCategoryId is int stated && stated != -1 ? stated : null;
+            // placeholders added after propagation were not marked at the start
+            e.IsFamilyDefinition |= StoresFamilyCategory(e.Id, state);
+            if (StoresFamilyCategory(e.Id, state))
+            {
+                // a record outside the element table was built without its header, which the reader decoded all the same
+                if (e.IsDiscovered) e.NativeHeaderCategoryId ??= state.HeaderCategories.GetValueOrDefault((uint)e.Id);
+                int? own = StoredFamilyCategory(e.Id, state);
+                if (!e.CategoryId.HasValue && own.HasValue) e.FamilyCategoryToRestore ??= own;
+                ReplaceCategory(e, own, family: true);
+                // a family restored like this reports both category parameters, empty where it had neither
+                SetFamilyCategoryParams(e, e.NativeHeaderCategoryId, addEmpty: e.FamilyCategoryToRestore.HasValue);
+            }
+            else if (fromFamily.Contains(e.Id) && CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) == null)
+                ReplaceCategory(e, header
+                    // its appearance block makes it a material, see WithdrawMaterialGuesses
+                    ?? (state.MaterialAppearances.ContainsKey((uint)e.Id) ? (int)BuiltIns.BuiltInCategory.OST_Materials
+                        : CategoryOfSymbolFamily(e.Id, state)));
+        }
+    }
+
+    /// <summary>The stored category of the family of an instance's master or display symbol; null for any other element.</summary>
+    private static int? CategoryOfSymbolFamily(int id, ParsingState state)
+    {
+        if (state.NativeParams.GetValueOrDefault((uint)id) is not { } record) return null;
+        // A family instance names its master symbol (FamilyInstance.m_masterSymbolId); another instance names the symbol
+        // of its own display (InstanceInfo.m_symbolId). Both go through the symbol to its family; no guessed type is used.
+        foreach (string key in new[] { "m_masterSymbolId", "1794:m_masterSymbolId", "2237:m_symbolId" })
+            if (record.Fields.TryGetValue(key, out int symbol) && symbol > 0
+                && state.NativeParams.GetValueOrDefault((uint)symbol) is { } symbolRecord
+                && (symbolRecord.Fields.TryGetValue("1829:m_familyId", out int family)
+                    || symbolRecord.Fields.TryGetValue("m_familyId", out family))
+                && family > 0
+                && DecodedFamilyCategory(family, state) is int stored)
+                return stored == -1 ? null : stored;
+        return null;
+    }
+
+    /// <summary>Gives an element another category, or none, in its ELEM_CATEGORY_PARAM and _MT too where it has them, and
+    /// notes what it had before for <see cref="RvtDocument"/>. The parameters of a family are left to
+    /// <see cref="SetFamilyCategoryParams"/>: they do not follow its category.</summary>
+    private static void ReplaceCategory(Element e, int? category, bool family = false)
+    {
+        e.Replaced ??= new Element.ReplacedCategory(e.CategoryId, e.Category, family);
+        e.CategoryId = category;
+        e.Category = category is int id && BuiltInCategoryNames.Lookup.TryGetValue(id, out var name) ? name : null;
+        if (!family) SetCategoryValue(e, category);
+    }
+
+    /// <summary>
+    /// Sets ELEM_CATEGORY_PARAM and _MT of a family. Unlike those of its symbols they hold the category of its header in
+    /// Revit, -1 (empty) for a header that states none, not the category the family stores. A decoded header gives both,
+    /// added where missing; <paramref name="header"/> null, a header that was not read, keeps the values decoded from the
+    /// family itself and adds both, empty, only where <paramref name="addEmpty"/>.
+    /// </summary>
+    private static void SetFamilyCategoryParams(Element e, int? header, bool addEmpty)
+    {
+        foreach (var (id, name) in new[] { (-1140362, "ELEM_CATEGORY_PARAM"), (-1140363, "ELEM_CATEGORY_PARAM_MT") })
+        {
+            var p = e.ParameterById(id);
+            if (p == null)
+            {
+                if (header == null && !addEmpty) continue;
+                e.Parameters.Add(p = BipHelpers.MakeBipParam(id, name, StorageType.ElementId, header ?? -1));
+            }
+            else if (header is int stated) { p.Value = stated; p.StorageType = StorageType.ElementId; }
+            // an element id of -1 is no value
+            if (p.Value is -1) p.HasNoRevitValue = true;
+        }
+    }
+
+    /// <summary>Sets ELEM_CATEGORY_PARAM and _MT, where an element has them; without a category they report -1.</summary>
+    private static void SetCategoryValue(Element e, int? category)
+    {
+        foreach (var p in e.Parameters)
+            if (p.Id is -1140362 or -1140363) { p.Value = category ?? -1; p.HasNoRevitValue = category == null; }
+    }
+
+    /// <summary>
+    /// A material is a material because the file stores it as one (its class, or its appearance block). Styles and others
+    /// refer to their materials without being one, so the Materials category such a reference or type link gave them is taken
+    /// back: the file states none for them. Families have their stored category by now.
     /// </summary>
     private static void WithdrawMaterialGuesses(List<Element> guesses, ParsingState? state)
     {
@@ -8127,19 +8223,13 @@ internal static partial class ElementBuilder
         {
             if (e.CategoryId != materials || state.MaterialAppearances.ContainsKey((uint)e.Id)
                 || CategoryOfClass(e.Id, e.NativeHeaderCategoryId, state) == materials) continue;
-            int? stored = StoredFamilyCategory(e.Id, state);
-            e.MaterialsCategoryWithdrawn = true;
-            e.CategoryId = stored;
-            e.Category = stored is int category && BuiltInCategoryNames.Lookup.TryGetValue(category, out var name) ? name : null;
-            // ELEM_CATEGORY_PARAM and _MT: an element without a category reports -1
-            foreach (var p in e.Parameters)
-                if (p.Id is -1140362 or -1140363) { p.Value = stored ?? -1; p.HasNoRevitValue = stored == null; }
+            ReplaceCategory(e, null);
         }
     }
 
     /// <summary>An instance's category equals its type's category.</summary>
     private static void PropagateInstanceCategoryFromType(RevitFileInfo info, IReadOnlyDictionary<int, Element> byId,
-        List<Element> materialGuesses)
+        List<Element> materialGuesses, HashSet<int> fromFamily, ParsingState? state)
     {
         for (int pass = 0; pass < 4; pass++)
         {
@@ -8151,7 +8241,10 @@ internal static partial class ElementBuilder
                     || type.CategoryId is not int category || category == -1) continue;
                 e.CategoryId = category;
                 e.Category = type.Category;
-                SetCategoryParams(e, category);
+                if (!e.IsFamilyDefinition) SetCategoryParams(e, category);
+                // by now a type whose class states its category has that one, not a guess
+                if (state != null && CategoryOfClass(type.Id, type.NativeHeaderCategoryId, state) == null)
+                    NoteFamilySource(fromFamily, e, type.Id, state);
                 if (category == (int)BuiltIns.BuiltInCategory.OST_Materials) materialGuesses.Add(e);
                 added++;
             }
