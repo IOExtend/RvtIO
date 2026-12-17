@@ -1210,6 +1210,10 @@ namespace RvtIO.Model
         /// ELEM_CATEGORY_PARAM is its header category, not its category.</summary>
         internal sealed record ReplacedCategory(int? Id, string? Name, bool OfFamily);
 
+        /// <summary>The element's record stores a name of its own: a type or a font element. A type link on such a record is a
+        /// guess, so it gives the element no name.</summary>
+        internal bool StoresOwnName { get; set; }
+
         /// <summary>Closed-shell quantities of the solids at the Coarse, Medium and Fine detail levels (index 0, 1, 2); null at a level whose
         /// solids are not all closed shells of plane faces. See <c>ElementBuilder.ApplyInstanceQuantities</c>.</summary>
         [JsonIgnore]

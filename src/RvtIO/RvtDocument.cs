@@ -267,7 +267,7 @@ public class RvtDocument
 
             // In Revit API, instance.Name always returns the type name.
             // Override scanned name with the type name when available.
-            if (!string.IsNullOrEmpty(typeElem.Name) && !_typeElementIds.Contains(elem.Id))
+            if (!string.IsNullOrEmpty(typeElem.Name) && !elem.StoresOwnName && !_typeElementIds.Contains(elem.Id))
             {
                 // Always prefer the type name for instances (Revit API behavior).
                 // But if type name looks like a font/rendering artifact, keep instance name.
