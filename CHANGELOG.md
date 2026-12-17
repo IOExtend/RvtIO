@@ -129,6 +129,9 @@ API between minor releases.
 - A duct or piping system type has no type: `TypeId` is no longer guessed for it from what it refers to, and it no
   longer takes the name of the element so found, mostly another system type. It takes the name its own record stores
   before any string found near its id. The IFC `ObjectType` of the systems of such a type named the wrong system type.
+- A duct or piping system type of a file with 64-bit element ids that is read without `RvtReaderOptions.R22Layout` now
+  has the name its own record stores in `Element.Name`. It had none, so the IFC `ObjectType` of its systems was empty
+  when the model was exported with `IfcExporter` without the command line's validated names.
 - Native NWC export uses NwcIO 0.21.0 to compress geometry in chunks, avoiding the 2 GiB limit on the
   uncompressed geometry buffer.
 - A family is no longer reported as having an incomplete shape (`unknown-geometry` in `MeshSet.FamilyGaps`, which also
