@@ -947,8 +947,7 @@ public partial class RvtFileReader
         // project param def IDs come from the family symbol's parameter linked-list.
         RemapInstanceParamKeys(state, diag);
 
-        // Pre-propagate BIP doubles through reference chains
-        PrePropagateBipDoubles(state, diag);
+        PropagateWallWidths(state, diag);
 
         LogPhase("Parameter keys remapped");
         // of the releases other than 2022 a file lists the elements of its element table only (the record and stream heuristics
@@ -4569,55 +4568,10 @@ public partial class RvtFileReader
         diag?.WriteLine($"Family param maps: {state.FamilyParamMaps.Count} symbols; remapped {remappedStrings} strings, {remappedDoubles} doubles ({droppedNoMap} unmapped)");
     }
 
-    internal static void PrePropagateBipDoubles(ParsingState state, TextWriter? diag)
+    /// <summary>Gives a wall that has no width of its own the width of the wall type it refers to.
+    /// No other value passes from a referenced record to an element.</summary>
+    internal static void PropagateWallWidths(ParsingState state, TextWriter? diag)
     {
-        var filtered = new Dictionary<Dictionary<int, double>, Dictionary<int, double>>(ReferenceEqualityComparer.Instance);
-        int propagated = 0;
-        for (int pass = 0; pass < 3; pass++)
-        {
-            int added = 0;
-            foreach (var (eid, rec) in state.Records)
-            {
-                if (state.ElemBipDoubles.ContainsKey(eid)) continue;
-                if (rec.References.Count == 0) continue;
-                Dictionary<int, double>? inherited = null;
-                bool ownsMap = false;
-                foreach (var refId in rec.References)
-                {
-                    if (refId == eid) continue;
-                    if (!state.ElemBipDoubles.TryGetValue(refId, out var refDbls)) continue;
-                    if (inherited == null)
-                    {
-                        var builtIns = BuiltInsOf(refDbls);
-                        if (builtIns.Count > 0) inherited = builtIns;
-                        continue;
-                    }
-                    if (ReferenceEquals(inherited, refDbls)) continue;
-                    foreach (var (k, v) in refDbls)
-                    {
-                        // Only propagate BuiltInParameter keys (negative), not user params (positive IDs)
-                        if (k >= 0) continue;
-                        if (!ownsMap)
-                        {
-                            if (inherited.ContainsKey(k)) continue;
-                            inherited = new Dictionary<int, double>(inherited);
-                            ownsMap = true;
-                        }
-                        inherited.TryAdd(k, v);
-                    }
-                }
-                if (inherited != null && inherited.Count > 0)
-                {
-                    state.ElemBipDoubles[eid] = inherited;
-                    added++;
-                }
-            }
-            propagated += added;
-            if (added == 0) break;
-        }
-        diag?.WriteLine($"Pre-propagated BIP doubles to {propagated} elements");
-
-        // Propagate WALL_ATTR_WIDTH_PARAM from wall types to instances
         int wallWidthPropagated = 0;
         foreach (var (eid, rec) in state.Records)
         {
@@ -4628,10 +4582,8 @@ public partial class RvtFileReader
                 if (refId == eid) continue;
                 if (state.WallTypeWidths.TryGetValue(refId, out var tw))
                 {
-                    // The old map can also be the inherited snapshot of another record.
-                    bd = bd == null ? new Dictionary<int, double>() : new Dictionary<int, double>(bd);
+                    if (bd == null) state.ElemBipDoubles[eid] = bd = new Dictionary<int, double>();
                     bd[-1001000] = tw;
-                    state.ElemBipDoubles[eid] = bd;
                     wallWidthPropagated++;
                     break;
                 }
@@ -4639,21 +4591,6 @@ public partial class RvtFileReader
         }
         if (wallWidthPropagated > 0)
             diag?.WriteLine($"Wall width propagated to {wallWidthPropagated} additional instances");
-
-        Dictionary<int, double> BuiltInsOf(Dictionary<int, double> source)
-        {
-            if (filtered.TryGetValue(source, out var builtIns)) return builtIns;
-            foreach (int key in source.Keys)
-            {
-                if (key < 0) continue;
-                builtIns = new Dictionary<int, double>();
-                foreach (var (id, value) in source)
-                    if (id < 0) builtIns.Add(id, value);
-                filtered.Add(source, builtIns);
-                return builtIns;
-            }
-            return source;
-        }
     }
 
     /// <summary>

@@ -1040,6 +1040,41 @@ public class PlanPrinterTests
         }
     }
 
+    // A curtain wall has no width of its own. Its grid stops short of the walls it runs into, up to a thickness of
+    // theirs, and its panes may stand off its location line. The walls run into are a foot thick.
+    [Theory]
+    [InlineData(true, 0, 0.45, true)]
+    [InlineData(true, 0.25, 0.45, true)]
+    [InlineData(true, 0, 0.75, true)]
+    [InlineData(true, 0, 1.2, false)]
+    [InlineData(false, 0, 0.45, false)]
+    public void CollectLevel_CountsAWidthlessCurtainWallsOwnPartsUpToTheWallsItRunsInto(bool joined, double offset,
+        double inset, bool resolved)
+    {
+        const int level = 10, view = 30, hostId = 20, typeId = 41, first = 50, last = 51;
+        var (host, type) = CurtainHost(hostId, typeId, "NewCurtainWallType", [40, 42]);
+        host.Parameters.RemoveAll(p => p.Id == (int)BuiltInParameter.WALL_ATTR_WIDTH_PARAM);
+        // The file also lists such a wall as joined to itself, so the plan does not cut its ends back.
+        if (joined)
+            host.SerializedWallEndJoins = [new(0, first, 3, 0), new(0, hostId, 0, 0), new(1, last, 3, 0), new(1, hostId, 1, 0)];
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                Level(level, "Level 1", 0), host, type,
+                // The second panel of the stored order is not in the file: the cut has to cover the wall by itself.
+                CurtainPart(40, (int)BuiltInCategory.OST_CurtainWallPanels, hostId, inset, 10 - inset, offset: offset),
+                UnboundedPanel(42, hostId),
+                Wall(first, level, 0, 0.5, 0, 9, 1), Wall(last, level, 10, 0.5, 10, 9, 1),
+            },
+            PlanViewRanges = new Dictionary<int, (double[], int[])> { [view] = ([4, 8, 0], [level, level, level]) },
+        });
+
+        var content = PlanPrinter.CollectLevel(document, level, view)!;
+
+        Assert.Equal(resolved, content.ResolvedCurtainWalls?.Contains(hostId) == true);
+    }
+
     private static (Element Host, Element Type) CurtainHost(int hostId, int typeId, string typeClass, int[]? order,
         double widthFeet = 1)
     {
@@ -1052,15 +1087,16 @@ public class PlanPrinterTests
 
     // A pane or post of the host, one foot of plan width around its line, as a prism the saved flag calls closed or not.
     private static Element CurtainPart(int id, int category, int hostId, double start, double end,
-        bool closed = true, Action<GeometryData>? shape = null)
+        bool closed = true, Action<GeometryData>? shape = null, double offset = 0)
     {
-        var geometry = ExtrudePlanRing([(start, 0.4), (end, 0.4), (end, 0.6), (start, 0.6)]);
+        double near = 0.4 + offset, far = 0.6 + offset;
+        var geometry = ExtrudePlanRing([(start, near), (end, near), (end, far), (start, far)]);
         shape?.Invoke(geometry);
         geometry.BrepSolids = [new() { IsClosed = closed, FaceIndices = [.. Enumerable.Range(0, geometry.Faces.Count)] }];
         return new Element
         {
             Id = id, CategoryId = category, SerializedHostId = hostId, Geometry = geometry,
-            BoundingBox = [start, 0.4, 0, end, 0.6, 8],
+            BoundingBox = [start, near, 0, end, far, 8],
         };
     }
 
@@ -4213,6 +4249,30 @@ public class PlanPrinterTests
 
     private static void Add(Element element, BuiltInParameter id, StorageType storage, object value) =>
         element.Parameters.Add(BipHelpers.MakeBipParam((int)id, id.ToString(), storage, value));
+
+    [Theory]
+    [InlineData("Level 1 - Plan", 10, 10)]
+    // The view's own level holds nothing to print: no other level stands for it, even at the same height.
+    [InlineData("Level 1 - Plan", 11, null)]
+    // A name that does not say it is a level plan, and a view without a view range.
+    [InlineData("Site", 10, null)]
+    [InlineData("Level 1 - Plan", 0, null)]
+    public void Views_FindTheLevelOfARenamedLevelPlanFromItsViewRange(string name, int cutLevelId, int? expected)
+    {
+        var view = new Element { Id = 30, NativeRecordClass = 1005 };
+        Add(view, BuiltInParameter.VIEW_NAME, StorageType.String, name);
+        var document = RvtDocument.FromInfo(new RevitFileInfo
+        {
+            Elements =
+            {
+                Level(10, "Level 1", 0), Level(11, "Level 2", 0), Wall(20, 10, 0, 0, 10, 0), view,
+            },
+            PlanViewRanges = cutLevelId == 0
+                ? null : new Dictionary<int, (double[], int[])> { [30] = ([4], [cutLevelId]) },
+        });
+
+        Assert.Equal(expected, PlanPrinter.Views(document).SingleOrDefault()?.LevelId);
+    }
 
     private static Element Level(int id, string name, double elevationFeet)
     {

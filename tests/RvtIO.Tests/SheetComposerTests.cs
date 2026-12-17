@@ -2468,6 +2468,8 @@ public class SheetComposerTests
         });
         var label = new TfBlockDeserializer.TitleBlockLabel(1, 1, 0, 0, 1, 1, 0, 0.03, 0.5, styleId, 0x100, -1007402, "", "");
         var document = Document([.. elements]);
+        document.RawData.PlanViewRanges = Enumerable.Range(400, planScales.Length)
+            .ToDictionary(id => id, _ => (new[] { 4.0 }, new[] { 500 }));
         document.RawData.TitleBlockLines = new Dictionary<int, IReadOnlyList<(double, double, double, double, int)>>
             { [symbolId] = [(0, 0, 1, 0, 0)] };
         document.RawData.TitleBlockLabels = new Dictionary<int, IReadOnlyList<TfBlockDeserializer.TitleBlockLabel>>

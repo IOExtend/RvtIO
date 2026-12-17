@@ -147,6 +147,19 @@ API between minor releases.
   every copy was kept: a family export could lose nested components without a warning, and a project could take
   values of such an element from a superseded copy. The types, names, categories and parameters of such elements can
   differ from earlier output; `--keep-all-copies` still decodes every copy.
+- A built-in number (a double) stored for one element is no longer given to the elements whose records refer to it.
+  Wall heights and offsets, dimension settings and material properties appeared on views, materials, viewports and other
+  elements that do not store them, and which element got which depended on the order of the records, so that copies of a
+  few records changed the parameters of many unrelated elements. An element now has only the doubles read from its own
+  data, and a value of its own that such a number had hidden shows again. A wall without a width of its own still takes
+  the width of a wall type it refers to; where no such width is known, as for a curtain wall, which has none, the wall
+  has none instead of the width of another wall. The print then draws it at the width it uses for a wall of unknown
+  width. Likewise an element whose level is not read no longer gets an "Elevation from Level" worked out from a level
+  elevation that was not its own.
+- A plan print that leaned on such borrowed numbers no longer needs them. A level plan named differently from its level
+  ("Level 1 - Plan") is found through the level its view range cuts, so the plan of a level with nothing to print is no
+  longer drawn with the content of another level. A curtain wall is still drawn by its panels alone when its panels
+  stand off its location line and when its grid stops short of the walls it runs into.
 
 ## [0.9.0] - 2026-12-15
 
