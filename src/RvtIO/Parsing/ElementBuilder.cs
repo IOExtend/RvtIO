@@ -1644,8 +1644,8 @@ internal static partial class ElementBuilder
     }
 
     /// <summary>
-    /// Resolve an element's name. Priority: 1. Native 0xFFFF-block name 3. Block strings / scan
-    /// strings (heuristic, may be contaminated)
+    /// Resolve an element's name. Priority: 1. Name table 2. Native 0xFFFF-block or schema-walk name 3. Block strings
+    /// (heuristic) 4. The name its record stores 5. Scan strings (heuristic, may be contaminated)
     /// </summary>
     internal static string? ResolveElementName(uint eid, ParsingState state)
     {
@@ -1665,9 +1665,24 @@ internal static partial class ElementBuilder
         string? foundName = null;
         if (state.ElemStrings.TryGetValue(eid, out var blkStrs))
             foundName = blkStrs.FirstOrDefault(StringScanner.IsValidElementName);
-        if (foundName == null && state.ElemScanStrings.TryGetValue(eid, out var scanStrs))
-            foundName = scanStrs.FirstOrDefault(StringScanner.IsValidParamName);
-        return foundName;
+        if (foundName != null) return foundName;
+        if (StoredRecordName(eid, state) is { } stored) return stored;
+        // SketchPlane (3607) and VarSketch (4065) declare no name; outside the element table nothing else names such a
+        // record, so a string near its id is another one's
+        if (state.ElemClassIdx.GetValueOrDefault(eid) is 3607 or 4065 && !state.ElemTable.ContainsKey(eid)) return null;
+        return state.ElemScanStrings.TryGetValue(eid, out var scanStrs) ? scanStrs.FirstOrDefault(StringScanner.IsValidParamName) : null;
+    }
+
+    /// <summary>The name in the element's own record: SymbolInfo.m_name of a Symbol (106), Font.m_name of a FontElem (1926).
+    /// Another class holds a symbol info or a font as a value, whose name is not the name of the element.</summary>
+    private static string? StoredRecordName(uint eid, ParsingState state)
+    {
+        if (!state.NativeParams.TryGetValue(eid, out var record)) return null;
+        ushort recordClass = state.ElemClassIdx.GetValueOrDefault(eid);
+        string? name = recordClass == 1926 ? record.StringFields.GetValueOrDefault("1923:m_name")
+            : TfBlockDeserializer.IsSubclassOf(recordClass, 106) ? record.StringFields.GetValueOrDefault("3905:m_name")
+            : null;
+        return string.IsNullOrWhiteSpace(name) ? null : name;
     }
 
     public static void BuildElemTableElement(
