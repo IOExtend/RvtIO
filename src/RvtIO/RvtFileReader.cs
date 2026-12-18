@@ -4972,6 +4972,7 @@ public partial class RvtFileReader
                         BlockParser.CollectViewPlanes(chunk, state, includeImages: true);
                 });
             }
+            if (!scannedBlocks && state.CollectPrintGraphics) CollectRemainingViewBlocks();
             diag?.WriteLine($"Timing: scratch block scans {lap.Elapsed.TotalSeconds:F1}s");
             completedPasses += commonScans.Length + 3; // elevations, strings, and view planes
             progress?.Report(new("element-blocks", completedPasses, passCount));
@@ -5012,17 +5013,25 @@ public partial class RvtFileReader
         {
             ScanChunks(chunk => BlockParser.CollectTextNotes(chunk, state));
             if (!state.CollectPrintGraphics) return;
-            var planeChunks = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
-            ScanChunks(chunk =>
-            {
-                BlockParser.CollectViewPlanes(chunk, state, includeImages: true);
-                planeChunks.Add(chunk);
-            });
+            ScanChunks(chunk => BlockParser.CollectViewPlanes(chunk, state, includeImages: true));
+            CollectRemainingViewBlocks();
+        }
+
+        void CollectRemainingViewBlocks()
+        {
+            // A chunk restored from scratch can be a new array each time, so compare what the lists refer to.
+            var scanned = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            foreach (var list in new[] { state.NonRecordChunks, state.RecordChunks })
+                for (int index = 0; index < list.Count; index++) scanned.Add(Identity(list, index));
             // Some view blocks only appear in the unclassified chunks.
-            foreach (var chunk in state.Chunks)
-                if (planeChunks.Add(chunk)) BlockParser.CollectViewPlanes(chunk, state);
+            for (int index = 0; index < state.Chunks.Count; index++)
+                if (scanned.Add(Identity(state.Chunks, index)))
+                    BlockParser.CollectViewPlanes(state.Chunks[index], state);
             // Viewer crop boxes (m_boundedSpace): the crop rectangle each viewport draws, with the basis of its view.
             BlockParser.CollectViewCrops(state.Chunks, state);
+
+            static object Identity(IReadOnlyList<byte[]> list, int index) =>
+                list is PartitionChunks partition ? partition.Reference(index) : list[index];
         }
         // a file read by its framing or an unrewritten 64-bit file: skip the legacy 32-bit partition chunk scan
         bool framedBlocks = state.ReadsFramedRecords;

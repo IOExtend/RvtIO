@@ -98,6 +98,20 @@ public class ViewCropTests
         Assert.Equal(312, state.ViewCropBlocks[313].RawViewId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ParseBlocks_ReadsTheCropBoxWhetherThePartitionsAreInMemoryOrInScratch(bool scratch)
+    {
+        var chunks = new PartitionChunks(scratch ? new PartitionChunks.Backing(new MemoryStream()) : null);
+        chunks.Add(ChunkWithViewerBlock(313, Origin, Basis, Offsets, Flags));
+        var state = new ParsingState { Chunks = chunks };
+
+        RvtFileReader.ParseBlocks(state, null);
+
+        Assert.Contains(313u, state.ViewCropBlocks);
+    }
+
     private static (ParsingState State, Element View) JoinedState(int viewId = 312)
     {
         var state = new ParsingState();
