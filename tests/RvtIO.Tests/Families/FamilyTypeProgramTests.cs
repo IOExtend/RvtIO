@@ -188,6 +188,19 @@ public class FamilyTypeProgramTests
 
         Assert.Equal(["", "inconsistent"], codes);
     }
+    // A tail that leans in a sketch no form uses is a place its neighbours put and is held at its slope as a side of a profile is:
+    // the page eliminates it as C# does, and the type that moves the plane the tail is aligned to is refused as in C#.
+    [SkippableFact]
+    public void ATailOfAReferenceSketchIsComputedAsInCSharp()
+    {
+        (long, double)[] Type(double width, double offset) => [(FamilyReferenceSketchSlantTests.Width, width),
+            (FamilyReferenceSketchSlantTests.Height, 2), (FamilyReferenceSketchSlantTests.Offset, offset)];
+        var codes = AssertSame(Prepared(Model(FamilyReferenceSketchSlantTests.TailAlignedToAMovingPlane(FamilyReferenceSketchSlantTests.WithTail()))),
+            Type(4, 0.5), Type(6, 0.5), Type(4, 0.75));
+
+        Assert.Equal(["", "", "inconsistent"], codes);
+    }
+
     [SkippableFact]
     public void SlantedSidesOfASweepAreComputedAsInCSharp()
     {

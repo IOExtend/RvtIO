@@ -13,6 +13,16 @@ API between minor releases.
 
 ### Added
 
+- The types of a family with a reference line that leans, drawn in a sketch of its own that no form uses (the 45° tails of a
+  guide square, say), can now be computed when a locked or labelled length along no axis measures it: the leaning lines of
+  such a sketch are places their neighbours put, as the leaning side of a profile is, and the angles that keep them at their
+  slope are read, unlabelled or labelled with the angle the file draws (a type that gives such a label another angle is
+  refused, `inconsistent`). An end that lies on a line along an axis has that line's coordinates across it, and two such
+  lines that keep one firm slope and meet at an end may have their sides aligned. What refers to such a line is checked as
+  for any line of the model, so a family whose reference lines are members of an array or a group is still refused. A type
+  that the sketch does not hold of the planes it is aligned to is refused (`inconsistent`) instead of drawn. The page
+  computes the same. Before, such types were refused (`unsupported-construct`), and the types that were drawn as saved
+  (the stored shape) are computed now, with the round edges as fine as the other computed types have them.
 - The types of a family that shows and hides a solid form cut by a void (a combination with a visibility parameter) can now
   be computed: the void shows nothing of its own, so the parameter need not be on it. Before, such types were refused
   (`unrecognized-reference`), but for those that keep the saved shape, which were drawn from the faces the file stores and
