@@ -16,22 +16,6 @@ normals, diffuse colours, IFC GlobalIds and Revit property display text. Exporte
 are hidden when the file opens. The cache uses feet internally and opens in NwcIO and Navisworks Manage 2027.
 Export uses managed .NET code on Windows and Linux.
 
-## Autodesk Navisworks
-
-On Windows, pass the installed Navisworks Manage or Simulate executable to export a cache for Navisworks.
-
-```powershell
-dotnet RvtIO.Nwc.dll model.rvt model.nwc --navisworks "C:\Program Files\Autodesk\Navisworks Manage 2027\Roamer.exe"
-```
-
-RvtIO reads the RVT and exports a temporary IFC using its current IFC profile and Revit property sets.
-Navisworks creates the NWC and opens it before the tool moves it to the requested path.
-The cache's geometry and selection tree follow Navisworks' IFC import. The command requires a working
-Navisworks installation. Tested with Navisworks Manage 2027.
-The tested 2027 cache uses an IFC property record layout that NwcIO's managed reader does not yet support.
-
-Autodesk documents the [command-line switches](https://help.autodesk.com/cloudhelp/2022/ENU/Navisworks/files/GUID-3891FB9F-7BF1-4510-A1EE-121E975C0ACE.htm) used to create and open the cache.
-
 ## NwcIO preview
 
 Run the tool with two positional arguments to write the NwcIO preview layout.
