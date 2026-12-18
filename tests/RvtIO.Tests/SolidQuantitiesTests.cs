@@ -298,6 +298,125 @@ public class SolidQuantitiesTests
     }
 
     [Fact]
+    public void ScratchFacePagesStoreNothingForAnAbsentListAndKeepAnEmptyOne()
+    {
+        var empty = new GeoFace
+        {
+            Envelope = [], InnerLoops = [], OuterVertices = [], InnerVertices = [], AlternativeOuterVertices = [],
+            AnalyticCylinderOrigin = [], AnalyticCylinderAxis = [], AnalyticCylinderReferenceDirection = [],
+            MeshEdgeBounds = [], MeshPlaneEnvelopeCorners = [], MeshArcs = [], PlaneXAxis = [], PlaneYAxis = [],
+            FirstSourceLoop = [], SourceLoops = [], EdgeIndices = [],
+        };
+
+        var bare = Restore(new GeoFace(), out long absentBytes);
+        var hollow = Restore(empty, out long emptyBytes);
+
+        Assert.All(Optional(bare), Assert.Null);
+        Assert.All(Optional(hollow), value => Assert.Empty((System.Collections.IEnumerable)value!));
+        // An absent field is a clear bit of the face's mask; an empty one still stores its count.
+        Assert.Equal(Optional(bare).Length * sizeof(int), emptyBytes - absentBytes);
+
+        static GeoFace Restore(GeoFace face, out long stored)
+        {
+            var geometry = Geometry(face);
+            var scratch = new MemoryStream();
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact: true).Archive(new Element { Geometry = geometry });
+            stored = scratch.Length;
+            return geometry.ReadFaces[0];
+        }
+
+        static object?[] Optional(GeoFace face) =>
+        [
+            face.Envelope, face.InnerLoops, face.OuterVertices, face.InnerVertices, face.AlternativeOuterVertices,
+            face.AnalyticCylinderOrigin, face.AnalyticCylinderAxis, face.AnalyticCylinderReferenceDirection,
+            face.MeshEdgeBounds, face.MeshPlaneEnvelopeCorners, face.MeshArcs, face.PlaneXAxis, face.PlaneYAxis,
+            face.FirstSourceLoop, face.SourceLoops, face.EdgeIndices,
+        ];
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void ScratchFacePagesRestoreEveryMemberOfAFace(bool forExport, bool compact)
+    {
+        var full = new GeoFace([1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12])
+        {
+            Surface = RvtIO.Internal.ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2),
+            ExcludedFromTopPlan = true,
+            RenderStyleId = 21,
+            ModelPattern = new RvtIO.Internal.ModelFacePattern(22, [1, 0, 0], [0, 1, 0], [0, 0, 1], 23),
+            SurfaceRegions = [new RvtIO.Internal.SurfaceMaterialRegion(24, [[1, 1, 1], [2, 2, 2]], [[[4, 4, 4]]])],
+            Envelope = [1, 2, 3, 4],
+            Area = 25,
+            InnerLoops = [[2, 2, 2]],
+            OuterVertices = [[3, 3, 3]],
+            InnerVertices = [[[4, 4, 4]]],
+            AlternativeOuterVertices = [[5, 5, 5]],
+            AnalyticCylinderOrigin = [6],
+            AnalyticCylinderAxis = [7],
+            AnalyticCylinderReferenceDirection = [8],
+            AnalyticCylinderRadius = 26,
+            MeshEdgeBounds = [9],
+            MeshPlaneEnvelopeCorners = [10],
+            MeshArcs = [new RvtIO.Internal.Arc([11, 0, 0], [1, 0, 0], [0, 1, 0], 11, 0, 1, 7)],
+            QuadratureArea = 27,
+            CurvedSurface = true,
+            PolygonMesh = true,
+            PolyMeshStyle = 28,
+            PlaneSurface = true,
+            PlaneXAxis = [12],
+            PlaneYAxis = [13],
+            SourceFace = 29,
+            MeshMarker = 30,
+            FirstSourceLoop = [[14, 14, 14]],
+            SourceLoops = [[[15, 15, 15]]],
+            GeometryNode = 31,
+            NodeOrder = 32,
+            GeometryStyle = 33,
+            GInfoFlags = 34,
+            GInfoTag = 35,
+            PlacedFromRetired = true,
+            NestedRenderStyleId = 36,
+            EdgeIndices = [37],
+        };
+        // A member added to GeoFace fails here until the face above gives it a value.
+        var untouched = Members(new GeoFace());
+        Assert.Empty(Members(full).Where(member => untouched[member.Key] == member.Value).Select(member => member.Key));
+
+        Assert.Equal(Members(full), Members(Restore(full)));
+        Assert.Equal(untouched, Members(Restore(new GeoFace())));
+
+        GeoFace Restore(GeoFace face)
+        {
+            var geometry = Geometry(face);
+            var store = new GeometryFaceStore(new PartitionChunks.Backing(new MemoryStream()), compact);
+            var element = new Element { Geometry = geometry };
+            if (forExport) store.ArchiveForExport(element);
+            else store.Archive(element);
+            return geometry.ReadFaces[0];
+        }
+
+        // Every field of the face and of the object that holds its rare ones, as text that tells null from empty.
+        static SortedDictionary<string, string> Members(GeoFace face)
+        {
+            const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            var members = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var field in typeof(GeoFace).GetFields(all))
+                if (field.Name != "_rare") members[field.Name] = Text(field.GetValue(face));
+                else
+                    foreach (var rare in field.FieldType.GetFields(all))
+                        members[rare.Name] = Text(field.GetValue(face) is { } held ? rare.GetValue(held) : null);
+            return members;
+        }
+
+        static string Text(object? value) => System.Text.Json.JsonSerializer.Serialize(value,
+            new System.Text.Json.JsonSerializerOptions { IncludeFields = true });
+    }
+
+    [Fact]
     public void BoundaryFaceCountLeavesArchivedFacesInScratch()
     {
         var box = Box(0, 0, 0, 2, 3, 4);

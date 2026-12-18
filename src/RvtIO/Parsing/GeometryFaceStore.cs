@@ -202,6 +202,17 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         All = ushort.MaxValue,
     }
 
+    // The members that few faces have: one byte tells which of them follow, in both forms of a face.
+    [Flags]
+    private enum RareFields : byte
+    {
+        ModelPattern = 1 << 0,
+        SurfaceRegions = 1 << 1,
+        PolyMeshStyle = 1 << 2,
+        PolygonMesh = 1 << 3,
+        ExcludedFromTopPlan = 1 << 4,
+    }
+
     private int WriteFace(ParameterArchiveWriter writer, GeoFace face, bool retainSourceLoops)
     {
         var firstSourceLoop = retainSourceLoops ? null : face.FirstSourceLoop;
@@ -278,6 +289,15 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         writer.Write(face.NestedRenderStyleId.HasValue);
         if (face.NestedRenderStyleId is { } nestedRenderStyleId) writer.Write(nestedRenderStyleId);
         if ((fields & FaceFields.EdgeIndices) != 0) WriteArray(writer, face.EdgeIndices);
+        var rare = (face.ModelPattern != null ? RareFields.ModelPattern : 0)
+            | (face.SurfaceRegions != null ? RareFields.SurfaceRegions : 0)
+            | (face.PolyMeshStyle != -1 ? RareFields.PolyMeshStyle : 0)
+            | (face.PolygonMesh ? RareFields.PolygonMesh : 0)
+            | (face.ExcludedFromTopPlan ? RareFields.ExcludedFromTopPlan : 0);
+        writer.Write((byte)rare);
+        if ((rare & RareFields.ModelPattern) != 0) WritePattern(writer, face.ModelPattern!);
+        if ((rare & RareFields.SurfaceRegions) != 0) WriteRegions(writer, face.SurfaceRegions!);
+        if ((rare & RareFields.PolyMeshStyle) != 0) writer.Write(face.PolyMeshStyle);
         return fromCorner ? 3 * sizeof(double) : 0;
     }
 
@@ -322,6 +342,12 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             NestedRenderStyleId = reader.ReadBoolean() ? reader.ReadInt32() : null,
             EdgeIndices = (fields & FaceFields.EdgeIndices) != 0 ? ReadArray<int>(ref reader)?.ToList() : null,
         };
+        var rare = (RareFields)reader.ReadByte();
+        if ((rare & RareFields.ModelPattern) != 0) face.ModelPattern = ReadPattern(ref reader);
+        if ((rare & RareFields.SurfaceRegions) != 0) face.SurfaceRegions = ReadRegions(ref reader);
+        if ((rare & RareFields.PolyMeshStyle) != 0) face.PolyMeshStyle = reader.ReadInt32();
+        face.PolygonMesh = (rare & RareFields.PolygonMesh) != 0;
+        face.ExcludedFromTopPlan = (rare & RareFields.ExcludedFromTopPlan) != 0;
         if (fromCorner)
         {
             if (face.OuterVertices is not { Count: > 0 } outer || outer[0] is not { Length: 3 } first)
@@ -418,6 +444,40 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             points.Add(MemoryMarshal.Cast<byte, double>(point).ToArray());
         }
         return points;
+    }
+
+    private static void WritePattern(ParameterArchiveWriter writer, ModelFacePattern pattern)
+    {
+        writer.Write(pattern.PatternId);
+        WriteArray(writer, pattern.Origin);
+        WriteArray(writer, pattern.U);
+        WriteArray(writer, pattern.V);
+        writer.Write(pattern.Color);
+    }
+
+    private static ModelFacePattern ReadPattern(ref ParameterArchiveReader reader) => new(reader.ReadInt32(),
+        ReadArray<double>(ref reader)!, ReadArray<double>(ref reader)!, ReadArray<double>(ref reader)!, reader.ReadInt32());
+
+    private static void WriteRegions(ParameterArchiveWriter writer, IReadOnlyList<SurfaceMaterialRegion> regions)
+    {
+        writer.Write(regions.Count);
+        foreach (var region in regions)
+        {
+            writer.Write(region.MaterialId);
+            WriteRing(writer, region.Outer);
+            WriteRings(writer, region.Holes);
+        }
+    }
+
+    private static List<SurfaceMaterialRegion> ReadRegions(ref ParameterArchiveReader reader)
+    {
+        int count = reader.ReadInt32();
+        // A region holds at least a material id and two counts.
+        CheckCount(count, 3 * sizeof(int), reader.Remaining);
+        var regions = new List<SurfaceMaterialRegion>(count);
+        for (int i = 0; i < count; i++)
+            regions.Add(new(reader.ReadInt32(), ReadRing(ref reader)!, ReadRings(ref reader)!));
+        return regions;
     }
 
     private static void WriteRings(ParameterArchiveWriter writer, IReadOnlyList<List<double[]>>? rings)
