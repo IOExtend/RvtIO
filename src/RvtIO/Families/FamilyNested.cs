@@ -26,6 +26,10 @@ internal sealed class NestedShape
     /// any other loaded family.</summary>
     internal long? TurnedBy { get; init; }
 
+    /// <summary>The model is the relations of the document alone (<see cref="FamilyNested.PrepareRelations"/>): nothing says it
+    /// reproduces what the document stores, and no face or solution is taken from it.</summary>
+    internal bool RelationsOnly { get; init; }
+
     /// <summary>The faces the document of the loaded family stores for each of its forms.</summary>
     internal IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> Stored { get; init; } = new Dictionary<int, IReadOnlyList<GeoFace>>();
 
@@ -132,6 +136,25 @@ internal static class FamilyNested
             Types = [.. types.Types.Select(ElementMeshes.ValuesOf)],
             TurnedBy = TurnedProfile(read, records),
         }, null);
+    }
+
+    /// <summary>The loaded family as its relations alone, for a proof that needs none of its geometry (a plane that no relation
+    /// names stays at its origin). It is the model of a loaded family that <see cref="Prepare"/> refuses, whatever the reason:
+    /// gaps in its geometry, instances of its own, a saved state that is not reproduced. Null when its types, records or
+    /// relations are not read.</summary>
+    internal static NestedShape? PrepareRelations(NestedFamilyData nested)
+    {
+        if (nested.Data.Types is not { Types.Count: > 0 } types || nested.Data.Records is not { } records
+            || FamilyModelBuilder.Build(records).Model is not { } model)
+            return null;
+        return new NestedShape
+        {
+            Link = nested.Link, Model = model, Formulas = nested.Formulas,
+            TypeValues = ElementMeshes.ValuesOf(types.Types[types.CurrentIndex]),
+            Types = [.. types.Types.Select(ElementMeshes.ValuesOf)],
+            TurnedBy = TurnedProfile(model, records),
+            RelationsOnly = true,
+        };
     }
 
     /// <summary>The parameter that turns the profile of a loaded family that is one straight sweep through its origin, or null.
