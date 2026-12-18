@@ -343,6 +343,9 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             EdgeIndices = (fields & FaceFields.EdgeIndices) != 0 ? ReadArray<int>(ref reader)?.ToList() : null,
         };
         var rare = (RareFields)reader.ReadByte();
+        if ((rare & ~(RareFields.ModelPattern | RareFields.SurfaceRegions | RareFields.PolyMeshStyle
+            | RareFields.PolygonMesh | RareFields.ExcludedFromTopPlan)) != 0)
+            throw new InvalidDataException("Unknown members in archived face page.");
         if ((rare & RareFields.ModelPattern) != 0) face.ModelPattern = ReadPattern(ref reader);
         if ((rare & RareFields.SurfaceRegions) != 0) face.SurfaceRegions = ReadRegions(ref reader);
         if ((rare & RareFields.PolyMeshStyle) != 0) face.PolyMeshStyle = reader.ReadInt32();

@@ -201,11 +201,12 @@ public class SolidQuantitiesTests
     [InlineData(int.MaxValue)]
     public void ScratchFacePageRejectsInvalidCountsAndTrailingBytes(int count)
     {
-        var geometry = Geometry(new GeoFace { EdgeIndices = [7] });
+        // The edge index reads, when it is left unread, as a byte of the rare members that names a member there is none of.
+        var geometry = Geometry(new GeoFace { EdgeIndices = [0x80] });
         using var scratch = new MemoryStream();
         new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact: true).Archive(new Element { Geometry = geometry });
-        // The final array contains one edge index. A count of zero leaves its bytes unread.
-        scratch.Position = scratch.Length - 2 * sizeof(int);
+        // The last array contains one edge index and the byte of the rare members follows it. A count of zero leaves its bytes unread.
+        scratch.Position = scratch.Length - 2 * sizeof(int) - sizeof(byte);
         using var writer = new BinaryWriter(scratch, System.Text.Encoding.UTF8, leaveOpen: true);
         writer.Write(count);
         Assert.Throws<InvalidDataException>(() => geometry.ReadFaces[0]);
