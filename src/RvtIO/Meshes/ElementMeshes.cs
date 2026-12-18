@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using RvtIO.BuiltIns;
 using RvtIO.Families;
 using RvtIO.Geometry.Meshing;
@@ -19,7 +20,8 @@ namespace RvtIO.Meshes;
 /// not outside the last project phase (demolished or not yet created), not a reveal, not a rectangular wall opening (a void), not
 /// the container of a stacked wall (its member walls are drawn), not a record outside an exact element table, not owned by a
 /// family, not of a non-physical category (annotations, rooms, spaces, ...), names its project phase (walls and family instances
-/// of a generic category excepted), and not a void helper whose faces are all unfilled. An element whose geometry is exactly
+/// of a generic category excepted), and not a void helper whose faces are all unfilled. An authored body in a standalone family
+/// has no project phase and can be drawn when it passes the other product rules. An element whose geometry is exactly
 /// other drawable elements placed (a stair of its runs and landings, a model group of its members) is left out, as those
 /// elements are listed themselves; a placement of a drawable element is likewise left out of an element's placements. A
 /// drawable element is listed when it has a geometry record, or, in a document whose geometry was not decoded, a bounding box.
@@ -43,7 +45,12 @@ public static class ElementMeshes
 
     /// <summary>The meshes of the drawable elements of <paramref name="document"/>.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
-    public static MeshSet Extract(RvtDocument document, ElementMeshOptions? options = null)
+    public static MeshSet Extract(RvtDocument document, ElementMeshOptions? options = null) =>
+        ExtractCore(document, options, null);
+
+    internal static MeshSet ExtractCore(RvtDocument document, ElementMeshOptions? options,
+        Func<IReadOnlyList<TriangleMesh>, IReadOnlyList<TriangleMesh>>? store,
+        IProgress<(int Completed, int Total)>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         options ??= new ElementMeshOptions();
@@ -57,11 +64,21 @@ public static class ElementMeshes
         var drawableIds = drawable.Select(item => item.Element.Id).ToHashSet();
         var symbolCache = new Dictionary<int, SymbolMeshes?>();
         var placedSymbols = new Dictionary<int, IReadOnlyList<TriangleMesh>>();
+        // ToMesh copies its arrays. Reuse one set of buffers across elements and symbols,
+        // without retaining a separate high-water mark for every material in the document.
+        var firstBuilder = new MeshBuilder(0);
+
+        IReadOnlyList<TriangleMesh> Keep(IReadOnlyList<TriangleMesh> meshes) =>
+            store != null && meshes.Count > 0 ? store(meshes) : meshes;
 
         int MaterialOf(GeoFace face) => ElementMeshes.MaterialOf(document, face);
 
-        (List<TriangleMesh> Meshes, int Failed) Draw(IReadOnlyList<GeoFace> faces, bool ghosts, bool cut = true) =>
-            Triangulate(smooth && cut ? SurfaceRefinement.Refine(faces) : faces, MaterialOf, ghosts, smooth);
+        (List<TriangleMesh> Meshes, int Failed) Draw(GeometryData geometry, bool cut)
+        {
+            var faces = geometry.ReadFaces;
+            bool dropsUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
+            return TriangulateCore(smooth && cut ? SurfaceRefinement.Refine(faces) : faces, MaterialOf, dropsUntaken, smooth, firstBuilder);
+        }
 
         SymbolMeshes? SymbolOf(int symbolId)
         {
@@ -72,10 +89,11 @@ public static class ElementMeshes
             if (document.GetElement(symbolId) is { Geometry: { PlacedSymbolClipped: false, PlacedSymbolBox: false } geometry } of)
             {
                 bool ghosts = geometry.GhostNodes is { Count: > 0 };
-                var (meshes, failed) = Draw(geometry.Faces, ghosts, of.RootClassName != FamilyRules.ImportSymbolClass);
+                bool dropsUntaken = !ghosts && geometry.HasTakenFaceNode;
+                var (meshes, failed) = Draw(geometry, of.RootClassName != FamilyRules.ImportSymbolClass);
                 if (meshes.Count > 0)
-                    symbol = new SymbolMeshes(meshes, failed + geometry.UntriangulatedFaces, geometry.UntriangulatedFaces,
-                        DropsUntakenNodes(geometry.Faces, ghosts), geometry.Faces.Any(face => face.GeometryNode < 0), ghosts);
+                    symbol = new SymbolMeshes(Keep(meshes), failed + geometry.UntriangulatedFaces, geometry.UntriangulatedFaces,
+                        dropsUntaken, geometry.HasUntakenFaceNode, ghosts);
             }
             symbolCache[symbolId] = symbol;
             return symbol;
@@ -86,8 +104,7 @@ public static class ElementMeshes
         {
             if (geometry.ExactMappedInstances is not { Count: > 0 } mapped || geometry.PlacedSymbolClipped || geometry.PlacedSymbolBox)
                 return null;
-            bool dropsUntaken = geometry.FacesOnDemand is { } left ? geometry.GhostNodes is not { Count: > 0 } && left.AnyTakenNode
-                : DropsUntakenNodes(geometry.Faces, geometry.GhostNodes is { Count: > 0 });
+            bool dropsUntaken = geometry.GhostNodes is not { Count: > 0 } && geometry.HasTakenFaceNode;
             var placements = new List<SymbolPlacement>(mapped.Count);
             int failed = 0;
             int untriangulatedInSymbols = 0;
@@ -110,8 +127,15 @@ public static class ElementMeshes
         }
 
         var elements = new List<ElementMesh>();
+        var clock = progress == null ? null : System.Diagnostics.Stopwatch.StartNew();
+        progress?.Report((0, drawable.Count));
         foreach (var (element, body) in drawable)
         {
+            if (clock?.ElapsedMilliseconds >= 500 && elements.Count > 0)
+            {
+                progress!.Report((elements.Count, drawable.Count));
+                clock.Restart();
+            }
             // Hidden by the saved type: listed without geometry, so that another type has the element to show.
             if (familyShape?.Hidden.Contains(element.Id) == true)
             {
@@ -144,9 +168,9 @@ public static class ElementMeshes
                     Line = line,
                     Arc = arc,
                     LinePairs = linePairs,
-                    Meshes = rebar == null ? [] : [rebar],
+                    Meshes = rebar == null ? [] : Keep([rebar]),
                     Coverage = line != null || arc != null || linePairs != null || rebar != null ? MeshCoverage.Complete
-                        : info.WideLayoutNotRewritten ? MeshCoverage.Undecoded : MeshCoverage.NoGeometry,
+                        : info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry ? MeshCoverage.Undecoded : MeshCoverage.NoGeometry,
                 });
                 continue;
             }
@@ -165,19 +189,21 @@ public static class ElementMeshes
                 });
                 continue;
             }
-            var (meshes, failed) = Draw(body.Faces, body.GhostNodes is { Count: > 0 }, element.RootClassName != FamilyRules.ImportClass);
+            var (meshes, failed) = Draw(body, element.RootClassName != FamilyRules.ImportClass);
             // A face left out of the reader's triangulation of its trim loops (see GeometryData.UntriangulatedFaces).
             failed += body.UntriangulatedFaces;
             // A body with nothing but earlier states (a curtain wall) has nothing to draw: it is not missing geometry.
-            bool nothingToDraw = body.Faces.Count > 0 && body.Faces.All(face => face.EarlierState);
+            var bodyFaces = body.ReadFaces;
+            bool nothingToDraw = bodyFaces.Count > 0 && bodyFaces.All(face => face.EarlierState);
             elements.Add(new ElementMesh
             {
                 ElementId = element.Id,
-                Meshes = meshes,
+                Meshes = Keep(meshes),
                 Coverage = CoverageOf(meshes.Count > 0 || nothingToDraw, body, failed, false),
                 UntriangulatedFaces = failed,
             });
         }
+        if (drawable.Count > 0) progress?.Report((drawable.Count, drawable.Count));
         if (options.IncludeDatumGeometry)
         {
             var existing = elements.Select(element => element.ElementId).ToHashSet();
@@ -194,7 +220,9 @@ public static class ElementMeshes
         }
         return new MeshSet
         {
-            Elements = elements, Symbols = placedSymbols, GeometryUndecoded = info.WideLayoutNotRewritten,
+            Elements = elements,
+            Symbols = placedSymbols,
+            GeometryUndecoded = info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry,
             FamilyGaps = familyShape?.Gaps ?? (info.IsStandaloneFamily ? ["owner"] : []),
         };
     }
@@ -1187,15 +1215,19 @@ public static class ElementMeshes
                 || ProductRules.IsGroupDefinitionTopography(element, elementsById)
                 || info.ElemTableIsExact && element.IsDiscovered
                 || element.SerializedFamilyId is > 0
+                    && (!info.IsStandaloneFamily || element.SerializedFamilyId != info.FamilyOwnerId)
                 || (!modelLine && !areaReinforcement && ProductRules.IsNonPhysicalCategory(element.Category)))
                 continue;
             bool namesPhase = ProductRules.HasProjectPhaseReference(element) || ProductRules.IsTransformOnlyFamily(element);
+            bool standaloneBody = info.IsStandaloneFamily && element.Geometry?.ReadFaces is { Count: > 0 };
             if (!namesPhase && !modelLine && !rebar && !areaReinforcement
-                && (typeElementIds.Contains(element.Id) || element.CategoryId != WallsCategoryId)) continue;
+                && (typeElementIds.Contains(element.Id) || (!standaloneBody && element.CategoryId != WallsCategoryId)))
+                continue;
             GeometryData? body = element.Geometry;
             if (element.SerializedComputedSymbolGeometry is { } computed) body = computed;
             else if (ProductRules.HasOnlyUnfilledFaces(element)) continue;
-            if (body != null || modelLine || rebar || areaReinforcement || info.WideLayoutNotRewritten && element.BoundingBox != null)
+            if (body != null || modelLine || rebar || areaReinforcement
+                || info.WideLayoutNotRewritten && !info.SourceSchemaSceneGeometry && element.BoundingBox != null)
                 drawable.Add((element, body));
         }
         // A stair places its runs and landings, a model group its members: those are drawn as elements of their own.
@@ -1215,7 +1247,7 @@ public static class ElementMeshes
         if (element.CategoryId is not ((int)BuiltInCategory.OST_Lines or (int)BuiltInCategory.OST_RoomSeparationLines
             or (int)BuiltInCategory.OST_MEPSpaceSeparationLines) || element.OwnerViewId != null
             || !element.RootClassIs("CurveElem")
-            || !element.Parameters.Any(p => p.Id == (int)BuiltInParameter.CURVE_IS_DETAIL && p.Value is 0))
+            || !element.ReadParameters.Any(p => p.Id == (int)BuiltInParameter.CURVE_IS_DETAIL && p.Value is 0))
             return null;
         return element.NativeModelArc ?? (element.Location is { CurveType: "Line" } line ? line : null);
     }
@@ -1235,7 +1267,7 @@ public static class ElementMeshes
         if (!(length > 0 && double.IsFinite(length))) return null;
         var normal = direction / length;
         var origin = Pt3.From(plane.Origin);
-        var faces = host.Faces.Where(face => face.OuterVertices is { Count: >= 3 } loop &&
+        var faces = host.ReadFaces.Where(face => face.OuterVertices is { Count: >= 3 } loop &&
             loop.All(point => point.Length == 3 && Math.Abs(normal.Dot(Pt3.From(point) - origin)) <= tolerance))
             .Take(2).ToArray();
         if (faces.Length != 1) return null;
@@ -1302,25 +1334,46 @@ public static class ElementMeshes
     /// a face of a taken node is there, unless the geometry has ghost nodes (<paramref name="hasGhostNodes"/>). The faces of an
     /// earlier state of a solid are left out always.</summary>
     internal static (List<TriangleMesh> Meshes, int Failed) Triangulate(IReadOnlyList<GeoFace> faces, Func<GeoFace, int> materialOf,
-        bool hasGhostNodes = false, bool smoothNormals = false)
+        bool hasGhostNodes = false, bool smoothNormals = false) =>
+        TriangulateCore(faces, materialOf, DropsUntakenNodes(faces, hasGhostNodes), smoothNormals);
+
+    private static (List<TriangleMesh> Meshes, int Failed) TriangulateCore(IReadOnlyList<GeoFace> faces,
+        Func<GeoFace, int> materialOf, bool dropUntakenNodes, bool smoothNormals, MeshBuilder? reusable = null)
     {
-        bool dropUntakenNodes = DropsUntakenNodes(faces, hasGhostNodes);
-        var builders = new List<MeshBuilder>();
-        var builderOfMaterial = new Dictionary<int, MeshBuilder>();
+        MeshBuilder? first = null;
+        int firstMaterial = 0;
+        List<MeshBuilder>? others = null;
+        Dictionary<int, MeshBuilder>? byMaterial = null;
         int failed = 0;
         foreach (var face in faces)
         {
             if (dropUntakenNodes && face.GeometryNode < 0 || face.EarlierState) continue;
             int material = materialOf(face);
-            if (!builderOfMaterial.TryGetValue(material, out var builder))
+            if (first == null)
             {
-                builder = new MeshBuilder(material);
-                builderOfMaterial[material] = builder;
-                builders.Add(builder);
+                firstMaterial = material;
+                first = reusable ?? new MeshBuilder(material);
+                reusable?.Reset(material);
+            }
+            var builder = first;
+            if (material != firstMaterial)
+            {
+                byMaterial ??= [];
+                if (!byMaterial.TryGetValue(material, out builder))
+                {
+                    builder = new MeshBuilder(material);
+                    byMaterial.Add(material, builder);
+                    (others ??= []).Add(builder);
+                }
             }
             if (!AppendFace(face, builder, smoothNormals ? face.Surface : null)) failed++;
         }
-        return (builders.Where(builder => builder.Indices.Count > 0).Select(builder => builder.ToMesh()).ToList(), failed);
+        var meshes = new List<TriangleMesh>(first == null ? 0 : 1 + (others?.Count ?? 0));
+        if (first?.Indices.Count > 0) meshes.Add(first.ToMesh());
+        if (others != null)
+            foreach (var builder in others)
+                if (builder.Indices.Count > 0) meshes.Add(builder.ToMesh());
+        return (meshes, failed);
     }
 
     /// <summary>Appends the triangles of one polygon face with its holes; false when the face has no polygon, its triangles do not
@@ -1329,10 +1382,10 @@ public static class ElementMeshes
     internal static bool AppendFace(GeoFace face, MeshBuilder target, ExactSurface? surface = null)
     {
         if (face.OuterVertices is not { Count: >= 3 } outer) return false;
-        var rings = new List<List<double[]>> { outer };
-        if (face.InnerVertices != null) rings.AddRange(face.InnerVertices.Where(ring => ring is { Count: >= 3 }));
-        foreach (var ring in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rings))
-            foreach (var point in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ring))
+        ReadOnlySpan<List<double[]>> rings = face.InnerVertices is { Count: > 0 } holes
+            ? [outer, .. holes.Where(ring => ring is { Count: >= 3 })] : [outer];
+        foreach (var ring in rings)
+            foreach (var point in CollectionsMarshal.AsSpan(ring))
                 if (point.Length < 3 || !double.IsFinite(point[0]) || !double.IsFinite(point[1]) || !double.IsFinite(point[2]))
                     return false;
 
@@ -1368,58 +1421,110 @@ public static class ElementMeshes
         ux /= uLength; uy /= uLength; uz /= uLength;
         double vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
 
-        var points = new List<(double X, double Y)>();
-        var loops = new List<int[]>(rings.Count);
-        var outerFlags = new bool[rings.Count];
+        (double X, double Y) Project(double[] point)
+        {
+            double dx = point[0] - origin[0], dy = point[1] - origin[1], dz = point[2] - origin[2];
+            return (dx * ux + dy * uy + dz * uz, dx * vx + dy * vy + dz * vz);
+        }
+
+        void AddRing(List<double[]> ring)
+        {
+            foreach (var point in CollectionsMarshal.AsSpan(ring))
+            {
+                // Turn a curved surface normal to the side of the face.
+                if (surface?.NormalAt(point) is { } own)
+                {
+                    double side = own[0] * nx + own[1] * ny + own[2] * nz < 0 ? -1 : 1;
+                    target.AddVertex(point, side * own[0], side * own[1], side * own[2]);
+                }
+                else target.AddVertex(point, nx, ny, nz);
+            }
+        }
+
+        double AddTriangle(ReadOnlySpan<(double X, double Y)> vertices, int first, int a, int b, int c)
+        {
+            var (pa, pb, pc) = (vertices[a], vertices[b], vertices[c]);
+            double cross = (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);
+            // Counter-clockwise in (u, v) is counter-clockwise around n.
+            if (cross < 0) target.AddTriangle(first + a, first + c, first + b);
+            else target.AddTriangle(first + a, first + b, first + c);
+            return Math.Abs(cross) / 2;
+        }
+
+        if (rings.Length == 1 && outer.Count is 3 or 4)
+        {
+            Span<(double X, double Y)> corners = stackalloc (double, double)[outer.Count];
+            for (int i = 0; i < corners.Length; i++) corners[i] = Project(outer[i]);
+            if (GeTess.TrySimpleFan(corners, out double area))
+            {
+                int first = target.VertexCount;
+                AddRing(outer);
+                // Reverse keeps vertex zero at the head of the clockwise fan.
+                double covered = 0;
+                for (int j = 1; j < corners.Length - 1; j++)
+                {
+                    int b = area < 0 ? j : corners.Length - j;
+                    int c = area < 0 ? b + 1 : b - 1;
+                    covered += AddTriangle(corners, first, 0, b, c);
+                }
+                double expected = Math.Abs(area);
+                return covered >= expected - (1e-6 * expected + 1e-12);
+            }
+        }
+
+        int pointCount = outer.Count;
+        for (int i = 1; i < rings.Length; i++) pointCount = checked(pointCount + rings[i].Count);
+        var points = new (double X, double Y)[pointCount];
+        var loops = new List<int[]>(rings.Length);
+        int offset = 0;
         double expectedArea = 0, outerArea = 0;
-        for (int ringIndex = 0; ringIndex < rings.Count; ringIndex++)
+        for (int ringIndex = 0; ringIndex < rings.Length; ringIndex++)
         {
             var ring = rings[ringIndex];
             var loop = new int[ring.Count];
-            var projected = new (double X, double Y)[ring.Count];
+            var projected = rings.Length == 1 ? points : new (double X, double Y)[ring.Count];
             for (int index = 0; index < ring.Count; index++)
             {
-                double dx = ring[index][0] - origin[0], dy = ring[index][1] - origin[1], dz = ring[index][2] - origin[2];
-                projected[index] = (dx * ux + dy * uy + dz * uz, dx * vx + dy * vy + dz * vz);
-                loop[index] = points.Count;
-                points.Add(projected[index]);
+                projected[index] = Project(ring[index]);
+                loop[index] = offset + index;
             }
+            if (rings.Length != 1) projected.CopyTo(points, offset);
+            offset += ring.Count;
             loops.Add(loop);
-            outerFlags[ringIndex] = ringIndex == 0;
             double ringArea = Math.Abs(GeTess.SignedArea(projected));
             expectedArea += ringIndex == 0 ? ringArea : -ringArea;
             // the points of the first loop are the projected points of the first ring
             if (ringIndex == 0) outerArea = ringArea;
         }
 
-        var triangles = GeTess.TriangulateProfile(points, loops, outerFlags);
+        List<(int A, int B, int C)> triangles;
+        if (rings.Length == 1)
+        {
+            // One explicit outer ring is already a region with consecutive local indices.
+            // Use the same convex decomposition and fan order without classifying or remapping it.
+            triangles = new(outer.Count - 2);
+            foreach (var piece in GeTess.ConvexPieces(points, loops))
+                for (int j = 1; j < piece.Length - 1; j++)
+                    triangles.Add((piece[0], piece[j], piece[j + 1]));
+        }
+        else
+        {
+            var outerFlags = new bool[rings.Length];
+            outerFlags[0] = true;
+            triangles = GeTess.TriangulateProfile(points, loops, outerFlags);
+        }
         double coveredArea = 0;
         if (triangles.Count > 0)
         {
             int first = target.VertexCount;
-            foreach (var ring in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rings))
-                foreach (var point in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ring))
-                    // The normal of a curved surface at the point, turned to the side of the face; at a point with none, that of the face.
-                    if (surface?.NormalAt(point) is { } own)
-                    {
-                        double side = own[0] * nx + own[1] * ny + own[2] * nz < 0 ? -1 : 1;
-                        target.AddVertex(point, side * own[0], side * own[1], side * own[2]);
-                    }
-                    else target.AddVertex(point, nx, ny, nz);
-            foreach (var (a, b, c) in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(triangles))
-            {
-                var (pa, pb, pc) = (points[a], points[b], points[c]);
-                double cross = (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);
-                coveredArea += Math.Abs(cross) / 2;
-                // Counter-clockwise in (u, v) is counter-clockwise around n.
-                if (cross < 0) target.AddTriangle(first + a, first + c, first + b);
-                else target.AddTriangle(first + a, first + b, first + c);
-            }
+            foreach (var ring in rings) AddRing(ring);
+            foreach (var (a, b, c) in CollectionsMarshal.AsSpan(triangles))
+                coveredArea += AddTriangle(points, first, a, b, c);
         }
         // Without holes, more area than the outline is a fold of a polygon that is not quite planar (the dense polygons of a curved
         // surface), which still covers the face.
         double tolerance = 1e-6 * outerArea + 1e-12;
-        return coveredArea >= expectedArea - tolerance && (rings.Count == 1 || coveredArea <= expectedArea + tolerance);
+        return coveredArea >= expectedArea - tolerance && (rings.Length == 1 || coveredArea <= expectedArea + tolerance);
     }
 
     /// <summary>The vertices and triangles of one material.</summary>
@@ -1431,6 +1536,14 @@ public static class ElementMeshes
         public List<int> Indices { get; } = [];
 
         public int VertexCount => _positions.Count / 3;
+
+        internal void Reset(int material)
+        {
+            materialId = material;
+            _positions.Clear();
+            _normals.Clear();
+            Indices.Clear();
+        }
 
         public void AddVertex(double[] point, double nx, double ny, double nz)
         {

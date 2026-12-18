@@ -78,16 +78,73 @@ public class WallCutoutStepTests
             System.Text.Json.JsonSerializer.Serialize(actual));
     }
 
+    [Theory]
+    [InlineData("histories")] [InlineData("null-histories")]
+    public void SkippingHistoryRowsPreservesCutoutOrderAndBoundaries(string mutation)
+    {
+        byte[] bytes = Block(mutation);
+        var full = TfBlockDeserializer.ExtractOwnWallGeometryHistories(bytes, 0,
+            BitConverter.ToUInt32(bytes, 8), 3524, out var expectedFailure)!;
+        var steps = Read(bytes, out var failure)!;
+        Assert.Null(expectedFailure);
+        Assert.Null(failure);
+        Assert.Equal(full.List.Phases[3].Members.Count, steps.Count);
+        for (int index = 0; index < steps.Count; index++)
+        {
+            var pointer = full.List.Phases[3].Members[index];
+            var prefix = full.Steps.Single(step => step.QueueIndex == pointer.QueueIndex);
+            Assert.Equal(index, steps[index].PhaseIndex);
+            Assert.Equal(prefix.QueueIndex, steps[index].QueueIndex);
+            Assert.Equal(prefix.End, steps[index].Start);
+            Assert.Equal(prefix.Id, steps[index].GeneratorId);
+            Assert.Equal(steps[index].Start + 26, steps[index].End);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
+    public void BothReadersRejectTruncatedOrOversizedHistoryRowsAtTheSameTable(int tableIndex)
+    {
+        byte[] bytes = Block("histories");
+        var full = TfBlockDeserializer.ExtractOwnWallGeometryHistories(bytes, 0,
+            BitConverter.ToUInt32(bytes, 8), 3524, out _)!;
+        var table = full.Steps[0].Tables[tableIndex];
+        byte[] truncated = bytes[..(table.End - 1 + 4)];
+        uint size = (uint)truncated.Length - 16;
+        BitConverter.GetBytes(size).CopyTo(truncated, 8);
+        BitConverter.GetBytes(size).CopyTo(truncated, truncated.Length - 4);
+        Check(truncated);
+        BitConverter.GetBytes(100_001u).CopyTo(bytes, table.Start);
+        Check(bytes);
+
+        void Check(byte[] block)
+        {
+            uint length = BitConverter.ToUInt32(block, 8);
+            Assert.Null(TfBlockDeserializer.ExtractOwnWallCompleteInputs(block, 0, length, 3524, out var expected));
+            Assert.EndsWith(":" + table.Name, expected);
+            Assert.Null(new TfBlockDeserializer.WallCompleteInputRead(block, 0, length, 3524).Read(out var actual));
+            Assert.Equal(expected, actual);
+            Assert.Null(Read(block, out var cutoutFailure));
+            Assert.Equal(expected, cutoutFailure);
+        }
+    }
+
     private static List<TfBlockDeserializer.OwnWallCutoutStep>? Read(byte[] bytes, out string? failure)
         => TfBlockDeserializer.ExtractOwnWallCutoutSteps(bytes, 0, BitConverter.ToUInt32(bytes, 8), 3524, out failure);
 
-    private static byte[] Block(string? mutation = null)
+    internal static byte[] Block(string? mutation = null)
     {
         var (root, offsets) = WallGeometryPhaseTests.Block(3524);
         using var stream = new MemoryStream(); using var writer = new BinaryWriter(stream);
         writer.Write(root.AsSpan(0, offsets["list"]));
+        bool withBase = mutation is "histories" or "null-histories";
         for (int phase = 0; phase < 6; phase++)
         {
+            if (phase == 1 && withBase)
+            {
+                writer.Write(1); writer.Write(uint.MaxValue); writer.Write((ushort)500);
+                continue;
+            }
             writer.Write(phase == 3 ? 3 : 0);
             if (phase != 3) continue;
             for (int index = 0; index < 3; index++)
@@ -95,6 +152,23 @@ public class WallCutoutStepTests
                 : mutation == "shadow" && index == 2 ? (ushort)4155 : (ushort)4137); }
         }
         writer.Write(root.AsSpan(offsets["list"] + 24, offsets["list-end"] - offsets["list"] - 24));
+        if (withBase)
+        {
+            if (mutation == "null-histories")
+                for (int i = 0; i < 4; i++) writer.Write(uint.MaxValue);
+            else
+            {
+                writer.Write(3);
+                foreach (int side in new[] { 1, 2, 2 })
+                { writer.Write(70 + side); writer.Write(side); writer.Write(-1); writer.Write(-1); }
+                foreach (int keys in new[] { 5, 4, 4 })
+                {
+                    writer.Write(1); writer.Write(42);
+                    for (int i = 0; i < keys; i++) writer.Write(i);
+                }
+            }
+            writer.Write(800); writer.Write(0); writer.Write(0); writer.Write(2u); writer.Write(1);
+        }
         for (int index = 0; index < 3; index++)
         {
             writer.Write(new byte[16]); writer.Write(900 + index);

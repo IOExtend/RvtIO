@@ -22,6 +22,54 @@ public class UndrawnFacesOnDemandOptionTests
         return (bytes, BitConverter.ToUInt32(bytes, 8));
     }
 
+    [Theory]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 0, false)]
+    [InlineData(true, int.MaxValue, false)]
+    [InlineData(true, 1, true)]
+    public void WorkerReadsScratchOnlyForImmediateFaceDeferral(bool collected, int minimum, bool deferred)
+    {
+        var (bytes, size) = Block();
+        var block = GRepParserV2.Parse(bytes, 0, size)!;
+        int faces = block.FaceCount;
+        using (var scratch = new MemoryStream())
+        {
+            var backing = new PartitionChunks.Backing(scratch);
+            var job = new BlockParser.PendingGRep([], Outside, 0, size, false)
+            {
+                Stored = new PartitionChunks.Block(backing, backing.Add(bytes), 0, bytes.Length),
+            };
+            var state = new ParsingState
+            {
+                Chunks = new PartitionChunks(backing), KeepBlockSources = true,
+                UndrawnFaces = new() { LeaveBlocks = true }, CollectedGReps = [[job]],
+            };
+            state.Records[Outside] = new ElementRecord { ElemId = Outside };
+            if (minimum > 0) ElementBuilder.LeaveBlocksAtDecode(state, minimum, int.MaxValue);
+            scratch.Position = 0;
+
+            BlockParser.PrepareWorkerGeometry(state, job, block, collected);
+
+            Assert.Equal(deferred ? bytes.Length : 0, scratch.Position);
+            Assert.Equal(deferred, block.FacesOnDemand != null);
+            Assert.Null(block.Source);
+        }
+        Assert.Equal(faces, block.Faces.Count);
+    }
+
+    [Fact]
+    public void WorkerKeepsResidentSourceForTheLaterFaceChoice()
+    {
+        var (bytes, size) = Block();
+        var block = GRepParserV2.Parse(bytes, 0, size)!;
+        var job = new BlockParser.PendingGRep(bytes, Outside, 0, size, false);
+
+        BlockParser.PrepareWorkerGeometry(new ParsingState { KeepBlockSources = true }, job, block, collected: true);
+
+        Assert.Same(bytes, block.Source!.Value.Data);
+        Assert.Equal(size, block.Source.Value.Size);
+    }
+
     [Fact]
     public void OffByDefault_AndASceneReadTurnsItOn()
     {
@@ -262,6 +310,23 @@ public class UndrawnFacesOnDemandOptionTests
         Assert.Equal(new HashSet<int> { first, small, largeWhole, byRecord, computed }, placed);
         // the same placements by elements that may be drawn
         Assert.Contains(ofTheNeverDrawn, ElementBuilder.SymbolsPlacedWhole(state, []));
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void StoredPlacementLinksRespectTheFaceBudgetAndTheBlockBeingDecoded(int extra, bool whole)
+    {
+        var state = new ParsingState();
+        var stored = new PartitionChunks.Block([], 0, 0, null);
+        state.GrepBlocks.Set(1, new GRepData(), stored);
+        state.GrepBlocks.MergeInstances(1, [new GRepInstance { SymbolElemId = 2, Transform = Rescaled }]);
+        state.GrepBlocks.Set(2, Faces(ElementBuilder.ScaledComponentFaceBudget + extra), stored);
+
+        Assert.Equal(whole, ElementBuilder.SymbolsPlacedWhole(state, []).Contains(2));
+        Assert.Equal(whole, ElementBuilder.SymbolsReadByPlacements(state).Contains(2));
+        Assert.Contains(2, ElementBuilder.SymbolsReadByPlacements(state, (2, Faces(1))));
+        Assert.DoesNotContain(2, ElementBuilder.SymbolsPlacedWhole(state, [1]));
     }
 
     private static GRepData Faces(int count) => new() { Faces = Enumerable.Repeat(new GRepFace(), count).ToList() };

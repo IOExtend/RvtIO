@@ -1,7 +1,8 @@
 using RvtIO.Internal;
-using System.Buffers.Binary;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace RvtIO.Parsing;
 
@@ -70,9 +71,40 @@ internal static class StringScanner
 
     private static ReadOnlySpan<byte> ThreeZeros => [0, 0, 0];
 
-    // Every position in a run of zeros matches ThreeZeros, but a candidate's length byte d[zeroPos - 1] must be
-    // nonzero. So after a match at zeroPos, the next candidate's length byte is the first nonzero byte at or after
-    // zeroPos + 3, and its zeros start one byte later. Jumping there searches a long zero run once, not per byte.
+    private static int NextStringPrefix(ReadOnlySpan<byte> data, int end, ref int next, ref uint candidates)
+    {
+        const int startsPerVector = 13;
+        if (Vector128.IsHardwareAccelerated)
+        {
+            ref byte first = ref MemoryMarshal.GetReference(data);
+            while (candidates == 0 && next <= end - startsPerVector)
+            {
+                var block = Vector128.LoadUnsafe(ref first, (nuint)next);
+                uint zeros = Vector128.Equals(block, Vector128<byte>.Zero).ExtractMostSignificantBits();
+                // Each prefix starts with a nonzero byte followed by three zero bytes.
+                candidates = ~zeros & (zeros >> 1) & (zeros >> 2) & (zeros >> 3);
+                next += startsPerVector;
+            }
+            if (candidates != 0)
+            {
+                int prefix = next - startsPerVector + BitOperations.TrailingZeroCount(candidates);
+                candidates &= candidates - 1;
+                return prefix;
+            }
+        }
+
+        if (next >= end) return -1;
+        int relative = data[(next + 1)..(end + 3)].IndexOf(ThreeZeros);
+        if (relative < 0) return -1;
+        int found = next + relative;
+        // Every position in a run of zeros matches ThreeZeros, but a prefix must start with a nonzero byte.
+        // Jump to the first nonzero byte at or after found + 4 so a long zero run is searched once, not per byte.
+        next = NextCandidateStart(data, found + 4, end + 3) - 1;
+        return found;
+    }
+
+    // The search start after a match: the byte at from is the next length byte if nonzero, and its zeros start one
+    // byte later. Otherwise skip the zero run to its first nonzero byte. searchEnd bounds the search.
     private static int NextCandidateStart(ReadOnlySpan<byte> span, int from, int searchEnd)
     {
         if (from >= searchEnd) return searchEnd;
@@ -82,27 +114,139 @@ internal static class StringScanner
     }
 
     // After the first valid name, only these strings can affect the Forge ID/caption passes.
-    internal static bool UsedForParameterCaption(string value) => value.StartsWith('&')
-        || (value.Length <= 80 && value.Contains(" - ")) || value.StartsWith("autodesk.parameter.");
+    internal static bool UsedForParameterCaption(ReadOnlySpan<char> value) => value.StartsWith("&", StringComparison.Ordinal)
+        || (value.Length <= 80 && value.Contains(" - ", StringComparison.Ordinal))
+        || value.StartsWith("autodesk.parameter.", StringComparison.CurrentCulture);
 
-    /// <summary>Scan a chunk for element name strings near element IDs. Builds the ID set for this call only;
-    /// callers that scan many chunks pass a <see cref="KnownIdSet"/> instead.</summary>
-    public static void ScanChunk(byte[] d, HashSet<uint> elemSet, Dictionary<uint, List<string>> elemStrings,
-        bool namesAndCaptionsOnly = false) =>
-        ScanChunk(d, new KnownIdSet(elemSet), elemStrings, namesAndCaptionsOnly);
-
-    /// <summary>Scan a chunk for element name strings near element IDs.</summary>
-    public static void ScanChunk(byte[] d, KnownIdSet elemSet, Dictionary<uint, List<string>> elemStrings,
-        bool namesAndCaptionsOnly = false)
+    internal sealed class ElementIdIndex
     {
-        var found = new FastMap<uint, List<string>>(elemStrings);
-        ScanChunk(d, elemSet, found, namesAndCaptionsOnly);
-        // a list already in elemStrings was grown in place; the new owners follow in the order they were found
-        foreach (var (eid, strings) in found) elemStrings.TryAdd(eid, strings);
+        private const int PageShift = 16;
+        private const int PageCount = 1 << PageShift;
+        private const int PageBytes = PageCount / 8;
+        private readonly HashSet<uint>? sparse;
+        private readonly byte[]? bits;
+        private readonly int[]? pageSlots;
+        private readonly byte[]? pageBits;
+        private readonly byte[]? sparsePages;
+
+        internal ElementIdIndex(HashSet<uint> ids)
+        {
+            Count = ids.Count;
+            long budget = (long)Count * sizeof(uint);
+            int packedLength = 0, packedCount = 0;
+            foreach (uint id in ids)
+            {
+                int index = (int)(id >> 3);
+                if (index >= budget) continue;
+                packedLength = Math.Max(packedLength, index + 1);
+                packedCount++;
+            }
+
+            // A sparse high ID does not make a compact low range more expensive.
+            if (packedCount == 0 || packedLength > (long)packedCount * sizeof(uint))
+            {
+                packedLength = 0;
+                packedCount = 0;
+            }
+
+            if (packedLength > 0) bits = new byte[packedLength];
+
+            // Large ID sets can have dense islands outside the low prefix.
+            // A page earns its bitmap only when it costs at most four bytes per key.
+            int sparseCount = Count - packedCount;
+            if (sparseCount >= PageCount)
+            {
+                pageSlots = new int[PageCount];
+                foreach (uint id in ids)
+                    if ((id >> 3) >= packedLength) pageSlots[id >> PageShift]++;
+
+                int densePages = 0;
+                for (int page = 0; page < pageSlots.Length; page++)
+                {
+                    int count = pageSlots[page];
+                    if (count >= PageBytes / sizeof(uint))
+                    {
+                        pageSlots[page] = ++densePages;
+                        sparseCount -= count;
+                    }
+                    else if (count != 0) pageSlots[page] = -1;
+                }
+
+                if (densePages != 0) pageBits = new byte[densePages * PageBytes];
+            }
+            else if (sparseCount != 0 && Count >= PageCount)
+            {
+                // For a dense prefix with outliers, reject empty pages before probing the hash set.
+                sparsePages = new byte[PageBytes];
+            }
+
+            if (packedLength == 0 && pageSlots == null)
+            {
+                sparse = new(ids);
+                return;
+            }
+
+            if (sparseCount != 0) sparse = new(sparseCount);
+            foreach (uint id in ids)
+            {
+                int index = (int)(id >> 3);
+                byte mask = (byte)(1 << (int)(id & 7));
+                if (index < packedLength)
+                {
+                    bits![index] |= mask;
+                    continue;
+                }
+
+                int slot = pageSlots?[id >> PageShift] ?? 0;
+                if (slot > 0) pageBits![PageOffset(slot, index)] |= mask;
+                else
+                {
+                    if (sparsePages != null)
+                    {
+                        int page = (int)(id >> PageShift);
+                        sparsePages[page >> 3] |= (byte)(1 << (page & 7));
+                    }
+                    sparse!.Add(id);
+                }
+            }
+        }
+
+        internal int Count { get; }
+        internal int PackedCount => Count - (sparse?.Count ?? 0);
+        internal int PackedBytes => (bits?.Length ?? 0) + (pageBits?.Length ?? 0);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool Contains(uint id)
+        {
+            int index = (int)(id >> 3);
+            if (bits != null && index < bits.Length)
+                return (bits[index] & (1 << (int)(id & 7))) != 0;
+            if (pageSlots != null)
+            {
+                int slot = pageSlots[id >> PageShift];
+                if (slot == 0) return false;
+                if (slot > 0)
+                    return (pageBits![PageOffset(slot, index)] & (1 << (int)(id & 7))) != 0;
+            }
+            if (sparsePages != null)
+            {
+                int page = (int)(id >> PageShift);
+                if ((sparsePages[page >> 3] & (1 << (page & 7))) == 0) return false;
+            }
+            return sparse?.Contains(id) == true;
+        }
+
+        private static int PageOffset(int slot, int byteIndex) => (slot - 1) * PageBytes + (byteIndex & (PageBytes - 1));
     }
 
-    /// <summary>Scan a chunk for element name strings near element IDs.</summary>
-    internal static void ScanChunk(byte[] d, KnownIdSet elemSet, FastMap<uint, List<string>> elemStrings,
+    /// <summary>Scan a chunk for element name strings near element IDs. Builds the ID index for this call only;
+    /// callers that scan many chunks build one <see cref="ElementIdIndex"/> and use
+    /// <see cref="ScanChunkWithIndex"/>.</summary>
+    public static void ScanChunk(byte[] d, HashSet<uint> elemSet, Dictionary<uint, List<string>> elemStrings,
+        bool namesAndCaptionsOnly = false) =>
+        ScanChunkWithIndex(d, new ElementIdIndex(elemSet), elemStrings, namesAndCaptionsOnly);
+
+    internal static void ScanChunkWithIndex(ReadOnlySpan<byte> d, ElementIdIndex elemSet, Dictionary<uint, List<string>> elemStrings,
         bool namesAndCaptionsOnly = false)
     {
         // Each string is found once in a linear pass and attributed to the known ids at i in (j-600, j+100],
@@ -116,19 +260,12 @@ internal static class StringScanner
         var nearbyIds = new Queue<(int Offset, uint Id)>();
         int lastIdOffset = -1;
         Span<char> text = stackalloc char[100];
-        ReadOnlySpan<byte> span = d;
-
-        int searchFrom = 1;
-        int searchEnd = d.Length - 6;
-        while (searchFrom + 3 <= searchEnd)
+        int next = 0;
+        int end = d.Length - 9;
+        uint candidates = 0;
+        int j;
+        while ((j = NextStringPrefix(d, end, ref next, ref candidates)) >= 0)
         {
-            int rel = span.Slice(searchFrom, searchEnd - searchFrom).IndexOf(ThreeZeros);
-            if (rel < 0) break;
-
-            int zeroPos = searchFrom + rel;
-            int j = zeroPos - 1;
-            searchFrom = NextCandidateStart(span, zeroPos + 3, searchEnd);
-
             uint sLen = d[j];
             int payloadBytes = (int)sLen * 2;
             if (sLen < 3 || sLen > 100 || j + 4 + payloadBytes > d.Length) continue;
@@ -172,30 +309,40 @@ internal static class StringScanner
             int hi2 = Math.Min(d.Length - 4, j + 100);
             // Nearby captions have overlapping ID windows. Only scan the newly entered offsets.
             while (nearbyIds.TryPeek(out var oldest) && oldest.Offset < lo2) nearbyIds.Dequeue();
-            elemSet.CollectIds(d, Math.Max(lo2, lastIdOffset + 1), hi2, nearbyIds);
+            // Every ID retained from the preceding window already has a first string.
+            // Only captions (or the full scan) need to revisit those IDs.
+            bool firstOnly = namesAndCaptionsOnly && !UsedForParameterCaption(candidate);
+            string? name = null;
+            for (int i = Math.Max(lo2, lastIdOffset + 1); i <= hi2; i++)
+            {
+                uint eid = BitConverter.ToUInt32(d[i..]);
+                if (eid == 0 || !elemSet.Contains(eid)) continue;
+                nearbyIds.Enqueue((i, eid));
+                if (!firstOnly) continue;
+                ref var target = ref CollectionsMarshal.GetValueRefOrAddDefault(elemStrings, eid, out bool exists);
+                if (exists) continue;
+                name ??= new string(candidate);
+                target = new List<string>(4) { name };
+            }
             lastIdOffset = hi2;
-            if (nearbyIds.Count == 0) continue;
+            if (firstOnly || nearbyIds.Count == 0) continue;
 
-            string s = new(candidate);
-            bool firstOnly = namesAndCaptionsOnly && !UsedForParameterCaption(s);
-            AttributeString(s, firstOnly, nearbyIds, elemStrings, seenPerEid);
+            AttributeString(new string(candidate), nearbyIds, elemStrings, seenPerEid);
         }
     }
 
-    // Kept apart from ScanChunk: enumerating the queue needs a try/finally, and in the browser AOT build
-    // a method with one runs without inlining, which would slow the per-byte loop above.
-    private static void AttributeString(string s, bool firstOnly, Queue<(int Offset, uint Id)> nearbyIds,
-        FastMap<uint, List<string>> elemStrings, FastMap<uint, HashSet<string>> seenPerEid)
+    // Keep the queue enumerator's try/finally out of the byte loop so browser AOT can inline its lookups.
+    private static void AttributeString(string s, Queue<(int Offset, uint Id)> nearbyIds,
+        Dictionary<uint, List<string>> elemStrings, FastMap<uint, HashSet<string>> seenPerEid)
     {
         foreach (var (_, eid) in nearbyIds)
         {
-            ref var list = ref elemStrings.GetValueRefOrAddDefault(eid, out bool exists);
+            ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(elemStrings, eid, out bool exists);
             if (!exists)
             {
                 list = new List<string>(4) { s };
                 continue;
             }
-            if (firstOnly) continue;
 
             var items = list!;
             if (items.Count > 12 && seenPerEid.TryGetValue(eid, out var seen))

@@ -53,7 +53,8 @@ public class WideElementRecordsTests
 
     private sealed record Ids(int Identifier, int ElementId, int ElemRec, int ElemTable, int Header, int Element, int Wall, int Other, int Level);
 
-    private static (byte[] Stream, Ids Ids) BuildSchema(string originalClassName = "OriginalElementId", bool model = false)
+    private static (byte[] Stream, Ids Ids) BuildSchema(
+        string originalClassName = "OriginalElementId", bool model = false, bool routedRoots = false)
     {
         var w = new SchemaWriter();
         int identifier = w.Add("Identifier", 0, Scalar("m_id64", 11));
@@ -81,6 +82,12 @@ public class WideElementRecordsTests
             w.Add("FamilySymbol", element);
             foreach (var marker in new[] { "ContentMarker", "ContentKey", "SegmentMarker", "SegmentCheckback", "SignatureMarker" })
                 w.Add(marker, 0);
+        }
+        if (routedRoots)
+        {
+            w.Add("AllProjectPhases", element, Array("m_phaseIds", elementId));
+            int member = w.Add("std::pair< int, ElementId >", 0, Scalar("first", 4), Ref("second", elementId));
+            w.Add("GridChain", element, ("commonText", 8, 96, 0), Array("m_curveTagToGridsInChain", member));
         }
         return (w.ToArray(), new Ids(identifier, elementId, rec, table, header, element, wall, other, level));
     }
@@ -454,13 +461,200 @@ public class WideElementRecordsTests
             [new(101, 9, 0, narrowHeader.Length), new(102, 9, narrowHeader.Length, narrowBlock.Length),
              new(101, wideId, wideAt, wideHeader.Length), new(102, wideId, wideAt + wideHeader.Length, wideBlock.Length)], 8);
         var roots = new List<long>();
+        WideElementRecords.Index? preview = null;
         var index = WideElementRecords.BuildIndexWithPartitions([[data]], schema, id => id is 9 or wideId,
-            (id, _, _, _, _, _) => roots.Add(id), framed ? [frame] : null)!;
+            (id, _, _, _, _, _) => roots.Add(id), framed ? [frame] : null, beforeFramedRoots: prepared =>
+            {
+                Assert.Empty(roots);
+                preview = prepared;
+            })!;
+        if (framed) Assert.Same(preview, index);
+        else Assert.Null(preview);
         Assert.Equal([9L, wideId], roots);
         Assert.Equal(ids.Wall, index.RootClasses[9]);
         Assert.Equal(ids.Level, index.RootClasses[wideId]);
         Assert.Equal(-2000011, index.HeaderCategories[9]);
         Assert.Equal(-2000240, index.HeaderCategories[wideId]);
+    }
+
+    [Fact]
+    public void FramedPreviewReusesHeadersAndKeepsConflictingRootsInPartitionOrder()
+    {
+        var (stream, ids) = BuildSchema();
+        var schema = FileSchema.Parse(stream)!;
+        using var scratch = new CountingReadStream();
+        var store = new PartitionChunks.Backing(scratch);
+        var level = Block(10, ids.Level);
+        var wall = Block(10, ids.Wall);
+        var firstHeader = Record(ids, 10, [], -5);
+        var secondHeader = Record(ids, 10, [], -6);
+        var otherHeader = Record(ids, 11, [], -7);
+        var first = FrameOf(7, (102, 11, ids.Wall, Block(11, ids.Wall)), (102, 10, ids.Level, level),
+            (101, 10, ids.Header, firstHeader));
+        var second = FrameOf(2, (101, 11, ids.Header, otherHeader), (101, 10, ids.Header, secondHeader),
+            (102, 10, ids.Wall, wall));
+        var roots = new List<(long Owner, int Class, int? Partition)>();
+        long headerBytes = firstHeader.Length + secondHeader.Length + otherHeader.Length;
+        WideElementRecords.Index? preview = null;
+        var index = WideElementRecords.BuildIndexWithPartitions([first.Segments, second.Segments], schema,
+            _ => { Assert.Null(preview); return true; },
+            (id, data, start, size, cls, partition) =>
+            {
+                Assert.NotNull(preview);
+                roots.Add((id, cls, partition));
+                Assert.Equal((cls == ids.Level ? level : wall)[16..^4], data.AsSpan(start, size).ToArray());
+            }, [first, second], beforeFramedRoots: prepared =>
+            {
+                Assert.Equal(headerBytes, scratch.BytesRead);
+                Assert.Null(prepared.HeaderCategories[10]);
+                Assert.Equal(-7, prepared.HeaderCategories[11]);
+                Assert.Empty(prepared.RootClasses);
+                preview = prepared;
+            });
+
+        Assert.NotNull(index);
+        Assert.Same(preview, index);
+        Assert.Equal((3, 3), (index.Records, index.Blocks));
+        Assert.Equal([(10L, ids.Level, (int?)7), (10L, ids.Wall, (int?)2)], roots);
+        Assert.Equal(headerBytes + level.Length + wall.Length, scratch.BytesRead);
+
+        PartitionFraming.Framed FrameOf(int partition, params (int Channel, ulong Owner, int Class, byte[] Data)[] rows)
+        {
+            var chunks = new PartitionChunks(store);
+            var items = new List<PartitionFraming.ProjectItem>();
+            long offset = 0;
+            foreach (var (channel, owner, cls, data) in rows)
+            {
+                chunks.Add(data);
+                items.Add(new(channel, owner, offset, data.Length, (ushort)cls));
+                offset += data.Length;
+            }
+            return new(chunks, items, 8, partition);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void FramedRootsBorrowSegmentsOnlyDuringSynchronousWalks(bool borrow, bool preview)
+    {
+        var (stream, ids) = BuildSchema();
+        var schema = FileSchema.Parse(stream)!;
+        using var scratch = new CountingReadStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var items = new List<PartitionFraming.ProjectItem>();
+        var headers = new List<byte[]>();
+        var blocks = new List<byte[]>();
+        long at = 0;
+        for (ulong id = 1; id <= 3; id++)
+        {
+            var header = Record(ids, id, [], -5);
+            items.Add(new(101, id, at, header.Length, (ushort)ids.Header));
+            at += header.Length;
+            headers.Add(header);
+        }
+        for (ulong id = 1; id <= 3; id++)
+        {
+            var block = Block(id, ids.Level);
+            block[^5] = (byte)id;
+            items.Add(new(102, id, at, block.Length, (ushort)ids.Level));
+            at += block.Length;
+            blocks.Add(block);
+        }
+        segments.Add(Join(headers.ToArray()));
+        segments.Add(blocks[0]);
+        segments.Add(blocks[1][..27]);
+        segments.Add(Join(blocks[1][27..], blocks[2]));
+        var frame = new PartitionFraming.Framed(segments, items, 8);
+        var buffers = new List<byte[]>();
+        bool shown = false;
+        var index = WideElementRecords.BuildIndexWithPartitions([segments], schema, _ => true,
+            (id, data, start, size, _, _) =>
+            {
+                Assert.Equal(preview, shown);
+                Assert.Equal(blocks[(int)id - 1][16..^4], data.AsSpan(start, size).ToArray());
+                buffers.Add(data);
+            }, [frame], beforeFramedRoots: preview ? _ => shown = true : null, borrowRootBuffer: borrow);
+
+        Assert.Equal(3, index!.RootClasses.Count);
+        Assert.Equal(3, buffers.Count);
+        Assert.Equal(borrow, ReferenceEquals(buffers[0], buffers[2]));
+        if (!borrow) Assert.Equal(blocks[0], buffers[0]);
+        Assert.Equal(at, scratch.BytesRead);
+    }
+
+    [Theory]
+    [InlineData(1, 2, false, 7)]
+    [InlineData(2, 1, false, 11)]
+    [InlineData(1, 1, false, 0)]
+    [InlineData(1, 2, true, 0)]
+    public void DuplicateRootsRequireOneRoutedPhaseOrderAndAnAgreedClass(
+        int firstPartition, int secondPartition, bool conflictingClass, int expectedPhase)
+    {
+        var (stream, ids) = BuildSchema(model: true, routedRoots: true);
+        var schema = FileSchema.Parse(stream)!;
+        ushort phases = (ushort)schema.ByName("AllProjectPhases")!.Id;
+        var first = Part(firstPartition, phases, 7);
+        var second = Part(secondPartition, conflictingClass ? (ushort)ids.Wall : phases, 11);
+        var state = new ParsingState
+        {
+            AllKnownIds = [1],
+            IncrementRoutedPartitions = new Dictionary<ulong, int> { [1] = 1 },
+        };
+        using var container = new MemoryStream();
+        using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
+        RvtFileReader.ReadWideElementIndex(root, state, [first.Segments, second.Segments], [first, second], schema, null);
+
+        Assert.Equal(!conflictingClass, state.NativeRootClassNames.ContainsKey(1));
+        Assert.False(state.NativeParams.ContainsKey(1));
+        Assert.Equal(expectedPhase == 0 ? 0 : 1, state.ProjectPhaseOrderSource.BlockCount);
+        if (expectedPhase == 0) Assert.Null(state.ProjectPhaseOrderSource.PhaseIds);
+        else Assert.Equal([expectedPhase, 0], state.ProjectPhaseOrderSource.PhaseIds!);
+
+        PartitionFraming.Framed Part(int partition, ushort cls, long phase)
+        {
+            var header = Record(ids, 1, [], -5);
+            var block = Frame(1, 0, [.. BitConverter.GetBytes(cls), .. BitConverter.GetBytes(1L),
+                .. BitConverter.GetBytes(2), .. BitConverter.GetBytes(phase), .. BitConverter.GetBytes(0L)]);
+            return new([header, block], [new(101, 1, 0, header.Length), new(102, 1, header.Length, block.Length)], 8, partition);
+        }
+    }
+
+    [Fact]
+    public void DeferredGridChainKeepsItsOwnBytesWhenTheScanBufferAdvances()
+    {
+        var (stream, ids) = BuildSchema(model: true, routedRoots: true);
+        var schema = FileSchema.Parse(stream)!;
+        using var scratch = new CountingReadStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var items = new List<PartitionFraming.ProjectItem>();
+        ushort chain = (ushort)schema.ByName("GridChain")!.Id;
+        long at = 0;
+        Add(101, 1, (ushort)ids.Header, Record(ids, 1, [], -5));
+        Add(101, 2, (ushort)ids.Header, Record(ids, 2, [], -6));
+        Add(102, 1, chain, Frame(1, 0, [.. BitConverter.GetBytes(chain), .. BitConverter.GetBytes(1L),
+            .. BitConverter.GetBytes(1), .. Encoding.Unicode.GetBytes("A"), .. BitConverter.GetBytes(2),
+            .. BitConverter.GetBytes(0), .. BitConverter.GetBytes(42L), .. BitConverter.GetBytes(1), .. BitConverter.GetBytes(43L)]));
+        Add(102, 2, (ushort)ids.Wall, Frame(2, 0, [.. BitConverter.GetBytes((ushort)ids.Wall), .. BitConverter.GetBytes(2L)]));
+        var frame = new PartitionFraming.Framed(segments, items, 8);
+        var state = new ParsingState { AllKnownIds = [1, 2] };
+        using var container = new MemoryStream();
+        using var root = OpenMcdf.RootStorage.Create(container, OpenMcdf.Version.V3);
+        RvtFileReader.ReadWideElementIndex(root, state, [segments], [frame], schema, null);
+
+        Assert.True(state.GridAxes.HasValue);
+        Assert.Equal([42, 43], state.GridAxes.Value.Members.Order());
+        Assert.True(state.NativeParamsFromRootClass.SetEquals([1, 2]));
+        Assert.Equal(at, scratch.BytesRead);
+
+        void Add(int channel, ulong id, ushort cls, byte[] data)
+        {
+            segments.Add(data);
+            items.Add(new(channel, id, at, data.Length, cls));
+            at += data.Length;
+        }
     }
 
     [Fact]
@@ -545,6 +739,32 @@ public class WideElementRecordsTests
     }
 
     [Fact]
+    public void FramedIndex_ReadsRootsBeyondTheSigned32BitPartitionBoundary()
+    {
+        var (stream, ids) = BuildSchema();
+        var schema = FileSchema.Parse(stream)!;
+        byte[] header = Record(ids, 10, [], -2000011), root = Block(10, ids.Level);
+        var chunks = new PartitionChunks();
+        var padding = new byte[1 << 20];
+        for (int segment = 0; segment < 2049; segment++) chunks.Add(padding);
+        long offset = (long)chunks.Count * padding.Length;
+        chunks.Add(root);
+        chunks.Add(header);
+        var frame = new PartitionFraming.Framed(chunks,
+            [new(102, 10, offset, root.Length), new(101, 10, offset + root.Length, header.Length)], 8);
+        var payloads = new List<byte[]>();
+
+        var index = WideElementRecords.BuildIndex([chunks], schema, new HashSet<uint> { 10 },
+            (_, buffer, start, size, _) => payloads.Add(buffer.AsSpan(start, size).ToArray()), [frame]);
+
+        Assert.NotNull(index);
+        Assert.Equal((1, 1), (index.Records, index.Blocks));
+        Assert.Equal(ids.Level, index.RootClasses[10]);
+        Assert.Equal(-2000011, index.HeaderCategories[10]);
+        Assert.Equal(root[16..^4], Assert.Single(payloads));
+    }
+
+    [Fact]
     public void FramedIndex_AllocationDoesNotScaleWithUnindexedFamilyData()
     {
         var (stream, ids) = BuildSchema();
@@ -560,6 +780,55 @@ public class WideElementRecordsTests
 
         Assert.Equal(ids.Level, index.RootClasses[10]);
         Assert.True(allocated < chunks[2].Length, $"Indexing two project records allocated {allocated} bytes.");
+    }
+
+    [Fact]
+    public void FramedRootVisitorReadsOnlySelectedBodiesWithAValidHeader()
+    {
+        var (stream, ids) = BuildSchema();
+        var schema = FileSchema.Parse(stream)!;
+        using var scratch = new CountingReadStream();
+        var chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+        var items = new List<PartitionFraming.ProjectItem>();
+        long offset = 0;
+        var unselected = Block(11, ids.Wall, 1 << 20);
+        var orphan = Block(12, ids.Level);
+        var selected = Block(10, ids.Level);
+        selected[^5] = 0xA7;
+        Add(102, 11, ids.Wall, unselected);
+        Add(102, 12, ids.Level, orphan);
+        Add(102, 10, ids.Level, selected);
+        Add(101, 11, ids.Header, Record(ids, 11, [], -6));
+        Add(101, 10, ids.Header, Record(ids, 10, [], -5));
+        var frame = new PartitionFraming.Framed(chunks, items, 8);
+        var roots = new List<(uint Id, byte[] Payload)>();
+
+        WideElementRecords.VisitRoots([chunks], schema, new HashSet<uint> { 10, 11, 12 }, cls => cls == ids.Level,
+            (id, data, start, size, _) => roots.Add((id, data.AsSpan(start, size).ToArray())), [frame], ids: null);
+
+        var root = Assert.Single(roots);
+        Assert.Equal(10u, root.Id);
+        Assert.Equal(selected[16..^4], root.Payload);
+        Assert.Equal(selected.Length, scratch.BytesRead);
+
+        void Add(int channel, ulong owner, int cls, byte[] data)
+        {
+            chunks.Add(data);
+            items.Add(new(channel, owner, offset, data.Length, (ushort)cls));
+            offset += data.Length;
+        }
+    }
+
+    private sealed class CountingReadStream : MemoryStream
+    {
+        internal long BytesRead { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int count = base.Read(buffer);
+            BytesRead += count;
+            return count;
+        }
     }
 
     private sealed record OutlineIds(int Header, int Outline, int Parents, int Level);

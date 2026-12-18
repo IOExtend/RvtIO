@@ -64,7 +64,7 @@ public class ComputedSymbolGeometryTests
         Assert.Equal(4, geometry.Faces.Count);
         var mapped = Assert.Single(geometry.ExactMappedInstances!);
         Assert.Equal(70, mapped.SymbolId);
-        Assert.Equal(Transform, mapped.Transform);
+        Assert.Equal(Transform, mapped.Transform.ToArray());
         // local (1, 0, 0) of the first face is world (10 + 0, 20 - 1, 30): the local x axis runs along world -y
         Assert.Contains(geometry.Faces.SelectMany(face => face.OuterVertices!),
             vertex => vertex[0] == 10 && vertex[1] == 19 && vertex[2] == 30);

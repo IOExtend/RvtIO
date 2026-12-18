@@ -12,15 +12,9 @@ public partial class IfcExporter
     /// tile their whole lateral surfaces. A tube without cylinder provenance never qualifies.
     /// </summary>
     private static bool TryGetTessellatedHollowCircularExtrusion(
-        GeometryData geometry, out CircularExtrusion extrusion)
+        IReadOnlyList<GeoFace> faces, out CircularExtrusion extrusion)
     {
         extrusion = default;
-        if (geometry.BrepSolids is not { Count: 1 } || !geometry.BrepSolids[0].IsClosed) return false;
-        var faceIndices = geometry.BrepSolids[0].FaceIndices.Distinct().Order().ToList();
-        if (faceIndices.Count != geometry.Faces.Count
-            || faceIndices.Where((faceIndex, index) => faceIndex != index).Any())
-            return false;
-
         static bool HasAnyProvenance(GeoFace face) =>
             face.AnalyticCylinderOrigin != null || face.AnalyticCylinderAxis != null
             || face.AnalyticCylinderReferenceDirection != null || face.AnalyticCylinderRadius != 0;
@@ -28,9 +22,9 @@ public partial class IfcExporter
             face.AnalyticCylinderOrigin is { Length: >= 3 } && face.AnalyticCylinderAxis is { Length: >= 3 }
             && face.AnalyticCylinderReferenceDirection is { Length: >= 3 }
             && double.IsFinite(face.AnalyticCylinderRadius) && face.AnalyticCylinderRadius > 0;
-        if (geometry.Faces.Any(face => HasAnyProvenance(face) && !HasCompleteProvenance(face))) return false;
-        var sides = geometry.Faces.Where(HasCompleteProvenance).ToList();
-        var caps = geometry.Faces.Where(face => !HasAnyProvenance(face)).ToList();
+        if (faces.Any(face => HasAnyProvenance(face) && !HasCompleteProvenance(face))) return false;
+        var sides = faces.Where(HasCompleteProvenance).ToList();
+        var caps = faces.Where(face => !HasAnyProvenance(face)).ToList();
         if (sides.Count < 6 || caps.Count != 2) return false;
         double toleranceFt = IfcDeclaredPrecisionMetres / FeetToMetres;
 
@@ -101,7 +95,7 @@ public partial class IfcExporter
         if (sides.Any(face => face.OuterVertices!.Any(point =>
                 Math.Abs(Radial(point) - (OnOuter(face) ? outerRadiusFt : innerRadiusFt)) > toleranceFt)))
             return false;
-        var allPositions = geometry.Faces.SelectMany(face => face.OuterVertices!).Select(Axial).ToList();
+        var allPositions = faces.SelectMany(face => face.OuterVertices!).Select(Axial).ToList();
         double low = allPositions.Min(), high = allPositions.Max();
         double lengthFt = high - low;
         if (!double.IsFinite(lengthFt) || lengthFt <= toleranceFt) return false;

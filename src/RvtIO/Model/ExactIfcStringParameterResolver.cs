@@ -37,8 +37,11 @@ internal static class ExactIfcStringParameterResolver
     {
         string cleanPropertyName = RemoveAsciiSpaces(propertyName);
         List<Parameter>? candidates = null;
-        foreach (Parameter parameter in element.Parameters)
+        // Indexed, so a read-only view of a stored parameter list allocates no enumerator.
+        IReadOnlyList<Parameter> parameters = element.ReadParameters;
+        for (int i = 0; i < parameters.Count; i++)
         {
+            Parameter parameter = parameters[i];
             if (parameter.DefinitionName is string name
                 && NameMatches(RemoveAsciiSpaces(name), cleanPropertyName))
                 (candidates ??= new List<Parameter>()).Add(parameter);
@@ -95,8 +98,10 @@ internal static class ExactIfcStringParameterResolver
     /// must already be free of ASCII spaces. One pass over the parameters, no allocation.</summary>
     internal static bool AnyPresent(Element element, ReadOnlySpan<string> cleanPropertyNames)
     {
-        foreach (Parameter parameter in element.Parameters)
+        IReadOnlyList<Parameter> parameters = element.ReadParameters;
+        for (int i = 0; i < parameters.Count; i++)
         {
+            Parameter parameter = parameters[i];
             if (parameter.DefinitionName is not string name || !IsPresentCandidate(parameter))
                 continue;
             string cleanName = RemoveAsciiSpaces(name);

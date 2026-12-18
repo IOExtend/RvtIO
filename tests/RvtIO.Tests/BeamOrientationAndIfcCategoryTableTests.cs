@@ -20,9 +20,9 @@ public class BeamOrientationRuleTests
     {
         Id = 1,
         NativeRecordClass = Tag("FamilyInstance"),
-        NativeListFields = sketchPlane is int plane
+        NativeListFields = new(sketchPlane is int plane
             ? new Dictionary<string, int> { [TfClassNames.Key("FamilyInstance", "m_assocSketchPlaneId")] = plane }
-            : new Dictionary<string, int>(),
+            : new Dictionary<string, int>()),
     };
 
     [Theory]

@@ -33,10 +33,52 @@ namespace RvtIO.Model
         public Parameter() => _definition = EmptyDefinition;
 
         internal Parameter(Definition definition) => _definition = definition;
-        internal Parameter(DefinitionData definition)
+        internal Parameter(DefinitionData? definition)
         {
             _definition = definition;
-            _metadata = definition.External;
+            _metadata = definition?.External;
+        }
+
+        // A scratch reference may share the immutable definition and scalar, never the editable parameter.
+        internal sealed class ArchiveTemplate
+        {
+            private readonly DefinitionData definition;
+            private readonly int bits;
+            private readonly object? value;
+
+            private ArchiveTemplate(DefinitionData definition, int bits, object? value)
+            {
+                this.definition = definition;
+                this.bits = bits;
+                this.value = value;
+            }
+
+            internal int Id => definition.Id;
+
+            internal static ArchiveTemplate? Capture(Parameter parameter)
+            {
+                if (parameter.Id >= 0 || parameter._definition is not DefinitionData definition
+                    || definition.Id != parameter.Id || definition.External != null || parameter._metadata != null
+                    || (definition.Name?.Length ?? 0) + (definition.BuiltInParameter?.Length ?? 0) > 512
+                    || parameter._value is not (null or int or double or bool or "")) return null;
+                return new(definition, parameter._bits, parameter._value);
+            }
+
+            internal bool Matches(Parameter parameter)
+            {
+                if (parameter.Id != definition.Id || parameter._bits != bits || parameter._metadata != null
+                    || !ReferenceEquals(parameter._definition, definition)) return false;
+                if (ReferenceEquals(parameter._value, value)) return true;
+                return value switch
+                {
+                    int i => parameter._value is int n && i == n,
+                    double d => parameter._value is double n && BitConverter.DoubleToInt64Bits(d) == BitConverter.DoubleToInt64Bits(n),
+                    bool b => parameter._value is bool flag && b == flag,
+                    _ => false,
+                };
+            }
+
+            internal Parameter Create() => new(definition) { Id = definition.Id, _bits = bits, _value = value };
         }
 
         internal void SetDefinitionData(DefinitionData definition) => Volatile.Write(ref _definition, definition);
@@ -180,6 +222,20 @@ namespace RvtIO.Model
             Definition definition => definition.Id,
             _ => null,
         };
+
+        internal Metadata? SupplementalMetadata => Volatile.Read(ref _metadata);
+
+        internal void RestoreSupplementalMetadata(Metadata metadata) => Volatile.Write(ref _metadata, metadata);
+
+        internal (int Id, string? Name, string? BuiltIn)? DefinitionFields => Volatile.Read(ref _definition) switch
+        {
+            DefinitionData stored => (stored.Id, stored.Name, stored.BuiltInParameter),
+            Definition definition => (definition.Id, definition.Name, definition.BuiltInParameter),
+            _ => null,
+        };
+
+        internal static bool IsHostQuantityPlaceholder(Parameter parameter) => parameter.Id is -1012805 or -1012806 or -1012807
+            && ((parameter.Value is double number && number <= 0) || (parameter.Value is int integer && integer <= 0));
 
         /// <summary>Storage type. Invariant per definition id - lives in ParameterDefinitions.</summary>
         [JsonIgnore]
@@ -358,15 +414,48 @@ namespace RvtIO.Model
             return false;
         }
 
+        [Flags]
+        internal enum ZeroReferenceKinds : byte
+        {
+            None = 0,
+            Resolved = 1,
+            Phase = 2,
+            DimensionStyle = 4,
+        }
+
+        internal ZeroReferenceKinds ClassifyZeroReference()
+        {
+            var kinds = HasResolvedZeroElementId ? ZeroReferenceKinds.Resolved : ZeroReferenceKinds.None;
+            if (StorageType != StorageType.ElementId || Value is not int id || id != 0) return kinds;
+            if (IsPhaseElementIdParameter(Id)) kinds |= ZeroReferenceKinds.Phase;
+            if (IsTypeElementIdParameter(Id)) kinds |= ZeroReferenceKinds.DimensionStyle;
+            return kinds;
+        }
+
         /// <summary>Marks <see cref="HasResolvedZeroElementId"/> on each parameter whose <c>0</c> element-id
         /// value resolves to a real target element with id <c>0</c> in its domain.</summary>
-        internal static void ResolveZeroElementIds(RevitFileInfo info, RvtIO.Internal.ParsingState? state = null)
+        internal static void ResolveZeroElementIds(RevitFileInfo info, RvtIO.Internal.ParsingState? state = null,
+            Action<Element>? archiveParameters = null)
         {
+            archiveParameters ??= state?.ArchiveSceneParameters;
             var (hasZeroPhase, hasZeroDimStyle) = ResolveZeroElementIdDomains(info, state);
-            foreach (var element in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(info.Elements))
-                // Keep failing on a null list as the List enumerator did; AsSpan(null) is empty.
-                foreach (var parameter in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(element.Parameters ?? throw new NullReferenceException()))
-                    parameter.ResolveZeroElementId(element, hasZeroPhase, hasZeroDimStyle);
+            var relevant = ZeroReferenceKinds.Resolved;
+            if (hasZeroPhase) relevant |= ZeroReferenceKinds.Phase;
+            if (hasZeroDimStyle) relevant |= ZeroReferenceKinds.DimensionStyle;
+            foreach (var element in info.Elements)
+            {
+                if (element.ArchivedZeroReferences is { } kinds && (kinds & relevant) == 0) continue;
+                int index = -1;
+                foreach (var parameter in element.ReadParameters)
+                {
+                    index++;
+                    bool resolves = parameter.StorageType == StorageType.ElementId && parameter.Value is int eid && eid == 0
+                        && IsValidZeroElementIdTarget(element, parameter.Id, hasZeroPhase, hasZeroDimStyle);
+                    if (parameter.HasResolvedZeroElementId != resolves)
+                        element.Parameters[index].HasResolvedZeroElementId = resolves;
+                }
+                archiveParameters?.Invoke(element);
+            }
         }
 
         internal static (bool Phase, bool DimensionStyle) ResolveZeroElementIdDomains(

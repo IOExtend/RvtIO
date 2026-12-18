@@ -13,9 +13,9 @@ internal static partial class TfStreamWalker
 
         var offsets = new long[chunks.Count + 1];
         for (int i = 0; i < chunks.Count; i++) offsets[i + 1] = offsets[i] + chunks[i].Length;
-        // the bytes walked, reported at the start, after each window and at the end
-        progress?.Invoke(0, offsets[^1]);
-        if (offsets[^1] == 0) return;
+        long total = offsets[^1];
+        progress?.Invoke(0, total);
+        if (total == 0) return;
         const int lookahead = 2 * MaxBlock;
         var buffer = GC.AllocateUninitializedArray<byte>((int)Math.Min(offsets[^1], (long)windowSize + lookahead));
 
@@ -36,7 +36,7 @@ internal static partial class TfStreamWalker
                 // a window the walk has already passed is reported as well
                 if (resume >= end)
                 {
-                    progress?.Invoke(end, offsets[^1]);
+                    progress?.Invoke(end, total);
                     continue;
                 }
                 int length = (int)(Math.Min(end + lookahead, segmentEnd) - start);
@@ -54,10 +54,10 @@ internal static partial class TfStreamWalker
                 sources.SetSegment(chunks, source, chunk, (int)(offsets[source] - start));
                 resume = start + WalkWindow(buffer, length, (int)Math.Max(0, resume - start),
                     (int)(end - start), ref aligned, knownIds, visit, visitRecord);
-                progress?.Invoke(end, offsets[^1]);
+                progress?.Invoke(end, total);
             }
             segmentStart = visitEnd;
         }
-        progress?.Invoke(offsets[^1], offsets[^1]);
+        progress?.Invoke(total, total);
     }
 }

@@ -43,6 +43,278 @@ public class SolidQuantitiesTests
     }
 
     [Fact]
+    public void QuantityCalculationsLeaveArchivedFacesInScratch()
+    {
+        var box = Box(0, 0, 0, 2, 3, 4, 1, 4);
+        foreach (var face in box.Faces) face.PlaneSurface = true;
+        var expected = SolidQuantities.OfSingleClosedShell(box);
+        Assert.NotNull(expected);
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(new Element { Geometry = box });
+        var archived = box.ReadFaces;
+        Assert.True(scratch.Length > 0);
+
+        Assert.Equal(expected, SolidQuantities.OfSingleClosedShell(box));
+        Assert.Equal(expected, SolidQuantities.OfAllSolids(box));
+        Assert.Equal(6, SolidQuantities.RoomPlanArea(box)!.Value, 9);
+        Assert.Same(archived, box.ReadFaces);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScratchFacePageKeepsDeferredAxesAndPointLengths(bool compact)
+    {
+        var deferred = new GeoFace([0, 0, 0], [0, 0, 1])
+        {
+            OuterVertices = [[-0.0, 1, 2], [3, 4, 5], [6, 7, 8]],
+            InnerVertices = [[[], [1, 2], [3, 4, 5, 6]], []],
+        };
+        var explicitAxes = new GeoFace([0, 0, 0], [0, 0, 1], includePlaneAxes: false)
+        {
+            XVector = [1, 2, 3],
+            OuterVertices = [],
+        };
+        var geometry = Geometry(deferred, explicitAxes);
+        using var scratch = new MemoryStream();
+
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact).Archive(new Element { Geometry = geometry });
+
+        Assert.Same(GeoFace.DeferredAxis, deferred.StoredXVector);
+        var restored = geometry.ReadFaces[0];
+        Assert.Same(GeoFace.DeferredAxis, restored.StoredXVector);
+        Assert.Same(GeoFace.DeferredAxis, restored.StoredYVector);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0),
+            BitConverter.DoubleToInt64Bits(restored.OuterVertices![0][0]));
+        for (int i = 0; i < deferred.OuterVertices!.Count; i++)
+            Assert.Equal(deferred.OuterVertices[i], restored.OuterVertices[i]);
+        Assert.Empty(restored.InnerVertices![0][0]);
+        Assert.Equal(new double[] { 1, 2 }, restored.InnerVertices[0][1]);
+        Assert.Equal(new double[] { 3, 4, 5, 6 }, restored.InnerVertices[0][2]);
+        Assert.Empty(restored.InnerVertices[1]);
+
+        var second = geometry.ReadFaces[1];
+        Assert.Equal(new double[] { 1, 2, 3 }, second.XVector);
+        Assert.Empty(second.YVector);
+        Assert.Empty(second.OuterVertices!);
+        Assert.NotSame(restored.XVector, restored.YVector);
+        restored.XVector[0] = 10;
+        Assert.Equal(0, restored.YVector[0]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScratchFaceOriginUsesOnlyBitIdenticalTriplesAndRemainsIndependent(bool compact)
+    {
+        double nan = BitConverter.Int64BitsToDouble(0x7FF8000000000001);
+        double other = BitConverter.Int64BitsToDouble(0x7FF8000000000002);
+        double[] point = [-0.0, nan, 2];
+
+        (GeoFace Face, long Bytes) RoundTrip(double[] origin, double[] first)
+        {
+            var geometry = Geometry(new GeoFace(origin, [0, 0, 1]) { OuterVertices = [first, [3, 4, 5], [6, 7, 8]] });
+            using var scratch = new MemoryStream();
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact).Archive(new Element { Geometry = geometry });
+            var result = geometry.ReadFaces[0];
+            Assert.Equal(origin.Select(BitConverter.DoubleToInt64Bits), result.Origin.Select(BitConverter.DoubleToInt64Bits));
+            Assert.Equal(first.Select(BitConverter.DoubleToInt64Bits), result.OuterVertices![0].Select(BitConverter.DoubleToInt64Bits));
+            Assert.NotSame(result.Origin, result.OuterVertices[0]);
+            return (result, scratch.Length);
+        }
+
+        var shared = RoundTrip(point, point);
+        var equal = RoundTrip([.. point], point);
+        Assert.Equal(shared.Bytes, equal.Bytes);
+        long full = shared.Bytes + (compact ? 3 * sizeof(double) : 0);
+        Assert.Equal(full, RoundTrip([+0.0, nan, 2], point).Bytes);
+        Assert.Equal(full, RoundTrip([-0.0, other, 2], point).Bytes);
+        RoundTrip([1, 2], [1, 2]);
+        RoundTrip([1, 2, 3], [1, 2]);
+        shared.Face.Origin[2] = 5;
+        Assert.Equal(2, shared.Face.OuterVertices![0][2]);
+        equal.Face.OuterVertices![0][2] = 6;
+        Assert.Equal(2, equal.Face.Origin[2]);
+    }
+
+    [Fact]
+    public void CompactPlacementUsesTheRestoredPageSizeForLargeFaces()
+    {
+        (bool CanPlace, int Bytes) Measure(bool sameOrigin, int padding)
+        {
+            using var scratch = new MemoryStream();
+            var geometry = Geometry(new GeoFace
+            {
+                Origin = [sameOrigin ? 0 : 1, 0, 0],
+                OuterVertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                Envelope = new double[padding],
+            });
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact: true).Archive(new Element { Geometry = geometry });
+            var placed = GeometryFaceStore.PlacedFaces(geometry.ReadFaces, 1, new RvtIO.Internal.GRepInstance(), null);
+            return (placed != null, checked((int)scratch.Length));
+        }
+
+        const int limit = 2 * 64 * 1024;
+        int last = (limit - Measure(false, 0).Bytes) / sizeof(double);
+        Assert.True(Measure(true, last).CanPlace);
+        Assert.False(Measure(false, last + 1).CanPlace);
+        var packed = Measure(true, last + 1);
+        Assert.True(packed.Bytes < limit);
+        Assert.False(packed.CanPlace);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScratchFacePagePreservesUnsignedFieldsAcrossAnOversizedRing(bool compact)
+    {
+        var arc = new RvtIO.Internal.Arc([1, 2, 3], [1, 0, 0], [0, 1, 0], 5, -1, 2, uint.MaxValue);
+        var face = new GeoFace
+        {
+            OuterVertices = Enumerable.Range(0, 6_000).Select(i => new double[] { i, -i, i + 1 }).ToList(),
+            MeshArcs = [arc], SourceFace = uint.MaxValue, MeshMarker = 0x80000001, GInfoFlags = 0x80000000,
+            NodeOrder = long.MaxValue, RenderStyleId = -1, NestedRenderStyleId = int.MinValue,
+            Area = 1.5, QuadratureArea = -0.0, EdgeIndices = [1, -2],
+        };
+        var geometry = Geometry(face, new GeoFace { SourceFace = 17 });
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact).Archive(new Element { Geometry = geometry });
+
+        Assert.Equal(17u, geometry.ReadFaces[1].SourceFace);
+        var restored = geometry.ReadFaces[0];
+        Assert.Equal(face.SourceFace, restored.SourceFace);
+        Assert.Equal(face.MeshMarker, restored.MeshMarker);
+        Assert.Equal(face.GInfoFlags, restored.GInfoFlags);
+        Assert.Equal(face.NodeOrder, restored.NodeOrder);
+        Assert.Equal(face.RenderStyleId, restored.RenderStyleId);
+        Assert.Equal(face.NestedRenderStyleId, restored.NestedRenderStyleId);
+        Assert.Equal(face.Area, restored.Area);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0), BitConverter.DoubleToInt64Bits(restored.QuadratureArea!.Value));
+        Assert.Equal(face.EdgeIndices, restored.EdgeIndices);
+        Assert.Equal(arc.Edge, Assert.Single(restored.MeshArcs!).Edge);
+        Assert.Equal<double[]>(face.OuterVertices!, restored.OuterVertices!);
+    }
+
+    [Theory]
+    [InlineData(-2)]
+    [InlineData(0)]
+    [InlineData(int.MaxValue)]
+    public void ScratchFacePageRejectsInvalidCountsAndTrailingBytes(int count)
+    {
+        var geometry = Geometry(new GeoFace { EdgeIndices = [7] });
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact: true).Archive(new Element { Geometry = geometry });
+        // The final array contains one edge index. A count of zero leaves its bytes unread.
+        scratch.Position = scratch.Length - 2 * sizeof(int);
+        using var writer = new BinaryWriter(scratch, System.Text.Encoding.UTF8, leaveOpen: true);
+        writer.Write(count);
+        Assert.Throws<InvalidDataException>(() => geometry.ReadFaces[0]);
+    }
+
+    [Theory]
+    [InlineData(int.MinValue)]
+    [InlineData(int.MaxValue)]
+    public void ScratchFacePageRejectsOversizedRingCounts(int count)
+    {
+        var geometry = Geometry(new GeoFace([], [], includePlaneAxes: false) { OuterVertices = [] });
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact: true).Archive(new Element { Geometry = geometry });
+        // Field mask, absent style, four empty vectors and absent area precede the outer ring.
+        scratch.Position = sizeof(ushort) + sizeof(byte) + 4 * sizeof(int) + sizeof(byte);
+        using var writer = new BinaryWriter(scratch, System.Text.Encoding.UTF8, leaveOpen: true);
+        writer.Write(count);
+        Assert.Throws<InvalidDataException>(() => geometry.ReadFaces[0]);
+    }
+
+    [Fact]
+    public void CompactOriginRequiresAnArchivedFirstCorner()
+    {
+        using var scratch = new MemoryStream();
+        var geometry = Geometry(new GeoFace { Origin = [] });
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact: true).Archive(new Element { Geometry = geometry });
+        // No style is present. The origin length follows the field mask and the style flag.
+        scratch.Position = sizeof(ushort) + sizeof(byte);
+        using var writer = new BinaryWriter(scratch, System.Text.Encoding.UTF8, leaveOpen: true);
+        writer.Write(-2);
+        Assert.Throws<InvalidDataException>(() => geometry.ReadFaces[0]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CompactScratchFacePagesKeepAbsentFieldsAndSourceLoops(bool export)
+    {
+        List<double[]> firstLoop = [[0, 0, 0], [1, 0, 0], [0, 1, 0]];
+        List<List<double[]>> sourceLoops = [firstLoop];
+        var faces = new List<GeoFace>();
+        for (int index = 0; index < 1_000; index++)
+        {
+            faces.Add(new GeoFace
+            {
+                GeometryNode = index,
+                OuterVertices = firstLoop,
+                Envelope = [],
+                EdgeIndices = [],
+                FirstSourceLoop = firstLoop,
+                SourceLoops = sourceLoops,
+            });
+        }
+
+        using var legacyStream = new MemoryStream();
+        using var compactStream = new MemoryStream();
+        Archive(legacyStream, compact: false);
+        var compact = Archive(compactStream, compact: true);
+
+        Assert.True(compactStream.Length < legacyStream.Length);
+        Assert.Equal(faces.Count, compact.ReadFaces.Count);
+        foreach (int index in new[] { faces.Count - 1, 0, faces.Count / 2 })
+        {
+            var face = compact.ReadFaces[index];
+            Assert.Equal(index, face.GeometryNode);
+            Assert.Empty(face.Envelope!);
+            Assert.Empty(face.EdgeIndices!);
+            Assert.Null(face.InnerLoops);
+            Assert.Null(face.InnerVertices);
+            Assert.Null(face.MeshArcs);
+            Assert.Equal<double[]>(firstLoop, face.OuterVertices!);
+            Assert.Equal<double[]>(firstLoop, face.FirstSourceLoop!);
+            Assert.Single(face.SourceLoops!);
+            if (export)
+            {
+                Assert.Same(firstLoop, face.FirstSourceLoop);
+                Assert.Same(sourceLoops, face.SourceLoops);
+            }
+        }
+
+        GeometryData Archive(Stream stream, bool compact)
+        {
+            var geometry = new GeometryData { Faces = new(faces) };
+            var store = new GeometryFaceStore(new PartitionChunks.Backing(stream), compact);
+            var element = new Element { Geometry = geometry };
+            if (export) store.ArchiveForExport(element);
+            else store.Archive(element);
+            return geometry;
+        }
+    }
+
+    [Fact]
+    public void BoundaryFaceCountLeavesArchivedFacesInScratch()
+    {
+        var box = Box(0, 0, 0, 2, 3, 4);
+        box.Faces.Add(new GeoFace { OuterVertices = [[0, 0, 0], [1, 0, 0]] });
+        Assert.Equal(6, box.BoundaryFaceCount);
+
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = box });
+        var archived = box.ReadFaces;
+
+        Assert.Equal(6, box.BoundaryFaceCount);
+        Assert.Same(archived, box.ReadFaces);
+        box.Faces[0].OuterVertices = null;
+        Assert.Equal(5, box.BoundaryFaceCount);
+    }
+
+    [Fact]
     public void HoleThroughAFacePairIsSubtracted()
     {
         // 4 x 4 x 1 plate with a 2 x 2 hole: the top and bottom faces carry the hole, four more faces line it.

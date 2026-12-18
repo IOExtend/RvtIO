@@ -31,9 +31,9 @@ public class BipIntegerOwnershipTests
             state.Records[id] = new ElementRecord { ElemId = id, CategoryId = category, References = [.. references] };
         // Each body names the parameters and none of them stores a value there.
         foreach (uint id in new[] { Pipe, Fitting, SecondFitting })
-            state.Records[id].BipParams = [new(TypeParam, "ELEM_TYPE_PARAM", 4, -1), new(FamilyAndTypeParam, "ELEM_FAMILY_AND_TYPE_PARAM", 4, -1)];
+            state.Records[id].EditFields().BipParams = [new(TypeParam, "ELEM_TYPE_PARAM", 4, -1), new(FamilyAndTypeParam, "ELEM_FAMILY_AND_TYPE_PARAM", 4, -1)];
         foreach (uint id in new[] { Wall, SecondWall })
-            state.Records[id].BipParams = [new(WallUsage, "WALL_STRUCTURAL_USAGE_PARAM", 4, -1)];
+            state.Records[id].EditFields().BipParams = [new(WallUsage, "WALL_STRUCTURAL_USAGE_PARAM", 4, -1)];
         state.ElemBipInts[Fitting] = new() { [TypeParam] = 70000, [FamilyAndTypeParam] = 70000 };
         state.ElemBipInts[SecondFitting] = new() { [TypeParam] = 80000, [FamilyAndTypeParam] = 80000 };
         state.ElemBipInts[Wall] = new() { [WallUsage] = 3 };

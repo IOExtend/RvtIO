@@ -5,16 +5,18 @@ namespace RvtIO;
 
 public partial class RvtFileReader
 {
-    /// <summary>Reads the graphics of the records that legend components place. Their class is known once the walk
-    /// has read the classes of all elements, so this runs after it, over the geometry records the walk met.</summary>
-    private static void ReadLegendHolders(ParsingState state,
-        List<(byte[] Data, int Start, uint Size, ushort Cls, uint Owner)> candidates)
+    /// <summary>The graphics of the legend components' geometry holders, from the geometry blocks the walk met (the ones the
+    /// recovery keeps as locations); the class of an element is known once the walk has read them all.</summary>
+    private static void ReadLegendHolders(ParsingState state, List<OwnWallGRep> candidates)
     {
-        foreach (var (data, start, size, _, owner) in candidates)
-            if (!state.LegendHolderGraphics.ContainsKey(owner)
-                && (state.NativeRootClassNames.GetValueOrDefault(owner)
-                    ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(owner))) == "LegendComponentGRepHolder"
-                && GRepParserV2.ReadLegendHolderGraphics(data, start, size) is { } graphics)
-                state.LegendHolderGraphics.Add(owner, graphics);
+        foreach (var candidate in candidates)
+        {
+            if (state.LegendHolderGraphics.ContainsKey(candidate.Owner)
+                || (state.NativeRootClassNames.GetValueOrDefault(candidate.Owner)
+                    ?? TfClassNames.NameOf(state.ElemClassIdx.GetValueOrDefault(candidate.Owner))) != "LegendComponentGRepHolder") continue;
+            var (data, start) = candidate.Block.Read();
+            if (GRepParserV2.ReadLegendHolderGraphics(data, start, candidate.Size) is { } graphics)
+                state.LegendHolderGraphics.Add(candidate.Owner, graphics);
+        }
     }
 }

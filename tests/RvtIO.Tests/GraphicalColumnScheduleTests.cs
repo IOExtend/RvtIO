@@ -260,21 +260,21 @@ public class GraphicalColumnScheduleTests
         var column = new Element
         {
             Id = 20, BoundingBox = [0, 0, 0, 0.5, 0.5, 1], NativeRootClassName = "FamilyInstance",
-            NativeListFields = new Dictionary<string, int> { [TfClassNames.Key("FamilyInstance", "m_masterSymbolId")] = 80 },
+            NativeListFields = new(new Dictionary<string, int> { [TfClassNames.Key("FamilyInstance", "m_masterSymbolId")] = 80 }),
         };
         var symbol = new Element
         {
             Id = 80,
-            NativeListFields = new Dictionary<string, int> { [TfClassNames.Key("FamilySymbol", "m_familyId")] = 81 },
+            NativeListFields = new(new Dictionary<string, int> { [TfClassNames.Key("FamilySymbol", "m_familyId")] = 81 }),
         };
         var family = new Element
         {
             Id = 81,
-            NativeListFields = new Dictionary<string, int>
+            NativeListFields = new(new Dictionary<string, int>
             {
                 [TfClassNames.Key("FamilyBase", "m_eStructMaterialType")] = material,
                 [TfClassNames.Key("FamilyBase", "m_eSymbolicRepType")] = representation,
-            },
+            }),
         };
         var data = new RevitFileInfo
         {

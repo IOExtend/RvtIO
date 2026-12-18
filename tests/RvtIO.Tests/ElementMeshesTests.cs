@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using RvtIO.BuiltIns;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
@@ -164,6 +165,25 @@ public class ElementMeshesTests
         Assert.Equal(MeshCoverage.Complete, element.Coverage);
     }
 
+    // The same body once its faces are in scratch storage: the state of each face comes back from the archive.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnArchivedBodyOfNothingButEarlierFacesIsDrawnAsNothingAndIsNotMissing(bool placedFromRetired)
+    {
+        var earlier = Face([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 0, 1]);
+        if (placedFromRetired) earlier.PlacedFromRetired = true;
+        else earlier.GInfoFlags = RetiredFlags;
+        var product = Product(1, new GeometryData { Faces = [earlier] });
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(product);
+        Assert.NotSame(earlier, Assert.Single(product.Geometry!.ReadFaces));
+
+        var element = Assert.Single(ElementMeshes.Extract(Document(product)).Elements);
+
+        Assert.Empty(element.Meshes);
+        Assert.Equal(MeshCoverage.Complete, element.Coverage);
+    }
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -194,6 +214,100 @@ public class ElementMeshesTests
     }
 
     // ---- triangulation ----
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SingleRingPreservesProfileTriangleOrderAndWinding(bool reverse)
+    {
+        // Concavity, a repeated vertex and a closing edge of zero length.
+        double[][] ring = [[0, 0, 0], [4, 0, 0], [4, 3, 0], [4, 3, 0], [2, 1, 0], [0, 3, 0], [0, 0, 0]];
+        if (reverse) Array.Reverse(ring);
+        var face = Face(ring, [0, 0, 1]);
+        face.InnerVertices = [[[1, 0, 0], [2, 0, 0]]];
+        var mesh = new ElementMeshes.MeshBuilder(1);
+        mesh.AddVertex([0, 0, 1], 0, 0, 1);
+
+        Assert.True(ElementMeshes.AppendFace(face, mesh));
+
+        // For the +Z normal the in-plane axes are -Y and +X.
+        var points = ring.Select(p => (X: -p[1], Y: p[0])).ToArray();
+        var loop = Enumerable.Range(0, points.Length).ToArray();
+        var expected = new List<int>();
+        foreach (var (a, b, c) in Geometry.Meshing.GeTess.TriangulateProfile(points, [loop], [true]))
+        {
+            var (p, q, r) = (points[a], points[b], points[c]);
+            double cross = (q.X - p.X) * (r.Y - p.Y) - (q.Y - p.Y) * (r.X - p.X);
+            expected.Add(1 + a);
+            expected.Add(1 + (cross < 0 ? c : b));
+            expected.Add(1 + (cross < 0 ? b : c));
+        }
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected, mesh.Indices);
+        Assert.Equal(1 + ring.Length, mesh.VertexCount);
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, -1)]
+    [InlineData(true, 1)]
+    [InlineData(true, -1)]
+    public void SmallFacesKeepContourOrderAndIndexBase(bool reverse, int normal)
+    {
+        double[][][] rings =
+        [
+            [[0, 0, 0], [2, 0, 0], [1, 1, 0]],
+            [[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]],
+            [[0, 0, 0], [2, 0, 0], [0.25, 0.25, 0], [0, 1, 0]],
+            [[0, 0, 0], [2, 0, 0], [2, 0, 0], [0, 1, 0]],
+            [[0, 0, 0], [1e-10, 0, 0], [1, 1, 0], [0, 1, 0]],
+        ];
+        var mesh = new ElementMeshes.MeshBuilder(0);
+        var expected = new List<int>();
+        int first = 0;
+        foreach (var ring in rings)
+        {
+            if (reverse) Array.Reverse(ring);
+            var face = Face(ring, [0, 0, normal]);
+            face.InnerVertices = [[[0, 0, 0], [1, 0, 0]]];
+            Assert.True(ElementMeshes.AppendFace(face, mesh));
+
+            var points = ring.Select(p => (X: normal * (ring[0][1] - p[1]), Y: p[0] - ring[0][0])).ToArray();
+            var loop = Enumerable.Range(0, ring.Length).ToArray();
+            foreach (var piece in GeTess.ConvexPieces(points, [loop]))
+                for (int i = 1; i + 1 < piece.Length; i++)
+                {
+                    int a = piece[0], b = piece[i], c = piece[i + 1];
+                    var (p, q, r) = (points[a], points[b], points[c]);
+                    if ((q.X - p.X) * (r.Y - p.Y) < (q.Y - p.Y) * (r.X - p.X)) (b, c) = (c, b);
+                    expected.AddRange([first + a, first + b, first + c]);
+                }
+            first += ring.Length;
+        }
+        Assert.Equal(expected, mesh.Indices);
+        Assert.Equal(first, mesh.VertexCount);
+    }
+
+    [Fact]
+    public void SimpleFansRequireAnUnchangedContour()
+    {
+        const double limit = -GeTess.RendererTolerance;
+        Assert.True(GeTess.TrySimpleFan([(0, 0), (Math.BitIncrement(limit), 0), (1, 1), (0, 1)], out _));
+        Assert.False(GeTess.TrySimpleFan([(0, 0), (limit, 0), (1, 1), (0, 1)], out _));
+        Assert.False(GeTess.TrySimpleFan([(0, 0), (2, 0), (0.25, 0.25), (0, 1)], out _));
+        Assert.False(GeTess.TrySimpleFan([(0, 0), (2, 0), (1, 0)], out _));
+        Assert.False(GeTess.TrySimpleFan([(0, 0), (2, 0), (double.NaN, 1)], out _));
+    }
+
+    [Fact]
+    public void SmallCurvedFaceKeepsIndividualNormals()
+    {
+        var surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2)!;
+        var face = Face([[2, 0, 0], [0, 2, 0], [0, 2, 1], [2, 0, 1]], [-1, -1, 0]);
+        var builder = new ElementMeshes.MeshBuilder(0);
+        Assert.True(ElementMeshes.AppendFace(face, builder, surface));
+        Assert.Equal([-1, 0, 0, 0, -1, 0, 0, -1, 0, -1, 0, 0], builder.ToMesh().Normals);
+    }
 
     [Fact]
     public void PlanarFaceWithHole_CoversTheRingAndLeavesTheHoleOpen()
@@ -292,8 +406,10 @@ public class ElementMeshesTests
         Assert.Equal(MeshCoverage.Partial, element.Coverage);
     }
 
-    [Fact]
-    public void SymbolPlacedInAnElementWithGhostNodes_IsNotShared()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SymbolPlacedInAnElementWithGhostNodes_IsNotShared(bool archive)
     {
         // The symbol alone drops its untaken node; the element, which has a ghost node, keeps it.
         List<GeoFace> faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1], node: 1), Face([[0, 0, 5], [2, 0, 5], [2, 2, 5]], [0, 0, 1], node: -2)];
@@ -304,15 +420,107 @@ public class ElementMeshesTests
             GhostNodes = [(3, 0, 0)],
         };
         var symbol = new Element { Id = 5, Geometry = new GeometryData { Faces = faces } };
+        var occurrence = Product(1, geometry);
+        using var scratch = new MemoryStream();
+        if (archive)
+        {
+            var faceStore = new GeometryFaceStore(new PartitionChunks.Backing(scratch));
+            faceStore.Archive(occurrence);
+            faceStore.Archive(symbol);
+        }
 
-        var element = Assert.Single(ElementMeshes.Extract(Document(Product(1, geometry), symbol)).Elements);
+        var element = Assert.Single(ElementMeshes.Extract(Document(occurrence, symbol)).Elements);
 
         Assert.Empty(element.Placements);
         Assert.Equal(0.5 + 2, Area(element.Meshes), 12);
         Assert.Equal(MeshCoverage.Partial, element.Coverage);
     }
 
+    [Fact]
+    public void SceneScratchPreservesExactFamilySurface()
+    {
+        using var scratch = new MemoryStream();
+        var surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 2)!;
+        var face = Face([[2, 0, 0], [0, 2, 0], [0, 2, 1]], [1, 1, 0]);
+        face.Surface = surface;
+        var geometry = new GeometryData { Faces = [face] };
+
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).Archive(new Element { Geometry = geometry });
+
+        var restored = Assert.Single(geometry.ReadFaces);
+        Assert.NotSame(face, restored);
+        Assert.Same(surface, restored.Surface);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(0u, true)]
+    [InlineData(ProductRules.FaceFillFlag, false)]
+    public void ArchivedFaceFacts_DoNotReadFaces(uint? flags, bool onlyUnfilled)
+    {
+        var geometry = new GeometryData
+        {
+            Faces =
+            [
+                new GeoFace { GeometryNode = 1, GInfoFlags = 0, OuterVertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0]] },
+                new GeoFace { GeometryNode = -2, GInfoFlags = flags },
+            ],
+        };
+        var element = Product(1, geometry);
+        geometry.ArchiveFaces(faces => new UnreadableFaces(faces.Count));
+
+        Assert.Equal(1, geometry.BoundaryFaceCount);
+        Assert.True(geometry.HasTakenFaceNode);
+        Assert.True(geometry.HasUntakenFaceNode);
+        Assert.Equal(onlyUnfilled, ProductRules.HasOnlyUnfilledFaces(element));
+
+        geometry.Faces = [new GeoFace { GeometryNode = -2, GInfoFlags = ProductRules.FaceFillFlag }];
+        Assert.Equal(0, geometry.BoundaryFaceCount);
+        Assert.False(geometry.HasTakenFaceNode);
+        Assert.True(geometry.HasUntakenFaceNode);
+        Assert.False(ProductRules.HasOnlyUnfilledFaces(element));
+    }
+
+    private sealed class UnreadableFaces(int count) : IReadOnlyList<GeoFace>
+    {
+        public int Count => count;
+        public GeoFace this[int index] => throw new InvalidOperationException("The test archive must not be decoded.");
+        public IEnumerator<GeoFace> GetEnumerator() => throw new InvalidOperationException("The test archive must not be decoded.");
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     // ---- materials ----
+
+    [Fact]
+    public void ExtractKeepsMaterialsAndIndicesSeparateAcrossEmptyAndFailedElements()
+    {
+        static GeoFace At(double z, int material)
+        {
+            var face = Face([[0, 0, z], [1, 0, z], [0, 1, z]], [0, 0, 1]);
+            face.RenderStyleId = material;
+            return face;
+        }
+        var document = Document(
+            Product(10, new() { Faces = [At(0, 901), At(1, 902), At(2, 901)] }),
+            Product(11, new() { Faces = [] }),
+            Product(12, new() { Faces = [new GeoFace()] }),
+            Product(13, new() { Faces = [At(3, 902)] }),
+            new Element { Id = 901, CategoryId = -2000700 },
+            new Element { Id = 902, CategoryId = -2000700 });
+
+        var elements = ElementMeshes.Extract(document).Elements.ToDictionary(e => e.ElementId);
+
+        Assert.Equal([901, 902], elements[10].Meshes.Select(m => m.MaterialId));
+        Assert.Equal([0, 1, 2, 3, 4, 5], elements[10].Meshes[0].Indices);
+        Assert.Equal(2, elements[10].Meshes[0].Positions[^1]);
+        Assert.Empty(elements[11].Meshes);
+        Assert.Empty(elements[12].Meshes);
+        Assert.Equal(1, elements[12].UntriangulatedFaces);
+        var last = Assert.Single(elements[13].Meshes);
+        Assert.Equal(902, last.MaterialId);
+        Assert.Equal([0, 1, 2], last.Indices);
+        Assert.Equal([0, 0, 3, 1, 0, 3, 0, 1, 3], last.Positions);
+    }
 
     [Fact]
     public void FaceMaterial_FollowsOwnThenNestedThenGraphicsStyle_OneMeshPerMaterial()
@@ -726,6 +934,64 @@ public class ElementMeshesTests
         var set = ElementMeshes.Extract(Document(Product(1, Triangle()), blockOnly, template, withoutPhase, room, run, stair));
 
         Assert.Equal([1, 6], set.Elements.Select(element => element.ElementId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnphasedBody_IsDrawableOnlyInAStandaloneFamily(bool isStandalone)
+    {
+        static Element Body(int id)
+        {
+            var element = Product(id, new GeometryData
+            {
+                Faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1])],
+            });
+            element.Parameters.Clear();
+            element.SerializedCreatedPhaseId = null;
+            return element;
+        }
+
+        var body = Body(1);
+        var type = Body(2);
+        body.Parameters.Add(new Parameter { Id = -1002050, Value = type.Id });
+        var voidHelper = Body(3);
+        voidHelper.Geometry!.Faces[0].GInfoFlags = 0;
+        var info = new RevitFileInfo { IsStandaloneFamily = isStandalone, Elements = [body, type, voidHelper] };
+
+        var drawable = ElementMeshes.DrawableElements(info);
+
+        if (isStandalone) Assert.Same(body, Assert.Single(drawable).Element);
+        else Assert.Empty(drawable);
+    }
+
+    [Fact]
+    public void StandaloneFamilyGeometry_ContainsOnlyBodiesOfTheDocumentOwner()
+    {
+        static Element OwnedBody(int id, int owner)
+        {
+            var body = Product(id, new GeometryData
+            {
+                Faces = [Face([[0, 0, 0], [1, 0, 0], [1, 1, 0]], [0, 0, 1])],
+            });
+            body.Parameters.Clear();
+            body.SerializedCreatedPhaseId = null;
+            body.SerializedFamilyId = owner;
+            return body;
+        }
+        var owned = OwnedBody(1, 17);
+        var nestedDefinition = OwnedBody(2, 18);
+        var info = new RevitFileInfo
+        {
+            IsStandaloneFamily = true,
+            FamilyOwnerId = 17,
+            Elements = [owned, nestedDefinition],
+        };
+
+        Assert.Same(owned, Assert.Single(ElementMeshes.DrawableElements(info)).Element);
+
+        info.FamilyOwnerId = null;
+        Assert.Empty(ElementMeshes.DrawableElements(info));
     }
 
     [Fact]

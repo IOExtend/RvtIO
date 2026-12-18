@@ -31,13 +31,14 @@ internal static partial class ElementBuilder
     {
         if (element.Id <= 0) return element.Geometry;
         uint id = (uint)element.Id;
-        state.GrepBlocks.TryGetValue(id, out var grep);
         state.FamilyInstanceTransforms.TryGetValue(id, out var transformOnly);
         var visited = new HashSet<uint>();
-        bool has = HasAlternative(grep, state, visited, level)
-            || (transformOnly != null && state.GrepBlocks.TryGetValue((uint)Math.Max(transformOnly.SymbolId, 0), out var symbol)
-                && HasAlternative(symbol, state, visited, level));
-        if (!has) return element.Geometry;
+        var detail = level == 1 ? GRepBlockStore.DetailAlternatives.Coarse : GRepBlockStore.DetailAlternatives.Medium;
+        if (!state.GrepBlocks.HasDetailAlternative(id, detail, visited)
+            && !(transformOnly != null
+                && state.GrepBlocks.HasDetailAlternative((uint)Math.Max(transformOnly.SymbolId, 0), detail, visited)))
+            return element.Geometry;
+        state.GrepBlocks.TryGetValue(id, out var grep);
 
         return BuildQuantityGeometry(element.Id, grep, state, level == 1 ? GeometryDetail.Coarse : GeometryDetail.Medium);
     }
@@ -61,17 +62,5 @@ internal static partial class ElementBuilder
         }
         ExpandTransformOnlyInstanceGeometry(alternative, (uint)elementId, state, detail);
         return alternative.Geometry;
-    }
-
-    private static bool HasAlternative(GRepData? block, ParsingState state, HashSet<uint> visited, int level)
-    {
-        if (block == null) return false;
-        if ((level == 1 ? block.Coarse : block.Medium) != null) return true;
-        foreach (var instance in block.Instances)
-            if (instance.SymbolElemId > 0 && visited.Add((uint)instance.SymbolElemId)
-                && state.GrepBlocks.TryGetValue((uint)instance.SymbolElemId, out var symbol)
-                && HasAlternative(symbol, state, visited, level))
-                return true;
-        return false;
     }
 }

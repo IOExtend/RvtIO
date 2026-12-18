@@ -78,15 +78,22 @@ internal sealed partial class WideNativeParams
     private readonly Dictionary<int, int> _toR22 = new();
     private readonly HashSet<int> _storeIds;
     private readonly int _namedParam;
+    private readonly bool _captureSceneMetadata;
+    private readonly bool _captureIfcHostMetadata;
+    private readonly bool _captureCurveLengths;
 
-    internal WideNativeParams(SchemaDocument schema, ElementIdMap? ids = null)
+    internal WideNativeParams(SchemaDocument schema, ElementIdMap? ids = null,
+        bool captureSceneMetadata = false, bool captureIfcHostMetadata = false, bool captureCurveLengths = false)
     {
         _schema = schema;
+        _captureSceneMetadata = captureSceneMetadata;
+        _captureIfcHostMetadata = captureIfcHostMetadata;
+        _captureCurveLengths = captureCurveLengths;
         _r22 = TfBlockDeserializer.Schemas;
         _r22ByName = new(StringComparer.Ordinal);
         foreach (var (id, c) in _r22.OrderBy(pair => pair.Key)) _r22ByName.TryAdd(c.Name, id);
         // "Declaring:Name" of every captured key, without the "@index" / "#" suffix
-        _bases = TfBlockDeserializer.CapturedKeys.Select(k => k.Split('@', '#')[0]).ToHashSet(StringComparer.Ordinal);
+        _bases = TfBlockDeserializer.CapturedKeys.Select(CaptureBase).ToHashSet(StringComparer.Ordinal);
         _bases.Add(GroupTypeKey);
         _bases.Add(ParamDefPointerKey);
         _bases.Add(ViewerViewKey);
@@ -98,7 +105,8 @@ internal sealed partial class WideNativeParams
             ["ParamValueDouble", "ParamValueInt", "ParamValueAString", "ParamValueElementId", "NamedParam", "ForgeTypeId", "FormatOptions", "AUnits",
                 "CompoundStructureLayer", "Connector", "ConnectorId", "SegmentConnectorCalculation", "MEPFamilyConnectorCalculationHvac",
                 "MEPFamilyConnectorCalculationPiping", "MEPFamilyConnectorCalculationElectrical", "SegmentConnectorPosition",
-                "DimSegInfo", "DimSegValue"], ids: ids);
+                "DimSegInfo", "DimSegValue",
+                .. (captureIfcHostMetadata ? new[] { "GridSegment" } : Array.Empty<string>())], ids: ids);
     }
 
     /// <summary>The class number of the Revit 2022 table for a class of the file, 0 when that class has none.</summary>
@@ -108,6 +116,12 @@ internal sealed partial class WideNativeParams
 
     private string? KeyOf(SchemaClass declaring, SchemaField field)
     {
+        if (_captureSceneMetadata && SceneMetadataKey(declaring, field) is { } sceneMetadataKey) return sceneMetadataKey;
+        if (_captureIfcHostMetadata && IfcHostKey(declaring, field) is { } ifcHostKey) return ifcHostKey;
+        if (_captureIfcHostMetadata && IfcSymbolKey(declaring, field) is { } ifcSymbolKey) return ifcSymbolKey;
+        if (_captureCurveLengths && (declaring.Name, field.Name) is
+            ("GCurve", "m_endParams") or ("GArc", "m_radius") or ("GEllipse", "m_xLen" or "m_yLen"))
+            return field.Name == "m_endParams" ? LineKeyPrefix + field.Name : field.Name;
         // the point of a spot dimension and the length format of a dimension type (AddSpotDimension, AddLinearFormatDefault)
         if ((declaring.Name, field.Name) == ("Dimension", "m_refPnts")) return DimensionPointsKey;
         if ((declaring.Name, field.Name) == ("DimensionStyle", "m_oLinFormatOptions")) return LinearFormatKey;
@@ -266,6 +280,12 @@ internal sealed partial class WideNativeParams
         return null;
     }
 
+    private static string CaptureBase(string key)
+    {
+        int suffix = key.AsSpan().IndexOfAny('@', '#');
+        return suffix < 0 ? key : key[..suffix];
+    }
+
     /// <summary>The record of a walked block, null when the root fields could not be read. <paramref name="walk"/> is the walk of the block.</summary>
     internal TfBlockDeserializer.NativeParams? Build(WideBlockWalker.Walk walk, int rootClassId = -1)
     {
@@ -275,12 +295,9 @@ internal sealed partial class WideNativeParams
         foreach (var c in walk.Captures)
         {
             if (c.Key.Contains('#') && !c.AtRoot) continue;      // a count is kept for the root arrays only
-            int colon = c.Key.IndexOf(':');
-            string name = c.Key[(colon + 1)..];
             string key = c.Key;
-            bool keyed = !c.Key.StartsWith("0:", StringComparison.Ordinal) && _bases.Contains(c.Key.Split('@', '#')[0])
-                && (c.AtRoot || !Revit2027ApiValues.RootFields.Contains(c.Key));
-            bool bare = (c.AtRoot || c.Key == "0:m_docAccess") && TfBlockDeserializer.CapturedFieldNames.Contains(name.Split('@', '#')[0]);
+            bool keyed = !key.StartsWith("0:", StringComparison.Ordinal) && _bases.Contains(CaptureBase(key))
+                && (c.AtRoot || !Revit2027ApiValues.RootFields.Contains(key));
             if (c.Kind == WideBlockWalker.CaptureKind.PointerClass)
             {
                 int value = (int)c.Integer;
@@ -292,22 +309,36 @@ internal sealed partial class WideNativeParams
                 if (keyed) np.Fields[key] = value;
                 continue;
             }
+            string? bare = null;
+            if (c.AtRoot || key == "0:m_docAccess")
+            {
+                // The declared name is shared by the schema. Aliases and indexed fields keep the full key after the colon.
+                int start = key.IndexOf(':') + 1;
+                string name = key.AsSpan(start).SequenceEqual(c.Field.AsSpan()) ? c.Field : key[start..];
+                if (TfBlockDeserializer.CapturedFieldNames.Contains(CaptureBase(name))) bare = name;
+            }
             if (c.Kind == WideBlockWalker.CaptureKind.Integer)
             {
                 if (c.Integer < int.MinValue || c.Integer > int.MaxValue) continue;
                 if (keyed) np.Fields[key] = (int)c.Integer;
-                if (bare) np.Fields[name] = (int)c.Integer;
+                if (bare != null) np.Fields[bare] = (int)c.Integer;
             }
             else if (c.Kind == WideBlockWalker.CaptureKind.Real)
             {
                 if (keyed) np.DoubleFields[key] = c.Real;
-                if (bare) np.DoubleFields[name] = c.Real;
+                if (bare != null) np.DoubleFields[bare] = c.Real;
                 if (c.AtRoot && c.Key == RailTopHeightKey) np.DoubleFields["m_topRailHeight"] = c.Real;
             }
             else if (c.Text != null)
             {
                 if (keyed) np.StringFields[key] = c.Text;
-                if (bare) np.StringFields[name] = c.Text;
+                if (bare != null) np.StringFields[bare] = c.Text;
+                if (_captureSceneMetadata && c.AtRoot && c.DeclaringClass == "DatumPlane" && c.Field == "m_text"
+                    && _walker.IsA(rootClassId, "Level") && !string.IsNullOrWhiteSpace(c.Text))
+                {
+                    np.Fields["__isLevel"] = 1;
+                    np.StringFields["m_text"] = c.Text;
+                }
             }
         }
 
@@ -442,6 +473,52 @@ internal sealed partial class WideNativeParams
         for (int part = 0; part < 3; part++)
             for (int i = 0; i < counts[part]; i++)
                 np.DoubleFields[$"87:m_pCrv.{targets[part]}@{i}"] = values[$"{sources[part]}@{i}"];
+    }
+
+    /// <summary>Length in feet of the curve owned by a CurveElem through its serialized driver.</summary>
+    internal double? CurveElementLength(WideBlockWalker.Walk walk)
+    {
+        if (!walk.Exact || walk.QueueLinks is not { } links || links.Count != walk.Queue.Count) return null;
+        int driver = FindOwnedObject(-1, "m_pCurveDriver");
+        if (driver < 0 || !_walker.IsA(walk.Queue[driver], "CurveDriver")) return null;
+        int curve = FindOwnedObject(driver, "m_pCrv");
+        if (curve < 0 || ReadValue(LineKeyPrefix + "m_endParams@0") is not double start
+            || ReadValue(LineKeyPrefix + "m_endParams@1") is not double end) return null;
+
+        double length = _walker.Class(walk.Queue[curve])?.Name switch
+        {
+            "GLine" => Math.Abs(end - start),
+            "GArc" when ReadValue("m_radius") is > 0 and double radius
+                => TfBlockDeserializer.MeasureCurveArc(start, end, radius),
+            "GEllipse" when ReadValue("m_xLen") is > 0 and double xRadius && ReadValue("m_yLen") is > 0 and double yRadius
+                => TfBlockDeserializer.MeasureCurveEllipse(start, end, xRadius, yRadius),
+            _ => 0,
+        };
+        return double.IsFinite(length) && length > 1e-9 ? length : null;
+
+        int FindOwnedObject(int parent, string field)
+        {
+            int match = -1;
+            for (int i = 0; i < links.Count; i++)
+            {
+                if (links[i].Parent != parent || links[i].Field != field) continue;
+                if (match >= 0) return -1;
+                match = i;
+            }
+            return match;
+        }
+
+        double? ReadValue(string key)
+        {
+            double? result = null;
+            foreach (var value in walk.Captures)
+            {
+                if (value.QueueIndex != curve || value.Kind != WideBlockWalker.CaptureKind.Real || value.Key != key) continue;
+                if (result != null || !double.IsFinite(value.Real)) return null;
+                result = value.Real;
+            }
+            return result;
+        }
     }
 
     /// <summary>The nodes of the Hermite spline that drives a flexible duct or pipe (the GHermiteSpline its CurveDriver queued), seven

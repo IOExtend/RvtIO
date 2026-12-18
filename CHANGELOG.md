@@ -13,6 +13,8 @@ API between minor releases.
 
 ### Added
 
+- Report the number of elements of the element table in `RvtReadProgress.Elements`, with a second `metadata` update as
+  soon as the table is read, so that a host can size its memory for the read before the heavy phases begin.
 - The types of a family that shows and hides a solid form cut by a void (a combination with a visibility parameter) can now
   be computed: the void shows nothing of its own, so the parameter need not be on it. Before, such types were refused
   (`unrecognized-reference`), but for those that keep the saved shape, which were drawn from the faces the file stores and
@@ -128,6 +130,74 @@ API between minor releases.
   (`unsupported-construct`), and a type with another radius or angle kept the saved step. The page computes the same, and its
   data names `ringsByRule` instead of `ringSteps`. The divisions were read from swept tubes made by Revit 2022; other releases
   were not checked.
+- Note the rare facts of a parameter record kept in scratch (view display style, section type, plan annotations, family
+  document membership and the like) when it is stored. The passes that look for them in every record of the file decode
+  only the records that can have them, and read the same result.
+- Let the browser geometry workers decode the blocks that carry a deferred quantity view (door and window hidden variants)
+  and the blocks above one packet of 1 MiB, up to 8 MiB, which the main thread decoded alone while the workers waited.
+  The reader makes the quantity view again, lazily, from the same block, so the geometry is the same.
+- Leave out the SHA-256 digests of the wall records of a single-partition file when the read is a scene read. Only the export
+  keeps the provenance that they confirm; the scene is the same, and such a file unpacks sooner in the browser.
+- Read the stored parameter records and the stored geometry records of up to 256 KiB into a buffer of the thread instead
+  of a new array each, and keep them out of the chunk cache. The large arrays that these reads made set off a full
+  collection of the heap every few dozen megabytes, so a large model now reads sooner in the browser.
+- Share up to 65 536 parameter definitions among the parameter records kept in scratch, instead of 4 096. A large model
+  can have several times as many, and each definition past the table wrote its names into every record that holds it
+  and read them back as new strings, so the browser spent much of its post-processing on those strings.
+- Copy the parameters of an element kept in scratch into its list in one step when the list is first asked for, instead
+  of adding them one by one to a growing list.
+- Keep the geometry blocks, from which the placed faces of instances are built on demand, as their encoded bytes when the
+  read has them in its scratch, instead of decoded. A large Revit 2022 file read for a scene in the browser held a great
+  many decoded objects for these faces, which the scene does not read, and every full collection of the heap went
+  through them. The faces are the same when they are read.
+- Hold one instance of each format option that the units elements of a model hold, instead of a copy in each. A model
+  with many loaded families holds much the same options in the units element of every family.
+- Hold the stored fields that the parameter-list rules read as one array of numbers in each element, instead of a
+  dictionary of its own. A large model kept one of these dictionaries in many of its elements after it was read, and every
+  full collection of the heap in the browser went through them. The fields and their values are the same.
+- Keep the references of the elements of a scene read as they are stored while the read follows them. Two passes read
+  them through the editable list, which replaced the compact array of every element with a list for the rest of the read
+  and brought the long lists kept in scratch back into memory. The references are the same.
+- Keep the fields that only views, annotations, plan graphics, reinforcement, materials, wall and floor types, families
+  and a few other kinds of elements carry in objects of their own, which an element holds only when it carries one of
+  them. Every element had room for all of them, about half of its size. The fields and their values are the same.
+- Keep the 64-bit source IDs of an element, its type and its host in an object of their own as well: only files that
+  hold IDs past the 32-bit range have them, and only on the elements that refer to one.
+- Hold the summary that an element's archived parameter list keeps (category and family, phases, workset, type
+  references, rules and the like) once for all lists with the same summary, instead of in each list. The elements of one
+  kind hold equal summaries, so a large model kept a fraction of the objects. A list that changes a value takes the shared
+  summary of the new value; the lists and their values are the same.
+- Keep the fields that a few percent of the elements of a model carry (nested instances, sketch planes, cut-out steps,
+  validated IFC type names, extensible storage, the bounding-box dimension ids and the like) in an object of their own,
+  which an element holds only when it carries one of them. The fields and their values are the same.
+- Keep whether each of the 23 nullable id fields of an element has a value (the category, host, workset, phase and group
+  ids, the element's original id and its two export GUIDs, and the like) as a bit in one word of the element, instead
+  of a flag next to every value that took as much room as the value. The properties read and write as before; a bit is
+  set and cleared atomically, so two threads setting different fields of one element lose neither.
+- Hold one array for all elements that carry the same cell classes, parameter store ids or schema list fields, instead
+  of an array of each. A model has hundreds of thousands of such small arrays and a few thousand different contents;
+  the values read are the same. The origin and the plane axes of a classifier-only face are made when they are first
+  read, as the plane axes of a placed face already were, instead of three zero arrays for each face; classifier-only
+  faces with the same normal hold one array for it.
+
+### Breaking changes
+
+- `GeoBrepSolid.FaceIndices` is a `FaceIndexList`, `GeoInstance.Transform` is a `PlacementMatrix` and `LocationCurve.Direction` is a
+  `DirectionVector`, so that the many solids, instances and curves of a large model hold shared storage instead of an array of
+  their own. A solid nearly always holds a run of
+  faces (start, start + 1, ...): the list keeps the first number and the length, and turns into a list of its own when it
+  is changed in a way a run cannot take. `FaceIndexList` reads and changes like a `List<int>` (indexer, `Add`, `AddRange`,
+  `Insert`, `Remove`, `RemoveAt`, `Reverse`, `Clear`, enumeration, collection expressions, a `List<int>` converts to it
+  and is adopted as it is); it is not a `List<int>`, so a member that takes `List<int>` takes the property through
+  `IReadOnlyList<int>` or `.ToList()`. A `PlacementMatrix` holds the 12 numbers of the placement and never changes, so
+  instances at the same place share one object: read it with the indexer, `Length`, `AsSpan()` or `ToArray()`, change it
+  by assigning another one (`new PlacementMatrix(numbers)`, `With(index, value)`, a `double[]` or a collection expression
+  converts to it). Code that changed `instance.Transform[i]` in place must assign a new placement instead. A
+  `DirectionVector` holds the three numbers of a direction and never changes, so curves that run the same way share one
+  object: read it with `X`, `Y`, `Z`, the indexer or `ToArray()`, change it by assigning another one (`new DirectionVector(x, y, z)`,
+  `With(index, value)`, a `double[]` or a collection expression of three numbers converts to it; any other count throws).
+  Code that changed `curve.Direction[i]` in place must assign a new direction instead. The three types are written to and
+  read from JSON as arrays of numbers through the options of the serializer, as the arrays were.
 
 ### Fixed
 

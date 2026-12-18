@@ -20,6 +20,16 @@ internal sealed class ElementIdMap
 
     internal long SourceId(int key) => _sourceIds.TryGetValue(key, out long id) ? id : key;
 
+    // Preview decoding can encounter references before the primary reader reaches them.
+    internal ElementIdMap Copy()
+    {
+        var copy = new ElementIdMap([]) { _nextKey = _nextKey };
+        copy._occupied.UnionWith(_occupied);
+        foreach (var (id, key) in _keys) copy._keys.Add(id, key);
+        foreach (var (key, id) in _sourceIds) copy._sourceIds.Add(key, id);
+        return copy;
+    }
+
     internal IReadOnlyDictionary<int, string>? SourceIdsAsText() => _sourceIds.Count == 0 ? null
         : _sourceIds.ToDictionary(pair => pair.Key, pair => pair.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
