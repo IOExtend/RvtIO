@@ -875,6 +875,21 @@ public class GRepBlockDecodeTests
     }
 
     [Fact]
+    public void ApplyPendingGRep_KeepsTheGraphicsOfABlockThatHasNoGeometry()
+    {
+        var state = new ParsingState();
+        var job = new BlockParser.PendingGRep(new byte[16], 9, 0, 0, IsFamilyCut: false);
+        var fixtures = new PlanFixtureGraphics([], []);
+        var details = new DetailGraphics([], null);
+
+        BlockParser.ApplyPendingGRep(state, job, null, fixtures, details);
+
+        Assert.Same(fixtures, state.PlanFixtureGraphicsBySymbol[9]);
+        Assert.Same(details, state.DetailGraphicsByElement[9]);
+        Assert.Empty(state.GrepBlocks);
+    }
+
+    [Fact]
     public void ApplyPendingGRep_KeepsTheFirstAuthoredFamilyCutterOfAnElement()
     {
         var state = new ParsingState();

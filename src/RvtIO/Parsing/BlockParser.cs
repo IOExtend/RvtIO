@@ -151,6 +151,13 @@ internal static class BlockParser
         PlanFixtureGraphics? planFixtures = null, DetailGraphics? detailGraphics = null,
         GRepBlockStore.PendingBody encoded = default)
     {
+        // A block of curves alone has no geometry, and still gives its owner the strokes a view draws.
+        if (!job.IsFamilyCut)
+        {
+            ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Size, job.Stored, job.Chunk, job.Start);
+            if (planFixtures != null) state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, planFixtures);
+            if (detailGraphics != null) state.AddDetailGraphics(job.Eid, detailGraphics);
+        }
         if (geometry == null) return;
         var stored = job.Stored;
         if (stored == null && state.PartitionScratch is { } backing)
@@ -162,9 +169,6 @@ internal static class BlockParser
         }
         else
         {
-            ReadCurveOnlyDisplayGraphics(state, job.Eid, job.Size, job.Stored, job.Chunk, job.Start);
-            if (planFixtures != null) state.PlanFixtureGraphicsBySymbol.TryAdd(job.Eid, planFixtures);
-            if (detailGraphics != null) state.AddDetailGraphics(job.Eid, detailGraphics);
             ApplyGRepBlock(state.GrepBlocks, job.Eid, geometry, stored, job.Size, encoded: encoded.Bytes,
                 deferredSceneRank: encoded.DeferredRank, references: encoded.References);
         }
