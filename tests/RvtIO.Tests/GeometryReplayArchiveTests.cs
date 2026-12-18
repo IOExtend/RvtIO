@@ -257,6 +257,50 @@ public class GeometryReplayArchiveTests
     }
 
     [Theory]
+    [InlineData(false, int.MaxValue)]
+    [InlineData(true, int.MaxValue)]
+    [InlineData(false, -1)]
+    [InlineData(true, -1)]
+    [InlineData(true, 1000)]
+    public void AMapCountThatTheRecordCannotHoldIsRejectedBeforeItAllocates(bool stream, int count)
+    {
+        byte[] bytes = Encode(new GRepData { QueueClassCounts = new() { [7] = 9 } }, false);
+        // The map is one entry: its count, the key and the value.
+        byte[] entry = [1, 0, 0, 0, 7, 0, 9, 0, 0, 0];
+        int at = bytes.AsSpan().IndexOf(entry);
+        Assert.True(at >= 0);
+        BitConverter.TryWriteBytes(bytes.AsSpan(at), count);
+
+        if (stream)
+        {
+            using var reader = new BinaryReader(new MemoryStream(bytes));
+            Assert.Throws<InvalidDataException>(() => new BrowserGRepWire(reader: reader).Read());
+        }
+        else Assert.Throws<InvalidDataException>(() => new BrowserGRepWire(bytes).ReadRecord(0, bytes.Length));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACoordinateCountPastTheEndOfTheRecordIsRejectedBeforeItAllocates(bool stream)
+    {
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet);
+        writer.Write(1);  // geometry reference
+        writer.Write(0);  // style
+        writer.Write(0u); // flags
+        writer.Write(2);  // bounding box reference
+        writer.Write(int.MaxValue);
+        var bytes = packet.ToArray();
+        if (stream)
+        {
+            using var reader = new BinaryReader(new MemoryStream(bytes));
+            Assert.Throws<InvalidDataException>(() => new BrowserGRepWire(reader: reader).Read());
+        }
+        else Assert.Throws<EndOfStreamException>(() => new BrowserGRepWire(bytes).ReadRecord(0, bytes.Length));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ScenePatchesRestoreTheFullFaceEncodingIncludingReferenceOrder(bool stream)

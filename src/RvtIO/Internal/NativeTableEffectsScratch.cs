@@ -71,6 +71,9 @@ internal sealed class NativeTableEffectsScratch(PartitionChunks.Backing backing)
         byte[] bytes = backing.Read(slice.Page.Chunk!);
         using var reader = new BinaryReader(new MemoryStream(bytes, slice.Start, bytes.Length - slice.Start, writable: false));
         int count = reader.ReadInt32();
+        // A row holds at least a field id, a domain and a storage type.
+        if (count < 0 || count > (bytes.Length - slice.Start) / (3 * sizeof(int)))
+            throw new InvalidDataException("Invalid native field edit count.");
         var added = new NativeTableRow[count];
         for (int index = 0; index < count; index++)
         {

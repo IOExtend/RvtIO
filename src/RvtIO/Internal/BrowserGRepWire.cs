@@ -495,12 +495,16 @@ internal sealed partial class BrowserGRepWire
         internal long ReadInt64() => _stream?.ReadInt64() ?? BinaryPrimitives.ReadInt64LittleEndian(Take(8));
         internal double ReadDouble() => _stream?.ReadDouble() ?? BinaryPrimitives.ReadDoubleLittleEndian(Take(8));
 
+        // The bytes left to read, when they are known: a stream that cannot seek does not tell.
+        private long Available => _stream == null ? _end - _position
+            : _stream.BaseStream.CanSeek ? _stream.BaseStream.Length - _stream.BaseStream.Position : long.MaxValue;
+
         internal int ReadListCount()
         {
             int count = ReadInt32();
             // Each item takes at least one byte. Reject invalid counts before
             // allocation so the caller can replay a malformed worker record.
-            if (count < 0 || (_stream == null && count > Remaining))
+            if (count < 0 || count > Available)
                 throw new InvalidDataException("Invalid geometry list count.");
             return count;
         }
@@ -513,6 +517,7 @@ internal sealed partial class BrowserGRepWire
             if (count < 0) throw new InvalidDataException("Invalid geometry coordinate count.");
             if (_stream != null)
             {
+                if (count > Available / sizeof(double)) throw new InvalidDataException("Invalid geometry coordinate count.");
                 var streamed = new double[count];
                 _stream.BaseStream.ReadExactly(MemoryMarshal.AsBytes(streamed.AsSpan()));
                 return streamed;
@@ -590,7 +595,7 @@ internal sealed partial class BrowserGRepWire
 
     private IReadOnlySet<T>? ReadSet<T>(Func<T> read) => ReadRef<IReadOnlySet<T>>(() =>
     {
-        int count = Reader.ReadInt32();
+        int count = Reader.ReadListCount();
         var values = new HashSet<T>(count);
         for (int i = 0; i < count; i++) values.Add(read());
         return values;
@@ -611,7 +616,7 @@ internal sealed partial class BrowserGRepWire
     private Dictionary<TKey, TValue>? ReadDictionary<TKey, TValue>(Func<TKey> readKey, Func<TValue> readValue)
         where TKey : notnull => ReadRef(() =>
     {
-        int count = Reader.ReadInt32();
+        int count = Reader.ReadListCount();
         var values = new Dictionary<TKey, TValue>(count);
         for (int i = 0; i < count; i++) values.Add(readKey(), readValue());
         return values;

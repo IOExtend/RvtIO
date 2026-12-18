@@ -379,7 +379,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
 
     private static int[]? ReadNullableInts(ref ParameterArchiveReader reader)
     {
-        int count = reader.ReadInt32();
+        int count = reader.ReadCount(sizeof(int), optional: true);
         if (count == -1) return null;
         var values = new int[count];
         for (int i = 0; i < count; i++) values[i] = reader.ReadInt32();
@@ -401,7 +401,8 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     private static void ReadPairs<T>(ref ParameterArchiveReader reader,
         ref TfBlockDeserializer.NativeRows<(int ParamId, T Value)> values, ReadValue<T> readValue)
     {
-        int count = reader.ReadInt32();
+        // A pair is a parameter id and a value of at least four bytes.
+        int count = reader.ReadCount(2 * sizeof(int));
         values.EnsureAdditionalCapacity(count);
         for (int i = 0; i < count; i++) values.Add((reader.ReadInt32(), readValue(ref reader)));
     }
@@ -451,6 +452,12 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         writer.Write(MemoryMarshal.AsBytes(value.AsSpan()));
     }
 
-    internal static string ReadString(BinaryReader reader) => string.Create(reader.ReadInt32(), reader.BaseStream,
-        static (chars, stream) => stream.ReadExactly(MemoryMarshal.AsBytes(chars)));
+    internal static string ReadString(BinaryReader reader)
+    {
+        int length = reader.ReadInt32();
+        var stream = reader.BaseStream;
+        if (length < 0 || (stream.CanSeek && length > (stream.Length - stream.Position) / sizeof(char)))
+            throw new InvalidDataException("Invalid archive text length.");
+        return string.Create(length, stream, static (chars, stream) => stream.ReadExactly(MemoryMarshal.AsBytes(chars)));
+    }
 }

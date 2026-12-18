@@ -43,6 +43,16 @@ internal ref struct ParameterArchiveReader(ReadOnlySpan<byte> bytes)
         if (length != -1) Take(checked(length * sizeof(char)));
     }
 
+    /// <summary>Reads a count of items that each take at least <paramref name="minimumBytes"/> bytes. A count the rest of the
+    /// record cannot hold is rejected before anything is allocated for it; -1 stands for an absent list when <paramref name="optional"/>.</summary>
+    internal int ReadCount(int minimumBytes, bool optional = false)
+    {
+        int count = ReadInt32();
+        if (count < (optional ? -1 : 0) || count > remaining.Length / minimumBytes)
+            throw new InvalidDataException("Invalid archive record count.");
+        return count;
+    }
+
     internal string ReadString() => ReadUtf16(ReadInt32());
 
     private string ReadUtf16(int length) => new(MemoryMarshal.Cast<byte, char>(Take(checked(length * sizeof(char)))));

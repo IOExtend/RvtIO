@@ -57,6 +57,29 @@ public class NativeParameterStoreTests
         Assert.Null(fitting.SerializedConnectorModes);
     }
 
+    [Theory]
+    [InlineData(int.MaxValue)]
+    [InlineData(-5)]
+    [InlineData(1000)]
+    public void ARecordCountThatTheScratchRecordCannotHoldIsRejectedBeforeItAllocates(int count)
+    {
+        using var scratch = new MemoryStream();
+        var store = new NativeParameterStore(new PartitionChunks.Backing(scratch));
+        var parameters = new TfBlockDeserializer.NativeParams();
+        parameters.ElementIds.Add((0x1234567, 0x2345678));
+        store[1] = parameters;
+        // The record starts with the count of its element ids, then the id and the value.
+        byte[] pair = [.. BitConverter.GetBytes(0x1234567), .. BitConverter.GetBytes(0x2345678)];
+        byte[] bytes = scratch.ToArray();
+        int at = bytes.AsSpan().IndexOf(pair) - sizeof(int);
+        Assert.True(at >= 0);
+        Assert.Equal(1, BitConverter.ToInt32(bytes, at));
+        scratch.Position = at;
+        scratch.Write(BitConverter.GetBytes(count));
+
+        Assert.Throws<InvalidDataException>(() => store[1]);
+    }
+
     [Fact]
     public void ArchivedFamilyMepIncludesSystemFieldsAndIndependentConnectorInputs()
     {
