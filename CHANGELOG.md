@@ -6,6 +6,11 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Removed
+
+- The `--navisworks` mode of the optional `RvtIO.Nwc` tool, which created the cache through an installed Navisworks.
+  Use `--native` to export an NWC with RvtIO's own code.
+
 ### Added
 
 - The types of a family that shows and hides a solid form cut by a void (a combination with a visibility parameter) can now
