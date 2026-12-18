@@ -44,6 +44,9 @@ public partial class RvtFileReader
     // Extract the export facts while scratch is still open, without retaining the parsing state.
     internal Action<ParsingState>? CaptureScratchExportFacts { get; init; }
 
+    // Tests lower it: a partition that reaches the real limit holds gigabytes.
+    internal long MaxPartitionScanBytes { get; init; } = WideElementRecords.MaxScanBytes;
+
     // The public option asks for the release that the Compact JSON export turns on for itself.
     private bool ReleasesPartitions => ReleaseExportPartitions || _options.ReleasePartitions;
 
@@ -377,7 +380,8 @@ public partial class RvtFileReader
             advanceRecords: archiveSourceGeometry ? AdvanceRecords : null,
             readSceneGeometry: state.ReadSourceSceneGeometry, sceneOnly: _options.SceneOnly,
             captureCurveLengths: _options.ReadSourceCurveLengths && !r22View,
-            trace: sourceRecordTimer == null ? null : TraceSourceRecords, previewOwnGeometry: _options.PreviewOwnGeometry);
+            trace: sourceRecordTimer == null ? null : TraceSourceRecords, previewOwnGeometry: _options.PreviewOwnGeometry,
+            maxScanBytes: MaxPartitionScanBytes, diagnostics: _options.Diagnostics);
         ReadRebarBars(root, state, partitionStreams, framedStreams, wideSchema);
         // A rewritten file: from here on the read works on the rewritten streams, and the streams of the file itself are
         // read once more, for the type references of their records. With those prepared now the streams of the file go
@@ -1868,12 +1872,13 @@ public partial class RvtFileReader
         FileSchema? schema, TextWriter? diag, bool readSceneGeometry = false, bool sceneOnly = false,
         bool captureCurveLengths = false,
         Action<string>? trace = null, Func<int, int, GRepData, bool>? previewOwnGeometry = null,
-        Func<bool>? advanceRecords = null)
+        Func<bool>? advanceRecords = null, long maxScanBytes = int.MaxValue - 64, RvtReadDiagnostics? diagnostics = null)
     {
         if (schema == null) return;
         state.WideSchema = schema;
         if (ReadWideHeaders(root, state, partitionStreams, framedStreams, schema, diag,
-                readSceneGeometry, sceneOnly, captureCurveLengths, trace, previewOwnGeometry) is not { } summary) return;
+                readSceneGeometry, sceneOnly, captureCurveLengths, trace, previewOwnGeometry, maxScanBytes, diagnostics)
+            is not { } summary) return;
         trace?.Invoke("element headers and fields");
         if (readSceneGeometry)
         {
@@ -1892,7 +1897,7 @@ public partial class RvtFileReader
         ReadWideHeaders(RootStorage root, ParsingState state, IReadOnlyList<IReadOnlyList<byte[]>> partitionStreams,
             IReadOnlyList<PartitionFraming.Framed?> framedStreams, FileSchema schema, TextWriter? diag,
             bool readSceneGeometry, bool sceneOnly, bool captureCurveLengths, Action<string>? trace,
-            Func<int, int, GRepData, bool>? previewOwnGeometry)
+            Func<int, int, GRepData, bool>? previewOwnGeometry, long maxScanBytes, RvtReadDiagnostics? diagnostics)
     {
         var ids = state.ElementIds;
         // Use the same validated document that describes the record headers and classes.
@@ -2021,12 +2026,21 @@ public partial class RvtFileReader
                 });
             }, framedStreams, beforeFramedRoots:
                 readSceneGeometry && previewOwnGeometry != null && schema.ByName("Symbol") != null ? Preview : null,
-                borrowRootBuffer: true);
+                borrowRootBuffer: true, maxScanBytes: maxScanBytes);
         if (index == null)
         {
             foreach (uint id in roots.Keys) state.NativeParams.Remove(id);
             diag?.WriteLine("Wide element records: the file's schema does not declare the expected ElementHeader");
             return null;
+        }
+        foreach (var (name, bytes) in index.UnreadStreams)
+        {
+            var hit = new ReaderLimitHit(name ?? "Partitions", "partition-record-scan", maxScanBytes, Raisable: false,
+                string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"stream '{name ?? "Partitions"}' decodes to {bytes:N0} bytes and its framing does not hold: more than the {maxScanBytes:N0} bytes the element record scan holds in one array. The categories, header facts and parameters of its elements were not read"));
+            diag?.WriteLine("Wide element records: " + hit.Detail);
+            // A read that keeps the wide layout as well comes here twice.
+            if (diagnostics != null && !diagnostics.LimitHits.Contains(hit)) diagnostics.LimitHits.Add(hit);
         }
         foreach (var (id, category) in index.HeaderCategories) state.HeaderCategories[Key(id)] = category;
         foreach (var (id, option) in index.HeaderDesignOptions)
@@ -2452,6 +2466,7 @@ public partial class RvtFileReader
             var chunks = CutPartitionCore(raw, partStream, framing, decompressor, out var stats, out string? framingFailure,
                 out var framed, entityCellTag, backing, partEntry.Name, wallCollector, verifiedPayloadLength,
                 trackKeyedRecords: reuseFraming, inflateInto: inflate);
+            chunks.StreamName = "Partitions/" + partEntry.Name;
             if (wallCollector != null)
             {
                 wallFailure = wallCollector.Failure ?? framingFailure;

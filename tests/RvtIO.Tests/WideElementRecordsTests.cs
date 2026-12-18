@@ -1424,4 +1424,49 @@ public class WideElementRecordsTests
         Assert.Equal(1, named);
         Assert.Equal("Existing", phase.Name);
     }
+
+    [Fact]
+    public void APartitionTooLargeToScanIsReportedAsALimitAndNotAsASchemaProblem()
+    {
+        var (schemaBytes, ids) = BuildSchema();
+        // the schema names no framing classes, so the partition is scanned position by position
+        byte[] records = Join(Record(ids, 9, [], -2000011), Block(9, ids.Wall));
+        string path = TestFiles.Scratch($"wide-unframed-{Guid.NewGuid():N}.rvt");
+        try
+        {
+            CoverageCensusTests.WriteFile(path,
+                ("BasicFileInfo", RvtWriterTests.BuildBasicFileInfoBytes(2027)),
+                ("Formats/Latest", Paged(schemaBytes)),
+                ("Global/ElemTable", Paged(ElemTable(ids, (9, 0, 9, -1)))),
+                ("Partitions/0", Paged(records)));
+            Assert.Equal(-2000011, Assert.Single(new RvtFileReader().Read(path).Elements).NativeHeaderCategoryId);
+
+            var diagnostics = new RvtReadDiagnostics();
+            using var log = new StringWriter();
+            var options = new RvtReaderOptions { Diagnostics = diagnostics, DiagnosticOutput = log };
+            new RvtFileReader(options) { MaxPartitionScanBytes = records.Length - 1 }.Read(path);
+
+            var hit = Assert.Single(diagnostics.LimitHits);
+            Assert.Equal(("Partitions/0", "partition-record-scan", false), (hit.Stream, hit.Limit, hit.Raisable));
+            Assert.Contains(hit.Detail, log.ToString());
+            Assert.DoesNotContain("ElementHeader", log.ToString());
+        }
+        finally { File.Delete(path); }
+
+        static byte[] Paged(byte[] bytes) => RvtIO.Writing.PageCodec.EncodePadded(RvtIO.Writing.GzipMember.Write(bytes));
+    }
+
+    [Fact]
+    public void BuildIndex_LeavesOutOnlyTheStreamWhoseBytesDoNotFitOneArray()
+    {
+        var (stream, ids) = BuildSchema();
+        var schema = FileSchema.Parse(stream)!;
+        var data = Join(Record(ids, 10, [], -2000011), Block(10, ids.Level));
+        // 2 GiB of one stream without framing: the same chunk many times, which takes no memory of its own
+        byte[][] oversized = Enumerable.Repeat(new byte[1 << 20], 2048).ToArray();
+        var index = WideElementRecords.BuildIndex([oversized, [data]], schema, new HashSet<uint> { 10 });
+        Assert.NotNull(index);
+        Assert.Equal(-2000011, index.HeaderCategories[10]);
+        Assert.Equal(ids.Level, index.RootClasses[10]);
+    }
 }

@@ -101,7 +101,14 @@ internal static class WideElementRecords
 
         internal int Records { get; set; }
         internal int Blocks { get; set; }
+
+        /// <summary>Streams that were left out: without their framing they are scanned as one array, which their bytes
+        /// do not fit. Nothing of them is in the maps above.</summary>
+        internal List<(string? Stream, long Bytes)> UnreadStreams { get; } = [];
     }
+
+    /// <summary>The most decoded bytes of a stream without framing that the position-by-position scan takes.</summary>
+    internal const long MaxScanBytes = int.MaxValue - 64;
 
     /// <summary>Walks every partition stream (each given as its decoded chunks, which are concatenated) and collects,
     /// for the ids in <paramref name="wanted"/>, the ElementHeader category and the Element-derived block class.
@@ -137,13 +144,15 @@ internal static class WideElementRecords
     internal static Index? BuildIndexWithPartitions(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, Func<long, bool> wanted,
         Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed = null,
-        Action<Index>? beforeFramedRoots = null, bool borrowRootBuffer = false)
-        => Scan(streams, schema, wanted, onRootBlock, framed, collectMetadata: true, readClass: null, beforeFramedRoots, borrowRootBuffer);
+        Action<Index>? beforeFramedRoots = null, bool borrowRootBuffer = false, long maxScanBytes = MaxScanBytes)
+        => Scan(streams, schema, wanted, onRootBlock, framed, collectMetadata: true, readClass: null, beforeFramedRoots,
+            borrowRootBuffer, maxScanBytes);
 
     private static Index? Scan(
         IReadOnlyList<IReadOnlyList<byte[]>> streams, FileSchema schema, Func<long, bool> wanted,
         Action<long, byte[], int, int, int, int?>? onRootBlock, IReadOnlyList<PartitionFraming.Framed?>? framed,
-        bool collectMetadata, Predicate<int>? readClass, Action<Index>? beforeFramedRoots = null, bool borrowRootBuffer = false)
+        bool collectMetadata, Predicate<int>? readClass, Action<Index>? beforeFramedRoots = null, bool borrowRootBuffer = false,
+        long maxScanBytes = MaxScanBytes)
     {
         if (framed != null && framed.Count != streams.Count) throw new ArgumentException("one framing entry per stream", nameof(framed));
         var header = schema.ByName("ElementHeader");
@@ -224,7 +233,11 @@ internal static class WideElementRecords
                 var chunks = streams[s];
                 long total = 0;
                 for (int i = 0; i < chunks.Count; i++) total += PartitionChunks.LengthAt(chunks, i);
-                if (total > int.MaxValue - 64) return null;
+                if (total > maxScanBytes)
+                {
+                    index.UnreadStreams.Add(((chunks as PartitionChunks)?.StreamName, total));
+                    continue;
+                }
                 var buf = new byte[total];
                 int off = 0;
                 foreach (var c in chunks) { Buffer.BlockCopy(c, 0, buf, off, c.Length); off += c.Length; }

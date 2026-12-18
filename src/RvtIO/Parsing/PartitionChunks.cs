@@ -6,6 +6,9 @@ namespace RvtIO.Parsing;
 /// <summary>Ordered references to inflated partition chunks. A filtered list shares the same references.</summary>
 internal sealed class PartitionChunks(PartitionChunks.Backing? backing = null) : IReadOnlyList<byte[]>
 {
+    /// <summary>The stream these chunks were cut from, for diagnostics.</summary>
+    internal string? StreamName { get; set; }
+
     internal sealed record Chunk(int Length, byte[]? Memory, long Offset);
 
     internal sealed class Backing(Stream stream)
