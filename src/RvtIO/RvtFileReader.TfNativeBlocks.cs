@@ -9,7 +9,7 @@ public partial class RvtFileReader
 {
     /// <summary>Native parameter decoding is independent across owners; replay results in stream order.</summary>
     internal sealed class TfNativeBlocks(ParsingState state, TfStreamWalker.SegmentSources sources,
-        BrowserSourceGeometry.IQueue? queue = null)
+        BrowserSourceGeometry.IQueue? queue = null, Func<byte[], byte[], byte[], byte[], byte[]>? decoder = null)
     {
         private const int Capacity = 32_768;
         private static readonly int BrowserBatchBytes =
@@ -31,7 +31,7 @@ public partial class RvtFileReader
         private readonly bool _defer = queue != null || (OperatingSystem.IsBrowser()
             || Environment.GetEnvironmentVariable("IOEXTEND_PROBE_PARAMETER_NATIVE_DEFER") == "1")
             && BrowserStartDeferredParams != null && BrowserCollectDecoder != null;
-        private readonly Func<byte[], byte[], byte[], byte[], byte[]>? _browserDecoder = BrowserDecodeParameterBatches;
+        private readonly Func<byte[], byte[], byte[], byte[], byte[]>? _browserDecoder = decoder ?? BrowserDecodeParameterBatches;
         private bool BrowserBatches => queue != null || _browserDecoder != null;
         private MemoryStream[]? _packetStreams;
         private long _batchBytes;
@@ -225,6 +225,12 @@ public partial class RvtFileReader
             var inputs = _packetStreams;
             foreach (var input in inputs) input.SetLength(0);
             var writers = inputs.Select(stream => new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)).ToArray();
+            // Each input names its batch and each answer repeats it: a host can still hold the answer of a read that failed.
+            int batch = Interlocked.Increment(ref _lastBrowserBatch);
+            // The shard a block was sent in, and the blocks sent in each shard. A shard that got no owner stays empty.
+            var sentShard = new int[blocks.Count];
+            Array.Fill(sentShard, -1);
+            var jobs = new int[inputs.Length];
             var heads = new List<int>();
             int skippedOwners = 0;
             long skippedBytes = 0;
@@ -266,6 +272,7 @@ public partial class RvtFileReader
                 for (int i = 1; i < inputs.Length; i++)
                     if (inputs[i].Length < inputs[shard].Length) shard = i;
                 var writer = writers[shard];
+                if (jobs[shard] == 0) writer.Write(batch);
                 writer.Write(head);
                 writer.Write(hasNative);
                 writer.Write(hasRoot);
@@ -279,20 +286,22 @@ public partial class RvtFileReader
                     writer.Write(block.Class);
                     writer.Write(block.Root);
                     writer.Write(block.Data.AsSpan(block.Start, checked((int)block.Size + 16)));
+                    sentShard[i] = shard;
                 }
+                jobs[shard] += count;
                 heads.Add(head);
             }
 
             // The queue copies the packet during Submit. Keep only the tickets while the
             // next batch is collected from the reusable stream window.
-            List<int>? tickets = null;
+            List<(int Ticket, int Shard)>? tickets = null;
             if (queue != null && heads.Count != 0)
             {
                 long start = Stopwatch.GetTimestamp();
                 tickets = new(inputs.Length);
-                foreach (var input in inputs)
-                    if (input.Length != 0)
-                        tickets.Add(queue.Submit(input.GetBuffer().AsSpan(0, (int)input.Length)));
+                for (int shard = 0; shard < inputs.Length; shard++)
+                    if (inputs[shard].Length != 0)
+                        tickets.Add((queue.Submit(inputs[shard].GetBuffer().AsSpan(0, (int)inputs[shard].Length)), shard));
                 _workerTicks += Stopwatch.GetTimestamp() - start;
             }
             byte[][]? packed = queue != null || heads.Count == 0 ? null : Array.ConvertAll(inputs, stream => stream.ToArray());
@@ -320,14 +329,14 @@ public partial class RvtFileReader
             void CollectQueued()
             {
                 bool failed = false;
-                foreach (int ticket in tickets!)
+                foreach (var (ticket, shard) in tickets!)
                 {
                     long start = Stopwatch.GetTimestamp();
                     var reply = ticket < 0 ? default : queue!.CollectBuffered(ticket);
                     _workerTicks += Stopwatch.GetTimestamp() - start;
                     if (reply.IsEmpty) failed = true;
                     if (failed) continue;
-                    try { ReadResults(reply); }
+                    try { ReadResults(reply, shard); }
                     catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
                     {
                         DiagnosticSink.WriteLine($"Replaying parameter batch: {ex.Message}");
@@ -352,14 +361,15 @@ public partial class RvtFileReader
                 foreach (int head in blocked) DecodeGroup(blocks, head, next, updates);
             }
 
-            void ReadResults(ReadOnlyMemory<byte> results)
+            void ReadResults(ReadOnlyMemory<byte> results, int queuedShard = -1)
             {
                 long start = Stopwatch.GetTimestamp();
                 var source = new ParameterArchiveReader(results.Span);
                 var fallback = new HashSet<int>();
-                // Both transports use four length-prefixed slots. A queued reply occupies the first.
-                for (int shard = 0; shard < 4; shard++)
+                // Both transports use four length-prefixed slots. A queued reply occupies the first, for the shard of its ticket.
+                for (int slot = 0; slot < 4; slot++)
                 {
+                    int shard = queue != null ? queuedShard : slot;
                     int length = source.ReadInt32();
                     if (length < 0)
                     {
@@ -367,48 +377,83 @@ public partial class RvtFileReader
                         foreach (int head in heads) DecodeGroup(blocks, head, next, updates);
                         break;
                     }
-                    if (length == 0) continue;
-                    if (length > source.Remaining) throw new InvalidDataException("Incomplete parameter batch.");
-                    // Validate counts and string lengths against this packet alone.
-                    var bytes = source.Take(length);
-                    if (queue != null || !DynamicPackets)
+                    if (length == 0)
                     {
-                        ReadPacket(bytes);
+                        // A shard that was sent is answered; one that was not stays empty.
+                        if (queue == null && jobs[shard] != 0 || queue != null && slot == 0)
+                            throw new InvalidDataException("Incomplete parameter batch.");
                         continue;
                     }
-                    var packets = new ParameterArchiveReader(bytes);
-                    while (packets.HasRemaining)
+                    if (length > source.Remaining) throw new InvalidDataException("Incomplete parameter batch.");
+                    if (shard < 0 || jobs[shard] == 0 || queue != null && slot != 0)
+                        throw new InvalidDataException("Unexpected parameter reply data.");
+                    // Validate counts and string lengths against this packet alone.
+                    var bytes = source.Take(length);
+                    int read = 0;
+                    bool stale = false;
+                    if (queue != null || !DynamicPackets)
+                        read = ReadPacket(bytes, shard, out stale);
+                    else
                     {
-                        if (packets.Remaining < sizeof(int)) throw new InvalidDataException("Incomplete parameter packet header.");
-                        int packetLength = packets.ReadInt32();
-                        if ((uint)packetLength > (uint)packets.Remaining)
-                            throw new InvalidDataException("Invalid parameter packet length.");
-                        ReadPacket(packets.Take(packetLength));
+                        var packets = new ParameterArchiveReader(bytes);
+                        while (packets.HasRemaining && !stale)
+                        {
+                            if (packets.Remaining < sizeof(int)) throw new InvalidDataException("Incomplete parameter packet header.");
+                            int packetLength = packets.ReadInt32();
+                            if ((uint)packetLength > (uint)packets.Remaining)
+                                throw new InvalidDataException("Invalid parameter packet length.");
+                            read += ReadPacket(packets.Take(packetLength), shard, out stale);
+                        }
                     }
+                    if (stale)
+                    {
+                        // The answer of another batch: this one is decoded here.
+                        if (queue != null) throw new InvalidDataException("The parameter answer belongs to another batch.");
+                        foreach (int head in heads) DecodeGroup(blocks, head, next, updates);
+                        fallback.Clear();
+                        break;
+                    }
+                    if (read != jobs[shard]) throw new InvalidDataException("Incomplete parameter batch.");
                 }
                 if (queue != null && source.HasRemaining)
                     throw new InvalidDataException("Unexpected parameter reply data.");
                 foreach (int head in fallback) DecodeGroup(blocks, head, next, updates);
                 _readResultsTicks += Stopwatch.GetTimestamp() - start;
 
-                void ReadPacket(ReadOnlySpan<byte> packet)
+                // Returns the blocks the worker says it read, once the answer is complete and ends as it should.
+                int ReadPacket(ReadOnlySpan<byte> packet, int shard, out bool stale)
                 {
+                    stale = false;
                     var reader = new ParameterArchiveReader(packet);
-                    var strings = ParameterStringTable ? new List<string>() : null;
-                    while (reader.HasRemaining)
+                    if (reader.Remaining < sizeof(int)) throw new InvalidDataException("Incomplete parameter batch.");
+                    if (reader.ReadInt32() != batch)
                     {
+                        stale = true;
+                        return 0;
+                    }
+                    var strings = ParameterStringTable ? new List<string>() : null;
+                    while (true)
+                    {
+                        if (reader.Remaining < sizeof(int)) throw new InvalidDataException("Incomplete parameter batch.");
                         int index = reader.ReadInt32();
+                        if (index == EndOfBrowserAnswer)
+                        {
+                            if (reader.Remaining != sizeof(int)) throw new InvalidDataException("Incomplete parameter batch.");
+                            return reader.ReadInt32();
+                        }
                         bool dimension = queue != null && index >= 0 && (index & DimensionRow) != 0;
                         bool host = queue != null && index >= 0 && (index & HostRow) != 0;
                         if (dimension || host) index &= ~(DimensionRow | HostRow);
-                        if ((uint)(index < 0 ? ~index : index) >= (uint)blocks.Count)
+                        int named = index < 0 ? ~index : index;
+                        if ((uint)named >= (uint)blocks.Count)
                             throw new InvalidDataException("Invalid parameter block index.");
+                        if (sentShard[named] != shard)
+                            throw new InvalidDataException("The parameter answer names a block that was not sent in its shard.");
                         if (index < 0)
                         {
                             fallback.Add(~index);
                             continue;
-                        }
-                        if (host)
+                        }                        if (host)
                         {
                             ushort cls = blocks[index].Class;
                             if (dimension || !TfBlockDeserializer.IsSubclassOf(cls, 363) || updates[index].Host != null)

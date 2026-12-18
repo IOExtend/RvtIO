@@ -20,8 +20,17 @@ public partial class RvtFileReader
     /// <summary>Receives all parameter shards for one in-progress channel.</summary>
     public static Func<int, byte[]>? BrowserCollectDecoder { get; set; }
 
-    /// <summary>Decodes one independent browser parameter batch.</summary>
+    /// <summary>Decodes one independent browser parameter batch. The input starts with the number of its batch, and the answer
+    /// repeats it, so that the reader can tell the answer of another batch. The answer ends with <see cref="EndOfBrowserAnswer"/> and
+    /// the number of blocks the worker read, so that a shortened answer is not taken for a complete one. An empty input is answered
+    /// by nothing.</summary>
     public static byte[] DecodeBrowserParameterBatch(byte[] input) => DecodeBrowserParameterBatch(input, false);
+
+    // The number of the last batch handed to a host.
+    private static int _lastBrowserBatch;
+
+    // Ends an answer, before the number of blocks the worker read. No block index and no complement of one is this.
+    private const int EndOfBrowserAnswer = int.MinValue;
 
     internal static byte[] DecodeQueuedBrowserParameters(byte[] input) => DecodeBrowserParameterBatch(input, true);
 
@@ -34,16 +43,20 @@ public partial class RvtFileReader
 
     private static byte[] DecodeBrowserParameterBatch(byte[] input, bool queued)
     {
+        if (input.Length == 0) return [];
         using var source = new MemoryStream(input, writable: false);
         using var reader = new BinaryReader(source);
         using var output = new MemoryStream();
         using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
         var strings = ParameterStringTable ? new Dictionary<string, int>(StringComparer.Ordinal) : null;
+        writer.Write(reader.ReadInt32()); // the number of the batch
+        int read = 0;
         while (source.Position < source.Length)
         {
             int group = reader.ReadInt32();
             bool hasNative = reader.ReadBoolean(), hasRoot = reader.ReadBoolean(), r22View = reader.ReadBoolean();
             int jobs = reader.ReadInt32();
+            read += jobs;
             for (int j = 0; j < jobs; j++)
             {
                 int index = reader.ReadInt32();
@@ -76,6 +89,9 @@ public partial class RvtFileReader
                 }
             }
         }
+        writer.Write(EndOfBrowserAnswer);
+        writer.Write(read);
+        writer.Flush();
         return output.ToArray();
     }
 

@@ -338,11 +338,129 @@ public class BrowserParameterBatchTests
         Assert.Equal(1, state.NativeParams[1].Fields["308:m_enableAnalyticalModel"]);
     }
 
+    private const ushort TextNote = 3971;
+
+    [Fact]
+    public void WorkerAnswersGiveEachOwnerItsOwnParameters()
+    {
+        var state = ReadWithDecoder(TextNoteAnswer, [1, 2, 3, 4, 5, 6]);
+
+        for (uint owner = 1; owner <= 6; owner++)
+            Assert.Equal(TextNoteStyle(owner), NativeTypePointers.Of(TextNote, state.NativeParams[owner]));
+    }
+
+    [Fact]
+    public void AnAnswerToAnEarlierBatchIsNotApplied()
+    {
+        byte[]? earlier = null;
+
+        var state = ReadWithDecoder((a, b, c, d) =>
+        {
+            byte[] answer = earlier ?? TextNoteAnswer(a, b, c, d);
+            earlier = answer;
+            return answer;
+        }, [1, 2, 3, 4], [5, 6, 7, 8]);
+
+        for (uint owner = 1; owner <= 8; owner++)
+            Assert.Equal(TextNoteStyle(owner), NativeTypePointers.Of(TextNote, state.NativeParams[owner]));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    public void AShortenedAnswerFailsTheRead(int kept)
+    {
+        Assert.Throws<InvalidDataException>(() => ReadWithDecoder((a, b, c, d) =>
+        {
+            using var output = new MemoryStream();
+            using var writer = new BinaryWriter(output);
+            foreach (byte[] input in new[] { a, b, c, d })
+            {
+                // An unused shard stays empty, as it was sent.
+                byte[] answer = input.Length == 0 ? [] : RvtFileReader.DecodeBrowserParameterBatch(input);
+                writer.Write(Math.Min(kept, answer.Length));
+                writer.Write(answer.AsSpan(0, Math.Min(kept, answer.Length)));
+            }
+            writer.Flush();
+            return output.ToArray();
+        }, [1]));
+    }
+
+    [Fact]
+    public void AnAnswerWithAnImpossibleLengthIsRejected()
+    {
+        Assert.Throws<InvalidDataException>(() => ReadWithDecoder((a, b, c, d) =>
+        {
+            byte[] answer = TextNoteAnswer(a, b, c, d);
+            // The two optional lists of the first record are absent: two lengths of -1.
+            int at = answer.AsSpan().IndexOf(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+            Assert.True(at >= 0);
+            BitConverter.TryWriteBytes(answer.AsSpan(at), int.MaxValue);
+            return answer;
+        }, [1]));
+    }
+
+    private static ParsingState ReadWithDecoder(Func<byte[], byte[], byte[], byte[], byte[]> decoder, params uint[][] batches)
+    {
+        var state = new ParsingState();
+        var blocks = new RvtFileReader.TfNativeBlocks(state, new TfStreamWalker.SegmentSources(), decoder: decoder);
+        foreach (uint[] owners in batches)
+        {
+            foreach (uint owner in owners)
+            {
+                byte[] block = TextNoteBlock(owner);
+                blocks.Add(block, 0, BitConverter.ToUInt32(block, 8), TextNote, owner, root: true);
+            }
+            blocks.Flush();
+        }
+        return state;
+    }
+
+    // The answers of four workers, each one framed by its length; a shard that was not sent is answered by nothing.
+    private static byte[] TextNoteAnswer(byte[] a, byte[] b, byte[] c, byte[] d)
+    {
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        foreach (byte[] input in new[] { a, b, c, d })
+        {
+            byte[] answer = input.Length == 0 ? [] : RvtFileReader.DecodeBrowserParameterBatch(input);
+            writer.Write(answer.Length);
+            writer.Write(answer);
+        }
+        writer.Flush();
+        return output.ToArray();
+    }
+
+    private static int TextNoteStyle(uint owner) => 1000 + (int)owner;
+
+    // The root block of a text note: its element base, then its own fields with the id of its type.
+    private static byte[] TextNoteBlock(uint owner)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(owner); writer.Write(0u); writer.Write(0u); writer.Write(TextNote);
+        for (int index = 0; index < 6; index++) writer.Write(0u);
+        writer.Write(0u); // constraints
+        writer.Write(0u); // cell list
+        writer.Write(1u); // project document
+        writer.Write(owner);
+        for (int index = 1; index < 8; index++) writer.Write(-1);
+        writer.Write(new byte[3]);
+        writer.Write(new byte[3 * sizeof(uint) + 13 * sizeof(double)]); // text fragments, optional pointers, and dimensions
+        writer.Write(TextNoteStyle(owner));
+        writer.Write(new byte[4 * sizeof(uint) + 3 + sizeof(uint)]); // flags, attachment, leaders, and extension points
+        uint size = (uint)stream.Length - 12;
+        writer.Write(size);
+        stream.Position = 8;
+        writer.Write(size);
+        return stream.ToArray();
+    }
+
     // A single worker supplies predecoded rows. Only replay reads the local cell.
     private static ParsingState ApplyReply(byte[] body, params ushort[] classes)
     {
         var state = new ParsingState();
-        using var queue = new ReplyQueue(body);
+        using var queue = new ReplyQueue(body, classes.Length);
         var batches = new RvtFileReader.TfNativeBlocks(state, new TfStreamWalker.SegmentSources(), queue);
         uint owner = 0;
         foreach (ushort cls in classes)
@@ -354,11 +472,23 @@ public class BrowserParameterBatchTests
         return state;
     }
 
-    private sealed class ReplyQueue(byte[] body) : BrowserSourceGeometry.IQueue
+    // Answers the one shard with the rows of the test, between the number of the batch and the end mark with the blocks read.
+    private sealed class ReplyQueue(byte[] rows, int blocks) : BrowserSourceGeometry.IQueue
     {
+        private int number;
         public int Capacity => 1;
-        public int Submit(Span<byte> packet) => 0;
-        public byte[] Collect(int ticket) => [.. BitConverter.GetBytes(body.Length), .. body, .. new byte[12]];
+        public int Submit(Span<byte> packet)
+        {
+            number = BitConverter.ToInt32(packet);
+            return 0;
+        }
+
+        public byte[] Collect(int ticket)
+        {
+            byte[] answer = [.. BitConverter.GetBytes(number), .. rows, .. BitConverter.GetBytes(int.MinValue), .. BitConverter.GetBytes(blocks)];
+            return [.. BitConverter.GetBytes(answer.Length), .. answer, .. new byte[12]];
+        }
+
         public void Dispose() { }
     }
 
@@ -412,23 +542,23 @@ public class BrowserParameterBatchTests
             {
                 // Change only the worker's wall. A damaged sibling reply must
                 // invalidate this result and re-read the retained original.
-                const int start = 11 + 11; // owner group and block headers
+                const int start = 4 + 11 + 11; // batch number, owner group and block headers
                 Assert.Equal(506386u, BitConverter.ToUInt32(packet, start));
                 BitConverter.TryWriteBytes(packet.AsSpan(start + WallTopAttachmentTests.JoinToRoofBaseOrTopOffset), 0);
             }
             var body = RvtFileReader.DecodeQueuedBrowserParameters(packet);
             if (!hostRows) Assert.Equal(RvtFileReader.DecodeBrowserParameterBatch(packet), body);
-            if (editWall && ticket == 0 && mode == "short-host") body = body[..7];
+            if (editWall && ticket == 0 && mode == "short-host") body = body[..11];
             if (editWall && ticket == 0 && mode == "host-count")
-                BitConverter.TryWriteBytes(body.AsSpan(4), int.MaxValue);
+                BitConverter.TryWriteBytes(body.AsSpan(8), int.MaxValue);
             pending.Remove(ticket);
             if (mode == "replay") return [];
             if (mode == "fields" || ticket == 1 && mode is ("duplicate" or "string-length"))
             {
-                // Keep the block index and flags of this one-row response.
+                // Keep the batch number, the block index and the flags of this one-row response.
                 using var output = new MemoryStream();
                 using var writer = new BinaryWriter(output);
-                writer.Write(body, 0, 8);
+                writer.Write(body, 0, 12);
                 writer.Write(-1); // cell classes
                 writer.Write(-1); // roof tags
                 for (int i = 0; i < 5; i++) writer.Write(0); // parameter stores
@@ -442,6 +572,8 @@ public class BrowserParameterBatchTests
                 }
                 writer.Write(0); // double fields
                 writer.Write(0); // string fields
+                writer.Write(int.MinValue); // the end of the answer, with the blocks read
+                writer.Write(1);
                 body = output.ToArray();
             }
             WroteValues |= body.Length > 0;
@@ -451,12 +583,12 @@ public class BrowserParameterBatchTests
             if (ticket == 1)
             {
                 if (mode == "empty") return [];
-                if (mode == "merge") frame[9] = 1;
+                if (mode == "merge") frame[13] = 1;
                 if (mode == "truncated") return frame[..^1];
                 if (mode == "short-row") BitConverter.TryWriteBytes(frame.AsSpan(), body.Length - 1);
-                if (mode == "index") BitConverter.TryWriteBytes(frame.AsSpan(4), int.MaxValue);
-                // Shard length, block index, two update flags and two completion flags.
-                if (mode == "count") BitConverter.TryWriteBytes(frame.AsSpan(12), int.MaxValue);
+                if (mode == "index") BitConverter.TryWriteBytes(frame.AsSpan(8), int.MaxValue);
+                // Shard length, batch number, block index, two update flags and two completion flags.
+                if (mode == "count") BitConverter.TryWriteBytes(frame.AsSpan(16), int.MaxValue);
             }
             return frame;
         }
