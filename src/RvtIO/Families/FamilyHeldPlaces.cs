@@ -200,10 +200,13 @@ internal static class FamilyHeldPlaces
             return false;
         Dictionary<int, double>? fixedAt = null;
         // A solver anchor can be provisional. Only a fixed datum can bypass the solve.
+        // A model of the relations alone is not checked against what the document stores, so it proves only a plane that no
+        // relation names.
         return held.Offsets.Zip(sources).All(pair => pair.Second.Datum is { Stays: true }
             && Math.Abs(pair.First.Offset) <= Tolerance && Math.Abs(pair.Second.Stored) <= Tolerance
             && (pair.Second.Variable is not int variable
-                || (fixedAt ??= FixedCoordinates(shape.Model, nested)).TryGetValue(variable, out double at) && Math.Abs(at) <= Tolerance));
+                || !shape.RelationsOnly && (fixedAt ??= FixedCoordinates(shape.Model, nested)).TryGetValue(variable, out double at)
+                    && Math.Abs(at) <= Tolerance));
     }
 
     /// <summary>The coordinates of a loaded family that no type moves, by variable, and where each stands. A pinned plane or a

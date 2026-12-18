@@ -414,6 +414,16 @@ public class FamilyNestedFormTests
     [InlineData("centre master", SymbolId, null)]
     [InlineData("centre master unshown", SymbolId, null)]
     [InlineData("centre master apart unshown", SymbolId, "plane 1 of instance 80 measured by 62")]
+    // The loaded family may be one that is not computed, its geometry having gaps or its faces not being read: what its
+    // relations say proves a plane that no relation names, and nothing else, since they are not checked against the faces.
+    [InlineData("centre unnamed unshown", SymbolId, null)]
+    [InlineData("centre unnamed gap unshown", SymbolId, null)]
+    [InlineData("centre unnamed unread unshown", SymbolId, null)]
+    [InlineData("centre unread unshown", SymbolId, "plane 1 of instance 80 measured by 62")]
+    [InlineData("centre gap unshown", SymbolId, "plane 1 of instance 80 measured by 62")]
+    [InlineData("centre locked gap unshown", SymbolId, "plane 1 of instance 80 measured by 62")]
+    [InlineData("centre aligned gap unshown", SymbolId, "plane 1 of instance 80 measured by 62")]
+    [InlineData("named at origin gap unshown", SymbolId, "plane 2 of instance 80 measured by 62")]
     public void APlaneAtTheOriginOfAnInstanceThatIsNotComputedIsHeldOnlyWhereItCanMove(string tie, int chosen, string? refusal)
     {
         RvtFamilyType Chosen(RvtFamilyType type, int symbol) =>
@@ -537,7 +547,8 @@ public class FamilyNestedFormTests
     /// with "centre chosen" a parameter of the host also gives the instance its type; with "centre locked" or "centre aligned" a
     /// pinned plane of the loaded family holds the centre by a locked relation, and with "centre pinned" the centre is pinned and
     /// aligned, without a lock, to another pinned plane (with "centre unpinned", to a plane that is not). With "master" a master
-    /// symbol gives the width instead of the instance, one of another family with "apart".</summary>
+    /// symbol gives the width instead of the instance, one of another family with "apart". With "gap" the loaded family has a
+    /// form without geometry, and with "unread" one whose faces are not stored, so that it is not computed.</summary>
     private static RvtDocument AlignedHost(bool turned, bool numbered, bool hidden, bool asLine, FamilySketchPlane? sketch,
         bool centred, string tie, params RvtFamilyType[] types)
     {
@@ -564,6 +575,14 @@ public class FamilyNestedFormTests
             loaded = loaded with
             {
                 Planes = [.. loaded.Planes.Select(plane => plane.ElementId == Right ? plane with { ReferenceName = Plane } : plane)],
+            };
+        // The centre that the symbol names is a pinned plane at the origin that no relation names; the plane the relations name
+        // stands beside it unnamed.
+        if (tie.StartsWith("centre unnamed", StringComparison.Ordinal))
+            loaded = loaded with
+            {
+                Planes = [.. loaded.Planes.Select(plane => plane.ElementId == 1 ? plane with { ReferenceName = 0 } : plane),
+                    new(93, "RefPlane", 1, [0, 0, 0], [1, 0, 0], Pinned: true)],
             };
         if (tie == "provisional")
             loaded = loaded with
@@ -716,12 +735,17 @@ public class FamilyNestedFormTests
         });
 
         var info = new RevitFileInfo { FamilyOwnerId = 1, IsStandaloneFamily = true };
-        foreach (var (id, held) in new[]
-                 {
-                     (SyntheticFamily.Extrusion, FamilyExtrusionBuilder.Faces(Assert.Single(hostModel!.Extrusions),
-                         [.. hostModel.Variables.Select(variable => variable.Stored)], _ => 0)),
-                     (Instance, placed), (Form, faces),
-                 })
+        var stored = new List<(int Id, List<GeoFace> Faces)>
+        {
+            (SyntheticFamily.Extrusion, FamilyExtrusionBuilder.Faces(Assert.Single(hostModel!.Extrusions),
+                [.. hostModel.Variables.Select(variable => variable.Stored)], _ => 0)),
+            (Instance, placed),
+        };
+        // With "gap" the reader holds no faces for the form of the loaded family, which then has a gap; with "unread" it holds
+        // none though the loaded family says it has some. The loaded family is not computed in either case.
+        bool gap = tie.Contains("gap", StringComparison.Ordinal);
+        if (!gap && !tie.Contains("unread", StringComparison.Ordinal)) stored.Add((Form, faces));
+        foreach (var (id, held) in stored)
         {
             var geometry = new GeometryData();
             geometry.Faces.AddRange(held);
@@ -752,7 +776,7 @@ public class FamilyNestedFormTests
             new LoadedFamily(999, 1, 5, map),
             new FamilyData
             {
-                Elements = [new(Form, "ExtrusionElem", true, true, false, true, false)],
+                Elements = [new(Form, "ExtrusionElem", true, !gap, false, true, false)],
                 Types = new(0, [new("loaded", [Number(Width, 3), Number(Height, 2)])]),
                 Records = loaded,
             },

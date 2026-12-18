@@ -11,6 +11,13 @@ API between minor releases.
 - The `--navisworks` mode of the optional `RvtIO.Nwc` tool, which created the cache through an installed Navisworks.
   Use `--native` to export an NWC with RvtIO's own code.
 
+### Fixed
+
+- A family that holds a plane of an instance of a loaded family that is not computed (its geometry has gaps, say), where the
+  plane is a pinned, centre, origin or level plane at the instance origin that no relation of the loaded family names, no
+  longer has its types refused with `plane N of instance N measured by N`: such a plane stays where the instance stands in
+  every type.
+
 ### Added
 
 - The types of a family that shows and hides a solid form cut by a void (a combination with a visibility parameter) can now
