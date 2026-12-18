@@ -467,13 +467,10 @@ public class NativeGRepReaderTests
 
         Assert.NotNull(accepted);
         var decoded = accepted.Value;
-        // The detail levels travel with the encoded body and its rank, which names the alternatives it holds.
-        Assert.Equal(GRepBlockStore.DetailAlternatives.Coarse | GRepBlockStore.DetailAlternatives.Medium,
-            decoded.DeferredSceneRank!.Value.Alternatives);
-        Assert.False(decoded.Encoding.IsEmpty);
-        var replayed = new BrowserGRepWire(decoded.Encoding).ReadRecord(0, decoded.Encoding.Length);
-        Assert.Equal(20, replayed.Coarse?.SymbolElemId);
-        Assert.Equal(21, replayed.Medium?.SymbolElemId);
+        Assert.Null(decoded.DeferredSceneRank);
+        Assert.True(decoded.Encoding.IsEmpty);
+        Assert.Equal(20, decoded.Geometry?.Coarse?.SymbolElemId);
+        Assert.Equal(21, decoded.Geometry?.Medium?.SymbolElemId);
         if (shared) Assert.Same(decoded.Geometry!.Instances, decoded.Geometry.Coarse!.Instances);
     }
 
