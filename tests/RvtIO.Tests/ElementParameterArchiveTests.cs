@@ -1176,6 +1176,69 @@ public class ElementParameterArchiveTests
             element.ReadParameters.Select(p => (p.Id, p.Value, p.StorageType, p.DefinitionName)).ToArray();
     }
 
+    // Lists of every size from empty to several slots: some fill their slot exactly.
+    [Fact]
+    public void MainModelNameKeepsEveryStoredParameterAtEveryListSize()
+    {
+        for (int count = 0; count <= 80; count++)
+        {
+            using var scratch = new CountedScratch();
+            var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+            var resident = MakeElement(count);
+            var stored = MakeElement(count);
+            archive.Archive(stored);
+
+            ElementBuilder.ApplyDerivedDesignOptionName(new RevitFileInfo { Elements = [resident] }, null);
+            ElementBuilder.ApplyDerivedDesignOptionName(new RevitFileInfo { Elements = [stored] }, archive.Archive);
+
+            Assert.Equal(count + 2, stored.ReadParameters.Count);
+            Assert.Equal(resident.ReadParameters.Select(parameter => parameter.Value), stored.ReadParameters.Select(parameter => parameter.Value));
+            Assert.Equal("Main Model", stored.ReadParameters[^1].Value);
+        }
+
+        static Element MakeElement(int count)
+        {
+            var element = new Element
+            {
+                Parameters = Enumerable.Range(1, count)
+                    .Select(id => new Parameter { Id = id, StorageType = StorageType.Integer, Value = id }).ToList(),
+            };
+            element.Parameters.Add(new() { Id = -1013201, StorageType = StorageType.ElementId, Value = -1 });
+            return element;
+        }
+    }
+
+    [Fact]
+    public void CategoryAndFamilyDefaultsPreserveTheOriginalRecordsWhenTheSlotGrows()
+    {
+        bool grew = false;
+        for (int count = 0; count <= 80; count++)
+        {
+            using var scratch = new CountedScratch();
+            var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+            var resident = MakeElement(count);
+            var stored = MakeElement(count);
+            archive.Archive(stored);
+            long before = scratch.Length;
+
+            ElementBuilder.AddCategoryAndFamilyParams(new RevitFileInfo { Elements = [resident] }, null);
+            ElementBuilder.AddCategoryAndFamilyParams(new RevitFileInfo { Elements = [stored] }, archive.Archive);
+
+            grew |= scratch.Length > before;
+            Assert.Equal(Enumerable.Range(1, count).Concat([-1002108, -1001370, -1013201, -1012101, -1140362, -1140363]),
+                stored.ReadParameters.Select(parameter => parameter.Id));
+            Assert.Equal(resident.ReadParameters.Select(parameter => (parameter.Id, parameter.Value)),
+                stored.ReadParameters.Select(parameter => (parameter.Id, parameter.Value)));
+        }
+        Assert.True(grew);
+
+        static Element MakeElement(int count) => new()
+        {
+            Parameters = Enumerable.Range(1, count)
+                .Select(id => new Parameter { Id = id, StorageType = StorageType.Integer, Value = id }).ToList(),
+        };
+    }
+
     [Fact]
     public void MainModelNameFitsBesideAFullSlotWithoutCopyingThePrefix()
     {
