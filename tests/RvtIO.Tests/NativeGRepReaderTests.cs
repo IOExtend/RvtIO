@@ -467,10 +467,13 @@ public class NativeGRepReaderTests
 
         Assert.NotNull(accepted);
         var decoded = accepted.Value;
-        Assert.Null(decoded.DeferredSceneRank);
-        Assert.True(decoded.Encoding.IsEmpty);
-        Assert.Equal(20, decoded.Geometry?.Coarse?.SymbolElemId);
-        Assert.Equal(21, decoded.Geometry?.Medium?.SymbolElemId);
+        // The detail levels travel with the encoded body and its rank, which names the alternatives it holds.
+        Assert.Equal(GRepBlockStore.DetailAlternatives.Coarse | GRepBlockStore.DetailAlternatives.Medium,
+            decoded.DeferredSceneRank!.Value.Alternatives);
+        Assert.False(decoded.Encoding.IsEmpty);
+        var replayed = new BrowserGRepWire(decoded.Encoding).ReadRecord(0, decoded.Encoding.Length);
+        Assert.Equal(20, replayed.Coarse?.SymbolElemId);
+        Assert.Equal(21, replayed.Medium?.SymbolElemId);
         if (shared) Assert.Same(decoded.Geometry!.Instances, decoded.Geometry.Coarse!.Instances);
     }
 
@@ -805,4 +808,83 @@ public class NativeGRepReaderTests
     private static SchemaField Field(string name, byte type, byte mods = 0, int? count = null,
         int? reference = null, List<SchemaField>? args = null) =>
         new(name, type, mods, 0, count, reference, null, args);
+
+    // 0x4000 marks model geometry: a mesh node without it is not drawn.
+    [Theory]
+    [InlineData(0x00000000u, 0)]
+    [InlineData(0x80000000u, 0)]
+    [InlineData(0x00004000u, 1)]
+    [InlineData(0x80004000u, 1)]
+    public void SourceNodeInfoSurvivesTheHighBitOfItsFlags(uint flags, int faces)
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                Class(20, "ElementId", 0),
+                Class(21, "Identifier", 0, Field("m_id64", 11)),
+                Class(100, "GElement", 0, Field("m_subNodes", 14, 81)),
+                Class(150, "GInfo", 0, Field("m_flags", 5), Field("m_tag", 4), Field("m_controlCommand", 4),
+                    Field("m_categoryId", 14, reference: 20)),
+                Class(200, "GPolyMesh", 0, Field("m_GInfo", 14, reference: 150), Field("m_pFacetedTopology", 14, 1),
+                    Field("m_materialID", 14, reference: 20)),
+                Class(300, "FloatNormalsFacetedTopology", 0, Field("m_normalsFlag", 4), Field("m_commonNormal", 6, 16, count: 3),
+                    Field("m_normalsArr", 13, 80, args: [Field("", 6, 16, count: 3)])),
+                Class(301, "FloatFacetedTopology", 300, Field("m_pointsArr", 13, 80, args: [Field("", 6, 16, count: 3)])),
+                Class(302, "FacetedTopology0", 301, Field("m_facetsArr", 13, 80, args: [Field("", 3, 16, count: 3)])),
+                Class(303, "FacetedTopology8", 302, Field("m_edgeVisFlagsArr", 2, 80)),
+            ],
+        };
+        using var payload = new MemoryStream();
+        using (var writer = new BinaryWriter(payload, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write((ushort)100);
+            writer.Write(1u); writer.Write(17u); writer.Write((ushort)200);
+            writer.Write(flags); writer.Write(55); writer.Write(0); writer.Write(-1L);
+            writer.Write(18u); writer.Write((ushort)303);
+            writer.Write(123L);
+            writer.Write(0u); writer.Write(0f); writer.Write(0f); writer.Write(1f); writer.Write(0u);
+            writer.Write(3u);
+            foreach (float value in new float[] { 0, 0, 0, 1, 0, 0, 0, 1, 0 }) writer.Write(value);
+            writer.Write(1u); writer.Write((ushort)0); writer.Write((ushort)1); writer.Write((ushort)2);
+            writer.Write(1u); writer.Write((byte)7);
+        }
+        byte[] stored = payload.ToArray();
+
+        var built = new NativeGRepReader(schema, captureSceneGraph: true)
+            .ReadSceneGeometry(stored, 0, stored.Length, elementId: 19, id => (int)id);
+
+        Assert.Equal(faces, built?.Faces.Count ?? 0);
+    }
+
+    [Fact]
+    public void SourceWorkerKeepsDetailGeometriesWhenArchiveIsAvailable()
+    {
+        var geometry = new GRepData
+        {
+            Coarse = new GRepData { SymbolElemId = 20 },
+            Medium = new GRepData { SymbolElemId = 21 },
+        };
+        BrowserSourceGeometry.Result? accepted = null;
+        using var batch = new BrowserSourceGeometry.Batch(packet => SourceWorkerReply(
+            BrowserPendingGeometry.EncodeWorkerBatch(packet, (_, _, output, codec) =>
+            {
+                output.Write(1);
+                output.Write(19);
+                return BrowserSourceGeometry.WriteGeometryReply(output, codec, geometry);
+            })), ids: null, (_, result) => accepted = result, archiveGeometry: true);
+
+        batch.Add(new(19, [], 0, 0, null));
+        batch.Flush();
+
+        Assert.NotNull(accepted);
+        var decoded = accepted.Value;
+        // The detail levels travel with the encoded body and its rank, which names the alternatives it holds.
+        Assert.Equal(GRepBlockStore.DetailAlternatives.Coarse | GRepBlockStore.DetailAlternatives.Medium,
+            decoded.DeferredSceneRank!.Value.Alternatives);
+        Assert.False(decoded.Encoding.IsEmpty);
+        var replayed = new BrowserGRepWire(decoded.Encoding).ReadRecord(0, decoded.Encoding.Length);
+        Assert.Equal(20, replayed.Coarse?.SymbolElemId);
+        Assert.Equal(21, replayed.Medium?.SymbolElemId);
+    }
 }
