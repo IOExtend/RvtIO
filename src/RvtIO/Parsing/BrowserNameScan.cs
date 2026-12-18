@@ -147,11 +147,13 @@ internal static class BrowserNameScan
     internal sealed class Pipeline(PartitionChunks chunks, int first, IQueue queue,
         PartitionChunks.ChunkScan? scanAlongsideWorker = null, CaptionMatches? captions = null)
     {
-        private readonly int[] tickets = new int[queue.Capacity];
+        // A queue that takes nothing leaves every chunk to the reader.
+        private readonly int[] tickets = new int[Math.Max(queue.Capacity, 0)];
         private int submitted = first, consumed = first;
 
         internal bool TryScan(int count, Dictionary<uint, List<string>>?[] results, PartitionChunks.ChunkScan scanLocally)
         {
+            if (tickets.Length == 0) return false;
             for (int i = 0; i < count; i++)
             {
                 while (submitted < chunks.Count && submitted - consumed < tickets.Length)
