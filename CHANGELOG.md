@@ -151,6 +151,10 @@ API between minor releases.
   or a parameter of it stores geometry of its own: none of those is part of the shape. A nested family that holds nothing
   but such elements is now known to draw nothing, so its instances are left out instead of being reported as
   `missing-geometry`.
+- The types of a family that holds a reference plane of an instance of a loaded family, whose profile its symbol turns, are no
+  longer refused with `plane N of instance N measured by N` for that plane: the turn of the profile turns what the loaded
+  family draws, not its planes, so a plane is found where the stand the file gives the instance lays it. The types of such a
+  family were compared with types exported from Revit 2022 and agree to 0.001 mm.
 - A type or a font element that had no name but a string found near its id now takes the name its own record stores.
   Many of them, mostly records of loaded family documents outside the element table, carried the name of another element,
   such as that of a wall type on a dimension style. Nor does a record that stores a name take that of the element which

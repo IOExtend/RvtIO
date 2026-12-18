@@ -137,11 +137,11 @@ internal static class FamilyHeldPlaces
         family.Nested!.Single(candidate => candidate.Link.HostFamilyId == shape.Link.HostFamilyId).Data.Records!;
 
     // The faces that lie on a held plane, by their places among the Total faces the loaded family builds.
-    private sealed record BuiltOn(int Total, List<(int Index, int ElementId, FamilyFaceKey Key)> Faces);
+    internal sealed record BuiltOn(int Total, List<(int Index, int ElementId, FamilyFaceKey Key)> Faces);
 
     // What gives an offset: a variable of the loaded family (or its stored coordinate) the way the stand turns it, or the faces
     // on a plane of the host.
-    private sealed record Source(int? Variable, double Stored, double Sign, FamilyLocalPlane? Plane = null, BuiltOn? Faces = null,
+    internal sealed record Source(int? Variable, double Stored, double Sign, FamilyLocalPlane? Plane = null, BuiltOn? Faces = null,
         FamilyPlaneRecord? Datum = null);
 
     /// <summary>Release fixed origin planes before checking inputs when an instance is never placed or a type omits an
@@ -230,10 +230,11 @@ internal static class FamilyHeldPlaces
     /// <summary>Where each offset of a hold comes from in the loaded family of the instance: the variable that places it, or the
     /// stored coordinate of a plane that stays, and the way the stand turns it, or the plane of the host that a held face of the
     /// stored shape lies on; null when one of them has no such source.</summary>
-    private static List<Source>? Sources(FamilyRecords records, FamilyPlacement placement,
+    internal static List<Source>? Sources(FamilyRecords records, FamilyPlacement placement,
         FamilyHeldPlane held, NestedShape shape, FamilyRecords nested)
     {
         var symbol = records.Symbols!.Single(item => item.Id == placement.SymbolId);
+        var instance = records.Instances!.Single(item => item.Id == placement.ElementId);
         var sources = new List<Source>();
         foreach (var offset in held.Offsets)
         {
@@ -241,20 +242,23 @@ internal static class FamilyHeldPlaces
             if (!symbol.Planes.ContainsKey(offset.Tag) && !symbol.Lines.ContainsKey(offset.Tag))
             {
                 if (!symbol.Faces.TryGetValue(offset.Tag, out var drawn)) return null;
-                var instance = records.Instances!.Single(item => item.Id == placement.ElementId);
                 double[] Stood(double[] vector) => [.. Enumerable.Range(0, 3)
                     .Select(row => Enumerable.Range(0, 3).Sum(column => vector[column] * instance.Basis[column][row]))];
                 double[] point = [.. Stood(drawn.Origin).Select((value, row) => instance.Origin[row] + value)];
                 sources.Add(new(null, double.NaN, 1, new(point, Stood(drawn.Normal))));
                 continue;
             }
-            // The axis of the loaded family that the stand of the instance lays along the axis of the hold.
-            int[] columns = [.. Enumerable.Range(0, 3).Where(column => Math.Abs(Math.Abs(placement.Basis[column][offset.Axis]) - 1) <= Tolerance)];
+            // The axis of the loaded family that the stand of the instance lays along the axis of the hold. It is the stand the file
+            // gives the instance: the turn that a symbol's angle gives a profile (FamilyNested.Turned) turns what the loaded family
+            // draws, not its reference planes and lines, which the dimensions of the host measure where the stand lays them.
+            int[] columns = [.. Enumerable.Range(0, 3).Where(column => Math.Abs(Math.Abs(instance.Basis[column][offset.Axis]) - 1) <= Tolerance)];
             // What the builder measures is a plane of the symbol before a line with the same tag; a face of its stored shape is
             // of no element that the symbol numbers.
             bool isPlane = symbol.Planes.ContainsKey(offset.Tag);
             var numbers = isPlane ? symbol.PlaneNumbers : symbol.Lines.ContainsKey(offset.Tag) ? symbol.LineNumbers : null;
             if (columns is not [int along] || numbers == null) return null;
+            // A turn of the profile that flips the axis (a half turn) is not known to flip its planes too: only a quarter turn is.
+            if (placement.Basis[along][offset.Axis] * instance.Basis[along][offset.Axis] < 0) return null;
             int element;
             if (numbers.TryGetValue(offset.Tag, out long number))
             {
@@ -276,7 +280,7 @@ internal static class FamilyHeldPlaces
             // Only what the relations of the loaded family name, or what cannot move, is known not to move unseen.
             if (variable == null && !(plane is { Stays: true } || line != null && SketchStays(nested, shape.Model, line.SketchId, along)))
                 return null;
-            sources.Add(new(variable, saved, Math.Sign(placement.Basis[along][offset.Axis]), Datum: plane));
+            sources.Add(new(variable, saved, Math.Sign(instance.Basis[along][offset.Axis]), Datum: plane));
         }
         return sources;
     }
