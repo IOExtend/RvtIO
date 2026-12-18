@@ -81,6 +81,8 @@ internal sealed partial class WideNativeParams
     private readonly bool _captureSceneMetadata;
     private readonly bool _captureIfcHostMetadata;
     private readonly bool _captureCurveLengths;
+    // The extra key of a field that a record holds too, with the key of the record. The walker asks for keys from its threads.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _recordKeys = new(StringComparer.Ordinal);
 
     internal WideNativeParams(SchemaDocument schema, ElementIdMap? ids = null,
         bool captureSceneMetadata = false, bool captureIfcHostMetadata = false, bool captureCurveLengths = false)
@@ -116,12 +118,28 @@ internal sealed partial class WideNativeParams
 
     private string? KeyOf(SchemaClass declaring, SchemaField field)
     {
+        string? record = RecordKey(declaring, field);
+        if (ExtraKey(declaring, field) is not { } extra) return record;
+        // The walk holds one key for a field. Build puts the value under the key of the record again.
+        if (record != null && record != extra) _recordKeys[extra] = record;
+        return extra;
+    }
+
+    /// <summary>The key of a field that a read of the source geometry, of the IFC hosts or of the curve lengths reads.</summary>
+    private string? ExtraKey(SchemaClass declaring, SchemaField field)
+    {
         if (_captureSceneMetadata && SceneMetadataKey(declaring, field) is { } sceneMetadataKey) return sceneMetadataKey;
         if (_captureIfcHostMetadata && IfcHostKey(declaring, field) is { } ifcHostKey) return ifcHostKey;
         if (_captureIfcHostMetadata && IfcSymbolKey(declaring, field) is { } ifcSymbolKey) return ifcSymbolKey;
         if (_captureCurveLengths && (declaring.Name, field.Name) is
             ("GCurve", "m_endParams") or ("GArc", "m_radius") or ("GEllipse", "m_xLen" or "m_yLen"))
             return field.Name == "m_endParams" ? LineKeyPrefix + field.Name : field.Name;
+        return null;
+    }
+
+    /// <summary>The key of a field in the record of an element, null when the record does not hold it.</summary>
+    private string? RecordKey(SchemaClass declaring, SchemaField field)
+    {
         // the point of a spot dimension and the length format of a dimension type (AddSpotDimension, AddLinearFormatDefault)
         if ((declaring.Name, field.Name) == ("Dimension", "m_refPnts")) return DimensionPointsKey;
         if ((declaring.Name, field.Name) == ("DimensionStyle", "m_oLinFormatOptions")) return LinearFormatKey;
@@ -295,7 +313,7 @@ internal sealed partial class WideNativeParams
         foreach (var c in walk.Captures)
         {
             if (c.Key.Contains('#') && !c.AtRoot) continue;      // a count is kept for the root arrays only
-            string key = c.Key;
+            string key = _recordKeys.TryGetValue(c.Key, out var recordKey) ? recordKey : c.Key;
             bool keyed = !key.StartsWith("0:", StringComparison.Ordinal) && _bases.Contains(CaptureBase(key))
                 && (c.AtRoot || !Revit2027ApiValues.RootFields.Contains(key));
             if (c.Kind == WideBlockWalker.CaptureKind.PointerClass)
@@ -327,7 +345,7 @@ internal sealed partial class WideNativeParams
             {
                 if (keyed) np.DoubleFields[key] = c.Real;
                 if (bare != null) np.DoubleFields[bare] = c.Real;
-                if (c.AtRoot && c.Key == RailTopHeightKey) np.DoubleFields["m_topRailHeight"] = c.Real;
+                if (c.AtRoot && key == RailTopHeightKey) np.DoubleFields["m_topRailHeight"] = c.Real;
             }
             else if (c.Text != null)
             {

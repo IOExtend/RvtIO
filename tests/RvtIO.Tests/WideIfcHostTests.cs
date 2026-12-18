@@ -430,4 +430,67 @@ public class WideIfcHostTests
 
     private static SchemaField Field(string name, byte type, byte mods = 0, int? reference = null) =>
         new(name, type, mods, 0, null, reference, null, null);
+
+    /// <summary>A read of the source geometry captures more of a record. It must not move a field away from the key that
+    /// the parameter passes read, or a read with scratch storage, which skips some of the extra captures, differs from one
+    /// without it.</summary>
+    [Fact]
+    public void ExtraCapturesKeepTheFieldsARecordHasWithoutThem()
+    {
+        var schema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(1, "Identifier", 0, 1, [Field("m_id64", 11)], []),
+                new(2, "ElementId", 0, 1, [Field("m_id", 14, reference: 1)], []),
+                new(3, "StairsElement", 0, 1, [Field("m_typeId", 14, reference: 2)], []),
+                new(4, "WallType", 0, 1, [Field("m_function", 4)], []),
+                new(5, "VWall", 0, 1, [Field("m_wallCrossSection", 4)], []),
+                new(6, "FamilyInstance", 0, 1, [Field("m_insertOrientation", 4)], []),
+                new(7, "JoinToRoofGStep", 0, 1, [Field("m_baseOrTop", 4)], []),
+                new(8, "Material", 0, 1, [Field("m_color", 4), Field("m_shininess", 4), Field("m_name", 8, 96)], []),
+                new(9, "GStyleElem", 0, 1, [Field("m_categoryId", 14, reference: 2)], []),
+            ],
+        };
+        var plain = new WideNativeParams(schema);
+        var extra = new WideNativeParams(schema, captureSceneMetadata: true, captureIfcHostMetadata: true,
+            captureCurveLengths: true);
+
+        for (int classId = 3; classId <= 9; classId++)
+        {
+            using var buffer = new MemoryStream();
+            using var writer = new BinaryWriter(buffer);
+            writer.Write((ushort)classId);
+            if (classId is 3 or 9) writer.Write(201L);
+            else writer.Write(5);
+            if (classId == 8)
+            {
+                writer.Write(7);
+                writer.Write(4u);
+                writer.Write(System.Text.Encoding.Unicode.GetBytes("Oak1"));
+            }
+            var payload = buffer.ToArray();
+
+            Parsing.TfBlockDeserializer.NativeParams Read(WideNativeParams reader)
+            {
+                var walk = reader.Walker.Run(payload, 0, payload.Length, classId);
+                Assert.True(walk.Exact, walk.Error);
+                return reader.Build(walk, classId)!;
+            }
+            var expected = Read(plain);
+            var actual = Read(extra);
+
+            Assert.NotEmpty(expected.Fields);
+            foreach (var (key, value) in expected.Fields)
+            {
+                Assert.True(actual.Fields.TryGetValue(key, out int kept), $"class {classId} lost {key}");
+                Assert.Equal(value, kept);
+            }
+            foreach (var (key, value) in expected.StringFields)
+            {
+                Assert.True(actual.StringFields.TryGetValue(key, out string? kept), $"class {classId} lost {key}");
+                Assert.Equal(value, kept);
+            }
+        }
+    }
 }
