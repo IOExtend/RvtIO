@@ -75,6 +75,9 @@ API between minor releases.
 
 ### Changed
 
+- Read RVT files with much less managed memory in browser hosts: with partition scratch storage the read keeps the
+  partitions, the parameter records and the geometry records out of the managed heap, and hands the decoding of parameter
+  batches, geometry and element names to workers, validating every answer. What is read is unchanged.
 - Downgrade workers can process records from the next partition block while the writer finishes the previous one.
   Block headers, records and end markers are still written in their original order.
 - A dimension or alignment to a reference plane of an instance of a loaded family that goes through the point the instance
@@ -201,6 +204,27 @@ API between minor releases.
 
 ### Fixed
 
+- A worker answer to a batch of parameters is now numbered and ends with an end mark and the count of blocks it read. The reader
+  decodes the batch itself when the answer belongs to another batch, and fails the read with `InvalidDataException` when an
+  answer is cut short, counts other blocks than were sent or names a block that was not sent in its shard. Before, a late or
+  shortened answer could be applied to the wrong owners or taken for a complete one.
+- A list, a set or a map of a geometry record, and a list of a parameter record kept in scratch, that states more items than
+  the rest of the record can hold, is rejected with `InvalidDataException` before anything is allocated for it.
+- A read with `RvtReaderOptions.CreatePartitionScratch` no longer loses data that a read in memory has:
+  the export of compact JSON works (it failed with "The reader kept no parsing state"); the model pattern, the material
+  regions, the polygon mesh and its style, and the top-plan exclusion of a face; the day schedules of an energy analysis
+  model; the crop box of a view; and the curve-only display graphics of a graphics block that has no geometry (also in a
+  read in memory).
+- A worker that answers with the faces of a record encoded no longer leaves the early geometry preview empty, and a name
+  scan with a work queue that takes nothing falls back to the reader instead of failing.
+- A partition stream without framing that is too large to scan as one array is now reported as a read limit
+  (`partition-record-scan`, naming the stream) and only that stream is left out. Before, the whole index was dropped and the
+  read reported that the schema lacked the expected element header.
+- A field of an element record that a read of the source geometry, of the IFC hosts or of the curve lengths also asked for
+  reached the record of the element no more; it does again.
+- A node flag with its high bit set is read as the unsigned value it is, so the planar loop of such a node is no longer rejected.
+- IFC property values that differ only in their description are written as separate entities again, and a smoothed family
+  surface whose refinement drops the only face of a taken node still draws the untaken nodes.
 - A duct or piping system type has no type: `TypeId` is no longer guessed for it from what it refers to, and it no
   longer takes the name of the element so found, mostly another system type. It takes the name its own record stores
   before any string found near its id. The IFC `ObjectType` of the systems of such a type named the wrong system type.
