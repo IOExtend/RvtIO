@@ -2235,7 +2235,10 @@ public partial class RvtFileReader
             var geometry = result is { } decoded ? decoded.Geometry : ReadLocally();
             if (geometry == null) return;
             built++;
-            if (previewOwnGeometry != null && previewSymbol != null && geometry.Instances.Count == 0 && geometry.Faces.Count > 0
+            // A worker's reply for the archive holds the faces encoded and only the head of the geometry beside them.
+            var encoded = result?.Encoding ?? default;
+            if (previewOwnGeometry != null && previewSymbol != null && geometry.Instances.Count == 0
+                && (geometry.Faces.Count > 0 || !encoded.IsEmpty)
                 && state.ElemTable.ContainsKey((uint)owner)
                 && state.HeaderCategories.TryGetValue((uint)owner, out var category) && category is int categoryId
                 && state.HeaderDesignOptions.GetValueOrDefault((uint)owner) == -1
@@ -2244,14 +2247,16 @@ public partial class RvtFileReader
                 && state.NativeParams.TryGetValue((uint)owner, out var native)
                 && HasPreviewPlacement(native.Fields)
                 && state.HeaderBoundingBoxes.GetValueOrDefault((uint)owner) is { Present: true, Box: { Length: 6 } headerBox }
-                && ContainsGeometryBounds(headerBox, geometry.BoundingBox)
-                && !previewOwnGeometry(owner, categoryId, geometry))
-                previewOwnGeometry = null;
+                && ContainsGeometryBounds(headerBox, geometry.BoundingBox))
+            {
+                var body = encoded.IsEmpty ? geometry : new BrowserGRepWire(encoded).ReadRecord(0, encoded.Length);
+                if (body.Faces.Count > 0 && !previewOwnGeometry(owner, categoryId, body)) previewOwnGeometry = null;
+            }
             var stored = job.Stored;
             if (stored == null && state.PartitionScratch is { } scratch)
                 stored = new PartitionChunks.Block(job.Data, job.Start, job.Length, scratch);
             BlockParser.ApplyGRepBlock(state.GrepBlocks, (uint)owner, geometry, stored, (uint)job.Length,
-                source: new(reader, replayId, owner), encoded: result?.Encoding ?? default,
+                source: new(reader, replayId, owner), encoded: encoded,
                 deferredSceneRank: result?.DeferredSceneRank);
 
             GRepData? ReadLocally()
