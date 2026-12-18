@@ -35,7 +35,7 @@ public sealed class StreamInputTests
 
     /// <summary>A file of a later release (wide element ids) with one project partition: its geometry is decoded only when the reader
     /// is asked for the Revit 2022 layout, so a read without that option gives another result.</summary>
-    private static void WriteLaterRelease(string path)
+    internal static void WriteLaterRelease(string path)
     {
         byte[] schemaBytes = FormatsSchemaTests.ElemTableSchema(wideIds: true, markerId: 891);
         var schema = RvtIO.Parsing.TfSchemaReader.Parse(schemaBytes);

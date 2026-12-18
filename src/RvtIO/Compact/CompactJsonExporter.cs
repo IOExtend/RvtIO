@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.ExceptionServices;
+using RvtIO.Internal;
 using RvtIO.Model;
 
 namespace RvtIO.Compact;
@@ -31,9 +32,17 @@ public static class CompactJsonExporter
         ArgumentException.ThrowIfNullOrEmpty(outputPath);
         readerOptions ??= new RvtReaderOptions();
         var diagnostics = readerOptions.DiagnosticOutput;
-        var reader = new RvtFileReader(readerOptions) { ReleaseExportPartitions = true };
+        // Partition scratch closes with the read, which then keeps no parsing state: the maps that name and list the
+        // elements are copied while it is open.
+        JsonReadFacts? copied = null;
+        var reader = new RvtFileReader(readerOptions)
+        {
+            ReleaseExportPartitions = true,
+            CaptureScratchExportFacts = readerOptions.CreatePartitionScratch == null ? null
+                : parsed => copied = new JsonReadFacts(parsed, withValues: true),
+        };
         var info = reader.Read(rvtPath);
-        var state = reader.LastParsingState ?? throw new InvalidOperationException("The reader kept no parsing state.");
+        var state = copied ?? reader.LastParsingState ?? throw new InvalidOperationException("The reader kept no parsing state.");
         // The compact export reads Element.Name only where it is validated.
         var names = new CompactElementNames(info, state);
         names.ApplyValidatedNames(info, state);
