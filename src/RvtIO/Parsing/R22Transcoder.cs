@@ -1035,8 +1035,18 @@ internal sealed class R22Transcoder
         var c = _scratch ?? new Context();
         _scratch = null;
         c.Begin(data, offset + 2, offset + size, _legacyHostedLoads.Contains(rootClass), dropReferences);
-        if (resident is not null && _energyScheduleWalker is not null && _source[rootClass].Name == "EnergyAnalysisDetailModel")
-            c.DailySchedules = LegacyEnergySchedules.Read(_energyScheduleWalker, resident, offset, size, rootClass);
+        if (_energyScheduleWalker is not null && _source[rootClass].Name == "EnergyAnalysisDetailModel")
+        {
+            if (resident is not null)
+                c.DailySchedules = LegacyEnergySchedules.Read(_energyScheduleWalker, resident, offset, size, rootClass);
+            else
+            {
+                // The day schedules are read from the object as a whole, so this one class is held in memory.
+                var whole = new byte[size];
+                data.CopyTo(offset, whole);
+                c.DailySchedules = LegacyEnergySchedules.Read(_energyScheduleWalker, whole, 0, size, rootClass);
+            }
+        }
         try
         {
             if ((ushort)targetTag != rootClass)

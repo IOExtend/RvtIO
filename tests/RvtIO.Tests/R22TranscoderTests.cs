@@ -1013,4 +1013,84 @@ public class R22TranscoderTests
             return bytes;
         }
     }
+
+    [Fact]
+    public void Framed_LargeScratchEnergyModelKeepsItsDaySchedules()
+    {
+        // Two byte arrays, to make the block too large to be held in memory with scratch storage.
+        SchemaField first = Field("m_first", 1, 0x50), second = Field("m_second", 1, 0x50);
+        var inputSchema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(3, "ATime", 0, 1, [Field("m_high", 4), Field("m_low", 4)], []),
+                new(4, "EnergyAnalysisYearScheduleInfo", 0, 1,
+                    [Field("m_end", 14, 0, 3), Field("m_start", 14, 0, 3), Field("m_dayScheduleIndex", 4), Field("m_dayScheduleValues", 7, 0x50)], []),
+                new(5, "EnergyAnalysisSchedule", 0, 1, [Field("m_oYearScheduleInfos", 14, 0x51, 4)], []),
+                new(6, "EnergyAnalysisDetailModel", 0, 1, [Field("m_pSchedule", 14, 1, 5), first, second], []),
+            ],
+        };
+        var outputSchema = new SchemaDocument
+        {
+            Classes =
+            [
+                new(3, "ATime", 0, 1, [Field("m_high", 4), Field("m_low", 4)], []),
+                new(5, "EnergyAnalysisSchedule", 0, 1, [Field("m_dayScheduleValues", 7, 0x50)], []),
+                new(6, "EnergyAnalysisDetailModel", 0, 1, [Field("m_pSchedule", 14, 1, 5), first, second], []),
+            ],
+        };
+        byte[] hours = Bytes(w =>
+        {
+            w.Write(24U);
+            for (int hour = 0; hour < 24; hour++) w.Write(hour + 0.5);
+        });
+        byte[] payload = Bytes(w =>
+        {
+            w.Write((ushort)6);
+            w.Write(1U); w.Write((ushort)5);
+            var half = new byte[PartitionChunks.Backing.CacheLimit / 2];
+            w.Write((uint)half.Length); w.Write(half);
+            w.Write((uint)half.Length); w.Write(half);
+            w.Write(1U); w.Write(1U); w.Write((ushort)4); // the schedule: one year
+            w.Write(0); w.Write(1735646400); w.Write(0); w.Write(1704110400); // 31 December and 1 January 2024
+            w.Write(-1); w.Write(hours);
+        });
+        byte[] block = Bytes(w =>
+        {
+            w.Write(37UL); w.Write(0U); w.Write((uint)payload.Length); w.Write(payload); w.Write((uint)payload.Length);
+        });
+        var frame = new PartitionFraming.Framed([block], [new(102, 37, 0, block.Length)], 8);
+        var transcoder = new R22Transcoder(inputSchema, outputSchema, 8, forReader: true);
+
+        var resident = transcoder.Framed(frame, out var residentStats)!;
+        using var temporary = new MemoryStream();
+        var scratch = transcoder.Framed(frame, out var scratchStats, new PartitionChunks.Backing(temporary))!;
+
+        Assert.True(residentStats.Failures.Count == 0, string.Join("; ", residentStats.Failures.Keys));
+        Assert.True(scratchStats.Failures.Count == 0, string.Join("; ", scratchStats.Failures.Keys));
+        var (expected, at) = resident.ReadItem(Assert.Single(resident.Items));
+        var (actual, start, _) = scratch.Bytes(Assert.Single(scratch.Items));
+        Assert.True(expected.AsSpan(at, resident.Items[0].Length).IndexOf(hours) >= 0);
+        Assert.True(expected.AsSpan(at, resident.Items[0].Length).SequenceEqual(actual.AsSpan(start, scratch.Items[0].Length)));
+    }
+
+    [Fact]
+    public void UnknownFramedRootKeepsItsClassIndexWithoutReadingItsPayload()
+    {
+        var block = new byte[PartitionChunks.Backing.CacheLimit + 1];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(12), R22Transcoder.UnknownTag);
+        using var stream = new CountingReadStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(stream));
+        segments.Add(block);
+        const uint owner = 9;
+        var item = new PartitionFraming.ProjectItem(102, owner, 0, block.Length);
+        var frame = new PartitionFraming.Framed(segments, [item], 4);
+        var state = new ParsingState { Chunks = segments, FramedPartitions = [frame], AllKnownIds = [owner] };
+
+        RvtFileReader.RecordFramedRoots(state);
+
+        Assert.Equal(R22Transcoder.UnknownTag, state.ElemClassIdx[owner]);
+        Assert.Empty(state.OwnedElementClassRoots);
+        Assert.Equal(14, stream.BytesRead);
+    }
 }
