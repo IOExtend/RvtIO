@@ -6,6 +6,8 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-19
+
 ### Removed
 
 - The `--navisworks` mode of the optional `RvtIO.Nwc` tool, which created the cache through an installed Navisworks.
