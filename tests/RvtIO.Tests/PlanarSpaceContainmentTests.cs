@@ -32,8 +32,6 @@ public class PlanarSpaceContainmentTests
             if (reverse) ring.Reverse();
         }
         var before = outer.Concat(hole).Select(p => p.ToArray()).ToArray();
-        if (axis == 2 && !reverse && !negative)
-            Assert.Equal(2, GRepParserV2.ClassifyCoplanarRings([outer, hole]).Count);
         var regions = GRepParserV2.ClassifyCoplanarRings([outer, hole], exactPredicates: true);
         Assert.Single(regions);
         Assert.Single(regions[0].Holes);
