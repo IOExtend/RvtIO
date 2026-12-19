@@ -26,9 +26,13 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="RvtIO.Tests" />
+    <InternalsVisibleTo Include="RvtIO.Scene" />
     <InternalsVisibleTo Include="RvtIO.Cli" />
     <InternalsVisibleTo Include="RvtIO.RootProbe" />
-    <InternalsVisibleTo Include="IOExtend.Operations" Condition="'$(IOExtendParallelDowngradeGzip)' == 'true' or '$(IOExtendDowngradePayloadCache)' == 'true' or '$(IOExtendParallelDowngradeRecords)' == 'true'" />
+    <InternalsVisibleTo Include="IOExtend.Web" />
+    <!-- The browser operations assembly reads partition scratch, which a build selects by default (not by a property
+         of its own), so the grant is not tied to the opt-in downgrade properties. -->
+    <InternalsVisibleTo Include="IOExtend.Operations" />
   </ItemGroup>
 
   <ItemGroup>

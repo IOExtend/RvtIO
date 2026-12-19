@@ -2,6 +2,7 @@ using System.Text.Json;
 using RvtIO.Internal;
 using RvtIO.Model;
 using RvtIO.Parsing;
+using RvtIO.Scene;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -33,10 +34,39 @@ public class NativeFieldDomainTests
         string[] expected = familyInstance
             ? ["160:m_flags", "37:m_dummy", "1794:m_masterSymbolId", "527:m_leader"]
             : ["160:m_flags", "527:m_leader"];
-        Assert.Equal(expected, element.NativeListFields!.Keys);
-        Assert.Equal(expected.Select(key => native.Fields[key]), element.NativeListFields.Values);
+        Assert.Equal(expected, element.NativeListFields!.Value.Keys);
+        Assert.Equal(expected.Select(key => native.Fields[key]), element.NativeListFields.Value.Values);
         Assert.Null(native.CapturedDoubleFields);
         Assert.Null(native.CapturedStringFields);
+    }
+
+    [Fact]
+    public void SceneReadAppliesTheSameNativeValuesWithoutTheExportIndexes()
+    {
+        const int height = -1001300, fireRating = -1001206;
+        var state = new ParsingState();
+        var native = state.NativeParams[10] = new TfBlockDeserializer.NativeParams { CellClasses = [17, 42] };
+        native.Fields["m_extraHostIds@2"] = 17;
+        native.Fields["160:m_flags"] = 3;
+        native.Doubles.Add((height, 4.5));
+        native.NamedParams.Add(new(fireRating, "2 h", 0, 0, 0, false, false));
+        var document = new Element { Id = 10 };
+        var scene = new Element { Id = 10 };
+
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [document] }, state);
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [scene] }, state, sceneOnly: true);
+
+        Assert.Equal(document.ReadParameters.Select(p => (p.Id, p.StorageType, p.Value)),
+            scene.ReadParameters.Select(p => (p.Id, p.StorageType, p.Value)));
+        Assert.Equal(4.5, Value(scene, height));
+        Assert.Equal([height, fireRating], document.NativeStoredParameterIds);
+        Assert.Equal([17], document.ExtraHostIds);
+        Assert.NotNull(document.NativeListFields);
+        Assert.Null(scene.NativeParameterStoreIds);
+        Assert.Null(scene.NativeStoredParameterIds);
+        Assert.Null(scene.ExtraHostIds);
+        Assert.Null(scene.NativeListFields);
+        Assert.Null(scene.NativeCellClasses);
     }
 
     [Fact]
@@ -85,8 +115,26 @@ public class NativeFieldDomainTests
         Assert.Equal([height], two.NativeStoredParameterIds);
     }
 
-    [Fact]
-    public void ParameterCreatedByTheTable_IsRemovedOutsideItsDomains_AndKeptInsideThem()
+
+    private static void Prune(RevitFileInfo info, IReadOnlyDictionary<uint, ushort> classes, bool paged)
+    {
+        using var stream = new MemoryStream();
+        var effects = paged ? new NativeTableEffectsScratch(new PartitionChunks.Backing(stream)) : null;
+        if (effects != null)
+        {
+            foreach (var element in info.Elements)
+            {
+                effects.Archive(element);
+                Assert.Null(element.NativeTableAddedParams);
+            }
+        }
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(info, classes, effectsScratch: effects);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ParameterCreatedByTheTable_IsRemovedOutsideItsDomains_AndKeptInsideThem(bool paged)
     {
         var inside = new Element { Id = 1, CategoryId = -2000011 };
         inside.Parameters.Add(P(-1006000, StorageType.Integer, 5));
@@ -99,7 +147,7 @@ public class NativeFieldDomainTests
         classWide.NativeTableAddedParams = [new(-1006000, ["10"], StorageType.Integer, 5, false, new(Created: true))];
         var info = new RevitFileInfo { Elements = [inside, wrongCategory, classWide] };
 
-        ElementBuilder.PruneNativeFieldTableOutsideDomains(info, Classes((1, 10), (2, 10), (3, 10)));
+        Prune(info, Classes((1, 10), (2, 10), (3, 10)), paged);
 
         Assert.Equal(5, Value(inside, -1006000));
         Assert.Null(Value(wrongCategory, -1006000));
@@ -107,34 +155,41 @@ public class NativeFieldDomainTests
         Assert.Null(inside.NativeTableAddedParams);
     }
 
-    [Fact]
-    public void OverwrittenValue_IsGivenBack_WhenNoRowAppliesToTheFinalDomain()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OverwrittenValue_IsGivenBack_WhenNoRowAppliesToTheFinalDomain(bool paged)
     {
         var element = new Element { Id = 1, CategoryId = -2000023 };
         element.Parameters.Add(P(-1006001, StorageType.String, "wrong"));
+        string original = new string('x', 40_000) + '\ud800';
         element.NativeTableAddedParams = [new(-1006001, ["10/-2000011"], StorageType.String, "wrong", false,
-            new(false, StorageType.String, "original"))];
+            new(false, StorageType.String, original))];
 
-        ElementBuilder.PruneNativeFieldTableOutsideDomains(new RevitFileInfo { Elements = [element] }, Classes((1, 10)));
+        Prune(new RevitFileInfo { Elements = [element] }, Classes((1, 10)), paged);
 
-        Assert.Equal("original", Value(element, -1006001));
+        Assert.Equal(original, Value(element, -1006001));
     }
 
-    [Fact]
-    public void LaterPassValue_IsNotTouched()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LaterPassValue_IsNotTouched(bool paged)
     {
         var element = new Element { Id = 1, CategoryId = -2000023 };
         element.Parameters.Add(P(-1006001, StorageType.String, "decided later"));
         element.NativeTableAddedParams = [new(-1006001, ["10/-2000011"], StorageType.String, "table", false,
             new(false, StorageType.String, "original"))];
 
-        ElementBuilder.PruneNativeFieldTableOutsideDomains(new RevitFileInfo { Elements = [element] }, Classes((1, 10)));
+        Prune(new RevitFileInfo { Elements = [element] }, Classes((1, 10)), paged);
 
         Assert.Equal("decided later", Value(element, -1006001));
     }
 
-    [Fact]
-    public void InDomainRow_WinsOverALaterOutOfDomainRow()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InDomainRow_WinsOverALaterOutOfDomainRow(bool paged)
     {
         var element = new Element { Id = 1, CategoryId = -2000011 };
         element.Parameters.Add(P(-1006002, StorageType.String, ""));
@@ -144,9 +199,66 @@ public class NativeFieldDomainTests
             new(-1006002, ["10/-2000016"], StorageType.String, "", false),
         ];
 
-        ElementBuilder.PruneNativeFieldTableOutsideDomains(new RevitFileInfo { Elements = [element] }, Classes((1, 10)));
+        Prune(new RevitFileInfo { Elements = [element] }, Classes((1, 10)), paged);
 
         Assert.Equal("450x200", Value(element, -1006002));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void OnlyFinalSceneCategoriesCanSkipTheNativeEditArchive(bool sceneOnly, bool deferZeroIds)
+    {
+        const int tick = -1006445, inside = -2000150, outside = -2000575;
+        var state = new ParsingState();
+        var created = new Element { Id = 10, CategoryId = outside };
+        var overwritten = new Element { Id = 11, CategoryId = outside, Parameters = [P(tick, StorageType.ElementId, 37)] };
+        var kept = new Element { Id = 12, CategoryId = inside };
+        var info = new RevitFileInfo { Elements = [created, overwritten, kept] };
+        foreach (var element in info.Elements)
+        {
+            uint id = (uint)element.Id;
+            state.ElemClassIdx[id] = 174;
+            state.CurrentFramedCategories[id] = element.CategoryId;
+            var native = state.NativeParams[id] = new TfBlockDeserializer.NativeParams();
+            native.Fields["174:m_centerlineTickMarkStyleId"] = -2;
+        }
+
+        using var stream = new MemoryStream();
+        var effects = new NativeTableEffectsScratch(new PartitionChunks.Backing(stream));
+        ElementBuilder.ApplyNativeParams(info, state, deferZeroElementIds: deferZeroIds, effectsScratch: effects, sceneOnly: sceneOnly);
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(info, state.ElemClassIdx, effectsScratch: effects);
+
+        bool early = sceneOnly && deferZeroIds && Environment.GetEnvironmentVariable("RVTIO_TRACE_ID") == null;
+        Assert.Equal(early, stream.Length == 0);
+        Assert.DoesNotContain(created.Parameters, p => p.Id == tick);
+        Assert.Equal(37, Value(overwritten, tick));
+        Assert.Equal(-2, Value(kept, tick));
+        Assert.All(info.Elements, e => Assert.Null(e.NativeTableAddedParams));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(-1)]
+    [InlineData(-2000575)]
+    public void UnresolvedAndReassignedCategoriesWaitToCheckTheDomain(int? category)
+    {
+        const int tick = -1006445, inside = -2000150;
+        var state = new ParsingState();
+        state.ElemClassIdx[10] = 174;
+        var native = state.NativeParams[10] = new TfBlockDeserializer.NativeParams();
+        native.Fields["174:m_centerlineTickMarkStyleId"] = -2;
+        if (category == -2000575) state.CurrentFramedCategories[10] = inside;
+        var element = new Element { Id = 10, CategoryId = category };
+        var info = new RevitFileInfo { Elements = [element] };
+        using var stream = new MemoryStream();
+        var effects = new NativeTableEffectsScratch(new PartitionChunks.Backing(stream));
+        ElementBuilder.ApplyNativeParams(info, state, deferZeroElementIds: true, effectsScratch: effects, sceneOnly: true);
+        element.CategoryId = inside;
+        ElementBuilder.PruneNativeFieldTableOutsideDomains(info, state.ElemClassIdx, effectsScratch: effects);
+        Assert.True(stream.Length > 0);
+        Assert.Equal(-2, Value(element, tick));
     }
 
     [Fact]
@@ -182,8 +294,10 @@ public class NativeFieldDomainTests
         Assert.Equal(42, Value(stored, tick));
     }
 
-    [Fact]
-    public void NegativeElementIdOptionInNativeFieldTable_IsKeptInDomain_AndPrunedOutsideDomain()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NegativeElementIdOptionInNativeFieldTable_IsKeptInDomain_AndPrunedOutsideDomain(bool paged)
     {
         var inDomain = new Element { Id = 10, CategoryId = -2000150 };
         var outOfDomain = new Element { Id = 11, CategoryId = -2000575 };
@@ -192,7 +306,15 @@ public class NativeFieldDomainTests
         var npOut = new TfBlockDeserializer.NativeParams();
         npOut.Fields["174:m_centerlineTickMarkStyleId"] = -2;
 
-        var state = new ParsingState();
+        using var partitionStream = new MemoryStream();
+        using var sceneStream = new MemoryStream();
+        var scratch = new SceneMeshScratch(sceneStream);
+        var state = new ParsingState
+        {
+            KeepExportProvenance = !paged,
+            Chunks = paged ? new PartitionChunks(new PartitionChunks.Backing(partitionStream)) : [],
+            ArchiveSceneParameters = paged ? scratch.ArchiveParameters : null,
+        };
         state.ElemClassIdx[10] = 174;
         state.ElemClassIdx[11] = 174;
         state.NativeParams[10] = npIn;
@@ -200,6 +322,7 @@ public class NativeFieldDomainTests
 
         var info = new RevitFileInfo { Elements = [inDomain, outOfDomain] };
         ElementBuilder.PostProcess(info, state);
+        if (paged) Assert.True(partitionStream.Length > 0);
 
         var keptParam = Assert.Single(inDomain.Parameters, p => p.Id == -1006445);
         Assert.Equal(-2, keptParam.Value);

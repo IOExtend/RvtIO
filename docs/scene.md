@@ -37,6 +37,9 @@ compound file, or is cut or damaged is an `RvtInputException`, as for a path rea
 you as the stream threw it, not as a damaged file. A null stream is an `ArgumentNullException`; an unreadable, non-seekable or
 closed one is an `ArgumentException`.
 
+Set `RvtSceneOptions.ReadSourceSceneGeometry` to read geometry using the file's class schema in either file-opening
+overload. This skips conversion to the Revit 2022 layout. The default retains the existing conversion.
+
 Set `RvtSceneOptions.ReadProgress` to observe the reader phases and work counts during `Read(path)`; it is the
 `RvtReaderOptions.Progress` of that read (see [the public API](public-api.md)), including its guarantees on order and thread.
 Pass an `IProgress<RvtReadProgress>` of your own when order matters, as `Progress<T>` can deliver updates late and out of order.

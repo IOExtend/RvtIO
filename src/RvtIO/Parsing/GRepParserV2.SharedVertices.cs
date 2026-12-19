@@ -20,7 +20,8 @@ internal static partial class GRepParserV2
     {
         ShareEqualVerticesOfOneLevel(block);
         if (block.Coarse != null) ShareEqualVerticesOfOneLevel(block.Coarse);
-        if (block.Medium != null) ShareEqualVerticesOfOneLevel(block.Medium);
+        if (block.Medium is { } medium && !ReferenceEquals(block.Coarse?.Faces, medium.Faces))
+            ShareEqualVerticesOfOneLevel(medium);
     }
 
     private static void ShareEqualVerticesOfOneLevel(GRepData level)
@@ -43,7 +44,8 @@ internal static partial class GRepParserV2
                 if (vertex is not { Length: 3 }) continue;
                 var bits = new LongTriple(BitConverter.DoubleToInt64Bits(vertex[0]), BitConverter.DoubleToInt64Bits(vertex[1]),
                     BitConverter.DoubleToInt64Bits(vertex[2]));
-                if (!first.TryGetValue(bits, out var shared)) first.Add(bits, vertex);
+                ref var shared = ref first.GetValueRefOrAddDefault(bits, out _);
+                if (shared == null) shared = vertex;
                 else if (!ReferenceEquals(shared, vertex))
                 {
                     ring[i] = shared;

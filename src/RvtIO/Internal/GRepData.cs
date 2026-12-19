@@ -232,14 +232,33 @@ internal record GRepData
     public GRepData? Coarse { get; set; }
 
     private Lazy<GRepData?>? _coarseQuantities;
+    private bool _coarseQuantitiesDeferred;
 
     /// <summary>Coarse solids including non-visible objects, used only for computed door/window surface quantities.</summary>
     public GRepData? CoarseQuantities
     {
         get => _coarseQuantities?.Value;
-        set => _coarseQuantities = value == null ? null : new Lazy<GRepData?>(() => value);
+        set
+        {
+            _coarseQuantities = value == null ? null : new Lazy<GRepData?>(() => value);
+            _coarseQuantitiesDeferred = false;
+        }
     }
-    internal void SetCoarseQuantityFactory(Func<GRepData?> factory) => _coarseQuantities = new(factory);
+    internal bool? CoarseQuantityAvailability
+    {
+        get
+        {
+            if (_coarseQuantities == null) return false;
+            if (!_coarseQuantitiesDeferred) return true;
+            return _coarseQuantities.IsValueCreated ? _coarseQuantities.Value != null : null;
+        }
+    }
+
+    internal void SetCoarseQuantityFactory(Func<GRepData?> factory)
+    {
+        _coarseQuantities = new(factory);
+        _coarseQuantitiesDeferred = true;
+    }
 
     /// <summary>The same block at the Medium detail level, kept only when it differs from this (Fine) one.</summary>
     public GRepData? Medium { get; set; }
@@ -293,6 +312,11 @@ internal record GRepFace
 
     /// <summary>The origin the face was given; null while it has none, where <see cref="Origin"/> would make the default.</summary>
     internal double[]? OriginIfSet => _origin;
+
+    // The scratch and worker codecs must not allocate defaults just to write them out.
+    internal double[]? XVectorIfSet => _xVector;
+    internal double[]? YVectorIfSet => _rare?.YVector;
+    internal List<double[]>? InnerLoopsIfSet => _rare?.InnerLoops;
 
     // The faces of a symbol are read by the elements built in parallel: all of them get the one default.
     private static T Made<T>(ref T? field, T made) where T : class => Interlocked.CompareExchange(ref field, made, null) ?? made;

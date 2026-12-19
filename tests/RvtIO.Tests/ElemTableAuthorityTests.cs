@@ -152,6 +152,171 @@ public class ElemTableAuthorityTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BodyDoublesTakeOnlyTheValuesStoredForTheElementItself(bool archived)
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState { KeepExportProvenance = !archived };
+        var record = state.Records[100] = new ElementRecord
+        {
+            ElemId = 100,
+            References = [100, 400, 300, 300, 200],
+            BipParams =
+            [
+                new(-11, "TEST_LENGTH", 4, -1), new(-12, null, 4, 7), new(-13, null, 4, null),
+                new(-11, "TEST_COUNT", 4, 9), new(-14, "TEST_LEVEL_PARAM", 4, -1),
+            ],
+        };
+        state.ElemBipDoubles[100] = new() { [-13] = 1.5 };
+        state.ElemBipDoubles[300] = new() { [-11] = 0, [-13] = 2.5, [-14] = 3, [-15] = 4, [501] = 5 };
+        state.ElemBipDoubles[200] = new() { [-11] = 6, [-12] = 7.5, [-15] = 8 };
+        state.ElemBipInts[200] = new() { [-14] = 42 };
+        if (archived)
+        {
+            var backing = new PartitionChunks.Backing(scratch);
+            state.Chunks = new PartitionChunks(backing);
+            var fields = new ElementRecordFieldStore(backing);
+            record.ArchiveFields(fields);
+            fields.Seal();
+            state.ArchiveElementValues();
+        }
+
+        var parameters = ElementBuilder.CreateElemTableElement(100, 0, state, new()).Parameters;
+
+        // A value stored for a referenced element is that element's own: the body keeps its slot and its flags, and
+        // only the value stored for the element itself replaces the body's.
+        Assert.Equal([-11, -12, -13, -14], parameters.Take(4).Select(p => p.Id));
+        Assert.Equal("TEST_LENGTH", parameters[0].DefinitionName);
+        Assert.Equal(StorageType.Double, parameters[0].StorageType);
+        Assert.Equal(-1, parameters[0].Value);
+        Assert.True(parameters[0].HasNoRevitValue);
+        Assert.Equal(StorageType.None, parameters[1].StorageType);
+        Assert.Equal(7, parameters[1].Value);
+        Assert.True(parameters[1].HasNoRevitValue);
+        Assert.Equal(StorageType.Double, parameters[2].StorageType);
+        Assert.Equal(1.5, parameters[2].Value);
+        Assert.True(parameters[2].HasRevitValue);
+        Assert.Equal(StorageType.ElementId, parameters[3].StorageType);
+        Assert.Equal(-1, parameters[3].Value);
+        Assert.True(parameters[3].HasNoRevitValue);
+        Assert.DoesNotContain(parameters, p => p.Id is -15 or 501);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BodyIntegersKeepTheirSlotsAndTakeOnlyTheValuesStoredForTheElementItself(bool archived)
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState { KeepExportProvenance = !archived };
+        state.Records[100] = new ElementRecord
+        {
+            ElemId = 100, References = [100, 400, 300, 300, 200],
+            BipParams =
+            [
+                new(-11, "TEST_COUNT", 4, null), new(-12, "TEST_LEVEL_PARAM", 4, -1),
+                new(-13, "TEST_COUNT", 4, 8), new(-14, "TEST_LEVEL_PARAM", 4, -1),
+                new(-15, "TEST_COUNT", 4, 7), new(-11, "TEST_COUNT", 4, 1),
+            ],
+        };
+        state.ElemBipInts[100] = new() { [-13] = 9 };
+        state.ElemBipInts[300] = new() { [-11] = 0, [-13] = 3, [-16] = 42 };
+        state.ElemBipInts[200] = new() { [-11] = 5, [-12] = 6 };
+        if (archived)
+        {
+            state.Chunks = new PartitionChunks(new PartitionChunks.Backing(scratch));
+            state.ArchiveElementValues();
+        }
+
+        var parameters = ElementBuilder.CreateElemTableElement(100, 0, state, new()).Parameters;
+
+        // Of the integers stored for the referenced elements none is taken, so a body value of -1 or none stays as it is.
+        Assert.Equal([-11, -12, -13, -14, -15], parameters.Take(5).Select(p => p.Id));
+        Assert.Equal(new int?[] { null, -1, 9, -1, 7 }, parameters.Take(5).Select(p => (int?)p.Value));
+        Assert.Equal(StorageType.ElementId, parameters[1].StorageType);
+        Assert.Equal([false, false, true, false, true], parameters.Take(5).Select(p => p.HasRevitValue));
+        Assert.DoesNotContain(parameters, p => p.Id == -16);
+    }
+
+    [Fact]
+    public void ArchivedValuesKeepDistinctRowsAcrossPagesAndOversizedMaps()
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState
+        {
+            KeepExportProvenance = false, Chunks = new PartitionChunks(new PartitionChunks.Backing(scratch)),
+        };
+        state.Records[1] = new ElementRecord { ElemId = 1, References = [2, 3, 4, 5, 6, 7, 8, 9] };
+        // Elements 1 and 2 share one map and so do 3 and 4; 5 holds more rows than a page of the archive.
+        var rows = new Dictionary<uint, Dictionary<int, double>>
+        {
+            [1] = new() { [-11] = 1 }, [3] = new() { [-12] = -0.0, [22] = 3 },
+            [5] = Enumerable.Range(1, 6000).ToDictionary(i => i, i => (double)i),
+            [6] = new() { [-14] = 5 }, [7] = new(), [8] = new() { [-12] = 7, [-15] = 8 },
+        };
+        rows[5][-13] = 4;
+        rows[2] = rows[1];
+        rows[4] = rows[3];
+        foreach (var (id, map) in rows) state.ElemBipDoubles[id] = map;
+        state.ArchiveElementValues();
+
+        foreach (var (id, map) in rows)
+        {
+            var parameters = ElementBuilder.CreateElemTableElement(id, 0, state, new()).Parameters;
+            // Each element has the values stored for it and none of those of the elements it refers to.
+            var stored = parameters.Where(p => p.Value is double).ToDictionary(p => p.Id, p => BitConverter.DoubleToInt64Bits((double)p.Value!));
+            Assert.Equal(map.ToDictionary(pair => pair.Key, pair => BitConverter.DoubleToInt64Bits(pair.Value)), stored);
+        }
+        Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits((double)ElementBuilder.CreateElemTableElement(3, 0, state, new()).Parameters.Single(p => p.Id == -12).Value!));
+    }
+
+    [Fact]
+    public void ATooLargeStoredDoubleCountFailsOnlyForItsOwnElement()
+    {
+        using var scratch = new MemoryStream();
+        var state = new ParsingState
+        {
+            KeepExportProvenance = false, Chunks = new PartitionChunks(new PartitionChunks.Backing(scratch)),
+        };
+        state.Records[1] = new ElementRecord { ElemId = 1, References = [2] };
+        state.ElemBipDoubles[2] = new() { [-11] = 9 };
+        state.ArchiveElementValues();
+        scratch.GetBuffer()[0] = 2;
+
+        // The element that refers to it never reads the row of the other one.
+        Assert.DoesNotContain(ElementBuilder.CreateElemTableElement(1, 0, state, new()).Parameters, p => p.Id == -11);
+        Assert.Throws<EndOfStreamException>(() => ElementBuilder.CreateElemTableElement(2, 0, state, new()));
+    }
+    [Fact]
+    public void MissingReferencedDoublesKeepTheBodyValuesAndFlags()
+    {
+        var state = new ParsingState();
+        state.Records[100] = new ElementRecord
+        {
+            ElemId = 100,
+            References = [200],
+            BipParams =
+            [
+                new(-11, "TEST_LENGTH", 4, -1), new(-12, null, 4, 7),
+                new(-13, "TEST_WIDTH", 4, null), new(-14, "TEST_HEIGHT", 4, 8),
+            ],
+        };
+        state.ElemBipDoubles[200] = new() { [-15] = 1 };
+
+        var parameters = ElementBuilder.CreateElemTableElement(100, 0, state, new()).Parameters;
+
+        Assert.Equal(-1, parameters[0].Value);
+        Assert.Equal(StorageType.None, parameters[1].StorageType);
+        Assert.Equal(7, parameters[1].Value);
+        Assert.Null(parameters[2].Value);
+        Assert.All(parameters.Take(3), p => Assert.True(p.HasNoRevitValue));
+        Assert.Equal(StorageType.Double, parameters[3].StorageType);
+        Assert.Equal(8, parameters[3].Value);
+        Assert.False(parameters[3].HasNoRevitValue);
+    }
+
+    [Theory]
     [InlineData((ushort)2870, 1, true)] [InlineData((ushort)2873, 1, true)]
     [InlineData((ushort)2876, 1, true)] [InlineData((ushort)512, 1, false)]
     [InlineData((ushort)2870, 2, false)] [InlineData((ushort)0, 1, false)]

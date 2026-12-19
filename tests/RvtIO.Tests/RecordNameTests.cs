@@ -70,6 +70,26 @@ public class RecordNameTests
     }
 
     [Fact]
+    public void ResolveElementName_OfAScratchRead_KeepsTheOrderOfTheReadThatKeepsTheStrings()
+    {
+        var state = new ParsingState();
+        Record(state, 30, TextNoteType, ("3905:m_name", "Own type name"));
+        Record(state, 31, TextNoteType, ("3905:m_name", "Stored"));
+        state.ElemStrings[31] = ["In its block"];
+        Record(state, 32, SketchPlane);
+        Record(state, 33, TextNoteType, ("3905:m_name", ""));
+        state.ElemScanStrings[34] = ["Nearby"];
+        ElementBuilder.CompactSceneNameCandidates(state);
+
+        // the stored name comes before a string found near the id, but after the block's own
+        Assert.Equal("Own type name", ElementBuilder.ResolveElementName(30, state));
+        Assert.Equal("In its block", ElementBuilder.ResolveElementName(31, state));
+        Assert.Null(ElementBuilder.ResolveElementName(32, state));
+        Assert.Equal("Nearby", ElementBuilder.ResolveElementName(33, state));
+        Assert.Equal("Nearby", ElementBuilder.ResolveElementName(34, state));
+    }
+
+    [Fact]
     public void ARecordThatStoresItsName_TakesNoneOverItsTypeLink()
     {
         var type = new Element { Id = 11, TypeId = -1, Name = "Type name" };

@@ -8,7 +8,7 @@ internal static partial class ElementBuilder
     internal static Dictionary<int, List<RevitFileInfo.SiteContourLabel>> BuildSiteContourLabels(ParsingState state)
     {
         var labels = new Dictionary<int, List<RevitFileInfo.SiteContourLabel>>();
-        foreach (var (id, element) in state.NativeParams)
+        foreach (var (id, element) in state.NativeParams.Having(NativeParameterStore.Features.SiteContourLabels))
         {
             if (element.SiteContourLabels is not { } data
                 || element.Fields.GetValueOrDefault("m_id") != id

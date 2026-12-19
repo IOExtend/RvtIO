@@ -171,6 +171,19 @@ internal static partial class TfBlockDeserializer
         /// from, captured from the view's own block (the range is a nested object, not an element block).</summary>
         public double[]? PlanViewRangeOffsets { get; set; }
         public int[]? PlanViewRangeLevelIds { get; set; }
+
+        /// <summary>The record holds something of a view, an annotation, a part or a site element. The layouts of the scratch
+        /// store and of a browser worker's answer have no place for these; a member added to this class must be written
+        /// by both, or named here.</summary>
+        internal bool HasViewData => DetailBreak != null || SitePropertyCurve != null || SitePropertyArcCenter != null
+            || RoomColors != null || DimensionReferences != null || PartDividedElementIds != null || DimensionValues != null
+            || SpotPoint != null || SpotValues != null || DimensionLabels != null || DimensionWitnessGaps != null
+            || DimensionLine != null || DimensionAlternateFormat != null || PlanNoteText != null || PlanNoteUnderlined
+            || PlanNoteLeaders != null || ViewHiddenElements != null || ViewHiddenCategories != null || ViewDrawOrder != null
+            || ViewFilters != null || ParameterFilter != null || ViewDesignOptions != null || ModelClipBox != null
+            || ModelClipBoxEnabled != null || SunStudyOutline != null || SiteContours != null || SiteContourLabels != null
+            || PlanViewRangeOffsets != null || PlanViewRangeLevelIds != null;
+
         public int Count => Doubles.Count + Ints.Count + Strings.Count + ElementIds.Count
             + Fields.Count + (_doubleFields?.Count ?? 0) + (_stringFields?.Count ?? 0) + (SitePropertyCurve == null ? 0 : 1);
 
@@ -240,6 +253,17 @@ internal static partial class TfBlockDeserializer
             if (referenceIndex < 0 || !root.Fields.TryGetValue("m_id", out int rootOwner)
                 || rootOwner <= 0 || owner != (uint)rootOwner)
                 return null;
+            return ReadCurtainReference(cursor, queue, referenceIndex, rootOwner);
+        }
+        catch (DecodeFail) { return null; }
+    }
+
+    private static CurtainFamilyHost? ReadCurtainReference(Cursor cursor, List<(ushort Cls, uint Id)> queue,
+        int referenceIndex, int rootOwner)
+    {
+        var data = cursor.D;
+        try
+        {
             for (int index = 0; index < referenceIndex; index++)
                 ReadDeferredObject(cursor, queue[index].Cls, queue);
 
@@ -690,7 +714,8 @@ internal static partial class TfBlockDeserializer
 
     // The contiguous ElementId and flag fields at the end of Element use fixed offsets.
     // Derive both offsets and names from the same schema and capture rules as ReadScalar.
-    private sealed record ElementScalarTail(int LeadingPointers, int Start, int End, int Bytes, (string Key, int Offset, bool Byte)[] Writes);
+    private sealed record ElementScalarTail(int LeadingPointers, int Start, int End, int Bytes, int OwnerOffset,
+        (string Key, int Offset, bool Byte)[] Writes, bool HasPointerPrefix);
     private static readonly Lazy<ElementScalarTail> ElementScalars = new(() =>
     {
         var fields = SerializationFields(37)!;
@@ -701,16 +726,21 @@ internal static partial class TfBlockDeserializer
         while (start > 0 && fields[start - 1] is { Declaring: 37, Mods: 0, Cnt: null } field
             && (field.Type == 1 || field is { Type: 14, Ref: 20 })) start--;
         var writes = new List<(string, int, bool)>();
-        int offset = 0;
+        int offset = 0, ownerOffset = -1;
         for (int i = start; i < fields.Count; i++)
         {
             var field = fields[i];
             bool isByte = field.Type == 1;
+            if (!isByte && field.Name == "m_id") ownerOffset = offset;
             if (field.CaptureIntegerByName) writes.Add((field.Name, offset, isByte));
             if (field.ProductionCaptureKey is { } key) writes.Add((key, offset, isByte));
             offset += isByte ? 1 : sizeof(int);
         }
-        return new(pointers, start, fields.Count, offset, writes.ToArray());
+        bool pointerPrefix = start == pointers + 3 && pointers < 100_000
+            && fields[pointers] is { Declaring: 37, Name: "m_constrInfo", Type: 14, Mods: 81, Ref: null, Cnt: null }
+            && fields[pointers + 1] is { Declaring: 37, Name: "m_cellList", Type: 14, Mods: 1, Ref: null, Cnt: null }
+            && fields[pointers + 2] is { Declaring: 37, Name: "m_docAccess", Type: 14, Mods: 0, Ref: null, Cnt: null };
+        return new(pointers, start, fields.Count, offset, ownerOffset, writes.ToArray(), pointerPrefix);
     });
 
     private static void ReadParameterRoot(Cursor cursor, List<TfField> fields, List<(ushort, uint)> queue, NativeParams result)
@@ -1776,6 +1806,33 @@ internal static partial class TfBlockDeserializer
         return (fields, roles);
     });
 
+    // The identity check never visits deferred objects. Validate their tags as in ReadPtr
+    // without building a cursor and a queue. Leave inline GInfo and populated constraint
+    // arrays to the general reader, which also handles other schema layouts and diagnostics.
+    private static bool MatchesOwnElementPrefix(byte[] data, int pos, int end, ElementScalarTail tail, uint owner)
+    {
+        for (int i = 0; i <= tail.LeadingPointers; i++)
+        {
+            if (i == tail.LeadingPointers)
+            {
+                // Empty or absent constraints, followed by the cell list pointer.
+                if (end - pos < sizeof(uint) || BitConverter.ToUInt32(data, pos) is not (0 or uint.MaxValue))
+                    return false;
+                pos += sizeof(uint);
+            }
+            if (end - pos < sizeof(uint)) return false;
+            uint handle = BitConverter.ToUInt32(data, pos);
+            pos += sizeof(uint);
+            if (handle == 0) continue;
+            if (end - pos < sizeof(ushort)) return false;
+            ushort tag = BitConverter.ToUInt16(data, pos);
+            pos += sizeof(ushort);
+            if (tag == 4 || (tag != 0 && !HasClass(tag))) return false;
+        }
+        return end - pos >= sizeof(uint) + tail.Bytes && BitConverter.ToUInt32(data, pos) == 1
+            && BitConverter.ToInt32(data, pos + sizeof(uint) + tail.OwnerOffset) == owner;
+    }
+
     /// <summary>Own semantic Element class/identity prefix only, not a complete subtype or
     /// geometry graph. Header, size/footer, project document handle and named Element.m_id
     /// must agree. GElement frames cannot supply an Element's semantic class.</summary>
@@ -1794,13 +1851,29 @@ internal static partial class TfBlockDeserializer
         var own = OwnElementFields.Value;
         if (headerOwner == 0 && classId != 3065 || headerOwner > int.MaxValue || own == null)
             return false;
+        var tail = !CaptureAllFields && ElementScalars.Value is { OwnerOffset: >= 0 } layout ? layout : null;
+        if (tail is { HasPointerPrefix: true } && MatchesOwnElementPrefix(data, start + 14, (int)end - 4, tail, headerOwner))
+        {
+            ownerId = (int)headerOwner;
+            return true;
+        }
         var (fields, roles) = own.Value;
         var cursor = new Cursor { D = data, Pos = start + 14, End = (int)end - 4, RootClassId = classId };
         var queue = new List<(ushort, uint)>();
         int namedOwner = -1;
         try
         {
-            for (int i = 0; i < fields.Count; i++)
+            // Keep the variable-length prefix and document handle on the same cursor.
+            // Only the fixed-width fields at the end can be checked in one step.
+            int i = 0;
+            if (tail != null)
+                for (; i < tail.LeadingPointers; i++)
+                {
+                    ReadPtr(cursor, queue);
+                    if (queue.Count > 100_000) return false;
+                }
+            int limit = tail?.Start ?? fields.Count;
+            for (; i < limit; i++)
             {
                 if (roles[i] == OwnDocAccessField)
                 {
@@ -1810,6 +1883,11 @@ internal static partial class TfBlockDeserializer
                 else if (roles[i] == OwnIdField) namedOwner = ReadI32(cursor);
                 else ReadField(cursor, fields[i], queue, 0, null);
                 if (queue.Count > 100_000) return false;
+            }
+            if (tail != null)
+            {
+                if (tail.Bytes > cursor.End - cursor.Pos) return false;
+                namedOwner = BitConverter.ToInt32(data, cursor.Pos + tail.OwnerOffset);
             }
             if (namedOwner != headerOwner)
                 return false;
@@ -2868,15 +2946,17 @@ internal static partial class TfBlockDeserializer
         => ReadExactOwnElementRoot(data, start, size, classId) != null;
 
     private static NativeParams? ReadExactOwnElementRoot(
-        byte[] data, int start, uint size, ushort classId, bool includeDeferredFields = false)
+        byte[] data, int start, uint size, ushort classId, bool includeDeferredFields = false,
+        NativeParams? decodedBlock = null)
     {
         if (start < 0 || start > data.Length - 16 || size > int.MaxValue
             || (long)start + 16 + size > data.Length
             || BitConverter.ToUInt32(data, start + 8) != size
             || BitConverter.ToUInt16(data, start + 12) != classId)
             return null;
-        // Deferred merges keep the bare named fields of the root.
-        var root = ExtractParams(data, start, size, classId, rootOnly: !includeDeferredFields && !CaptureAllFields);
+        // ExtractParams returns a result only after the whole root and footer pass.
+        // Even a partial tail keeps the root's bare names (MergeKeyed, or the SWall finally).
+        var root = decodedBlock ?? ExtractParams(data, start, size, classId, rootOnly: !includeDeferredFields && !CaptureAllFields);
         return root != null && root.Fields.TryGetValue("m_id", out int owner)
             && owner > 0 && (uint)owner == BitConverter.ToUInt32(data, start) ? root : null;
     }
@@ -2897,14 +2977,16 @@ internal static partial class TfBlockDeserializer
 
     /// <summary>Own GetTypeId source for SWall/ArcWall, Floor, Ceiling, Roof and BuildingPad. Validate
     /// the complete root and exact ElementId field, not a reference-voting type guess.</summary>
-    internal static int? ExtractSystemOccurrenceTypeId(byte[] data, int start, uint size, ushort classId)
+    internal static int? ExtractSystemOccurrenceTypeId(byte[] data, int start, uint size, ushort classId,
+        NativeParams? decodedBlock = null)
     {
         var field = SystemOccurrenceTypeField(classId);
         if (field is not var (declaring, name)) return null;
         var fields = SerializationFields(classId);
         if (fields == null || !HasExactSchemaField(fields, declaring, name, 14, 0, 20)) return null;
         // RbsCurve.m_idType is captured under its declaring-class key, as a name shared with other classes would be ambiguous.
-        var root = ReadExactOwnElementRoot(data, start, size, classId, includeDeferredFields: declaring == 602);
+        var root = ReadExactOwnElementRoot(data, start, size, classId, includeDeferredFields: declaring == 602,
+            decodedBlock: decodedBlock);
         return root != null && root.Fields.TryGetValue(declaring == 602 ? "602:m_idType" : name, out int typeId)
             && typeId > 0 && typeId != BitConverter.ToInt32(data, start) ? typeId : null;
     }
@@ -2931,10 +3013,11 @@ internal static partial class TfBlockDeserializer
     /// own m_hasMonolithicSupport boolean, and StairsSupportType.m_topsideSurfaceType int.
     /// An undecodable discriminator rejects the root.</summary>
     internal static bool TryExtractSystemTypeRoot(
-        byte[] data, int start, uint size, ushort classId, out int? discriminator)
+        byte[] data, int start, uint size, ushort classId, out int? discriminator, NativeParams? decodedBlock = null)
     {
         discriminator = null;
-        if (!IsSubclassOf(classId, 106) || !HasExactOwnElementRoot(data, start, size, classId)) return false;
+        if (!IsSubclassOf(classId, 106)
+            || ReadExactOwnElementRoot(data, start, size, classId, decodedBlock: decodedBlock) == null) return false;
         if (classId is 110 or 114) return TryReadOwnDuctProfileClass(data, start, size, classId, out discriminator);
         (int Declaring, string Name, byte Type)? field = classId switch
         {
@@ -3570,6 +3653,7 @@ internal static partial class TfBlockDeserializer
         };
         var queue = new List<(ushort Cls, uint Id)>();
         bool sawGeomStepList = false;
+        int lastRequiredStep = -1;
         string context = "root";
         int diagnosticQueueIndex = -1;
 
@@ -3598,6 +3682,11 @@ internal static partial class TfBlockDeserializer
                 {
                     uint count = ReadU32(cur);
                     if (count > 100_000) throw Fail;
+                    if (!collectDiagnostic && !CaptureAllFields)
+                    {
+                        SkipParameterStoreRows(cur, parameterStore.Kind, count);
+                        continue;
+                    }
                     var recordFields = SerializationFields(parameterStore.RecordClass)
                         ?? throw Fail;
                     for (uint index = 0; index < count; index++)
@@ -3627,6 +3716,14 @@ internal static partial class TfBlockDeserializer
                         {
                             ReadTrackedPointerContainer(cur, queue,
                                 cur.CutOutGeomStepQueueIndices);
+                            // Every pointer adds a new FIFO entry. The ID-only reader can
+                            // finish before a trailing pair, but the step reader needs both.
+                            for (int i = queue.Count - 1; i >= phaseQueueStart; i--)
+                            {
+                                if (steps == null && !IsSubclassOf(queue[i].Cls, 1793)) continue;
+                                lastRequiredStep = i;
+                                break;
+                            }
                         }
                         else
                         {
@@ -3645,9 +3742,7 @@ internal static partial class TfBlockDeserializer
                     // without a WallCutoutGStepBase there is no inserted-element cutter,
                     // so falling back to the host's broad dependency list would invent
                     // void relationships for unrelated references.
-                    if (cur.CutOutGeomStepQueueIndices.Count == 0
-                        || steps == null && !cur.CutOutGeomStepQueueIndices.Any(index =>
-                            IsSubclassOf(queue[index].Cls, 1793)))
+                    if (lastRequiredStep < 0)
                     {
                         if (collectDiagnostic)
                             diagnostic = string.Join(" | ", cur.CutTopologyTrace ?? []);
@@ -3699,6 +3794,8 @@ internal static partial class TfBlockDeserializer
                     + $"{cur.CutOutGeomStepQueueIndices.Count};cutters="
                     + cur.GeomStepCuttingElementIds.Count);
 
+                // The owner and cutter maps are populated at the current queue index only.
+                if (queueIndex != lastRequiredStep) continue;
                 if (steps != null)
                 {
                     // Step mode: every tracked step is decoded, then the steps are listed.
@@ -7170,29 +7267,12 @@ internal static partial class TfBlockDeserializer
             foreach (var g in cur.Curves!)
             {
                 if (g.Kind != pref) continue;
-                double sweep = Math.Abs(g.Ep1 - g.Ep0);
-                if (g.Kind == 0x7B6) // GArc: params are angles
+                length = g.Kind switch
                 {
-                    if (sweep < 1e-12) sweep = 2 * Math.PI;
-                    length = sweep * g.R;
-                }
-                else if (g.Kind == 0x6C8) // GLine: params are distances
-                    length = sweep;
-                else // GEllipse: numeric arc length
-                {
-                    double a = g.XL, b = g.YL, ep0 = g.Ep0, ep1 = g.Ep1;
-                    if (sweep < 1e-12) { ep0 = 0; ep1 = 2 * Math.PI; }
-                    const int N = 512;
-                    double prevx = 0, prevy = 0, L = 0;
-                    for (int k = 0; k < N; k++)
-                    {
-                        double t = ep0 + (ep1 - ep0) * k / (N - 1);
-                        double x = a * Math.Cos(t), y = b * Math.Sin(t);
-                        if (k > 0) L += Math.Sqrt((x - prevx) * (x - prevx) + (y - prevy) * (y - prevy));
-                        prevx = x; prevy = y;
-                    }
-                    length = L;
-                }
+                    0x7B6 => MeasureCurveArc(g.Ep0, g.Ep1, g.R),
+                    0x7DA => MeasureCurveEllipse(g.Ep0, g.Ep1, g.XL, g.YL),
+                    _ => Math.Abs(g.Ep1 - g.Ep0), // GLine: parameters are distances.
+                };
                 break;
             }
             if (length != null) break;
@@ -7202,6 +7282,29 @@ internal static partial class TfBlockDeserializer
         if (gs < 0 && length == null) return null;
         // A circle can be accompanied by a straight helper curve.
         return (gs, length ?? 0, cur.Pos == cur.End && cur.Curves!.Count(g => g.Kind != 0x6C8) == 1 ? circle : null, arc);
+    }
+
+    internal static double MeasureCurveArc(double start, double end, double radius)
+    {
+        double sweep = Math.Abs(end - start);
+        return (sweep < 1e-12 ? 2 * Math.PI : sweep) * radius;
+    }
+
+    internal static double MeasureCurveEllipse(double start, double end, double xRadius, double yRadius)
+    {
+        if (Math.Abs(end - start) < 1e-12) { start = 0; end = 2 * Math.PI; }
+        const int sampleCount = 512;
+        double previousX = 0, previousY = 0, length = 0;
+        for (int sample = 0; sample < sampleCount; sample++)
+        {
+            double t = start + (end - start) * sample / (sampleCount - 1);
+            double x = xRadius * Math.Cos(t), y = yRadius * Math.Sin(t);
+            double dx = x - previousX, dy = y - previousY;
+            if (sample != 0) length += Math.Sqrt(dx * dx + dy * dy);
+            previousX = x;
+            previousY = y;
+        }
+        return length;
     }
 
     private static Model.LocationCurve? CreateCurveElementArc(double[] center, double[] x, double[] y, double radius, double start, double end)

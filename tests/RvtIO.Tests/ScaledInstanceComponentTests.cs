@@ -57,6 +57,33 @@ public class ScaledInstanceComponentTests
         Assert.Equal(expected, GRepParserV2.IsHiddenInstanceVariant(flags));
     }
 
+    [Fact]
+    public void ScratchGRep_ReplaysTheWinningBlockWithItsMergedInstances()
+    {
+        const uint owner = 9516707;
+        var bytes = SymbolBlock();
+        uint size = BitConverter.ToUInt32(bytes, 8);
+        var backing = new PartitionChunks.Backing(new MemoryStream());
+        var scratch = new PartitionChunks(backing);
+        var stored = new PartitionChunks.Block(bytes, 0, bytes.Length, backing);
+        var state = new ParsingState { Chunks = scratch };
+        var job = new BlockParser.PendingGRep([], owner, 0, size, IsFamilyCut: false) { Stored = stored };
+        var decoded = Assert.IsType<GRepData>(GRepParserV2.Parse(bytes, 0, size));
+        BlockParser.ApplyPendingGRep(state, job, decoded);
+        BlockParser.ApplyPendingGRep(state, job, new GRepData
+        {
+            Instances = [new GRepInstance { SymbolElemId = 42 }],
+        });
+
+        var restored = state.GrepBlocks[owner];
+        Assert.NotSame(decoded, restored);
+        Assert.Equal(decoded.BoundingBox, restored.BoundingBox);
+        Assert.Equal(9988502, restored.SymbolElemId);
+        Assert.Equal(decoded.InstanceTransform, restored.InstanceTransform);
+        Assert.Equal(new uint[] { 9988502, 42 }, state.GrepBlocks.ReferencedSymbols());
+        Assert.Equal(new[] { 9988502, 42 }, restored.Instances.Select(instance => instance.SymbolElemId));
+    }
+
     [Theory]
     [InlineData(new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, true)]
     [InlineData(new double[] { 0, -1, 0, 1, 0, 0, 0, 0, 1 }, true)]
@@ -235,6 +262,38 @@ public class ScaledInstanceComponentTests
 
         Assert.NotNull(placed);
         Assert.Equal(30, placed.Faces.Count);
+    }
+
+    [Fact]
+    public void ScratchRejectionSkipsOnlyTheFailedBlockAndPreservesOtherCandidatesOfTheOwner()
+    {
+        using var stream = new MemoryStream();
+        var backing = new PartitionChunks.Backing(stream);
+        var chunks = new PartitionChunks(backing);
+        var valid = SymbolBlock();
+        uint size = BitConverter.ToUInt32(valid, 8);
+        chunks.Add(new byte[16]);
+        chunks.Add(valid);
+        var first = chunks.StoredBlock(0, 0, 16)!.Value;
+        var next = chunks.StoredBlock(1, 0, checked((int)size + 16))!.Value;
+        var rejected = new BlockParser.RejectedStoredGReps();
+        var state = new ParsingState();
+        BlockParser.ApplyPendingGReps(state, [new([], 20, 0, 0, false) { Stored = first }], rejected: rejected);
+
+        var window = new PartitionChunks.WindowSource(chunks);
+        var retry = new PartitionChunks.Block(window, 0, 16);
+        Assert.True(rejected.Contains(retry, 0));
+        List<BlockParser.PendingGRep> jobs =
+        [
+            new([], 20, 0, 0, false) { Stored = retry },
+            new([], 20, 0, size, false) { Stored = next },
+        ];
+        var reports = new List<(int, int)>();
+        BlockParser.ApplyPendingGReps(state, jobs, progress: (done, total) => reports.Add((done, total)), rejected: rejected);
+        Assert.Equal((1, 1), reports[^1]);
+        Assert.Equal(2, jobs.Count);
+        Assert.False(rejected.Contains(next, size));
+        Assert.Single(state.GrepBlocks[20].Instances);
     }
 
     [Fact]

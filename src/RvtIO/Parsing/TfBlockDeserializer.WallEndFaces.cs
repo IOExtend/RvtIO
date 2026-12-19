@@ -30,6 +30,30 @@ internal static partial class TfBlockDeserializer
     /// 1e-10. Null when either side face or its vertices are not found, or the range is empty: the caller keeps the full line.</summary>
     internal static (double Lo, double Hi)? SelectOwnWallTrimmedRange(OwnGElementGeometryGraph graph,
         IReadOnlyList<WallHistoryEntry> table, GRepData body, CurveDriverData axis)
+        => SelectOwnWallSideTags(table) is { } tags ? SelectOwnWallSideRange(graph, tags, body, axis) : null;
+
+    internal static (int First, int Second)? SelectOwnWallSideTags(IReadOnlyList<WallHistoryEntry> table)
+    {
+        int first = SideTag(1), second = SideTag(2);
+        return first >= 0 && second >= 0 ? (first, second) : null;
+
+        int SideTag(int key)
+        {
+            int tag = -1;
+            bool found = false;
+            foreach (var entry in table)
+            {
+                if (entry.Keys is not [var side, -1, -1] || side != key) continue;
+                if (found) return -1;
+                tag = entry.Id;
+                found = true;
+            }
+            return tag;
+        }
+    }
+
+    internal static (double Lo, double Hi)? SelectOwnWallSideRange(OwnGElementGeometryGraph graph,
+        (int First, int Second) tags, GRepData body, CurveDriverData axis)
     {
         double[] origin = axis.OriginPoint, direction = axis.DirectionVector;
         double lengthSquared = direction.Sum(v => v * v);
@@ -37,8 +61,7 @@ internal static partial class TfBlockDeserializer
         double lo = 1e30, hi = 1e-30;
         for (int side = 0; side < 2; side++)
         {
-            var entries = table.Where(entry => entry.Keys.SequenceEqual(new[] { side + 1, -1, -1 })).ToArray();
-            if (entries is not [{ Id: >= 0 } entry] || SelectOwnWallFaceHandle(graph, entry.Id) is not uint handle) return null;
+            if (SelectOwnWallFaceHandle(graph, side == 0 ? tags.First : tags.Second) is not uint handle) return null;
             int points = 0;
             foreach (var face in body.Faces.Where(face => face.SourceFace == handle))
                 foreach (var p in (face.Vertices ?? []).Concat((face.InnerVertices ?? []).SelectMany(ring => ring)))

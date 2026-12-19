@@ -12,37 +12,50 @@ public partial class RvtFileReader
     internal static FastMap<uint, int> FamilyDocumentElementsOf(ParsingState state)
     {
         var family = new FastMap<uint, int>();
-        foreach (var (id, native) in state.NativeParams)
-            if (native.Fields.TryGetValue("m_famId", out int familyId) && familyId > 0 && state.ElemTable.ContainsKey(id)
-                && state.NativeParams.TryGetValue((uint)familyId, out var owner)
-                && owner.Fields.TryGetValue("1773:m_inPlace", out int inPlace) && inPlace == 0)
+        foreach (var (id, familyId) in state.NativeParams.FamilyMembers())
+            if (state.ElemTable.ContainsKey(id) && state.NativeParams.IsLoadedFamily((uint)familyId))
                 family.Add(id, familyId);
         return family;
     }
 
-    /// <summary>An id that is read whatever refers to it: an element of the table that is not content of a family document.</summary>
-    private static bool IsProjectElement(ParsingState state, uint id) =>
-        state.ElemTable.ContainsKey(id) && state.FamilyDocumentElements?.ContainsKey(id) != true;
+    // Project elements are already built. A family listing its own content is not a use
+    // of that content, but an independent reference to the same id must still count.
+    private static bool NeedsProjectReference(ParsingState state, uint id, uint source) =>
+        state.FamilyDocumentElements?.TryGetValue(id, out int family) == true
+            ? family != source
+            : !state.ElemTable.ContainsKey(id);
+
+    internal static void CollectParameterReferences(ParsingState state, Element element, HashSet<int> references)
+    {
+        // Filter before deduplication, while each parameter still has its owner. The
+        // dependency walk can then consume one set without reopening archived lists.
+        uint source = element.Id > 0 ? (uint)element.Id : 0;
+        foreach (var parameter in element.ReadParameters)
+            if (parameter.Value is int id && id > 0 && NeedsProjectReference(state, (uint)id, source))
+                references.Add(id);
+    }
 
     /// <summary>Builds, of the ids <paramref name="outsideTable"/> (the records outside the element table and the elements of
     /// family documents), the elements that the built elements refer to, wave by wave. Those of the table join
     /// <paramref name="elements"/>, the elements of the table, in id order; the others follow in id order. Returns the ids that
     /// were not built.</summary>
     internal static HashSet<uint> BuildReferredToOutsideTheTable(ParsingState state, List<Element> elements,
-        IReadOnlyList<uint> outsideTable, Func<IReadOnlyList<uint>, IEnumerable<Element>> build)
+        IReadOnlyList<uint> outsideTable, Func<IReadOnlyList<uint>, IEnumerable<Element>> build,
+        HashSet<int>? archivedParameterReferences = null)
     {
         var leftOut = outsideTable.ToHashSet();
         var reached = new HashSet<uint>();
         var built = new List<Element>();
         // A definition that exists as a geometry block alone is built after these: what its block places is needed as well.
         var wave = ReachOutsideTheElementTable(state, elements, reached,
-            state.GrepBlocks.Keys.Where(id => !state.ElemTable.ContainsKey(id) && !state.Records.ContainsKey(id)));
+            state.GrepBlocks.Keys.Where(id => !state.ElemTable.ContainsKey(id) && !state.Records.ContainsKey(id)),
+            archivedParameterReferences);
         // An element built here can refer to a record outside the table in its turn.
         while (wave.Where(leftOut.Contains).Order().ToList() is { Count: > 0 } ids)
         {
             int first = built.Count;
             built.AddRange(build(ids));
-            wave = ReachOutsideTheElementTable(state, built.Skip(first).ToList(), reached);
+            wave = ReachOutsideTheElementTable(state, built.Skip(first), reached, archivedParameterReferences: archivedParameterReferences);
         }
         // in the order they have without the option: the elements of the table by id, then the records outside it by id
         static int ById(Element left, Element right) => ((uint)left.Id).CompareTo((uint)right.Id);
@@ -99,14 +112,14 @@ public partial class RvtFileReader
         var pending = new Queue<uint>();
         foreach (uint id in leftOut)
             if (id == 0 || id > int.MaxValue || OfATable(id)
-                || state.NativeParams.TryGetValue(id, out var native)
-                    && (native.Fields.ContainsKey("1333:m_definingGroupInstId") || native.Fields.ContainsKey("2870:m_pParamDef.class")))
+                || state.NativeParams.IsProjectDefinition(id))
             {
                 stays.Add(id);
                 pending.Enqueue(id);
             }
         // An id of the two tables that got no element gets an empty one at the end, whether it is among the records left out
         // or not; for one that has an element this follows what the reach already built.
+        Action<long> stay = Stay;
         foreach (uint id in state.ElemTable.Keys) Follow(id);
         foreach (uint id in state.ElemWorksets.Keys) Follow(id);
         foreach (var element in elements)
@@ -121,17 +134,11 @@ public partial class RvtFileReader
         state.NativeParams.TrimExcess();
         return dropped.Count;
 
-        void Follow(uint owner)
-        {
-            if (!state.NativeParams.TryGetValue(owner, out var native)) return;
-            foreach (var (_, id) in native.ElementIds) Stay(id);
-            foreach (var (_, value) in native.Ints) Stay(value);
-            foreach (var (_, value) in native.Fields) Stay(value);
-        }
+        void Follow(uint owner) => state.NativeParams.VisitProjectReferences(owner, stay);
 
-        void Stay(int id)
+        void Stay(long id)
         {
-            if (id > 0 && leftOut.Contains((uint)id) && stays.Add((uint)id)) pending.Enqueue((uint)id);
+            if (id is > 0 and <= int.MaxValue && leftOut.Contains((uint)id) && stays.Add((uint)id)) pending.Enqueue((uint)id);
         }
     }
 
@@ -142,23 +149,34 @@ public partial class RvtFileReader
     /// materials its faces name. The reader state of <paramref name="blockOwners"/>, ids that are no elements yet, is followed
     /// the same way: it holds everything an element is created with. Returns the ids this call added.</summary>
     internal static List<uint> ReachOutsideTheElementTable(ParsingState state, IEnumerable<Element> elements, HashSet<uint> reached,
-        IEnumerable<uint>? blockOwners = null)
+        IEnumerable<uint>? blockOwners = null, HashSet<int>? archivedParameterReferences = null)
     {
         var added = new List<uint>();
         var pending = new Queue<uint>();
         // the id whose references are followed
         uint source = 0;
+        Action<long> reachElement = Reach;
+        Action<uint> reachStyle = ReachStyle;
         foreach (var element in elements)
         {
             source = element.Id > 0 ? (uint)element.Id : 0;
             Reach(element.TypeId);
-            // The later passes look up the ids an element refers to, whatever the reference means.
-            if (element.References != null)
-                foreach (int reference in element.References) Reach(reference);
+            // The later passes look up the ids an element refers to, whatever the reference means. Read as stored: the editable
+            // list would replace the compact array, or the list kept in scratch, of every element for the rest of the read.
+            if (element.ReadReferences is { } references)
+                foreach (int reference in references) Reach(reference);
             // an integer parameter as well: a type id can be stored as a plain integer
-            foreach (var parameter in element.Parameters)
-                if (parameter.Value is int id) Reach(id);
+            if (archivedParameterReferences == null)
+                foreach (var parameter in element.ReadParameters)
+                    if (parameter.Value is int id) Reach(id);
             if (element.Id > 0) ReachFromState((uint)element.Id);
+        }
+        // The scene builder collects these ids before moving each parameter list to scratch.
+        if (archivedParameterReferences != null)
+        {
+            source = 0;
+            foreach (int id in archivedParameterReferences) Reach(id);
+            archivedParameterReferences.Clear();
         }
         foreach (uint owner in blockOwners ?? []) ReachFromState(owner);
         while (pending.Count > 0) ReachFromState(pending.Dequeue());
@@ -166,12 +184,16 @@ public partial class RvtFileReader
 
         void Reach(long id)
         {
-            if (id <= 0 || id > uint.MaxValue || IsProjectElement(state, (uint)id) || reached.Contains((uint)id)) return;
-            // A family lists the content of its document: that is what the family owns, not what the project uses.
-            if (state.FamilyDocumentElements?.TryGetValue((uint)id, out int family) == true && family == source) return;
-            reached.Add((uint)id);
+            if (id <= 0 || id > uint.MaxValue || !NeedsProjectReference(state, (uint)id, source) || !reached.Add((uint)id))
+                return;
             added.Add((uint)id);
             pending.Enqueue((uint)id);
+        }
+
+        void ReachStyle(uint styleId)
+        {
+            if (state.GraphicsStyles.TryGetValue(styleId, out var style) && style.MaterialId is > 0 and int material)
+                Reach(material);
         }
 
         void ReachFromState(uint owner)
@@ -180,11 +202,8 @@ public partial class RvtFileReader
             // The references of an element are those of its record, and the integer parameters it is created with are those of
             // its record, of its blocks and its base fields: followed here, they are known before the elements are built.
             if (state.Records.TryGetValue(owner, out var record))
-            {
-                foreach (uint reference in record.References) Reach(reference);
-                foreach (var entry in record.BipParams) Reach(entry.Value ?? 0);
-            }
-            if (state.ElemBipInts.TryGetValue(owner, out var integers))
+                record.VisitProjectReferences(reachElement);
+            if (state.TryReadBipInts(owner, out var integers))
                 foreach (int value in integers.Values) Reach(value);
             if (state.ElemBaseFields.TryGetValue(owner, out var fields))
             {
@@ -194,7 +213,9 @@ public partial class RvtFileReader
                 Reach(fields.DemolishedPhaseId);
                 Reach(fields.BaseDesignOptionId);
             }
-            if (state.GrepBlocks.TryGetValue(owner, out var block))
+            if (state.GrepBlocks.HasArchivedProjectReferences(owner))
+                state.GrepBlocks.VisitProjectReferences(owner, reachElement, reachStyle);
+            else if (state.GrepBlocks.TryGetValue(owner, out var block))
                 // The other detail levels of a block can place other symbols.
                 // shortcut: the quantity view of a block (GRepData.CoarseQuantities) is not followed, reading it would decode it
                 // for every block; follow it for doors and windows if a symbol turns up that only that view places.
@@ -220,13 +241,8 @@ public partial class RvtFileReader
             if (state.RoofOrRailingTypeIds.TryGetValue(owner, out var hostType)) Reach(hostType.TypeId ?? 0);
             if (state.HostCuttingElementIds.TryGetValue(owner, out var cutters))
                 foreach (uint cutter in cutters) Reach(cutter);
-            if (state.NativeParams.TryGetValue(owner, out var native))
-            {
-                foreach (var (_, id) in native.ElementIds) Reach(id);
-                foreach (var (_, value) in native.Ints) Reach(value);
-                // a field of the record that holds an id (type, master symbol, host, level, super instance) is an integer field
-                foreach (var (_, value) in native.Fields) Reach(value);
-            }
+            // A record can keep type, host, level and instance IDs in plain integer fields.
+            state.NativeParams.VisitProjectReferences(owner, reachElement);
             if (state.RebarBars.TryGetValue(owner, out var bars)) Reach(bars.BarTypeId);
         }
     }

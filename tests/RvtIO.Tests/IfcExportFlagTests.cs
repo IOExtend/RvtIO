@@ -1,6 +1,9 @@
 using System.Text.RegularExpressions;
+using RvtIO.BuiltIns;
 using RvtIO.Ifc;
+using RvtIO.Internal;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -56,6 +59,48 @@ public class IfcExportFlagTests
     {
         var (beams, _) = Export(Beam(5100, 5102, 0, instanceFlag), TypeElement(5102, typeFlag));
         Assert.Equal(exported ? 1 : 0, beams);
+    }
+
+    [Fact]
+    public void ArchivedProductParametersPreserveTheFirstRawValuesWithoutReadingScratch()
+    {
+        int phaseCreated = (int)BuiltInParameter.PHASE_CREATED;
+        var beam = Beam(5100, 5102, 0, null);
+        beam.SerializedCreatedPhaseId = 42;
+        beam.Parameters.AddRange([
+            new Parameter { Id = InstanceFlag, StorageType = StorageType.String, Value = "invalid" },
+            Flag(InstanceFlag, 1),
+            Flag(phaseCreated, 42),
+            Flag(phaseCreated, 43),
+        ]);
+        var type = TypeElement(5102, 2);
+        type.Parameters.Add(Flag(TypeFlag, 1));
+        using var scratch = new ReadCountingStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        archive.Archive(beam);
+        archive.Archive(type);
+
+        Assert.Null(beam.FirstProductParameterInteger(Element.ProductParameter.ExportToIfc));
+        Assert.Equal(2, type.FirstProductParameterInteger(Element.ProductParameter.ExportTypeToIfc));
+        Assert.True(ProductRules.HasProjectPhaseReference(beam));
+        Assert.Equal(0, scratch.Reads);
+        Assert.Equal(0, Export(beam, type).Beams);
+
+        beam.Parameters.First(parameter => parameter.Id == InstanceFlag).Value = 1;
+        Assert.Equal(1, beam.FirstProductParameterInteger(Element.ProductParameter.ExportToIfc));
+        archive.Archive(beam);
+        Assert.Equal(1, Export(beam, type).Beams);
+    }
+
+    private sealed class ReadCountingStream : MemoryStream
+    {
+        public int Reads { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            Reads++;
+            return base.Read(buffer);
+        }
     }
 
     private static Parameter Flag(int id, int value) => new() { Id = id, StorageType = StorageType.Integer, Value = value };

@@ -22,7 +22,7 @@ public static partial class ElevationPrinter
         {
             if (!ElementBuilder.IsRigidPlacement(transform)
                 || document.GetElement(instance.SymbolId)?.Geometry is not { } symbol) return;
-            (source, placement) = (symbol, transform);
+            (source, placement) = (symbol, transform.ToArray());
         }
 
         var cut = new HashSet<(double X, double Y, double Radius)>();

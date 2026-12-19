@@ -142,7 +142,7 @@ public sealed class PartitionCensusReuseTests : IDisposable
         var reader = new RvtFileReader(new RvtReaderOptions { ResolveCurrentCopies = resolve });
         var chunks = reader.DecompressPartitions(root, diag, out _, out var streams, out var framed, out bool stale, out var routes,
             collectFamilyStorage: familyStorage);
-        return new Decompressed(chunks, streams, framed, stale, routes.Current, routes.UnroutedTypePartitions, diag.ToString());
+        return new Decompressed(chunks.ToList(), streams, framed, stale, routes.Current, routes.UnroutedTypePartitions, diag.ToString());
     }
 
     /// <summary>What the reader gave before: a census walk of its own over the stored streams, then the chunks cut and pruned one
@@ -168,11 +168,12 @@ public sealed class PartitionCensusReuseTests : IDisposable
         var current = RecordRouting.Current(census, rows, table);
         var chunks = new List<byte[]>();
         var items = new List<List<PartitionFraming.ProjectItem>>();
+        var staleByPartition = RecordRouting.StaleByPartition(census, current);
         foreach (string name in names)
         {
             var cut = RvtFileReader.CutPartition(Raw(name), (census.Tags, census.IdWidth), new ChunkDecompressor(), out _, out failure, out var framed);
             Assert.Null(failure);
-            var stale = RecordRouting.Stale(census, current, int.Parse(name));
+            var stale = staleByPartition.GetValueOrDefault(int.Parse(name)) ?? [];
             RecordRouting.Drop(framed!.Items, stale);
             var pruned = RecordRouting.Prune(cut, census.SegmentLengths[int.Parse(name)], stale)!;
             chunks.AddRange(pruned);

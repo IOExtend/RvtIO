@@ -223,7 +223,7 @@ public partial class IfcExporter
         if (instance.NativeListFields is { } stored && stored.TryGetValue(AssociatedLevelField, out int associated)) levelId = associated;
         else
             foreach (int parameterId in new[] { -1001952, -1002062, -1114000, -1001350, -1001365, -1001383, -1002063 })
-                if (instance.Parameters.FirstOrDefault(parameter => parameter.Id == parameterId)?.Value is int parameterLevel
+                if (instance.ReadParameters.FirstOrDefault(parameter => parameter.Id == parameterId)?.Value is int parameterLevel
                     && levelElevations.ContainsKey(parameterLevel))
                 {
                     levelId = parameterLevel;

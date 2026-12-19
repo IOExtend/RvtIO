@@ -1,3 +1,6 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 using RvtIO.Internal;
 using RvtIO.Lookup;
@@ -6,12 +9,15 @@ namespace RvtIO.Parsing;
 
 internal static class RecordParser
 {
-    internal static bool ContainsAnchoredR22Record(byte[] chunk, IReadOnlySet<uint> knownIds)
+    // Search only when entering a chunk or after losing alignment. Keep offsets relative to
+    // the whole chunk: an isolated unknown record that ends at the boundary must start at zero.
+    internal static int FindAnchoredR22Record(ReadOnlySpan<byte> chunk, IReadOnlySet<uint> knownIds, int start = 0)
     {
+        if (start < 0) return -1;
         int limit = chunk.Length - 11;
-        for (int position = 0; position < limit; position++)
+        for (int position = start; position < limit; position++)
         {
-            int nextMagic = chunk.AsSpan(position + 8, limit - position).IndexOfAny((byte)0x3C, (byte)0xF8);
+            int nextMagic = chunk.Slice(position + 8, limit - position).IndexOfAny((byte)0x3C, (byte)0xF8);
             if (nextMagic < 0) break;
             position += nextMagic;
             if (!TryReadR22Header(chunk, position, out uint elementId, out int recordSize))
@@ -21,121 +27,147 @@ internal static class RecordParser
                 || (next == chunk.Length
                     ? position == 0
                     : TryReadR22Header(chunk, next, out _, out _)))
-                return true;
+                return position;
         }
-        return false;
+        return -1;
     }
 
-    internal static bool ContainsAnchoredR25Record(byte[] chunk, IReadOnlySet<uint> knownIds)
+    internal static int FindAnchoredR25Record(ReadOnlySpan<byte> chunk, IReadOnlySet<uint> knownIds, int start = 0)
     {
-        for (int position = 0; position + 20 <= chunk.Length; position++)
+        if (start < 0) return -1;
+        int position = start;
+        int limit = chunk.Length - 19;
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated)
         {
-            // The padding and the high bytes of the 19-bit body size precede the footer check.
-            if (LittleEndianBytes.U32(chunk, position + 4) != 0
-                || chunk[position + 15] != 0 || chunk[position + 14] > 7)
-                continue;
-            if (!TryReadR25Header(chunk, position, out uint elementId, out int recordSize))
-                continue;
-            int next = position + recordSize;
-            if (knownIds.Contains(elementId)
-                || (next == chunk.Length
-                    ? position == 0
-                    : TryReadR25Header(chunk, next, out _, out _)))
-                return true;
+            // Each vector covers nine complete [element ID:4][zero padding:4] prefixes.
+            const int startsPerVector = 9;
+            ref byte first = ref MemoryMarshal.GetReference(chunk);
+            for (; position <= limit - startsPerVector; position += startsPerVector)
+            {
+                var prefix = Vector128.LoadUnsafe(ref first, (nuint)position);
+                uint zeros = Vector128.Equals(prefix, Vector128<byte>.Zero).ExtractMostSignificantBits();
+                uint zeroWords = zeros & (zeros >> 1) & (zeros >> 2) & (zeros >> 3);
+                uint candidates = ~zeroWords & (zeroWords >> 4);
+                while (candidates != 0)
+                {
+                    int offset = position + BitOperations.TrailingZeroCount(candidates);
+                    candidates &= candidates - 1;
+                    if (chunk[offset + 15] == 0 && chunk[offset + 14] <= 7
+                        && IsAnchoredR25Record(chunk, offset, knownIds))
+                        return offset;
+                }
+            }
         }
-        return false;
+        for (; position < limit; position++)
+        {
+            if (BitConverter.ToUInt32(chunk[(position + 4)..]) == 0
+                && chunk[position + 15] == 0 && chunk[position + 14] <= 7
+                && IsAnchoredR25Record(chunk, position, knownIds))
+                return position;
+        }
+        return -1;
     }
 
-    public static void ParseChunk(byte[] chunk, ParsingState state)
+    private static bool IsAnchoredR25Record(ReadOnlySpan<byte> chunk, int position, IReadOnlySet<uint> knownIds)
     {
-        int pos = 0;
-        bool aligned = false;
-        while (pos + 12 <= chunk.Length)
+        if (!TryReadR25Header(chunk, position, out uint elementId, out int recordSize)) return false;
+        int next = position + recordSize;
+        return knownIds.Contains(elementId)
+            || (next == chunk.Length ? position == 0 : TryReadR25Header(chunk, next, out _, out _));
+    }
+
+    public static void ParseChunk(ReadOnlyMemory<byte> data, ParsingState state, PartitionChunks? source = null, int segment = 0,
+        ElementRecordFieldStore? fieldStore = null, int firstRecord = 0)
+    {
+        ReadOnlySpan<byte> chunk = data.Span;
+        int pos = FindAnchoredR22Record(chunk, state.AllKnownIds, firstRecord);
+        // Attach the buffer only on the first write so empty records need no archive entry.
+        var buffer = fieldStore != null && pos >= 0 ? new ElementRecord.ParsedFields() : null;
+        while (pos >= 0 && pos + 12 <= chunk.Length)
         {
             if (TryReadR22Header(chunk, pos, out uint elemId, out int recordSize))
             {
                 int next = pos + recordSize;
-                // When resynchronizing, a record is anchored either by an element id
-                // authenticated by ElemTable/a well-formed block, or by the next complete
-                // record at the exact byte following this one. Once aligned, records are
-                // consumed only at their declared boundaries, never by scanning bodies.
-                if (!aligned && !state.AllKnownIds.Contains(elemId)
-                    && !(next == chunk.Length ? pos == 0
-                        : TryReadR22Header(chunk, next, out _, out _)))
-                {
-                    pos++;
-                    continue;
-                }
-                uint bodySize = BitConverter.ToUInt32(chunk, pos + 4);
+                uint bodySize = BitConverter.ToUInt32(chunk[(pos + 4)..]);
                 if (!state.Records.ContainsKey(elemId))
                 {
-                    ushort subclass = BitConverter.ToUInt16(chunk, pos + 10);
+                    ushort subclass = BitConverter.ToUInt16(chunk[(pos + 10)..]);
                     int bodyStart = pos + 12;
-                    var body = chunk.AsMemory(bodyStart, (int)bodySize);
+                    var body = data.Slice(bodyStart, (int)bodySize);
                     var rec = new ElementRecord { ElemId = elemId, Body = body, Subclass = subclass };
-                    ExtractReferences(rec);
-                    ExtractBodyParams(rec);
+                    ExtractReferences(rec, buffer);
+                    ExtractBodyParams(rec, buffer);
                     BlockParser.ExtractBlockStrings(chunk, bodyStart, next, elemId, state.ElemStrings);
                     state.Records[elemId] = rec;
                     // Extract after storing record (needs references for SymbolId validation)
                     BlockParser.ExtractFamilyInstanceTransform(chunk, bodyStart, next, elemId, state.FamilyInstanceTransforms, state.Records);
+                    if (source?.StoredBlock(segment, pos + 12, body.Length) is { } stored)
+                        rec.RetainBodyInScratch(stored);
+                    if (fieldStore != null)
+                    {
+                        // Transform validation has consumed the references and the archive owns a copy.
+                        rec.ArchiveFields(fieldStore);
+                        buffer!.Clear();
+                    }
                 }
                 pos = next;
-                aligned = true;
                 continue;
             }
-            aligned = false;
-            pos++;
+            pos = FindAnchoredR22Record(chunk, state.AllKnownIds, pos + 1);
         }
     }
 
     /// <summary>Parse R25 records: [elemId:4][zero:4][hash:4][bodySize:4][body][bodySize:4]</summary>
-    public static void ParseChunkR25(byte[] chunk, ParsingState state)
+    public static void ParseChunkR25(ReadOnlyMemory<byte> data, ParsingState state, PartitionChunks? source = null, int segment = 0,
+        ElementRecordFieldStore? fieldStore = null, int firstRecord = 0)
     {
-        int pos = 0;
-        bool aligned = false;
-        while (pos + 20 <= chunk.Length)
+        ReadOnlySpan<byte> chunk = data.Span;
+        int pos = FindAnchoredR25Record(chunk, state.AllKnownIds, firstRecord);
+        while (pos >= 0 && pos + 20 <= chunk.Length)
         {
             if (TryReadR25Header(chunk, pos, out uint elemId, out int recordSize))
             {
                 int next = pos + recordSize;
-                if (!aligned && !state.AllKnownIds.Contains(elemId)
-                    && !(next == chunk.Length ? pos == 0
-                        : TryReadR25Header(chunk, next, out _, out _)))
-                {
-                    pos++;
-                    continue;
-                }
-                uint bodySize = BitConverter.ToUInt32(chunk, pos + 12);
+                uint bodySize = BitConverter.ToUInt32(chunk[(pos + 12)..]);
                 if (!state.Records.ContainsKey(elemId))
                 {
                     int bodyStart = pos + 16;
                     int bodyEnd = next - sizeof(uint);
-                    var body = chunk.AsMemory(bodyStart, (int)bodySize);
+                    var body = data.Slice(bodyStart, (int)bodySize);
                     var rec = new ElementRecord { ElemId = elemId, Body = body, Subclass = 0 };
-                    ExtractR25Body(rec);
+                    int elemBasePos = ExtractR25Header(rec);
 
                     BlockParser.ExtractBlockStrings(chunk, bodyStart, bodyEnd, elemId, state.ElemStrings);
+                    var stored = source?.StoredBlock(segment, bodyStart, body.Length);
+                    if (stored is { } block) rec.RetainBodyInScratch(block);
+                    // Wide scene elements use the schema walk. Only occasional lookups (e.g. family
+                    // captions) need the legacy references. This layout keeps its partition bodies.
+                    if (stored != null && fieldStore != null && !state.KeepExportProvenance
+                        && state.ReadSourceSceneGeometry && state.WideSchema != null && !state.R22View)
+                        rec.DeferR25References(fieldStore, elemBasePos);
+                    else if (ReadR25References(body.Span, elemId, elemBasePos) is { } references)
+                    {
+                        rec.EditFields().References = references;
+                        if (fieldStore != null) rec.ArchiveFields(fieldStore);
+                    }
                     state.Records[elemId] = rec;
                 }
                 pos = next;
-                aligned = true;
                 continue;
             }
-            aligned = false;
-            pos++;
+            pos = FindAnchoredR25Record(chunk, state.AllKnownIds, pos + 1);
         }
     }
 
-    private static bool TryReadR22Header(byte[] chunk, int position,
+    private static bool TryReadR22Header(ReadOnlySpan<byte> chunk, int position,
         out uint elementId, out int recordSize)
     {
         elementId = 0;
         recordSize = 0;
         if (position < 0 || position + 12 > chunk.Length) return false;
-        uint candidateId = LittleEndianBytes.U32(chunk, position);
-        uint bodySize = LittleEndianBytes.U32(chunk, position + 4);
-        ushort magic = LittleEndianBytes.U16(chunk, position + 8);
+        uint candidateId = BitConverter.ToUInt32(chunk[position..]);
+        uint bodySize = BitConverter.ToUInt32(chunk[(position + 4)..]);
+        ushort magic = BitConverter.ToUInt16(chunk[(position + 8)..]);
         if (!ElementIdEncoding.IsSupported(candidateId)
             || magic is not (0x053C or 0x04F8)
             || bodySize is 0 or >= 500_000
@@ -146,19 +178,19 @@ internal static class RecordParser
         return true;
     }
 
-    private static bool TryReadR25Header(byte[] chunk, int position,
+    private static bool TryReadR25Header(ReadOnlySpan<byte> chunk, int position,
         out uint elementId, out int recordSize)
     {
         elementId = 0;
         recordSize = 0;
         if (position < 0 || position + 20 > chunk.Length) return false;
-        uint candidateId = LittleEndianBytes.U32(chunk, position);
-        uint bodySize = LittleEndianBytes.U32(chunk, position + 12);
+        uint candidateId = BitConverter.ToUInt32(chunk[position..]);
+        uint bodySize = BitConverter.ToUInt32(chunk[(position + 12)..]);
         if (!ElementIdEncoding.IsSupported(candidateId)
-            || LittleEndianBytes.U32(chunk, position + 4) != 0
+            || BitConverter.ToUInt32(chunk[(position + 4)..]) != 0
             || bodySize is <= 2 or >= 500_000
             || position + 20L + bodySize > chunk.Length
-            || LittleEndianBytes.U32(chunk, position + 16 + (int)bodySize) != bodySize)
+            || BitConverter.ToUInt32(chunk[(position + 16 + (int)bodySize)..]) != bodySize)
             return false;
         elementId = candidateId;
         recordSize = 20 + (int)bodySize;
@@ -181,10 +213,10 @@ internal static class RecordParser
     /// Body format: series of [TfClassId:u16][version:u32][fields...] sections.
     /// 0x02EF = Element base class marker: [0x02EF][ver=1][selfId:4][0:4][FFFFFFFF FFFFFFFF FFFFFFFF]
     /// then [assocLevelId:4][0:4][famId:4][0:4] etc. (8-byte element refs)</summary>
-    private static void ExtractR25Body(ElementRecord rec)
+    private static int ExtractR25Header(ElementRecord rec)
     {
         var body = rec.Body.Span;
-        if (body.Length < 4) return;
+        if (body.Length < 4) return -1;
 
         ushort topClassId = BitConverter.ToUInt16(body.Slice(0));
         rec.Subclass = topClassId; // Store top-level Tf classId as subclass for classification
@@ -205,45 +237,6 @@ internal static class RecordParser
                     if (selfId == rec.ElemId || ElementIdEncoding.IsSupported(selfId))
                     { elemBasePos = i; break; }
                 }
-            }
-        }
-
-        if (elemBasePos >= 0)
-        {
-            // [0x02EF:2][ver:4][selfId:4][pad:4] = 14 bytes header
-            // Then: [FFFFFFFF:4][FFFFFFFF:4][FFFFFFFF:4] (3 null refs) = 12 bytes
-            // Then: element references as [id:4][pad:4] pairs
-            int off = elemBasePos + 14; // past marker + ver + selfId + pad
-
-            if (off + 12 <= body.Length)
-            {
-                off += 12;
-
-                // Next fields are 8-byte element references
-                // [assocLevelId:4][0:4] [famId:4][0:4] ...
-                for (int r = 0; r < 8 && off + 8 <= body.Length; r++)
-                {
-                    uint refId = BitConverter.ToUInt32(body.Slice(off));
-                    uint pad = BitConverter.ToUInt32(body.Slice(off + 4));
-                    if (ElementIdEncoding.IsSupported(refId) && refId != 0xFFFFFFFF && pad == 0 && refId != rec.ElemId)
-                    {
-                        if (!rec.References.Contains(refId))
-                            rec.References.Add(refId);
-                    }
-                    off += 8;
-                }
-            }
-        }
-
-        // R25 uses [elemId:u32][zero:u32], with FFFFFFFF FFFFFFFF for null
-        for (int i = 0; i + 8 <= body.Length; i += 2)
-        {
-            uint refId = BitConverter.ToUInt32(body.Slice(i));
-            uint pad = BitConverter.ToUInt32(body.Slice(i + 4));
-            if (ElementIdEncoding.IsSupported(refId) && pad == 0 && refId != rec.ElemId && refId != 0xFFFFFFFF)
-            {
-                if (!rec.References.Contains(refId))
-                    rec.References.Add(refId);
             }
         }
 
@@ -276,9 +269,34 @@ internal static class RecordParser
         // A record body has no anonymous bounding-box field that can be identified by
         // scanning for six doubles. Geometry bounds are decoded from the named
         // GRep.m_bBox / GRep.m_tightbBox schema fields instead.
+        return elemBasePos;
     }
 
-    public static void ExtractReferences(ElementRecord rec)
+    internal static List<uint>? ReadR25References(ReadOnlySpan<byte> body, uint elemId, int elemBasePos)
+    {
+        List<uint>? references = null;
+        // The eight leading references after the element header and three null IDs take
+        // precedence over earlier matches in the full, two-byte-aligned scan.
+        if (elemBasePos >= 0)
+        {
+            int start = elemBasePos + 14 + 12;
+            for (int i = start; i < start + 8 * 8 && i + 8 <= body.Length; i += 8)
+                AddReference(body[i..], elemId, ref references);
+        }
+        for (int i = 0; i + 8 <= body.Length; i += 2)
+            AddReference(body[i..], elemId, ref references);
+        return references;
+
+        static void AddReference(ReadOnlySpan<byte> pair, uint owner, ref List<uint>? result)
+        {
+            uint id = BitConverter.ToUInt32(pair);
+            if (!ElementIdEncoding.IsSupported(id) || id == owner || BitConverter.ToUInt32(pair[4..]) != 0) return;
+            result ??= [];
+            if (!result.Contains(id)) result.Add(id);
+        }
+    }
+
+    public static void ExtractReferences(ElementRecord rec, ElementRecord.ParsedFields? buffer = null)
     {
         var body = rec.Body.Span;
         int markerPos = -1;
@@ -319,7 +337,7 @@ internal static class RecordParser
             for (int i = 0; i < count; i++)
             {
                 uint refId = BitConverter.ToUInt32(body.Slice(refStart + i * 4));
-                if (refId > 0 && refId < 0xFFFFFF00) rec.References.Add(refId);
+                if (refId > 0 && refId < 0xFFFFFF00) rec.EditFields(buffer).References.Add(refId);
             }
             refStart += count * 4;
             if (refStart + 4 > body.Length) break;
@@ -352,7 +370,7 @@ internal static class RecordParser
         return -1;
     }
 
-    public static void ExtractBodyParams(ElementRecord rec)
+    public static void ExtractBodyParams(ElementRecord rec, ElementRecord.ParsedFields? buffer = null)
     {
         var body = rec.Body.Span;
         if (body.Length < 4) return;
@@ -379,11 +397,14 @@ internal static class RecordParser
                 break;
             }
 
+            var fields = rec.EditFields(buffer);
+            fields.EntryValues.Add(rawValue);
+
             if (paramKey == -1)
             {
                 if (rawValue != -1 && (fieldType == 3 || fieldType == 4))
                 {
-                    rec.BipParams.Add(new BipEntry(0, null, fieldType, rawValue));
+                    fields.BipParams.Add(new BipEntry(0, null, fieldType, rawValue));
                 }
                 continue;
             }
@@ -400,8 +421,8 @@ internal static class RecordParser
             int? intVal = rawValue;
             // ft=205 entries mark user params as writable (non-readonly)
             if (fieldType == 205 && paramKey > 0)
-                (rec.WritableParamIds ??= new()).Add(paramKey);
-            rec.BipParams.Add(new BipEntry(paramKey, bipName, fieldType, intVal));
+                fields.WritableParamIds.Add(paramKey);
+            fields.BipParams.Add(new BipEntry(paramKey, bipName, fieldType, intVal));
         }
 
         // Do not infer geometry from bytes following class id 0x0548
