@@ -193,6 +193,8 @@ internal static class FamilyModelBuilder
         private readonly HashSet<long> _faceMaterials = [];
         // Lines of the profiles that run along no axis: their ends are places the joins of the profile fix.
         private HashSet<int> _slanted = [];
+        // The lines of those that are reference lines in a sketch no form uses (FindLeaningReferenceLines).
+        private readonly HashSet<int> _leaning = [];
         private readonly List<Node> _nodes = [];
         private readonly Dictionary<object, int> _keys = [];
         private readonly List<Equation> _equations = [];
@@ -225,6 +227,8 @@ internal static class FamilyModelBuilder
         // The slanted lines that hold a slope, and those a dimension along no axis measures as a whole (with that dimension): such a
         // line is a place along the dimension only where it keeps its slope across it.
         private readonly HashSet<int> _heldSlopes = [];
+        // Lines whose slope no type may yield: strong, or weak but checked where the type is solved.
+        private readonly HashSet<int> _firmSlopes = [];
         private readonly List<(int Dimension, int Line)> _measuredAcross = [];
         private readonly HashSet<int> _turnArcs = [];
         // The loose elements the left-out dimensions place on a plane, and the plane each is placed on.
@@ -279,10 +283,11 @@ internal static class FamilyModelBuilder
             FindFreeEnds();
             FindLooseAngles();
             HoldAngles();
-            var dimensions = records.Dimensions
+            var read = records.Dimensions
                 .Where(dimension => !dimension.References.Any(reference => _apartLines.Contains(reference.ElementId))
-                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension))
-                .Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
+                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension)).ToList();
+            FindLeaningReferenceLines(read);
+            var dimensions = read.Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
             Join();
             _onPlanes = dimensions.Where(d => d.Record is { IsAlignment: true, SegmentFlags: [FamilyRules.LockedSegmentFlag] }
                     && d.Record.References.Any(reference => _planes.ContainsKey(reference.ElementId)))
@@ -307,7 +312,7 @@ internal static class FamilyModelBuilder
                 .SelectMany(e => e.Loops.SelectMany(loop => loop).Select(key => e.ProfileCurves[key].LineId))
                 .Concat(_revolutions.Values.SelectMany(r => r.Loops.SelectMany(loop => loop.Select(c => c.LineId)).Append(r.AxisLineId)))
                 .Concat(_sweeps.Values.SelectMany(s => s.Loops.SelectMany(loop => loop).Concat(s.Path).Select(c => c.LineId)))
-                .Concat(referencedLines).Concat(_circles).Concat(_heldArcs).ToHashSet();
+                .Concat(referencedLines).Concat(_leaning).Concat(_circles).Concat(_heldArcs).ToHashSet();
             CheckConstraints(modelLines);
             CheckAssociations(modelLines);
             CheckReferrers(modelLines);
@@ -1340,7 +1345,7 @@ internal static class FamilyModelBuilder
                 return Add(Enumerable.Range(0, 3).Sum(axis => direction[axis] * point[axis]), anchored: true);
             }
             if (!_lines.TryGetValue(reference.ElementId, out var line) || reference is not { GeometryTag: 0, SubTag: -1 or 0 or 1 }
-                || !line.IsStraight || SketchNormal(line.SketchId) is not { } sketchNormal || AxisOf(sketchNormal) is not int normal
+                || !line.IsStraight || LineSketchNormal(line.SketchId) is not { } sketchNormal || AxisOf(sketchNormal) is not int normal
                 || Math.Abs(direction[normal]) > Tolerance || Math.Abs(line.End[normal] - line.Start[normal]) > Tolerance)
                 throw Unsupported(what);
             int u = (normal + 1) % 3, v = (normal + 2) % 3;
@@ -2139,11 +2144,14 @@ internal static class FamilyModelBuilder
         private void RelateSlopes()
         {
             var slanted = _extrusions.Values.SelectMany(Curves).Concat(_revolutions.Values.SelectMany(Curves))
-                .Where(line => _slanted.Contains(line.Id)).Select(line => line.Id).ToHashSet();
+                .Where(line => _slanted.Contains(line.Id)).Select(line => line.Id).Concat(_leaning).ToHashSet();
             var slopes = new Dictionary<int, Equation>();
             // The direction each line with a slope keeps, a unit vector in the plane of its sketch, the way the line is drawn.
             var directions = new Dictionary<int, double[]>();
-            foreach (var angle in Angles.Where(angle => angle.ParameterId == -1 && !angle.Driven && IsReadAngle(angle)))
+            // A leaning reference line may keep its slope by a label too: the label must have the angle the file has in every type
+            // (HoldAngle), which is then the angle a line keeps that no type turns.
+            foreach (var angle in Angles.Where(angle => !angle.Driven && IsReadAngle(angle)
+                         && (angle.ParameterId == -1 || angle.References.Any(reference => _leaning.Contains(reference.ElementId)))))
             {
                 if (angle.References is not [var first, var second]) continue;
                 var (reference, other) = slanted.Contains(first.ElementId) ? (first, second) : (second, first);
@@ -2151,7 +2159,7 @@ internal static class FamilyModelBuilder
                     || !slanted.Contains(reference.ElementId))
                     continue;
                 var line = _lines[reference.ElementId];
-                if (SketchNormal(line.SketchId) is not { } sketchNormal || AxisOf(sketchNormal) is not int normal) continue;
+                if (LineSketchNormal(line.SketchId) is not { } sketchNormal || AxisOf(sketchNormal) is not int normal) continue;
                 int? across = _planes.TryGetValue(other.ElementId, out var plane) ? AxisOf(plane.Normal)
                     : _lines.TryGetValue(other.ElementId, out var straight) && Direction(straight) is int along && along != normal
                         ? 3 - normal - along : null;
@@ -2161,7 +2169,7 @@ internal static class FamilyModelBuilder
                 double measured = Math.Acos(Math.Min(1, Math.Abs(Math.Cos(angle.Value))));
                 if (!(Math.Abs(Math.Atan(Math.Abs(runV / runU)) - measured) <= Tolerance)) continue;
                 double slope = Math.Sign(runU) * Math.Sign(runV) * Math.Tan(measured);
-                bool weak = angle.SegmentFlags == FamilyRules.UnlockedSegmentFlag;
+                bool weak = angle.ParameterId == -1 && angle.SegmentFlags == FamilyRules.UnlockedSegmentFlag;
                 if (!slopes.TryGetValue(line.Id, out var held) || held.IsWeak && !weak)
                     slopes[line.Id] = new([(Slot(line, 1, v), 1), (Slot(line, 0, v), -1), (Slot(line, 1, u), -slope), (Slot(line, 0, u), slope)],
                         null, 1, 0, angle.Id, weak, IsSlope: true);
@@ -2171,7 +2179,7 @@ internal static class FamilyModelBuilder
                     (heading[u], heading[v]) = (1, slope);
                     directions.Add(line.Id, Oriented(heading, line));
                 }
-                _slopeAngles.Add(angle);
+                if (_slopeAngles.Add(angle)) HoldAngle(angle);
             }
             PropagateSlopes(slopes, directions);
             // A side a dimension measures to across its direction is measured as drawn: a weak slope that yields to the places of
@@ -2179,6 +2187,7 @@ internal static class FamilyModelBuilder
             foreach (int line in _measuredAcross.Select(measured => measured.Line).Where(slopes.ContainsKey))
                 slopes[line] = slopes[line] with { MustHold = true };
             _heldSlopes.UnionWith(slopes.Keys);
+            _firmSlopes.UnionWith(slopes.Where(slope => !slope.Value.IsWeak || slope.Value.MustHold).Select(slope => slope.Key));
             _equations.AddRange(slopes.Values);
         }
 
@@ -2211,7 +2220,7 @@ internal static class FamilyModelBuilder
                 {
                     var (first, second) = (angle.References[0], angle.References[1]);
                     var slant = _lines[_slanted.Contains(first.ElementId) ? first.ElementId : second.ElementId];
-                    if (SketchNormal(slant.SketchId) is not { } sketchNormal || AxisOf(sketchNormal) is not int normal) continue;
+                    if (LineSketchNormal(slant.SketchId) is not { } sketchNormal || AxisOf(sketchNormal) is not int normal) continue;
                     var (held, other) = (Heading(first, slant.SketchId, normal, directions), Heading(second, slant.SketchId, normal, directions));
                     if (held == null && other == null) continue;
                     if (held != null && other != null)
@@ -2307,6 +2316,14 @@ internal static class FamilyModelBuilder
                 }
                 if (_slanted.Contains(line.Id) || _slanted.Contains(other.Id))
                 {
+                    // An end of a leaning reference line that lies on a line along an axis has the coordinates of that line across it.
+                    if (_leaning.Contains(line.Id) && joint.End is 0 or 1 && joint.OtherEnd == -1 && !_slanted.Contains(other.Id)
+                        && Direction(other) is int onAxis)
+                    {
+                        for (int axis = 0; axis < 3; axis++)
+                            if (axis != onAxis) Merge(Slot(line, joint.End, axis), Slot(other, -1, axis), line.Id);
+                        continue;
+                    }
                     // The ends of a slanted line are the places its neighbours put them.
                     if (joint.End is not (0 or 1) || joint.OtherEnd is not (0 or 1)) throw Unsupported($"join of curve {line.Id}");
                     for (int axis = 0; axis < 3; axis++)
@@ -2522,6 +2539,32 @@ internal static class FamilyModelBuilder
         private bool OnFreeEnd(FamilyDimensionRecord dimension) =>
             dimension.References.Any(reference => _freeEnds.Contains((reference.ElementId, reference.SubTag)));
 
+        /// <summary>The sketch of a reference line that no form uses stands across an axis (a sketch plane the file keeps), and a
+        /// form's own sketch is read through <see cref="SketchNormal"/> alone.</summary>
+        private double[]? ReferenceSketchNormal(int sketch) =>
+            records.SketchPlanes.TryGetValue(sketch, out var plane) && !FormSketches().Contains(sketch) ? plane.Normal : null;
+
+        private double[]? LineSketchNormal(int sketch) => SketchNormal(sketch) ?? ReferenceSketchNormal(sketch);
+
+        /// <summary>Where a length along no axis measures a line of a sketch that no form uses and something moves, the lines that
+        /// lean in the sketches of that kind are places their neighbours put, as a leaning side of a profile is: the sketches are
+        /// solved with the rest (their lines keep the slopes the angles give them, their ends meet where the file joins them), so
+        /// that a type that they do not hold is refused. Such a length is what makes a family read them at all: a family without
+        /// one is read as it was, and so is every one of them that builds.</summary>
+        private void FindLeaningReferenceLines(List<FamilyDimensionRecord> read)
+        {
+            var forms = FormSketches();
+            bool Reads(int sketch) => sketch > 0 && !forms.Contains(sketch) && ReferenceSketchNormal(sketch) is { } normal && AxisOf(normal) != null;
+            if (!read.Any(dimension => !dimension.IsAlignment && AxisOf(dimension.Axis) == null && dimension.References.Any(reference =>
+                    _lines.TryGetValue(reference.ElementId, out var line) && !_apartLines.Contains(line.Id) && Reads(line.SketchId))))
+                return;
+            var freeLines = _freeEnds.Select(end => end.Line).ToHashSet();
+            foreach (var line in _lines.Values.Where(line => Reads(line.SketchId) && !_apartLines.Contains(line.Id)
+                         && !freeLines.Contains(line.Id) && !line.IsRevolutionAxis && line.Arc == null && line.Ellipse == null
+                         && Slants(line, AxisOf(ReferenceSketchNormal(line.SketchId)!)!.Value)))
+                if (_slanted.Add(line.Id)) _leaning.Add(line.Id);
+        }
+
         /// <summary>A label of an angle (a parameter) can only have the angle of the file in a type, any other value turns a
         /// line, which the model does not follow. The solver holds the label to the stored angle, and refuses the type that
         /// has another.</summary>
@@ -2556,7 +2599,7 @@ internal static class FamilyModelBuilder
             var sketches = profiles.Concat(modelLines.Select(id => _lines[id].SketchId)).ToHashSet();
             // The profiles of extrusions and sweeps that have a slanted line.
             var slanted = _extrusions.Values.SelectMany(Curves).Concat(_sweeps.Values.SelectMany(Curves))
-                .Where(line => _slanted.Contains(line.Id)).Select(line => line.SketchId).ToHashSet();
+                .Where(line => _slanted.Contains(line.Id)).Select(line => line.SketchId).Concat(_leaning.Select(id => _lines[id].SketchId)).ToHashSet();
             foreach (var group in records.Constraints.Where(c => sketches.Contains(c.SketchId))
                 .GroupBy(c => (c.SketchId, c.ClassName)))
             {
@@ -2750,11 +2793,12 @@ internal static class FamilyModelBuilder
                             // The side of a line records the ends that lie on it; each must be the join of that end.
                             || referrer.Field == "CDJoinInfo.EndInfo.m_elemId" && records.Joints.Any(j =>
                                 j.LineId == referrer.TargetId && j.OtherLineId == referrer.RecordId && j.OtherEnd == -1)
-                            // Two lines that keep one axis and meet at an end are collinear: aligning their sides moves nothing.
+                            // Two lines that keep one axis (or the one slope) and meet at an end are collinear: aligning their sides
+                            // moves nothing.
                             || referrer.Field == "CurveElemDriver.std::pair< ElementId, SideAlignment >.first"
                                 && records.Joints.Any(j => j.LineId == referrer.RecordId && j.OtherLineId == referrer.TargetId && j.OtherEnd >= 0)
-                                && _lines.TryGetValue(referrer.RecordId, out var side) && Direction(side) is int along
-                                && _lines.TryGetValue(referrer.TargetId, out var next) && Direction(next) == along,
+                                && _lines.TryGetValue(referrer.RecordId, out var side) && _lines.TryGetValue(referrer.TargetId, out var next)
+                                && KeepCollinear(side, next),
                         // A reference plane drawn in the sketch of a form that stands across the plane of the sketch stays where it is
                         // when that plane moves along its normal: the dimensions to it place it as any other. The frame of the sketch
                         // of the profile of a sweep also slides along the path, so a plane drawn there is not read.
@@ -2777,6 +2821,19 @@ internal static class FamilyModelBuilder
                     };
                 if (!known) throw Unrecognized($"{referrer.ClassName} {referrer.RecordId}");
             }
+        }
+
+        // Whether two lines stay on one line in every type: along the same axis, or leaning reference lines that keep slopes
+        // the file draws parallel.
+        private bool KeepCollinear(FamilySketchLine first, FamilySketchLine second)
+        {
+            if (Direction(first) is int along) return Direction(second) == along;
+            if (!_leaning.Contains(first.Id) || !_leaning.Contains(second.Id) || !_firmSlopes.Contains(first.Id) || !_firmSlopes.Contains(second.Id))
+                return false;
+            double[] a = [.. Enumerable.Range(0, 3).Select(axis => first.End[axis] - first.Start[axis])];
+            double[] b = [.. Enumerable.Range(0, 3).Select(axis => second.End[axis] - second.Start[axis])];
+            double[] cross = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            return Math.Sqrt(cross.Sum(c => c * c)) <= Tolerance * Math.Sqrt(a.Sum(c => c * c) * b.Sum(c => c * c));
         }
 
         // The normal of the plane of a sketch of a form that moves only along that normal: not the sketch of a sweep profile.
