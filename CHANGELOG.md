@@ -111,6 +111,9 @@ API between minor releases.
 - Read RVT files with much less managed memory in browser hosts: with partition scratch storage the read keeps the
   partitions, the parameter records and the geometry records out of the managed heap, and hands the decoding of parameter
   batches, geometry and element names to workers, validating every answer. What is read is unchanged.
+- The second read that measures the solids and the curve lengths for the compact JSON export uses the schema of the file,
+  not the Revit 2022 layout. A curve element that stores no length parameter now gets its length (`Dimensions.Length`)
+  from its curve record; the other quantities are the same on the files compared.
 - Downgrade workers can process records from the next partition block while the writer finishes the previous one.
   Block headers, records and end markers are still written in their original order.
 - A dimension or alignment to a reference plane of an instance of a loaded family that goes through the point the instance
