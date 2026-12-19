@@ -2,6 +2,8 @@
   <img src="docs/images/rvtio-banner.png" alt="RvtIO" width="640">
 </p>
 
+[![NuGet downloads for all RvtIO packages](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FIOExtend%2F.github%2Fnuget-stats%2Fdownloads.json&query=%24.totals.RvtIO&label=NuGet%20downloads&style=flat-square&color=F2A33A&logo=nuget)](https://github.com/IOExtend/.github/blob/nuget-stats/README.md#rvtio)
+
 RvtIO is a .NET library and command line tool that reads Autodesk Revit projects (`.rvt`) and families (`.rfa`) directly from disk, without Revit or the Revit API, and exports IFC and JSON.
 
 ## What it does
