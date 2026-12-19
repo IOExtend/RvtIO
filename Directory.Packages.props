@@ -18,7 +18,7 @@
 
   <ItemGroup>
     <!-- Used only by the optional RVT-to-NWC tool. -->
-    <PackageVersion Include="NwcIO" Version="[0.21.0]" />
+    <PackageVersion Include="NwcIO" Version="[0.22.0]" />
   </ItemGroup>
 
   <ItemGroup>
