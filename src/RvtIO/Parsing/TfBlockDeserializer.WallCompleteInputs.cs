@@ -9,7 +9,7 @@ internal static partial class TfBlockDeserializer
     internal sealed record OwnWallCompleteInputs(OwnWallSixPhaseGeometryHistories Histories,
         IReadOnlyList<WallCompleteInputObject> LaterObjects, byte[] FrameBytes, int End);
 
-    /// <summary>Shares one validated FIFO walk and retains the late fields used by the model reader.</summary>
+    /// <summary>Shares one validated FIFO walk and retains the face histories and late fields used by the model reader.</summary>
     internal sealed class WallCompleteInputRead(byte[] data, int start, uint size, ushort classId)
     {
         private bool _read;
@@ -39,7 +39,8 @@ internal static partial class TfBlockDeserializer
         byte[] data, int start, uint size, ushort classId, out string? failure, bool retainAll)
     {
         var histories = ExtractOwnWallGeometryHistoriesCore(data, start, size, classId, true,
-            out failure, out var tweaks, out var grids, out var cutouts, out var cursor, out var queue);
+            out failure, out var tweaks, out var grids, out var cutouts, out var cursor, out var queue,
+            retainAll ? WallHistoryTables.All : WallHistoryTables.Faces);
         if (histories is not { Complete: true } || failure != null) return null;
         failure = "complete-input-schema";
         if (!HasGElementGraphSchemas() || !HasCompleteWallInputSchemas()) return null;

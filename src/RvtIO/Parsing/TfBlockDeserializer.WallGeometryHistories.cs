@@ -26,11 +26,20 @@ internal static partial class TfBlockDeserializer
         => ExtractOwnWallGeometryHistoriesCore(data, start, size, classId, false,
             out failure, out _, out _, out _, out _, out _);
 
+    private enum WallHistoryTables { All, Faces, None }
+
+    private static readonly (string Name, int Keys)[] WallHistoryLayouts =
+    [
+        ("m_faceHistTable", 3), ("m_curveHistTableSet", 5),
+        ("m_edgeHistTable", 4), ("m_edgeHistTableReverse", 4)
+    ];
+
     private static OwnWallGeometryHistories? ExtractOwnWallGeometryHistoriesCore(
         byte[] data, int start, uint size, ushort classId, bool sixPhases, out string? failure,
         out List<WallTweakOwnTail> tweakTails, out List<WallGridOwnTail> gridTails,
         out List<WallCutoutSketchOwnTail> cutoutTails,
-        out Cursor? continuation, out List<(ushort Cls, uint Id)>? deferred)
+        out Cursor? continuation, out List<(ushort Cls, uint Id)>? deferred,
+        WallHistoryTables retain = WallHistoryTables.All)
     {
         continuation = null; deferred = null;
         tweakTails = new(); gridTails = new(); cutoutTails = new();
@@ -64,30 +73,37 @@ internal static partial class TfBlockDeserializer
                 failure = $"fifo:{index}:{cls}";
                 if (IsSubclassOf(cls, 96))
                 {
-                    var tables = new List<WallHistoryTable>();
-                    string[] names = ["m_faceHistTable", "m_curveHistTableSet",
-                        "m_edgeHistTable", "m_edgeHistTableReverse"];
-                    int[] keys = [3, 5, 4, 4];
-                    for (int table = 0; table < names.Length; table++)
+                    WallHistoryTable[] tables = retain switch
                     {
-                        failure = $"fifo:{index}:{cls}:{names[table]}";
+                        WallHistoryTables.None => [],
+                        WallHistoryTables.Faces => new WallHistoryTable[1],
+                        _ => new WallHistoryTable[WallHistoryLayouts.Length]
+                    };
+                    for (int table = 0; table < WallHistoryLayouts.Length; table++)
+                    {
+                        var (name, keys) = WallHistoryLayouts[table];
+                        failure = $"fifo:{index}:{cls}:{name}";
                         int tableStart = cursor.Pos;
                         uint count = ReadU32(cursor);
-                        var entries = new List<WallHistoryEntry>();
-                        if (count != uint.MaxValue)
+                        uint rows = count == uint.MaxValue ? 0 : count;
+                        int width = (keys + 1) * 4;
+                        if (rows > 100_000 || rows > (cursor.End - cursor.Pos) / width) throw Fail;
+                        // The schema fixes every row to an id and integer keys, with no deferred objects.
+                        if (table >= tables.Length)
                         {
-                            int width = (keys[table] + 1) * 4;
-                            if (count > 100_000 || count > (cursor.End - cursor.Pos) / width) throw Fail;
-                            for (uint row = 0; row < count; row++)
-                            {
-                                int entryStart = cursor.Pos;
-                                int id = ReadI32(cursor);
-                                var values = new int[keys[table]];
-                                for (int key = 0; key < values.Length; key++) values[key] = ReadI32(cursor);
-                                entries.Add(new(id, values, entryStart - start, cursor.Pos - start));
-                            }
+                            cursor.Pos += (int)rows * width;
+                            continue;
                         }
-                        tables.Add(new(names[table], count, tableStart - start, cursor.Pos - start, entries));
+                        WallHistoryEntry[] entries = rows == 0 ? [] : new WallHistoryEntry[(int)rows];
+                        for (int row = 0; row < entries.Length; row++)
+                        {
+                            int entryStart = cursor.Pos;
+                            int id = ReadI32(cursor);
+                            var values = new int[keys];
+                            for (int key = 0; key < values.Length; key++) values[key] = ReadI32(cursor);
+                            entries[row] = new(id, values, entryStart - start, cursor.Pos - start);
+                        }
+                        tables[table] = new(name, count, tableStart - start, cursor.Pos - start, entries);
                     }
                     failure = $"fifo:{index}:{cls}:GeomStep-base";
                     int generatorId = ReadI32(cursor), version = ReadI32(cursor), flags = ReadI32(cursor);
@@ -181,10 +197,9 @@ internal static partial class TfBlockDeserializer
     {
         var fields = SerializationFields(96);
         if (fields is not { Count: 8 }) return false;
-        string[] tables = ["m_faceHistTable", "m_curveHistTableSet", "m_edgeHistTable", "m_edgeHistTableReverse"];
-        for (int index = 0; index < tables.Length; index++)
+        for (int index = 0; index < WallHistoryLayouts.Length; index++)
             if (fields[index] is not { Declaring: 97, Type: 14, Mods: 80, Cnt: null }
-                || fields[index].Name != tables[index] || fields[index].Ref != (index == 3 ? 102 : null))
+                || fields[index].Name != WallHistoryLayouts[index].Name || fields[index].Ref != (index == 3 ? 102 : null))
                 return false;
         if (fields[4] is not { Declaring: 97, Name: "m_id", Type: 4, Mods: 0, Ref: null, Cnt: null }
             || fields[5] is not { Declaring: 96, Name: "m_version", Type: 4, Mods: 0, Ref: null, Cnt: null }

@@ -118,7 +118,7 @@ public class PlanWireTests
         view.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.VIEW_DETAIL_LEVEL, "Detail", StorageType.Integer,
             reason == "fine detail" ? 3 : 2));
         if (reason == "ceiling plan")
-            view.NativeListFields = new() { [TfClassNames.Key("DBViewPlan", "m_planViewType")] = 2 };
+            view.NativeListFields = new(new Dictionary<string, int> { [TfClassNames.Key("DBViewPlan", "m_planViewType")] = 2 });
         (double, double) offset = (reason == "huge offset" ? 1e307 : 0.002, 0.008);
         int connector = reason == "other connector" ? 1 - end : end;
         var wire = new Element

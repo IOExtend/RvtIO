@@ -1,5 +1,6 @@
 using RvtIO.Ifc;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -7,13 +8,20 @@ namespace RvtIO.Tests;
 
 public class IfcExporterCircularGeometryTests
 {
-    [Fact]
-    public void AnalyticCylinderProvenance_RecoversExactCircularExtrusion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnalyticCylinderProvenance_RecoversExactCircularExtrusion(bool archiveFaces)
     {
         GeometryData geometry = CircularPrism(includeAnalyticProvenance: true);
+        using var scratch = new MemoryStream();
+        if (archiveFaces)
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = geometry });
+        var sourceFaces = geometry.ReadFaces;
 
         Assert.True(IfcExporter.TryGetExactCircularExtrusion(
             geometry, out var extrusion));
+        Assert.Same(sourceFaces, geometry.ReadFaces);
         Assert.Equal(0.25, extrusion.RadiusFt, 10);
         Assert.Equal(4, extrusion.LengthFt, 10);
         Assert.Equal([0, -2, 0.5], extrusion.StartCentreFt);
@@ -21,13 +29,54 @@ public class IfcExporterCircularGeometryTests
         Assert.Equal([1, 0, 0], extrusion.ProfileX);
     }
 
-    [Fact]
-    public void RegularPolygonWithoutAnalyticProvenance_RemainsFaceted()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RegularPolygonWithoutAnalyticProvenance_RemainsFaceted(bool archiveFaces)
     {
         GeometryData geometry = CircularPrism(includeAnalyticProvenance: false);
 
+        using var scratch = new MemoryStream();
+        if (archiveFaces)
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = geometry });
+        var sourceFaces = geometry.ReadFaces;
+
         Assert.False(IfcExporter.TryGetExactCircularExtrusion(
             geometry, out _));
+        Assert.Same(sourceFaces, geometry.ReadFaces);
+    }
+
+    [Fact]
+    public void CircularExtrusionRequiresEveryFaceButAcceptsRepeatedUnorderedIndices()
+    {
+        var geometry = CircularPrism(includeAnalyticProvenance: true);
+        var solid = geometry.BrepSolids![0];
+        var count = geometry.Faces.Count;
+        solid.FaceIndices = FaceIndexList.Run(1, count);
+        Assert.False(IfcExporter.TryGetExactCircularExtrusion(geometry, out _));
+        solid.FaceIndices = FaceIndexList.Run(0, count);
+        Assert.True(IfcExporter.TryGetExactCircularExtrusion(geometry, out _));
+        solid.FaceIndices.Add(0);
+        Assert.True(IfcExporter.TryGetExactCircularExtrusion(geometry, out _));
+        solid.FaceIndices[1] = 0;
+        Assert.False(IfcExporter.TryGetExactCircularExtrusion(geometry, out _));
+        solid.FaceIndices[1] = 1;
+        solid.FaceIndices[count] = -1;
+        Assert.False(IfcExporter.TryGetExactCircularExtrusion(geometry, out _));
+        solid.FaceIndices[count] = count;
+        Assert.False(IfcExporter.TryGetExactCircularExtrusion(geometry, out _));
+    }
+
+    [Fact]
+    public void NonAnalyticArchiveCanBeRejectedWithoutReadingItsPages()
+    {
+        var geometry = CircularPrism(includeAnalyticProvenance: false);
+        using (var scratch = new MemoryStream())
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = geometry });
+
+        Assert.False(IfcExporter.TryGetExactCircularExtrusion(geometry, out _));
+        geometry.Faces = CircularPrism(includeAnalyticProvenance: true).Faces;
+        Assert.True(IfcExporter.TryGetExactCircularExtrusion(geometry, out _));
     }
 
     [Fact]
@@ -41,13 +90,21 @@ public class IfcExporterCircularGeometryTests
             geometry, out _));
     }
 
-    [Fact]
-    public void TriangulatedTwoSegmentCylinderWithProvenance_RecoversCircularExtrusion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TriangulatedTwoSegmentCylinderWithProvenance_RecoversCircularExtrusion(bool archiveFaces)
     {
         GeometryData geometry = TriangulatedTwoSegmentCylinder(includeAnalyticProvenance: true);
 
+        using var scratch = new MemoryStream();
+        if (archiveFaces)
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = geometry });
+        var sourceFaces = geometry.ReadFaces;
+
         Assert.True(IfcExporter.TryGetExactCircularExtrusion(
             geometry, out var extrusion));
+        Assert.Same(sourceFaces, geometry.ReadFaces);
         Assert.Equal(0.25, extrusion.RadiusFt, 10);
         Assert.Equal(4, extrusion.LengthFt, 10);
         Assert.Equal([0, -2, 0.5], extrusion.StartCentreFt);
@@ -64,15 +121,23 @@ public class IfcExporterCircularGeometryTests
             geometry, out _));
     }
 
-    [Fact]
-    public void TriangulatedCylinderWithMissingCapTriangle_RemainsFaceted()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TriangulatedCylinderWithMissingCapTriangle_RemainsFaceted(bool archiveFaces)
     {
         GeometryData geometry = TriangulatedTwoSegmentCylinder(includeAnalyticProvenance: true);
         geometry.Faces.RemoveAt(geometry.Faces.Count - 1);
         geometry.BrepSolids![0].FaceIndices.RemoveAt(geometry.BrepSolids[0].FaceIndices.Count - 1);
 
+        using var scratch = new MemoryStream();
+        if (archiveFaces)
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = geometry });
+        var sourceFaces = geometry.ReadFaces;
+
         Assert.False(IfcExporter.TryGetExactCircularExtrusion(
             geometry, out _));
+        Assert.Same(sourceFaces, geometry.ReadFaces);
     }
 
     [Fact]

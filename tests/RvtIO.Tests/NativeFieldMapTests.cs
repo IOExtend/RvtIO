@@ -7,6 +7,23 @@ namespace RvtIO.Tests;
 /// a shared layout and an array of values once it is stored, and the same answers in either form.</summary>
 public class NativeFieldMapTests
 {
+    [Fact]
+    public void LayoutLookupOnlyKeepsTheUsedPrefixOfTheReusableKeyBuffer()
+    {
+        var layouts = new NativeFieldLayouts();
+        var keys = Enumerable.Range(0, NativeFieldLayouts.MaxKeys).Select(index => "field" + index).ToArray();
+        Assert.Same(NativeFieldLayout.Empty, layouts.LayoutOf(keys, 0));
+        var full = layouts.LayoutOf(keys, keys.Length);
+        var partial = layouts.LayoutOf(keys, 2);
+        (keys[0], keys[1]) = (keys[1], keys[0]);
+        var reversed = layouts.LayoutOf(keys, 2);
+        Array.Clear(keys);
+        Assert.Equal(["field0", "field1"], partial.Keys);
+        Assert.Equal(["field1", "field0"], reversed.Keys);
+        Assert.Equal(NativeFieldLayouts.MaxKeys, full.Keys.Length);
+        Assert.Same(partial, layouts.LayoutOf(full.Keys, 2));
+        Assert.Equal(3, layouts.Count);
+    }
     /// <summary>Whatever is done to a map - keys set, added and removed, the map emptied, the map made compact at any moment -
     /// it answers as a dictionary that was given the same writes: the same keys in the same order with the same values. And it
     /// is compact exactly when it should be: from the moment it is made compact with no slot left free by a removal, until
@@ -236,6 +253,69 @@ public class NativeFieldMapTests
         Assert.Equal([new("m_id", 8), new("1794:m_symbolId", 10)], other.Fields.ToArray());
         Assert.Equal(2, layouts.Count);
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(64)]
+    [InlineData(NativeFieldLayouts.MaxKeys)]
+    public void LayoutProbesThroughCollisionsAndKeepsTheOriginalSlots(int count)
+    {
+        // Every key has the same length, first eight characters and last four characters.
+        var keys = Enumerable.Range(0, count).Select(i => $"prefix__{i:D3}tail").ToArray();
+        var layout = new NativeFieldLayouts().LayoutOf(keys, keys.Length);
+
+        for (int i = 0; i < keys.Length; i++)
+        {
+            Assert.True(layout.TryGetSlot(new string(keys[i].AsSpan()), out int slot));
+            Assert.Equal(i, slot);
+        }
+        Assert.False(layout.TryGetSlot("prefix__---tail", out _));
+    }
+
+    [Fact]
+    public void LayoutComparesShortAndOverlappingKeysOrdinally()
+    {
+        string[] keys = ["", "\0", "a", "A", "abcdefg", "abcdefgh", "abcdefghi", "abc\0efghi", "abcdefghijk"];
+        var layout = new NativeFieldLayouts().LayoutOf(keys, keys.Length);
+        for (int i = 0; i < keys.Length; i++)
+        {
+            Assert.True(layout.TryGetSlot(keys[i], out int slot));
+            Assert.Equal(i, slot);
+        }
+        Assert.False(layout.TryGetSlot("ABC", out _));
+    }
+
+    [Fact]
+    public void InvalidWorkerKeysDoNotPublishALayout()
+    {
+        var layouts = new NativeFieldLayouts();
+        string[] keys = ["prefix__0tail", "prefix__1tail", new string("prefix__1tail".AsSpan())];
+        Assert.Throws<ArgumentException>(() => layouts.LayoutOf(keys, keys.Length));
+        keys[2] = null!;
+        Assert.Throws<ArgumentNullException>("key", () => layouts.LayoutOf(keys, keys.Length));
+
+        Assert.Equal(0, layouts.Count);
+        Assert.Equal(keys.Take(2), layouts.LayoutOf(keys, 2).Keys);
+    }
+
+    [Fact]
+    public void NullKeysFailWithoutExpandingTheCompactMap()
+    {
+        var map = new NativeFieldMap<int> { ["field"] = 5 };
+        map.Compact(new NativeFieldLayouts());
+
+        Assert.Throws<ArgumentNullException>("key", () => map[null!]);
+        Assert.Throws<ArgumentNullException>("key", () => map[null!] = 1);
+        Assert.Throws<ArgumentNullException>("key", () => map.TryGetValue(null!, out _));
+        Assert.Throws<ArgumentNullException>("key", () => map.ContainsKey(null!));
+        Assert.Throws<ArgumentNullException>("key", () => map.Add(null!, 1));
+        Assert.Throws<ArgumentNullException>("key", () => map.Remove(null!));
+        Assert.True(map.IsCompact);
+        Assert.Equal(5, map["field"]);
+    }
+
     /// <summary>A layout finds the slot of each of its keys and of none other, also when its keys differ only in the middle,
     /// where the table does not hash them, when one key is empty, and when it holds as many keys as a layout can.</summary>
     [Theory]

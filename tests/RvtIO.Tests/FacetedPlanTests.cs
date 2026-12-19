@@ -1,4 +1,5 @@
 using System.Text;
+using RvtIO.Geometry;
 using RvtIO.Ifc;
 using RvtIO.Model;
 using Xunit;
@@ -14,7 +15,197 @@ public sealed class FacetedPlansCollection;
 [Collection("FacetedPlans")]
 public class FacetedPlanTests
 {
+    [Fact]
+    public void CollapseChecksConsecutiveEdgesFromAnAnchorEvenWhenItRepeats()
+    {
+        double[] anchor = [0, 0, 0], x = [1, 0, 0], y = [0, 1, 0];
+        Assert.True(FacetedShell.FaceCollapsesAtIfcPrecision([anchor, x, x, anchor, y]));
+        Assert.False(FacetedShell.FaceCollapsesAtIfcPrecision([anchor, x, y, anchor]));
+    }
+
+    [Fact]
+    public void CollapseHandlesWideLatticeSpansAndValidatesTheWholeRing()
+    {
+        double[] first = [-2e14, -2e14, 0], far = [2e14, 2e14, 0], middle = [0, 0, 0];
+        Assert.True(FacetedShell.FaceCollapsesAtIfcPrecision([first, far, middle]));
+        Assert.False(FacetedShell.FaceCollapsesAtIfcPrecision([first, far, [1, 0, 0]]));
+        Assert.False(FacetedShell.FaceCollapsesAtIfcPrecision([first, far, middle, [double.NaN, 0, 0]]));
+        Assert.Throws<OverflowException>(() =>
+            FacetedShell.FaceCollapsesAtIfcPrecision([first, far, [1, 0, 0], [double.MaxValue, 0, 0]]));
+    }
+
+    [Theory]
+    [InlineData(6L, -10L, 15L, 0)]
+    [InlineData(6L, -10L, 14L, 1)]
+    [InlineData(0L, 1L, 0L, 0)]
+    [InlineData(0L, 4L, 0L, 3)]
+    [InlineData(2_147_483_649L, 1L, 0L, int.MaxValue)]
+    public void CandidateSplitCountsInteriorLatticePoints(long x, long y, long z, int interior)
+    {
+        var forward = new FacetedShell.LatticeSegment((0, 0, 0), (x, y, z));
+        var reverse = new FacetedShell.LatticeSegment((x, y, z), (0, 0, 0));
+
+        Assert.Equal(interior, forward.InteriorLatticePointCount());
+        Assert.Equal(interior, reverse.InteriorLatticePointCount());
+        if (interior is > 0 and < int.MaxValue)
+        {
+            var step = forward.LatticeStep(interior + 1);
+            Assert.True(forward.OnSegment(step));
+            Assert.Equal((-step.X, -step.Y, -step.Z), reverse.LatticeStep(interior + 1));
+        }
+    }
+
     private static GeoFace Face(params double[][] corners) => new() { OuterVertices = [.. corners], PlaneSurface = true };
+
+    [Fact]
+    public void ExactFaceComponentsJoinAllEdgeOwnersInSourceIndexOrder()
+    {
+        double[] a = [0, 0, 0], b = [4, 0, 0], c = [4, 4, 0], d = [0, 4, 0], middle = [2, 0, 0];
+        GeoFace[] faces =
+        [
+            Face(a, b, [0, 0, 1]),
+            Face(a, middle, [0, -1, 0]), // Only part of the edge.
+            Face(c, d, [4, 4, 1]),
+            Face(d, c, [0, 4, 1]),
+            Face(c, d, c, [1, 4, 2]), // Repeated edge of the same face.
+            Face(a, b, c, d), // Joins the first face to the larger group.
+            Face(a, middle, b), // Not selected.
+        ];
+
+        var groups = IfcExporter.GetExactFaceComponents(faces, [5, 1, -1, 4, 0, 3, 2, 4, faces.Length]);
+
+        Assert.Collection(groups,
+            group => Assert.Equal([0, 2, 3, 4, 5], group),
+            group => Assert.Equal([1], group));
+    }
+
+    [Fact]
+    public void ExactFaceComponentsUseHoleEdgesAtIfcPrecisionOnlyWithAnOuterRing()
+    {
+        const double step = FacetedShell.IfcGeometryPrecisionMetres / 0.3048;
+        double[] a = [0, 0, 0], b = [1, 0, 0];
+        var plate = Face([-4, -4, 0], [4, -4, 0], [0, 4, 0]);
+        plate.InnerVertices = [[a, [0, 1, 0], b]];
+        var shortOuter = Face(a, b);
+        shortOuter.InnerVertices = plate.InnerVertices;
+        GeoFace[] faces =
+        [
+            plate,
+            Face([step * 0.25, 0, 0], b, [1, 0, 1]), // Matches the closing edge of the hole.
+            Face([step * 0.75, 0, 0], b, [1, 0, 2]),
+            shortOuter,
+        ];
+
+        var groups = IfcExporter.GetExactFaceComponents(faces, [0, 1, 2, 3]);
+
+        Assert.Collection(groups,
+            group => Assert.Equal([0, 1], group),
+            group => Assert.Equal([2], group),
+            group => Assert.Equal([3], group));
+    }
+
+    [Fact]
+    public void ExactFaceComponentsSkipShortAndCollapsedEdgesButStillValidateUsableEdges()
+    {
+        double[] a = [0, 0, 0], huge = [double.MaxValue, 0, 0];
+        GeoFace[] faces =
+        [
+            Face(a, a, [1, 0, 0]),
+            Face(a, a, [0, 1, 0]),
+            Face([], huge, []),
+            Face(a, huge, [0, 0, 1]),
+        ];
+
+        Assert.Empty(IfcExporter.GetExactFaceComponents(faces, [-1, faces.Length]));
+        Assert.Collection(IfcExporter.GetExactFaceComponents(faces, [0, 1, 2]),
+            group => Assert.Equal([0], group),
+            group => Assert.Equal([1], group),
+            group => Assert.Equal([2], group));
+        Assert.Throws<OverflowException>(() => IfcExporter.GetExactFaceComponents(faces, [3]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedEdgeSplitsKeepIncidenceOrderForBothDirections(bool descendingDominantAxis)
+    {
+        double[] EdgePoint(double step) => [step, descendingDominantAxis ? 12 - 3 * step : 0, 0];
+        var a = EdgePoint(0);
+        var m = EdgePoint(1);
+        var n = EdgePoint(3);
+        var b = EdgePoint(4);
+        var faces = new Dictionary<int, GeoFace>
+        {
+            [9] = Face(a, b, [0, 0, 1]),
+            [5] = Face(m, n, [0, 0, 2]),
+            [3] = Face(b, a, [0, 0, 3]),
+        };
+
+        Assert.False(FacetedShell.TryGetFacetedAtomicEdgeUses(faces, [9, 5, 3], out var edges));
+
+        var first = (FacetedShell.IfcPrecisionKeyFeet(a), FacetedShell.IfcPrecisionKeyFeet(m));
+        var middle = (FacetedShell.IfcPrecisionKeyFeet(m), FacetedShell.IfcPrecisionKeyFeet(n));
+        var end = (FacetedShell.IfcPrecisionKeyFeet(n), FacetedShell.IfcPrecisionKeyFeet(b));
+        Assert.Equal([first, middle, end], edges.Keys.Take(3));
+        Assert.Equal([(9, 1), (3, -1)], Incidences(edges[first]));
+        Assert.Equal([(9, 1), (5, 1), (3, -1)], Incidences(edges[middle]));
+        Assert.Equal([(9, 1), (3, -1)], Incidences(edges[end]));
+
+        static IEnumerable<(int FaceIndex, int Direction)> Incidences(FacetedShell.EdgeUses uses)
+        {
+            for (int i = 0; i < uses.Count; i++) yield return uses[i];
+        }
+    }
+
+    [Fact]
+    public void EdgeUsesKeepFullPrecisionKeysInHashCollisions()
+    {
+        const long wide = (1L << 32) + 1;
+        var first = Point(0, 0);
+        var second = Point(8, 0);
+        var wideFirst = Point(wide, 0);
+        var wideSecond = Point(wide + 8, 0);
+        var faces = new Dictionary<int, GeoFace>
+        {
+            [4] = Face(first, second, Point(0, 2)),
+            [6] = Face(wideFirst, wideSecond, Point(wide, 2)),
+        };
+
+        Assert.False(FacetedShell.TryGetFacetedAtomicEdgeUses(faces, [4, 6], out var edges));
+
+        Assert.Equal(6, edges.Count);
+        var nearEdge = (FacetedShell.IfcPrecisionKeyFeet(first), FacetedShell.IfcPrecisionKeyFeet(second));
+        var wideEdge = (FacetedShell.IfcPrecisionKeyFeet(wideFirst), FacetedShell.IfcPrecisionKeyFeet(wideSecond));
+        Assert.Equal((4, 1), edges[nearEdge].First);
+        Assert.Equal((6, 1), edges[wideEdge].First);
+        Assert.Equal(1, edges[nearEdge].Count);
+        Assert.Equal(1, edges[wideEdge].Count);
+
+        static double[] Point(long x, long y) =>
+            [x * FacetedShell.IfcGeometryPrecisionMetres / 0.3048, y * FacetedShell.IfcGeometryPrecisionMetres / 0.3048, 0];
+    }
+
+    [Fact]
+    public void ReusedEdgeTableContainsOnlyCurrentFaceIncidences()
+    {
+        var faces = new Dictionary<int, GeoFace>
+        {
+            [4] = Face([0, 0, 0], [1, 0, 0], [0, 1, 0]),
+            [6] = Face([0, 0, 0], [1, 0, 0], [0, 0, 1]),
+        };
+        Assert.False(FacetedShell.TryGetFacetedAtomicEdgeUses(faces, [4], out var edges));
+        var splitVertices = new HashSet<(long X, long Y, long Z)>();
+
+        Assert.False(FacetedShell.TryGetFacetedAtomicEdgeUses(faces, [6], edges, splitVertices));
+        Assert.Equal(3, edges.Count);
+        Assert.All(edges.Values, uses =>
+        {
+            Assert.Equal(1, uses.Count);
+            Assert.Equal(6, uses.First.FaceIndex);
+        });
+        Assert.False(FacetedShell.TryGetFacetedAtomicEdgeUses(faces, [6, 99], edges, splitVertices));
+        Assert.Empty(edges);
+    }
 
     private static List<GeoFace> Box(double x, double y, double z, double a, double b, double c)
     {
@@ -82,6 +273,50 @@ public class FacetedPlanTests
             sb.Append('\n');
         }
         return sb.ToString();
+    }
+
+    [Theory]
+    [InlineData(7, 7, 7, true)]
+    [InlineData(7, 9, 7, false)]
+    [InlineData(-7, -7, 7, false)]
+    [InlineData(0, 0, 7, false)]
+    [InlineData(0, 0, 0, true)]
+    [InlineData(int.MaxValue, int.MaxValue, int.MaxValue, false)]
+    public void WithoutSolidsOnlyFullNodeCoverageSkipsThePlan(int node, int lastNode, int written, bool skipped)
+    {
+        var faces = Box(0, 0, 0, 1, 1, 1);
+        foreach (var face in faces) face.GeometryNode = node;
+        faces[^1].GeometryNode = lastNode;
+        var full = IfcExporter.ComputeClosedComponentsFromFaces(faces, null, false, true);
+        Assert.Single(full);
+
+        var plan = IfcExporter.ComputeClosedComponentsFromFaces(faces, null, false, true, [written]);
+
+        if (skipped) Assert.Empty(plan);
+        else Assert.Equal(Fingerprint(full), Fingerprint(plan));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SkippingOneSolidKeepsTheSharedFaceInTheMixedSolid(bool closed)
+    {
+        var left = Box(0, 0, 0, 1, 1, 1);
+        var right = Box(1, 0, 0, 1, 1, 1);
+        // Both solids use the same face at x = 1, the last face of the left box.
+        right.RemoveAt(4);
+        foreach (var face in left.Concat(right)) face.GeometryNode = 7;
+        left[0].GeometryNode = -8;
+        right[^1].GeometryNode = 9;
+        var geometry = Solids(true, closed, left, right);
+        geometry.BrepSolids![1].FaceIndices.Add(left.Count - 1);
+        var full = IfcExporter.ComputeClosedComponents(geometry, false, true);
+        Assert.Equal(2, full.Count);
+
+        var plan = IfcExporter.ComputeClosedComponentsFromFaces(geometry.SnapshotFaces(), geometry.BrepSolids,
+            false, true, writtenNodes: [7], dropUntakenNodes: true);
+
+        Assert.Equal(Fingerprint([full[1]]), Fingerprint(plan));
     }
 
     [Theory]

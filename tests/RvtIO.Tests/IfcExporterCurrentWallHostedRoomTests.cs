@@ -65,10 +65,10 @@ public class IfcExporterCurrentWallHostedRoomTests
         var instance = Product(100, -2000151, "OST_GenericModel", Symbol);
         instance.SerializedOwnElementClassId = 1794;
         instance.NativeRecordClass = Tag("FamilyInstance");
-        instance.NativeListFields = new()
+        instance.NativeListFields = new(new Dictionary<string, int>
         {
             ["1794:m_masterSymbolId"] = Symbol, ["1794:m_workPlaneBased"] = workPlaneBased ? 1 : 0, ["37:m_assocLevelId"] = associatedLevel,
-        };
+        });
         instance.NativeRoomFields = new() { ["1794:m_flippedY"] = flippedY ? 1 : 0 };
         instance.SerializedCreatedPhaseId = RoomPhase;
         instance.SerializedRoomId = -1;
@@ -92,7 +92,7 @@ public class IfcExporterCurrentWallHostedRoomTests
             for (int i = 0; i < 3; i++) fields["3639:m_position@" + i] = calculationPoint[i];
         return new Element
         {
-            Id = Symbol, NativeRecordClass = Tag("FamilySymbol"), NativeListFields = new() { ["1829:m_familyId"] = Family },
+            Id = Symbol, NativeRecordClass = Tag("FamilySymbol"), NativeListFields = new(new Dictionary<string, int> { ["1829:m_familyId"] = Family }),
             NativeRoomFields = fields.Count == 0 ? null : fields,
             BoundingBox = box, BoundingBoxIsHeaderOutline = box != null,
         };
@@ -103,10 +103,10 @@ public class IfcExporterCurrentWallHostedRoomTests
     private static Element FamilyElement(int hostType, int category = -2000151, bool calculationPoint = false) => new()
     {
         Id = Family, NativeRecordClass = Tag("Family"),
-        NativeListFields = new()
+        NativeListFields = new(new Dictionary<string, int>
         {
             ["1772:m_refTypeIds@0"] = hostType, ["1773:m_categoryId"] = category, ["1773:m_isCurtainPanel"] = 0, ["1773:m_isCrvDriven"] = 0,
-        },
+        }),
         NativeRoomFields = new() { ["1773:m_hasRoomCalculationPoint"] = calculationPoint ? 1 : 0 },
     };
 

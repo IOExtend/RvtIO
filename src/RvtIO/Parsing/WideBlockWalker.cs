@@ -35,6 +35,7 @@ internal sealed partial class WideBlockWalker
 
     internal enum CaptureKind { Integer, Real, Text, PointerClass }
 
+    internal readonly record struct QueueLink(int Parent, string Field, uint Handle);
     internal readonly record struct ArchiveKey(int Offset, uint Key, bool Owned);
 
     internal sealed partial class Walk
@@ -44,6 +45,7 @@ internal sealed partial class WideBlockWalker
         public string? Error;
         public int Position;
         public readonly List<int> Queue = [];
+        public List<QueueLink>? QueueLinks;
         internal List<ArchiveKey>? ArchiveKeys;
         public readonly List<Capture> Captures;
         internal List<ArchiveReference>? ArchiveReferences;
@@ -65,6 +67,50 @@ internal sealed partial class WideBlockWalker
         public int StopQueueIndex = -1;
         /// <summary>For a walk that stopped with an error: the name of the class of the object that was being read (the root class at the root).</summary>
         public string? StopClass;
+        private int[] captureStarts = [];
+
+        internal Span<int> CaptureStartBuffer()
+        {
+            int count = Queue.Count + 2; // Root fields and the final end offset.
+            if (captureStarts.Length < count) captureStarts = new int[Math.Max(count, captureStarts.Length * 2)];
+            return captureStarts.AsSpan(0, count);
+        }
+
+        private Stack<Dictionary<string, object?>>? spareRecords;
+
+        internal Dictionary<string, object?> RecordValues() =>
+            spareRecords != null && spareRecords.TryPop(out var values) ? values : new();
+
+        internal void Reset(bool recycleRecordValues)
+        {
+            RootRead = Exact = false;
+            Error = StopField = StopClass = null;
+            Position = 0;
+            StopQueueIndex = EmptyEntityAt = OwnCellList = -1;
+            Queue.Clear();
+            QueueLinks?.Clear();
+            ArchiveKeys?.Clear();
+            ArchiveReferences?.Clear();
+            Captures.Clear();
+            QueueStart.Clear();
+            if (recycleRecordValues)
+            {
+                // Keep a bounded supply of small parameter records on this walk only.
+                foreach (var (_, _, values) in Records)
+                {
+                    if (spareRecords is { Count: >= 256 }) break;
+                    if (values.Count > 16) continue;
+                    values.Clear();
+                    (spareRecords ??= new()).Push(values);
+                }
+            }
+            Records.Clear();
+            QueueEnd.Clear();
+            QueueCountAtStart.Clear();
+            RootPointers = null;
+            EntityPayloads = null;
+            EntityCells = null;
+        }
 
         /// <param name="captureCapacity">The room the list of captures starts with.</param>
         internal Walk(int captureCapacity = 0) => Captures = new(captureCapacity);
@@ -80,6 +126,7 @@ internal sealed partial class WideBlockWalker
             if (QueueStart.Count - 1 < bound || QueueEnd.Count < bound) return null;
             var cut = new Walk { RootRead = true, Position = Position, EmptyEntityAt = EmptyEntityAt };
             cut.Queue.AddRange(Queue.Take(bound));
+            if (QueueLinks != null) cut.QueueLinks = QueueLinks.Take(bound).ToList();
             cut.QueueStart.AddRange(QueueStart.Take(bound));
             cut.QueueEnd.AddRange(QueueEnd.Take(bound));
             cut.QueueCountAtStart.AddRange(QueueCountAtStart.Take(bound));
@@ -109,10 +156,31 @@ internal sealed partial class WideBlockWalker
     private readonly int[] _capturesOfClass;
     private readonly int _idWidth;
     private readonly bool _captureRootPointers;
+    private readonly bool _captureQueueLinks;
     private readonly SchemaClass _entityBlob;
+    private Walk? spareWalk;
     private Dictionary<Guid, int>? _entityLayoutOf;
     private SchemaField[]?[] _entityLayouts = [];
     private bool _passUnknownEntities;
+
+    /// <param name="recycleRecordValues">Only when no record dictionary escapes the rental.</param>
+    internal WalkRental RentWalk(bool recycleRecordValues = false) =>
+        new(this, Interlocked.Exchange(ref spareWalk, null) ?? new(), recycleRecordValues);
+
+    internal readonly struct WalkRental(WideBlockWalker owner, Walk walk, bool recycleRecordValues) : IDisposable
+    {
+        internal Walk Value { get; } = walk;
+
+        public void Dispose()
+        {
+            // Keep common blocks reusable without retaining the largest block for the life of the reader.
+            if (Value.Captures.Capacity > 16_384 || Value.Queue.Capacity > 16_384
+                || Value.Records.Capacity > 16_384)
+                return;
+            Value.Reset(recycleRecordValues);
+            Interlocked.CompareExchange(ref owner.spareWalk, Value, null);
+        }
+    }
 
     /// <summary>Whether an entity is read by its schema or stops the walk, so that an exact walk has placed what lies behind one.</summary>
     internal bool ReadsEntities => _entityLayoutOf != null && !_passUnknownEntities;
@@ -125,11 +193,12 @@ internal sealed partial class WideBlockWalker
     /// <param name="keyOf">The capture key of a scalar field (null: not captured); a fixed array adds "@index".</param>
     /// <param name="recordClassNames">Classes whose objects are returned as <see cref="Walk.Records"/>.</param>
     internal WideBlockWalker(SchemaDocument schema, Func<SchemaClass, SchemaField, string?> keyOf, IEnumerable<string> recordClassNames,
-        bool captureRootPointers = false, ElementIdMap? ids = null)
+        bool captureRootPointers = false, ElementIdMap? ids = null, bool captureQueueLinks = false)
     {
         _classes = schema.Classes.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.First());
         _keyOf = keyOf;
         _captureRootPointers = captureRootPointers;
+        _captureQueueLinks = captureQueueLinks;
         _ids = ids;
         var names = recordClassNames.ToHashSet(StringComparer.Ordinal);
         _recordClasses = _classes.Values.Where(c => names.Contains(c.Name)).Select(c => c.Id).ToHashSet();
@@ -168,6 +237,7 @@ internal sealed partial class WideBlockWalker
         internal readonly SchemaField Field = field;
         internal readonly string QualifiedName = declaring.Name + "." + field.Name;
         private string? _key;
+        private string[]? _fixedKeys;
         private volatile bool _resolved;
 
         // Resolve only fields the walk reaches. Different chains can inherit the same field.
@@ -176,10 +246,14 @@ internal sealed partial class WideBlockWalker
             if (!_resolved)
             {
                 _key = walker.KeyOf(Declaring, Field);
+                if (_key is string key && Field.Mods >> 4 == 1 && Field.Fixed is int count && count is > 0 and <= 16)
+                    _fixedKeys = Enumerable.Range(0, count).Select(index => key + "@" + index).ToArray();
                 _resolved = true;
             }
             return _key;
         }
+
+        internal string[]? FixedKeys => _fixedKeys;
     }
 
     private StoredField[] Chain(int classId) => _chains.GetOrAdd(classId, static (id, classes) =>
@@ -213,18 +287,25 @@ internal sealed partial class WideBlockWalker
     /// object read again) accepts what was read there (RebarShape: the constraints of the edges lie behind the ESEntityCell of the shape;
     /// their values tell a real start from a misaligned one).</summary>
     internal Walk Run(byte[] data, int offset, int size, int classId, Func<Walk, int, bool>? tailValid = null,
-        bool rootOnly = false, bool captureArchiveKeys = false, bool traceArchiveReferences = false)
+        bool rootOnly = false, bool trackQueueLinks = false, Walk? reusable = null, bool captureArchiveKeys = false,
+        bool recordQueueBoundaries = true, bool traceArchiveReferences = false)
     {
         bool known = (uint)classId < (uint)_capturesOfClass.Length;
-        var walk = new Walk(known ? _capturesOfClass[classId] : 0) { ArchiveKeys = captureArchiveKeys ? [] : null, ArchiveReferences = traceArchiveReferences ? [] : null };
-        var ctx = new Context(data, offset + 2, offset + size, walk);
+        var walk = reusable ?? new Walk(known ? _capturesOfClass[classId] : 0);
+        if (_captureQueueLinks || trackQueueLinks) walk.QueueLinks ??= [];
+        else walk.QueueLinks = null;
+        if (captureArchiveKeys) walk.ArchiveKeys ??= [];
+        else walk.ArchiveKeys = null;
+        if (traceArchiveReferences) walk.ArchiveReferences ??= [];
+        else walk.ArchiveReferences = null;
+        var ctx = new Context(data, offset + 2, offset + size, walk, recordQueueBoundaries || tailValid != null);
         int failedAt = -1;
         try
         {
             foreach (var field in Chain(classId))
             {
                 ctx.RootField = field.QualifiedName;
-                ReadField(ctx, field.Declaring, field.Field, field.Key(this), 0, null);
+                ReadField(ctx, field.Declaring, field.Field, field.Key(this), 0, null, field.FixedKeys);
             }
             walk.RootRead = true;
             if (!rootOnly)
@@ -261,9 +342,9 @@ internal sealed partial class WideBlockWalker
             ctx.Declaring = null;
             ctx.Field = null;
             walk.QueueStart.Add(ctx.Pos);
-            walk.QueueCountAtStart.Add(walk.Queue.Count);
+            if (ctx.RecordQueueBoundaries) walk.QueueCountAtStart.Add(walk.Queue.Count);
             ReadObject(ctx, walk.Queue[qi], 1);
-            walk.QueueEnd.Add(walk.Queue.Count);
+            if (ctx.RecordQueueBoundaries) walk.QueueEnd.Add(walk.Queue.Count);
         }
         failedAt = -1;
     }
@@ -284,6 +365,7 @@ internal sealed partial class WideBlockWalker
         void Rollback()
         {
             walk.Queue.RemoveRange(queue, walk.Queue.Count - queue);
+            if (walk.QueueLinks is { } links) links.RemoveRange(queue, links.Count - queue);
             walk.Captures.RemoveRange(captures, walk.Captures.Count - captures);
             walk.Records.RemoveRange(records, walk.Records.Count - records);
             walk.QueueStart.RemoveRange(starts, walk.QueueStart.Count - starts);
@@ -326,12 +408,13 @@ internal sealed partial class WideBlockWalker
         return true;
     }
 
-    private sealed class Context(byte[] data, int pos, int end, Walk walk)
+    private sealed class Context(byte[] data, int pos, int end, Walk walk, bool recordQueueBoundaries)
     {
         public readonly byte[] D = data;
         public int Pos = pos;
         public readonly int End = end;
         public readonly Walk Walk = walk;
+        public readonly bool RecordQueueBoundaries = recordQueueBoundaries;
         public bool AtRoot = true;
         public int QueueIndex = -1;
         public string? RootField;
@@ -357,9 +440,9 @@ internal sealed partial class WideBlockWalker
         if (classId < 0) { ReadEntityPayload(c, classId, depth); return; }
         bool entityCell = _publicEntityNames is { Count: > 0 } && depth == 1 && _classes[classId].Name == "ESEntityCell";
         Dictionary<string, object?>? record = entityCell ? new EntityFields() : entityFields;
-        if (record == null && _recordClasses.Contains(classId)) record = new();
+        if (record == null && _recordClasses.Contains(classId)) record = c.Walk.RecordValues();
         if (record != null && c.AtRoot) record[RootFieldKey] = c.RootField;
-        foreach (var field in Chain(classId)) ReadField(c, field.Declaring, field.Field, field.Key(this), depth, record);
+        foreach (var field in Chain(classId)) ReadField(c, field.Declaring, field.Field, field.Key(this), depth, record, field.FixedKeys);
         if (entityCell)
             (c.Walk.EntityCells ??= [])[c.QueueIndex] = record!.GetValueOrDefault("m_entityMap");
         else if (record != null && entityFields == null)
@@ -399,11 +482,13 @@ internal sealed partial class WideBlockWalker
             values["m_blob"] = new Model.ExtensibleStorageEntity(guid, name, fields);
         }
         c.Walk.Queue.Add(-1 - layout);
+        c.Walk.QueueLinks?.Add(new(c.QueueIndex, "m_blob", handle));
         if (c.Walk.EmptyEntityAt < 0) c.Walk.EmptyEntityAt = c.QueueIndex;
         return true;
     }
 
-    private void ReadField(Context c, SchemaClass declaring, SchemaField f, string? key, int depth, Dictionary<string, object?>? record)
+    private void ReadField(Context c, SchemaClass declaring, SchemaField f, string? key, int depth,
+        Dictionary<string, object?>? record, string[]? fixedKeys = null)
     {
         int hi = f.Mods >> 4;
         c.Declaring = declaring;
@@ -417,7 +502,9 @@ internal sealed partial class WideBlockWalker
         {
             int n = f.Fixed ?? 0;
             if (record is EntityFields fixedValues) { ReadEntityArray(c, declaring, f, depth, fixedValues, n); return; }
-            for (int i = 0; i < n; i++) Scalar(c, declaring, f, key == null ? null : key + "@" + i, depth, record, null);
+            if (key == null && record == null && SkipUncapturedArray(c, f, n)) return;
+            for (int i = 0; i < n; i++)
+                Scalar(c, declaring, f, fixedKeys?[i] ?? (key == null ? null : key + "@" + i), depth, record, null);
             return;
         }
         if (hi == 5)
@@ -449,12 +536,43 @@ internal sealed partial class WideBlockWalker
                         c.Walk.Captures.Add(new(key + "@" + i, CaptureKind.Integer, c.D[at + i], 0, null, c.AtRoot && depth == 0, c.QueueIndex, declaring.Name, f.Name));
                 return;
             }
-            // the first item of a counted array is captured; an array keyed with AllItemsKeyPrefix is captured whole
-            for (uint i = 0; i < n; i++)
-                Scalar(c, declaring, f, key != null && (i == 0 || key.StartsWith(AllItemsKeyPrefix, StringComparison.Ordinal)) ? key + "@" + i : null, depth, record, null);
+            bool allItems = key?.StartsWith(AllItemsKeyPrefix, StringComparison.Ordinal) == true;
+            int first = 0;
+            if (key != null && n != 0 && !allItems)
+            {
+                Scalar(c, declaring, f, key + "@0", depth, record, null);
+                first = 1;
+            }
+            if (!allItems && record == null && SkipUncapturedArray(c, f, (int)n - first)) return;
+            for (int i = first; i < n; i++)
+                Scalar(c, declaring, f, allItems ? key + "@" + i : null, depth, record, null);
             return;
         }
         Scalar(c, declaring, f, key, depth, record, null);
+    }
+
+    private bool SkipUncapturedArray(Context context, SchemaField field, int count)
+    {
+        // A bounded or truncated walk still needs the position of the first unread scalar.
+        if (StepBudget != long.MaxValue || context.Pos < 0 || count <= 0) return false;
+        long width = PlainScalarWidth(field.Type);
+        if (field is { Type: 13, Args: [{ Fixed: int length } item] } && length > 0)
+            width = (long)length * PlainScalarWidth(item.Type);
+        int available = Math.Min(context.End, context.D.Length) - context.Pos;
+        if (width == 0 || count > available / width) return false;
+
+        context.Pos += (int)(count * width);
+        return true;
+
+        static int PlainScalarWidth(byte type) => type switch
+        {
+            1 or 2 => 1,
+            3 or 10 => 2,
+            4 or 5 or 6 => 4,
+            7 or 11 => 8,
+            9 => 16,
+            _ => 0,
+        };
     }
 
     private string? KeyOf(SchemaClass declaring, SchemaField f)
@@ -538,8 +656,10 @@ internal sealed partial class WideBlockWalker
                 uint len = U32(c);
                 // a text is as long as its count says (no other limit); twice the count may not fit an int
                 if (2L * len > c.End - c.Pos) throw new Fail("end of payload");
-                int p = Take(c, 2 * (int)len);
-                string s = Encoding.Unicode.GetString(c.D, p, 2 * (int)len);
+                int byteCount = 2 * (int)len;
+                int p = Take(c, byteCount);
+                if (key == null && record == null && p >= 0 && p <= c.D.Length - byteCount) return;
+                string s = Encoding.Unicode.GetString(c.D, p, byteCount);
                 Note(CaptureKind.Text, 0, 0, s, p - sizeof(uint));
                 if (record != null) record[f.Name] = s;
                 return;
@@ -610,6 +730,7 @@ internal sealed partial class WideBlockWalker
                         && f.Name == "m_cellList" && _classes[tag].Name == "CellList")
                         walk.OwnCellList = walk.Queue.Count;
                     walk.Queue.Add(tag);
+                    walk.QueueLinks?.Add(new(c.QueueIndex, f.Name, handle));
                 }
             }
             if (key != null) walk.Captures.Add(new(key, CaptureKind.PointerClass, handle == 0 ? 0 : tag == 0 ? -1 : tag, 0, null,
@@ -679,6 +800,7 @@ internal sealed partial class WideBlockWalker
                 if (!_classes.ContainsKey(tag)) throw new Fail("class tag " + tag);
                 if (walk.Queue.Count >= 1_000_000) throw new Fail("queue");
                 walk.Queue.Add(tag);
+                walk.QueueLinks?.Add(new(c.QueueIndex, f.Name, handle));
             }
             walk.ArchiveReferences?.Add(new(handleAt, c.QueueIndex, handle, tag == 0 ? null : queuePosition));
             if (key != null) walk.Captures.Add(new(key, CaptureKind.PointerClass, handle == 0 ? 0 : tag == 0 ? -1 : tag, 0, null,

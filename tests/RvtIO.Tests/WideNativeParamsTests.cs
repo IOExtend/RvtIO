@@ -50,6 +50,60 @@ public class WideNativeParamsTests
 
     private static readonly WideNativeParams Params = new(Schema());
 
+    [Fact]
+    public void Build_ReusesTheDeclaredNameOnlyWhenTheBareKeyMatches()
+    {
+        string field = new string("m_id".ToCharArray());
+        var walk = new WideBlockWalker.Walk { RootRead = true };
+        walk.Captures.Add(new("0:m_id", WideBlockWalker.CaptureKind.Integer, 11, 0, null, true, -1, "Element", field));
+        walk.Captures.Add(new("scene:m_assocLevelId", WideBlockWalker.CaptureKind.Integer, 22, 0, null, true, -1, "Element", field));
+        walk.Captures.Add(new("m_masterSymbolId", WideBlockWalker.CaptureKind.Integer, 33, 0, null, true, -1, "Element", field));
+
+        var fields = Params.Build(walk)!.Fields;
+        Assert.Same(field, fields.Keys.First());
+        Assert.Equal(11, fields["m_id"]);
+        Assert.Equal(22, fields["m_assocLevelId"]);
+        Assert.Equal(33, fields["m_masterSymbolId"]);
+    }
+
+    [Fact]
+    public void Build_PreservesArraySuffixesForKeyedAndBareFields()
+    {
+        var walk = new WideBlockWalker.Walk { RootRead = true };
+        walk.Captures.Add(new("0:m_id#@2", WideBlockWalker.CaptureKind.Integer, 12, 0, null, true, -1, "Element", "m_id"));
+        walk.Captures.Add(new("0:m_id@3#", WideBlockWalker.CaptureKind.Real, 0, 3.25, null, true, -1, "Element", "m_id"));
+        walk.Captures.Add(new("0:m_id@4", WideBlockWalker.CaptureKind.Text, 0, 0, "item", true, -1, "Element", "m_id"));
+        string key = WideNativeParams.GroupTypeKey + "@5#";
+        walk.Captures.Add(new(key, WideBlockWalker.CaptureKind.Text, 0, 0, "group", true, -1, "ParamDef", "m_groupTypeId"));
+
+        var parameters = Params.Build(walk)!;
+        Assert.Equal(12, parameters.Fields["m_id#@2"]);
+        Assert.Equal(3.25, parameters.DoubleFields["m_id@3#"]);
+        Assert.Equal("item", parameters.StringFields["m_id@4"]);
+        Assert.Equal("group", parameters.StringFields[key]);
+        Assert.False(parameters.Fields.ContainsKey("m_id"));
+        Assert.False(parameters.StringFields.ContainsKey(WideNativeParams.GroupTypeKey));
+    }
+
+    [Fact]
+    public void Build_RespectsNestedFieldsCountsAndPointerClassRules()
+    {
+        var walk = new WideBlockWalker.Walk { RootRead = true };
+        walk.Captures.Add(new("0:m_docAccess", WideBlockWalker.CaptureKind.Integer, 100, 0, null, false, 0, "Element", "m_docAccess"));
+        walk.Captures.Add(new("0:m_id", WideBlockWalker.CaptureKind.Integer, 200, 0, null, false, 0, "Element", "m_id"));
+        walk.Captures.Add(new("0:m_famId", WideBlockWalker.CaptureKind.PointerClass, -1, 0, null, true, -1, "Element", "m_famId"));
+        string key = WideNativeParams.ViewerViewKey;
+        walk.Captures.Add(new(key, WideBlockWalker.CaptureKind.Integer, 300, 0, null, false, 0, "Viewer", "m_dbViewId"));
+        walk.Captures.Add(new(key + "#", WideBlockWalker.CaptureKind.Integer, 400, 0, null, false, 0, "Viewer", "m_dbViewId"));
+
+        var fields = Params.Build(walk)!.Fields;
+        Assert.Equal(100, fields["m_docAccess"]);
+        Assert.Equal(300, fields[key]);
+        Assert.False(fields.ContainsKey("m_id"));
+        Assert.False(fields.ContainsKey("m_famId"));
+        Assert.False(fields.ContainsKey(key + "#"));
+    }
+
     [Theory]
     [InlineData("Symbol", "Symbol")]
     [InlineData("", "Family")]
@@ -76,6 +130,22 @@ public class WideNativeParamsTests
         walk.Captures.Add(new("caption", WideBlockWalker.CaptureKind.Text, 0, 0, "Caption", false, 0, "ParamDef", "m_caption"));
         Assert.Null(reader.OwnName(walk, RootId));
         Assert.Equal("Caption", reader.OwnName(walk, 22));
+    }
+
+    [Fact]
+    public void SceneLevelNameComesFromTheRootDatumText()
+    {
+        var reader = new WideNativeParams(Schema(), captureSceneMetadata: true);
+        var walk = new WideBlockWalker.Walk { RootRead = true };
+        walk.Captures.Add(new("0:m_text", WideBlockWalker.CaptureKind.Text, 0, 0, "Nested", false, 0, "DatumPlane", "m_text"));
+
+        Assert.DoesNotContain("m_text", reader.Build(walk, LevelId)!.StringFields.Keys);
+        walk.Captures.Add(new("0:m_text", WideBlockWalker.CaptureKind.Text, 0, 0, "Ground", true, -1, "DatumPlane", "m_text"));
+
+        var level = reader.Build(walk, LevelId)!;
+        Assert.Equal("Ground", level.StringFields["m_text"]);
+        Assert.Equal(1, level.Fields["__isLevel"]);
+        Assert.DoesNotContain("m_text", reader.Build(walk, RootId)!.StringFields.Keys);
     }
 
     private static byte[] Block(int classId, Action<BinaryWriter> body)

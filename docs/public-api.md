@@ -39,13 +39,13 @@ reports them in this order and never returns to an earlier phase. A file can ski
 `r22-layout` is the rewrite that follows, which can take as long as the phases around it.
 `Completed` and `Total` count partition streams (`partitions`), the streams the rewrite reads (`r22-layout`), block scan
 passes (`element-blocks`) or decoded stream bytes (`parameter-stream`). `Completed` does not decrease within a phase.
-A zero total means the reader has no work count for that update. Counts describe units within one phase. `complete`
+A zero total means the reader has no work count for that update. A second `metadata` update carries `Elements`, the number of
+elements in the file's element table, as soon as the table is read. Counts describe units within one phase. `complete`
 (1 of 1) is the last update of a read.
 
-`CompactJsonExporter.Export` passes `Progress` to its first read only. A file of a wide layout is then read a second time
-for solid quantities; that read reports the single update `quantities` after the first read's `complete`, and the JSON
-writing that follows reports nothing. Large Compact JSON exports can prepare row properties in bounded parallel batches.
-Rows are written in element ID order.
+`CompactJsonExporter.Export` passes `Progress` to its first read only. The second read of a wide-layout file uses
+the file's schema to measure solids and curves. It reports one `quantities` update after the first read's `complete`.
+The JSON writer prepares properties in bounded parallel batches for large models and writes rows in element ID order.
 
 The reader reuses a family's local symbol geometry across its placements. Each placement retains its own transformed
 coordinates. Parameters can share immutable definition metadata internally and materialize their own mutable
@@ -56,7 +56,11 @@ coordinates. Parameters can share immutable definition metadata internally and m
 `Element`, `Parameter`, `Definition`, `ParameterDefinition`, `StorageType`, `RevitFileInfo`, `FileMetadata`, `ProjectInfo`,
 `TransmissionInfo`, `ExternalFileRef`, `ClassSchema`, `ClassField`, `MaterialLayer` and the geometry types (`GeometryData`,
 `GeoFace`, `GeoEdge`, `GeoSolid`, `GeoBrepSolid`, `GeoOpening`, `GeoInstance`, `LocationCurve`, `DimensionData`,
-`InstanceTransform`) are the data a read returns. `ParameterListConverter` is the `System.Text.Json` converter that writes
+`InstanceTransform`) are the data a read returns. `GeoBrepSolid.FaceIndices` is a `FaceIndexList` (read and change it like a
+`List<int>`; a run of faces is kept as its first index and length) and `GeoInstance.Transform` is a `PlacementMatrix` (the 12
+numbers of the placement, never changed, shared by instances at the same place; `ToArray()` gives a copy to change, `With`
+gives the placement with one number replaced); `LocationCurve.Direction` is a `DirectionVector` (the three numbers of the direction, never
+changed, shared by curves that run the same way, with the same `ToArray()` and `With`). `ParameterListConverter` is the `System.Text.Json` converter that writes
 the parameter lists of a `RevitFileInfo`: full JSON keeps every `Parameter` entry (`Parameter.HasValue` is `Value != null`),
 including default slots synthesized for API parity, while `CompactJsonExporter`, `IfcExporter` and `RvtSceneReader` leave out
 parameters that carry no value in Revit (`Parameter.HasRevitValue` is `false` for `Double` with `|v| >= 1e29` or non-finite,

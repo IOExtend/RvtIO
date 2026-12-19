@@ -168,7 +168,11 @@ internal static partial class TfBlockDeserializer
                 []),
         };
 
-    private static bool HasCompleteWallInputSchemas() => CompleteWallInputSchemas.All(pair =>
+    private static readonly Lazy<bool> CompleteWallInputSchemasMatch = new(CheckCompleteWallInputSchemas);
+
+    private static bool HasCompleteWallInputSchemas() => CompleteWallInputSchemasMatch.Value;
+
+    private static bool CheckCompleteWallInputSchemas() => CompleteWallInputSchemas.All(pair =>
         Schemas.TryGetValue(pair.Key, out var actual) && actual.Name == pair.Value.Name
         && actual.Base == pair.Value.Base && actual.Fields.SequenceEqual(pair.Value.Fields));
 }

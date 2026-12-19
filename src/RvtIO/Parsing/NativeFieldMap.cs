@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -26,6 +27,20 @@ internal sealed class NativeFieldMap<TValue> : IReadOnlyDictionary<string, TValu
 
     /// <summary>Whether the map holds a shared layout and an array of values instead of a dictionary.</summary>
     internal bool IsCompact => _dictionary == null;
+
+    // Scratch holds the values of a compact map in layout order. The layout itself is shared.
+    internal NativeFieldLayout? Layout => _layout;
+    internal ReadOnlySpan<TValue> CompactValues => _values;
+
+    internal void Restore(NativeFieldLayout layout, ReadOnlySpan<TValue> values)
+    {
+        if (values.Length != layout.Keys.Length)
+            throw new InvalidDataException("The archived field count does not match the layout.");
+        _values = values.ToArray();
+        _layout = layout;
+        _dictionary = null;
+        _freed = 0;
+    }
 
     public TValue this[string key]
     {
@@ -179,23 +194,29 @@ internal sealed class NativeFieldLayout
     internal static readonly NativeFieldLayout Empty = new([]);
 
     internal readonly string[] Keys;
-    // The slot of each key plus one at the place its hash gives, or at the next free place after it; zero is a free place.
-    // At most a quarter of the places are taken, so a key that is absent soon meets a free one.
+
+    // Each occupied cell holds the field slot plus one. Leave at least three quarters
+    // of the cells empty so that probing for absent fields usually stops early.
     private readonly int[] _table;
     private readonly int _shift;
 
     internal NativeFieldLayout(string[] keys)
     {
         Keys = keys;
-        int bits = 2;
-        while (1 << bits < keys.Length * 4) bits++;
-        _table = new int[1 << bits];
-        _shift = 64 - bits;
+        int capacity = checked((int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, keys.Length) * 4));
+        _table = new int[capacity];
+        _shift = 64 - BitOperations.Log2((uint)capacity);
         int mask = _table.Length - 1;
         for (int index = 0; index < keys.Length; index++)
         {
             int place = Place(keys[index]);
-            while (_table[place] != 0) place = (place + 1) & mask;
+            while (_table[place] != 0)
+            {
+                // Worker replies supply keys directly, without first building a dictionary.
+                if (string.Equals(keys[_table[place] - 1], keys[index]))
+                    throw new ArgumentException($"An item with the same key has already been added. Key: {keys[index]}");
+                place = (place + 1) & mask;
+            }
             _table[place] = index + 1;
         }
     }
@@ -220,8 +241,11 @@ internal sealed class NativeFieldLayout
         }
     }
 
+    // The class prefix and field suffix narrow the search. Only a full ordinal
+    // comparison decides equality, including for keys that differ in the middle.
     private int Place(string key)
     {
+        ArgumentNullException.ThrowIfNull(key);
         const ulong Mix = 0x9E3779B97F4A7C15;
         int length = key.Length;
         ulong hash = (ulong)length * Mix;
@@ -270,12 +294,18 @@ internal sealed class NativeFieldLayouts
             keys[index] = key;
             values[index++] = value;
         }
+        return (LayoutOf(keys, count), values);
+    }
+
+    internal NativeFieldLayout LayoutOf(string[] keys, int count)
+    {
+        if (count == 0) return NativeFieldLayout.Empty;
         if (!_layouts.TryGetValue(new KeySequence(keys, count), out var layout))
         {
             var own = keys.AsSpan(0, count).ToArray();
             layout = _layouts.GetOrAdd(new KeySequence(own, count), static (_, own) => new NativeFieldLayout(own), own);
         }
-        return (layout, values);
+        return layout;
     }
 
     private readonly struct KeySequence : IEquatable<KeySequence>

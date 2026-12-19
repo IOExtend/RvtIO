@@ -175,6 +175,22 @@ public class NoTypeElementLinkTests
     }
 
     [Fact]
+    public void ResolveTypeParams_CountsOneVotePerOwnerAndKeepsTheFirstTiedReference()
+    {
+        var first = WithCategory(new Element { Id = 1, References = [1002, 1001, 1001] }, WallsCategory, "OST_Walls");
+        var second = WithCategory(new Element { Id = 2, References = [1001, 1002] }, WallsCategory, "OST_Walls");
+        var alone = WithCategory(new Element { Id = 3, References = [1003, 1003] }, WallsCategory, "OST_Walls");
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([first, second, alone, new() { Id = 1001 }, new() { Id = 1002 }, new() { Id = 1003 }]);
+
+        ElementBuilder.ResolveTypeParams(info, info.Elements.ToDictionary(element => element.Id));
+
+        Assert.Equal(1002, Assert.Single(first.Parameters, p => p.Id == -1002050).Value);
+        Assert.Equal(1001, Assert.Single(second.Parameters, p => p.Id == -1002050).Value);
+        Assert.False(HasTypeParameter(alone));
+    }
+
+    [Fact]
     public void ResolveTypeParams_FollowsTheTypeIdOfAnElementWhoseVoteLandsOnAStyle()
     {
         // the references of all walls vote for the style, which comes first; the type id of one wall names a type of walls

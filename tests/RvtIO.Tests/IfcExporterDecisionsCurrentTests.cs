@@ -43,7 +43,28 @@ public class IfcExporterDecisionsCurrentTests
     }
 
     [Fact]
-    public void ANodeThatSharesAFaceWithAnotherNode_HasItInItsSolid()
+    public void FacetedPlanLeavesTheSourceFacesInScratch()
+    {
+        var geometry = new GeometryData
+        {
+            Faces = BoxFaces(2, 1, 1),
+            BrepSolids = [new() { IsClosed = false, FaceIndices = [0, 1, 2, 3, 4, 5] }],
+        };
+        using var scratch = new MemoryStream();
+        new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = geometry });
+        var archived = geometry.ReadFaces;
+
+        var component = Assert.Single(IfcExporter.ComputeClosedComponents(geometry,
+            preserveValidatedPlanarFaces: false, currentProfile: true));
+
+        Assert.Equal(6, component.OrientedFaces.Count);
+        Assert.Same(archived, geometry.ReadFaces);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ANodeThatSharesAFaceWithAnotherNode_HasItInItsSolid(bool archiveFaces)
     {
         // The decoded faces are kept once (under the node that comes first) while each node has the face in its own shell.
         var first = BoxFaces(2, 1, 1, node: 1);
@@ -55,15 +76,49 @@ public class IfcExporterDecisionsCurrentTests
             BrepSolids =
             [
                 new() { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] },
-                new() { IsClosed = true, FaceIndices = [4, 6, 7, 8, 9, 10] },
+                new() { IsClosed = true, FaceIndices = [4, 6, 7, 4, -1, 8, 9, 10, 11] },
+            ],
+        };
+
+        using var scratch = new MemoryStream();
+        if (archiveFaces)
+            new GeometryFaceStore(new PartitionChunks.Backing(scratch)).ArchiveForExport(new Element { Geometry = geometry });
+        var sourceFaces = geometry.ReadFaces;
+
+        var solids = IfcExporter.OthersCurrentSolids(geometry);
+
+        Assert.NotNull(solids);
+        Assert.Equal([6, 6], solids.Select(solid => solid.Faces.Count));
+        Assert.Same(solids[0].Faces[4], solids[1].Faces[^1]);
+        Assert.Same(sourceFaces, geometry.ReadFaces);
+    }
+
+    [Fact]
+    public void SharedFacesRespectDerivedFaceEquality()
+    {
+        var face = new EqualFace { GeometryNode = 1 };
+        var equalFace = new EqualFace { GeometryNode = 2 };
+        var geometry = new GeometryData
+        {
+            Faces = [face, equalFace],
+            BrepSolids =
+            [
+                new() { IsClosed = true, FaceIndices = [0] },
+                new() { IsClosed = true, FaceIndices = [0, 1] },
             ],
         };
 
         var solids = IfcExporter.OthersCurrentSolids(geometry);
 
         Assert.NotNull(solids);
-        Assert.Equal([6, 6], solids.Select(solid => solid.Faces.Count));
-        Assert.Contains(geometry.Faces[4], solids[1].Faces);
+        Assert.Same(face, Assert.Single(solids[0].Faces));
+        Assert.Same(equalFace, Assert.Single(solids[1].Faces));
+    }
+
+    private sealed class EqualFace : GeoFace
+    {
+        public override bool Equals(object? obj) => obj is EqualFace;
+        public override int GetHashCode() => 0;
     }
 
     [Fact]

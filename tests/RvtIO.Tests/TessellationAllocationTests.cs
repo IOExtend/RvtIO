@@ -315,6 +315,20 @@ public class TessellationAllocationTests
         Assert.Equal(Describe(expected), Describe(nested!));
     }
 
+    [Fact]
+    public void ClipGridCells_keeps_polygon_just_outside_a_grid_line_within_tolerance()
+    {
+        List<List<double[]>> source = [[[1 + 2e-13, 0], [1 + 8e-13, 2], [1 + 2e-13, 4]]];
+        List<double> uSamples = [-2, -1, 0, 1], vSamples = [-3, -2, -1, 0, 5, 6];
+        static double[] Evaluate(double u, double v) => [u, v, 0];
+
+        var expected = TessellationReference.ClipGridCells(source, uSamples, vSamples, true, Evaluate);
+        var actual = GRepParserV2.ClipGridCells(source, uSamples, vSamples, true, Evaluate);
+
+        Assert.NotEmpty(expected);
+        Assert.Equal(Describe(expected), Describe(actual));
+    }
+
     /// <summary>A random graph of segments on a small lattice: shared corners, repeated and reversed segments, open chains, several components, rings that tie.</summary>
     private static List<(double[] A, double[] B)> Segments(Random random, double nanRate)
     {

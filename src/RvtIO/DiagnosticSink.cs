@@ -9,6 +9,8 @@ internal static class DiagnosticSink
 {
     private static readonly AsyncLocal<TextWriter?> Current = new();
 
+    internal static bool IsActive => Current.Value != null;
+
     /// <summary>Makes <paramref name="writer"/> the sink until the returned scope is disposed.
     /// A null writer keeps the sink of the enclosing scope.</summary>
     internal static IDisposable Use(TextWriter? writer) => writer == null ? NullScope.Instance : new Scope(writer);

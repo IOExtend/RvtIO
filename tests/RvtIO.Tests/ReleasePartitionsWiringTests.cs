@@ -1,4 +1,5 @@
 using System.Text;
+using RvtIO.Parsing;
 using Xunit;
 using static RvtIO.Tests.SchemaStreamEditorTests;
 
@@ -12,27 +13,88 @@ public class ReleasePartitionsWiringTests
     private const int GridChainId = 30, GridTypeId = 31, WallTypeId = 40, NamedId = 41;
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WhatTheReaderTakesFromThePartitionsReachesTheModel(bool releasePartitions)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public void WhatTheReaderTakesFromThePartitionsReachesTheModel(bool releasePartitions, bool useScratch, bool archiveExport)
     {
         string path = TestFiles.Scratch($"release-partitions-wiring-{System.Guid.NewGuid():N}.rvt");
         try
         {
             WriteModel(path);
 
-            var reader = new RvtFileReader(new RvtReaderOptions { ReleasePartitions = releasePartitions });
+            using var archive = new MemoryStream();
+            int? wallFunction = null;
+            int? chunkCount = null;
+            var reader = new RvtFileReader(new RvtReaderOptions
+            {
+                ReleasePartitions = releasePartitions,
+                CreatePartitionScratch = useScratch ? () => new MemoryStream() : null,
+                ReadSourceSceneGeometry = archiveExport,
+                ArchiveExportGeometry = archiveExport ? new GeometryFaceStore(new PartitionChunks.Backing(archive)).ArchiveForExport : null,
+            })
+            {
+                CaptureScratchExportFacts = state =>
+                {
+                    Assert.Equal(!archiveExport, state.CollectPrintGraphics);
+                    Assert.True(state.KeepExportProvenance);
+                    Assert.False(state.GrepBlocks.SceneMeshFactsOnly);
+                    if (releasePartitions) Assert.Empty(state.ElemScanStrings);
+                    else
+                    {
+                        var names = state.ElemScanStrings[NamedId];
+                        Assert.Equal("Scanned Name", names[0]);
+                        Assert.Contains("&Caption", names);
+                        Assert.Contains("Group - Label", names);
+                        if (useScratch && archiveExport) Assert.DoesNotContain("Later Name", names);
+                        else Assert.Contains("Later Name", names);
+                    }
+                    if (state.WallTypeFunctions.TryGetValue(WallTypeId, out int function)) wallFunction = function;
+                    chunkCount = state.Chunks.Count;
+                },
+            };
             var info = reader.Read(path);
-            var state = reader.LastParsingState!;
 
-            Assert.Equal(releasePartitions, state.Chunks.Count == 0);
+            Assert.NotNull(chunkCount);
+            Assert.Equal(releasePartitions, chunkCount == 0);
             Assert.True(info.SharedTransformIsActiveLocation);
             Assert.Equal(0.9730210579868378, info.SiteLatitudeRadians);
-            Assert.Equal(1, state.WallTypeFunctions[WallTypeId]);
+            Assert.Equal(1, wallFunction);
             Assert.Equal(GridTypeId, info.Elements.Single(element => element.Id == GridChainId).TypeId);
             Assert.Equal("Scanned Name", info.Elements.Single(element => element.Id == NamedId).Name);
         }
         finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void FamilyForgeIdsComeFromTheLastMatchingBlockForAKnownOwner()
+    {
+        const string prefix = "autodesk.parameter.aec.revit.family:";
+        byte[] data =
+        [
+            .. FamilyBlock(10, prefix + "1-1.0"),
+            .. FamilyBlock(11, prefix + "2-1.0"),
+            .. FamilyBlock(10, prefix + "3-1.0", prefix + "4-1.0"),
+            .. BitConverter.GetBytes(10), .. new byte[4], .. BitConverter.GetBytes(int.MaxValue), .. BitConverter.GetBytes(0x0725),
+            .. FamilyBlock(10, prefix + "5-1.0"),
+        ];
+
+        var matches = RvtFileReader.ScanFamilyForgeIds(data, [10]);
+
+        var owner = Assert.Single(matches!);
+        Assert.Equal(10u, owner.Key);
+        Assert.Equal([prefix + "3-1.0", prefix + "4-1.0"], owner.Value);
+
+        static byte[] FamilyBlock(int owner, params string[] forgeIds)
+        {
+            byte[] body = [0x61, 0, 0x7f, .. new byte[22], .. Encoding.Unicode.GetBytes(string.Join("\0\0", forgeIds)), .. new byte[32]];
+            return [.. BitConverter.GetBytes(owner), .. new byte[4], .. BitConverter.GetBytes(body.Length), .. BitConverter.GetBytes(0x0725), .. body];
+        }
     }
 
     private static void WriteModel(string path)
@@ -60,11 +122,12 @@ public class ReleasePartitionsWiringTests
             0, 0, .. BitConverter.GetBytes(WallTypeId), .. new byte[4], .. BitConverter.GetBytes(0x1C),
             .. BitConverter.GetBytes(0x00012100), .. new byte[0x18], .. BitConverter.GetBytes(1),
         ];
-        // A name stored behind an element id, which only the string scan of the partitions reads.
-        const string name = "Scanned Name";
+        // Only the partition string scan reads these names and captions.
+        static byte[] Text(string value) => [.. BitConverter.GetBytes(value.Length), .. Encoding.Unicode.GetBytes(value)];
         byte[] namedElement =
         [
-            0, 0, .. BitConverter.GetBytes(NamedId), .. BitConverter.GetBytes(name.Length), .. Encoding.Unicode.GetBytes(name),
+            0, 0, .. BitConverter.GetBytes(NamedId), .. Text("Scanned Name"), .. Text("Later Name"),
+            .. Text("&Caption"), .. Text("Group - Label"),
         ];
         static byte[] Block(string hex) => Convert.FromHexString(hex)[12..^4];
         static byte[] Root(int classId, params int[] values) =>

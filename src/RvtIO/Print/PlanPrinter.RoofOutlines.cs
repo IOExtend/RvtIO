@@ -91,7 +91,7 @@ public static partial class PlanPrinter
                     continue;
                 }
                 // A flag that is missing is not a flag that is clear. The whole arc of a line is its model arc.
-                var fields = line.NativeListFields!;
+                var fields = line.NativeListFields!.Value;
                 if (!fields.TryGetValue(definingKey, out int defining) || !fields.TryGetValue(heightKey, out int height)
                     || defining != 0 || height != 0 || (line.NativeModelArc ?? line.Location) is not { } curve)
                 {

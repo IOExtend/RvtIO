@@ -158,7 +158,41 @@ public class CurtainFamilyHostSerializationTests
     private static TfBlockDeserializer.CurtainFamilyHost? Decode(byte[] block) =>
         TfBlockDeserializer.ExtractCurtainFamilyHost(block, 0, Size(block), 1794);
 
-    private static byte[] Block(ushort referenceClass, string? mutation = null)
+    [Theory]
+    [InlineData(897, null)]
+    [InlineData(2518, null)]
+    [InlineData(897, "replacement")]
+    [InlineData(897, "replacement_truncated")]
+    [InlineData(897, "truncated_reference")]
+    [InlineData(897, "multiple_refs")]
+    [InlineData(897, "unrelated_pointer")]
+    [InlineData(2518, "suspended")]
+    public void SharedRootReadsIndependentReferenceAndInstanceQueues(int referenceClass, string? mutation)
+    {
+        byte[] data = Block((ushort)referenceClass, mutation, projectInstance: true);
+        uint size = Size(data);
+        var symbol = TfBlockDeserializer.ExtractComputedFamilySymbol(data, 0, size, 1794, out var root);
+        Assert.Equal(!TfBlockDeserializer.CaptureAllFields, root.HasValue);
+        if (root.HasValue)
+        {
+            Assert.Equal(500, root.Value.MasterId);
+            Assert.Equal(Decode(data), root.Value.CurtainHost);
+        }
+        Assert.Equal(600, symbol?.SymbolId);
+        var state = new ParsingState();
+        RvtFileReader.RecordFamilySymbolReferenceSource(state, data, 0, size, 1794, 100, includeCurtainHost: true);
+        Assert.Equal(500, state.FamilyInstanceSymbolIds[100].TypeId);
+        var host = state.CurtainFamilyHostSource[100].Host;
+        Assert.Equal(Decode(data), host);
+        if (mutation == null) Assert.Equal(200, host?.HostId);
+        if (mutation == "replacement") Assert.Equal(300, host?.ReplacementElementId);
+        RvtFileReader.RecordFamilySymbolReferenceSource(state, data, 0, size, 1794, 100, includeCurtainHost: true);
+        Assert.Equal(2, state.CurtainFamilyHostSource[100].BlockCount);
+        Assert.Null(state.CurtainFamilyHostSource[100].Host);
+        Assert.Equal(1, state.ComputedFamilySymbols[100].BlockCount);
+    }
+
+    private static byte[] Block(ushort referenceClass, string? mutation = null, bool projectInstance = false)
     {
         using var stream = new MemoryStream(); using var writer = new BinaryWriter(stream);
         writer.Write(100u); writer.Write(0u); writer.Write(0u); writer.Write((ushort)1794);
@@ -166,6 +200,15 @@ public class CurtainFamilyHostSerializationTests
         foreach (var field in TfBlockDeserializer.SerializationFields(1794)!)
         {
             if (field.Declaring == 37 && field.Name == "m_id") { writer.Write(100); continue; }
+            if (projectInstance && field.Name == "m_docAccess") { writer.Write(1u); continue; }
+            if (projectInstance && field.Name == "m_masterSymbolId") { writer.Write(500); continue; }
+            if (projectInstance && field.Name == "m_pInstanceInfo")
+            {
+                writer.Write(uint.MaxValue);
+                writer.Write((ushort)2238);
+                deferred.Add(2238);
+                continue;
+            }
             if (field.Name == "m_pParamValueSetInt" && mutation == "broken_prior_store")
             { writer.Write(uint.MaxValue); writer.Write((ushort)0xB49); deferred.Add(0xB49); continue; }
             if (field.Name == "m_refs")
@@ -191,6 +234,13 @@ public class CurtainFamilyHostSerializationTests
         {
             ushort cls = deferred[index];
             if (mutation == "truncated_root") break;
+            if (cls == 2238)
+            {
+                for (int i = 0; i < 12; i++) writer.Write(i is 0 or 4 or 8 ? 1d : 0d);
+                writer.Write(600);
+                writer.Write(0u);
+                continue;
+            }
             if (cls == 0xB49) { writer.Write(uint.MaxValue); break; }
             if (cls == 1589) { writer.Write((byte)255); break; }
             foreach (var field in TfBlockDeserializer.SerializationFields(cls)!)

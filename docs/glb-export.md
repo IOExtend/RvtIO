@@ -44,7 +44,7 @@ rvtio project.rvt --glb project.glb --ifc project.ifc --compact-json project.jso
 
 With `--report`, a GLB-only run includes element, node and mesh counts in `export`. When IFC or JSON provides the main `export` summary, the GLB counts appear in `glbExport`.
 
-When `--glb` is combined with `--csv`, `--ifc`, `--scene`, `--compact-json`, or `--full-json`, the `.rvt` file is read once (and `ElementMeshes` is extracted once when paired with `--scene`).
+When `--glb` is combined with `--csv`, `--ifc`, `--scene`, `--compact-json`, or `--full-json`, the formats share the primary read. GLB and Scene share the `ElementMeshes` extraction. Wide-layout Compact JSON measures quantities in a separate read using the file's schema.
 
 ## Element CSV
 

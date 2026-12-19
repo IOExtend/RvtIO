@@ -37,6 +37,37 @@ public class ComputedFamilySymbolTests
     [InlineData(0)] [InlineData(-1)] [InlineData(100)]
     public void NonpositiveOrSelfSymbol_IsUnknown(int symbol) => Assert.Null(Read(Block(symbol: symbol)));
 
+    [Theory]
+    [InlineData(null, 500, true)]
+    [InlineData(null, 100, true)]
+    [InlineData(null, -1, true)]
+    [InlineData("prior_store", 500, true)]
+    [InlineData("short_info", 500, true)]
+    [InlineData("foreign_document", 500, false)]
+    [InlineData("null_pointer", 500, false)]
+    [InlineData("footer", 500, false)]
+    [InlineData("owner", 500, false)]
+    public void SharedRootKeepsTheMasterIndependentOfDeferredData(string? mutation, int master, bool complete)
+    {
+        byte[] block = Block(mutation, master: master);
+        byte[] data = [.. new byte[7], .. block];
+        uint size = Size(block);
+        var symbol = TfBlockDeserializer.ExtractComputedFamilySymbol(data, 7, size, 1794, out var root);
+        Assert.Equal(complete && !TfBlockDeserializer.CaptureAllFields, root.HasValue);
+        var expected = TfBlockDeserializer.ExtractFamilyInstanceSymbolId(data, 7, size, 1794);
+        if (root.HasValue)
+        {
+            Assert.Equal(expected, root.Value.MasterId);
+            Assert.Null(root.Value.CurtainHost);
+        }
+        var state = new ParsingState();
+        RvtFileReader.RecordFamilySymbolReferenceSource(state, data, 7, size, 1794, 100, includeCurtainHost: true);
+        Assert.Equal(expected, state.FamilyInstanceSymbolIds[100].TypeId);
+        Assert.Equal(Read(block)?.SymbolId, symbol?.SymbolId);
+        Assert.Equal(symbol?.SymbolId, state.ComputedFamilySymbols[100].Symbol?.SymbolId);
+        Assert.Null(state.CurtainFamilyHostSource[100].Host);
+    }
+
     [Fact]
     public void BoundsAreCheckedBeforeReading()
     {

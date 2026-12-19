@@ -112,8 +112,14 @@ internal static class GeTess
             double k = (my - miny + mx - minx) * n;
             return Math.Max(m * 2.220446049250313e-16 * k * 1000.0, k * a2);
         }
+        return AbsoluteAreaTolerance(mx, my, sx, sy, a2);
+    }
+
+    private static double AbsoluteAreaTolerance(double mx, double my, double sx, double sy, double tolArg)
+    {
+        double m = Math.Max(my, mx);
         double vv = m == mx ? sy : sx;
-        return Math.Max((m + m) * (vv * 2.220446049250313e-16), (sy + sx) * a2);
+        return Math.Max((m + m) * (vv * 2.220446049250313e-16), (sy + sx) * tolArg);
     }
 
     private static double AreaOf(Contour c, bool relative)
@@ -353,6 +359,50 @@ internal static class GeTess
         other.Head = null;
     }
 
+    private static bool NeedsRay(double ax, double ay, double bx, double by, double la2, double lb2, out double turn)
+    {
+        turn = (by * ax - ay * bx) / Math.Sqrt(lb2 * la2);
+        return turn <= 0.1 && (turn <= 0.0 || by * ay + bx * ax <= 0.0);
+    }
+
+    // A single contour stays intact if Normalize cannot remove an edge, the first
+    // orientation test succeeds and BreakToConvex2 does not cast any rays.
+    internal static bool TrySimpleFan(ReadOnlySpan<(double X, double Y)> points, out double signedArea)
+    {
+        signedArea = 0;
+        if (points.Length is not (3 or 4)) return false;
+        double sx = 0, sy = 0, mx = 0, my = 0;
+        for (int i = 0; i < points.Length; i++)
+        {
+            var p = points[i];
+            var q = points[(i + 1) % points.Length];
+            // The actual tolerance can only decrease for a very small contour.
+            if (!(Hypot(p.X - q.X, p.Y - q.Y) > -RendererTolerance)) return false;
+            double x = Math.Abs(p.X), y = Math.Abs(p.Y);
+            sx += x; sy += y;
+            mx = Math.Max(x, mx); my = Math.Max(y, my);
+            signedArea += p.X * q.Y - q.X * p.Y;
+        }
+        signedArea *= 0.5;
+        if (!double.IsFinite(signedArea)
+            || !(Math.Abs(signedArea) > AbsoluteAreaTolerance(mx, my, sx, sy, RendererTolerance))) return false;
+        if (points.Length == 3) return true;
+
+        // Normalize keeps the head and walks clockwise. AreaOf has the opposite
+        // sign to SignedArea. Test the same turns in the normalized direction.
+        int step = signedArea < 0 ? 1 : -1;
+        for (int i = 0; i < 4; i++)
+        {
+            var p = points[i];
+            var prev = points[(i - step) & 3];
+            var next = points[(i + step) & 3];
+            double ax = p.X - prev.X, ay = p.Y - prev.Y;
+            double bx = p.X - next.X, by = p.Y - next.Y;
+            if (NeedsRay(ax, ay, bx, by, ay * ay + ax * ax, by * by + bx * bx, out _)) return false;
+        }
+        return true;
+    }
+
     /// <summary>The ray test shared by normalize and breakToConvex2: a reflex vertex (turn below 0.1) shoots a ray of length v4.</summary>
     private static bool RayFor(Vtx v, double tol, double v4, out (double X, double Y) r)
     {
@@ -365,9 +415,7 @@ internal static class GeTess
         double by = p.Y - nx.Y, bx = p.X - nx.X;
         double lb2 = by * by + bx * bx;
         if (!(lb2 > tol2 || -tol2 > lb2)) return false;
-        double v24 = Math.Sqrt(lb2 * la2);
-        double v25 = (by * ax - ay * bx) / v24;
-        if (!(v25 <= 0.1 && (v25 <= 0.0 || by * ay + bx * ax <= 0.0))) return false;
+        if (!NeedsRay(ax, ay, bx, by, la2, lb2, out double v25)) return false;
         if (v25 >= -0.2)
         {
             double la = Math.Sqrt(la2);

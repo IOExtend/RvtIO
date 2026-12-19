@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="RvtIO.Tests" />
+    <InternalsVisibleTo Include="IOExtend.Web" Condition="'$(EnableSourceSceneProbe)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup>

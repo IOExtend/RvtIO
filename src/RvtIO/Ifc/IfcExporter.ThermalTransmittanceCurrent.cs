@@ -27,10 +27,10 @@ public partial class IfcExporter
         {
             if (id == material.Id || !elementsById.TryGetValue(id, out Element? asset)
                 || asset.CategoryId != PropertySetElementCategoryId
-                || asset.Parameters.All(parameter => parameter.Id != ThermalAssetEmissivityParamId))
+                || asset.ReadParameters.All(parameter => parameter.Id != ThermalAssetEmissivityParamId))
                 continue;
             if (found != null) return null;
-            if (asset.Parameters.FirstOrDefault(parameter => parameter.Id == ThermalConductivityParamId)?.Value
+            if (asset.ReadParameters.FirstOrDefault(parameter => parameter.Id == ThermalConductivityParamId)?.Value
                 is not double conductivity || !double.IsFinite(conductivity))
                 return null;
             found = conductivity;

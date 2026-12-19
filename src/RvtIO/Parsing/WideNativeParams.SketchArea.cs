@@ -30,18 +30,24 @@ internal sealed partial class WideNativeParams
         {
             int entry = queue[i];
             if (pointers[i].Integer != walk.Queue[entry] || _walker.Class(walk.Queue[entry])?.Name != "GLine") return null;
-            var fields = byCurve[entry].ToArray();
-            if (fields.Length != 8 || fields.Any(c => !double.IsFinite(c.Real))) return null;
-            var ends = fields.Where(c => c.Field == "m_endParams").Select(c => c.Real).ToArray();
-            var origin = fields.Where(c => c.Field == "m_origin").Select(c => c.Real).ToArray();
-            var direction = fields.Where(c => c.Field == "m_dirVec").Select(c => c.Real).ToArray();
-            if (ends.Length != 2 || origin.Length != 3 || direction.Length != 3) return null;
-            lines.Add((PointAt(ends[0]), PointAt(ends[1])));
-
-            double[] PointAt(double parameter) => [origin[0] + parameter * direction[0],
-                origin[1] + parameter * direction[1], origin[2] + parameter * direction[2]];
+            if (ReadLine(byCurve[entry]) is not { } line) return null;
+            lines.Add(line);
         }
         return ClosedLineLoopArea(lines);
+    }
+
+    private static (double[] Start, double[] End)? ReadLine(IEnumerable<WideBlockWalker.Capture> captured)
+    {
+        var fields = captured.ToArray();
+        if (fields.Length != 8 || fields.Any(c => !double.IsFinite(c.Real))) return null;
+        var ends = fields.Where(c => c.Field == "m_endParams").Select(c => c.Real).ToArray();
+        var origin = fields.Where(c => c.Field == "m_origin").Select(c => c.Real).ToArray();
+        var direction = fields.Where(c => c.Field == "m_dirVec").Select(c => c.Real).ToArray();
+        if (ends.Length != 2 || origin.Length != 3 || direction.Length != 3) return null;
+        return (PointAt(ends[0]), PointAt(ends[1]));
+
+        double[] PointAt(double parameter) => [origin[0] + parameter * direction[0],
+            origin[1] + parameter * direction[1], origin[2] + parameter * direction[2]];
     }
 
     internal static double? ClosedLineLoopArea(List<(double[] Start, double[] End)> lines)

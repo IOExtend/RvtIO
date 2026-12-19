@@ -38,19 +38,45 @@ internal static class Hermite
     {
         int nu = u.Length, nv = v.Length, n = nu * nv;
         if (!Valid(u) || !Valid(v) || p.Length != n || du.Length != n || dv.Length != n || duv.Length != n) return null;
-        // u direction for every v node: the position field with du, and the dv field with duv
-        var cp = new double[2 * nu][][]; // [iu'][iv] position field
-        var cd = new double[2 * nu][][]; // [iu'][iv] dv field
-        for (int i = 0; i < 2 * nu; i++) { cp[i] = new double[nv][]; cd[i] = new double[nv][]; }
+        var vFactors = new (double Before, double After)[nv];
         for (int j = 0; j < nv; j++)
+            vFactors[j] = Factors(v, j);
+
+        var controls = new double[4 * n][];
+        int stride = 2 * nv;
+        // Each node supplies a 2 x 2 group in the U-major control net. Apply U to
+        // the points and V derivatives first, then V, as in the separable construction.
+        for (int i = 0; i < nu; i++)
         {
-            var row = Enumerable.Range(0, nu).Select(i => j * nu + i).ToArray();
-            var a = Control(u, row.Select(i => p[i]).ToArray(), row.Select(i => du[i]).ToArray());
-            var b = Control(u, row.Select(i => dv[i]).ToArray(), row.Select(i => duv[i]).ToArray());
-            for (int i = 0; i < 2 * nu; i++) { cp[i][j] = a[i]; cd[i][j] = b[i]; }
+            var (uBefore, uAfter) = Factors(u, i);
+            int firstColumn = 2 * i * stride;
+            for (int j = 0; j < nv; j++)
+            {
+                int node = j * nu + i;
+                var (vBefore, vAfter) = vFactors[j];
+                int at = firstColumn + 2 * j;
+                int dimensions = Math.Min(Math.Min(p[node].Length, du[node].Length), Math.Min(dv[node].Length, duv[node].Length));
+                var lowLow = controls[at] = new double[dimensions];
+                var lowHigh = controls[at + 1] = new double[dimensions];
+                var highLow = controls[at + stride] = new double[dimensions];
+                var highHigh = controls[at + stride + 1] = new double[dimensions];
+                for (int axis = 0; axis < dimensions; axis++)
+                {
+                    double position = p[node][axis], slopeU = du[node][axis];
+                    double slopeV = dv[node][axis], slopeUV = duv[node][axis];
+                    double low = position - uBefore * slopeU, high = position + uAfter * slopeU;
+                    double lowSlopeV = slopeV - uBefore * slopeUV, highSlopeV = slopeV + uAfter * slopeUV;
+                    lowLow[axis] = low - vBefore * lowSlopeV;
+                    lowHigh[axis] = low + vAfter * lowSlopeV;
+                    highLow[axis] = high - vBefore * highSlopeV;
+                    highHigh[axis] = high + vAfter * highSlopeV;
+                }
+            }
         }
-        var cps = new List<double[]>(4 * n);
-        for (int i = 0; i < 2 * nu; i++) cps.AddRange(Control(v, cp[i], cd[i]));
-        return new NurbsSurface { DegreeU = 3, DegreeV = 3, KnotsU = Knots(u), KnotsV = Knots(v), ControlPoints = cps.ToArray() };
+        return new NurbsSurface { DegreeU = 3, DegreeV = 3, KnotsU = Knots(u), KnotsV = Knots(v), ControlPoints = controls };
+
+        static (double Before, double After) Factors(double[] knots, int index) =>
+            (index > 0 ? (knots[index] - knots[index - 1]) / 3.0 : 0.0,
+                index + 1 < knots.Length ? (knots[index + 1] - knots[index]) / 3.0 : 0.0);
     }
 }

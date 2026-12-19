@@ -12,6 +12,18 @@ internal static partial class TfBlockDeserializer
     internal sealed record UnitsElemOptions(uint OwnerId, int FamilyId, int DocumentAccess,
         int UnitsStart, int UnitsEnd, UnitOptions Value);
 
+    /// <summary>Format options equal in every field, the sign of a zero accuracy included, which the equality of the record does
+    /// not tell apart: one can stand for the other.</summary>
+    internal sealed class SameUnitFormatOption : IEqualityComparer<UnitFormatOption>
+    {
+        internal static readonly SameUnitFormatOption Instance = new();
+
+        public bool Equals(UnitFormatOption? x, UnitFormatOption? y) => x == y
+            && (x is null || BitConverter.DoubleToInt64Bits(x.Accuracy) == BitConverter.DoubleToInt64Bits(y!.Accuracy));
+
+        public int GetHashCode(UnitFormatOption option) => option.GetHashCode();
+    }
+
     private static readonly UnicodeEncoding UnitIdUtf16 = new(false, false, true);
 
     /// <summary>Complete own UnitsElem/AUnits root. Keeps every format field and the family/document ownership; does

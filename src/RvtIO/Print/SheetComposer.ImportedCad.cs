@@ -16,7 +16,7 @@ public static partial class SheetComposer
 
         var activeSymbols = new HashSet<int>();
         foreach (var instance in instances)
-            DrawSymbol(instance.SymbolId, instance.Transform);
+            DrawSymbol(instance.SymbolId, instance.Transform.ToArray());
 
         void DrawSymbol(int symbolId, double[]? transform)
         {

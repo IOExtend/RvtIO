@@ -27,8 +27,8 @@ public class BipDoubleOwnershipTests
             state.Records[id] = new ElementRecord { ElemId = id, CategoryId = category, References = [.. references] };
         // Both views name the height in their own bodies, one with the parameter's name resolved and one without,
         // and neither stores a value for it.
-        state.Records[View].BipParams = [new(-1001105, "WALL_USER_HEIGHT_PARAM", 4, -1)];
-        state.Records[SecondView].BipParams = [new(-1001105, null, 4, -1)];
+        state.Records[View].EditFields().BipParams = [new(-1001105, "WALL_USER_HEIGHT_PARAM", 4, -1)];
+        state.Records[SecondView].EditFields().BipParams = [new(-1001105, null, 4, -1)];
         state.ElemBipDoubles[Wall] = new() { [-1001105] = 10, [-1007102] = 3 };
         state.WallTypeWidths[WallType] = 0.5;
 

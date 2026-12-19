@@ -23,14 +23,14 @@ public class PlanOverheadRoofTests
 
     private static Element Line(int id, int data, double[] start, double[] end, params (string Key, int Value)[] flags)
     {
-        var line = new Element
+        var fields = new Dictionary<string, int> { [DataKey] = data };
+        foreach (var (key, value) in flags) fields[key] = value;
+        return new Element
         {
             Id = id, NativeRootClassName = "CurveElem",
             Location = new LocationCurve { CurveType = "Line", StartPoint = start, EndPoint = end },
-            NativeListFields = new Dictionary<string, int> { [DataKey] = data },
+            NativeListFields = new(fields),
         };
-        foreach (var (key, value) in flags) line.NativeListFields[key] = value;
-        return line;
     }
 
     /// <summary>A roof of 10 by 10 feet whose west side is an arc through (-5, 5): three lines, an arc and a slope arrow.</summary>
@@ -40,13 +40,13 @@ public class PlanOverheadRoofTests
         var level = new Element { Id = LevelId, CategoryId = (int)BuiltInCategory.OST_Levels };
         level.Parameters.Add(BipHelpers.MakeBipParam((int)BuiltInParameter.LEVEL_ELEV, "Elevation", StorageType.Double, 0.0));
         var view = new Element { Id = ViewId };
-        view.NativeListFields = new Dictionary<string, int> { [TfClassNames.Key("DBViewPlan", "m_planViewType")] = variant == "ceilingPlan" ? 2 : 1 };
+        view.NativeListFields = new(new Dictionary<string, int> { [TfClassNames.Key("DBViewPlan", "m_planViewType")] = variant == "ceilingPlan" ? 2 : 1 });
         var type = new Element { Id = TypeId, NativeRootClassName = variant == "curtain" ? "CurtainRoofAttributes" : "RoofAttributes" };
         var roof = new Element
         {
             Id = RoofId, CategoryId = (int)BuiltInCategory.OST_Roofs, NativeRootClassName = "ProfileRoof", TypeId = TypeId,
             BoundingBox = [-5, 0, variant == "inRange" ? 11.9 : 20, 10, 10, 21],
-            NativeListFields = new Dictionary<string, int> { [SketchKey] = SketchId },
+            NativeListFields = new(new Dictionary<string, int> { [SketchKey] = SketchId }),
         };
         var south = Line(60, BoundaryData, [0, 0, 20], [10, 0, 20], variant switch
         {
@@ -67,7 +67,7 @@ public class PlanOverheadRoofTests
                 CurveType = "Arc", StartPoint = [0, 10, 20], EndPoint = [0, 0, 20], ArcCenter = [0, 5, 20], ArcRadius = 5,
                 ArcXDirection = [1, 0, 0], ArcYDirection = [0, 1, 0], ArcStartParameter = Math.PI / 2, ArcEndParameter = 3 * Math.PI / 2,
             },
-            NativeListFields = new Dictionary<string, int> { [DataKey] = BoundaryData, [DefiningKey] = 0, [HeightKey] = 0 },
+            NativeListFields = new(new Dictionary<string, int> { [DataKey] = BoundaryData, [DefiningKey] = 0, [HeightKey] = 0 }),
         };
         var arrow = Line(64, ArrowData, [2, 5, 20], [8, 5, 20]);
         // A sketch scan can give a line an arc without its axes beside the whole model arc.
@@ -82,7 +82,7 @@ public class PlanOverheadRoofTests
         }
         // A line of the sketch whose data is not read, or is of another kind, beside loops that close without it.
         var stray = Line(66, variant == "otherData" ? TfClassNames.IdOf("CurveElem") : ArrowData, [2, 2, 20], [8, 2, 20]);
-        if (variant == "unreadLine") stray.NativeListFields = [];
+        if (variant == "unreadLine") stray.NativeListFields = new(new Dictionary<string, int>());
         var lineIds = variant switch
         {
             "noArrow" => new[] { 60, 61, 62, 63 },
