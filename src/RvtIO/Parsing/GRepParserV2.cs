@@ -4051,6 +4051,19 @@ internal static partial class GRepParserV2
                 exactSurfaces[handle] = exact = handleToSurf.TryGetValue(handle, out var surface) ? ExactSurfaceOf(surface, c.Curves) : null;
             return exact;
         }
+        // The box is that of the stored edge points, so a face whose stored points lie inside belongs to it whatever its patches
+        // reach: only a face with a stored point outside the box is cut by it.
+        Dictionary<uint, List<double[]>?>? storedPointsInside = null;
+        List<double[]>? StoredPointsInsideBounds(uint handle)
+        {
+            if (authoritativeBounds is not { Length: >= 6 } box) return null;
+            storedPointsInside ??= [];
+            if (!storedPointsInside.TryGetValue(handle, out var inside))
+                storedPointsInside[handle] = inside = handleToSurf.TryGetValue(handle, out var surface)
+                    && completeLoops.TryGetValue(handle, out var loops)
+                    ? StoredEdgePointsWithin(c, handle, surface, loops, sourceEdgesByHandle, box) : null;
+            return inside;
+        }
         void AddFace(uint handle, GRepFace face)
         {
             if (kindDiag)
@@ -4061,7 +4074,13 @@ internal static partial class GRepParserV2
             bool lightSource = lightSourceCandidates.Contains(handle);
             if (!lightSource && !bodyFaceHandles.Contains(handle) && walkedFaceHandles.Contains(handle)) return;
             // (the serialized box covers the visible geometry; the solid of a light source lies in the symbol whole)
-            var boundedFace = lightSource ? face : ClipToSerializedBounds(face, authoritativeBounds);
+            var boundedFace = face;
+            if (!lightSource && !IsWithinSerializedBounds(face, authoritativeBounds))
+            {
+                // The points are kept: the box of an instance of the symbol is told them again once they are placed.
+                if (StoredPointsInsideBounds(handle) is { } stored) face.StoredPoints = stored;
+                else boundedFace = ClipToSerializedBounds(face, authoritativeBounds);
+            }
             if (c.ExactPlanarSpaceBoundary && !ReferenceEquals(boundedFace, face))
                 throw Stop;
             if (boundedFace == null)
@@ -5056,25 +5075,31 @@ internal static partial class GRepParserV2
     internal static bool IsWithinSerializedBounds(GRepFace face, double[]? bounds)
     {
         if (bounds is not { Length: >= 6 }) return true;
-        const double MachineEpsilon = 2.2204460492503131e-16;
-        double scale = Math.Max(1.0, MaxAbsIgnoringNaN(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]));
-        double roundoff = 64 * MachineEpsilon * scale;
+        double roundoff = SerializedBoundsRoundoff(bounds);
         // Asked of every face of every block: plain loops over the outer ring and then the holes, the order the points
         // were tested in, without the iterators and the empty lists a query would make for each face.
         if (face.Vertices is { } outer)
             foreach (var point in outer)
-                if (!Within(point)) return false;
+                if (!WithinSerializedBounds(point, bounds, roundoff)) return false;
         if (face.InnerVertices is { } holes)
             foreach (var hole in holes)
                 foreach (var point in hole)
-                    if (!Within(point)) return false;
+                    if (!WithinSerializedBounds(point, bounds, roundoff)) return false;
         return true;
-
-        bool Within(double[] point) => point.Length >= 3
-            && point[0] >= bounds[0] - roundoff && point[0] <= bounds[3] + roundoff
-            && point[1] >= bounds[1] - roundoff && point[1] <= bounds[4] + roundoff
-            && point[2] >= bounds[2] - roundoff && point[2] <= bounds[5] + roundoff;
     }
+
+    /// <summary>How far a point may lie outside the serialized box and still be on it: a few units of the last place of the
+    /// largest coordinate of the box.</summary>
+    private static double SerializedBoundsRoundoff(double[] bounds)
+    {
+        const double MachineEpsilon = 2.2204460492503131e-16;
+        return 64 * MachineEpsilon * Math.Max(1.0, MaxAbsIgnoringNaN(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]));
+    }
+
+    private static bool WithinSerializedBounds(double[] point, double[] bounds, double roundoff) => point.Length >= 3
+        && point[0] >= bounds[0] - roundoff && point[0] <= bounds[3] + roundoff
+        && point[1] >= bounds[1] - roundoff && point[1] <= bounds[4] + roundoff
+        && point[2] >= bounds[2] - roundoff && point[2] <= bounds[5] + roundoff;
 
     /// <summary>
     /// Clips a reconstructed polygon to the exact serialized representation extent. Rejecting the

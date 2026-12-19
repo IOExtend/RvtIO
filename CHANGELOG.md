@@ -17,6 +17,11 @@ API between minor releases.
   plane is a pinned, centre, origin or level plane at the instance origin that no relation of the loaded family names, no
   longer has its types refused with `plane N of instance N measured by N`: such a plane stays where the instance stands in
   every type.
+- A bend (a tube swept along an arc) no longer loses the parts of its curved faces that lie beyond the chords of their stored
+  edges, and so no longer comes out with open edges. The reader cut every face to the box stored with the geometry, and that
+  box is made of the stored edge points, which follow the chords: a curved face that bulges past them was cut off. A face
+  whose stored edge points lie within the box is now kept whole, also when it is placed in an instance whose box holds those
+  points; a face with a stored point outside the box is still cut as before.
 
 ### Added
 
