@@ -13,6 +13,12 @@ API between minor releases.
 
 ### Added
 
+- The types of a family with an arc whose centre the relations leave one coordinate of can now be computed: when the radius, the
+  end of the arc that no angle holds and one coordinate of the centre are known, the circle through the end gives the other
+  coordinate, on the side of the end that the centre is saved on. It is looked for only in a model that is refused as
+  `underdetermined` without it, so no type that is computed now changes, except that a type shown as the faces the file stores
+  may now be computed (the same to 0.001 mm). A circle that does not reach the end, or an end saved level with the centre, stays
+  refused. The page computes the same. The types of one such family agree with types exported from Revit 2022 to 0.001 mm.
 - The types of a family that shows and hides a solid form cut by a void (a combination with a visibility parameter) can now
   be computed: the void shows nothing of its own, so the parameter need not be on it. Before, such types were refused
   (`unrecognized-reference`), but for those that keep the saved shape, which were drawn from the faces the file stores and
