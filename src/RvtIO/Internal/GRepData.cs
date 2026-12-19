@@ -368,6 +368,7 @@ internal record GRepFace
         public double? FileNormalZ;
         public double[]? PlaneX, PlaneY;
         public ExactSurface? Surface;
+        public List<double[]>? StoredPoints;
 
         internal RareFields Copy() => (RareFields)MemberwiseClone();
 
@@ -385,7 +386,7 @@ internal record GRepFace
                 && ReferenceEquals(one.MeshPlaneEnvelopeCorners, other.MeshPlaneEnvelopeCorners) && ReferenceEquals(one.MeshArcs, other.MeshArcs)
                 && Nullable.Equals(one.QuadratureArea, other.QuadratureArea) && Nullable.Equals(one.FileNormalZ, other.FileNormalZ)
                 && ReferenceEquals(one.PlaneX, other.PlaneX) && ReferenceEquals(one.PlaneY, other.PlaneY)
-                && ReferenceEquals(one.Surface, other.Surface);
+                && ReferenceEquals(one.Surface, other.Surface) && ReferenceEquals(one.StoredPoints, other.StoredPoints);
         }
     }
 
@@ -486,6 +487,15 @@ internal record GRepFace
     {
         get => _rare?.Surface;
         set { if (value != null || _rare != null) Rare.Surface = value; }
+    }
+
+    /// <summary>The points the file stores on the edges of this face, placed on its surface, for a face that lies beyond the serialized
+    /// box of its representation though all of these points lie within it (the patches of a curved face bulge past the chords of its
+    /// edges); null for every other face.</summary>
+    public List<double[]>? StoredPoints
+    {
+        get => _rare?.StoredPoints;
+        set { if (value != null || _rare != null) Rare.StoredPoints = value; }
     }
 
     public GRepFace() { }

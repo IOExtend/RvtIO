@@ -732,6 +732,7 @@ internal static partial class ElementBuilder
                 Area = f.Area,
                 PlaneSurface = f.PlaneSurface,
                 Surface = rigid ? f.Surface?.Placed(t) : f.Surface?.Scaled(t),
+                StoredPoints = f.StoredPoints?.Select(Map).ToList(),
                 ExcludedFromTopPlan = preservesVertical && f.ExcludedFromTopPlan,
                 ModelPattern = f.ModelPattern is { } pattern
                     ? pattern with { Origin = Map(pattern.Origin), U = MapAxis(pattern.U), V = MapAxis(pattern.V) }
@@ -892,6 +893,9 @@ internal static partial class ElementBuilder
             bool inside = true;
             foreach (var point in outer)
                 inside &= Inside(point, bounds);
+            // A patch of a curved face can bulge past the box that the stored edge points of its representation make: the face
+            // belongs to the box when those points lie within it.
+            if (!inside && face.StoredPoints is { } stored && stored.All(point => Inside(point, bounds))) inside = true;
             var originalCorner = outer[0];
             var polygon = ownsSource ? outer : outer.Select(point => (double[])point.Clone()).ToList();
             if (inside)
@@ -936,6 +940,7 @@ internal static partial class ElementBuilder
                     PlaneSurface = face.PlaneSurface,
                     Surface = faceChanged ? null : face.Surface,
                     MeshArcs = faceChanged ? null : face.MeshArcs,
+                    StoredPoints = face.StoredPoints,
                     ExcludedFromTopPlan = face.ExcludedFromTopPlan,
                     ModelPattern = face.ModelPattern,
                     PolygonMesh = face.PolygonMesh,
@@ -1262,6 +1267,7 @@ internal static partial class ElementBuilder
                     MeshEdgeBounds = fp.MeshEdgeBounds,
                     MeshPlaneEnvelopeCorners = fp.MeshPlaneEnvelopeCorners,
                     MeshArcs = fp.MeshArcs,
+                    StoredPoints = fp.StoredPoints,
                     QuadratureArea = fp.QuadratureArea,
                     CurvedSurface = fp.CurvedSurface,
                     Surface = fp.Surface,
