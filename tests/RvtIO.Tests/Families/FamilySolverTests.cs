@@ -341,6 +341,77 @@ public class FamilySolverTests
             FamilySolver.Solve(SlantedModel(0.8, 0.6), ArcValues(0.5), structureOnly: true).Refusal?.Code);
     }
 
+    // An end (3, 4) that no angle holds, at the U that variable 3 stores and the V the height gives, of an arc of the given radius
+    // about the centre (0, 1): the relations leave the V of the centre (variable 1) free, so the circle through the end places it.
+    private static FamilyModel FreeCentreModel(double endV = 0.6, double centreV = 0)
+    {
+        FamilyVariable[] variables =
+            [new(0, true), new(centreV, false), new(1, false), new(0.8, true), new(endV, false), new(0, true), new(0.1, true)];
+        FamilyEquation[] equations = [new([new(2, 1)], Radius, 1, 0, 11), new([new(4, 1)], Height, 1, 0, 12)];
+        var extrusion = new FamilyExtrusion(20, [[new(0, 1, -1), new(3, 4, -1), new(3, 1, -1)]], 2, 5, 6,
+            new Dictionary<FamilyFaceKey, int>(), null, null);
+        return new(variables, equations, [extrusion]) { ArcEnds = [new(3, 4, 0, 1, 2, null, 30)] };
+    }
+
+    [Theory]
+    [InlineData(0.6, 0.6, 1, 0)]
+    [InlineData(0.6, 0.6, 1.3, -0.424695076596)] // 0.6 - √(1.3² - 0.8²): the centre is below the end, as saved
+    [InlineData(-0.6, -0.6, 1, 0)]
+    [InlineData(-0.6, -0.6, 1.3, 0.424695076596)] // saved above the end, it stays above it
+    public void TheCentreOfACircleThatTheRelationsLeaveOneCoordinateOfIsThatFarFromTheEnd(double endV, double height, double radius,
+        double centreV)
+    {
+        var solution = FamilySolver.Solve(FreeCentreModel(endV), ArcValues(radius, height));
+
+        Assert.Null(solution.Refusal);
+        Assert.Equal(centreV, solution.Positions![1], 1e-8);
+        Assert.Equal(height, solution.Positions[4], 1e-12);
+    }
+
+    [Fact]
+    public void ACentreThatNoCircleThroughTheEndReachesOrNoSideHoldsStaysUnderdetermined()
+    {
+        // The circle does not reach the end.
+        Assert.Equal("underdetermined", FamilySolver.Solve(FreeCentreModel(), ArcValues(0.5)).Refusal!.Code);
+        // The end saved level with the centre has no side of it to put the centre on.
+        Assert.Equal("underdetermined", FamilySolver.Solve(FreeCentreModel(centreV: 0.6), ArcValues(1)).Refusal!.Code);
+        // Asked only what the relations determine, the centre is not looked for.
+        Assert.Equal("underdetermined", FamilySolver.Solve(FreeCentreModel(), ArcValues(1), structureOnly: true).Refusal!.Code);
+    }
+
+    [Fact]
+    public void ACentreThatAWeakRelationPlacesIsNotPlacedByTheCircleBecauseAnotherArcLacksOne()
+    {
+        // The first arc is as in FreeCentreModel, with its centre held at 1.2 by a weak relation (the end is 1 from there too); the
+        // second one, along the U axis, has nothing that holds its centre, so the circle through its end does.
+        FamilyVariable[] variables =
+        [
+            new(0, true), new(0, false), new(1, false), new(0.8, true), new(0.6, false), new(0, true), new(0.1, true),
+            new(5, true), new(0, false), new(1, false), new(5.8, true), new(0.6, false), new(0, true), new(0.1, true),
+        ];
+        FamilyEquation[] equations =
+        [
+            new([new(2, 1)], Radius, 1, 0, 11), new([new(4, 1)], Height, 1, 0, 12),
+            new([new(9, 1)], Radius, 1, 0, 21), new([new(11, 1)], Height, 1, 0, 22),
+            new([new(1, 1)], null, 1, 1.2, 13, IsWeak: true),
+        ];
+        FamilyExtrusion[] extrusions =
+        [
+            new(20, [[new(0, 1, -1), new(3, 4, -1), new(3, 1, -1)]], 2, 5, 6, new Dictionary<FamilyFaceKey, int>(), null, null),
+            new(23, [[new(7, 8, -1), new(10, 11, -1), new(10, 8, -1)]], 2, 12, 13, new Dictionary<FamilyFaceKey, int>(), null, null),
+        ];
+        var model = new FamilyModel(variables, equations, extrusions) { ArcEnds = [new(3, 4, 0, 1, 2, null, 30), new(10, 11, 7, 8, 9, null, 31)] };
+
+        var solution = FamilySolver.Solve(model, ArcValues(1));
+
+        Assert.Null(solution.Refusal);
+        Assert.Equal(1.2, solution.Positions![1], 1e-12);
+        Assert.Equal(0, solution.Positions[8], 1e-8);
+        // The weak relation is not given up for a radius that puts the first end off the circle: the type stays refused, as the
+        // model was before the circle was looked at.
+        Assert.Equal("underdetermined", FamilySolver.Solve(model, ArcValues(1.3)).Refusal!.Code);
+    }
+
     [Fact]
     public void RedundantConsistentEquationsAreAccepted()
     {

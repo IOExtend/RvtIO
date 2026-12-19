@@ -1515,6 +1515,102 @@ public class GRepParserV2Tests
         Assert.Equal(2, Math.Abs(PolygonArea(Assert.Single(rings))), 12);
     }
 
+    // The stored direction of the trim edges and the winding of the loops that triangulate a trim with a hole follow neither the
+    // sense of the face nor each other: the patches must come out wound by the sense alone. Counter-clockwise in (u, v) puts the
+    // normal on the side of the surface normal, clockwise on the other.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void TessellateCylinder_WindsEveryPatchBySenseOfTheFace(bool clockwise, bool reverseStoredLoops)
+    {
+        var surface = new GRepParserV2.SurfaceRec
+        {
+            Kind = GRepParserV2.SurfKind.Cylinder, O = [0, 0, 0], X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1], R = 1,
+        };
+        double quarter = Math.PI / 2;
+        // The square patch of a quarter of the cylinder, with a hole in it when asked for.
+        (double, double)[] outer = [(0, 0), (quarter / 2, 0), (quarter, 0), (quarter, 2), (quarter / 2, 2), (0, 2)];
+        (double, double)[] hole = [(0.5, 0.5), (1.0, 0.5), (1.0, 1.5), (0.5, 1.5)];
+
+        foreach (bool withHole in new[] { false, true })
+        {
+            var loops = withHole ? new[] { outer, hole } : new[] { outer };
+            var edges = loops.SelectMany(loop => UvEdges(reverseStoredLoops ? [.. Enumerable.Reverse(loop)] : loop)).ToList();
+
+            var patches = GRepParserV2.TessellateCylinder(new GRepParserV2.RingGraph(), surface, edges, edges,
+                hasAuthoredTrim: true, clockwise: clockwise).ToList();
+
+            Assert.NotEmpty(patches);
+            Assert.All(patches, patch => Assert.Equal(clockwise, RadialSide(patch) < 0));
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void TessellateRevolution_WindsEveryPatchBySenseOfTheFace(bool clockwise, bool reverseStoredLoops)
+    {
+        // The unit sphere: a point of it is its own outward normal.
+        var profile = new GRepParserV2.ArcRec { C = [0, 0, 0], X = [0, 0, -1], Y = [1, 0, 0], R = 1 };
+        var surface = new GRepParserV2.SurfaceRec
+        {
+            Kind = GRepParserV2.SurfKind.Rev, O = [0, 0, 0], X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1],
+        };
+        (double, double)[] outer = [(0, 0.6), (0.4, 0.6), (0.8, 0.6), (0.8, 1.4), (0.4, 1.4), (0, 1.4)];
+        (double, double)[] hole = [(0.2, 0.9), (0.6, 0.9), (0.6, 1.1), (0.2, 1.1)];
+
+        foreach (bool withHole in new[] { false, true })
+        {
+            var loops = withHole ? new[] { outer, hole } : new[] { outer };
+            var edges = loops.SelectMany(loop => UvEdges(reverseStoredLoops ? [.. Enumerable.Reverse(loop)] : loop)).ToList();
+
+            var patches = GRepParserV2.TessellateRevolution(new GRepParserV2.RingGraph(), surface, profile, edges, edges,
+                hasAuthoredTrim: true, clockwise: clockwise).ToList();
+
+            Assert.NotEmpty(patches);
+            Assert.All(patches, patch => Assert.Equal(clockwise, RadialSide(patch) < 0));
+        }
+    }
+
+    // Without a sense the patches keep the winding of the trim, as before.
+    [Fact]
+    public void TessellateCylinder_KeepsTheWindingOfTheTrimWhenTheFaceHasNoSense()
+    {
+        var surface = new GRepParserV2.SurfaceRec
+        {
+            Kind = GRepParserV2.SurfKind.Cylinder, O = [0, 0, 0], X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1], R = 1,
+        };
+        (double, double)[] ring = [(0, 0), (0.5, 0), (0.5, 1), (0, 1)];
+
+        double counterClockwise = RadialSide(GRepParserV2.TessellateCylinder(new GRepParserV2.RingGraph(), surface,
+            [.. UvEdges(ring)], [.. UvEdges(ring)], hasAuthoredTrim: true).First());
+        double clockwise = RadialSide(GRepParserV2.TessellateCylinder(new GRepParserV2.RingGraph(), surface,
+            [.. UvEdges([.. Enumerable.Reverse(ring)])], [.. UvEdges([.. Enumerable.Reverse(ring)])], hasAuthoredTrim: true).First());
+
+        Assert.True(counterClockwise * clockwise < 0);
+    }
+
+    /// <summary>Positive when the Newell normal of the polygon points away from the z axis at its middle, negative when towards it
+    /// (for a unit sphere the same as away from the origin).</summary>
+    private static double RadialSide(List<double[]> polygon)
+    {
+        double nx = 0, ny = 0, nz = 0;
+        for (int i = 0; i < polygon.Count; i++)
+        {
+            var a = polygon[i];
+            var b = polygon[(i + 1) % polygon.Count];
+            nx += (a[1] - b[1]) * (a[2] + b[2]);
+            ny += (a[2] - b[2]) * (a[0] + b[0]);
+            nz += (a[0] - b[0]) * (a[1] + b[1]);
+        }
+        double cx = polygon.Average(p => p[0]), cy = polygon.Average(p => p[1]), cz = polygon.Average(p => p[2]);
+        return nx * cx + ny * cy + nz * cz;
+    }
+
     private static IEnumerable<(double U1, double V1, double U2, double V2)> UvEdges((double U, double V)[] ring) =>
         ring.Select((point, i) => (point.U, point.V, ring[(i + 1) % ring.Length].U, ring[(i + 1) % ring.Length].V));
 

@@ -11,10 +11,43 @@ API between minor releases.
 - The `--navisworks` mode of the optional `RvtIO.Nwc` tool, which created the cache through an installed Navisworks.
   Use `--native` to export an NWC with RvtIO's own code.
 
+### Fixed
+
+- The curved patches of a cylinder, a cone and a surface of revolution are wound by the sense the file gives the face (flipped
+  against its surface or not), as the IFC mesh of the face already was, not by the direction in which its trim edges are
+  stored. Meshes drawn from the faces (`ElementMeshes`, and so the GLB export) no longer have inward triangles on such
+  faces: the chamfers of a nut and the bores of a part came out turned in, and a body that has them had a wrong signed
+  volume.
+- A family that holds a plane of an instance of a loaded family that is not computed (its geometry has gaps, say), where the
+  plane is a pinned, centre, origin or level plane at the instance origin that no relation of the loaded family names, no
+  longer has its types refused with `plane N of instance N measured by N`: such a plane stays where the instance stands in
+  every type.
+- A bend (a tube swept along an arc) no longer loses the parts of its curved faces that lie beyond the chords of their stored
+  edges, and so no longer comes out with open edges. The reader cut every face to the box stored with the geometry, and that
+  box is made of the stored edge points, which follow the chords: a curved face that bulges past them was cut off. A face
+  whose stored edge points lie within the box is now kept whole, also when it is placed in an instance whose box holds those
+  points; a face with a stored point outside the box is still cut as before.
+
 ### Added
 
 - Report the number of elements of the element table in `RvtReadProgress.Elements`, with a second `metadata` update as
   soon as the table is read, so that a host can size its memory for the read before the heavy phases begin.
+- The types of a family with an arc whose centre the relations leave one coordinate of can now be computed: when the radius, the
+  end of the arc that no angle holds and one coordinate of the centre are known, the circle through the end gives the other
+  coordinate, on the side of the end that the centre is saved on. It is looked for only in a model that is refused as
+  `underdetermined` without it, so no type that is computed now changes, except that a type shown as the faces the file stores
+  may now be computed (the same to 0.001 mm). A circle that does not reach the end, or an end saved level with the centre, stays
+  refused. The page computes the same. The types of one such family agree with types exported from Revit 2022 to 0.001 mm.
+- The types of a family with a reference line that leans, drawn in a sketch of its own that no form uses (the 45° tails of a
+  guide square, say), can now be computed when a locked or labelled length along no axis measures it: the leaning lines of
+  such a sketch are places their neighbours put, as the leaning side of a profile is, and the angles that keep them at their
+  slope are read, unlabelled or labelled with the angle the file draws (a type that gives such a label another angle is
+  refused, `inconsistent`). An end that lies on a line along an axis has that line's coordinates across it, and two such
+  lines that keep one firm slope and meet at an end may have their sides aligned. What refers to such a line is checked as
+  for any line of the model, so a family whose reference lines are members of an array or a group is still refused. A type
+  that the sketch does not hold of the planes it is aligned to is refused (`inconsistent`) instead of drawn. The page
+  computes the same. Before, such types were refused (`unsupported-construct`), and the types that were drawn as saved
+  (the stored shape) are computed now, with the round edges as fine as the other computed types have them.
 - The types of a family that shows and hides a solid form cut by a void (a combination with a visibility parameter) can now
   be computed: the void shows nothing of its own, so the parameter need not be on it. Before, such types were refused
   (`unrecognized-reference`), but for those that keep the saved shape, which were drawn from the faces the file stores and
@@ -238,6 +271,10 @@ API between minor releases.
   or a parameter of it stores geometry of its own: none of those is part of the shape. A nested family that holds nothing
   but such elements is now known to draw nothing, so its instances are left out instead of being reported as
   `missing-geometry`.
+- The types of a family that holds a reference plane of an instance of a loaded family, whose profile its symbol turns, are no
+  longer refused with `plane N of instance N measured by N` for that plane: the turn of the profile turns what the loaded
+  family draws, not its planes, so a plane is found where the stand the file gives the instance lays it. The types of such a
+  family were compared with types exported from Revit 2022 and agree to 0.001 mm.
 - A type or a font element that had no name but a string found near its id now takes the name its own record stores.
   Many of them, mostly records of loaded family documents outside the element table, carried the name of another element,
   such as that of a wall type on a dimension style. Nor does a record that stores a name take that of the element which

@@ -78,8 +78,9 @@ public class FamilyTypeProgramTests
     // Given says which materials the host gives: the program writes the parameter of only those faces.
     [InlineData(typeof(NestedPlacementState), "Given Shape Stored")]
     // Link, formulas, types and type values of a loaded family are read in C# only; what turns its profile turns the basis of a
-    // placement, which the page is given.
-    [InlineData(typeof(NestedShape), "Formulas Link Matched Model Stored TurnedBy TypeValues Types")]
+    // placement, which the page is given. Whether the model is of the relations alone is used in C# only, for the proof of a plane
+    // that stays (FamilyHeldPlaces).
+    [InlineData(typeof(NestedShape), "Formulas Link Matched Model RelationsOnly Stored TurnedBy TypeValues Types")]
     public void TheModelHasNoMemberThePageWasNotToldOf(Type type, string members)
     {
         var found = (type.IsEnum ? Enum.GetNames(type) : type
@@ -188,6 +189,19 @@ public class FamilyTypeProgramTests
 
         Assert.Equal(["", "inconsistent"], codes);
     }
+    // A tail that leans in a sketch no form uses is a place its neighbours put and is held at its slope as a side of a profile is:
+    // the page eliminates it as C# does, and the type that moves the plane the tail is aligned to is refused as in C#.
+    [SkippableFact]
+    public void ATailOfAReferenceSketchIsComputedAsInCSharp()
+    {
+        (long, double)[] Type(double width, double offset) => [(FamilyReferenceSketchSlantTests.Width, width),
+            (FamilyReferenceSketchSlantTests.Height, 2), (FamilyReferenceSketchSlantTests.Offset, offset)];
+        var codes = AssertSame(Prepared(Model(FamilyReferenceSketchSlantTests.TailAlignedToAMovingPlane(FamilyReferenceSketchSlantTests.WithTail()))),
+            Type(4, 0.5), Type(6, 0.5), Type(4, 0.75));
+
+        Assert.Equal(["", "", "inconsistent"], codes);
+    }
+
     [SkippableFact]
     public void SlantedSidesOfASweepAreComputedAsInCSharp()
     {
@@ -418,6 +432,41 @@ public class FamilyTypeProgramTests
         Assert.Equal([""], other);
         Assert.Equal(["underdetermined"], midway);
         Assert.Equal(["", ""], moved);
+    }
+
+    // A plate whose arc has the end (3, 4) at the height the parameter gives and the centre (0, 1) with the V that no relation
+    // places: the circle through the end does. The third type is one whose circle does not reach the end, the fourth one whose end
+    // is saved level with the centre.
+    [SkippableFact]
+    public void ACentreThatTheCircleThroughItsEndPlacesIsPlacedAsInCSharp()
+    {
+        FamilyModel Plate(double storedCentreV) => new(
+            [new(0, true), new(storedCentreV, false), new(1, false), new(0.8, true), new(0.6, false), new(0, true), new(0.1, true)],
+            [new([new(2, 1)], Radius, 1, 0, 70), new([new(4, 1)], Height, 1, 0, 71)],
+            [new FamilyExtrusion(50, [[new(0, 1, -1), new(3, 4, -1), new(3, 1, -1)]], 2, 5, 6, new Dictionary<FamilyFaceKey, int>(),
+                null, null)])
+        { ArcEnds = [new(3, 4, 0, 1, 2, null, 60)] };
+
+        var below = AssertSame(Prepared(Plate(0)), [(Radius, 1), (Height, 0.6)], [(Radius, 1.3), (Height, 0.6)],
+            [(Radius, 0.5), (Height, 0.6)]);
+        var level = AssertSame(Prepared(Plate(0.6)), [(Radius, 1), (Height, 0.6)]);
+
+        Assert.Equal(["", "", "underdetermined"], below);
+        Assert.Equal(["underdetermined"], level);
+
+        // A centre that a weak relation holds is left to it, though another arc's centre is placed by its circle.
+        FamilyModel Pair() => new(
+            [new(0, true), new(1.2, false), new(1, false), new(0.8, true), new(0.6, false), new(0, true), new(0.1, true),
+                new(5, true), new(0, false), new(1, false), new(5.8, true), new(0.6, false), new(0, true), new(0.1, true)],
+            [new([new(2, 1)], Radius, 1, 0, 70), new([new(4, 1)], Height, 1, 0, 71), new([new(9, 1)], Radius, 1, 0, 72),
+                new([new(11, 1)], Height, 1, 0, 73), new([new(1, 1)], null, 1, 1.2, 74, IsWeak: true)],
+            [new FamilyExtrusion(50, [[new(0, 1, -1), new(3, 4, -1), new(3, 1, -1)]], 2, 5, 6, new Dictionary<FamilyFaceKey, int>(),
+                null, null),
+             new FamilyExtrusion(51, [[new(7, 8, -1), new(10, 11, -1), new(10, 8, -1)]], 2, 12, 13, new Dictionary<FamilyFaceKey, int>(),
+                null, null)])
+        { ArcEnds = [new(3, 4, 0, 1, 2, null, 60), new(10, 11, 7, 8, 9, null, 61)] };
+
+        Assert.Equal(["", "underdetermined"], AssertSame(Prepared(Pair()), [(Radius, 1), (Height, 0.6)], [(Radius, 1.3), (Height, 0.6)]));
     }
 
     // Two ends of arcs about (0, 0) share U, the upper one on u + v = 7 and V of the lower one that of a plane the height holds:

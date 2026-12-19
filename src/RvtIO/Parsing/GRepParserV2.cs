@@ -4126,6 +4126,19 @@ internal static partial class GRepParserV2
                 exactSurfaces[handle] = exact = handleToSurf.TryGetValue(handle, out var surface) ? ExactSurfaceOf(surface, c.Curves) : null;
             return exact;
         }
+        // The box is that of the stored edge points, so a face whose stored points lie inside belongs to it whatever its patches
+        // reach: only a face with a stored point outside the box is cut by it.
+        Dictionary<uint, List<double[]>?>? storedPointsInside = null;
+        List<double[]>? StoredPointsInsideBounds(uint handle)
+        {
+            if (authoritativeBounds is not { Length: >= 6 } box) return null;
+            storedPointsInside ??= [];
+            if (!storedPointsInside.TryGetValue(handle, out var inside))
+                storedPointsInside[handle] = inside = handleToSurf.TryGetValue(handle, out var surface)
+                    && completeLoops.TryGetValue(handle, out var loops)
+                    ? StoredEdgePointsWithin(c, handle, surface, loops, sourceEdgesByHandle, box) : null;
+            return inside;
+        }
         void AddFace(uint handle, GRepFace face)
         {
             if (kindDiag)
@@ -4136,7 +4149,13 @@ internal static partial class GRepParserV2
             bool lightSource = lightSourceCandidates.Contains(handle);
             if (!lightSource && !bodyFaceHandles.Contains(handle) && walkedFaceHandles.Contains(handle)) return;
             // (the serialized box covers the visible geometry; the solid of a light source lies in the symbol whole)
-            var boundedFace = lightSource ? face : ClipToSerializedBounds(face, authoritativeBounds);
+            var boundedFace = face;
+            if (!lightSource && !IsWithinSerializedBounds(face, authoritativeBounds))
+            {
+                // The points are kept: the box of an instance of the symbol is told them again once they are placed.
+                if (StoredPointsInsideBounds(handle) is { } stored) face.StoredPoints = stored;
+                else boundedFace = ClipToSerializedBounds(face, authoritativeBounds);
+            }
             if (c.ExactPlanarSpaceBoundary && !ReferenceEquals(boundedFace, face))
                 throw Stop;
             if (boundedFace == null)
@@ -4234,7 +4253,8 @@ internal static partial class GRepParserV2
                     var sampling = periodicSamplingEdges[kv.Key];
                     var trim = ReferenceEquals(kv.Value, authoredSamplingEdges[kv.Key]) ? sampling
                         : CloseRevolutionPoleEdges(NormalizePeriodicEdges(kv.Value, 2 * Math.PI), arc);
-                    foreach (var quad in TessellateRevolution(c.RingGraph, surf, arc, trim, sampling, kv.Value.Count >= 3, emitPolygons))
+                    foreach (var quad in TessellateRevolution(c.RingGraph, surf, arc, trim, sampling, kv.Value.Count >= 3, emitPolygons,
+                                 OutwardClockwiseUv(c, kv.Key, surf)))
                     {
                         var (n, _) = NewellNormalArea(quad);
                         AddFace(kv.Key, new GRepFace { Vertices = quad, Origin = quad[0], XVector = n, CurvedSurface = true });
@@ -4303,7 +4323,8 @@ internal static partial class GRepParserV2
                 }
                 IEnumerable<List<double[]>> cylinderPatches = TessellateCylinder(c.RingGraph, surf, normalizedEdges,
                     normalizedSamples, kv.Value.Count >= 3,
-                    incompleteWorldEdges.Contains(kv.Key) ? null : authoredWorldEdges.GetValueOrDefault(kv.Key), emitPolygons);
+                    incompleteWorldEdges.Contains(kv.Key) ? null : authoredWorldEdges.GetValueOrDefault(kv.Key), emitPolygons,
+                    OutwardClockwiseUv(c, kv.Key, surf));
                 if (c.Debug)
                 {
                     var materializedPatches = cylinderPatches.ToList();
@@ -5131,25 +5152,31 @@ internal static partial class GRepParserV2
     internal static bool IsWithinSerializedBounds(GRepFace face, double[]? bounds)
     {
         if (bounds is not { Length: >= 6 }) return true;
-        const double MachineEpsilon = 2.2204460492503131e-16;
-        double scale = Math.Max(1.0, MaxAbsIgnoringNaN(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]));
-        double roundoff = 64 * MachineEpsilon * scale;
+        double roundoff = SerializedBoundsRoundoff(bounds);
         // Asked of every face of every block: plain loops over the outer ring and then the holes, the order the points
         // were tested in, without the iterators and the empty lists a query would make for each face.
         if (face.Vertices is { } outer)
             foreach (var point in outer)
-                if (!Within(point)) return false;
+                if (!WithinSerializedBounds(point, bounds, roundoff)) return false;
         if (face.InnerVertices is { } holes)
             foreach (var hole in holes)
                 foreach (var point in hole)
-                    if (!Within(point)) return false;
+                    if (!WithinSerializedBounds(point, bounds, roundoff)) return false;
         return true;
-
-        bool Within(double[] point) => point.Length >= 3
-            && point[0] >= bounds[0] - roundoff && point[0] <= bounds[3] + roundoff
-            && point[1] >= bounds[1] - roundoff && point[1] <= bounds[4] + roundoff
-            && point[2] >= bounds[2] - roundoff && point[2] <= bounds[5] + roundoff;
     }
+
+    /// <summary>How far a point may lie outside the serialized box and still be on it: a few units of the last place of the
+    /// largest coordinate of the box.</summary>
+    private static double SerializedBoundsRoundoff(double[] bounds)
+    {
+        const double MachineEpsilon = 2.2204460492503131e-16;
+        return 64 * MachineEpsilon * Math.Max(1.0, MaxAbsIgnoringNaN(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]));
+    }
+
+    private static bool WithinSerializedBounds(double[] point, double[] bounds, double roundoff) => point.Length >= 3
+        && point[0] >= bounds[0] - roundoff && point[0] <= bounds[3] + roundoff
+        && point[1] >= bounds[1] - roundoff && point[1] <= bounds[4] + roundoff
+        && point[2] >= bounds[2] - roundoff && point[2] <= bounds[5] + roundoff;
 
     /// <summary>
     /// Clips a reconstructed polygon to the exact serialized representation extent. Rejecting the
@@ -5676,7 +5703,7 @@ internal static partial class GRepParserV2
     internal static IEnumerable<List<double[]>> TessellateCylinder(RingGraph ringGraph, SurfaceRec s,
         List<(double U1, double V1, double U2, double V2)> edges,
         List<(double U1, double V1, double U2, double V2)> samplingEdges, bool hasAuthoredTrim,
-        IReadOnlyList<(double[] First, double[] Second)>? worldBoundary = null, bool emitPolygons = true)
+        IReadOnlyList<(double[] First, double[] Second)>? worldBoundary = null, bool emitPolygons = true, bool? clockwise = null)
     {
         if (worldBoundary?.Count != samplingEdges.Count) worldBoundary = null;
         double uMin, uMax, vMin, vMax;
@@ -5712,7 +5739,7 @@ internal static partial class GRepParserV2
         }
         var trimPoint = emitPolygons ? TrimBoundaryEvaluator(samplingEdges, P, worldBoundary) : null;
         var trimmed = TessellateTrimmedGrid(
-            ringGraph, edges, uSamples, vSamples, trimPoint, refineV: false);
+            ringGraph, edges, uSamples, vSamples, trimPoint, refineV: false, clockwise);
         if (trimPoint == null) yield break;
         if (trimmed != null)
         {
@@ -5727,6 +5754,7 @@ internal static partial class GRepParserV2
             {
                 double va = vSamples[j], vb = vSamples[j + 1];
                 var quad = new List<double[]> { P(ua, va), P(ub, va), P(ub, vb), P(ua, vb) };
+                if (clockwise == true) quad.Reverse(); // the cell above runs counter-clockwise in (u, v)
                 bool ok = true;
                 foreach (var q in quad) if (!IsFinite(q[0]) || !IsFinite(q[1]) || !IsFinite(q[2])) { ok = false; break; }
                 if (ok) yield return quad;
@@ -5741,7 +5769,8 @@ internal static partial class GRepParserV2
     /// </summary>
     internal static IEnumerable<List<double[]>> TessellateRevolution(RingGraph ringGraph, SurfaceRec s, ArcRec arc,
         List<(double U1, double V1, double U2, double V2)> edges,
-        List<(double U1, double V1, double U2, double V2)> samplingEdges, bool hasAuthoredTrim, bool emitPolygons = true)
+        List<(double U1, double V1, double U2, double V2)> samplingEdges, bool hasAuthoredTrim, bool emitPolygons = true,
+        bool? clockwise = null)
     {
         double uMin, uMax, vMin, vMax;
         if (!TryEdgeParameterBounds(edges, out uMin, out vMin, out uMax, out vMax))
@@ -5813,7 +5842,7 @@ internal static partial class GRepParserV2
         }
         var trimPoint = emitPolygons ? TrimBoundaryEvaluator(samplingEdges, Point) : null;
         var trimmed = TessellateTrimmedGrid(
-            ringGraph, edges, uSamples, vSamples, trimPoint, refineV: true);
+            ringGraph, edges, uSamples, vSamples, trimPoint, refineV: true, clockwise);
         if (trimPoint == null) yield break;
         if (trimmed != null)
         {
@@ -5828,6 +5857,7 @@ internal static partial class GRepParserV2
             {
                 double va = vSamples[j], vb = vSamples[j + 1];
                 var quad = new List<double[]> { Point(ua, va), Point(ua, vb), Point(ub, vb), Point(ub, va) };
+                if (clockwise == false) quad.Reverse(); // the cell above runs clockwise in (u, v)
                 bool ok = true;
                 foreach (var q in quad) if (!IsFinite(q[0]) || !IsFinite(q[1]) || !IsFinite(q[2])) { ok = false; break; }
                 if (ok) yield return quad;
@@ -6782,7 +6812,7 @@ internal static partial class GRepParserV2
     private static List<List<double[]>>? TessellateTrimmedGrid(RingGraph ringGraph,
         List<(double U1, double V1, double U2, double V2)> edges,
         List<double> uSamples, List<double> vSamples,
-        Func<double, double, double[]>? evaluate, bool refineV)
+        Func<double, double, double[]>? evaluate, bool refineV, bool? clockwise = null)
     {
         if (edges.Count < 3 || uSamples.Count < 2 || vSamples.Count < 2) return null;
         // A densely trimmed cylinder of an equipment model reaches hundreds of thousands of cells and tens of gigabytes
@@ -6818,8 +6848,40 @@ internal static partial class GRepParserV2
         // Filtered faces still contribute failures of the trim triangulation to the model.
         // Clipping its successful result to a grid only produces render polygons.
         if (evaluate == null || sourcePolygons == null || sourcePolygons.Count == 0) return null;
+        // The windings of the loops and of the trim regions follow neither the sense of the face nor each other.
+        if (clockwise is { } wanted)
+            sourcePolygons = sourcePolygons.Select(polygon => WoundInUv(polygon, wanted)).ToList();
 
         return ClipGridCells(sourcePolygons, uSamples, vSamples, rings.Count == 1 || refineV, evaluate);
+    }
+
+    /// <summary>
+    /// The winding in (u, v) that draws a patch of a cylinder, cone or revolved face with its normal out of the solid, as the mesh
+    /// builder of the face takes it (<c>OrientToSurface = !Flipped</c> of the cylinder, <c>cw = Flipped</c> of the revolution):
+    /// clockwise for a face the file flips against its surface, counter-clockwise for one it does not. Null when the file gives no
+    /// flags for the face, or the frame of a cone or a revolution is left handed (the patches of those keep their winding).
+    /// </summary>
+    private static bool? OutwardClockwiseUv(Cur c, uint face, SurfaceRec surface)
+    {
+        if (!c.FaceFlagsV9.ContainsKey(face)) return null;
+        if (surface.Kind != SurfKind.Cylinder && Dot3(MeshCross(surface.X, surface.Y), surface.Z) < 0) return null;
+        return MeshFlipped(c, face, surface);
+    }
+
+    /// <summary>The polygon, reversed when it does not run the wanted way round in (u, v); a polygon without area stays as it is.</summary>
+    private static List<double[]> WoundInUv(List<double[]> polygon, bool clockwise)
+    {
+        double twiceArea = 0;
+        for (int index = 0; index < polygon.Count; index++)
+        {
+            var first = polygon[index];
+            var second = polygon[(index + 1) % polygon.Count];
+            twiceArea += first[0] * second[1] - second[0] * first[1];
+        }
+        if (twiceArea == 0 || (twiceArea < 0) == clockwise) return polygon;
+        var reversed = new List<double[]>(polygon);
+        reversed.Reverse();
+        return reversed;
     }
 
     /// <summary>Scratch arrays of <see cref="ClipGridCells"/>, kept per thread so that the grid cells of a face allocate nothing

@@ -371,6 +371,7 @@ namespace RvtIO.Model
             public IReadOnlyList<List<double[]>>? SourceLoops;
             public List<int>? EdgeIndices;
             public RvtIO.Internal.ExactSurface? Surface;
+            public List<double[]>? StoredPoints;
 
             internal RareFields Copy() => (RareFields)MemberwiseClone();
         }
@@ -380,6 +381,14 @@ namespace RvtIO.Model
         {
             get => _rare?.Surface;
             set { if (value != null || _rare != null) Rare.Surface = value; }
+        }
+
+        /// <summary>The points the file stores on the edges of this face, in the frame of the vertices, for a face that lies beyond the box
+        /// of its representation though all of these points lie within it; null for every other face.</summary>
+        internal List<double[]>? StoredPoints
+        {
+            get => _rare?.StoredPoints;
+            set { if (value != null || _rare != null) Rare.StoredPoints = value; }
         }
 
         /// <summary>A face with every value of this one: giving the copy a value leaves this face as it is.</summary>

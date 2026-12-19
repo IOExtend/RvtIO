@@ -107,6 +107,68 @@ internal static partial class GRepParserV2
         return result;
     }
 
+    /// <summary>
+    /// The points the file stores on the edges of a face, placed on its surface, when every one of them lies within
+    /// <paramref name="bounds"/>, the serialized extent of its representation; null when one lies outside it or cannot be placed (a
+    /// surface this does not evaluate, loops that do not close, an edge without its stored points). That extent is the box of the
+    /// stored edge points, which follow the chords of the curved edges, while the surface between them bulges past the chords: a
+    /// patch drawn on it can leave the box though the face belongs to the representation. A face is therefore told by the points
+    /// the file stores, not by the corners of its patches.
+    /// </summary>
+    private static List<double[]>? StoredEdgePointsWithin(Cur c, uint face, SurfaceRec surface, List<int> loops,
+        FastMap<uint, EdgeRec?> edges, double[] bounds)
+    {
+        if (surface.Kind is not (SurfKind.Plane or SurfKind.Cylinder or SurfKind.Cone or SurfKind.Rev)
+            || TryGetFaceLoopEdges(c, face, loops, edges) is not { } faceEdges) return null;
+        ArcRec profile = default;
+        if (surface.Kind == SurfKind.Rev && !c.Curves.TryGetValue(surface.ProfileHandle, out profile)) return null;
+        double roundoff = SerializedBoundsRoundoff(bounds);
+        var stored = new List<double[]>();
+        foreach (var edge in faceEdges)
+        {
+            // An edge made later has no point list of the file.
+            if (!edge.HasEndpoints || edge.RawInterior is not { } interior) return null;
+            bool onFirst = edge.FaceA == face;
+            if ((edge.Flags & 2) != 0 && !Within(edge.RawStart)) return null;
+            foreach (var point in interior)
+                if (!Within(point)) return null;
+            if ((edge.Flags & 4) != 0 && !Within(edge.RawEndP)) return null;
+
+            bool Within(EdgeUV point)
+            {
+                if (Place(onFirst ? point.UA : point.UB, onFirst ? point.VA : point.VB) is not { } world
+                    || !WithinSerializedBounds(world, bounds, roundoff)) return false;
+                stored.Add(world);
+                return true;
+            }
+        }
+        return stored;
+
+        // The places TessellateCylinder and TessellateRevolution put a parameter pair at.
+        double[]? Place(double u, double v)
+        {
+            if (surface.Kind == SurfKind.Plane) return World(ToPlane(surface), u, v);
+            double radial, axial;
+            if (surface.Kind == SurfKind.Rev)
+            {
+                double[] at = profile.Eval(v);
+                (radial, axial) = (at[0], at[2]);
+            }
+            else
+            {
+                radial = surface.Kind == SurfKind.Cone ? v * Math.Sin(surface.R) : surface.R;
+                axial = surface.Kind == SurfKind.Cone ? v * Math.Cos(surface.R) : v;
+            }
+            double[] world =
+            [
+                surface.O[0] + radial * (Math.Cos(u) * surface.X[0] + Math.Sin(u) * surface.Y[0]) + axial * surface.Z[0],
+                surface.O[1] + radial * (Math.Cos(u) * surface.X[1] + Math.Sin(u) * surface.Y[1]) + axial * surface.Z[1],
+                surface.O[2] + radial * (Math.Cos(u) * surface.X[2] + Math.Sin(u) * surface.Y[2]) + axial * surface.Z[2],
+            ];
+            return IsFinite(world[0]) && IsFinite(world[1]) && IsFinite(world[2]) ? world : null;
+        }
+    }
+
     private static List<double[]>? TryGetEdgePoints(Cur c, EdgeRec edge)
         => GetEdgeSurface(c, edge, out bool useA) is { } surface ? EvaluateEdgePoints(edge, useA, surface) : null;
 

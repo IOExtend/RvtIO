@@ -181,11 +181,17 @@
   // A line that holds an end of an arc is the last resort (FamilySolver): it is used only for the values that are not solved
   // without it.
   const solve = (model, values) => {
-    const solution = solveOnce(model, values, false);
-    return !solution.refusal || !(model.arcEnds ?? []).some((end) => end[5] === null) ? solution : solveOnce(model, values, true);
+    const first = solveOnce(model, values, false, false);
+    if (!first.refusal || !(model.arcEnds ?? []).some((end) => end[5] === null)) return first;
+    const solution = solveOnce(model, values, true, false);
+    // The centre of a circle that the relations leave one coordinate of is looked for only in a model that is refused for
+    // lacking it, so that nothing a type is computed with now changes.
+    if (solution.refusal?.code !== 'underdetermined') return solution;
+    const through = solveOnce(model, values, true, true);
+    return through.refusal ? solution : through;
   };
 
-  const solveOnce = (model, values, alongLines) => {
+  const solveOnce = (model, values, alongLines, centres) => {
     const targets = [];
     for (const equation of model.equations) {
       if (equation.parameter === null) targets.push(equation.constant);
@@ -312,6 +318,22 @@
                 continue;
               }
             }
+          }
+          // A centre with one coordinate left free, of a circle whose radius is known and whose end that no angle holds is placed by
+          // the relations: the centre is that far from the end across the known coordinate, on the side of the end the centre is
+          // saved on. Only once the weak relations have held what they can, as they may place the centre.
+          if (centres && throughEnds && angle === null && determined(u) && determined(v) && determined(radiusOf)
+              && determined(centreU) !== determined(centreV)) {
+            const [endAlong, endAcross, centreAlong, centreAcross] = determined(centreU) ? [u, v, centreU, centreV] : [v, u, centreV, centreU];
+            const reach = valueOf(radiusOf);
+            const distance = valueOf(endAlong) - valueOf(centreAlong);
+            if (!(Math.abs(distance) <= reach + TOLERANCE)) return refusalOfIds('inconsistent', [source]);
+            const depth = Math.sqrt(Math.max(0, reach * reach - distance * distance));
+            const side = model.stored[endAcross] - model.stored[centreAcross];
+            if (!(Math.abs(side) > TOLERANCE) && depth > TOLERANCE) return refusalOfIds('underdetermined', [source]);
+            place(centreAcross, valueOf(endAcross) - Math.sign(side) * depth);
+            placed = true;
+            continue;
           }
           if (!determined(centreU) || !determined(centreV) || !determined(radiusOf)) continue;
           const knowsU = determined(u);
