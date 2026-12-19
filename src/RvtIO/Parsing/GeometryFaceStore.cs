@@ -211,6 +211,7 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         PolyMeshStyle = 1 << 2,
         PolygonMesh = 1 << 3,
         ExcludedFromTopPlan = 1 << 4,
+        StoredPoints = 1 << 5,
     }
 
     private int WriteFace(ParameterArchiveWriter writer, GeoFace face, bool retainSourceLoops)
@@ -293,11 +294,13 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
             | (face.SurfaceRegions != null ? RareFields.SurfaceRegions : 0)
             | (face.PolyMeshStyle != -1 ? RareFields.PolyMeshStyle : 0)
             | (face.PolygonMesh ? RareFields.PolygonMesh : 0)
-            | (face.ExcludedFromTopPlan ? RareFields.ExcludedFromTopPlan : 0);
+            | (face.ExcludedFromTopPlan ? RareFields.ExcludedFromTopPlan : 0)
+            | (face.StoredPoints != null ? RareFields.StoredPoints : 0);
         writer.Write((byte)rare);
         if ((rare & RareFields.ModelPattern) != 0) WritePattern(writer, face.ModelPattern!);
         if ((rare & RareFields.SurfaceRegions) != 0) WriteRegions(writer, face.SurfaceRegions!);
         if ((rare & RareFields.PolyMeshStyle) != 0) writer.Write(face.PolyMeshStyle);
+        if ((rare & RareFields.StoredPoints) != 0) WriteRing(writer, face.StoredPoints);
         return fromCorner ? 3 * sizeof(double) : 0;
     }
 
@@ -344,13 +347,14 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         };
         var rare = (RareFields)reader.ReadByte();
         if ((rare & ~(RareFields.ModelPattern | RareFields.SurfaceRegions | RareFields.PolyMeshStyle
-            | RareFields.PolygonMesh | RareFields.ExcludedFromTopPlan)) != 0)
+            | RareFields.PolygonMesh | RareFields.ExcludedFromTopPlan | RareFields.StoredPoints)) != 0)
             throw new InvalidDataException("Unknown members in archived face page.");
         if ((rare & RareFields.ModelPattern) != 0) face.ModelPattern = ReadPattern(ref reader);
         if ((rare & RareFields.SurfaceRegions) != 0) face.SurfaceRegions = ReadRegions(ref reader);
         if ((rare & RareFields.PolyMeshStyle) != 0) face.PolyMeshStyle = reader.ReadInt32();
         face.PolygonMesh = (rare & RareFields.PolygonMesh) != 0;
         face.ExcludedFromTopPlan = (rare & RareFields.ExcludedFromTopPlan) != 0;
+        if ((rare & RareFields.StoredPoints) != 0) face.StoredPoints = ReadRing(ref reader);
         if (fromCorner)
         {
             if (face.OuterVertices is not { Count: > 0 } outer || outer[0] is not { Length: 3 } first)

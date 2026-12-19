@@ -189,6 +189,7 @@ internal sealed partial class BrowserGRepWire
         Writer.Write(value.PolyMeshStyle);
         Writer.Write(value.FileNormalZ.HasValue);
         if (value.FileNormalZ is { } fileNormalZ) Writer.Write(fileNormalZ);
+        WriteRing(value.StoredPoints);
     }
 
     private GRepFace ReadGRepFace()
@@ -249,6 +250,7 @@ internal sealed partial class BrowserGRepWire
             PolygonMesh = Reader.ReadBoolean(),
             PolyMeshStyle = Reader.ReadInt32(),
             FileNormalZ = Reader.ReadBoolean() ? Reader.ReadDouble() : null,
+            StoredPoints = ReadRing(),
         };
     }
 

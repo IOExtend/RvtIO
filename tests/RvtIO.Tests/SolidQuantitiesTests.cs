@@ -381,6 +381,7 @@ public class SolidQuantitiesTests
             PlacedFromRetired = true,
             NestedRenderStyleId = 36,
             EdgeIndices = [37],
+            StoredPoints = [[38, 38, 38], [39, 39, 39]],
         };
         // A member added to GeoFace fails here until the face above gives it a value.
         var untouched = Members(new GeoFace());

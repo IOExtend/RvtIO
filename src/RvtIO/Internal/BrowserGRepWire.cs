@@ -321,6 +321,7 @@ internal sealed partial class BrowserGRepWire
         && ReferenceEquals(a.MeshEdgeBounds, b.MeshEdgeBounds)
         && ReferenceEquals(a.MeshPlaneEnvelopeCorners, b.MeshPlaneEnvelopeCorners)
         && ReferenceEquals(a.PlaneX, b.PlaneX) && ReferenceEquals(a.PlaneY, b.PlaneY)
+        && ReferenceEquals(a.StoredPoints, b.StoredPoints)
         && a.QuadratureArea.HasValue == b.QuadratureArea.HasValue
         && BitConverter.DoubleToInt64Bits(a.QuadratureArea.GetValueOrDefault()) == BitConverter.DoubleToInt64Bits(b.QuadratureArea.GetValueOrDefault());
 
