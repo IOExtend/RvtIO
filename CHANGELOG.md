@@ -13,6 +13,11 @@ API between minor releases.
 
 ### Fixed
 
+- The curved patches of a cylinder, a cone and a surface of revolution are wound by the sense the file gives the face (flipped
+  against its surface or not), as the IFC mesh of the face already was, not by the direction in which its trim edges are
+  stored. Meshes drawn from the faces (`ElementMeshes`, and so the GLB export) no longer have inward triangles on such
+  faces: the chamfers of a nut and the bores of a part came out turned in, and a body that has them had a wrong signed
+  volume.
 - A family that holds a plane of an instance of a loaded family that is not computed (its geometry has gaps, say), where the
   plane is a pinned, centre, origin or level plane at the instance origin that no relation of the loaded family names, no
   longer has its types refused with `plane N of instance N measured by N`: such a plane stays where the instance stands in
