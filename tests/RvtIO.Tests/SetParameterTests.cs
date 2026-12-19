@@ -397,13 +397,18 @@ public sealed partial class SetParameterTests : IDisposable
         Assert.Equal(hash, SHA256.HashData(File.ReadAllBytes(source)));
     }
 
-    private static byte[] ReadBody(RootStorage root, ulong elementId = ProjectId, int release = 2022)
+    private static byte[] ReadPartition(RootStorage root, string partition)
     {
-        using var stream = root.OpenStorage("Partitions").OpenStream("0");
+        using var stream = root.OpenStorage("Partitions").OpenStream(partition);
         byte[] raw = new byte[stream.Length];
         stream.ReadExactly(raw);
+        return raw;
+    }
+
+    private static byte[] ReadBody(RootStorage root, ulong elementId = ProjectId, int release = 2022, string partition = "0")
+    {
         var records = new List<byte[]>();
-        Assert.True(PartitionFraming.Walk(raw, Tags(release), 4, record =>
+        Assert.True(PartitionFraming.Walk(ReadPartition(root, partition), Tags(release), 4, record =>
         {
             if (record.Block != 0 || record.Channel != 102 || record.Owner != elementId)
                 return;
@@ -1263,6 +1268,46 @@ public sealed partial class SetParameterTests : IDisposable
 
         using var root = RootStorage.OpenRead(Output);
         Assert.Equal(InstanceBody("Old", BindStore.Value, value, (int)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS), ReadBody(root));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EditsOnlyTheIncrementRoutedWindowRecord(bool identical)
+    {
+        const int comments = (int)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS;
+        string source = CreateSource(family: new(Instance: true, Category: BuiltInCategory.OST_Windows, InstanceComment: "Existing"),
+            incrementalWindow: new(20, identical));
+        byte[] original = SHA256.HashData(File.ReadAllBytes(source));
+
+        var result = RvtWriter.SetParameters(source, Output, [new(ProjectId, comments, "First"), new(ProjectId, comments, "Last")]);
+
+        Assert.Equal(1, result.RewrittenRecordCount);
+        Assert.Equal(1, result.ReplacedStreamCount);
+        Assert.Equal(original, SHA256.HashData(File.ReadAllBytes(source)));
+        using var input = RootStorage.OpenRead(source);
+        using var output = RootStorage.OpenRead(Output);
+        Assert.Equal(ReadPartition(input, "0"), ReadPartition(output, "0"));
+        Assert.Equal(InstanceBody("Old", BindStore.Value, "Last", comments), ReadBody(output, partition: "1"));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(10, false)]
+    [InlineData(10, true)]
+    [InlineData(30, false)]
+    public void RefusesRepeatedWindowRecordsWithoutAProvenCurrentPartition(int? episode, bool identical)
+    {
+        string source = CreateSource(family: new(Instance: true, Category: BuiltInCategory.OST_Windows, InstanceComment: "Existing"),
+            incrementalWindow: new(episode, identical));
+        byte[] original = SHA256.HashData(File.ReadAllBytes(source));
+
+        var refused = Assert.Throws<RvtWriteRefusedException>(() =>
+            RvtWriter.SetParameter(source, Output, ProjectId, BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS, "Rejected"));
+
+        Assert.Equal("unverified-parameter-storage", refused.Kind);
+        Assert.False(File.Exists(Output));
+        Assert.Equal(original, SHA256.HashData(File.ReadAllBytes(source)));
     }
 
     [Theory]
@@ -2534,11 +2579,14 @@ public sealed partial class SetParameterTests : IDisposable
         Assert.Equal(hash, SHA256.HashData(File.ReadAllBytes(source)));
     }
 
+    private sealed record IncrementalWindow(int? Episode, bool Identical);
+
     private string CreateSource(string xmlValue = "Owner", bool duplicate = false, bool wall = false, bool grouped = false, bool global = false,
         UserParameter? user = null, FamilyFixture? family = null, int release = 2022,
         BuiltInParameter? builtIn = null, string? builtInValue = null, GlobalFixture? globalParameter = null,
         GlobalFormulaFixture? globalFormulas = null, ProjectAssociation? association = null, OrdinaryTarget? projectTarget = null,
-        int? targetLevelDesignOption = null, ProjectImage? image = null, bool datumNames = false, bool omitDatumMemberLink = false)
+        int? targetLevelDesignOption = null, ProjectImage? image = null, bool datumNames = false, bool omitDatumMemberLink = false,
+        IncrementalWindow? incrementalWindow = null)
     {
         var tags = Tags(release);
         bool material = user?.Kind is Kind.Material or Kind.FamilyType || family?.BoundFamilyType == true || image is not null;
@@ -2675,7 +2723,15 @@ public sealed partial class SetParameterTests : IDisposable
         schema.Top(new("GridAttributes", new Back(20), 1, ownerFields, [])); // 94
         schema.Top(new("GridChain", new Back(20), 1,
             datumNames ? [new("commonText", 8), Reference("m_curveTagToGridsInChain", 76, 0x50)] : ownerFields, [])); // 95
-        for (int i = 96; i < tags.ContentKey; i++)
+        Add("EpisodeId", new Fld("m_id", 4)); // 96
+        Add("DocumentIncrementVersion", new Fld("m_causedByIncrementNumber", 4), new Fld("m_totalElements", 4)); // 97
+        Add("DocumentIncrement", Reference("m_incrementVersions", 97, 0x50), new Fld("m_userName", 8, 0x60),
+            Reference("m_greatest", 96), new Fld("m_totalEpisodes", 4), new Fld("m_totalElements", 4), new Fld("m_overwrite", 1)); // 98
+        Add("std::pair< EpisodeId, int >", Reference("first", 96), new Fld("second", 4)); // 99
+        const ushort incrementTableClass = 100;
+        Add("DocumentIncrementTable", Reference("m_increments", 98, 0x50), Reference("m_localIncrements", 98, 0x50),
+            Reference("m_permutation", 99, 0x50)); // 100
+        for (int i = incrementTableClass + 1; i < tags.ContentKey; i++)
             Add("Filler" + i);
         foreach (string marker in new[] { "ContentKey", "ContentMarker", "SegmentMarker", "SegmentCheckback", "SignatureMarker" })
             Add(marker);
@@ -2686,7 +2742,8 @@ public sealed partial class SetParameterTests : IDisposable
             basic.Write(RvtWriterTests.BuildBasicFileInfoBytes(release));
         using (var formats = root.CreateStorage("Formats").CreateStream("Latest"))
             formats.Write(PagedStreamCodec.Encode([], schema.Build()));
-        using (var elemTable = root.CreateStorage("Global").CreateStream("ElemTable"))
+        var globalStorage = root.CreateStorage("Global");
+        using (var elemTable = globalStorage.CreateStream("ElemTable"))
         {
             int[] owners = family is { Instance: true, OnlyPrimary: true } ? [ProjectId, DefinitionId, FamilyId, MasterId]
                 : family is { Instance: true } ? [ProjectId, DefinitionId, FamilyId, MasterId, DerivedId]
@@ -2729,10 +2786,22 @@ public sealed partial class SetParameterTests : IDisposable
             table[0] = 17;
             table[2] = (byte)owners.Length;
             for (int i = 0; i < owners.Length; i++)
+            {
                 BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(6 + 28 * i), owners[i]);
+                if (owners[i] == ProjectId && incrementalWindow?.Episode is int modified)
+                    BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(6 + 28 * i + 12), modified);
+            }
             elemTable.Write(PagedStreamCodec.Encode(new byte[8], table));
         }
-        using (var partition = root.CreateStorage("Partitions").CreateStream("0"))
+        if (incrementalWindow?.Episode is not null)
+        {
+            byte[] bytes = RecordRoutingTests.Table([(10, 5, [(-1, 5)]), (20, 1, [(-1, 1)])]);
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes, incrementTableClass);
+            using var increments = globalStorage.CreateStream("DocumentIncrementTable");
+            increments.Write(PagedStreamCodec.Encode(new byte[8], bytes));
+        }
+        var partitions = root.CreateStorage("Partitions");
+        using (var partition = partitions.CreateStream("0"))
         {
             var category = (user?.Owner ?? image?.Owner) switch
             {
@@ -2945,6 +3014,21 @@ public sealed partial class SetParameterTests : IDisposable
                     var headers = block.Chains[0].Records;
                     int index = Array.FindIndex(headers, entry => entry.Owner == ImageId);
                     headers[index] = new(ImageId, imageHeader);
+                }
+            }
+            if (incrementalWindow is { } window)
+            {
+                var current = PartitionStreamEditorTests.MakeStandardBlock(4, keyed: false, [records[0]]);
+                current.Chains[0].Records[0] = block.Chains[0].Records[0];
+                using var stream = partitions.CreateStream("1");
+                stream.Write(PartitionStreamEditorTests.BuildPartitionStream(4, tags, current));
+                if (!window.Identical)
+                {
+                    byte[] oldHeader = block.Chains[0].Records[0].Body.ToArray();
+                    BinaryPrimitives.WriteInt32LittleEndian(oldHeader.AsSpan(18), 123);
+                    block.Chains[0].Records[0] = new(ProjectId, oldHeader);
+                    byte[] oldBody = InstanceBody("Old", BindStore.Value, "Historical", (int)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                    block.Chains[1].Records[0] = new(ProjectId, oldBody);
                 }
             }
             partition.Write(PartitionStreamEditorTests.BuildPartitionStream(4, tags, block));
