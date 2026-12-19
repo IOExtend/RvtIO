@@ -22,9 +22,14 @@ internal static class FamilySolver
     public static FamilySolution Solve(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly = false,
         IReadOnlyList<int>? asked = null)
     {
-        var solution = SolveOnce(model, values, structureOnly, asked, alongLines: false);
-        return solution.Refusal == null || !model.ArcEnds.Any(end => end.Angle == null)
-            ? solution : SolveOnce(model, values, structureOnly, asked, alongLines: true);
+        var solution = SolveOnce(model, values, structureOnly, asked, alongLines: false, centres: false);
+        if (solution.Refusal == null || !model.ArcEnds.Any(end => end.Angle == null)) return solution;
+        solution = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: false);
+        // The centre of a circle that the relations leave one coordinate of is looked for only in a model that is refused for
+        // lacking it, so that nothing a type is computed with now changes; and not in what only asks about the structure.
+        if (structureOnly || solution.Refusal?.Code != "underdetermined") return solution;
+        var through = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: true);
+        return through.Refusal == null ? through : solution;
     }
 
     /// <summary>Add coordinates uniquely determined by the locked relations that take no parameter.</summary>
@@ -66,7 +71,7 @@ internal static class FamilySolver
     }
 
     private static FamilySolution SolveOnce(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
-        IReadOnlyList<int>? asked, bool alongLines)
+        IReadOnlyList<int>? asked, bool alongLines, bool centres)
     {
         var targets = new double[model.Equations.Count];
         for (int e = 0; e < model.Equations.Count; e++)
@@ -182,6 +187,25 @@ internal static class FamilySolver
                             placed = true;
                             continue;
                         }
+                    }
+                    // A centre with one coordinate left free, of a circle whose radius is known and whose end that no angle holds is
+                    // placed by the relations: the centre is that far from the end across the known coordinate, on the side of the end
+                    // the centre is saved on. Only once the weak relations have held what they can, as they may place the centre.
+                    if (centres && throughEnds && end.Angle == null && Determined(end.U) && Determined(end.V) && Determined(end.Radius)
+                        && Determined(end.CenterU) != Determined(end.CenterV))
+                    {
+                        bool knownU = Determined(end.CenterU);
+                        var (endAlong, endAcross, centreAlong, centreAcross) = knownU
+                            ? (end.U, end.V, end.CenterU, end.CenterV) : (end.V, end.U, end.CenterV, end.CenterU);
+                        double reach = Value(end.Radius), distance = Value(endAlong) - Value(centreAlong);
+                        if (!(Math.Abs(distance) <= reach + Tolerance)) return Refused("inconsistent", [end.SourceElementId]);
+                        double depth = Math.Sqrt(Math.Max(0, reach * reach - distance * distance));
+                        double side = model.Variables[endAcross].Stored - model.Variables[centreAcross].Stored;
+                        if (!(Math.Abs(side) > Tolerance) && depth > Tolerance) return Refused("underdetermined", [end.SourceElementId]);
+                        // A side that is not a number is no side (as Math.sign gives it on the page).
+                        Place(centreAcross, Value(endAcross) - (double.IsNaN(side) ? double.NaN : Math.Sign(side)) * depth);
+                        placed = true;
+                        continue;
                     }
                     if (!Determined(end.CenterU) || !Determined(end.CenterV) || !Determined(end.Radius)) continue;
                     var (knowsU, knowsV) = (Determined(end.U), Determined(end.V));

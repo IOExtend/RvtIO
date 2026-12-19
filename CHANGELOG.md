@@ -20,6 +20,12 @@ API between minor releases.
 
 ### Added
 
+- The types of a family with an arc whose centre the relations leave one coordinate of can now be computed: when the radius, the
+  end of the arc that no angle holds and one coordinate of the centre are known, the circle through the end gives the other
+  coordinate, on the side of the end that the centre is saved on. It is looked for only in a model that is refused as
+  `underdetermined` without it, so no type that is computed now changes, except that a type shown as the faces the file stores
+  may now be computed (the same to 0.001 mm). A circle that does not reach the end, or an end saved level with the centre, stays
+  refused. The page computes the same. The types of one such family agree with types exported from Revit 2022 to 0.001 mm.
 - The types of a family with a reference line that leans, drawn in a sketch of its own that no form uses (the 45° tails of a
   guide square, say), can now be computed when a locked or labelled length along no axis measures it: the leaning lines of
   such a sketch are places their neighbours put, as the leaning side of a profile is, and the angles that keep them at their
