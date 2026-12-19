@@ -2168,7 +2168,14 @@ internal static partial class ElementBuilder
             return systemTypeName;
         // what is left is a string found near the id of a category element: that of another element
         if (state.IsCategoryElement(eid)) return null;
-        if (state.SceneFallbackNames is { } sceneNames) return sceneNames.GetValueOrDefault(eid);
+        if (state.SceneFallbackNames is { } sceneNames)
+        {
+            // the same order as the read that keeps the strings: block strings, the stored name, then a string near the id
+            if (sceneNames.TryGetValue(eid, out var sceneName)) return sceneName;
+            if (StoredRecordName(eid, state) is { } sceneStored) return sceneStored;
+            if (state.ElemClassIdx.GetValueOrDefault(eid) is 3607 or 4065 && !state.ElemTable.ContainsKey(eid)) return null;
+            return state.SceneFallbackScanNames?.GetValueOrDefault(eid);
+        }
         string? foundName = null;
         if (state.ElemStrings.TryGetValue(eid, out var blkStrs))
             foundName = blkStrs.FirstOrDefault(StringScanner.IsValidElementName);
@@ -2233,6 +2240,7 @@ internal static partial class ElementBuilder
         // Parameter captions still need the block strings even when an authoritative element name exists.
         state.SceneParameterNames = CollectParameterDefinitionNames(state);
         var names = new Dictionary<uint, string>();
+        var scanNames = new Dictionary<uint, string>();
         // Removing the current entry preserves enumeration and releases candidates as they are consumed.
         foreach (var (id, strings) in state.ElemStrings)
         {
@@ -2244,11 +2252,12 @@ internal static partial class ElementBuilder
         foreach (var (id, strings) in state.ElemScanStrings)
         {
             if (!names.ContainsKey(id) && strings.FirstOrDefault(StringScanner.IsValidParamName) is { } name)
-                names.Add(id, name);
+                scanNames.Add(id, name);
             state.ElemScanStrings.Remove(id);
         }
         state.ElemScanStrings = new();
         state.SceneFallbackNames = names;
+        state.SceneFallbackScanNames = scanNames;
     }
 
     internal static Dictionary<int, string> CollectParameterDefinitionNames(ParsingState state)

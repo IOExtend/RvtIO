@@ -280,6 +280,7 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, List<string>> ElemStrings { get; set; } = new();
     public Dictionary<uint, List<string>> ElemScanStrings { get; set; } = new();
     internal Dictionary<uint, string>? SceneFallbackNames { get; set; }
+    internal Dictionary<uint, string>? SceneFallbackScanNames { get; set; }
     internal Dictionary<int, string>? SceneParameterNames { get; set; }
     public Dictionary<uint, List<double>> ElemDoubles { get; set; } = new();
     public Dictionary<uint, Dictionary<int, double>> ElemBipDoubles { get; set; } = new();
@@ -315,6 +316,7 @@ internal class ParsingState : JsonReadFacts
     internal void ReleaseElementBuildInputs()
     {
         SceneFallbackNames = null;
+        SceneFallbackScanNames = null;
         HeaderCategories = new();
         HeaderDesignOptions = new();
         ElemBaseFields = new();
