@@ -285,7 +285,8 @@ internal static class FamilyModelBuilder
             HoldAngles();
             var read = records.Dimensions
                 .Where(dimension => !dimension.References.Any(reference => _apartLines.Contains(reference.ElementId))
-                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension)).ToList();
+                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension)
+                    && !OnlyShowsUndrawnProfilePlane(dimension)).ToList();
             FindLeaningReferenceLines(read);
             var dimensions = read.Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
             Join();
@@ -1224,6 +1225,14 @@ internal static class FamilyModelBuilder
                 && parts.Sum(part => HeldEnds(part).Count(held => !held)) <= 1;
         }
 
+        /// <summary>Whether the dimension only shows a distance to a plane that the profile of a sweep no type draws stands on, a
+        /// sweep that nothing holds and that is not read: it holds nothing, and the plane is no place that is measured.</summary>
+        private bool OnlyShowsUndrawnProfilePlane(FamilyDimensionRecord dimension) =>
+            dimension.OnlyShows && dimension.References.Any(reference => !_planes.ContainsKey(reference.ElementId)
+                && records.Referrers.Any(referrer => referrer is { ClassName: "SweepElem" } && referrer.TargetId == reference.ElementId
+                    && !_sweeps.ContainsKey(referrer.RecordId) && !IsDrawn(referrer.RecordId)
+                    && referrer.Field is "ProfileData.m_profileRefPlaneId" or "ProfileData.m_thirdRefPlaneId" or "ProfileData.m_fourthRefPlaneId"));
+
         /// <summary>Whether the dimension measures a control icon (the arrow that flips an element), which has no place the
         /// family keeps. One that is unlocked and unlabelled only shows a distance and holds nothing; any other would hold
         /// something to a place this does not know.</summary>
@@ -1274,9 +1283,13 @@ internal static class FamilyModelBuilder
             if (records.HiddenTexts?.GetValueOrDefault(reference.ElementId) is { } text)
                 return !text.Pinned && Math.Abs(text.Normal[axis]) <= Tolerance;
             var connector = records.Connectors![reference.ElementId];
-            return !connector.Pinned && reference.SubTag == -1 && connector.CentrePlanes.TryGetValue(reference.GeometryTag, out var normal)
-                && Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance
-                && _planes.TryGetValue(connector.Host, out var host) && host.Normal.Length == 3 && Math.Abs(host.Normal[axis]) <= Tolerance;
+            if (connector.Pinned || reference.SubTag != -1 || !connector.CentrePlanes.TryGetValue(reference.GeometryTag, out var normal)
+                || !(Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance))
+                return false;
+            // One on a straight line slides along that line only. Its own plane that faces the axis holds the axis of the connector
+            // (the normal of the plane it stands on), so it stands on a plane through the line, not on one square to it.
+            if (_lines.TryGetValue(connector.Host, out var line)) return Direction(line) == axis; // null for a curve
+            return _planes.TryGetValue(connector.Host, out var host) && host.Normal.Length == 3 && Math.Abs(host.Normal[axis]) <= Tolerance;
         }
 
         private int[] Measured(FamilyDimensionRecord dimension)

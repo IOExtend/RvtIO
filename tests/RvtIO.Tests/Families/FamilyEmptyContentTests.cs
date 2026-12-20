@@ -227,7 +227,7 @@ public class FamilyEmptyContentTests
         {
             UndrawnForms = new HashSet<int> { 80 },
             Lines = [.. leaf.Lines, new(83, 81, true, [0, 0, 0], [0, 1, 0])],
-            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [0], [-1], [1]), .. dimensions],
+            Dimensions = [.. leaf.Dimensions, SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [1], [-1], [1]), .. dimensions],
             Referrers = [.. leaf.Referrers, new(81, "VarSketch", "SketchBase.m_userId", 80), Member(82, "ProfileRefPlane", "Sketch"),
                 Member(83, "CurveElem", "Sketch"), Member(84, "LinearDimString", "Sketch"), new(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82),
                 new(87, "SketchPlane", "SketchPlane.m_userId", 81), new(81, "VarSketch", "Sketch.m_sketchPlaneId", 87)],
@@ -238,6 +238,45 @@ public class FamilyEmptyContentTests
     public void ASketchOfAFormNoTypeDrawsMovesNothing() => AssertBuilt(Undrawn(
         // A lock of what is in it to a plane that stays moves nothing either.
         SyntheticFamily.Alignment(85, 0, (1, 0, -1), (83, 0, -1))));
+
+    // A length that only shows the distance to the plane of the profile of a form no type draws holds nothing, whatever the sketch
+    // is tied to.
+    [Fact]
+    public void AnUnlockedUnlabelledLengthToThePlaneOfAnUndrawnProfileMovesNothing()
+    {
+        var records = Undrawn(SyntheticFamily.Alignment(85, 0, (3, 0, -1), (83, 0, -1)));
+        records = records with
+        {
+            Dimensions = [.. records.Dimensions.Where(d => d.Id != 84),
+                SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [0], [-1], [1])],
+        };
+
+        AssertBuilt(records);
+        // Drawn, the form is not read, and the length to its plane is.
+        AssertRefused(records with { UndrawnForms = new HashSet<int>() }, "84");
+    }
+
+    // Only the planes the profile of a sweep stands on are of a form that nothing draws: another record that names the plane, or
+    // the same record by another field, may hold what the length shows.
+    [Theory]
+    [InlineData("SweepElem", "ProfileData.m_profileRefPlaneId", true)]
+    [InlineData("SweepElem", "ProfileData.m_thirdRefPlaneId", true)]
+    [InlineData("SweepElem", "ProfileData.m_fourthRefPlaneId", true)]
+    [InlineData("SweepElem", "ProfileData.m_pathRefPlaneId", false)]
+    [InlineData("ExtrusionElem", "ProfileData.m_thirdRefPlaneId", false)]
+    public void ALengthToAPlaneIsLeftOutOnlyWhenTheProfileOfAnUndrawnSweepStandsOnIt(string className, string field, bool left)
+    {
+        var records = Undrawn(SyntheticFamily.Alignment(85, 0, (3, 0, -1), (83, 0, -1)));
+        records = records with
+        {
+            Dimensions = [.. records.Dimensions.Where(d => d.Id != 84),
+                SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [0], [-1], [1])],
+            Referrers = [.. records.Referrers.Where(r => r.RecordId != 80), new FamilyReferrer(80, className, field, 82)],
+        };
+
+        if (left) AssertBuilt(records);
+        else AssertRefused(records, "84");
+    }
 
     [Fact]
     public void ASketchOfADrawnFormIsRead() => AssertRefused(Undrawn() with { UndrawnForms = new HashSet<int>() }, "84");

@@ -1333,6 +1333,26 @@ public class FamilyModelBuilderTests
         Assert.Equal(3, end, 1e-12);
     }
 
+    // A connector that stands on a straight line slides along that line only: line 41 runs along x.
+    private static FamilyRecords OnLine(params FamilyDimensionRecord[] dimensions) => WithConnector(
+        new FamilyConnectorRecord(41, new Dictionary<int, double[]> { [1] = [1, 0, 0], [2] = [0, -1, 0] }, false), dimensions);
+
+    [Fact]
+    public void ADimensionThatOnlyPlacesAConnectorAlongTheLineItStandsOnChangesNothing()
+    {
+        var (corners, start, end) = Shape(OnLine(SyntheticFamily.Alignment(37, 0, (3, 0, -1), (Connector, 1, -1))), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    // Across its line it does not move, so a dimension across it holds what it stands on.
+    [Fact]
+    public void ADimensionThatPlacesAConnectorAcrossTheLineItStandsOnIsUnrecognized() =>
+        AssertRefused(OnLine(SyntheticFamily.Alignment(37, 1, (5, 0, -1), (Connector, 2, -1))), "unrecognized-reference",
+            $"element {Connector}");
+
     private static FamilyRecords OnHost(FamilyRecords records) => records with
     {
         Planes = [.. records.Planes, new FamilyPlaneRecord(60, "SWall", 0, [], [], Faces: [new FamilyHostFace(1, [1.5, 0, 0], [1, 0, 0])])],

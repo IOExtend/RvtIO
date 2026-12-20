@@ -6,6 +6,13 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- The types of a family are now computed when a connector stands on a line of a sketch and a dimension only places it along that
+  line, and when a dimension only shows the distance to the plane that the profile of a form no type draws stands on. Before,
+  such a dimension was refused as an unrecognized reference, so the family kept the shapes stored in the file for its types.
+  A connector on a line is free only along that line; a dimension across it is still refused.
+
 ## [0.10.0] - 2026-12-19
 
 ### Removed
