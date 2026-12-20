@@ -163,7 +163,8 @@ internal static class FamilySavedState
             if (combination.Voids.Count == 0
                     ? !SameBox(joined, combination.Members.SelectMany(member => stored[member]))
                     : FamilyCombine.Join([.. combination.Members.Except(combination.Voids).Select(Member)],
-                        [.. cutting.Select(Member)], _ => 0) is not { } cut || !SameCut(cut, joined))
+                        [.. cutting.Select(Member)], _ => 0) is not { } cut
+                        || !SameCut(cut, joined, requireMatchingCurvedFaces: cutting.Count == 0))
                 return Mismatch($"element {combination.ElementId}");
         }
         return (matched, null, model);
@@ -172,9 +173,11 @@ internal static class FamilySavedState
     /// <summary>Whether the shape computed for a combination with voids is the one the file stores. Revit may cut the curved faces
     /// of it into facets of its own, so what is compared is the flat faces: the plane of each one the file stores is a plane of the
     /// shape, the two leave the same holes open in it, and they cover one area in it unless a curved face of the file comes to that
-    /// plane; where the file stores no curved face, the two cover one area in all. With <paramref name="materialOf"/> the two must also
-    /// have the same materials: in each plane of a flat face of the file, and in all.</summary>
-    internal static bool SameCut(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored, Func<GeoFace, int>? materialOf = null)
+    /// plane; where the file stores no curved face, the two cover one area in all. With <paramref name="requireMatchingCurvedFaces"/>,
+    /// the built shape must match the stored curved facets and the area checks are not relaxed. With <paramref name="materialOf"/>,
+    /// the two must also have the same materials: in each plane of a flat face of the file, and in all.</summary>
+    internal static bool SameCut(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored, Func<GeoFace, int>? materialOf = null,
+        bool requireMatchingCurvedFaces = false)
     {
         static double[] Across(List<double[]> ring)
         {
@@ -200,6 +203,8 @@ internal static class FamilySavedState
             return false;
         static bool Bent(GeoFace face) => face.CurvedSurface || face.Surface != null;
         var curved = stored.Where(Bent).ToList();
+        // With no active void, an open notch can otherwise disappear without changing any plane or inner loop.
+        if (requireMatchingCurvedFaces && curved.Exists(face => !built.Any(candidate => SameShape(candidate, face)))) return false;
         var left = stored.Where(face => !Bent(face) && Size(Across(face.OuterVertices!)) > Tolerance * Tolerance).ToList();
         while (left.Count > 0)
         {
@@ -228,7 +233,7 @@ internal static class FamilySavedState
             });
             if (!OpenInBoth(theirs, ours) || !OpenInBoth(ours, theirs)) return false;
             // A curved face that comes to the plane bounds faces in it, which then have the facets of whoever cut them.
-            bool facets = curved.Exists(face => face.OuterVertices!.Count(Lies) >= 2);
+            bool facets = !requireMatchingCurvedFaces && curved.Exists(face => face.OuterVertices!.Count(Lies) >= 2);
             if (!facets && Math.Abs(Covered(ours) - Covered(theirs)) > Slack(theirs)) return false;
             // Each material covers the same extent of the plane: a material that is in both is not enough where it is not in the same
             // places, and no facets of a curved face blur that where none comes to the plane.
@@ -239,7 +244,7 @@ internal static class FamilySavedState
             left.RemoveAll(InPlane);
         }
         if (materialOf != null && !stored.Select(materialOf).ToHashSet().SetEquals(built.Select(materialOf))) return false;
-        return curved.Count > 0 || Math.Abs(Covered(built) - Covered(stored)) <= Slack(stored);
+        return !requireMatchingCurvedFaces && curved.Count > 0 || Math.Abs(Covered(built) - Covered(stored)) <= Slack(stored);
     }
 
     /// <summary>The face, built for a comparison, as the other side of it: its normal turned and its loops run the other

@@ -930,11 +930,24 @@ public class FamilyCombinationTests
         return records with { UsedParameters = new HashSet<long> { WidthParameter, HeightParameter } };
     }
 
-    internal static FamilyRecords TangentCut()
+    internal static FamilyRecords TangentCut() => RoundCut(-1.48, 0.02,
+        SyntheticFamily.Linear(80, 0, 12, [(2, 0, -1), (71, 1, -1)], [1], [-1], [0.02]));
+
+    internal static FamilyRecords RoundNotchWithCutsParameter()
+    {
+        var cut = RoundCut(-1.5, 0.25, SyntheticFamily.Alignment(80, 0, (2, 0, -1), (71, 1, -1)));
+        return cut with
+        {
+            Associations = [.. cut.Associations, new FamilyAssociation(CutVoid, -1155218, CutsParameter)],
+            UsedParameters = new HashSet<long> { WidthParameter, HeightParameter, CutsParameter },
+        };
+    }
+
+    private static FamilyRecords RoundCut(double x, double radius, FamilyDimensionRecord centreX)
     {
         var leaf = SyntheticFamily.Leaf();
         var cut = CutRecords(constrainedVoid: true, savedHidden: false);
-        double[] centre = [-1.48, 0, 0];
+        double[] centre = [x, 0, 0];
         var hole = SyntheticArcs.Disc().Extrusions[0] with
         {
             Id = CutVoid, SketchId = 70,
@@ -944,13 +957,12 @@ public class FamilyCombinationTests
         return cut with
         {
             Extrusions = [.. leaf.Extrusions, hole],
-            Lines = [.. leaf.Lines, SyntheticArcs.Arc(71, 70, centre, 0.02, 0, Math.PI),
-                SyntheticArcs.Arc(72, 70, centre, 0.02, Math.PI, 2 * Math.PI)],
+            Lines = [.. leaf.Lines, SyntheticArcs.Arc(71, 70, centre, radius, 0, Math.PI),
+                SyntheticArcs.Arc(72, 70, centre, radius, Math.PI, 2 * Math.PI)],
             Joints = [.. leaf.Joints, new(71, 1, 72, 0), new(72, 1, 71, 0)],
             ArcEndAngles = [new(70, 71, 0), new(70, 71, 1), new(70, 72, 0), new(70, 72, 1)],
-            RadialDimensions = [new(85, new(71, 0, -1), -1, 0.02, 12, 1, false, 0)],
-            Dimensions = [.. leaf.Dimensions,
-                SyntheticFamily.Linear(80, 0, 12, [(2, 0, -1), (71, 1, -1)], [1], [-1], [0.02]),
+            RadialDimensions = [new(85, new(71, 0, -1), -1, radius, 12, 1, false, 0)],
+            Dimensions = [.. leaf.Dimensions, centreX,
                 SyntheticFamily.Alignment(81, 1, (4, 0, -1), (71, 1, -1)),
                 SyntheticFamily.Alignment(84, 2, (8, 0, -1), (CutVoid, 0, -1))],
         };

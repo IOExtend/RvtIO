@@ -1394,6 +1394,53 @@ public class FamilyTypeProgramTests
         Assert.Null(page[1].Elements);
     }
 
+    [SkippableTheory]
+    [InlineData(0, true, "saved-state-mismatch")]
+    [InlineData(1, true, "")]
+    [InlineData(0, false, "")]
+    public void AnOpenRoundNotchIsCheckedAgainstTheSavedCutSwitch(int savedCuts, bool storedCut, string resizedRefusal)
+    {
+        var records = FamilyCombinationTests.RoundNotchWithCutsParameter();
+        var types = FamilyCombinationTests.CutTypesWithCuts(savedCuts, (3, savedCuts));
+        var document = FamilyCombinationTests.CutDocument(records, types, savedHidden: false, voidCuts: storedCut);
+        var joined = document.RawData.Elements.Single(element => element.UniqueId == "combination").Geometry!.Faces;
+        // The cylinder reaches both caps and opens through the side: there is no inner loop to witness the cut.
+        Assert.All(joined, face => Assert.True(face.InnerVertices is not { Count: > 0 }));
+        var notch = joined.Where(face => Math.Abs(face.Normal[2]) < Tolerance && face.OuterVertices!.Any(point =>
+            Math.Abs(point[0]) < 1.5 - Tolerance && Math.Abs(point[1]) < 0.5 - Tolerance)).ToList();
+        Assert.Equal(storedCut, notch.Count > 0);
+        foreach (var facet in notch) facet.CurvedSurface = true;
+
+        var saved = ElementMeshes.ComputeFamilyType(document, 0, smooth: true);
+        var resized = ElementMeshes.ComputeFamilyType(document, 1, smooth: true);
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [0, 1], Scale);
+        Assert.True(program.Data != null, program.Refusal?.Detail);
+        var page = Run(program.Data!);
+        Assert.Equal(2, page.Count);
+
+        Assert.Null(saved.Refusal);
+        Assert.Null(page[0].Refusal);
+        var nativeMesh = Assert.Single(Assert.Single(saved.Elements!).Meshes);
+        var pageMesh = Assert.Single(Assert.Single(page[0].Elements!).Meshes);
+        // A computed cut uses finer facets than the stored semicircle, which removes 0.1875 cubic feet.
+        double volume = !storedCut ? 6 : savedCuts == 0 ? 5.8125 : 6 - Math.PI / 16;
+        double tolerance = savedCuts == 0 ? 1e-6 : 1e-4;
+        Assert.Equal(volume, DrawnVolume(nativeMesh.Positions, nativeMesh.Indices), tolerance);
+        Assert.Equal(volume, DrawnVolume(pageMesh.Positions, pageMesh.Indices) / (Scale * Scale * Scale), tolerance);
+        Assert.Equal(resizedRefusal, resized.Refusal?.Code ?? "");
+        Assert.Equal(resized.Refusal, page[1].Refusal);
+        if (resizedRefusal != "")
+        {
+            Assert.Null(resized.Elements);
+            Assert.Null(page[1].Elements);
+        }
+        else
+        {
+            Assert.Equal(3, FamilyCombinationTests.Highest(Assert.Single(resized.Elements!)), 9);
+            Assert.Equal(3 * Scale, Assert.Single(Assert.Single(page[1].Elements!).Meshes).Positions.Chunk(3).Max(point => point[2]), 9);
+        }
+    }
+
     // A painted solid under a material parameter, with a void that the saved type does not let cut: the file stores the solids joined
     // without it, the saved type is that shape, and no type is refused for the paint.
     [SkippableFact]
