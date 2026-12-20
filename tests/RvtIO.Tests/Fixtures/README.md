@@ -103,6 +103,11 @@ The curved wall fell back to the model X/Y and sweep length. The default pass no
 supported swept cuts in a horizontal arc wall along the local tangent, vertically and radially. The curved-wall expectations
 describe the synthetic prismatic cut, not an arc length or a comparison with a reference exporter.
 
+`IfcCurvedFallbackOpeningExportTests` also runs the full IFC exporter on a synthetic closed arc wall and a rotated, reflected door.
+It checks the emitted cutter against the wall body across the full opening span, verifies absolute placement and the void, fill,
+type and material links, and checks Width, Height and Depth together. The nominal door width is 4 ft and the cut is 3 ft.
+The legacy axes option keeps the old model-axis quantities without shortening or rotating the new through-cutter.
+
 Not covered: curtain walls, openings that a cut loop of the family symbol rebuilds (`ApplyCurrentDoorWindowOpenings`), a door
 whose width comes from the extent of its own solid, and the depth of banded walls.
 

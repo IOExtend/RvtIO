@@ -1,0 +1,156 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using RvtIO.Ifc;
+using RvtIO.Model;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+public class IfcCurvedFallbackOpeningExportTests
+{
+    private const double MmPerFoot = 304.8;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CurvedFallback_ExportsAThroughOpeningWithItsPlacementQuantitiesAndAssociations(bool legacyAxes)
+    {
+        var w = new StepWriter();
+        using var output = new StringWriter(CultureInfo.InvariantCulture);
+        new IfcExporter { OpeningQuantitiesSwapped = legacyAxes, LengthUnit = IfcUnitFamily.Millimetre }
+            .Export(Model(), output);
+        foreach (Match row in Regex.Matches(output.ToString(), @"^#(\d+)=(\w+)\((.*)\);\r?$", RegexOptions.Multiline))
+            w.AddWithId(int.Parse(row.Groups[1].Value), row.Groups[2].Value, row.Groups[3].Value);
+        var entities = Enumerable.Range(0, w.EntityCount).Select(w.EntityAt).ToArray();
+        var index = Enumerable.Range(0, w.EntityCount).ToDictionary(i => w.EntityAt(i).Id);
+        static int Id(string reference) => int.Parse(reference[1..], CultureInfo.InvariantCulture);
+        string[] Args(string reference) => IfcExporter.SplitStepArguments(w.EntityAt(index[Id(reference)]).Args);
+        string[] Lists(string list) => IfcExporter.SplitStepArguments(list[1..^1]);
+        double[] Point(string reference) => Lists(w.EntityAt(index[Id(reference)]).Args)
+            .Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+        (double[] Origin, double[] X) Placement(string reference)
+        {
+            var local = Args(reference);
+            var frame = Args(local[1]);
+            var point = Point(frame[0]);
+            var x = frame[2] == "$" ? new double[] { 1, 0, 0 } : Point(frame[2]);
+            if (local[0] == "$") return (point, x);
+            var (p, u) = Placement(local[0]);
+            return (InFrame(point, p, u), InFrame(x, [0, 0, 0], u));
+        }
+        static double[] InFrame(double[] p, double[] origin, double[] x) =>
+            [origin[0] + x[0] * p[0] - x[1] * p[1], origin[1] + x[1] * p[0] + x[0] * p[1], origin[2] + p[2]];
+        string[] Relation(string name, Predicate<string[]> where) =>
+            Assert.Single(entities.Where(e => e.Type == name).Select(e => IfcExporter.SplitStepArguments(e.Args)), where);
+        Dictionary<string, double> Quantities(string product) => entities
+            .Where(e => e.Type == "IFCRELDEFINESBYPROPERTIES")
+            .Select(e => IfcExporter.SplitStepArguments(e.Args))
+            .Where(a => Lists(a[4]).Contains(product) && w.EntityAt(index[Id(a[5])]).Type == "IFCELEMENTQUANTITY")
+            .SelectMany(a => Lists(Args(a[5])[5]))
+            .Where(r => w.EntityAt(index[Id(r)]).Type == "IFCQUANTITYLENGTH")
+            .Select(Args).ToDictionary(a => a[0].Trim('\''), a => double.Parse(a[3], CultureInfo.InvariantCulture) / MmPerFoot);
+
+        var opening = Assert.Single(entities, e => e.Type == "IFCOPENINGELEMENT");
+        var wall = Assert.Single(entities, e => e.Type is "IFCWALLSTANDARDCASE" or "IFCWALL");
+        var door = Assert.Single(entities, e => e.Type == "IFCDOOR");
+        string opRef = $"#{opening.Id}", wallRef = $"#{wall.Id}", doorRef = $"#{door.Id}";
+        Assert.Equal(wallRef, Relation("IFCRELVOIDSELEMENT", a => a[5] == opRef)[4]);
+        Assert.Equal(doorRef, Relation("IFCRELFILLSELEMENT", a => a[4] == opRef)[5]);
+        var openingArgs = Args(opRef);
+        var (origin, tangent) = Placement(openingArgs[5]);
+        Assert.Equal(6, origin[0] / MmPerFoot, 6);
+        Assert.Equal(8, origin[1] / MmPerFoot, 6);
+        Assert.Equal(1, origin[2] / MmPerFoot, 6);
+        Assert.Equal(-0.8, tangent[0], 9);
+        Assert.Equal(0.6, tangent[1], 9);
+        var box = Assert.IsType<IfcExporter.ProfileExtrusion>(IfcExporter.ReadBodyExtrusionCurrent(w, index, openingArgs[6], readProfileOrigin: true));
+        Assert.True(box.Rectangle);
+        Assert.Equal(3, box.ExtentX / MmPerFoot, 6);
+        Assert.Equal(7, box.Depth / MmPerFoot, 6);
+
+        var wallArgs = Args(wallRef);
+        var wallBody = Assert.IsType<IfcExporter.ProfileExtrusion>(IfcExporter.ReadBodyExtrusionCurrent(w, index, wallArgs[6], readProfileOrigin: true));
+        Assert.False(wallBody.Rectangle);
+        Assert.Equal(10, wallBody.Depth / MmPerFoot, 6);
+        var (wallOrigin, wallX) = Placement(wallArgs[5]);
+        var footprint = Assert.IsAssignableFrom<IReadOnlyList<double[]>>(wallBody.Loop)
+            .Select(p => InFrame(p.Select((v, i) => v + wallBody.ProfileOrigin![i]).ToArray(), wallOrigin, wallX))
+            .Select(p => ((p[0] - origin[0]) / MmPerFoot, (p[1] - origin[1]) / MmPerFoot))
+            .Select(p => (Along: -0.8 * p.Item1 + 0.6 * p.Item2, Radial: 0.6 * p.Item1 + 0.8 * p.Item2)).ToArray();
+        var radial = new List<double>();
+        // Clip the actual emitted wall footprint to the cutter's tangent span. The extrema
+        // are at vertices or intersections with one of the two sides of the cutter.
+        for (int i = 0; i < footprint.Length; i++)
+        {
+            var a = footprint[i];
+            var b = footprint[(i + 1) % footprint.Length];
+            if (Math.Abs(a.Along) <= 1.5) radial.Add(a.Radial);
+            foreach (double boundary in new[] { -1.5, 1.5 })
+                if (Math.Min(a.Along, b.Along) < boundary && boundary < Math.Max(a.Along, b.Along))
+                    radial.Add(a.Radial + (b.Radial - a.Radial) * (boundary - a.Along) / (b.Along - a.Along));
+        }
+        Assert.True(radial.Min() < -0.6 && radial.Max() > 0.45, "The emitted wall must cross both faces of the original cutter.");
+        double radialCentre = -box.ProfileOrigin![1] / MmPerFoot;
+        double halfDepth = box.ExtentY / (2 * MmPerFoot);
+        Assert.True(radialCentre - halfDepth < radial.Min(), "The emitted cutter misses part of the inner wall face.");
+        Assert.True(radialCentre + halfDepth > radial.Max(), "The emitted cutter misses part of the outer wall face.");
+        Assert.True(radialCentre - halfDepth < Math.Sqrt(9.5 * 9.5 - 1.5 * 1.5) - 10);
+        Assert.True(radialCentre + halfDepth > 0.5);
+
+        var q = Quantities(opRef);
+        Assert.Equal(3, q["Width"], 6);
+        Assert.Equal(legacyAxes ? 1 : 7, q["Height"], 6);
+        Assert.Equal(legacyAxes ? 7 : box.ExtentY / MmPerFoot, q["Depth"], 6);
+        Assert.Equal(4, Quantities(doorRef)["Width"], 6);
+        string type = Relation("IFCRELDEFINESBYTYPE", a => Lists(a[4]).Contains(doorRef))[5];
+        Assert.Equal("IFCDOORSTYLE", w.EntityAt(index[Id(type)]).Type);
+        Assert.Equal("'Four foot leaf'", Args(type)[2]);
+        string material = Relation("IFCRELASSOCIATESMATERIAL", a => Lists(a[4]).Contains(type))[5];
+        Assert.Equal("'Test timber'", Args(material)[0]);
+    }
+
+    private static RevitFileInfo Model()
+    {
+        const int phaseId = 99, typeId = 42, materialId = 43;
+        var (geometry, wall) = IfcExporterCurrentArcWallTests.ArcWall(radius: 10, thickness: 1, height: 10);
+        geometry.BoundingBox = [0, -0.01, 0, 10.5, 10.5, 10]; // Legacy fallback selects the longer Y axis.
+        geometry.BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = [0, 1, 2, 3, 4, 5] }];
+        wall.BoundingBox = geometry.BoundingBox;
+        wall.IsDiscovered = true;
+        wall.CategoryId = -2000011;
+        wall.Category = "OST_Walls";
+        wall.References = [phaseId];
+        wall.Parameters = [Ref(-1012100, phaseId), Length(-1001000, 1)];
+        var doorGeometry = IfcExporterOpeningElementCommonPropertySetTests.BoxGeometry(-2, -0.25, 0, 2, 0.25, 7);
+        // X is tangent, Y is outward radial, so the rotated basis has determinant -1.
+        double[] Place(double[] p) => [6 - 0.8 * p[0] + 0.6 * p[1], 8 + 0.6 * p[0] + 0.8 * p[1], 1 + p[2]];
+        foreach (var face in doorGeometry.Faces)
+        {
+            face.OuterVertices = face.OuterVertices!.Select(Place).Reverse().ToList();
+            face.RenderStyleId = materialId;
+        }
+        doorGeometry.BoundingBox = [4.25, 6.6, 1, 7.75, 9.4, 8];
+        var door = new Element
+        {
+            Id = 41, TypeId = typeId, NativeMasterSymbolId = typeId, HostId = wall.Id, SerializedHostId = wall.Id,
+            IsDiscovered = true, CategoryId = -2000023, Category = "OST_Doors",
+            Name = "Four foot leaf", FamilyName = "Test door", References = [wall.Id, phaseId],
+            Transform = new InstanceTransform { Origin = [6, 8, 1], BasisX = [-0.8, 0.6, 0], BasisY = [0.6, 0.8, 0], BasisZ = [0, 0, 1] },
+            Geometry = doorGeometry, BoundingBox = doorGeometry.BoundingBox,
+            Parameters = [Ref(-1012100, phaseId), new Parameter { Id = -1002050, Value = typeId, StorageType = StorageType.ElementId,
+                Definition = new Definition { Name = "ELEM_TYPE_PARAM" } }, Length(-1001301, 4), Length(-1001300, 7),
+                new Parameter { Id = 900001, Value = 3.0, StorageType = StorageType.Double, SpecType = "autodesk.spec.aec:length-2.0.0" }],
+        };
+        var type = new Element { Id = typeId, Name = door.Name, FamilyName = door.FamilyName, CategoryId = door.CategoryId,
+            Parameters = [new Parameter { Id = -1002107, Value = materialId, StorageType = StorageType.ElementId,
+                Definition = new Definition { Name = "MATERIAL_ID_PARAM" } }] };
+        var material = new Element { Id = materialId, TypeId = -1, IsBlockOnly = true, Name = "Test timber",
+            CategoryId = -2000700, Category = "OST_Materials", SerializedMaterialName = "Test timber" };
+        var info = new RevitFileInfo();
+        info.Elements.AddRange([wall, door, type, material]);
+        return info;
+
+        static Parameter Ref(int id, int value) => new() { Id = id, Value = value, StorageType = StorageType.ElementId };
+        static Parameter Length(int id, double value) => new() { Id = id, Value = value, StorageType = StorageType.Double };
+    }
+}

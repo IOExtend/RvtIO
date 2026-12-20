@@ -125,10 +125,9 @@ public class IfcHostedOpeningRegressionTests
     }
 
     [Fact]
-    public void CurvedWall_FallbackBodyUsesTheTangentAtTheOpeningNotTheWallBox()
+    public void CurvedWall_WithoutDecodedBodyKeepsTheOriginalFallbackFrame()
     {
-        // Horizontal circle centred at (20, 40) ft. The insert is at (26, 48) and the
-        // tangent there is (-0.8, 0.6). A global-axis ruler chosen from the wall box can't recover it.
+        // An arc location and wall box alone don't establish a through-cut's depth.
         var wall = new Element
         {
             Id = 1,
@@ -145,8 +144,8 @@ public class IfcHostedOpeningRegressionTests
 
         Assert.True(IfcExporter.TryResolveHostedOpeningBox(insert, [24, 46, 1, 28, 50, 8], wall,
             new Dictionary<int, Element> { [1] = wall, [2] = insert }, default, out var opening));
-        Assert.Equal(0.8, Math.Abs(opening.AxisX), 9);
-        Assert.Equal(-0.48, opening.AxisX * opening.AxisY, 9);
+        Assert.Equal(0.0, opening.AxisX, 9);
+        Assert.Equal(1.0, opening.AxisY, 9);
         Assert.Equal(26.0, opening.CentreXFt, 9);
         Assert.Equal(48.0, opening.CentreYFt, 9);
         Assert.Equal(3.0, opening.WidthFt, 9);

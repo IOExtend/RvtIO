@@ -754,14 +754,22 @@ public partial class IfcExporter
     /// metres.</summary>
     private const double FormerDepthClearanceM = 2.0e-4;
 
+    private readonly Dictionary<int, HostedOpeningGeometry> _legacyCurvedFallbackBoxes = new();
+
     /// <summary>The quantities of an opening. Unfilled wall openings and openings filled by a door or window are measured
     /// along the wall, across it and vertically by default when their host frame and cut can be resolved.
     /// The door and window pass rewrites straight-wall openings from the decoded family
     /// cut loop afterwards. Other openings keep the loop in the model frame. With <see cref="OpeningQuantitiesSwapped"/> the earlier
     /// selection stays: only a filled opening whose depth was the width of its wall without a clearance is measured in the wall frame.</summary>
-    private static List<QuantityValue> OpeningQuantitiesCurrent(
+    private List<QuantityValue> OpeningQuantitiesCurrent(
         QuantityContextCurrent context, int openingId, string[] openingArguments, ProfileExtrusion body)
     {
+        // Preserve the old model-axis quantities without reverting the cutter geometry.
+        if (!context.OpeningsInHostAxes && _legacyCurvedFallbackBoxes.TryGetValue(openingId, out var legacyBox))
+            return OpeningQuantitiesCurrent(legacyBox.HeightFt * FeetToMetres,
+                [[0, 0, 0],
+                 [(legacyBox.AxisX == 1 ? legacyBox.WidthFt : legacyBox.DepthFt) * FeetToMetres,
+                  (legacyBox.AxisY == 1 ? legacyBox.WidthFt : legacyBox.DepthFt) * FeetToMetres, 0]]);
         var placement = PlacementFrameCurrent(context.W, context.IndexById, openingArguments[5], context: context) ?? FrameCurrent.Identity;
         double depth = body.Depth;
         IReadOnlyList<double[]> loop = body.Loop?.Select(placement.Apply).ToList() ?? [];

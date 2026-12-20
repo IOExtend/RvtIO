@@ -26,6 +26,75 @@ public partial class IfcExporter
         return double.IsFinite(distanceSquared) && distanceSquared > 1e-18 ? CleanAxisDirectionCurrent(-dy, dx) : null;
     }
 
+    private static bool TryResolveCurvedFallbackOpeningCurrent(Element insert, double[] bbox, Element wall,
+        IReadOnlyDictionary<int, Element> elements, out HostedOpeningGeometry opening, out HostedOpeningGeometry legacyBox,
+        out double profileOffsetFt)
+    {
+        opening = legacyBox = default;
+        profileOffsetFt = 0;
+        if (wall.Location is not { ArcCenter: { Length: 3 } centre }
+            || HorizontalArcTangentAtCurrent(wall.Location, (bbox[0] + bbox[3]) / 2, (bbox[1] + bbox[4]) / 2) is not { } tangent
+            || wall.Geometry?.BrepSolids is not [{ IsClosed: true }]
+            || FirstSolidFacesCurrent(wall) is not { Count: 6 } faces
+            || faces.Any(face => face.InnerVertices is { Count: > 0 })
+            || WallExtrusion.FindAxisExtrusion(faces, [0, 0, 1], out _) is not { Loops: [var ring], Arcs: [var first, var second] })
+            return false;
+
+        // Prove a gross concentric wall section. A cut or non-concentric body must keep the old routing.
+        const double gapFt = 2 * FacetedShell.IfcGeometryPrecisionMetres / FeetToMetres;
+        bool Concentric(Internal.Arc arc) => Math.Abs(arc.Centre[0] - centre[0]) < gapFt
+            && Math.Abs(arc.Centre[1] - centre[1]) < gapFt
+            && Math.Abs(arc.X[2]) <= 1e-9 && Math.Abs(arc.Y[2]) <= 1e-9;
+        if (!Concentric(first) || !Concentric(second)
+            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out legacyBox)
+            || !TryResolveHostedOpeningBox(insert, bbox, wall, elements, default, out opening, tangent))
+            return false;
+
+        var sampled = CurveLoopCurrent(ring, [0, 0, 1], outer: true, [first, second], out var corners, shift: 0);
+        if (corners.Count != 4) return false;
+
+        // Circle radii bound the analytic faces. The inner face of the emitted wall can
+        // run even farther inward on a chord, so also clip both polygonal outlines to
+        // the full tangent span, including intersections at the two cutter edges.
+        var box = opening;
+        double u = tangent[0], v = tangent[1], halfWidth = box.WidthFt / 2;
+        double radius = (box.CentreXFt - centre[0]) * v - (box.CentreYFt - centre[1]) * u;
+        double inner = Math.Min(first.Radius, second.Radius), outer = Math.Max(first.Radius, second.Radius);
+        if (!(halfWidth < inner) || !(radius > 0) || !(outer > inner)) return false;
+        double near = Math.Sqrt((inner - halfWidth) * (inner + halfWidth)) - radius, far = outer - radius;
+        (double Along, double Radial) Local(double[] p)
+        {
+            double x = p[0] - box.CentreXFt, y = p[1] - box.CentreYFt;
+            return (x * u + y * v, x * v - y * u);
+        }
+        bool overlaps = false;
+        void Include(double radial)
+        {
+            overlaps = true;
+            near = Math.Min(near, radial);
+            far = Math.Max(far, radial);
+        }
+        foreach (var loop in new[] { ring, sampled })
+        {
+            var previous = Local(loop[^1]);
+            foreach (var p in loop)
+            {
+                var next = Local(p);
+                if (Math.Abs(next.Along) <= halfWidth) Include(next.Radial);
+                foreach (double side in new[] { -halfWidth, halfWidth })
+                    if (Math.Min(previous.Along, next.Along) < side && side < Math.Max(previous.Along, next.Along))
+                        Include(previous.Radial + (next.Radial - previous.Radial) * (side - previous.Along) / (next.Along - previous.Along));
+                previous = next;
+            }
+        }
+        // Reject a span that could cut the other side of the circle. Keep object placement
+        // at the insert and move only the profile along local Y (which points inward).
+        if (!overlaps || !(near + radius > gapFt) || !double.IsFinite(far)) return false;
+        profileOffsetFt = -(near + far) / 2;
+        opening = box with { DepthFt = far - near + 2 * gapFt };
+        return true;
+    }
+
     /// <summary>Rewrites the arc wall of the finished writer. Returns false, leaving the writer as it was, when the wall is not the
     /// extrusion of a face whose circular edges are known or its arc is not horizontal.</summary>
     private static bool TryConvertArcStandardCaseWallCurrent(
