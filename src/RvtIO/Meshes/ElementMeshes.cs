@@ -382,6 +382,8 @@ public static class ElementMeshes
         // The members of a combination are hidden only with it, so one hidden member is a hidden combination.
         var joined = shown.Combinations.Where(combination => combination.Members.All(IsBuilt))
             .ToDictionary(combination => combination.ElementId);
+        var withVoids = model.Combinations.Where(combination => combination.Voids.Count > 0)
+            .Select(combination => combination.ElementId).ToHashSet();
         var elements = new List<ElementMesh>();
         foreach (int id in prepared.Elements)
         {
@@ -449,13 +451,13 @@ public static class ElementMeshes
                 elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                 continue;
             }
-            // A cut takes the faces of a form to look out of it, whatever way the file has the ends of a circle or of a sweep.
-            bool cutting = combination is { Voids.Count: > 0 };
+            // Disabling the last void removes subtraction, not the union. Joining requires outward-facing member faces.
+            bool join = combination != null && withVoids.Contains(id);
             // The faces of one form with their styles, or null where the stored face that gives one its style is not held.
-            List<GeoFace>? Styled(int part) => StyledFaces(part, shown, prepared.Faces!, values, positions, facetsPerTurn, cutting);
+            List<GeoFace>? Styled(int part) => StyledFaces(part, shown, prepared.Faces!, values, positions, facetsPerTurn, join);
 
             var faces = new List<GeoFace>();
-            if (cutting)
+            if (join)
             {
                 var solids = new List<IReadOnlyList<GeoFace>>();
                 foreach (int part in combination!.Members.Except(combination.Voids))
@@ -469,7 +471,7 @@ public static class ElementMeshes
             }
             else
             {
-                // A combination without voids is drawn as the faces of its members, whole.
+                // A combination that stores no voids is drawn as the faces of its members, whole.
                 foreach (int part in combination?.Members ?? [id])
                 {
                     if (Styled(part) is not { } own) return Refused("degenerate-geometry", part);
@@ -829,6 +831,9 @@ public static class ElementMeshes
         // of a combination are not listed: the combination is.
         var saved = ValuesOf(types.Types[types.CurrentIndex]);
         if (FaceMaterial(saved) is { } unsupported) return No(unsupported.Code, unsupported.Detail);
+        // Whether a void cuts in the saved type is told by the number it gives the parameter that decides it.
+        if (model.VoidCutParameters.Values.FirstOrDefault(parameter => !saved.ContainsKey(parameter)) is var absent && absent != 0)
+            return No("underdetermined", absent.ToString(CultureInfo.InvariantCulture));
         foreach (var (id, length) in profile.Values[types.CurrentIndex]) saved[id] = length;
         var joined = CombinationOf(model);
         // A void shows nothing of its own: the visibility of the saved type is that of the solids of its combination.
@@ -1050,6 +1055,23 @@ public static class ElementMeshes
             .Concat(model.Sweeps.Select(sweep => sweep.VisibilityParameterId))
             .Concat(model.Placements.Select(placement => placement.VisibilityParameterId)).OfType<long>())
             if (!values.ContainsKey(visibility)) return Missing(visibility);
+        // A void that the type does not let cut is no part of its combination and shows nothing.
+        // By void, as the page takes them, so that both name the same parameter of a type that lacks several.
+        foreach (long cuts in model.VoidCutParameters.OrderBy(pair => pair.Key).Select(pair => pair.Value).Distinct())
+            if (!values.ContainsKey(cuts)) return Missing(cuts);
+        var uncut = model.VoidCutParameters.Where(pair => values[pair.Value] == 0).Select(pair => pair.Key).ToHashSet();
+        if (uncut.Count > 0)
+            model = model with
+            {
+                Extrusions = [.. model.Extrusions.Where(form => !uncut.Contains(form.ElementId))],
+                Revolutions = [.. model.Revolutions.Where(form => !uncut.Contains(form.ElementId))],
+                Sweeps = [.. model.Sweeps.Where(form => !uncut.Contains(form.ElementId))],
+                Combinations = [.. model.Combinations.Select(combination => combination with
+                {
+                    Members = [.. combination.Members.Where(member => !uncut.Contains(member))],
+                    Voids = [.. combination.Voids.Where(member => !uncut.Contains(member))],
+                })],
+            };
         // A void shows nothing of its own: its geometry is required only while a combination that cuts with it is shown.
         var visible = model.Extrusions.Select(extrusion => (extrusion.ElementId, extrusion.VisibilityParameterId))
             .Concat(model.Revolutions.Select(revolution => (revolution.ElementId, revolution.VisibilityParameterId)))
@@ -1100,7 +1122,9 @@ public static class ElementMeshes
             if (StyledFaces(id, model, matched, saved, positions, 0, cutting: true) is not { } solid) return false;
             solids.Add(solid);
         }
-        var voids = combination.Voids.Select(part => FamilyCombine.Shape(model, part, positions, 0)).ToList();
+        var voids = combination.Voids.Where(part => !model.VoidCutParameters.TryGetValue(part, out long parameter)
+                || saved.TryGetValue(parameter, out double cuts) && cuts != 0)
+            .Select(part => FamilyCombine.Shape(model, part, positions, 0)).ToList();
         return FamilyCombine.Join(solids, voids, materialOf) is { } cut
             && FamilySavedState.SameCut(cut, storedFaces[combination.ElementId], materialOf);
     }

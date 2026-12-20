@@ -143,8 +143,10 @@ its plane (each surface is cut into 18 facets; a part of a turn turns between th
 parameters give a type),
 and of combinations of such forms (without voids, drawn as the faces of their members, whole, and the trimmed faces the file
 stores for the joined shape compared by their box only; with voids, drawn as the solid members joined less the void members,
-and their flat faces and openings compared with the stored ones), and of instances of a family loaded into it (each solved from the document of the loaded
-family with the values its associations take from the type, and placed by the origin and basis of the instance; a reference
+and their flat faces and openings compared with the stored ones; if the saved type disables any void, the built and stored
+boundaries must cover the same regions on each facet plane, but coplanar subdivisions are allowed), and of instances of a family
+loaded into it (each solved from the document of the loaded family with the values its associations take from the type, and
+placed by the origin and basis of the instance; a reference
 plane of an instance that a dimension measures and that misses its origin, and a flat face of the shape the file stores for its
 symbol or a reference line of it across the dimension that a dimension measures, stays as far from it as in the saved type, so
 a type that gives the instance other values is not computed),
