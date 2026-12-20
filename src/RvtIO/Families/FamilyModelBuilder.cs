@@ -447,8 +447,11 @@ internal static class FamilyModelBuilder
                         // Without the constraint that holds an end at its angle the solver of the sketch may turn the arc.
                         else if (!HeldEnds(line).All(held => held))
                         {
+                            // CheckUnheldEnds refuses a type where the place assumed for a free end adds anything the relations do not give.
                             if (!CompletesCircle(extrusion, loop, line, axis)) throw Unsupported($"curve {line.Id}");
-                            _unheldEnds.Add((line.Id, HeldEnds(line)[0] ? 1 : 0));
+                            var heldNow = HeldEnds(line);
+                            for (int free = 0; free < 2; free++)
+                                if (!heldNow[free]) _unheldEnds.Add((line.Id, free));
                         }
                     }
                     else if (Direction(line) is int along ? along == axis : !Slants(line, axis)) throw Unsupported($"curve {line.Id}");
@@ -1216,9 +1219,10 @@ internal static class FamilyModelBuilder
             records.ArcEndAngles?.Any(held => held.SketchId == line.SketchId && held.ArcLineId == line.Id && held.End == end) == true)];
 
         /// <summary>Whether the arc <paramref name="line"/>, with an end the sketch holds at no angle, is a part of one circle:
-        /// the loop is arcs of that circle that turn four quarters between them, each end joins another of them, and no other
-        /// end of the loop is free. The free end then is where the next part joins it, and the arc keeps the centre and the
-        /// radius of the other parts, which the joins and the held ends fix.</summary>
+        /// the loop is arcs of that circle that turn four quarters between them, each end joins another of them, and every end
+        /// the sketch holds at no angle joins an end that it holds. A free end then is where the held end it joins is, and the
+        /// arc keeps the centre and the radius of the other parts, which the joins and the held ends fix. Whether the relations
+        /// place the circle without the angle assumed at the free ends is for CheckUnheldEnds.</summary>
         private bool CompletesCircle(FamilyExtrusionRecord extrusion, IReadOnlyList<int> loop, FamilySketchLine line, int axis)
         {
             var parts = loop.Select(key => _lines[extrusion.ProfileCurves[key].LineId]).ToList();
@@ -1229,7 +1233,12 @@ internal static class FamilyModelBuilder
                 && parts.All(part => Enumerable.Range(0, 2).All(end => records.Joints.Any(joint => joint.OtherEnd is 0 or 1
                     && (joint.LineId == part.Id && joint.End == end && joint.OtherLineId != part.Id && ids.Contains(joint.OtherLineId)
                         || joint.OtherLineId == part.Id && joint.OtherEnd == end && joint.LineId != part.Id && ids.Contains(joint.LineId)))))
-                && parts.Sum(part => HeldEnds(part).Count(held => !held)) <= 1;
+                // Every end held at no angle joins an end that is held, so the circle puts it where the held end is.
+                && parts.All(part => Enumerable.Range(0, 2).All(end => HeldEnds(part)[end] || records.Joints.Any(joint => joint.OtherEnd is 0 or 1
+                    && (joint.LineId == part.Id && joint.End == end && ids.Contains(joint.OtherLineId) && joint.OtherLineId != part.Id
+                        && HeldEnds(_lines[joint.OtherLineId])[joint.OtherEnd]
+                        || joint.OtherLineId == part.Id && joint.OtherEnd == end && ids.Contains(joint.LineId) && joint.LineId != part.Id
+                        && HeldEnds(_lines[joint.LineId])[joint.End]))));
         }
 
         // Unmapped source IDs share a key, which cannot identify a plane.

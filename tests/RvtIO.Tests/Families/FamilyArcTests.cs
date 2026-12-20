@@ -412,7 +412,8 @@ public class FamilyArcTests
         AssertRefused(disc with { ArcEndAngles = Without(disc, (42, 1)) }, "unsupported-construct", "42");
     }
 
-    // A round profile family draws its circle as four quarters and holds seven of their eight ends at an angle.
+    // A round profile family draws its circle as four quarters and holds seven of their eight ends at an angle (more may be free:
+    // see ACircleOfFourQuartersWhoseFreeEndsEachJoinAHeldEndIsStillACircle).
     [Theory]
     [InlineData(44, 1)]
     [InlineData(41, 0)]
@@ -436,6 +437,64 @@ public class FamilyArcTests
         AssertRefused(disc with { ArcEndAngles = Without(disc, (42, 1), (44, 1)) }, "unsupported-construct", "42");
         var other = disc.WithLine(42, _ => SyntheticArcs.Arc(42, 40, [0, 0.5, 0], 0.5, Math.PI / 2, Math.PI));
         AssertRefused(other with { ArcEndAngles = Without(disc, (44, 1)) }, "unsupported-construct", "44");
+    }
+
+    // The quarters of QuarterDisc with its centre on both centre planes, so that the angles at the ends are not what places it.
+    private static FamilyRecords CentredQuarterDisc()
+    {
+        var disc = SyntheticArcs.QuarterDisc();
+        return disc with
+        {
+            Dimensions = [.. disc.Dimensions, SyntheticFamily.Alignment(35, 0, (1, 0, -1), (41, 1, -1)),
+                SyntheticFamily.Alignment(36, 1, (4, 0, -1), (41, 1, -1))],
+        };
+    }
+
+    private static (int Arc, int End)[] Ends(string ends) =>
+        [.. ends.Split(',').Select(end => (int.Parse(end[..2]), int.Parse(end[3..])))];
+
+    // Every free end joins a held end of another quarter, which puts it where that end is: any number of them may be free.
+    [Theory]
+    [InlineData("41:0,41:1")]
+    [InlineData("41:1,43:1")]
+    [InlineData("41:0,42:1")]
+    [InlineData("41:0,41:1,42:1")]
+    public void ACircleOfFourQuartersWhoseFreeEndsEachJoinAHeldEndIsStillACircle(string free)
+    {
+        var disc = CentredQuarterDisc();
+
+        // The label still drives the circle at other values than the one the check of the model tries.
+        foreach (double diameter in new[] { 3.0, 5.0 })
+        {
+            var (model, positions) = Solve(disc with { ArcEndAngles = Without(disc, Ends(free)) }, (Diameter, diameter));
+
+            Assert.Equal((diameter / 2, 0), Corner(model, positions, 0, 0));
+            Assert.Equal((0, diameter / 2), Corner(model, positions, 0, 1));
+            Assert.Equal((-diameter / 2, 0), Corner(model, positions, 0, 2));
+            Assert.All(model.Extrusions[0].Arcs![0], a => Assert.Equal(diameter / 2, positions[a!.Value.Radius], 1e-12));
+        }
+    }
+
+    // A free end that joins a free end has no held end to be put by.
+    [Theory]
+    [InlineData("41:1,42:0")]
+    [InlineData("42:1,43:0,41:0")]
+    public void AFreeEndJoinedToAFreeEndIsUnsupported(string free)
+    {
+        var disc = CentredQuarterDisc();
+
+        AssertRefused(disc with { ArcEndAngles = Without(disc, Ends(free)) }, "unsupported-construct", "curve 4");
+    }
+
+    // With the centre named by nothing the angles at the ends put the circle: two free ends leave it to the angle assumed.
+    [Theory]
+    [InlineData("41:0,41:1")]
+    [InlineData("41:1,43:1")]
+    public void FreeEndsOfACircleWhoseCentreNothingPlacesAreUnsupported(string free)
+    {
+        var disc = SyntheticArcs.QuarterDisc();
+
+        AssertRefused(disc with { ArcEndAngles = Without(disc, Ends(free)) }, "unsupported-construct", "curve 4");
     }
 
     // Without a plane for one of the points where the quarters join, the angle assumed at the free end would be all that puts
