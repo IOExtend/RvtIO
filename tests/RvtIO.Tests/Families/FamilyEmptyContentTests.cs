@@ -347,6 +347,24 @@ public class FamilyEmptyContentTests
     }
 
     [Fact]
+    public void UnresolvedReferencesDoNotIdentifyAnUndrawnSweepsProfilePlane()
+    {
+        // Different unmapped source IDs reach the builder with the same unresolved key.
+        const int Unresolved = int.MinValue;
+        var records = SyntheticFamily.Leaf() with { UndrawnForms = new HashSet<int> { 80 } };
+        var distance = SyntheticFamily.Linear(85, 0, 8, [(2, 0, -1), (82, 0, -1)], [0], [-1], [1])
+            with { DrivenSegments = new HashSet<int> { 0 } };
+        AssertBuilt(records.Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82)).Add(distance));
+
+        var (model, refusal) = FamilyModelBuilder.Build(records
+            .Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", Unresolved))
+            .Add(distance with { References = [distance.References[0], new(Unresolved, 0, -1)] }));
+        Assert.Null(model);
+        Assert.Equal("unrecognized-reference", refusal?.Code);
+        Assert.Equal($"reference of 85 to element {Unresolved}", refusal?.Detail);
+    }
+
+    [Fact]
     public void ASketchOfADrawnFormIsRead() => AssertRefused(Undrawn() with { UndrawnForms = new HashSet<int>() }, "84");
 
     // What reaches out of the sketch could carry what is in it to the rest of the family.

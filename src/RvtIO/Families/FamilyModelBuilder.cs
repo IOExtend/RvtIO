@@ -1230,8 +1230,9 @@ internal static class FamilyModelBuilder
                 && parts.Sum(part => HeldEnds(part).Count(held => !held)) <= 1;
         }
 
+        // Unmapped source IDs share a key, which cannot identify a plane.
         private HashSet<int> UndrawnProfilePlanes() => records.Referrers
-            .Where(referrer => referrer is { ClassName: "SweepElem" }
+            .Where(referrer => referrer is { ClassName: "SweepElem", TargetId: not int.MinValue }
                 && referrer.Field is "ProfileData.m_profileRefPlaneId" or "ProfileData.m_thirdRefPlaneId" or "ProfileData.m_fourthRefPlaneId"
                 && !_sweeps.ContainsKey(referrer.RecordId) && !IsDrawn(referrer.RecordId)
                 && !_planes.ContainsKey(referrer.TargetId) && !_profilePlanes.ContainsKey(referrer.TargetId))
