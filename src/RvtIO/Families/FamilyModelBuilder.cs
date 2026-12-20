@@ -2612,7 +2612,8 @@ internal static class FamilyModelBuilder
         }
 
         // Whether the lines of a sketch are straight reference lines joined end to end that only dimensions refer to: no
-        // constraint ties them otherwise, nothing is bound to them and nothing stands on them.
+        // constraint ties them otherwise, nothing is bound to them and nothing stands on them. A line refers to nothing but
+        // the sketch it follows and the other lines of the sketch, so an outgoing alignment or join holds it to no other line.
         private bool StandsAlone(int sketch, List<FamilySketchLine> lines)
         {
             var ids = lines.Select(line => line.Id).ToHashSet();
@@ -2623,7 +2624,10 @@ internal static class FamilyModelBuilder
                 && records.Joints.All(j => ids.Contains(j.LineId) == ids.Contains(j.OtherLineId)
                     && (!ids.Contains(j.LineId) || j.End is 0 or 1 && j.OtherEnd is 0 or 1))
                 && records.Referrers.All(r => !ids.Contains(r.TargetId) || r.RecordId == sketch || ids.Contains(r.RecordId)
-                    || r.ClassName is "AngularDim" or "LinearDimString" or "Alignment" or "ConnectorElem");
+                    || r.ClassName is "AngularDim" or "LinearDimString" or "Alignment" or "ConnectorElem")
+                && records.Referrers.All(r => !ids.Contains(r.RecordId) || ids.Contains(r.TargetId)
+                    || r.Field == "SketchMembership.GroupMembership.m_groupId" && r.TargetId == sketch
+                    || r.Field == "Element.m_assocLevelId");
         }
 
         private bool OnFreeEnd(FamilyDimensionRecord dimension) =>

@@ -1527,6 +1527,8 @@ public class FamilyModelBuilderTests
     [InlineData("second dimension to the connector")]
     // A line of a face splitter is what a dimension to the splitter holds.
     [InlineData("splitter line")]
+    // The line records a side alignment to a line that nothing else of the family holds.
+    [InlineData("side alignment of the line")]
     public void ADimensionThatDoesMoreThanDragALineAfterAConnectorOnALoopIsUnrecognized(string placing) =>
         AssertRefused(placing switch
         {
@@ -1585,6 +1587,8 @@ public class FamilyModelBuilderTests
                 Planes = [.. SyntheticFamily.Leaf().Planes.Select(plane => plane.ElementId == 8
                     ? plane with { Origin = [0, 0, 1], Pinned = true } : plane)],
             },
+            "side alignment of the line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)))
+                .Add(new FamilyReferrer(FreeLine, "CurveElem", "CurveElemDriver.std::pair< ElementId, SideAlignment >.first", 36)),
             _ => throw new ArgumentOutOfRangeException(nameof(placing)),
         }, "unrecognized-reference", $"element {LoopConnector}");
 
