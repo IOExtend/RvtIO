@@ -21,6 +21,11 @@ API between minor releases.
   profile stands on no longer makes a family refuse its types, when nothing else holds that centre along the axis. The types of
   such a family are computed instead of keeping the stored shapes.
 
+- The types of a family are now computed when a circle of four quarter arcs leaves more than one of their ends free of an
+  angle, if every free end joins a held end of another quarter and the relations other than unlocked dimensions imply the
+  angles assumed at the free ends, so that no unlocked dimension would place the circle without them. Before, a second free end
+  made the profile unsupported and the family kept the shapes stored in the file for its types.
+
 ### Fixed
 
 - A void of a family whose types decide with a yes/no parameter ("Cuts Geometry") whether it cuts is part of the cut only in the

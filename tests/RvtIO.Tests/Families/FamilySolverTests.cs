@@ -65,6 +65,27 @@ public class FamilySolverTests
     public void AWholeNumberPastTheLargestDoubleIsInfinite() =>
         Assert.Equal(double.NegativeInfinity, FamilySolver.Nearest(-(System.Numerics.BigInteger.One << 1024)));
 
+    // A relation is implied when it follows whatever value the parameter has, not only at the stored one.
+    [Fact]
+    public void ARelationIsImpliedByOthersWhateverTheValuesOfTheirParameters()
+    {
+        FamilyVariable[] variables = [new(0, true), new(1, false), new(1, false), new(0, false)];
+        FamilyEquation[] equations =
+        [
+            new([new(1, 1)], Width, 1, 0, 10), // v1 is the width
+            new([new(2, 1)], Width, 1, 0, 11), // so is v2
+            Constant(0, 12, (1, 1), (2, -1)), // v1 is v2: follows
+            Constant(0, 13, (1, 1), (3, 1)), // v1 is minus v3: does not
+            Constant(0, 14, (1, 1), (0, -1)), // v1 is the anchored v0: only at the stored width
+        ];
+        var model = new FamilyModel(variables, equations, []);
+
+        Assert.Null(FamilySolver.FirstNotImplied(model, [0, 1], [2]));
+        Assert.Equal(3, FamilySolver.FirstNotImplied(model, [0, 1], [2, 3, 4]));
+        Assert.Equal(4, FamilySolver.FirstNotImplied(model, [0, 1], [4]));
+        Assert.Equal(2, FamilySolver.FirstNotImplied(model, [0], [2]));
+    }
+
     [Fact]
     public void WithoutTheEqualityItIsUnderdetermined()
     {
