@@ -1304,14 +1304,15 @@ internal static class FamilyModelBuilder
 
         /// <summary>Whether <paramref name="place"/> names a place the loose <paramref name="element"/> stands at along the axis: a
         /// plane the file stores, square to the axis, as <see cref="Resolve"/> takes it; or a whole straight line across the axis,
-        /// younger than the element. A line is younger than the plane it is drawn on, and so is what is younger than the line, so
+        /// older than the element. A line is younger than the plane it is drawn on, and so is what is younger than the line, so
         /// that cannot hold the place of the line, along the normal of its sketch either, where the model does not follow the
         /// line. An element older than the line might. shortcut: a line moved to a newer work plane is older than that plane,
         /// which the records do not show; read the plane of the sketch of a model line if that case turns up.</summary>
         private bool IsPlace(FamilyReference place, int element, int axis) =>
             _planes.TryGetValue(place.ElementId, out var plane) ? AxisOf(plane.Normal) == axis
             : _lines.TryGetValue(place.ElementId, out var line) && place is { GeometryTag: 0, SubTag: -1 }
-                && Direction(line) is int along && along != axis && element > line.Id;
+                && Direction(line) is int along && along != axis
+                && records.SourceIds.GetValueOrDefault(element, (long)element) > records.SourceIds.GetValueOrDefault(line.Id, (long)line.Id);
 
         private bool IsLoose(int element) =>
             records.HiddenTexts?.ContainsKey(element) == true || records.Connectors?.ContainsKey(element) == true;
