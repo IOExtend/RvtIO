@@ -304,6 +304,10 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
 
     public IReadOnlyList<FamilyCombination> Combinations { get; init; } = [];
 
+    /// <summary>The parameter that decides whether a void of a combination cuts ("Cuts Geometry"), by the void: a type that gives
+    /// it zero cuts nothing with that void, which then is no part of its combination.</summary>
+    public IReadOnlyDictionary<int, long> VoidCutParameters { get; init; } = new Dictionary<int, long>();
+
     public IReadOnlyList<FamilyPlacement> Placements { get; init; } = [];
 
     /// <summary>The parameters that give faces of combinations their material: a type that stores a material for one is not

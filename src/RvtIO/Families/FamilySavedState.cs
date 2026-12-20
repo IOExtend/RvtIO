@@ -157,10 +157,13 @@ internal static class FamilySavedState
         {
             if (!stored.TryGetValue(combination.ElementId, out var joined)) return Mismatch($"element {combination.ElementId}");
             List<GeoFace> Member(int form) => FamilyCombine.Shape(model, form, positions, 0);
-            if (combination.Voids.Count == 0
-                    ? !SameBox(joined, combination.Members.SelectMany(member => stored[member]))
+            // A void that the saved type does not let cut is no part of the shape.
+            var cutting = combination.Voids.Where(form => !model.VoidCutParameters.TryGetValue(form, out long parameter)
+                || values.TryGetValue(parameter, out double cuts) && cuts != 0).ToList();
+            if (cutting.Count == 0
+                    ? !SameBox(joined, combination.Members.Except(combination.Voids).SelectMany(member => stored[member]))
                     : FamilyCombine.Join([.. combination.Members.Except(combination.Voids).Select(Member)],
-                        [.. combination.Voids.Select(Member)], _ => 0) is not { } cut || !SameCut(cut, joined))
+                        [.. cutting.Select(Member)], _ => 0) is not { } cut || !SameCut(cut, joined))
                 return Mismatch($"element {combination.ElementId}");
         }
         return (matched, null, model);

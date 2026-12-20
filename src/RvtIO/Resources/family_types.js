@@ -23,7 +23,21 @@
   // arrays has none). A count the file does not store the members for is refused in C#.
   // The forms of a model that a type shows: those it does not hide, each revolution turned to the angles it gives.
   // A void shows nothing of its own: its geometry is required only while a combination that cuts with it is shown.
-  const shownOf = (model, values) => {
+  const shownOf = (whole, values) => {
+    // A void that the type does not let cut is no part of its combination and shows nothing (data written before there were
+    // any has no such parameters).
+    const uncut = new Set(Object.entries(whole.cuts ?? {}).filter(([, parameter]) => values.get(parameter) === 0).map(([id]) => Number(id)));
+    const model = uncut.size === 0 ? whole : {
+      ...whole,
+      extrusions: whole.extrusions.filter((form) => !uncut.has(form.id)),
+      revolutions: whole.revolutions.filter((form) => !uncut.has(form.id)),
+      sweeps: whole.sweeps.filter((form) => !uncut.has(form.id)),
+      combinations: (whole.combinations ?? []).map((combination) => ({
+        ...combination,
+        members: combination.members.filter((member) => !uncut.has(member)),
+        voids: (combination.voids ?? []).filter((member) => !uncut.has(member)),
+      })),
+    };
     const visible = new Set();
     for (const form of [...model.extrusions, ...model.revolutions, ...model.sweeps])
       if (isShown(form.visibility, values)) visible.add(form.id);
@@ -2832,7 +2846,6 @@
     const materials = new Set(data.materials);
     const extrusions = new Map(model.extrusions.map((extrusion) => [extrusion.id, extrusion]));
     const sweeps = new Map(model.sweeps.map((sweep) => [sweep.id, sweep]));
-    const combinations = new Map(model.combinations.map((combination) => [combination.id, combination]));
     const placements = new Map(model.placements.map((placement) => [placement.id, placement]));
     // Unpacked once, before the first type.
     const carried = new Map(await Promise.all(Object.entries(data.nested)
@@ -2849,7 +2862,10 @@
       for (const { visibility } of [...model.extrusions, ...model.revolutions, ...model.sweeps, ...model.placements]) {
         if (visibility !== null && !values.has(visibility)) return refusal('underdetermined', visibility);
       }
+      for (const parameter of Object.values(model.cuts ?? {})) if (!values.has(parameter)) return refusal('underdetermined', parameter);
       const shown = shownOf(model, values);
+      // The combinations without the voids this type lets cut nothing with.
+      const combinations = new Map(shown.combinations.map((combination) => [combination.id, combination]));
       const revolutions = new Map(shown.revolutions.map((revolution) => [revolution.id, revolution]));
       for (const { material } of [...shown.extrusions, ...shown.revolutions, ...shown.sweeps]) {
         if (material !== null && !values.has(material)) return refusal('underdetermined', material);
