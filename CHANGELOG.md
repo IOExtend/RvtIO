@@ -14,9 +14,9 @@ API between minor releases.
   A connector on a line is free only along that line; a dimension across it is still refused.
 
 - The types of a family are now computed when a circle of four quarter arcs leaves more than one of their ends free of an
-  angle, if every free end joins a held end of another quarter and the relations place the circle without the angle assumed at
-  the free end. Before, a second free end made the profile unsupported and the family kept the shapes stored in the file for
-  its types.
+  angle, if every free end joins a held end of another quarter and the relations other than unlocked dimensions imply the
+  angles assumed at the free ends, so that no unlocked dimension would place the circle without them. Before, a second free end
+  made the profile unsupported and the family kept the shapes stored in the file for its types.
 
 ### Fixed
 

@@ -52,6 +52,30 @@ internal static class FamilySolver
             if (row.Coefficients.Count == 1) known[variable] = row.Right;
     }
 
+    /// <summary>The first of the relations <paramref name="tested"/> (indexes into the equations of the model) that the relations
+    /// <paramref name="given"/> do not imply, or null when they imply every one. A relation is implied when it is a sum of
+    /// multiples of the given ones whatever the values of the parameters, each of which counts as a variable of its own, and
+    /// whatever the weak relations hold. Only coefficients are compared, so the answer does not depend on the values.</summary>
+    internal static int? FirstNotImplied(FamilyModel model, IEnumerable<int> given, IEnumerable<int> tested)
+    {
+        var parameters = model.Equations.Select(e => e.ParameterId).OfType<long>().Distinct()
+            .Select((id, i) => (id, i)).ToDictionary(pair => pair.id, pair => model.Variables.Count + pair.i);
+        Row Of(int e)
+        {
+            var equation = model.Equations[e];
+            var row = new Row();
+            foreach (var (variable, coefficient) in equation.Terms)
+                if (!model.Variables[variable].Anchored) row.Add(variable, Fraction.Of(coefficient));
+            if (equation.ParameterId is long parameter) row.Add(parameters[parameter], Fraction.Of(-equation.Sign));
+            return row;
+        }
+        var pivots = new Dictionary<int, Row>();
+        foreach (int e in given) Hold(Reduce(Of(e), pivots), pivots);
+        foreach (int e in tested)
+            if (Reduce(Of(e), pivots).Coefficients.Count > 0) return e;
+        return null;
+    }
+
     private static Row Reduce(Row row, Dictionary<int, Row> pivots)
     {
         foreach (int variable in row.Coefficients.Keys.Where(pivots.ContainsKey).ToList())

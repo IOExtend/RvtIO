@@ -110,6 +110,8 @@ internal static class FamilyModelBuilder
 
         // The ends of arcs that the sketch holds at no angle, of a circle drawn as several arcs.
         private readonly HashSet<(int Line, int End)> _unheldEnds = [];
+        // The arcs of a circle of several such ends (see CheckUnheldEnds).
+        private readonly HashSet<int> _severalUnheld = [];
 
         // The arcs of profiles of extrusions and revolutions that turn no whole quarters from the axes through their centres, and
         // their ends, which lie on their circles (see FamilyArcEnd): the coordinates of the end, of the centre and the radius.
@@ -390,12 +392,23 @@ internal static class FamilyModelBuilder
         }
 
         /// <summary>The angle assumed at an unheld end of an arc may only agree with the sketch, never put anything: what the
-        /// relations determine with it they must determine without it. That does not depend on the values.</summary>
+        /// relations determine with it they must determine without it. That does not depend on the values. Where a circle has
+        /// several such ends the relations that are not assumed must also imply each assumed angle, so that no weak relation
+        /// that would place the circle without them is displaced by them.</summary>
         private void CheckUnheldEnds(FamilyModel model)
         {
             int assumed = _equations.FindIndex(equation => equation.IsAssumed);
             if (assumed < 0) return;
             // The relations of the model start with these, in their order.
+            var several = Enumerable.Range(0, _equations.Count)
+                .Where(i => _equations[i].IsAssumed && _severalUnheld.Contains(_equations[i].Source)).ToList();
+            if (several.Count > 0)
+            {
+                var others = Enumerable.Range(0, model.Equations.Count)
+                    .Where(i => !model.Equations[i].IsWeak && !(i < _equations.Count && _equations[i].IsAssumed));
+                if (FamilySolver.FirstNotImplied(model, others, several) is int implied)
+                    throw Unsupported($"curve {_equations[implied].Source}");
+            }
             var without = model with { Equations = [.. model.Equations.Where((_, i) => i >= _equations.Count || !_equations[i].IsAssumed)] };
             var any = model.Equations.Select(equation => equation.ParameterId).OfType<long>().Distinct().ToDictionary(id => id, _ => 0.0);
             if (FamilySolver.Solve(without, any, structureOnly: true).Refusal?.Code == "underdetermined"
@@ -449,6 +462,8 @@ internal static class FamilyModelBuilder
                         {
                             // CheckUnheldEnds refuses a type where the place assumed for a free end adds anything the relations do not give.
                             if (!CompletesCircle(extrusion, loop, line, axis)) throw Unsupported($"curve {line.Id}");
+                            if (loop.Sum(part => HeldEnds(_lines[extrusion.ProfileCurves[part].LineId]).Count(held => !held)) > 1)
+                                _severalUnheld.Add(line.Id);
                             var heldNow = HeldEnds(line);
                             for (int free = 0; free < 2; free++)
                                 if (!heldNow[free]) _unheldEnds.Add((line.Id, free));
@@ -1224,8 +1239,8 @@ internal static class FamilyModelBuilder
         /// <summary>Whether the arc <paramref name="line"/>, with an end the sketch holds at no angle, is a part of one circle:
         /// the loop is arcs of that circle that turn four quarters between them, each end joins another of them, and every end
         /// the sketch holds at no angle joins an end that it holds. A free end then is where the held end it joins is, and the
-        /// arc keeps the centre and the radius of the other parts, which the joins and the held ends fix. Whether the relations
-        /// place the circle without the angle assumed at the free ends is for CheckUnheldEnds.</summary>
+        /// arc keeps the centre and the radius of the other parts, which the joins and the held ends fix. Whether the other
+        /// relations imply the angles assumed at the free ends is for CheckUnheldEnds.</summary>
         private bool CompletesCircle(FamilyExtrusionRecord extrusion, IReadOnlyList<int> loop, FamilySketchLine line, int axis)
         {
             var parts = loop.Select(key => _lines[extrusion.ProfileCurves[key].LineId]).ToList();

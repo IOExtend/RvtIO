@@ -511,6 +511,47 @@ public class FamilyArcTests
         AssertRefused(disc with { ArcEndAngles = Without(disc, Ends(free)) }, "unsupported-construct", "curve 4");
     }
 
+    // An unlocked distance that nothing labels, from the centre plane to the start of arc 41: 1 ft at the saved diameter.
+    private static FamilyDimensionRecord WeakDistance() =>
+        SyntheticFamily.Linear(60, 0, 8, [(1, 0, -1), (41, 0, 0)], [0], [-1], [1]);
+
+    // Both systems are determined here, but not by the same relations: without the angles assumed at the free ends the weak
+    // distance places the circle (1 ft from the plane, whichever diameter the label gives), while with them the diameter does
+    // and the distance is dropped as redundant. That moves the circle at any diameter other than the saved one.
+    [Theory]
+    [InlineData("41:0,41:1")]
+    [InlineData("41:1,43:1")]
+    [InlineData("41:1,42:1")]
+    public void FreeEndsWhoseAssumedAnglesWouldDisplaceAWeakDistanceAreUnsupported(string free)
+    {
+        var disc = SyntheticArcs.QuarterDisc();
+
+        AssertRefused(disc with
+        {
+            ArcEndAngles = Without(disc, Ends(free)), Dimensions = [.. disc.Dimensions, WeakDistance()],
+        }, "unsupported-construct", "curve 4");
+    }
+
+    // Where the other relations place the circle, the weak distance yields to them and the free ends change nothing: at a
+    // diameter other than the saved one it is not met.
+    [Fact]
+    public void FreeEndsWhoseAssumedAnglesAreImpliedLeaveAWeakDistanceToYield()
+    {
+        var disc = CentredQuarterDisc();
+        var near = disc with
+        {
+            ArcEndAngles = Without(disc, Ends("41:0,41:1")), Dimensions = [.. disc.Dimensions, WeakDistance()],
+        };
+
+        foreach (double diameter in new[] { 2.0, 3.0 })
+        {
+            var (model, positions) = Solve(near, (Diameter, diameter));
+
+            Assert.Equal((diameter / 2, 0), Corner(model, positions, 0, 0));
+            Assert.All(model.Extrusions[0].Arcs![0], a => Assert.Equal(diameter / 2, positions[a!.Value.Radius], 1e-12));
+        }
+    }
+
     // Without a plane for one of the points where the quarters join, the angle assumed at the free end would be all that puts
     // the circle: Revit leaves that open.
     [Fact]
