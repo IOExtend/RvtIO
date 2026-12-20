@@ -1445,8 +1445,9 @@ public class FamilyModelBuilderTests
 
     // A connector bound to the loop of edges of the face it stands on (the end of the box, here) is placed by that face. Line 70
     // is a reference line of a sketch of its own that runs along x across z, drawn after the connector: what a dimension along y
-    // to it drags after the connector, as nothing else of the family places it along y.
-    private const int LoopConnector = 38, FreeLine = 70, FreeSketch = 71;
+    // to it drags after the connector, as nothing else of the family places it along y. Like any line of a family, it names the
+    // family that owns it, the level it is listed at and the sketch plane it is drawn on, which is the plane its sketch stands on.
+    private const int LoopConnector = 38, FreeLine = 70, FreeSketch = 71, FreePlane = 73, Owner = 9;
 
     private static FamilyRecords WithLoopConnector(FamilyDimensionRecord dimension, int line = FreeLine, bool pinned = false,
         double[]? sketchNormal = null, bool sketchPlane = true, params FamilyDimensionRecord[] others)
@@ -1467,6 +1468,10 @@ public class FamilyModelBuilderTests
             [
                 .. leaf.Referrers, new(FreeSketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", line),
                 new(dimension.Id, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", line),
+                new(line, "CurveElem", "Element.m_famId", Owner), new(line, "CurveElem", "Element.m_assocLevelId", 7),
+                new(line, "CurveElem", "SketchMembership.GroupMembership.m_groupId", FreeSketch),
+                new(line, "CurveElem", "CurveElem.m_sketchPlaneId", FreePlane),
+                new(FreeSketch, "VarSketch", "Sketch.m_sketchPlaneId", FreePlane),
             ],
         };
         return others.Prepend(dimension).Aggregate(records, (all, next) => all.Add(next));
@@ -1477,6 +1482,13 @@ public class FamilyModelBuilderTests
         {
             Lines = [.. SyntheticFamily.Leaf().Lines, line],
         };
+
+    // The line is drawn on a work plane other than the one its sketch stands on.
+    private static FamilyRecords OnAnotherWorkPlane(FamilyRecords records) => records with
+    {
+        Referrers = [.. records.Referrers.Select(referrer => referrer.Field == "CurveElem.m_sketchPlaneId"
+            ? referrer with { TargetId = FreePlane + 1 } : referrer)],
+    };
 
     [Fact]
     public void ADimensionThatOnlyDragsALineAfterAConnectorOnALoopChangesNothing()
@@ -1529,6 +1541,8 @@ public class FamilyModelBuilderTests
     [InlineData("splitter line")]
     // The line records a side alignment to a line that nothing else of the family holds.
     [InlineData("side alignment of the line")]
+    // The sketch plane it names has to be the one its sketch stands on.
+    [InlineData("line on another work plane")]
     public void ADimensionThatDoesMoreThanDragALineAfterAConnectorOnALoopIsUnrecognized(string placing) =>
         AssertRefused(placing switch
         {
@@ -1589,6 +1603,7 @@ public class FamilyModelBuilderTests
             },
             "side alignment of the line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)))
                 .Add(new FamilyReferrer(FreeLine, "CurveElem", "CurveElemDriver.std::pair< ElementId, SideAlignment >.first", 36)),
+            "line on another work plane" => OnAnotherWorkPlane(WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)))),
             _ => throw new ArgumentOutOfRangeException(nameof(placing)),
         }, "unrecognized-reference", $"element {LoopConnector}");
 

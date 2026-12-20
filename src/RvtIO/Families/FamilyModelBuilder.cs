@@ -1321,11 +1321,12 @@ internal static class FamilyModelBuilder
         /// the connector, so the dimension holds nothing of the form only when it is the line that moves: a straight reference line
         /// across the axis, younger than the connector (the older element stays, <see cref="FamilyStay"/>), that no form is drawn
         /// from and that nothing else of the family places along the axis (it is the only line of its sketch, which stands across
-        /// another axis; no other length, angle, joint, constraint or association holds it), and that is not pinned, as it is the one
-        /// that has to move. Its own plane places it along the normal of its sketch, so that one is not a way it follows. A sketch
-        /// no form is drawn from is the one <see cref="ReferenceSketchNormal"/> returns a normal for. The dimension must be one
-        /// readable segment (<see cref="KnownSegments"/>), so that nothing it would hold is dropped with it. The line may not be
-        /// the one a face splitter is drawn with: a dimension to the splitter resolves to that line.</summary>
+        /// another axis; no other length, angle, joint, constraint or association holds it, and it refers to nothing but what
+        /// <see cref="NamesNothingElse"/> allows), and that is not pinned, as it is the one that has to move. Its own plane places
+        /// it along the normal of its sketch, so that one is not a way it follows. A sketch no form is drawn from is the one
+        /// <see cref="ReferenceSketchNormal"/> returns a normal for. The dimension must be one readable segment
+        /// (<see cref="KnownSegments"/>), so that nothing it would hold is dropped with it. The line may not be the one a face
+        /// splitter is drawn with: a dimension to the splitter resolves to that line.</summary>
         private bool FollowsLoopConnector(FamilyReference loose, FamilyConnectorRecord connector, FamilyReference place, int axis,
             FamilyDimensionRecord dimension) =>
             !connector.Pinned && loose.SubTag == -1 && connector.CentrePlanes.TryGetValue(loose.GeometryTag, out var normal)
@@ -1337,9 +1338,20 @@ internal static class FamilyModelBuilder
             && IsYounger(line.Id, loose.ElementId)
             && StandsAlone(line.SketchId, [.. _lines.Values.Where(other => other.SketchId == line.SketchId)])
             && _lines.Values.Count(other => other.SketchId == line.SketchId) == 1
+            && NamesNothingElse(line)
             && !Angles.Any(angle => angle.References.Any(reference => reference.ElementId == line.Id))
             && records.Dimensions.Where(other => other.Id != dimension.Id && other.References.Any(reference => reference.ElementId == line.Id))
                 .All(other => AxisOf(other.Axis) is int measured && measured != axis);
+
+        // Whether the line, the only one of its sketch, refers to nothing but what every line names: the family that owns it, the
+        // level it is listed at, its sketch and the sketch plane it is drawn on, which has to be the plane its sketch stands on
+        // (the one whose normal is read). Any other reference of the line, such as a side alignment to another line or the stick of
+        // an end to a face, holds it to something else, and moves it with that.
+        private bool NamesNothingElse(FamilySketchLine line) => records.Referrers.Where(r => r.RecordId == line.Id).All(r =>
+            r.TargetId == line.Id || r.Field is "Element.m_famId" or "Element.m_assocLevelId"
+            || r.Field == "SketchMembership.GroupMembership.m_groupId" && r.TargetId == line.SketchId
+            || r.Field == "CurveElem.m_sketchPlaneId" && records.Referrers.Any(sketch => sketch.RecordId == line.SketchId
+                && sketch.TargetId == r.TargetId && sketch.Field.EndsWith("Sketch.m_sketchPlaneId", StringComparison.Ordinal)));
 
         private bool IsYounger(int element, int than) =>
             records.SourceIds.GetValueOrDefault(element, (long)element) > records.SourceIds.GetValueOrDefault(than, (long)than);
@@ -2612,8 +2624,7 @@ internal static class FamilyModelBuilder
         }
 
         // Whether the lines of a sketch are straight reference lines joined end to end that only dimensions refer to: no
-        // constraint ties them otherwise, nothing is bound to them and nothing stands on them. A line refers to nothing but
-        // the sketch it follows and the other lines of the sketch, so an outgoing alignment or join holds it to no other line.
+        // constraint ties them otherwise, nothing is bound to them and nothing stands on them.
         private bool StandsAlone(int sketch, List<FamilySketchLine> lines)
         {
             var ids = lines.Select(line => line.Id).ToHashSet();
@@ -2624,10 +2635,7 @@ internal static class FamilyModelBuilder
                 && records.Joints.All(j => ids.Contains(j.LineId) == ids.Contains(j.OtherLineId)
                     && (!ids.Contains(j.LineId) || j.End is 0 or 1 && j.OtherEnd is 0 or 1))
                 && records.Referrers.All(r => !ids.Contains(r.TargetId) || r.RecordId == sketch || ids.Contains(r.RecordId)
-                    || r.ClassName is "AngularDim" or "LinearDimString" or "Alignment" or "ConnectorElem")
-                && records.Referrers.All(r => !ids.Contains(r.RecordId) || ids.Contains(r.TargetId)
-                    || r.Field == "SketchMembership.GroupMembership.m_groupId" && r.TargetId == sketch
-                    || r.Field == "Element.m_assocLevelId");
+                    || r.ClassName is "AngularDim" or "LinearDimString" or "Alignment" or "ConnectorElem");
         }
 
         private bool OnFreeEnd(FamilyDimensionRecord dimension) =>
