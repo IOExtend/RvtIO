@@ -285,8 +285,8 @@ internal static class FamilyModelBuilder
             HoldAngles();
             var read = records.Dimensions
                 .Where(dimension => !dimension.References.Any(reference => _apartLines.Contains(reference.ElementId))
-                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension)
-                    && !OnlyShowsUndrawnProfilePlane(dimension)).ToList();
+                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension))
+                .SelectMany(LeaveOutUndrawnProfileDistances).ToList();
             FindLeaningReferenceLines(read);
             var dimensions = read.Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
             Join();
@@ -1225,13 +1225,41 @@ internal static class FamilyModelBuilder
                 && parts.Sum(part => HeldEnds(part).Count(held => !held)) <= 1;
         }
 
-        /// <summary>Whether the dimension only shows a distance to a plane that the profile of a sweep no type draws stands on, a
-        /// sweep that nothing holds and that is not read: it holds nothing, and the plane is no place that is measured.</summary>
-        private bool OnlyShowsUndrawnProfilePlane(FamilyDimensionRecord dimension) =>
-            dimension.OnlyShows && dimension.References.Any(reference => !_planes.ContainsKey(reference.ElementId)
-                && records.Referrers.Any(referrer => referrer is { ClassName: "SweepElem" } && referrer.TargetId == reference.ElementId
-                    && !_sweeps.ContainsKey(referrer.RecordId) && !IsDrawn(referrer.RecordId)
-                    && referrer.Field is "ProfileData.m_profileRefPlaneId" or "ProfileData.m_thirdRefPlaneId" or "ProfileData.m_fourthRefPlaneId"));
+        private bool IsUndrawnProfilePlane(FamilyReference reference) =>
+            !_planes.ContainsKey(reference.ElementId) && !_profilePlanes.ContainsKey(reference.ElementId)
+            && records.Referrers.Any(referrer => referrer is { ClassName: "SweepElem" } && referrer.TargetId == reference.ElementId
+                && !_sweeps.ContainsKey(referrer.RecordId) && !IsDrawn(referrer.RecordId)
+                && referrer.Field is "ProfileData.m_profileRefPlaneId" or "ProfileData.m_thirdRefPlaneId" or "ProfileData.m_fourthRefPlaneId");
+
+        private IEnumerable<FamilyDimensionRecord> LeaveOutUndrawnProfileDistances(FamilyDimensionRecord dimension)
+        {
+            int segments = dimension.SegmentFlags.Count;
+            if (!dimension.OnlyShows || dimension.References.Count != segments + 1 || dimension.ParameterIds.Count != segments
+                || dimension.SegmentValues.Count != segments || !dimension.References.Any(IsUndrawnProfilePlane))
+            {
+                yield return dimension;
+                yield break;
+            }
+
+            // Only drop distances touching the unread plane. Other segments can still place geometry through weak equations.
+            for (int i = 0; i < segments; i++)
+            {
+                var first = dimension.References[i];
+                var second = dimension.References[i + 1];
+                if (IsUndrawnProfilePlane(first) || IsUndrawnProfilePlane(second)) continue;
+                yield return dimension with
+                {
+                    References = [first, second],
+                    SegmentFlags = [dimension.SegmentFlags[i]],
+                    SegmentValues = [dimension.SegmentValues[i]],
+                    ParameterIds = [dimension.ParameterIds[i]],
+                    DrivenSegments = dimension.DrivenSegments.Count == 0 ? dimension.DrivenSegments
+                        : dimension.DrivenSegments.Contains(i) ? new HashSet<int> { 0 } : new HashSet<int>(),
+                    RefPoints = dimension.RefPoints is { } points && points.Count == dimension.References.Count
+                        ? [points[i], points[i + 1]] : null,
+                };
+            }
+        }
 
         /// <summary>Whether the dimension measures a control icon (the arrow that flips an element), which has no place the
         /// family keeps. One that is unlocked and unlabelled only shows a distance and holds nothing; any other would hold

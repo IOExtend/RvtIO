@@ -256,6 +256,30 @@ public class FamilyEmptyContentTests
         AssertRefused(records with { UndrawnForms = new HashSet<int>() }, "84");
     }
 
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(1.5)]
+    public void AnUnlockedChainKeepsTheDepthOfTheDrawnForm(double frontOffset)
+    {
+        const long FrontOffset = 102;
+        var leaf = SyntheticFamily.Leaf();
+        var records = (leaf with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Dimensions = [.. leaf.Dimensions.Where(d => d.Id is not (22 or 23)),
+                SyntheticFamily.Linear(85, 1, 8, [(5, 0, -1), (4, 0, -1)], [0], [FrontOffset], [0.5]),
+                SyntheticFamily.Linear(86, 1, 8, [(5, 0, -1), (6, 0, -1), (82, 0, -1)], [0, 0], [-1, -1], [1, 1])],
+        }).Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82));
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        Assert.Null(refusal);
+        var solution = FamilySolver.Solve(model!, new Dictionary<long, double> { [100] = 3, [101] = 2, [FrontOffset] = frontOffset });
+        Assert.Null(solution.Refusal);
+        var corners = Assert.Single(Assert.Single(model!.Extrusions).Loops).Select(v => solution.Positions![v.Y]).ToArray();
+        Assert.Equal(-frontOffset, corners.Min(), 1e-9);
+        Assert.Equal(1, corners.Max() - corners.Min(), 1e-9);
+    }
+
     // Only the planes the profile of a sweep stands on are of a form that nothing draws: another record that names the plane, or
     // the same record by another field, may hold what the length shows.
     [Theory]
