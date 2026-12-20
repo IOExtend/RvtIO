@@ -207,6 +207,36 @@ public class FamilyModelBuilderTests
         Assert.Null(Solve(aligned, 4).Refusal);
     }
 
+    // The history numbers the caps by their offsets, the larger one 0; which cap the number names was not read from the file for a
+    // dimension where the start is not below the end, so a reference that depends on the number is not read there. The edge of a
+    // curve across the axis of the dimension is where the curve is on either cap.
+    [Theory]
+    [InlineData(3, 2)] // the start above the end
+    [InlineData(2, 2)] // no depth
+    public void AnEdgeOfAnExtrusionWhoseStartIsNotBelowItsEndIsOnlyReadAcrossTheDimension(double start, double end)
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with
+        {
+            Start = start, End = end, EdgeHistory = new Dictionary<int, int[]> { [6] = [1, 0, 0] },
+        });
+
+        // Along the extrusion, and along the curve at its end.
+        AssertRefused(leaf.Add(SyntheticFamily.Alignment(35, 2, (8, 0, -1), (SyntheticFamily.Extrusion, 6, -1))),
+            "unrecognized-reference", "tag 6");
+        AssertRefused(leaf.Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (SyntheticFamily.Extrusion, 6, 1))),
+            "unrecognized-reference", "tag 6");
+        // Across the curve, which the line of the profile places whichever cap the edge is on.
+        Assert.Null(Solve(leaf.Add(SyntheticFamily.Alignment(35, 1, (5, 0, -1), (SyntheticFamily.Extrusion, 6, -1)))).Refusal);
+    }
+
+    [Fact]
+    public void AnEdgeOfAnExtrusionWhoseStartIsBelowItsEndIsReadAlongTheExtrusionToo()
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with { EdgeHistory = new Dictionary<int, int[]> { [6] = [1, 0, 0] } });
+
+        Assert.Null(Solve(leaf.Add(SyntheticFamily.Alignment(35, 2, (8, 0, -1), (SyntheticFamily.Extrusion, 6, -1)))).Refusal);
+    }
+
     [Fact]
     public void AWholeCapEdgeAlongTheExtrusionIsItsCap()
     {

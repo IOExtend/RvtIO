@@ -54,7 +54,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]
     // A verified stay refuses no type, so the page is told of the others only.
     [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
-    [InlineData(typeof(FamilySweep), "Arcs Bends CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingsByRule Steps Turn VisibilityParameterId")]
+    [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingsByRule Steps Turn VisibilityParameterId")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
@@ -211,6 +211,38 @@ public class FamilyTypeProgramTests
                 [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.3)]);
 
             Assert.Equal([""], codes);
+        }
+    }
+
+    // A sweep along the edges of a cap is the model of any other path: the page is given where the cap and the lines are as
+    // variables and relations, and moves it as the extrusion moves.
+    [SkippableFact]
+    public void ASweepOnTheEdgesOfACapIsComputedAsInCSharp()
+    {
+        foreach (var (end, beyond, saved, other) in new[] { (true, false, 0.5, 0.9), (false, true, 0.5, 0.8) })
+        {
+            var codes = AssertSame(Prepared(SyntheticSweep.Built(SyntheticCapPath.Records(end, beyond, saved))),
+                [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.3), (SyntheticCapPath.Distance, saved)],
+                [(SyntheticSweep.Width, 5), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.3), (SyntheticCapPath.Distance, other)]);
+
+            Assert.Equal(["", ""], codes);
+        }
+    }
+
+    // A type that swaps the caps of the extrusion the path is picked from is refused by the sweep, in the page as in C#, also
+    // where the extrusion itself is not drawn (its own check would refuse the type otherwise).
+    [SkippableFact]
+    public void ATypeThatSwapsTheCapsOfAPathOfPickedEdgesIsRefusedAsInCSharp()
+    {
+        foreach (var (end, beyond, saved, swapped) in new[] { (true, false, 0.5, -0.2), (false, true, 0.5, -0.1) })
+        {
+            var model = SyntheticSweep.Built(SyntheticCapPath.Records(end, beyond, saved)) with { Extrusions = [] };
+            long[] ids = [SyntheticSweep.Width, SyntheticSweep.Height, SyntheticSweep.Depth, SyntheticCapPath.Distance];
+            (long, double)[] Type(double distance) => [.. ids.Zip([3.0, 4.0, 0.3, distance], (id, value) => (id, value))];
+
+            var codes = AssertSame(Prepared(model), Type(saved), Type(swapped), Type(0));
+
+            Assert.Equal(["", "degenerate-geometry", "degenerate-geometry"], codes);
         }
     }
 

@@ -12,6 +12,12 @@ API between minor releases.
   line, and when a dimension only shows the distance to the plane that the profile of a form no type draws stands on. Before,
   such a dimension was refused as an unrecognized reference, so the family kept the shapes stored in the file for its types.
   A connector on a line is free only along that line; a dimension across it is still refused.
+- The types of a family are now computed when the path of a sweep is picked from the edges of one cap of an extrusion: the path
+  lies where the cap does and follows the lines of the profile, so a parameter that sets the depth of the extrusion or the size
+  of its profile moves the sweep. The cap is the plane the curves of the path lie on, which the number its edge has in the
+  history of the extrusion has to agree with; a type that swaps the start and the end of the extrusion is refused. A path on the
+  edges of several caps, on an edge that is no straight line of the profile, or on lines the file does not join is still
+  refused. Before, such a path was refused, so the family kept the shapes stored in the file for its types.
 
 ### Fixed
 

@@ -25,9 +25,17 @@ internal static class FamilyContourChecks
         foreach (var revolution in model.Revolutions)
             if (!FamilyRevolutionBuilder.Holds(revolution, positions, stored)) return Refused(revolution.ElementId);
         foreach (var sweep in model.Sweeps)
-            if (!FamilySweepBuilder.Holds(sweep, positions, stored)) return Refused(sweep.ElementId);
+            if (!FamilySweepBuilder.Holds(sweep, positions, stored) || !KeepsCapOrder(sweep, positions, stored))
+                return Refused(sweep.ElementId);
         return null;
     }
+
+    /// <summary>Whether the caps of the extrusion a path of picked edges is on (<see cref="FamilySweep.CapEdgeCaps"/>) lie in the order
+    /// they have as saved. The history numbers the caps of an edge by their offsets, so a type that swaps them would have the edge
+    /// the file names on the other cap, where the path is not; and with no depth the cap is not told.</summary>
+    private static bool KeepsCapOrder(FamilySweep sweep, IReadOnlyList<double> positions, double[] stored) =>
+        sweep.CapEdgeCaps is not { } caps
+        || (positions[caps.End] - positions[caps.Start]) * Math.Sign(stored[caps.End] - stored[caps.Start]) > Tolerance;
 
     /// <summary>The points between the ends of an arc, in the order it is run, where it is cut into its facets. With
     /// <paramref name="facetsPerTurn"/> above 0 it is cut into as many as a circle of that many has for it, never fewer. An arc of

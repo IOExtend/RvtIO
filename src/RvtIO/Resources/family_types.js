@@ -917,6 +917,13 @@
     return true;
   };
 
+  // Whether the caps of the extrusion a path of picked edges is on (capEdgeCaps: its start and end variables; data written before
+  // there were such paths has none) lie in the order they have as saved (FamilyContourChecks.KeepsCapOrder).
+  const keepsCapOrder = (sweep, positions, stored) => {
+    const caps = sweep.capEdgeCaps ?? null;
+    return caps === null || (positions[caps[1]] - positions[caps[0]]) * Math.sign(stored[caps[1]] - stored[caps[0]]) > TOLERANCE;
+  };
+
   const check = (model, positions, values) => {
     for (const equation of model.equations) {
       if (!equation.offset && equation.parameter !== null && values.has(equation.parameter)
@@ -931,7 +938,9 @@
       if (!revolutionHolds(revolution, positions, model.stored)) return refusal('degenerate-geometry', revolution.id);
     }
     for (const sweep of model.sweeps) {
-      if (!sweepHolds(sweep, positions, model.stored)) return refusal('degenerate-geometry', sweep.id);
+      if (!sweepHolds(sweep, positions, model.stored) || !keepsCapOrder(sweep, positions, model.stored)) {
+        return refusal('degenerate-geometry', sweep.id);
+      }
     }
     return null;
   };

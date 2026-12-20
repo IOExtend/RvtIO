@@ -503,6 +503,14 @@ internal static class FamilyModelBuilder
             foreach (var curve in path)
                 if (!_lines.TryGetValue(curve.LineId, out var line) || line.SketchId != sweep.PathSketchId)
                     throw Unrecognized($"path curve {curve.LineId} of {sweep.Id}");
+            // A path of the edges of a cap is all of them, of one cap of an extrusion along the normal of its plane, each a copy of
+            // a line of the profile that is read.
+            var copies = path.Where(curve => records.EdgeCopies.ContainsKey(curve.LineId)).Select(curve => records.EdgeCopies[curve.LineId]).ToList();
+            if (copies.Count > 0 && (copies.Count != path.Count || FamilyCapEdge.OneCap(copies, out _) is not { } cap
+                || !_extrusions.TryGetValue(cap.ExtrusionId, out var capped) || AxisOf(capped.PlaneNormal) != normal
+                || copies.Any(copy => !_lines.ContainsKey(copy.SourceLine)
+                    || !capped.ProfileCurves.Values.Any(curve => curve.LineId == copy.SourceLine))))
+                throw Unrecognized($"path of {sweep.Id} on edges");
             bool bent = path.Any(curve => _lines[curve.LineId].Arc != null);
             if (bent && sweep.Closed) throw Unsupported($"path of {sweep.Id}");
             // The legs of the path, each a line of it or the rest of the way to the corner of an arc, and the arc of each corner.
@@ -951,7 +959,13 @@ internal static class FamilyModelBuilder
         {
             int normal = _shapes[sweep.Id].Normal;
             if (!_sweepPlanes.TryGetValue(sweep.Id, out int node))
-                _sweepPlanes.Add(sweep.Id, node = PlaneNode(sweep.PathHost, sweep.PathOrigin[normal], normal, sweep.Id));
+            {
+                // A path on the edges of a cap lies where that cap does, as the extrusion places it.
+                node = records.EdgeCopies.TryGetValue(sweep.Path[0].LineId, out var copy)
+                    ? Cap(_extrusions[copy.ExtrusionId], copy.EndCap)
+                    : PlaneNode(sweep.PathHost, sweep.PathOrigin[normal], normal, sweep.Id);
+                _sweepPlanes.Add(sweep.Id, node);
+            }
             return Root(node);
         }
 
@@ -1027,6 +1041,12 @@ internal static class FamilyModelBuilder
                 var line = _lines[curve.LineId];
                 if (line.Arc == null) Merge(Slot(line, -1, shape.Normal), plane, sweep.Id);
                 else for (int end = 0; end < 2; end++) Merge(Slot(line, end, shape.Normal), plane, sweep.Id);
+                // The edge of a line is where the line is along the axes of the plane of the cap, whatever moves it.
+                if (records.EdgeCopies.TryGetValue(curve.LineId, out var copy))
+                    for (int axis = 0; axis < 3; axis++)
+                        if (axis != shape.Normal)
+                            for (int end = 0; end < 2; end++)
+                                Merge(Slot(line, end, axis), Slot(_lines[copy.SourceLine], end, axis), sweep.Id);
             }
             int[] Corner(FamilyProfileCurve curve, int end, int skipped) =>
                 [.. Enumerable.Range(0, 3).Select(c => c == skipped ? -1 : Slot(_lines[curve.LineId], end, c))];
@@ -1614,12 +1634,16 @@ internal static class FamilyModelBuilder
             if (extrusion.Blend != null || !extrusion.EdgeHistory.TryGetValue(reference.GeometryTag, out var edge)) throw unknown;
             switch (edge)
             {
-                // The edge of a profile curve on the end cap (0) or the start cap (1).
+                // The edge of a profile curve on a cap. The history numbers the caps by their offsets, 0 for the larger (see
+                // FamilyCapEdge): the end cap, where the end is the larger. Which cap a number names where the start is not below
+                // the end was not read from the file for a dimension, so a reference that depends on the number is not read there;
+                // the edge of a curve across the axis is where the curve is on either cap.
                 case [1, var key, var cap and (0 or 1)]:
-                    if (axis == ext) return Cap(extrusion, cap == 0);
+                    bool numbered = extrusion.Start < extrusion.End;
+                    if (axis == ext) return numbered ? Cap(extrusion, cap == 0) : throw unknown;
                     var line = Line(key);
                     if (Across(key)) return Slot(line, -1, axis);
-                    if (reference.SubTag is not (0 or 1)) throw unknown;
+                    if (!numbered || reference.SubTag is not (0 or 1)) throw unknown;
                     // An edge of the start cap runs against its profile curve.
                     int profileEnd = cap == 0 ? reference.SubTag : 1 - reference.SubTag;
                     return Slot(line, extrusion.ProfileCurves[key].Reversed ? 1 - profileEnd : profileEnd, axis);
@@ -1671,7 +1695,8 @@ internal static class FamilyModelBuilder
         private int Slot(FamilySketchLine line, int end, int axis)
         {
             if (Direction(line) is int along && along != axis) end = -1;
-            int node = Keyed(("slot", line.Id, end, axis), end == 1 ? line.End[axis] : line.Start[axis], line.CircleId ?? line.Id);
+            int node = Keyed(("slot", line.Id, end, axis), end == 1 ? line.End[axis] : line.Start[axis],
+                line.Member ?? line.CircleId ?? line.Id);
             // A line apart stays where the file has it.
             if (_apartLines.Contains(line.Id)) _nodes[node].Anchored = true;
             return node;
@@ -2843,10 +2868,14 @@ internal static class FamilyModelBuilder
                         "Path3d" => referrer.Field == "SketchBase.m_userId" ? _sweeps.ContainsKey(referrer.TargetId)
                             : referrer.Field == "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId" && _profilePlanes.ContainsKey(referrer.TargetId),
                         // A plane of a profile stands on the path, follows the first of them and belongs to a sketch. One of a sweep that is
-                        // not read goes with it.
+                        // not read goes with it. One of a sweep whose path is picked from the edges of a cap belongs to the record of that
+                        // path, which is all the sketch of those lines is.
                         "ProfileRefPlane" => (_profilePlanes.ContainsKey(referrer.RecordId) || OfUnreadSweep(referrer.RecordId))
                             && referrer.Field is "ProfileRefPlane.m_curveElemId" or "ProfileRefPlane.m_masterPlaneId"
-                                or "SketchMembership.GroupMembership.m_groupId",
+                                or "SketchMembership.GroupMembership.m_groupId"
+                            || referrer.Field == "Path3dMembership.GroupMembership.m_groupId"
+                                && _profilePlanes.TryGetValue(referrer.RecordId, out var onPath) && onPath.Sweep.PathSketchId == referrer.TargetId
+                                && onPath.Sweep.Path.Count > 0 && records.EdgeCopies.ContainsKey(onPath.Sweep.Path[0].LineId),
                         "CurveElem" => !modelLines.Contains(referrer.RecordId) || referrer.Field is
                             "CurveElemDriver.EndInfo.m_elemId" or "CurveElem.m_sketchPlaneId"
                             or "SketchMembership.GroupMembership.m_groupId"
@@ -3317,6 +3346,8 @@ internal static class FamilyModelBuilder
                     Gaps = [.. gaps.Select(gap => new FamilyGap(Corner(gap.First), Corner(gap.Second)))],
                     Bends = bends.Any(arc => arc >= 0) ? [.. bends.Select(arc => arc >= 0 ? Variable(arc) : -1)] : [],
                     Turn = turnNodes is { } nodes ? new FamilyTurn(Variable(nodes.Radius), Variable(nodes.Angle), shape.Turn!.Centre) : null,
+                    CapEdgeCaps = sweep.Path.Count > 0 && records.EdgeCopies.TryGetValue(sweep.Path[0].LineId, out var copy)
+                        ? (Variable(Cap(_extrusions[copy.ExtrusionId], false)), Variable(Cap(_extrusions[copy.ExtrusionId], true))) : null,
                 };
             }).ToList();
             var combinations = (records.Combinations ?? []).Select(combination =>
