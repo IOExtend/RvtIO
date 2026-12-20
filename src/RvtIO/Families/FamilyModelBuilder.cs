@@ -1324,12 +1324,14 @@ internal static class FamilyModelBuilder
         /// another axis; no other length, angle, joint, constraint or association holds it), and that is not pinned, as it is the one
         /// that has to move. Its own plane places it along the normal of its sketch, so that one is not a way it follows. A sketch
         /// no form is drawn from is the one <see cref="ReferenceSketchNormal"/> returns a normal for. The dimension must be one
-        /// readable segment (<see cref="KnownSegments"/>), so that nothing it would hold is dropped with it.</summary>
+        /// readable segment (<see cref="KnownSegments"/>), so that nothing it would hold is dropped with it. The line may not be
+        /// the one a face splitter is drawn with: a dimension to the splitter resolves to that line.</summary>
         private bool FollowsLoopConnector(FamilyReference loose, FamilyConnectorRecord connector, FamilyReference place, int axis,
             FamilyDimensionRecord dimension) =>
             !connector.Pinned && loose.SubTag == -1 && connector.CentrePlanes.TryGetValue(loose.GeometryTag, out var normal)
             && Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance && KnownSegments(dimension)
             && _lines.TryGetValue(place.ElementId, out var line) && place is { GeometryTag: 0, SubTag: -1 } && !line.Pinned
+            && !_splitters.ContainsValue(line.Id)
             && Direction(line) is int along && along != axis
             && ReferenceSketchNormal(line.SketchId) is { } sketchNormal && AxisOf(sketchNormal) is int across && across != axis
             && IsYounger(line.Id, loose.ElementId)

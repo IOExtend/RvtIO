@@ -1525,6 +1525,8 @@ public class FamilyModelBuilderTests
     [InlineData("angle on the line")]
     [InlineData("slanted dimension to the line")]
     [InlineData("second dimension to the connector")]
+    // A line of a face splitter is what a dimension to the splitter holds.
+    [InlineData("splitter line")]
     public void ADimensionThatDoesMoreThanDragALineAfterAConnectorOnALoopIsUnrecognized(string placing) =>
         AssertRefused(placing switch
         {
@@ -1576,6 +1578,13 @@ public class FamilyModelBuilderTests
                 others: SyntheticFamily.Alignment(80, 1, (5, 0, -1), (FreeLine, 0, -1)) with { Axis = [0.6, 0.8, 0] }),
             "second dimension to the connector" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)),
                 others: SyntheticFamily.Alignment(80, 1, (LoopConnector, 1, -1), (5, 0, -1))),
+            "splitter line" => WithLoopConnector(SyntheticFamily.Alignment(37, 2, (LoopConnector, 2, -1), (FreeLine, 0, -1)),
+                sketchNormal: [0, 1, 0], others: SyntheticFamily.Alignment(80, 2, (8, 0, -1), (90, 0, -1)))
+                .Add(new FamilyReferrer(90, "FaceSplitter", "FaceSplitter.m_sketchId", FreeSketch)) with
+            {
+                Planes = [.. SyntheticFamily.Leaf().Planes.Select(plane => plane.ElementId == 8
+                    ? plane with { Origin = [0, 0, 1], Pinned = true } : plane)],
+            },
             _ => throw new ArgumentOutOfRangeException(nameof(placing)),
         }, "unrecognized-reference", $"element {LoopConnector}");
 
