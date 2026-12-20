@@ -292,7 +292,17 @@ internal static class FamilyModelBuilder
             {
                 var unreadPlanes = UndrawnProfilePlanes();
                 if (unreadPlanes.Count > 0)
-                    read = read.SelectMany(dimension => LeaveOutDrivenProfileDistances(dimension, unreadPlanes)).ToList();
+                {
+                    var unreadHolds = new UnreadProfileHolds(records, unreadPlanes);
+                    var left = new List<FamilyDimensionRecord>(read.Count);
+                    foreach (var dimension in read)
+                    {
+                        // Only a dimension that names an unread plane can be left out: the rest stay as they are, unlooked at.
+                        if (NamesPlane(dimension, unreadPlanes)) left.AddRange(LeaveOutDrivenProfileDistances(dimension, unreadPlanes, unreadHolds));
+                        else left.Add(dimension);
+                    }
+                    read = left;
+                }
             }
             FindLeaningReferenceLines(read);
             var dimensions = read.Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
@@ -1240,17 +1250,132 @@ internal static class FamilyModelBuilder
                 && !_planes.ContainsKey(referrer.TargetId) && !_profilePlanes.ContainsKey(referrer.TargetId))
             .Select(referrer => referrer.TargetId).ToHashSet();
 
-        private static IEnumerable<FamilyDimensionRecord> LeaveOutDrivenProfileDistances(FamilyDimensionRecord dimension, HashSet<int> unreadPlanes)
+        /// <summary>The records that hold a centre of a circle, indexed from the records at most once and only when a candidate
+        /// needs them: the profile sketch of each plane a sweep no type draws names, and the dimensions, angular dimensions,
+        /// arc alignments, joints and sketch constraints by what they name. A family with no candidate indexes nothing.</summary>
+        private sealed class UnreadProfileHolds(FamilyRecords records, IReadOnlySet<int> unreadPlanes)
+        {
+            // Plane -> sketch, where exactly one sweep names the plane and that sweep names one profile sketch.
+            private Dictionary<int, int>? _profileSketches;
+            // Element and axis (null for none) -> the ids of the dimensions naming it.
+            private readonly Dictionary<(int Element, int? Axis), List<int>> _dimensions = [];
+            private readonly HashSet<int> _angularElements = [];
+            private readonly HashSet<int> _alignedElements = [];
+            private readonly HashSet<int> _jointLines = [];
+            private readonly HashSet<int> _constrainedSketches = [];
+            private bool _holdsIndexed;
+
+            private Dictionary<int, int> IndexProfileSketches()
+            {
+                var profileSketches = new Dictionary<int, int>();
+                var sweeping = new Dictionary<int, HashSet<int>>();
+                var sketches = new Dictionary<int, HashSet<int>>();
+                foreach (var referrer in records.Referrers)
+                {
+                    if (referrer is not { ClassName: "SweepElem" }) continue;
+                    if (referrer.Field is "ProfileData.m_profileRefPlaneId" or "ProfileData.m_thirdRefPlaneId" or "ProfileData.m_fourthRefPlaneId")
+                    {
+                        if (!unreadPlanes.Contains(referrer.TargetId)) continue;
+                        if (!sweeping.TryGetValue(referrer.TargetId, out var sweeps)) sweeping[referrer.TargetId] = sweeps = [];
+                        sweeps.Add(referrer.RecordId);
+                    }
+                    else if (referrer.Field == "ProfileData.m_profileSketchId")
+                    {
+                        if (!sketches.TryGetValue(referrer.RecordId, out var profiles)) sketches[referrer.RecordId] = profiles = [];
+                        profiles.Add(referrer.TargetId);
+                    }
+                }
+                foreach (var (plane, sweeps) in sweeping)
+                    if (sweeps.Count == 1 && sketches.TryGetValue(sweeps.First(), out var profiles) && profiles.Count == 1)
+                        profileSketches[plane] = profiles.First();
+                return profileSketches;
+            }
+
+            private void IndexHolds()
+            {
+                _holdsIndexed = true;
+                foreach (var dimension in records.Dimensions)
+                {
+                    int? axis = AxisOf(dimension.Axis);
+                    foreach (var reference in dimension.References)
+                    {
+                        if (!_dimensions.TryGetValue((reference.ElementId, axis), out var ids))
+                            _dimensions[(reference.ElementId, axis)] = ids = [];
+                        ids.Add(dimension.Id);
+                    }
+                }
+                foreach (var angle in records.AngularDimensions ?? [])
+                    foreach (var reference in angle.References) _angularElements.Add(reference.ElementId);
+                foreach (var aligned in records.ArcAlignments)
+                {
+                    _alignedElements.Add(aligned.First.ElementId);
+                    _alignedElements.Add(aligned.Second.ElementId);
+                }
+                foreach (var joint in records.Joints)
+                {
+                    _jointLines.Add(joint.LineId);
+                    _jointLines.Add(joint.OtherLineId);
+                }
+                foreach (var constraint in records.Constraints) _constrainedSketches.Add(constraint.SketchId);
+            }
+
+            /// <summary>Whether <paramref name="plane"/> is the profile plane of exactly one sweep and the profile sketch of
+            /// that sweep is <paramref name="sketch"/>.</summary>
+            public bool ProfileSketchIs(int plane, int sketch) =>
+                (_profileSketches ??= IndexProfileSketches()).TryGetValue(plane, out var profile) && profile == sketch;
+
+            /// <summary>Whether anything besides <paramref name="dimension"/> holds the centre of <paramref name="circle"/>:
+            /// a dimension along <paramref name="axis"/> or along no axis, an angular dimension, an arc alignment, a joint or
+            /// a constraint in <paramref name="sketch"/>.</summary>
+            public bool HoldsCentre(int circle, int sketch, int axis, int dimension)
+            {
+                if (!_holdsIndexed) IndexHolds();
+                return NameDimension(circle, null, dimension) || NameDimension(circle, axis, dimension)
+                    || _angularElements.Contains(circle) || _alignedElements.Contains(circle)
+                    || _jointLines.Contains(circle) || _constrainedSketches.Contains(sketch);
+            }
+
+            private bool NameDimension(int element, int? axis, int excluded) =>
+                _dimensions.TryGetValue((element, axis), out var ids) && ids.Any(id => id != excluded);
+        }
+
+        /// <summary>Whether segment <paramref name="segment"/> of the dimension measures from the centre of a circle of the profile
+        /// sketch of a sweep that no type draws (and nothing reads) to a plane that profile stands on, and nothing else holds
+        /// that centre along the axis: no other dimension or alignment along it (or along no axis), no angular dimension, arc
+        /// alignment or joint naming the circle, and no constraint in its sketch. The circle is no part of any shape, so a weak
+        /// distance to a plane that follows the path of that sweep moves nothing that is drawn.</summary>
+        private bool OnlyPlacesUnreadCircle(FamilyDimensionRecord dimension, int segment, HashSet<int> unreadPlanes, UnreadProfileHolds holds)
+        {
+            if (dimension.References.Count != 2 || segment != 0 || AxisOf(dimension.Axis) is not int axis) return false;
+            var (plane, centre) = unreadPlanes.Contains(dimension.References[0].ElementId) ? (dimension.References[0], dimension.References[1])
+                : (dimension.References[1], dimension.References[0]);
+            if (unreadPlanes.Contains(centre.ElementId) || centre is not { GeometryTag: 1, SubTag: -1 }
+                || !_lines.TryGetValue(centre.ElementId, out var circle) || circle.Arc == null
+                || !holds.ProfileSketchIs(plane.ElementId, circle.SketchId))
+                return false;
+            return !holds.HoldsCentre(circle.Id, circle.SketchId, axis, dimension.Id);
+        }
+
+        private static bool NamesPlane(FamilyDimensionRecord dimension, HashSet<int> planes)
+        {
+            foreach (var reference in dimension.References)
+                if (planes.Contains(reference.ElementId)) return true;
+            return false;
+        }
+
+        private IEnumerable<FamilyDimensionRecord> LeaveOutDrivenProfileDistances(FamilyDimensionRecord dimension, HashSet<int> unreadPlanes, UnreadProfileHolds holds)
         {
             bool TouchesUnreadPlane(int segment) => unreadPlanes.Contains(dimension.References[segment].ElementId)
                 || unreadPlanes.Contains(dimension.References[segment + 1].ElementId);
             int segments = dimension.SegmentFlags.Count;
             // An unread plane can follow a drawn path. Keep the original dimension (and its refusal) unless every
-            // segment touching an unread plane is computed from other constraints by the dimension manager.
-            if (!dimension.OnlyShows || dimension.References.Count != segments + 1 || dimension.ParameterIds.Count != segments
-                || dimension.SegmentValues.Count != segments || dimension.DrivenSegments.Count == 0
+            // segment touching an unread plane is computed from other constraints by the dimension manager, or only
+            // places a circle that belongs to the sweep that plane is of.
+            if (segments == 0 || !dimension.OnlyShows || dimension.References.Count != segments + 1 || dimension.ParameterIds.Count != segments
+                || dimension.SegmentValues.Count != segments
                 || !dimension.References.Any(reference => unreadPlanes.Contains(reference.ElementId))
-                || Enumerable.Range(0, segments).Any(i => TouchesUnreadPlane(i) && !dimension.DrivenSegments.Contains(i)))
+                || Enumerable.Range(0, segments).Any(i => TouchesUnreadPlane(i) && !dimension.DrivenSegments.Contains(i)
+                    && !OnlyPlacesUnreadCircle(dimension, i, unreadPlanes, holds)))
             {
                 yield return dimension;
                 yield break;

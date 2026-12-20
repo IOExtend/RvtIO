@@ -12,6 +12,9 @@ API between minor releases.
   line, and when a dimension only shows the distance to the plane that the profile of a form no type draws stands on. Before,
   such a dimension was refused as an unrecognized reference, so the family kept the shapes stored in the file for its types.
   A connector on a line is free only along that line; a dimension across it is still refused.
+- A dimension that only shows the distance from the centre of a circle of the profile of a form no type draws to the plane that
+  profile stands on no longer makes a family refuse its types, when nothing else holds that centre along the axis. The types of
+  such a family are computed instead of keeping the stored shapes.
 
 ### Fixed
 
