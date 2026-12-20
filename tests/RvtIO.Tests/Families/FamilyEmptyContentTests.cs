@@ -256,6 +256,123 @@ public class FamilyEmptyContentTests
         AssertRefused(records with { UndrawnForms = new HashSet<int>() }, "84");
     }
 
+    // The circle 83 of the profile sketch of the undrawn form, and an unlocked, unlabelled distance 84 from its centre to the
+    // plane 82 the profile stands on, which the dimension manager does not compute from others.
+    private static FamilyRecords UndrawnCircle()
+    {
+        // The centre is held along another axis to a plane that moves, so that the sketch reaches out of the form.
+        var records = Undrawn(SyntheticFamily.Alignment(85, 1, (6, 0, -1), (83, 1, -1)))
+            .Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_profileSketchId", 81));
+        return records with
+        {
+            Lines = [.. records.Lines.Where(line => line.Id != 83),
+                new(83, 81, false, [1, 0, 0], [1, 0, 0], new FamilyArc([0, 0, 0], [1, 0, 0], [0, 1, 0], 1, 0, 2 * Math.PI))],
+            Dimensions = [.. records.Dimensions.Where(d => d.Id != 84), CentreToPlane(84, 0)],
+        };
+    }
+
+    private static FamilyDimensionRecord CentreToPlane(int id, int axis) =>
+        SyntheticFamily.Linear(id, axis, 28, [(82, 0, -1), (83, 1, -1)], [0], [-1], [0]);
+
+    [Fact]
+    public void AnUnlockedDistanceFromTheCentreOfACircleOfAnUndrawnProfileToItsPlaneMovesNothing()
+    {
+        var records = UndrawnCircle();
+
+        AssertBuilt(records);
+        // Drawn, the form is read, and the distance to its plane with it.
+        AssertRefused(records with { UndrawnForms = new HashSet<int>() }, "84");
+    }
+
+    [Theory]
+    // another distance along the axis holds the centre; one across it does not
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public void ADistanceFromTheCentreOfACircleIsLeftOutOnlyWhenNothingElseHoldsTheCentreAlongTheAxis(int axis, bool left)
+    {
+        var records = UndrawnCircle();
+        records = records with { Dimensions = [.. records.Dimensions,
+            SyntheticFamily.Linear(86, axis, 28, [(axis == 0 ? 3 : 5, 0, -1), (83, 1, -1)], [0], [-1], [0])] };
+
+        if (left) AssertBuilt(records);
+        else AssertRefused(records, "84");
+    }
+
+    [Fact]
+    public void ADistanceFromTheCentreOfACircleOfAnotherSketchIsRead()
+    {
+        var records = UndrawnCircle();
+        records = records with { Lines = [.. records.Lines.Select(line => line.Id == 83 ? line with { SketchId = 90 } : line)] };
+
+        AssertRefused(records, "84");
+    }
+
+    // A locked or a labelled distance holds the centre.
+    [Theory]
+    [InlineData(1, -1)]
+    [InlineData(0, 100)]
+    public void ALockedOrLabelledDistanceFromTheCentreOfACircleIsRead(long segmentFlag, long parameter)
+    {
+        var records = UndrawnCircle();
+        records = records with { Dimensions = [.. records.Dimensions.Where(d => d.Id != 84),
+            SyntheticFamily.Linear(84, 0, 28, [(82, 0, -1), (83, 1, -1)], [segmentFlag], [parameter], [0])] };
+
+        AssertRefused(records, "84");
+    }
+
+    // Each of these would tie the centre of the circle to something besides the plane, so the distance is read with it.
+    public static TheoryData<string> WhatElseHoldsTheCentre() =>
+        ["chain", "line", "end", "alignment", "slanted", "angle", "arc", "arc-second", "joint", "joint-other", "constraint", "sweep"];
+
+    [Theory]
+    [MemberData(nameof(WhatElseHoldsTheCentre))]
+    public void ADistanceFromTheCentreOfACircleIsReadWhenSomethingElseHoldsTheCircle(string holder)
+    {
+        var records = UndrawnCircle();
+        FamilyDimensionRecord Centre(params (int, int, int)[] references) => SyntheticFamily.Linear(84, 0, 28, references,
+            [.. references.Skip(1).Select(_ => 0L)], [.. references.Skip(1).Select(_ => -1L)], [.. references.Skip(1).Select(_ => 0.0)]);
+        records = holder switch
+        {
+            "chain" => Swap(records, Centre((82, 0, -1), (83, 1, -1), (3, 0, -1))),
+            "line" => Swap(records, Centre((82, 0, -1), (83, 0, -1))),
+            "end" => Swap(records, Centre((82, 0, -1), (83, 1, 0))),
+            "alignment" => records with { Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(86, 0, (3, 0, -1), (83, 1, -1))] },
+            "slanted" => records with { Dimensions = [.. records.Dimensions,
+                SyntheticFamily.Linear(86, 0, 28, [(3, 0, -1), (83, 1, -1)], [0], [-1], [0]) with { Axis = [0.6, 0.8, 0] }] },
+            "angle" => records with { AngularDimensions = [new(86, [new(83, 0, -1), new(3, 0, -1)], -1, 0, 0, 0, false)] },
+            "arc" => records with { ArcAlignments = [new(86, new(83, 0, -1), new(3, 0, -1), 14)] },
+            "arc-second" => records with { ArcAlignments = [new(86, new(3, 0, -1), new(83, 0, -1), 14)] },
+            "joint" => records with { Joints = [new(83, 0, 90, 0)] },
+            "joint-other" => records with { Joints = [new(90, 0, 83, 0)] },
+            "constraint" => records with { Constraints = [new(81, "HorVer")] },
+            "sweep" => records.Add(new FamilyReferrer(89, "SweepElem", "ProfileData.m_profileRefPlaneId", 82)),
+            _ => throw new ArgumentException(holder),
+        };
+
+        AssertRefused(records, "84");
+    }
+
+    private static FamilyRecords Swap(FamilyRecords records, FamilyDimensionRecord dimension) =>
+        records with { Dimensions = [.. records.Dimensions.Where(d => d.Id != dimension.Id), dimension] };
+
+    // Which end of the dimension the plane is at does not matter.
+    [Fact]
+    public void ADistanceFromTheCentreOfACircleToThePlaneIsLeftOutWhicheverEndTheCentreIsAt()
+    {
+        var records = Swap(UndrawnCircle(), SyntheticFamily.Linear(84, 0, 28, [(83, 1, -1), (82, 0, -1)], [0], [-1], [0]));
+
+        AssertBuilt(records);
+    }
+
+    // A dimension of no segment measures nothing to leave out.
+    [Fact]
+    public void ADimensionOfNoSegmentToAnUndrawnProfilePlaneIsRead()
+    {
+        var records = Swap(UndrawnCircle(), SyntheticFamily.Linear(84, 0, 28, [(82, 0, -1)], [], [], []));
+
+        AssertRefused(records, "84");
+    }
+
     [Theory]
     [InlineData(0.5)]
     [InlineData(1.5)]

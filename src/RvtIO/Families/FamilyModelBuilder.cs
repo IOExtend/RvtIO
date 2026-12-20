@@ -1240,17 +1240,52 @@ internal static class FamilyModelBuilder
                 && !_planes.ContainsKey(referrer.TargetId) && !_profilePlanes.ContainsKey(referrer.TargetId))
             .Select(referrer => referrer.TargetId).ToHashSet();
 
-        private static IEnumerable<FamilyDimensionRecord> LeaveOutDrivenProfileDistances(FamilyDimensionRecord dimension, HashSet<int> unreadPlanes)
+        /// <summary>The sketch of the profile of the sweep no type draws that stands on <paramref name="plane"/> (one of its profile
+        /// planes), null unless exactly one such sweep names it and has a profile sketch.</summary>
+        private int? ProfileSketchOfUnread(int plane)
+        {
+            var sweeps = records.Referrers.Where(referrer => referrer is { ClassName: "SweepElem" } && referrer.TargetId == plane
+                && referrer.Field is "ProfileData.m_profileRefPlaneId" or "ProfileData.m_thirdRefPlaneId" or "ProfileData.m_fourthRefPlaneId")
+                .Select(referrer => referrer.RecordId).Distinct().ToList();
+            return sweeps is [var sweep] ? records.Referrers.Where(referrer => referrer is { ClassName: "SweepElem", Field: "ProfileData.m_profileSketchId" }
+                && referrer.RecordId == sweep).Select(referrer => (int?)referrer.TargetId).Distinct().ToList() is [var sketch] ? sketch : null : null;
+        }
+
+        /// <summary>Whether segment <paramref name="segment"/> of the dimension measures from the centre of a circle of the profile
+        /// sketch of a sweep that no type draws (and nothing reads) to a plane that profile stands on, and nothing else holds
+        /// that centre along the axis: no other dimension or alignment along it (or along no axis), no angular dimension, arc
+        /// alignment or joint naming the circle, and no constraint in its sketch. The circle is no part of any shape, so a weak
+        /// distance to a plane that follows the path of that sweep moves nothing that is drawn.</summary>
+        private bool OnlyPlacesUnreadCircle(FamilyDimensionRecord dimension, int segment, HashSet<int> unreadPlanes)
+        {
+            if (dimension.References.Count != 2 || segment != 0 || AxisOf(dimension.Axis) is not int axis) return false;
+            var (plane, centre) = unreadPlanes.Contains(dimension.References[0].ElementId) ? (dimension.References[0], dimension.References[1])
+                : (dimension.References[1], dimension.References[0]);
+            if (unreadPlanes.Contains(centre.ElementId) || centre is not { GeometryTag: 1, SubTag: -1 }
+                || !_lines.TryGetValue(centre.ElementId, out var circle) || circle.Arc == null
+                || ProfileSketchOfUnread(plane.ElementId) != circle.SketchId)
+                return false;
+            return !records.Dimensions.Any(other => other.Id != dimension.Id && other.References.Any(reference => reference.ElementId == circle.Id)
+                    && (AxisOf(other.Axis) is not int along || along == axis))
+                && !(records.AngularDimensions ?? []).Any(angle => angle.References.Any(reference => reference.ElementId == circle.Id))
+                && !records.ArcAlignments.Any(aligned => aligned.First.ElementId == circle.Id || aligned.Second.ElementId == circle.Id)
+                && !records.Joints.Any(joint => joint.LineId == circle.Id || joint.OtherLineId == circle.Id)
+                && !records.Constraints.Any(constraint => constraint.SketchId == circle.SketchId);
+        }
+
+        private IEnumerable<FamilyDimensionRecord> LeaveOutDrivenProfileDistances(FamilyDimensionRecord dimension, HashSet<int> unreadPlanes)
         {
             bool TouchesUnreadPlane(int segment) => unreadPlanes.Contains(dimension.References[segment].ElementId)
                 || unreadPlanes.Contains(dimension.References[segment + 1].ElementId);
             int segments = dimension.SegmentFlags.Count;
             // An unread plane can follow a drawn path. Keep the original dimension (and its refusal) unless every
-            // segment touching an unread plane is computed from other constraints by the dimension manager.
-            if (!dimension.OnlyShows || dimension.References.Count != segments + 1 || dimension.ParameterIds.Count != segments
-                || dimension.SegmentValues.Count != segments || dimension.DrivenSegments.Count == 0
+            // segment touching an unread plane is computed from other constraints by the dimension manager, or only
+            // places a circle that belongs to the sweep that plane is of.
+            if (segments == 0 || !dimension.OnlyShows || dimension.References.Count != segments + 1 || dimension.ParameterIds.Count != segments
+                || dimension.SegmentValues.Count != segments
                 || !dimension.References.Any(reference => unreadPlanes.Contains(reference.ElementId))
-                || Enumerable.Range(0, segments).Any(i => TouchesUnreadPlane(i) && !dimension.DrivenSegments.Contains(i)))
+                || Enumerable.Range(0, segments).Any(i => TouchesUnreadPlane(i) && !dimension.DrivenSegments.Contains(i)
+                    && !OnlyPlacesUnreadCircle(dimension, i, unreadPlanes)))
             {
                 yield return dimension;
                 yield break;
