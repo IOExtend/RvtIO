@@ -74,12 +74,12 @@ the types with their materials, the wall layer, and the `Element` objects with d
 runs `ApplyCurrentBaseQuantities`, converts to metres, millimetres and feet like the export, and compares:
 
 - `StraightWallWithAxis_`, `StraightWallWithoutAxis_` and `CurvedWall_OpeningQuantitiesMatchTheModellingInputs`: Width, Height
-  and Depth of the `IfcOpeningElement`, all differences of one opening reported together.
+  and Depth of each `IfcOpeningElement` alongside its composed placement, void/fill links, type and material associations in
+  all three output units. The quantity pass adds records without rewriting the input records.
 - `DoorOrWindow_CarriesTheDimensionsOfItsInstanceElseItsType`: the Height and Width the door or window itself carries.
-- `OpeningPlacement_IsKeptAndMatchesTheModellingInputs`: the pass changes no existing record, and the composed placement
-  of the opening is the one written in the file.
-- `TypeAndMaterialAssociations_AreKept`: filler type, type material and host layer material and thickness are as written,
-  and an opening nothing fills has no filler.
+- Additional curved-wall cases change the opening, solid and profile placement origins without moving the cut, under a translated
+  and rotated site placement. They also introduce a conflicting nominal size to verify the cut remains authoritative. Separate
+  tests check the approximate box writer's tangent and the explicit legacy-axis mode.
 - `ExpectedValues_FollowFromTheModellingInputs` and `Fixture_CoversTheVariationsOfTheIssue`: the written values agree with the
   inputs, and the fixture still covers the variations it claims (door and window, several materials of fillers and hosts, rotated,
   reversed, flipped, plain and curved hosts, instance against type dimensions, millimetres, metres and feet).
@@ -98,13 +98,10 @@ bug:
 | `masonry-129` | `masonry-door-narrow`, `masonry-window` | Width and Height are the door's own, but Depth is 0.779 and 1.342 for 0.25 m |
 | `timber-arc` | `arc-door`, `arc-window` | Width 0.638 and 1.208, Height 0.562 and 0.236, Depth 1.2 for the window |
 
-The plain wall fails because `StraightWallHostCurrent` takes its direction from the Revit location line, which is in the model
-frame, and rotates it once more by the placement of the wall, whose X axis already runs along the wall. A wall with an Axis
-representation is read in its own frame and measures correctly. A door or window that holds its Width and Height masks the error
-in those two sides (only its Depth is measured), an opening whose family holds no dimension and one that nothing fills show it
-in Width and Height. The curved wall is left to the measure in the model frame on purpose (see the
-`...OpeningOfACurvedWall...` tests); its values here come from the modelling inputs and have not been checked against a
-reference exporter.
+The plain wall failed because the pass applied the host placement to a Revit location line already in model coordinates.
+The curved wall fell back to the model X/Y and sweep length. The default pass now uses the location line as-is and measures
+supported swept cuts in a horizontal arc wall along the local tangent, vertically and radially. The curved-wall expectations
+describe the synthetic prismatic cut, not an arc length or a comparison with a reference exporter.
 
 Not covered: curtain walls, openings that a cut loop of the family symbol rebuilds (`ApplyCurrentDoorWindowOpenings`), a door
 whose width comes from the extent of its own solid, and the depth of banded walls.

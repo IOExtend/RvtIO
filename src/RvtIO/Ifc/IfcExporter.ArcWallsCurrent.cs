@@ -11,6 +11,21 @@ namespace RvtIO.Ifc;
 /// </summary>
 public partial class IfcExporter
 {
+    /// <summary>The horizontal tangent at the radial projection of a model-space point (feet).
+    /// Its sign is immaterial to a symmetric box or an extent.</summary>
+    private static double[]? HorizontalArcTangentAtCurrent(LocationCurve? location, double xFeet, double yFeet)
+    {
+        if (location is not { CurveType: "Arc", ArcRadius: double radius, ArcCenter: { Length: 3 } centre,
+                ArcXDirection: { Length: 3 } x, ArcYDirection: { Length: 3 } y }
+            || !double.IsFinite(radius) || radius <= 0
+            || !(Math.Abs(x[2]) <= 1e-9 && Math.Abs(y[2]) <= 1e-9)
+            || !(Math.Abs(Math.Abs(x[0] * y[1] - x[1] * y[0]) - 1) <= 1e-9))
+            return null;
+        double dx = xFeet - centre[0], dy = yFeet - centre[1];
+        double distanceSquared = dx * dx + dy * dy;
+        return double.IsFinite(distanceSquared) && distanceSquared > 1e-18 ? CleanAxisDirectionCurrent(-dy, dx) : null;
+    }
+
     /// <summary>Rewrites the arc wall of the finished writer. Returns false, leaving the writer as it was, when the wall is not the
     /// extrusion of a face whose circular edges are known or its arc is not horizontal.</summary>
     private static bool TryConvertArcStandardCaseWallCurrent(

@@ -51910,6 +51910,8 @@ public partial class IfcExporter
             uy = dx >= dy ? 0 : 1;
             centreXFt = (bbox[0] + bbox[3]) / 2;
             centreYFt = (bbox[1] + bbox[4]) / 2;
+            if (HorizontalArcTangentAtCurrent(wallElem.Location, centreXFt, centreYFt) is { } tangent)
+                (ux, uy) = (tangent[0], tangent[1]);
         }
 
         bool hasCommonOpening = commonOpening.WidthFt > 0

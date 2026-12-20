@@ -138,13 +138,16 @@ internal sealed class HostedOpeningModel
     private readonly Dictionary<string, int> _placement = [];
     private int _nextElementId = 100;
 
-    public HostedOpeningModel(HostedOpeningFixture fixture)
+    public HostedOpeningModel(HostedOpeningFixture fixture, bool sharedSite = false, string? reanchorOpening = null)
     {
         OwnerHistory = Writer.Add("IFCOWNERHISTORY", "$,$,$,.NOCHANGE.,$,$,$,0");
-        _storeyPlacement = Placement(null, [0, 0, 0], null);
+        int? site = sharedSite ? Placement(null, [1000, 2000, 50], [0, 1, 0]) : null;
+        if (site is { } sitePlacement)
+            Writer.Add("IFCSITE", $"{Guid("site")},{R(OwnerHistory)},$,$,$,{R(sitePlacement)},$,$,.ELEMENT.,$,$,$,$,$");
+        _storeyPlacement = Placement(site, [0, 0, 0], null);
         foreach (var type in fixture.Types) AddType(type);
         foreach (var host in fixture.Hosts) AddHost(host);
-        foreach (var opening in fixture.Openings) AddOpening(fixture, opening);
+        foreach (var opening in fixture.Openings) AddOpening(fixture, opening, opening.Id == reanchorOpening);
     }
 
     private static string R(int id) => "#" + id;
@@ -259,7 +262,7 @@ internal sealed class HostedOpeningModel
         };
     }
 
-    private void AddOpening(HostedOpeningFixture fixture, FixtureOpening opening)
+    private void AddOpening(HostedOpeningFixture fixture, FixtureOpening opening, bool reanchor)
     {
         var host = fixture.HostOf(opening);
         var type = fixture.TypeOf(opening);
@@ -281,23 +284,31 @@ internal sealed class HostedOpeningModel
             local = [opening.At, 0, opening.Sill];
             direction = [side, 0, 0];
         }
+        // Move the reference point along the width axis, offsetting the two swept-solid placements
+        // by the opposite amount. The solid must measure the same despite a different origin.
+        if (reanchor)
+        {
+            local[0] -= 0.75 * direction[0];
+            local[1] -= 0.75 * direction[1];
+        }
         int placement = Placement(_placement[host.Id], local, opening.Flipped || host.Kind == "arc" ? direction : null);
         OpeningPlacement[opening.Id] = placement;
 
         // the cutter: width along the wall, as high as the opening, as deep as the wall
-        int profileOrigin = Writer.Add("IFCCARTESIANPOINT", "(0.,0.)");
+        int profileOrigin = Writer.Add("IFCCARTESIANPOINT", reanchor ? "(0.25,0.)" : "(0.,0.)");
         int profilePlacement = Writer.Add("IFCAXIS2PLACEMENT2D", $"{R(profileOrigin)},$");
+        double solidX = reanchor ? 0.5 : 0;
         int solid;
         if (opening.Cutter == "across")
         {
             int profile = Writer.Add("IFCRECTANGLEPROFILEDEF", $".AREA.,$,{R(profilePlacement)},{Real(width)},{Real(height)}");
-            int position = Writer.Add("IFCAXIS2PLACEMENT3D", $"{R(Point(0, -depth / 2, height / 2))},{R(Direction(0, 1, 0))},{R(Direction(1, 0, 0))}");
+            int position = Writer.Add("IFCAXIS2PLACEMENT3D", $"{R(Point(solidX, -depth / 2, height / 2))},{R(Direction(0, 1, 0))},{R(Direction(1, 0, 0))}");
             solid = Writer.Add("IFCEXTRUDEDAREASOLID", $"{R(profile)},{R(position)},{R(Direction(0, 0, 1))},{Real(depth)}");
         }
         else
         {
             int profile = Writer.Add("IFCRECTANGLEPROFILEDEF", $".AREA.,$,{R(profilePlacement)},{Real(width)},{Real(depth)}");
-            int position = Writer.Add("IFCAXIS2PLACEMENT3D", $"{R(Point(0, 0, 0))},$,$");
+            int position = Writer.Add("IFCAXIS2PLACEMENT3D", $"{R(Point(solidX, 0, 0))},$,$");
             solid = Writer.Add("IFCEXTRUDEDAREASOLID", $"{R(profile)},{R(position)},{R(Direction(0, 0, 1))},{Real(height)}");
         }
         int representation = Writer.Add("IFCSHAPEREPRESENTATION", $"$,'Body','SweptSolid',({R(solid)})");

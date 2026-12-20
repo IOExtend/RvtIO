@@ -1,5 +1,6 @@
 using System.Globalization;
 using RvtIO.Ifc;
+using RvtIO.Model;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -56,7 +57,7 @@ public class IfcHostedOpeningRegressionTests
     {
         double want = expected * factor;
         if (!actual.TryGetValue(name, out double got)) mismatches.Add($"{name}: expected {want:R}, none written");
-        else if (Math.Abs(got - want) > 1e-9 * Math.Max(1, Math.Abs(want)))
+        else if (!double.IsFinite(got) || Math.Abs(got - want) > 1e-9 * Math.Max(1, Math.Abs(want)))
             mismatches.Add(string.Create(CultureInfo.InvariantCulture, $"{name}: expected {want:R}, got {got:R}"));
     }
 
@@ -66,7 +67,10 @@ public class IfcHostedOpeningRegressionTests
     {
         var opening = Opening(id);
         var model = new HostedOpeningModel(Fixture);
+        var before = model.Snapshot();
         model.ApplyQuantities();
+        // The quantity pass may add records, but may not rewrite geometry or associations.
+        Assert.Equal(before, model.Snapshot().Take(before.Length));
         model.Writer.RewriteArguments(IfcLengthUnit.Converter(unit, exactQuantities: true));
 
         var actual = model.LengthQuantities(model.OpeningEntity[id]);
@@ -76,6 +80,8 @@ public class IfcHostedOpeningRegressionTests
         AssertClose(mismatches, "Height", opening.Expected.Height, actual, factor);
         AssertClose(mismatches, "Depth", opening.Expected.Depth, actual, factor);
         Assert.True(mismatches.Count == 0, $"{id} ({unit}): {string.Join("; ", mismatches)} [{opening.Expected.Basis}]");
+        AssertOpeningPlacement(model, opening, factor);
+        AssertTypeAndMaterialAssociations(model, opening, factor);
     }
 
     [Theory]
@@ -92,6 +98,80 @@ public class IfcHostedOpeningRegressionTests
     [MemberData(nameof(CurvedWalls))]
     public void CurvedWall_OpeningQuantitiesMatchTheModellingInputs(string id, IfcUnitFamily unit) =>
         AssertOpeningQuantities(id, unit);
+
+    [Theory]
+    [InlineData("arc-door")]
+    [InlineData("arc-window")]
+    public void CurvedWall_UsesTheCutInsteadOfItsPlacementOriginOrNominalSize(string id)
+    {
+        var opening = Opening(id);
+        var model = new HostedOpeningModel(Fixture, sharedSite: true, reanchorOpening: id);
+        // Change the nominal size after writing the cut. The cut and the filler now disagree by design.
+        var filler = model.Elements[model.ElementByEntity[model.FillerEntity[id]]];
+        filler.Parameters.Insert(0, new Parameter
+        {
+            Id = -1001301, Value = 2.0, StorageType = StorageType.Double,
+            Definition = new Definition { Id = -1001301, Name = "Width" },
+        });
+        var before = model.Snapshot();
+        model.ApplyQuantities();
+
+        Assert.Equal(before, model.Snapshot().Take(before.Length));
+        Assert.Equal(2.0 * 0.3048, model.LengthQuantities(model.FillerEntity[id])["Width"], 9);
+        var actual = model.LengthQuantities(model.OpeningEntity[id]);
+        Assert.Equal(opening.Expected.Width, actual["Width"], 9);
+        Assert.Equal(opening.Expected.Height, actual["Height"], 9);
+        Assert.Equal(opening.Expected.Depth, actual["Depth"], 9);
+    }
+
+    [Fact]
+    public void CurvedWall_FallbackBodyUsesTheTangentAtTheOpeningNotTheWallBox()
+    {
+        // Horizontal circle centred at (20, 40) ft. The insert is at (26, 48) and the
+        // tangent there is (-0.8, 0.6). A global-axis ruler chosen from the wall box can't recover it.
+        var wall = new Element
+        {
+            Id = 1,
+            Location = new LocationCurve
+            {
+                CurveType = "Arc", ArcCenter = [20, 40, 0], ArcRadius = 10,
+                ArcXDirection = [1, 0, 0], ArcYDirection = [0, 1, 0], ArcEndParameter = Math.PI / 2,
+                StartPoint = [30, 40, 0], EndPoint = [20, 50, 0],
+            },
+            Geometry = new GeometryData { BoundingBox = [20, 39.5, 0, 30.5, 50.5, 10] },
+            Parameters = [Dimension(-1001000, 1)],
+        };
+        var insert = new Element { Id = 2, Parameters = [Dimension(-1001301, 3), Dimension(-1001300, 7)] };
+
+        Assert.True(IfcExporter.TryResolveHostedOpeningBox(insert, [24, 46, 1, 28, 50, 8], wall,
+            new Dictionary<int, Element> { [1] = wall, [2] = insert }, default, out var opening));
+        Assert.Equal(0.8, Math.Abs(opening.AxisX), 9);
+        Assert.Equal(-0.48, opening.AxisX * opening.AxisY, 9);
+        Assert.Equal(26.0, opening.CentreXFt, 9);
+        Assert.Equal(48.0, opening.CentreYFt, 9);
+        Assert.Equal(3.0, opening.WidthFt, 9);
+        Assert.Equal(7.0, opening.HeightFt, 9);
+        Assert.Equal(1.0, opening.DepthFt, 9);
+
+        static Parameter Dimension(int id, double feet) => new() { Id = id, Value = feet, StorageType = StorageType.Double };
+    }
+
+    [Fact]
+    public void CurvedWall_LegacyAxesStillUseTheProfileInTheModelFrame()
+    {
+        const string id = "arc-window";
+        var model = new HostedOpeningModel(Fixture);
+        model.ApplyQuantities(new IfcExporter { OpeningQuantitiesSwapped = true });
+
+        var opening = Opening(id);
+        var direction = opening.Expected.WidthDirection;
+        var actual = model.LengthQuantities(model.OpeningEntity[id]);
+        double modelX = opening.Expected.Width * Math.Abs(direction[0]) + opening.Expected.Depth * Math.Abs(direction[1]);
+        double modelY = opening.Expected.Width * Math.Abs(direction[1]) + opening.Expected.Depth * Math.Abs(direction[0]);
+        Assert.InRange(Math.Abs(actual["Width"] - modelY), 0, 2e-6); // Fixture direction is rounded.
+        Assert.InRange(Math.Abs(actual["Height"] - modelX), 0, 2e-6);
+        Assert.Equal(opening.Expected.Height, actual["Depth"], 9);
+    }
 
     [Theory]
     [MemberData(nameof(FilledOpenings))]
@@ -111,38 +191,21 @@ public class IfcHostedOpeningRegressionTests
         Assert.True(mismatches.Count == 0, $"{id}: {string.Join("; ", mismatches)}");
     }
 
-    [Theory]
-    [MemberData(nameof(AllOpenings))]
-    public void OpeningPlacement_IsKeptAndMatchesTheModellingInputs(string id)
+    private static void AssertOpeningPlacement(HostedOpeningModel model, FixtureOpening opening, double factor)
     {
-        var opening = Opening(id);
-        var model = new HostedOpeningModel(Fixture);
-        var before = model.Snapshot();
-
-        model.ApplyQuantities();
-
-        // The pass only adds quantities: no placement, profile, solid, product or relationship is rewritten.
-        Assert.Equal(before, model.Snapshot().Take(before.Length));
+        string id = opening.Id;
         var (origin, xAxis) = model.WorldPlacement(model.OpeningPlacement[id]);
-        Assert.Equal(opening.Expected.Origin, origin, new Within(1e-5));
+        Assert.Equal(opening.Expected.Origin.Select(v => v * factor), origin, new Within(1e-5 * factor));
         Assert.Equal(opening.Expected.WidthDirection, xAxis, new Within(1e-5));
         // Opening placement: the placement of the door or window is the one of its opening
         if (opening.Type is not null)
             Assert.Contains($",#{model.OpeningPlacement[id]},", model.Find(model.FillerEntity[id]).Args);
     }
 
-    [Theory]
-    [MemberData(nameof(AllOpenings))]
-    public void TypeAndMaterialAssociations_AreKept(string id)
+    private static void AssertTypeAndMaterialAssociations(HostedOpeningModel model, FixtureOpening opening, double factor)
     {
-        var opening = Opening(id);
+        string id = opening.Id;
         var host = Fixture.HostOf(opening);
-        var model = new HostedOpeningModel(Fixture);
-        var before = model.Snapshot();
-
-        model.ApplyQuantities();
-
-        Assert.Equal(before, model.Snapshot().Take(before.Length));
         var all = model.Snapshot();
         string[] Arguments(int entity) => IfcExporter.SplitStepArguments(model.Find(entity).Args);
         int Id(string reference) => int.Parse(reference[1..], CultureInfo.InvariantCulture);
@@ -150,6 +213,8 @@ public class IfcHostedOpeningRegressionTests
 
         // the door or window is of the type the modeller chose, and the type is made of its material; an opening nothing fills has neither
         string openingReference = "#" + model.OpeningEntity[id];
+        var voidRelation = Assert.Single(all, e => e.Type == "IFCRELVOIDSELEMENT" && IfcExporter.SplitStepArguments(e.Args)[5] == openingReference);
+        Assert.Equal(model.HostEntity[host.Id], Id(Arguments(voidRelation.Id)[4]));
         if (opening.Type is null)
         {
             Assert.Null(opening.Expected.Type);
@@ -158,6 +223,8 @@ public class IfcHostedOpeningRegressionTests
         }
         else
         {
+            var fillRelation = Assert.Single(all, e => e.Type == "IFCRELFILLSELEMENT" && IfcExporter.SplitStepArguments(e.Args)[4] == openingReference);
+            Assert.Equal(model.FillerEntity[id], Id(Arguments(fillRelation.Id)[5]));
             var typeRelation = Arguments(all.Single(e => e.Type == "IFCRELDEFINESBYTYPE" && e.Args.Contains($"(#{model.FillerEntity[id]})", StringComparison.Ordinal)).Id);
             int type = Id(typeRelation[5]);
             Assert.Equal(opening.Expected.Type, NameOf(type, 2));
@@ -171,7 +238,7 @@ public class IfcHostedOpeningRegressionTests
         int layer = Id(IfcExporter.SplitStepArguments(Arguments(layerSet)[0][1..^1]).Single());
         var layerArguments = Arguments(layer);
         Assert.Equal(opening.Expected.HostMaterial, NameOf(Id(layerArguments[0]), 0));
-        Assert.Equal(opening.Expected.Depth, double.Parse(layerArguments[1], CultureInfo.InvariantCulture), 9);
+        Assert.InRange(Math.Abs(opening.Expected.Depth * factor - double.Parse(layerArguments[1], CultureInfo.InvariantCulture)), 0, 1e-9 * factor);
     }
 
     [Theory]

@@ -793,7 +793,7 @@ public class IfcExporterBaseQuantitiesCurrentTests
     }
 
     [Fact]
-    public void HostAxes_OpeningOfACurvedWall_IsMeasuredAsBefore()
+    public void HostAxes_ArcWithoutAResolvedCentre_RetainsModelFrameFallback()
     {
         var (w, owner, wall) = VerticalOpeningInWall("(1.,0.,0.)", filled: true);
         var element = new Element { Id = 40, Location = new LocationCurve { CurveType = "Arc", Length = 10 } };
@@ -961,7 +961,7 @@ public class IfcExporterBaseQuantitiesCurrentTests
     }
 
     [Fact]
-    public void FillerDimensions_HostAxes_OpeningOfACurvedWall_KeepsTheMeasuredBox()
+    public void FillerDimensions_HostAxes_ArcWithoutAResolvedCentre_DoesNotBorrowNominalDimensions()
     {
         var (w, owner, wall, elements, elementByEntity) = DoorInGenericOpening("(1.,0.,0.)");
         elements[40] = new Element { Id = 40, Location = new LocationCurve { CurveType = "Arc", Length = 10 } };
@@ -973,7 +973,7 @@ public class IfcExporterBaseQuantitiesCurrentTests
     }
 
     [Fact]
-    public void Pass_OpeningOfACurvedWall_IsMeasuredAsWrittenWithTheVerticalSideAsItsDepth()
+    public void HostAxes_UnfilledArcWithoutAResolvedCentre_RetainsModelFrameFallback()
     {
         var (w, owner, wall) = VerticalOpeningInWall("(1.,0.,0.)");
         var element = new Element { Id = 40, Location = new LocationCurve { CurveType = "Arc", Length = 10 } };
