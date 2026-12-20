@@ -426,6 +426,35 @@ public class FamilyReferenceLineTests
         Assert.Equal(5, solution.Positions![model!.Extrusions.Single().End], 1e-9);
     }
 
+    // Every line names the family that owns it, the level it is listed at, its sketch and the sketch plane it is drawn on: no
+    // constraint of the angle, so the lines are as free as without them.
+    [Fact]
+    public void TheOrdinaryReferencesOfALineDoNotHoldIt()
+    {
+        const int owner = 9, workPlane = 90;
+        var records = WithV();
+        records = records with
+        {
+            Referrers =
+            [
+                .. records.Referrers, new(Sketch, "VarSketch", "Sketch.m_sketchPlaneId", workPlane),
+                .. new[] { Left, Right, Down }.SelectMany(line => new FamilyReferrer[]
+                {
+                    new(line, "CurveElem", "Element.m_famId", owner), new(line, "CurveElem", "Element.m_assocLevelId", Level),
+                    new(line, "CurveElem", "SketchMembership.GroupMembership.m_groupId", Sketch),
+                    new(line, "CurveElem", "CurveElem.m_sketchPlaneId", workPlane),
+                }),
+            ],
+        };
+
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(refusal);
+        var solution = FamilySolver.Solve(model!, new Dictionary<long, double> { [100] = 4, [101] = 5 });
+        Assert.Null(solution.Refusal);
+        Assert.Equal(5, solution.Positions![model!.Extrusions.Single().End], 1e-9);
+    }
+
     // A length holds the depth of the apex: the angle of one of the lines is then held by the sides alone, and holds them.
     [Fact]
     public void AnAngleWithNoCoordinateLeftIsRefused() => AssertRefused(WithV()

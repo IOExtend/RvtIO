@@ -1443,6 +1443,182 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unverified-anchor", $"{older}"), (refusal?.Code, refusal?.Detail));
     }
 
+    // A connector bound to the loop of edges of the face it stands on (the end of the box, here) is placed by that face. Line 70
+    // is a reference line of a sketch of its own that runs along x across z, drawn after the connector: what a dimension along y
+    // to it drags after the connector, as nothing else of the family places it along y. Like any line of a family, it names the
+    // family that owns it, the level it is listed at and the sketch plane it is drawn on, which is the plane its sketch stands on.
+    private const int LoopConnector = 38, FreeLine = 70, FreeSketch = 71, FreePlane = 73, Owner = 9;
+
+    private static FamilyRecords WithLoopConnector(FamilyDimensionRecord dimension, int line = FreeLine, bool pinned = false,
+        double[]? sketchNormal = null, bool sketchPlane = true, params FamilyDimensionRecord[] others)
+    {
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            Connectors = new Dictionary<int, FamilyConnectorRecord>
+            {
+                [LoopConnector] = new(SyntheticFamily.Extrusion, new Dictionary<int, double[]> { [1] = [0, 1, 0], [2] = [0, 0, 1] }, pinned, true),
+            },
+            Lines = [.. leaf.Lines, new(line, FreeSketch, true, [0, 0, 0], [1, 0, 0])],
+            SketchPlanes = sketchPlane
+                ? new Dictionary<int, FamilySketchPlane> { [FreeSketch] = new(sketchNormal ?? [0, 0, 1], null) }
+                : new Dictionary<int, FamilySketchPlane>(),
+            Constraints = [.. leaf.Constraints, new(FreeSketch, "VarSketchHorVerConstrObj", line)],
+            Referrers =
+            [
+                .. leaf.Referrers, new(FreeSketch, "VarSketch", "ElementIdIndexPairSet.ElementIdPlusIndex.m_elementId", line),
+                new(dimension.Id, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", line),
+                new(line, "CurveElem", "Element.m_famId", Owner), new(line, "CurveElem", "Element.m_assocLevelId", 7),
+                new(line, "CurveElem", "SketchMembership.GroupMembership.m_groupId", FreeSketch),
+                new(line, "CurveElem", "CurveElem.m_sketchPlaneId", FreePlane),
+                new(FreeSketch, "VarSketch", "Sketch.m_sketchPlaneId", FreePlane),
+            ],
+        };
+        return others.Prepend(dimension).Aggregate(records, (all, next) => all.Add(next));
+    }
+
+    private static FamilyRecords OfLine(FamilySketchLine line) =>
+        WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))) with
+        {
+            Lines = [.. SyntheticFamily.Leaf().Lines, line],
+        };
+
+    // The line is drawn on a work plane other than the one its sketch stands on.
+    private static FamilyRecords OnAnotherWorkPlane(FamilyRecords records) => records with
+    {
+        Referrers = [.. records.Referrers.Select(referrer => referrer.Field == "CurveElem.m_sketchPlaneId"
+            ? referrer with { TargetId = FreePlane + 1 } : referrer)],
+    };
+
+    [Fact]
+    public void ADimensionThatOnlyDragsALineAfterAConnectorOnALoopChangesNothing()
+    {
+        var (corners, start, end) = Shape(WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    [Theory]
+    // The line stays and the connector would have to move off the face that places it.
+    [InlineData("older line")]
+    // Its own plane places a line along the normal of its sketch.
+    [InlineData("along the normal of its sketch")]
+    // Another dimension along the axis places the line.
+    [InlineData("line placed otherwise")]
+    // A line of a profile is placed by the form.
+    [InlineData("line of a form")]
+    // Another line may be joined to it.
+    [InlineData("two lines in the sketch")]
+    // Something other than a dimension may stand on it.
+    [InlineData("something stands on the line")]
+    // The plane of the sketch is not read.
+    [InlineData("unread sketch plane")]
+    // A pinned connector holds what is locked to it.
+    [InlineData("pinned")]
+    // Its plane that faces z is no place along y.
+    [InlineData("by a plane it does not face")]
+    // An end of a line names no whole line.
+    [InlineData("to the end of a line")]
+    // A plane is placed by what the face is.
+    [InlineData("to a plane")]
+    // The same, though the connector stands on a plane that would let it slide along y.
+    [InlineData("to a plane of a connector on a plane")]
+    // Only the centre of the connector, and only a whole line, are places.
+    [InlineData("by the end of the connector")]
+    [InlineData("to a line by another tag")]
+    // The line has to run across the axis, in a direction the model knows.
+    [InlineData("line along the axis")]
+    [InlineData("slanted line")]
+    // The line is the one that has to move, so a pinned one holds.
+    [InlineData("pinned line")]
+    // An angle holds the line, and so does a slanted dimension, and a second one places the connector.
+    [InlineData("angle on the line")]
+    [InlineData("slanted dimension to the line")]
+    [InlineData("second dimension to the connector")]
+    // A line of a face splitter is what a dimension to the splitter holds.
+    [InlineData("splitter line")]
+    // The line records a side alignment to a line that nothing else of the family holds.
+    [InlineData("side alignment of the line")]
+    // The sketch plane it names has to be the one its sketch stands on.
+    [InlineData("line on another work plane")]
+    public void ADimensionThatDoesMoreThanDragALineAfterAConnectorOnALoopIsUnrecognized(string placing) =>
+        AssertRefused(placing switch
+        {
+            "older line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (36, 0, -1)), line: 36),
+            "along the normal of its sketch" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)),
+                sketchNormal: [0, 1, 0]),
+            "line placed otherwise" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)),
+                others: SyntheticFamily.Alignment(80, 1, (5, 0, -1), (FreeLine, 0, -1))),
+            "line of a form" => (SyntheticFamily.Leaf() with
+            {
+                Connectors = new Dictionary<int, FamilyConnectorRecord>
+                {
+                    [LoopConnector] = new(SyntheticFamily.Extrusion, new Dictionary<int, double[]> { [1] = [0, 1, 0], [2] = [0, 0, 1] }, false, true),
+                },
+            }).Add(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (41, 0, -1))),
+            "two lines in the sketch" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))) with
+            {
+                Lines = [.. SyntheticFamily.Leaf().Lines, new(FreeLine, FreeSketch, true, [0, 0, 0], [1, 0, 0]),
+                    new(72, FreeSketch, true, [1, 0, 0], [1, 1, 0])],
+            },
+            "something stands on the line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))) with
+            {
+                Referrers = [.. WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))).Referrers,
+                    new(90, "SweepElem", "SweepElem.m_pathLineId", FreeLine)],
+            },
+            "unread sketch plane" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)),
+                sketchPlane: false),
+            "pinned" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)), pinned: true),
+            "by a plane it does not face" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 2, -1), (FreeLine, 0, -1))),
+            "to the end of a line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, 0))),
+            "to a plane" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (5, 0, -1))),
+            "to a plane of a connector on a plane" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (5, 0, -1))) with
+            {
+                Connectors = new Dictionary<int, FamilyConnectorRecord>
+                {
+                    [LoopConnector] = new(7, new Dictionary<int, double[]> { [1] = [0, 1, 0], [2] = [0, 0, 1] }, false, true),
+                },
+            },
+            "by the end of the connector" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, 0), (FreeLine, 0, -1))),
+            "to a line by another tag" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 1, -1))),
+            "line along the axis" => OfLine(new(FreeLine, FreeSketch, true, [0, 0, 0], [0, 1, 0])),
+            "slanted line" => OfLine(new(FreeLine, FreeSketch, true, [0, 0, 0], [1, 1, 0])),
+            "pinned line" => OfLine(new(FreeLine, FreeSketch, true, [0, 0, 0], [1, 0, 0], Pinned: true)),
+            "angle on the line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1))) with
+            {
+                AngularDimensions = [new(80, [new(FreeLine, 0, -1), new(5, 0, -1)], -1, 0, 0, 0, false)],
+            },
+            "slanted dimension to the line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)),
+                others: SyntheticFamily.Alignment(80, 1, (5, 0, -1), (FreeLine, 0, -1)) with { Axis = [0.6, 0.8, 0] }),
+            "second dimension to the connector" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)),
+                others: SyntheticFamily.Alignment(80, 1, (LoopConnector, 1, -1), (5, 0, -1))),
+            "splitter line" => WithLoopConnector(SyntheticFamily.Alignment(37, 2, (LoopConnector, 2, -1), (FreeLine, 0, -1)),
+                sketchNormal: [0, 1, 0], others: SyntheticFamily.Alignment(80, 2, (8, 0, -1), (90, 0, -1)))
+                .Add(new FamilyReferrer(90, "FaceSplitter", "FaceSplitter.m_sketchId", FreeSketch)) with
+            {
+                Planes = [.. SyntheticFamily.Leaf().Planes.Select(plane => plane.ElementId == 8
+                    ? plane with { Origin = [0, 0, 1], Pinned = true } : plane)],
+            },
+            "side alignment of the line" => WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)))
+                .Add(new FamilyReferrer(FreeLine, "CurveElem", "CurveElemDriver.std::pair< ElementId, SideAlignment >.first", 36)),
+            "line on another work plane" => OnAnotherWorkPlane(WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)))),
+            _ => throw new ArgumentOutOfRangeException(nameof(placing)),
+        }, "unrecognized-reference", $"element {LoopConnector}");
+
+    // The flags of the alignment say how its segment is held; one this does not read refuses the dimension rather than drop it.
+    [Fact]
+    public void ADimensionWhoDoesNotHoldItsOneSegmentAsReadIsRefused()
+    {
+        var records = WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)) with
+        {
+            SegmentFlags = [FamilyRules.EqualSegmentFlag],
+        });
+
+        AssertRefused(records, "unrecognized-reference", "segments of dimension 37");
+    }
+
     [SkippableFact]
     public void EveryPrivateFamilyBuildsOrRefuses()
     {
