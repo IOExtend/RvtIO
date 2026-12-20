@@ -1097,7 +1097,8 @@ public class FamilyModelBuilderTests
         {
             UndrawnForms = new HashSet<int> { 80 },
             Dimensions = [.. hosted.Dimensions.Where(d => d.Id != 24),
-                SyntheticFamily.Linear(24, 2, 8, [(60, 1, -1), (8, 0, -1), (82, 0, -1)], [0, 0], [-1, -1], [2, 1])],
+                SyntheticFamily.Linear(24, 2, 8, [(60, 1, -1), (8, 0, -1), (82, 0, -1)], [0, 0], [-1, -1], [2, 1])
+                    with { DrivenSegments = new HashSet<int> { 1 } }],
         }).Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82));
 
         AssertRefused(records, "unrecognized-reference", "host face measured by 24");

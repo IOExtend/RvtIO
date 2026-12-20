@@ -290,7 +290,7 @@ internal static class FamilyModelBuilder
             {
                 var unreadPlanes = UndrawnProfilePlanes();
                 if (unreadPlanes.Count > 0)
-                    read = read.SelectMany(dimension => LeaveOutUndrawnProfileDistances(dimension, unreadPlanes)).ToList();
+                    read = read.SelectMany(dimension => LeaveOutDrivenProfileDistances(dimension, unreadPlanes)).ToList();
             }
             FindLeaningReferenceLines(read);
             var dimensions = read.Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
@@ -1237,31 +1237,33 @@ internal static class FamilyModelBuilder
                 && !_planes.ContainsKey(referrer.TargetId) && !_profilePlanes.ContainsKey(referrer.TargetId))
             .Select(referrer => referrer.TargetId).ToHashSet();
 
-        private static IEnumerable<FamilyDimensionRecord> LeaveOutUndrawnProfileDistances(FamilyDimensionRecord dimension, HashSet<int> unreadPlanes)
+        private static IEnumerable<FamilyDimensionRecord> LeaveOutDrivenProfileDistances(FamilyDimensionRecord dimension, HashSet<int> unreadPlanes)
         {
-            bool IsUnread(FamilyReference reference) => unreadPlanes.Contains(reference.ElementId);
+            bool TouchesUnreadPlane(int segment) => unreadPlanes.Contains(dimension.References[segment].ElementId)
+                || unreadPlanes.Contains(dimension.References[segment + 1].ElementId);
             int segments = dimension.SegmentFlags.Count;
+            // An unread plane can follow a drawn path. Keep the original dimension (and its refusal) unless every
+            // segment touching an unread plane is computed from other constraints by the dimension manager.
             if (!dimension.OnlyShows || dimension.References.Count != segments + 1 || dimension.ParameterIds.Count != segments
-                || dimension.SegmentValues.Count != segments || !dimension.References.Any(IsUnread))
+                || dimension.SegmentValues.Count != segments || dimension.DrivenSegments.Count == 0
+                || !dimension.References.Any(reference => unreadPlanes.Contains(reference.ElementId))
+                || Enumerable.Range(0, segments).Any(i => TouchesUnreadPlane(i) && !dimension.DrivenSegments.Contains(i)))
             {
                 yield return dimension;
                 yield break;
             }
 
-            // Only drop distances touching the unread plane. Other segments can still place geometry through weak equations.
+            // Other segments can still place geometry through weak equations.
             for (int i = 0; i < segments; i++)
             {
-                var first = dimension.References[i];
-                var second = dimension.References[i + 1];
-                if (IsUnread(first) || IsUnread(second)) continue;
+                if (TouchesUnreadPlane(i)) continue;
                 yield return dimension with
                 {
-                    References = [first, second],
+                    References = [dimension.References[i], dimension.References[i + 1]],
                     SegmentFlags = [dimension.SegmentFlags[i]],
                     SegmentValues = [dimension.SegmentValues[i]],
                     ParameterIds = [dimension.ParameterIds[i]],
-                    DrivenSegments = dimension.DrivenSegments.Count == 0 ? dimension.DrivenSegments
-                        : dimension.DrivenSegments.Contains(i) ? new HashSet<int> { 0 } : new HashSet<int>(),
+                    DrivenSegments = dimension.DrivenSegments.Contains(i) ? new HashSet<int> { 0 } : new HashSet<int>(),
                     RefPoints = dimension.RefPoints is { } points && points.Count == dimension.References.Count
                         ? [points[i], points[i + 1]] : null,
                 };

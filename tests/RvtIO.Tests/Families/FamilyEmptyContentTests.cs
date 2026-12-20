@@ -239,16 +239,16 @@ public class FamilyEmptyContentTests
         // A lock of what is in it to a plane that stays moves nothing either.
         SyntheticFamily.Alignment(85, 0, (1, 0, -1), (83, 0, -1))));
 
-    // A length that only shows the distance to the plane of the profile of a form no type draws holds nothing, whatever the sketch
-    // is tied to.
+    // The dimension manager computes this distance from other constraints, whatever the sketch is tied to.
     [Fact]
-    public void AnUnlockedUnlabelledLengthToThePlaneOfAnUndrawnProfileMovesNothing()
+    public void ADrivenLengthToThePlaneOfAnUndrawnProfileMovesNothing()
     {
         var records = Undrawn(SyntheticFamily.Alignment(85, 0, (3, 0, -1), (83, 0, -1)));
         records = records with
         {
             Dimensions = [.. records.Dimensions.Where(d => d.Id != 84),
-                SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [0], [-1], [1])],
+                SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [0], [-1], [1])
+                    with { DrivenSegments = new HashSet<int> { 0 } }],
         };
 
         AssertBuilt(records);
@@ -268,7 +268,8 @@ public class FamilyEmptyContentTests
             UndrawnForms = new HashSet<int> { 80 },
             Dimensions = [.. leaf.Dimensions.Where(d => d.Id is not (22 or 23)),
                 SyntheticFamily.Linear(85, 1, 8, [(5, 0, -1), (4, 0, -1)], [0], [FrontOffset], [0.5]),
-                SyntheticFamily.Linear(86, 1, 8, [(5, 0, -1), (6, 0, -1), (82, 0, -1)], [0, 0], [-1, -1], [1, 1])],
+                SyntheticFamily.Linear(86, 1, 8, [(5, 0, -1), (6, 0, -1), (82, 0, -1)], [0, 0], [-1, -1], [1, 1])
+                    with { DrivenSegments = new HashSet<int> { 1 } }],
         }).Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82));
 
         var (model, refusal) = FamilyModelBuilder.Build(records);
@@ -278,6 +279,48 @@ public class FamilyEmptyContentTests
         var corners = Assert.Single(Assert.Single(model!.Extrusions).Loops).Select(v => solution.Positions![v.Y]).ToArray();
         Assert.Equal(-frontOffset, corners.Min(), 1e-9);
         Assert.Equal(1, corners.Max() - corners.Min(), 1e-9);
+
+        // A driven neighbor does not make the segment to the unread plane safe to drop.
+        AssertRefused(records with
+        {
+            Dimensions = [.. records.Dimensions.Select(d => d.Id == 86 ? d with { DrivenSegments = new HashSet<int> { 0 } } : d)],
+        }, "reference of 86 to element 82");
+    }
+
+    [Fact]
+    public void AnUnreadProfilePlaneCannotSilentlyDropTheDepthOfTheDrawnForm()
+    {
+        const long FrontOffset = 102;
+        var leaf = SyntheticFamily.Leaf();
+        var records = leaf with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Dimensions = [.. leaf.Dimensions.Where(d => d.Id is not (22 or 23)),
+                SyntheticFamily.Linear(85, 1, 8, [(5, 0, -1), (4, 0, -1)], [0], [FrontOffset], [0.5])],
+            Referrers = [.. leaf.Referrers, new(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82),
+                new(80, "SweepElem", "ProfileData.m_profileRefPlaneId", 81), new(80, "SweepElem", "SweepElem.m_path3dId", 90),
+                new(82, "ProfileRefPlane", "ProfileRefPlane.m_masterPlaneId", 81),
+                new(81, "ProfileRefPlane", "ProfileRefPlane.m_curveElemId", 91),
+                new(91, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", 41)],
+        };
+        // The sweep picks the front line. Measuring directly from it moves the back with the front.
+        var depth = SyntheticFamily.Linear(86, 1, 8, [(41, 0, -1), (6, 0, -1)], [0], [-1], [1]);
+        void AssertDepth(FamilyModel model)
+        {
+            var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [100] = 3, [101] = 2, [FrontOffset] = 1.5 });
+            Assert.Null(solution.Refusal);
+            var corners = Assert.Single(Assert.Single(model.Extrusions).Loops).Select(v => solution.Positions![v.Y]).ToArray();
+            Assert.Equal(-1.5, corners.Min(), 1e-9);
+            Assert.Equal(1, corners.Max() - corners.Min(), 1e-9);
+        }
+        var (model, refusal) = FamilyModelBuilder.Build(records.Add(depth));
+        Assert.Null(refusal);
+        AssertDepth(model!);
+
+        // The same distance through the unread profile must either hold the depth or refuse the solve.
+        var (viaPlane, why) = FamilyModelBuilder.Build(records.Add(depth with { References = [new(82, 0, -1), depth.References[1]] }));
+        if (viaPlane is not null) AssertDepth(viaPlane);
+        else Assert.Equal("reference of 86 to element 82", why?.Detail);
     }
 
     // Only the planes the profile of a sweep stands on are of a form that nothing draws: another record that names the plane, or
@@ -288,13 +331,14 @@ public class FamilyEmptyContentTests
     [InlineData("SweepElem", "ProfileData.m_fourthRefPlaneId", true)]
     [InlineData("SweepElem", "ProfileData.m_pathRefPlaneId", false)]
     [InlineData("ExtrusionElem", "ProfileData.m_thirdRefPlaneId", false)]
-    public void ALengthToAPlaneIsLeftOutOnlyWhenTheProfileOfAnUndrawnSweepStandsOnIt(string className, string field, bool left)
+    public void ADrivenLengthToAPlaneIsLeftOutOnlyWhenTheProfileOfAnUndrawnSweepStandsOnIt(string className, string field, bool left)
     {
         var records = Undrawn(SyntheticFamily.Alignment(85, 0, (3, 0, -1), (83, 0, -1)));
         records = records with
         {
             Dimensions = [.. records.Dimensions.Where(d => d.Id != 84),
-                SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [0], [-1], [1])],
+                SyntheticFamily.Linear(84, 0, 8, [(82, 0, -1), (83, 0, -1)], [0], [-1], [1])
+                    with { DrivenSegments = new HashSet<int> { 0 } }],
             Referrers = [.. records.Referrers.Where(r => r.RecordId != 80), new FamilyReferrer(80, className, field, 82)],
         };
 
