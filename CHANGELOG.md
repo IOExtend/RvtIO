@@ -8,15 +8,15 @@ API between minor releases.
 
 ### Added
 
-- The types of a family are now computed when a connector stands on a line of a sketch and a dimension only places it along that
-  line, and when a dimension only shows the distance to the plane that the profile of a form no type draws stands on. Before,
-  such a dimension was refused as an unrecognized reference, so the family kept the shapes stored in the file for its types.
-  A connector on a line is free only along that line; a dimension across it is still refused.
 - The types of a family are now computed when a connector is bound to the loop of edges of a face and an unlabelled dimension
   or alignment only drags a free reference line after it: a straight line across the axis, drawn after the connector, alone in
   a sketch no form is drawn from, unpinned and held by nothing else along the axis. The face places the connector, so the line
   follows. Before, such a dimension was refused as an unrecognized reference. Any other dimension to a connector on a loop is
   still refused.
+- The types of a family are now computed when a connector stands on a line of a sketch and a dimension only places it along that
+  line, and when a dimension only shows the distance to the plane that the profile of a form no type draws stands on. Before,
+  such a dimension was refused as an unrecognized reference, so the family kept the shapes stored in the file for its types.
+  A connector on a line is free only along that line; a dimension across it is still refused.
 
 ### Fixed
 
