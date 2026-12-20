@@ -1218,6 +1218,9 @@ internal static class FamilyModelBuilder
         private bool[] HeldEnds(FamilySketchLine line) => [.. Enumerable.Range(0, 2).Select(end =>
             records.ArcEndAngles?.Any(held => held.SketchId == line.SketchId && held.ArcLineId == line.Id && held.End == end) == true)];
 
+        // A stored end may be any value; only ends 0 and 1 of a curve have a held end.
+        private bool IsHeld(FamilySketchLine line, int end) => end is 0 or 1 && HeldEnds(line)[end];
+
         /// <summary>Whether the arc <paramref name="line"/>, with an end the sketch holds at no angle, is a part of one circle:
         /// the loop is arcs of that circle that turn four quarters between them, each end joins another of them, and every end
         /// the sketch holds at no angle joins an end that it holds. A free end then is where the held end it joins is, and the
@@ -1234,11 +1237,11 @@ internal static class FamilyModelBuilder
                     && (joint.LineId == part.Id && joint.End == end && joint.OtherLineId != part.Id && ids.Contains(joint.OtherLineId)
                         || joint.OtherLineId == part.Id && joint.OtherEnd == end && joint.LineId != part.Id && ids.Contains(joint.LineId)))))
                 // Every end held at no angle joins an end that is held, so the circle puts it where the held end is.
-                && parts.All(part => Enumerable.Range(0, 2).All(end => HeldEnds(part)[end] || records.Joints.Any(joint => joint.OtherEnd is 0 or 1
-                    && (joint.LineId == part.Id && joint.End == end && ids.Contains(joint.OtherLineId) && joint.OtherLineId != part.Id
-                        && HeldEnds(_lines[joint.OtherLineId])[joint.OtherEnd]
-                        || joint.OtherLineId == part.Id && joint.OtherEnd == end && ids.Contains(joint.LineId) && joint.LineId != part.Id
-                        && HeldEnds(_lines[joint.LineId])[joint.End]))));
+                && parts.All(part => Enumerable.Range(0, 2).All(end => HeldEnds(part)[end] || records.Joints.Any(joint =>
+                    joint.LineId == part.Id && joint.End == end && ids.Contains(joint.OtherLineId) && joint.OtherLineId != part.Id
+                        && IsHeld(_lines[joint.OtherLineId], joint.OtherEnd)
+                    || joint.OtherLineId == part.Id && joint.OtherEnd == end && ids.Contains(joint.LineId) && joint.LineId != part.Id
+                        && IsHeld(_lines[joint.LineId], joint.End))));
         }
 
         // Unmapped source IDs share a key, which cannot identify a plane.

@@ -486,6 +486,20 @@ public class FamilyArcTests
         AssertRefused(disc with { ArcEndAngles = Without(disc, Ends(free)) }, "unsupported-construct", "curve 4");
     }
 
+    // A join whose stored end is neither 0 nor 1 names no held end to put a free end by, and is refused rather than indexed.
+    [Fact]
+    public void AJoinWhoseEndIsNotZeroOrOneDoesNotHoldAFreeEnd()
+    {
+        var disc = CentredQuarterDisc();
+        var bad = disc with
+        {
+            Joints = [new FamilySketchJoint(44, 2, 41, 0), .. disc.Joints],
+            ArcEndAngles = Without(disc, (41, 0)),
+        };
+
+        AssertRefused(bad, "unsupported-construct", "join of curve 44");
+    }
+
     // With the centre named by nothing the angles at the ends put the circle: two free ends leave it to the angle assumed.
     [Theory]
     [InlineData("41:0,41:1")]
