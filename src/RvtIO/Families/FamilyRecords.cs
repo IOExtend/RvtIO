@@ -104,7 +104,7 @@ internal sealed record FamilyArcEndAngle(int SketchId, int ArcLineId, int End);
 /// (<c>RevolutionCurveData.m_axis</c>), which is no part of its profile. <c>Ellipse</c> is set for an ellipse, whose ends are
 /// in <c>Start</c> and <c>End</c> too; it is no arc.</summary>
 internal sealed record FamilySketchLine(int Id, int SketchId, bool IsStraight, double[] Start, double[] End,
-    FamilyArc? Arc = null, int? CircleId = null, bool IsRevolutionAxis = false, FamilyEllipse? Ellipse = null);
+    FamilyArc? Arc = null, int? CircleId = null, bool IsRevolutionAxis = false, FamilyEllipse? Ellipse = null, bool Pinned = false);
 
 /// <summary>End <c>End</c> of a curve joins end <c>OtherEnd</c> of another; <c>OtherEnd</c> -1: it lies on that curve.</summary>
 internal sealed record FamilySketchJoint(int LineId, int End, int OtherLineId, int OtherEnd);
@@ -273,9 +273,10 @@ internal sealed record FamilySymbolRecord(int Id, long FamilyId, IReadOnlyList<F
 /// <summary>A model text: the normal of the work plane it stands on, and whether it is pinned (Element.m_locked).</summary>
 internal sealed record FamilyTextRecord(double[] Normal, bool Pinned);
 
-/// <summary>A connector on a reference plane, bound to no loop of edges: the plane, the normals of its own planes through its
-/// centre by geometry tag (ConnectorElem faces), and whether it is pinned (Element.m_locked).</summary>
-internal sealed record FamilyConnectorRecord(int Host, IReadOnlyDictionary<int, double[]> CentrePlanes, bool Pinned);
+/// <summary>A connector on a reference plane or a line, or on a face whose loop of edges it is bound to (<c>OnLoop</c>): what
+/// it stands on, the normals of its own planes through its centre by geometry tag (ConnectorElem faces), and whether it is
+/// pinned (Element.m_locked). One on a loop is placed by that face, not by what it is dimensioned to.</summary>
+internal sealed record FamilyConnectorRecord(int Host, IReadOnlyDictionary<int, double[]> CentrePlanes, bool Pinned, bool OnLoop = false);
 
 /// <summary>What the records of a family say about the placing of its forms, as plain values.
 /// <c>UnsupportedContent</c> names what is shown and cannot be recomputed. <c>FormulaParameterIds</c> are the parameters a
@@ -317,7 +318,8 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
     /// <summary>The model texts no type shows that a dimension names. Null when that is not read.</summary>
     public IReadOnlyDictionary<int, FamilyTextRecord>? HiddenTexts { get; init; }
 
-    /// <summary>The connectors on reference planes that a dimension names. Null when that is not read.</summary>
+    /// <summary>The connectors on reference planes, on sketch lines or on the loop of edges of a face that a dimension names. Null
+    /// when that is not read.</summary>
     public IReadOnlyDictionary<int, FamilyConnectorRecord>? Connectors { get; init; }
 
     /// <summary>The linear arrays of the family.</summary>

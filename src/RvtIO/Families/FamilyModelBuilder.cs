@@ -1287,15 +1287,19 @@ internal static class FamilyModelBuilder
         /// <summary>Whether the dimension only places an element nothing else hangs from, a model text no type shows or a connector
         /// on a reference plane: unlabelled, it measures from the element to a plane, or to a whole line across the axis, along an
         /// axis the element is free to move along (<see cref="MovesAlong"/>), and no other dimension places the element along that
-        /// axis. The element moves nothing else, so the dimension holds nothing of the shape. Any other dimension to it is refused
-        /// where it is measured.</summary>
+        /// axis. The element moves nothing else, so the dimension holds nothing of the shape. A connector bound to the loop of edges
+        /// of a face is placed by that face and only drags a line after it (<see cref="FollowsLoopConnector"/>). Any other dimension
+        /// to it is refused where it is measured.</summary>
         private bool OnlyPlacesLooseElement(FamilyDimensionRecord dimension)
         {
             if (dimension.References is not [var first, var second] || IsLoose(first.ElementId) == IsLoose(second.ElementId)
                 || !dimension.HasKnownFlags || dimension.IsEquality || dimension.ParameterIds.Any(parameter => parameter != -1)
                 || AxisOf(dimension.Axis) is not int axis) return false;
             var (loose, other) = IsLoose(first.ElementId) ? (first, second) : (second, first);
-            if (!MovesAlong(loose, axis) || !IsPlace(other, loose.ElementId, axis) || records.Dimensions.Count(measuring =>
+            bool places = records.Connectors?.GetValueOrDefault(loose.ElementId) is { OnLoop: true } onLoop
+                ? FollowsLoopConnector(loose, onLoop, other, axis, dimension.Id)
+                : MovesAlong(loose, axis) && IsPlace(other, loose.ElementId, axis);
+            if (!places || records.Dimensions.Count(measuring =>
                     measuring.References.Any(reference => reference.ElementId == loose.ElementId) && AxisOf(measuring.Axis) == axis) != 1)
                 return false;
             if (_planes.ContainsKey(other.ElementId)) _placedLoose.Add((loose.ElementId, other.ElementId));
@@ -1311,8 +1315,30 @@ internal static class FamilyModelBuilder
         private bool IsPlace(FamilyReference place, int element, int axis) =>
             _planes.TryGetValue(place.ElementId, out var plane) ? AxisOf(plane.Normal) == axis
             : _lines.TryGetValue(place.ElementId, out var line) && place is { GeometryTag: 0, SubTag: -1 }
-                && Direction(line) is int along && along != axis
-                && records.SourceIds.GetValueOrDefault(element, (long)element) > records.SourceIds.GetValueOrDefault(line.Id, (long)line.Id);
+                && Direction(line) is int along && along != axis && IsYounger(element, line.Id);
+
+        /// <summary>Whether the dimension only drags a line after a connector bound to the loop of edges of a face. The face places
+        /// the connector, so the dimension holds nothing of the form only when it is the line that moves: a straight reference line
+        /// across the axis, younger than the connector (the older element stays, <see cref="FamilyStay"/>), that no form is drawn
+        /// from and that nothing else of the family places along the axis (it is the only line of its sketch, which stands across
+        /// another axis; no other length, angle, joint, constraint or association holds it), and that is not pinned, as it is the one
+        /// that has to move. Its own plane places it along the normal of its sketch, so that one is not a way it follows. A sketch
+        /// no form is drawn from is the one <see cref="ReferenceSketchNormal"/> returns a normal for.</summary>
+        private bool FollowsLoopConnector(FamilyReference loose, FamilyConnectorRecord connector, FamilyReference place, int axis, int measuring) =>
+            !connector.Pinned && loose.SubTag == -1 && connector.CentrePlanes.TryGetValue(loose.GeometryTag, out var normal)
+            && Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance
+            && _lines.TryGetValue(place.ElementId, out var line) && place is { GeometryTag: 0, SubTag: -1 } && !line.Pinned
+            && Direction(line) is int along && along != axis
+            && ReferenceSketchNormal(line.SketchId) is { } sketchNormal && AxisOf(sketchNormal) is int across && across != axis
+            && IsYounger(line.Id, loose.ElementId)
+            && StandsAlone(line.SketchId, [.. _lines.Values.Where(other => other.SketchId == line.SketchId)])
+            && _lines.Values.Count(other => other.SketchId == line.SketchId) == 1
+            && !Angles.Any(angle => angle.References.Any(reference => reference.ElementId == line.Id))
+            && records.Dimensions.Where(dimension => dimension.Id != measuring && dimension.References.Any(reference => reference.ElementId == line.Id))
+                .All(dimension => AxisOf(dimension.Axis) is int measured && measured != axis);
+
+        private bool IsYounger(int element, int than) =>
+            records.SourceIds.GetValueOrDefault(element, (long)element) > records.SourceIds.GetValueOrDefault(than, (long)than);
 
         private bool IsLoose(int element) =>
             records.HiddenTexts?.ContainsKey(element) == true || records.Connectors?.ContainsKey(element) == true;
