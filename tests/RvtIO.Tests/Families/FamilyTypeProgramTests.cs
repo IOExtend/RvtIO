@@ -1116,6 +1116,52 @@ public class FamilyTypeProgramTests
         Assert.True(Triangles(1) > 12);
     }
 
+    [SkippableTheory]
+    [InlineData(0.5)]
+    [InlineData(1.0)]
+    public void SwitchingOffTheLastVoidKeepsTheUnionOfTheSolids(double upperStart)
+    {
+        const long Cuts = 80;
+        const double Top = 1.5;
+        var model = new FamilyModel(
+            [new(0, true), new(3, true), new(2, true), new(1, true), new(upperStart, true), new(Top, true)],
+            [], [Box(50, 0, 1, 0, 2, 0, 3), Box(51, 0, 1, 0, 2, 4, 5), Box(52, 0, 3, 0, 3, 0, 5)])
+        {
+            Combinations = [new(60, [50, 51, 52]) { Voids = [52] }],
+            VoidCutParameters = new Dictionary<int, long> { [52] = Cuts },
+        };
+        var prepared = Cut(model, _ => 7);
+        IReadOnlyDictionary<long, double> values = new Dictionary<long, double> { [Cuts] = 0 };
+        var computed = ElementMeshes.ComputeShape(prepared, null, values, MaterialOf, ElementMeshes.SmoothFacets);
+        Assert.Null(computed.Refusal);
+        var (data, _) = FamilyTypeProgram.Describe(prepared, null, [values], MaterialOf, IsMaterial, Scale, ElementMeshes.SmoothFacets);
+        var page = Assert.Single(Run(data));
+        Assert.Null(page.Refusal);
+
+        var nativeMesh = Assert.Single(Assert.Single(computed.Elements!).Meshes);
+        var pageMesh = Assert.Single(Assert.Single(page.Elements!).Meshes);
+        AssertUnion(nativeMesh.Positions, nativeMesh.Indices, 1);
+        AssertUnion(pageMesh.Positions, pageMesh.Indices, Scale);
+
+        static void AssertUnion(double[] positions, int[] indices, double scale)
+        {
+            Assert.Equal(9, DrawnVolume(positions, indices) / (scale * scale * scale), Tolerance);
+            foreach (var triangle in indices.Chunk(3))
+            {
+                // The only horizontal faces of the union are the outside caps, not the interface of the boxes.
+                double[] z = [.. triangle.Select(vertex => positions[vertex * 3 + 2] / scale)];
+                Assert.False(z[0] > Tolerance && z[0] < Top - Tolerance && z.All(height => Math.Abs(height - z[0]) < Tolerance));
+            }
+        }
+    }
+
+    private static double DrawnVolume(double[] p, int[] indices) => Math.Abs(indices.Chunk(3).Sum(triangle =>
+    {
+        int i = triangle[0] * 3, j = triangle[1] * 3, k = triangle[2] * 3;
+        return (p[i] * (p[j + 1] * p[k + 2] - p[j + 2] * p[k + 1]) - p[i + 1] * (p[j] * p[k + 2] - p[j + 2] * p[k])
+            + p[i + 2] * (p[j] * p[k + 1] - p[j + 1] * p[k])) / 6;
+    }));
+
     // A wall of a cut takes the material of the solid it bounds; solids of two materials that overlap there do not tell one.
     [SkippableFact]
     public void TheWallsOfACutThroughTwoMaterialsAreComputedAsInCSharp()

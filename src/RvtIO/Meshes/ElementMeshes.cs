@@ -382,6 +382,8 @@ public static class ElementMeshes
         // The members of a combination are hidden only with it, so one hidden member is a hidden combination.
         var joined = shown.Combinations.Where(combination => combination.Members.All(IsBuilt))
             .ToDictionary(combination => combination.ElementId);
+        var withVoids = model.Combinations.Where(combination => combination.Voids.Count > 0)
+            .Select(combination => combination.ElementId).ToHashSet();
         var elements = new List<ElementMesh>();
         foreach (int id in prepared.Elements)
         {
@@ -449,13 +451,13 @@ public static class ElementMeshes
                 elements.Add(new ElementMesh { ElementId = id, Coverage = MeshCoverage.Complete });
                 continue;
             }
-            // A cut takes the faces of a form to look out of it, whatever way the file has the ends of a circle or of a sweep.
-            bool cutting = combination is { Voids.Count: > 0 };
+            // Disabling the last void removes subtraction, not the union. Joining requires outward-facing member faces.
+            bool join = combination != null && withVoids.Contains(id);
             // The faces of one form with their styles, or null where the stored face that gives one its style is not held.
-            List<GeoFace>? Styled(int part) => StyledFaces(part, shown, prepared.Faces!, values, positions, facetsPerTurn, cutting);
+            List<GeoFace>? Styled(int part) => StyledFaces(part, shown, prepared.Faces!, values, positions, facetsPerTurn, join);
 
             var faces = new List<GeoFace>();
-            if (cutting)
+            if (join)
             {
                 var solids = new List<IReadOnlyList<GeoFace>>();
                 foreach (int part in combination!.Members.Except(combination.Voids))
@@ -469,7 +471,7 @@ public static class ElementMeshes
             }
             else
             {
-                // A combination without voids is drawn as the faces of its members, whole.
+                // A combination that stores no voids is drawn as the faces of its members, whole.
                 foreach (int part in combination?.Members ?? [id])
                 {
                     if (Styled(part) is not { } own) return Refused("degenerate-geometry", part);
