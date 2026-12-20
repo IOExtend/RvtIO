@@ -104,7 +104,7 @@ internal sealed record FamilyArcEndAngle(int SketchId, int ArcLineId, int End);
 /// (<c>RevolutionCurveData.m_axis</c>), which is no part of its profile. <c>Ellipse</c> is set for an ellipse, whose ends are
 /// in <c>Start</c> and <c>End</c> too; it is no arc.</summary>
 internal sealed record FamilySketchLine(int Id, int SketchId, bool IsStraight, double[] Start, double[] End,
-    FamilyArc? Arc = null, int? CircleId = null, bool IsRevolutionAxis = false, FamilyEllipse? Ellipse = null)
+    FamilyArc? Arc = null, int? CircleId = null, bool IsRevolutionAxis = false, FamilyEllipse? Ellipse = null, bool Pinned = false)
 {
     /// <summary>The member of a 3D path this line stands for, which is the element its places count for: the copy of an edge of an
     /// extrusion has an id no element has (see <see cref="FamilyEdgeCopy"/>).</summary>
