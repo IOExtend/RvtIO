@@ -1367,6 +1367,33 @@ public class FamilyTypeProgramTests
         Assert.Equal(4, Compare(expected, Run(program.Data!), "synthetic", document.RawData.Family!.Prepared!));
     }
 
+    [SkippableFact]
+    public void AStoredNotchWithItsVoidDisabledIsKeptButCannotBeResized()
+    {
+        var records = FamilyCombinationTests.CutWithCutsParameter();
+        var types = FamilyCombinationTests.CutTypesWithCuts(0, (3, 0));
+        // The file stores a corner notch despite the saved type disabling the void. It has the same bounds as the whole box.
+        var document = FamilyCombinationTests.CutDocument(records, types, savedHidden: false, voidCuts: true);
+
+        var saved = ElementMeshes.ComputeFamilyType(document, 0, smooth: true);
+        var resized = ElementMeshes.ComputeFamilyType(document, 1, smooth: true);
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [0, 1], Scale);
+        Assert.True(program.Data != null, program.Refusal?.Detail);
+        var page = Run(program.Data!);
+        Assert.Equal(2, page.Count);
+
+        Assert.Null(saved.Refusal);
+        Assert.Null(page[0].Refusal);
+        var nativeMesh = Assert.Single(Assert.Single(saved.Elements!).Meshes);
+        var pageMesh = Assert.Single(Assert.Single(page[0].Elements!).Meshes);
+        Assert.Equal(5.25, DrawnVolume(nativeMesh.Positions, nativeMesh.Indices), Tolerance);
+        Assert.Equal(5.25, DrawnVolume(pageMesh.Positions, pageMesh.Indices) / (Scale * Scale * Scale), 1e-6);
+        Assert.Equal("saved-state-mismatch", resized.Refusal?.Code);
+        Assert.Equal(resized.Refusal, page[1].Refusal);
+        Assert.Null(resized.Elements);
+        Assert.Null(page[1].Elements);
+    }
+
     // A painted solid under a material parameter, with a void that the saved type does not let cut: the file stores the solids joined
     // without it, the saved type is that shape, and no type is refused for the paint.
     [SkippableFact]

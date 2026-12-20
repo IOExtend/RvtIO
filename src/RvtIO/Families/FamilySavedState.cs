@@ -152,7 +152,7 @@ internal static class FamilySavedState
                 return Mismatch($"element {sweep.ElementId}");
         // Revit stores the joined shape trimmed where its members overlap, and cuts a curved face of it again into facets of its
         // own: its faces are not those of the members. What is compared is the box of the shape, with the box of the members.
-        // With voids, the shape is computed, and compared with the stored one (see SameCut).
+        // With stored void members, compare the computed shape even when the saved type disables every cut (see SameCut).
         foreach (var combination in model.Combinations)
         {
             if (!stored.TryGetValue(combination.ElementId, out var joined)) return Mismatch($"element {combination.ElementId}");
@@ -160,8 +160,8 @@ internal static class FamilySavedState
             // A void that the saved type does not let cut is no part of the shape.
             var cutting = combination.Voids.Where(form => !model.VoidCutParameters.TryGetValue(form, out long parameter)
                 || values.TryGetValue(parameter, out double cuts) && cuts != 0).ToList();
-            if (cutting.Count == 0
-                    ? !SameBox(joined, combination.Members.Except(combination.Voids).SelectMany(member => stored[member]))
+            if (combination.Voids.Count == 0
+                    ? !SameBox(joined, combination.Members.SelectMany(member => stored[member]))
                     : FamilyCombine.Join([.. combination.Members.Except(combination.Voids).Select(Member)],
                         [.. cutting.Select(Member)], _ => 0) is not { } cut || !SameCut(cut, joined))
                 return Mismatch($"element {combination.ElementId}");
