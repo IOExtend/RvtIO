@@ -285,8 +285,13 @@ internal static class FamilyModelBuilder
             HoldAngles();
             var read = records.Dimensions
                 .Where(dimension => !dimension.References.Any(reference => _apartLines.Contains(reference.ElementId))
-                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension))
-                .SelectMany(LeaveOutUndrawnProfileDistances).ToList();
+                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension)).ToList();
+            if (records.UndrawnForms is { Count: > 0 })
+            {
+                var unreadPlanes = UndrawnProfilePlanes();
+                if (unreadPlanes.Count > 0)
+                    read = read.SelectMany(dimension => LeaveOutUndrawnProfileDistances(dimension, unreadPlanes)).ToList();
+            }
             FindLeaningReferenceLines(read);
             var dimensions = read.Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
             Join();
@@ -1225,17 +1230,19 @@ internal static class FamilyModelBuilder
                 && parts.Sum(part => HeldEnds(part).Count(held => !held)) <= 1;
         }
 
-        private bool IsUndrawnProfilePlane(FamilyReference reference) =>
-            !_planes.ContainsKey(reference.ElementId) && !_profilePlanes.ContainsKey(reference.ElementId)
-            && records.Referrers.Any(referrer => referrer is { ClassName: "SweepElem" } && referrer.TargetId == reference.ElementId
+        private HashSet<int> UndrawnProfilePlanes() => records.Referrers
+            .Where(referrer => referrer is { ClassName: "SweepElem" }
+                && referrer.Field is "ProfileData.m_profileRefPlaneId" or "ProfileData.m_thirdRefPlaneId" or "ProfileData.m_fourthRefPlaneId"
                 && !_sweeps.ContainsKey(referrer.RecordId) && !IsDrawn(referrer.RecordId)
-                && referrer.Field is "ProfileData.m_profileRefPlaneId" or "ProfileData.m_thirdRefPlaneId" or "ProfileData.m_fourthRefPlaneId");
+                && !_planes.ContainsKey(referrer.TargetId) && !_profilePlanes.ContainsKey(referrer.TargetId))
+            .Select(referrer => referrer.TargetId).ToHashSet();
 
-        private IEnumerable<FamilyDimensionRecord> LeaveOutUndrawnProfileDistances(FamilyDimensionRecord dimension)
+        private static IEnumerable<FamilyDimensionRecord> LeaveOutUndrawnProfileDistances(FamilyDimensionRecord dimension, HashSet<int> unreadPlanes)
         {
+            bool IsUnread(FamilyReference reference) => unreadPlanes.Contains(reference.ElementId);
             int segments = dimension.SegmentFlags.Count;
             if (!dimension.OnlyShows || dimension.References.Count != segments + 1 || dimension.ParameterIds.Count != segments
-                || dimension.SegmentValues.Count != segments || !dimension.References.Any(IsUndrawnProfilePlane))
+                || dimension.SegmentValues.Count != segments || !dimension.References.Any(IsUnread))
             {
                 yield return dimension;
                 yield break;
@@ -1246,7 +1253,7 @@ internal static class FamilyModelBuilder
             {
                 var first = dimension.References[i];
                 var second = dimension.References[i + 1];
-                if (IsUndrawnProfilePlane(first) || IsUndrawnProfilePlane(second)) continue;
+                if (IsUnread(first) || IsUnread(second)) continue;
                 yield return dimension with
                 {
                     References = [first, second],
