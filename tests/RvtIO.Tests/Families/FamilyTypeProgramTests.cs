@@ -1444,6 +1444,53 @@ public class FamilyTypeProgramTests
         }
     }
 
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AStoredCylinderCanBeResizedWithCoplanarSubdivisions(bool triangulate, bool splitDiagonal)
+    {
+        var types = FamilyCombinationTests.CutTypesWithCuts(0, (3, 0));
+        foreach (var type in types.Types) type.Parameters.Single(parameter => parameter.Id == Width).Value = 2.0;
+        var document = FamilyCombinationTests.CutDocument(FamilyCombinationTests.CylinderWithDisabledVoid(),
+            types, savedHidden: false, voidCuts: false);
+        var joined = document.RawData.Elements.Single(element => element.UniqueId == "combination").Geometry!.Faces;
+        var sides = joined.Where(face => Math.Abs(face.Normal[2]) < Tolerance).ToList();
+        Assert.NotEmpty(sides);
+        foreach (var side in sides)
+        {
+            side.CurvedSurface = true;
+            var corners = side.OuterVertices!;
+            Assert.Equal(4, corners.Count);
+            if (!triangulate) continue;
+            joined.Remove(side);
+            void Triangle(double[] a, double[] b, double[] c)
+            {
+                var triangle = side.Copy();
+                triangle.OuterVertices = [a, b, c];
+                joined.Add(triangle);
+            }
+            Triangle(corners[0], corners[1], corners[2]);
+            if (splitDiagonal)
+            {
+                double[] midpoint = [.. corners[0].Zip(corners[2], (a, b) => (a + b) / 2)];
+                Triangle(corners[0], midpoint, corners[3]);
+                Triangle(midpoint, corners[2], corners[3]);
+            }
+            else Triangle(corners[0], corners[2], corners[3]);
+        }
+
+        var resized = ElementMeshes.ComputeFamilyType(document, 1, smooth: true);
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [1], Scale);
+        Assert.True(program.Data != null, program.Refusal?.Detail);
+        var page = Assert.Single(Run(program.Data!));
+
+        Assert.Null(resized.Refusal);
+        Assert.Null(page.Refusal);
+        Assert.Equal(3, FamilyCombinationTests.Highest(Assert.Single(resized.Elements!)), 9);
+        Assert.Equal(3 * Scale, Assert.Single(Assert.Single(page.Elements!).Meshes).Positions.Chunk(3).Max(point => point[2]), 9);
+    }
+
     // A painted solid under a material parameter, with a void that the saved type does not let cut: the file stores the solids joined
     // without it, the saved type is that shape, and no type is refused for the paint.
     [SkippableFact]

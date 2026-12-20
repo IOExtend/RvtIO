@@ -964,6 +964,22 @@ public class FamilyCombinationTests
         };
     }
 
+    internal static FamilyRecords CylinderWithDisabledVoid()
+    {
+        var disc = SyntheticArcs.Disc(parameter: WidthParameter);
+        var cut = CutRecords(constrainedVoid: false, savedHidden: false);
+        return disc with
+        {
+            Extrusions = [.. disc.Extrusions, cut.Extrusions.Single(form => form.Id == CutVoid)],
+            Lines = [.. disc.Lines, .. cut.Lines.Where(line => line.SketchId == 70)],
+            Joints = [.. disc.Joints, .. cut.Joints.Where(joint => joint.LineId is >= 71 and <= 74)],
+            Referrers = [.. disc.Referrers, .. cut.Referrers.Where(referrer => referrer.RecordId == CutVoid)],
+            Combinations = cut.Combinations,
+            Associations = [new(CutVoid, -1155218, CutsParameter)],
+            UsedParameters = new HashSet<long> { WidthParameter, HeightParameter, CutsParameter },
+        };
+    }
+
     private static FamilyRecords RoundCut(double x, double radius, FamilyDimensionRecord centreX)
     {
         var leaf = SyntheticFamily.Leaf();
@@ -994,8 +1010,9 @@ public class FamilyCombinationTests
     internal static RvtDocument CutDocument(FamilyRecords records, RvtFamilyTypes types, bool savedHidden, int? floorPaint = null,
         IReadOnlyDictionary<long, double>? savedValues = null, IEnumerable<int>? materials = null, bool voidCuts = true)
     {
-        var model = FamilyModelBuilder.Build(records).Model!;
-        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        Assert.True(model != null, refusal?.ToString());
+        var positions = model!.Variables.Select(variable => variable.Stored).ToArray();
         var info = new RevitFileInfo { FamilyOwnerId = 5, IsStandaloneFamily = true };
         var facts = new List<FamilyElementFacts>();
         var materialIn = savedValues == null ? null : ElementMeshes.MaterialIn(savedValues);
