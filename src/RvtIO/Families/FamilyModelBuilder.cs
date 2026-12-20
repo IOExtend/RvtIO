@@ -294,7 +294,14 @@ internal static class FamilyModelBuilder
                 if (unreadPlanes.Count > 0)
                 {
                     var unreadHolds = new UnreadProfileHolds(records, unreadPlanes);
-                    read = read.SelectMany(dimension => LeaveOutDrivenProfileDistances(dimension, unreadPlanes, unreadHolds)).ToList();
+                    var left = new List<FamilyDimensionRecord>(read.Count);
+                    foreach (var dimension in read)
+                    {
+                        // Only a dimension that names an unread plane can be left out: the rest stay as they are, unlooked at.
+                        if (NamesPlane(dimension, unreadPlanes)) left.AddRange(LeaveOutDrivenProfileDistances(dimension, unreadPlanes, unreadHolds));
+                        else left.Add(dimension);
+                    }
+                    read = left;
                 }
             }
             FindLeaningReferenceLines(read);
@@ -1243,22 +1250,24 @@ internal static class FamilyModelBuilder
                 && !_planes.ContainsKey(referrer.TargetId) && !_profilePlanes.ContainsKey(referrer.TargetId))
             .Select(referrer => referrer.TargetId).ToHashSet();
 
-        /// <summary>The records that hold a centre of a circle, indexed once from the records: the profile sketch of each plane
-        /// a sweep no type draws names, and the dimensions, angular dimensions, arc alignments, joints and sketch constraints
-        /// by what they name.</summary>
-        private sealed class UnreadProfileHolds
+        /// <summary>The records that hold a centre of a circle, indexed from the records at most once and only when a candidate
+        /// needs them: the profile sketch of each plane a sweep no type draws names, and the dimensions, angular dimensions,
+        /// arc alignments, joints and sketch constraints by what they name. A family with no candidate indexes nothing.</summary>
+        private sealed class UnreadProfileHolds(FamilyRecords records, IReadOnlySet<int> unreadPlanes)
         {
             // Plane -> sketch, where exactly one sweep names the plane and that sweep names one profile sketch.
-            private readonly Dictionary<int, int> _profileSketches = [];
+            private Dictionary<int, int>? _profileSketches;
             // Element and axis (null for none) -> the ids of the dimensions naming it.
             private readonly Dictionary<(int Element, int? Axis), List<int>> _dimensions = [];
             private readonly HashSet<int> _angularElements = [];
             private readonly HashSet<int> _alignedElements = [];
             private readonly HashSet<int> _jointLines = [];
             private readonly HashSet<int> _constrainedSketches = [];
+            private bool _holdsIndexed;
 
-            public UnreadProfileHolds(FamilyRecords records, IReadOnlySet<int> unreadPlanes)
+            private Dictionary<int, int> IndexProfileSketches()
             {
+                var profileSketches = new Dictionary<int, int>();
                 var sweeping = new Dictionary<int, HashSet<int>>();
                 var sketches = new Dictionary<int, HashSet<int>>();
                 foreach (var referrer in records.Referrers)
@@ -1278,7 +1287,13 @@ internal static class FamilyModelBuilder
                 }
                 foreach (var (plane, sweeps) in sweeping)
                     if (sweeps.Count == 1 && sketches.TryGetValue(sweeps.First(), out var profiles) && profiles.Count == 1)
-                        _profileSketches[plane] = profiles.First();
+                        profileSketches[plane] = profiles.First();
+                return profileSketches;
+            }
+
+            private void IndexHolds()
+            {
+                _holdsIndexed = true;
                 foreach (var dimension in records.Dimensions)
                 {
                     int? axis = AxisOf(dimension.Axis);
@@ -1307,15 +1322,18 @@ internal static class FamilyModelBuilder
             /// <summary>Whether <paramref name="plane"/> is the profile plane of exactly one sweep and the profile sketch of
             /// that sweep is <paramref name="sketch"/>.</summary>
             public bool ProfileSketchIs(int plane, int sketch) =>
-                _profileSketches.TryGetValue(plane, out var profile) && profile == sketch;
+                (_profileSketches ??= IndexProfileSketches()).TryGetValue(plane, out var profile) && profile == sketch;
 
             /// <summary>Whether anything besides <paramref name="dimension"/> holds the centre of <paramref name="circle"/>:
             /// a dimension along <paramref name="axis"/> or along no axis, an angular dimension, an arc alignment, a joint or
             /// a constraint in <paramref name="sketch"/>.</summary>
-            public bool HoldsCentre(int circle, int sketch, int axis, int dimension) =>
-                NameDimension(circle, null, dimension) || NameDimension(circle, axis, dimension)
-                || _angularElements.Contains(circle) || _alignedElements.Contains(circle)
-                || _jointLines.Contains(circle) || _constrainedSketches.Contains(sketch);
+            public bool HoldsCentre(int circle, int sketch, int axis, int dimension)
+            {
+                if (!_holdsIndexed) IndexHolds();
+                return NameDimension(circle, null, dimension) || NameDimension(circle, axis, dimension)
+                    || _angularElements.Contains(circle) || _alignedElements.Contains(circle)
+                    || _jointLines.Contains(circle) || _constrainedSketches.Contains(sketch);
+            }
 
             private bool NameDimension(int element, int? axis, int excluded) =>
                 _dimensions.TryGetValue((element, axis), out var ids) && ids.Any(id => id != excluded);
@@ -1336,6 +1354,13 @@ internal static class FamilyModelBuilder
                 || !holds.ProfileSketchIs(plane.ElementId, circle.SketchId))
                 return false;
             return !holds.HoldsCentre(circle.Id, circle.SketchId, axis, dimension.Id);
+        }
+
+        private static bool NamesPlane(FamilyDimensionRecord dimension, HashSet<int> planes)
+        {
+            foreach (var reference in dimension.References)
+                if (planes.Contains(reference.ElementId)) return true;
+            return false;
         }
 
         private IEnumerable<FamilyDimensionRecord> LeaveOutDrivenProfileDistances(FamilyDimensionRecord dimension, HashSet<int> unreadPlanes, UnreadProfileHolds holds)

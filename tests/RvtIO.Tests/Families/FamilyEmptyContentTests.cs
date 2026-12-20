@@ -320,6 +320,61 @@ public class FamilyEmptyContentTests
         AssertRefused(records, "84");
     }
 
+    // A distance that is read anyway is no candidate to leave out, and the family needs no look at its other records for it:
+    // refusing it costs about what it does with the form drawn, however many other distances the family holds.
+    [Fact]
+    public void ADistanceThatIsReadAnywayIndexesNoDimensionOfTheFamily()
+    {
+        var records = UndrawnCircle();
+        records = records with
+        {
+            Dimensions = [.. records.Dimensions.Where(d => d.Id != 84),
+                SyntheticFamily.Linear(84, 0, 28, [(82, 0, -1), (83, 1, -1)], [1], [-1], [0]),
+                .. Enumerable.Range(1000, 10_000).Select(id => SyntheticFamily.Linear(id, 0, 8, [(2, 0, -1), (3, 0, -1)], [0], [-1], [3]))],
+        };
+
+        long Allocated(FamilyRecords family)
+        {
+            FamilyModelBuilder.Build(family);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var (model, refusal) = FamilyModelBuilder.Build(family);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Null(model);
+            Assert.Contains("84", refusal!.Detail);
+            return allocated;
+        }
+
+        long drawn = Allocated(records with { UndrawnForms = new HashSet<int>() });
+        long undrawn = Allocated(records);
+
+        Assert.True(undrawn < drawn * 1.25, $"{undrawn} bytes with the form undrawn, {drawn} with it drawn");
+    }
+
+    // The records are indexed once for all the distances that get that far, not once for each.
+    [Fact]
+    public void ManyDistancesFromCirclesOfAnUndrawnProfileIndexTheDimensionsOfTheFamilyOnce()
+    {
+        const int Circles = 500;
+        var records = UndrawnCircle();
+        records = records with
+        {
+            Lines = [.. records.Lines, .. Enumerable.Range(0, Circles).Select(i =>
+                new FamilySketchLine(3000 + i, 81, false, [1, 0, 0], [1, 0, 0], new FamilyArc([0, 0, 0], [1, 0, 0], [0, 1, 0], 1, 0, 2 * Math.PI)))],
+            Dimensions = [.. records.Dimensions,
+                .. Enumerable.Range(0, Circles).Select(i => SyntheticFamily.Linear(2000 + i, 0, 28, [(82, 0, -1), (3000 + i, 1, -1)], [0], [-1], [0])),
+                .. Enumerable.Range(10_000, 5_000).Select(id => SyntheticFamily.Linear(id, 0, 8, [(2, 0, -1), (3, 0, -1)], [0], [-1], [3]))],
+        };
+
+        FamilyModelBuilder.Build(records);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Null(refusal);
+        Assert.NotNull(model);
+        Assert.True(allocated < 50_000_000, $"{allocated} bytes");
+    }
+
     // Each of these would tie the centre of the circle to something besides the plane, so the distance is read with it.
     public static TheoryData<string> WhatElseHoldsTheCentre() =>
         ["chain", "line", "end", "alignment", "slanted", "angle", "arc", "arc-second", "joint", "joint-other", "constraint", "sweep"];
