@@ -1671,14 +1671,16 @@ internal static class FamilyModelBuilder
             {
                 // The edge of a profile curve on a cap. The history numbers the caps by their offsets, 0 for the larger (see
                 // FamilyCapEdge): the end cap, where the end is the larger. Which cap a number names where the start is not below
-                // the end was not read from the file for a dimension, so a reference that depends on the number is not read there;
-                // the edge of a curve across the axis is where the curve is on either cap.
+                // the end was not read from the file for a dimension, so a reference that depends on the number is not read there,
+                // but for the end of a curve, which the point the file keeps for the reference tells (see EndAtRefPoint); the edge
+                // of a curve across the axis is where the curve is on either cap.
                 case [1, var key, var cap and (0 or 1)]:
                     bool numbered = extrusion.Start < extrusion.End;
                     if (axis == ext) return numbered ? Cap(extrusion, cap == 0) : throw unknown;
                     var line = Line(key);
                     if (Across(key)) return Slot(line, -1, axis);
-                    if (!numbered || reference.SubTag is not (0 or 1)) throw unknown;
+                    if (reference.SubTag is not (0 or 1)) throw unknown;
+                    if (!numbered) return Slot(line, EndAtRefPoint(extrusion, line, cap, reference, source) ?? throw unknown, axis);
                     // An edge of the start cap runs against its profile curve.
                     int profileEnd = cap == 0 ? reference.SubTag : 1 - reference.SubTag;
                     return Slot(line, extrusion.ProfileCurves[key].Reversed ? 1 - profileEnd : profileEnd, axis);
@@ -1693,6 +1695,30 @@ internal static class FamilyModelBuilder
                 default:
                     throw unknown;
             }
+        }
+
+        /// <summary>The end (0 or 1) of the straight line of a profile curve that a reference to the edge of that curve on cap number
+        /// <paramref name="cap"/> names where the start of the extrusion is not below its end, from the point the file keeps for the
+        /// reference (<see cref="FamilyDimensionRecord.RefPoints"/>): the end of the line projected to that cap. Null when the
+        /// dimension keeps no such point, names the reference twice, or the point is at neither end of the line there or at both.</summary>
+        private int? EndAtRefPoint(FamilyExtrusionRecord extrusion, FamilySketchLine line, int cap, FamilyReference reference, int source)
+        {
+            if (records.Dimensions.FirstOrDefault(dimension => dimension.Id == source) is not { RefPoints: { } points } measuring
+                || measuring.References.Count(other => other == reference) != 1)
+                return null;
+            int index = measuring.References.ToList().IndexOf(reference);
+            if (index >= points.Count || points[index].Length != 3 || !points[index].All(double.IsFinite)) return null;
+            // Cap 0 is the one with the larger offset.
+            int axis = AxisOf(extrusion.PlaneNormal)!.Value;
+            double at = extrusion.PlaneOrigin[axis]
+                + Math.Sign(extrusion.PlaneNormal[axis]) * (cap == 0 ? Math.Max(extrusion.Start, extrusion.End) : Math.Min(extrusion.Start, extrusion.End));
+            bool Lies(double[] end) => Enumerable.Range(0, 3).All(c => Math.Abs(points[index][c] - (c == axis ? at : end[c])) <= Tolerance);
+            return (Lies(line.Start), Lies(line.End)) switch
+            {
+                (true, false) => 0,
+                (false, true) => 1,
+                _ => null,
+            };
         }
 
         // A circle that an end of a profile curve turns about the axis. The point the file keeps for the reference is that end:
