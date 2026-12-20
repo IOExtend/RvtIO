@@ -1297,7 +1297,7 @@ internal static class FamilyModelBuilder
                 || AxisOf(dimension.Axis) is not int axis) return false;
             var (loose, other) = IsLoose(first.ElementId) ? (first, second) : (second, first);
             bool places = records.Connectors?.GetValueOrDefault(loose.ElementId) is { OnLoop: true } onLoop
-                ? FollowsLoopConnector(loose, onLoop, other, axis, dimension.Id)
+                ? FollowsLoopConnector(loose, onLoop, other, axis, dimension)
                 : MovesAlong(loose, axis) && IsPlace(other, loose.ElementId, axis);
             if (!places || records.Dimensions.Count(measuring =>
                     measuring.References.Any(reference => reference.ElementId == loose.ElementId) && AxisOf(measuring.Axis) == axis) != 1)
@@ -1323,10 +1323,12 @@ internal static class FamilyModelBuilder
         /// from and that nothing else of the family places along the axis (it is the only line of its sketch, which stands across
         /// another axis; no other length, angle, joint, constraint or association holds it), and that is not pinned, as it is the one
         /// that has to move. Its own plane places it along the normal of its sketch, so that one is not a way it follows. A sketch
-        /// no form is drawn from is the one <see cref="ReferenceSketchNormal"/> returns a normal for.</summary>
-        private bool FollowsLoopConnector(FamilyReference loose, FamilyConnectorRecord connector, FamilyReference place, int axis, int measuring) =>
+        /// no form is drawn from is the one <see cref="ReferenceSketchNormal"/> returns a normal for. The dimension must be one
+        /// readable segment (<see cref="KnownSegments"/>), so that nothing it would hold is dropped with it.</summary>
+        private bool FollowsLoopConnector(FamilyReference loose, FamilyConnectorRecord connector, FamilyReference place, int axis,
+            FamilyDimensionRecord dimension) =>
             !connector.Pinned && loose.SubTag == -1 && connector.CentrePlanes.TryGetValue(loose.GeometryTag, out var normal)
-            && Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance
+            && Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance && KnownSegments(dimension)
             && _lines.TryGetValue(place.ElementId, out var line) && place is { GeometryTag: 0, SubTag: -1 } && !line.Pinned
             && Direction(line) is int along && along != axis
             && ReferenceSketchNormal(line.SketchId) is { } sketchNormal && AxisOf(sketchNormal) is int across && across != axis
@@ -1334,8 +1336,8 @@ internal static class FamilyModelBuilder
             && StandsAlone(line.SketchId, [.. _lines.Values.Where(other => other.SketchId == line.SketchId)])
             && _lines.Values.Count(other => other.SketchId == line.SketchId) == 1
             && !Angles.Any(angle => angle.References.Any(reference => reference.ElementId == line.Id))
-            && records.Dimensions.Where(dimension => dimension.Id != measuring && dimension.References.Any(reference => reference.ElementId == line.Id))
-                .All(dimension => AxisOf(dimension.Axis) is int measured && measured != axis);
+            && records.Dimensions.Where(other => other.Id != dimension.Id && other.References.Any(reference => reference.ElementId == line.Id))
+                .All(other => AxisOf(other.Axis) is int measured && measured != axis);
 
         private bool IsYounger(int element, int than) =>
             records.SourceIds.GetValueOrDefault(element, (long)element) > records.SourceIds.GetValueOrDefault(than, (long)than);
@@ -1359,13 +1361,13 @@ internal static class FamilyModelBuilder
             return _planes.TryGetValue(connector.Host, out var host) && host.Normal.Length == 3 && Math.Abs(host.Normal[axis]) <= Tolerance;
         }
 
-        private int[] Measured(FamilyDimensionRecord dimension)
+        // Whether the dimension's references, labels and values are one per segment, and every segment has the flag this
+        // reads for the kind of dimension.
+        private static bool KnownSegments(FamilyDimensionRecord dimension)
         {
-            string id = Text(dimension.Id);
             int segments = dimension.SegmentFlags.Count;
-            if (!dimension.HasKnownFlags) throw Unrecognized($"flags {dimension.Flags} of dimension {id}");
             bool equality = dimension.IsEquality;
-            bool known = dimension.References.Count == segments + 1 && dimension.ParameterIds.Count == segments
+            return dimension.References.Count == segments + 1 && dimension.ParameterIds.Count == segments
                 && dimension.SegmentValues.Count == segments
                 && Enumerable.Range(0, segments).All(i =>
                 {
@@ -1375,7 +1377,13 @@ internal static class FamilyModelBuilder
                         : equality ? !labelled && (flags == FamilyRules.EqualSegmentFlag || dimension.IsLockedEquality)
                         : flags is FamilyRules.UnlockedSegmentFlag or FamilyRules.LockedSegmentFlag;
                 });
-            if (!known) throw Unrecognized($"segments of dimension {id}");
+        }
+
+        private int[] Measured(FamilyDimensionRecord dimension)
+        {
+            string id = Text(dimension.Id);
+            if (!dimension.HasKnownFlags) throw Unrecognized($"flags {dimension.Flags} of dimension {id}");
+            if (!KnownSegments(dimension)) throw Unrecognized($"segments of dimension {id}");
             if (AxisOf(dimension.Axis) is not int axis) return Slanted(dimension);
             return [.. dimension.References.Select(reference => Resolve(reference, axis, dimension.Id))];
         }

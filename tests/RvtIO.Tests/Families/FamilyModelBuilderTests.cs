@@ -1579,6 +1579,18 @@ public class FamilyModelBuilderTests
             _ => throw new ArgumentOutOfRangeException(nameof(placing)),
         }, "unrecognized-reference", $"element {LoopConnector}");
 
+    // The flags of the alignment say how its segment is held; one this does not read refuses the dimension rather than drop it.
+    [Fact]
+    public void ADimensionWhoDoesNotHoldItsOneSegmentAsReadIsRefused()
+    {
+        var records = WithLoopConnector(SyntheticFamily.Alignment(37, 1, (LoopConnector, 1, -1), (FreeLine, 0, -1)) with
+        {
+            SegmentFlags = [FamilyRules.EqualSegmentFlag],
+        });
+
+        AssertRefused(records, "unrecognized-reference", "segments of dimension 37");
+    }
+
     [SkippableFact]
     public void EveryPrivateFamilyBuildsOrRefuses()
     {
