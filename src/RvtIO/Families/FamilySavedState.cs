@@ -152,7 +152,7 @@ internal static class FamilySavedState
                 return Mismatch($"element {sweep.ElementId}");
         // Revit stores the joined shape trimmed where its members overlap, and cuts a curved face of it again into facets of its
         // own: its faces are not those of the members. What is compared is the box of the shape, with the box of the members.
-        // With stored void members, compare the computed shape even when the saved type disables every cut (see SameCut).
+        // A disabled void must leave no unmatched boundary, even when another void still cuts.
         foreach (var combination in model.Combinations)
         {
             if (!stored.TryGetValue(combination.ElementId, out var joined)) return Mismatch($"element {combination.ElementId}");
@@ -164,7 +164,7 @@ internal static class FamilySavedState
                     ? !SameBox(joined, combination.Members.SelectMany(member => stored[member]))
                     : FamilyCombine.Join([.. combination.Members.Except(combination.Voids).Select(Member)],
                         [.. cutting.Select(Member)], _ => 0) is not { } cut
-                        || !SameCut(cut, joined, requireMatchingCurvedFaces: cutting.Count == 0))
+                        || !SameCut(cut, joined, requireMatchingCurvedFaces: cutting.Count != combination.Voids.Count))
                 return Mismatch($"element {combination.ElementId}");
         }
         return (matched, null, model);
@@ -203,7 +203,7 @@ internal static class FamilySavedState
             return false;
         static bool Bent(GeoFace face) => face.CurvedSurface || face.Surface != null;
         var curved = stored.Where(Bent).ToList();
-        // With no active void, an open notch can otherwise disappear without changing any plane or inner loop.
+        // A disabled void's open notch can disappear without changing any flat plane or inner loop.
         if (requireMatchingCurvedFaces && curved.Exists(face => !built.Any(candidate => SameShape(candidate, face)))) return false;
         var left = stored.Where(face => !Bent(face) && Size(Across(face.OuterVertices!)) > Tolerance * Tolerance).ToList();
         while (left.Count > 0)

@@ -1395,19 +1395,22 @@ public class FamilyTypeProgramTests
     }
 
     [SkippableTheory]
-    [InlineData(0, true, "saved-state-mismatch")]
-    [InlineData(1, true, "")]
-    [InlineData(0, false, "")]
-    public void AnOpenRoundNotchIsCheckedAgainstTheSavedCutSwitch(int savedCuts, bool storedCut, string resizedRefusal)
+    [InlineData(0, true, false, "saved-state-mismatch")]
+    [InlineData(1, true, false, "")]
+    [InlineData(0, false, false, "")]
+    [InlineData(0, true, true, "saved-state-mismatch")]
+    [InlineData(1, true, true, "")]
+    [InlineData(0, false, true, "")]
+    public void AnOpenRoundNotchIsCheckedAgainstTheSavedCutSwitch(int savedCuts, bool storedCut, bool withCorner, string resizedRefusal)
     {
-        var records = FamilyCombinationTests.RoundNotchWithCutsParameter();
+        var records = FamilyCombinationTests.RoundNotchWithCutsParameter(withCorner);
         var types = FamilyCombinationTests.CutTypesWithCuts(savedCuts, (3, savedCuts));
         var document = FamilyCombinationTests.CutDocument(records, types, savedHidden: false, voidCuts: storedCut);
         var joined = document.RawData.Elements.Single(element => element.UniqueId == "combination").Geometry!.Faces;
         // The cylinder reaches both caps and opens through the side: there is no inner loop to witness the cut.
         Assert.All(joined, face => Assert.True(face.InnerVertices is not { Count: > 0 }));
         var notch = joined.Where(face => Math.Abs(face.Normal[2]) < Tolerance && face.OuterVertices!.Any(point =>
-            Math.Abs(point[0]) < 1.5 - Tolerance && Math.Abs(point[1]) < 0.5 - Tolerance)).ToList();
+            point[0] is > -1.5 + Tolerance and < -1 && Math.Abs(point[1]) < 0.5 - Tolerance)).ToList();
         Assert.Equal(storedCut, notch.Count > 0);
         foreach (var facet in notch) facet.CurvedSurface = true;
 
@@ -1423,7 +1426,7 @@ public class FamilyTypeProgramTests
         var nativeMesh = Assert.Single(Assert.Single(saved.Elements!).Meshes);
         var pageMesh = Assert.Single(Assert.Single(page[0].Elements!).Meshes);
         // A computed cut uses finer facets than the stored semicircle, which removes 0.1875 cubic feet.
-        double volume = !storedCut ? 6 : savedCuts == 0 ? 5.8125 : 6 - Math.PI / 16;
+        double volume = (!storedCut ? 6 : savedCuts == 0 ? 5.8125 : 6 - Math.PI / 16) - (withCorner ? 0.75 : 0);
         double tolerance = savedCuts == 0 ? 1e-6 : 1e-4;
         Assert.Equal(volume, DrawnVolume(nativeMesh.Positions, nativeMesh.Indices), tolerance);
         Assert.Equal(volume, DrawnVolume(pageMesh.Positions, pageMesh.Indices) / (Scale * Scale * Scale), tolerance);

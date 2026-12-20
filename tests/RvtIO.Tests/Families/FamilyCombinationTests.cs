@@ -933,9 +933,30 @@ public class FamilyCombinationTests
     internal static FamilyRecords TangentCut() => RoundCut(-1.48, 0.02,
         SyntheticFamily.Linear(80, 0, 12, [(2, 0, -1), (71, 1, -1)], [1], [-1], [0.02]));
 
-    internal static FamilyRecords RoundNotchWithCutsParameter()
+    internal static FamilyRecords RoundNotchWithCutsParameter(bool withCorner = false)
     {
         var cut = RoundCut(-1.5, 0.25, SyntheticFamily.Alignment(80, 0, (2, 0, -1), (71, 1, -1)));
+        if (withCorner)
+        {
+            const int Corner = 62, Sketch = 90;
+            var rectangular = CutRecords(constrainedVoid: true, savedHidden: false);
+            var form = rectangular.Extrusions.Single(extrusion => extrusion.Id == CutVoid);
+            cut = cut with
+            {
+                Extrusions = [.. cut.Extrusions, form with { Id = Corner, SketchId = Sketch,
+                    ProfileCurves = form.ProfileCurves.ToDictionary(pair => pair.Key, pair => new FamilyProfileCurve(pair.Value.LineId + 20, false)) }],
+                Lines = [.. cut.Lines, .. rectangular.Lines.Where(line => line.SketchId == 70)
+                    .Select(line => line with { Id = line.Id + 20, SketchId = Sketch })],
+                Joints = [.. cut.Joints, .. rectangular.Joints.Where(joint => joint.LineId is >= 71 and <= 74)
+                    .Select(joint => joint with { LineId = joint.LineId + 20, OtherLineId = joint.OtherLineId + 20 })],
+                Dimensions = [.. cut.Dimensions,
+                    SyntheticFamily.Alignment(100, 1, (4, 0, -1), (91, 0, -1)), SyntheticFamily.Alignment(101, 0, (3, 0, -1), (92, 0, -1)),
+                    SyntheticFamily.Alignment(102, 1, (6, 0, -1), (93, 0, -1)), SyntheticFamily.Alignment(103, 0, (1, 0, -1), (94, 0, -1)),
+                    SyntheticFamily.Alignment(104, 2, (8, 0, -1), (Corner, 0, -1))],
+                Referrers = [.. cut.Referrers, new(Corner, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", Sketch)],
+                Combinations = [new(Combination, [Extrusion, CutVoid, Corner], Voids: [CutVoid, Corner])],
+            };
+        }
         return cut with
         {
             Associations = [.. cut.Associations, new FamilyAssociation(CutVoid, -1155218, CutsParameter)],
@@ -996,7 +1017,7 @@ public class FamilyCombinationTests
             {
                 var solid = model.Extrusions.Single(form => form.ElementId == id);
                 return FamilyExtrusionBuilder.Faces(solid, positions, key => Stored(solid, key), allOut: true);
-            })], voidCuts ? [Member(CutVoid)] : [], face => Math.Max(face.RenderStyleId ?? 0, 0))!;
+            })], [.. cut.Voids.Where(id => id != CutVoid || voidCuts).Select(Member)], face => Math.Max(face.RenderStyleId ?? 0, 0))!;
         if (floorPaint is int paint)
         {
             info.Elements.Add(new Element { Id = paint, UniqueId = "paint", CategoryId = -2000700 });
