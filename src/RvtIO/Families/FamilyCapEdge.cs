@@ -55,15 +55,32 @@ internal static class FamilyCapEdge
             new FamilyEdgeCopy(extrusion.Id, atEnd, source.Id));
     }
 
-    /// <summary>The id to count down from for the <paramref name="count"/> copies of a path: below every id a half of a circle of
-    /// <paramref name="lineIds"/> can have (<see cref="FamilySketchLine.HalfId"/>), made now or when the profile of the sweep is read,
-    /// and below the ids of the copies already made (<paramref name="copyIds"/>); the first copy takes the one below it. Null when
-    /// the ids run out.</summary>
+    /// <summary>The ids for the <paramref name="count"/> copies of a path: each is unused by the lines of <paramref name="lineIds"/>,
+    /// by the halves of the circles of those lines (<see cref="FamilySketchLine.HalfId"/>), made now or when the profile of the sweep
+    /// is read, and by the copies already made (<paramref name="copyIds"/>). The first copy takes <paramref name="count"/> below
+    /// every one of them, where they leave room, or the next unused id below that. Null when the ids run out.</summary>
     internal static int? CopyIdBelow(IEnumerable<int> lineIds, IEnumerable<int> copyIds, int count)
     {
-        long reach = 2 * lineIds.Select(id => Math.Abs((long)id)).Append(0).Max() + 2;
-        long floor = Math.Min(-reach, copyIds.Select(id => (long)id).Append(0).Min());
-        return floor - count >= int.MinValue ? (int)floor : null;
+        var used = new HashSet<int>(copyIds);
+        foreach (int id in lineIds)
+        {
+            used.Add(id);
+            used.Add(FamilySketchLine.HalfId(id, 0));
+            used.Add(FamilySketchLine.HalfId(id, 1));
+        }
+        long start = used.Count == 0 ? -1 : Math.Min(-1L, (long)used.Min() - 1);
+        if (start < int.MinValue) start = -1;
+        long candidate = start;
+        long first = 0;
+        for (int made = 0; made < count; made++)
+        {
+            while (candidate >= int.MinValue && used.Contains((int)candidate)) candidate--;
+            if (candidate < int.MinValue) return null;
+            if (made == 0) first = candidate;
+            used.Add((int)candidate);
+            candidate--;
+        }
+        return count == 0 ? (int)Math.Max(int.MinValue, start) : (int)first;
     }
 
     /// <summary>The cap the copies of a path are the edges of (the end cap or the start cap of one extrusion), each copy of a

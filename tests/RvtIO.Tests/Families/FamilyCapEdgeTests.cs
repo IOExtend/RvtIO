@@ -125,8 +125,12 @@ public class FamilyCapEdgeTests
         Assert.Equal(halves.Count, halves.Distinct().Count());
         // Another sweep goes below the copies of the one before.
         Assert.True(FamilyCapEdge.CopyIdBelow(lines, [first - 3, first - 2, first - 1], 3) <= first - 3);
-        // The ids that a sweep leaves for its copies run out.
-        Assert.Null(FamilyCapEdge.CopyIdBelow([int.MaxValue / 2 + 10], [], 1));
+        // A wide key leaves room below the ids it actually has, and no copy takes it or a half of it.
+        int wide = FamilyCapEdge.CopyIdBelow([int.MaxValue], [], 1)!.Value;
+        Assert.NotEqual(int.MaxValue, wide);
+        Assert.NotEqual(FamilySketchLine.HalfId(int.MaxValue, 0), wide);
+        Assert.NotEqual(FamilySketchLine.HalfId(int.MaxValue, 1), wide);
+        Assert.NotNull(FamilyCapEdge.CopyIdBelow([int.MaxValue / 2 + 10], [], 1));
         Assert.NotNull(FamilyCapEdge.CopyIdBelow([int.MaxValue / 2 - 10], [], 1));
     }
 

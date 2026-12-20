@@ -1701,10 +1701,6 @@ internal static class FamilyRelationReader
             var copies = new Dictionary<int, FamilyEdgeCopy>();
             var copied = new List<FamilySketchLine>();
             var curveSlots = path.Pointers("CurveLoop.m_curves", loop);
-            // The id of a copy is the id of no element and of no half of a circle, whether that is made yet or only when the profile
-            // of this sweep is read, and no other copy has it.
-            int next = FamilyCapEdge.CopyIdBelow(all.Where(line => !_edgeCopies.ContainsKey(line.Id)).Select(line => line.Id),
-                _edgeCopies.Keys, curveSlots.Length) ?? throw new Unread($"ids of the path of sweep {sweep}");
             foreach (int curve in curveSlots)
             {
                 // A spline and what else a path may be need more than the lines and arcs of a sketch.
@@ -1720,7 +1716,11 @@ internal static class FamilyRelationReader
                 if (pick.Edge is int edge)
                 {
                     if (arc) throw new Unread($"path of sweep {sweep} is an arc picked from an edge");
-                    var made = FamilyCapEdge.Pick(_readExtrusions[pick.Element], edge, all, --next, key, member, start, end, out string? reason)
+                    // The id of a copy is the id of no element and of no half of a circle, whether that is made yet or only when the
+                    // profile of this sweep is read, and no other copy has it.
+                    int copy = FamilyCapEdge.CopyIdBelow(all.Select(existing => existing.Id), [.. _edgeCopies.Keys, .. copies.Keys], 1)
+                        ?? throw new Unread($"ids of the path of sweep {sweep}");
+                    var made = FamilyCapEdge.Pick(_readExtrusions[pick.Element], edge, all, copy, key, member, start, end, out string? reason)
                         ?? throw new Unread($"path of sweep {sweep}: {reason}");
                     line = made.Line.Id;
                     copied.Add(made.Line);
