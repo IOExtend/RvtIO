@@ -1,0 +1,346 @@
+{
+  "issue": "https://github.com/IOExtend/RvtIO/issues/6",
+  "provenance": "Synthetic. Written by hand for this regression from the modelling inputs below; no Revit file, project data, sample capture or vendor content was used. Free to share and redistribute under the repository licence.",
+  "units": "Metres, except values that carry their own unit. Plan positions are in the model frame, in metres.",
+  "hosts": [
+    {
+      "id": "brick-37",
+      "ifc": "IfcWallStandardCase",
+      "kind": "straight",
+      "axisRepresentation": true,
+      "material": "Brick",
+      "thickness": 0.20,
+      "height": 3.0,
+      "origin": [12.0, 3.0],
+      "directionDegrees": 37,
+      "length": 7.5
+    },
+    {
+      "id": "concrete-217",
+      "ifc": "IfcWallStandardCase",
+      "kind": "straight",
+      "axisRepresentation": true,
+      "material": "Concrete",
+      "thickness": 0.30,
+      "height": 3.0,
+      "origin": [20.0, 8.0],
+      "directionDegrees": 217,
+      "length": 5.0
+    },
+    {
+      "id": "masonry-129",
+      "ifc": "IfcWall",
+      "kind": "straight",
+      "axisRepresentation": false,
+      "material": "Masonry",
+      "thickness": 0.25,
+      "height": 3.0,
+      "origin": [-6.0, 14.0],
+      "directionDegrees": 129,
+      "length": 6.5
+    },
+    {
+      "id": "timber-arc",
+      "ifc": "IfcWallStandardCase",
+      "kind": "arc",
+      "axisRepresentation": true,
+      "material": "Timber",
+      "thickness": 0.15,
+      "height": 3.0,
+      "origin": [30.0, -5.0],
+      "directionDegrees": 20,
+      "radius": 4.0,
+      "sweepDegrees": 90
+    }
+  ],
+  "types": [
+    {
+      "id": "door-flush",
+      "category": "door",
+      "name": "Flush 900 x 2100",
+      "material": "Timber",
+      "width": { "value": 900, "unit": "mm" },
+      "height": { "value": 2100, "unit": "mm" }
+    },
+    {
+      "id": "door-imperial",
+      "category": "door",
+      "name": "Imperial 3-0 x 7-0",
+      "material": "Steel",
+      "width": { "value": 3, "unit": "ft" },
+      "height": { "value": 7, "unit": "ft" }
+    },
+    {
+      "id": "door-frameless",
+      "category": "door",
+      "name": "Frameless pivot",
+      "material": "Glass"
+    },
+    {
+      "id": "window-fixed",
+      "category": "window",
+      "name": "Fixed 1200 x 1200",
+      "material": "Aluminium",
+      "width": { "value": 1200, "unit": "mm" },
+      "height": { "value": 1200, "unit": "mm" }
+    },
+    {
+      "id": "window-casement",
+      "category": "window",
+      "name": "Casement 5-0 x 4-0",
+      "material": "Timber",
+      "width": { "value": 5, "unit": "ft" },
+      "height": { "value": 4, "unit": "ft" }
+    }
+  ],
+  "openings": [
+    {
+      "id": "brick-door",
+      "host": "brick-37",
+      "type": "door-flush",
+      "at": 1.5,
+      "sill": 0.0,
+      "flipped": false,
+      "cutter": "across",
+      "expected": {
+        "width": 0.9,
+        "height": 2.1,
+        "depth": 0.20,
+        "origin": [13.197953, 3.902723, 0.0],
+        "widthDirection": [0.798636, 0.601815, 0.0],
+        "type": "Flush 900 x 2100",
+        "material": "Timber",
+        "hostMaterial": "Brick",
+        "basis": "No instance value: width 900 mm and height 2100 mm of the type; depth is the wall thickness; centre 1.5 m along the wall from (12, 3) at 37 degrees."
+      }
+    },
+    {
+      "id": "brick-door-wide",
+      "host": "brick-37",
+      "type": "door-flush",
+      "at": 4.8,
+      "sill": 0.0,
+      "flipped": false,
+      "cutter": "across",
+      "instance": { "width": { "value": 1.0, "unit": "m" } },
+      "expected": {
+        "width": 1.0,
+        "height": 2.1,
+        "depth": 0.20,
+        "origin": [15.83345, 5.888712, 0.0],
+        "widthDirection": [0.798636, 0.601815, 0.0],
+        "type": "Flush 900 x 2100",
+        "material": "Timber",
+        "hostMaterial": "Brick",
+        "basis": "The instance Width of 1.0 m overrides the 900 mm of the type; the height is the type's 2100 mm."
+      }
+    },
+    {
+      "id": "brick-window-tall",
+      "host": "brick-37",
+      "type": "window-fixed",
+      "at": 3.0,
+      "sill": 0.9,
+      "flipped": false,
+      "cutter": "vertical",
+      "instance": { "height": { "value": 1.5, "unit": "m" } },
+      "expected": {
+        "width": 1.2,
+        "height": 1.5,
+        "depth": 0.20,
+        "origin": [14.395907, 4.805445, 0.9],
+        "widthDirection": [0.798636, 0.601815, 0.0],
+        "type": "Fixed 1200 x 1200",
+        "material": "Aluminium",
+        "hostMaterial": "Brick",
+        "basis": "The instance Height of 1.5 m overrides the 1200 mm of the type; the width is the type's 1200 mm. The cutter is a plan rectangle extruded up from the sill."
+      }
+    },
+    {
+      "id": "brick-door-cut-only",
+      "host": "brick-37",
+      "type": "door-frameless",
+      "at": 6.5,
+      "sill": 0.0,
+      "flipped": false,
+      "cutter": "across",
+      "cut": { "width": { "value": 1000, "unit": "mm" }, "height": { "value": 2.2, "unit": "m" } },
+      "expected": {
+        "width": 1.0,
+        "height": 2.2,
+        "depth": 0.20,
+        "origin": [17.191131, 6.911798, 0.0],
+        "widthDirection": [0.798636, 0.601815, 0.0],
+        "type": "Frameless pivot",
+        "material": "Glass",
+        "hostMaterial": "Brick",
+        "basis": "The family holds no Width or Height parameter, so the sides are those of the cut the modeller made: 1000 mm by 2.2 m."
+      }
+    },
+    {
+      "id": "brick-void",
+      "host": "brick-37",
+      "type": null,
+      "at": 0.4,
+      "sill": 0.9,
+      "flipped": false,
+      "cutter": "across",
+      "cut": { "width": { "value": 0.5, "unit": "m" }, "height": { "value": 0.6, "unit": "m" } },
+      "expected": {
+        "width": 0.5,
+        "height": 0.6,
+        "depth": 0.20,
+        "origin": [12.319454, 3.240726, 0.9],
+        "widthDirection": [0.798636, 0.601815, 0.0],
+        "type": null,
+        "material": null,
+        "hostMaterial": "Brick",
+        "basis": "A wall opening that nothing fills: 0.5 m wide and 0.6 m high at a sill of 0.9 m, through the whole wall."
+      }
+    },
+    {
+      "id": "concrete-door-flipped",
+      "host": "concrete-217",
+      "type": "door-imperial",
+      "at": 1.2,
+      "sill": 0.0,
+      "flipped": true,
+      "cutter": "across",
+      "expected": {
+        "width": 0.9144,
+        "height": 2.1336,
+        "depth": 0.30,
+        "origin": [19.041637, 7.277822, 0.0],
+        "widthDirection": [0.798636, 0.601815, 0.0],
+        "type": "Imperial 3-0 x 7-0",
+        "material": "Steel",
+        "hostMaterial": "Concrete",
+        "basis": "The wall is drawn from right to left (217 degrees) and the door is flipped, so its width axis points at 37 degrees again. Type dimensions in feet: 3 ft = 0.9144 m, 7 ft = 2.1336 m."
+      }
+    },
+    {
+      "id": "masonry-door-narrow",
+      "host": "masonry-129",
+      "type": "door-flush",
+      "at": 1.4,
+      "sill": 0.0,
+      "flipped": false,
+      "cutter": "across",
+      "instance": { "width": { "value": 800, "unit": "mm" } },
+      "expected": {
+        "width": 0.8,
+        "height": 2.1,
+        "depth": 0.25,
+        "origin": [-6.881049, 15.088004, 0.0],
+        "widthDirection": [-0.62932, 0.777146, 0.0],
+        "type": "Flush 900 x 2100",
+        "material": "Timber",
+        "hostMaterial": "Masonry",
+        "basis": "A plain IfcWall with no Axis representation: its direction comes from the Revit location line. The instance Width of 800 mm overrides the 900 mm of the type."
+      }
+    },
+    {
+      "id": "masonry-window",
+      "host": "masonry-129",
+      "type": "window-casement",
+      "at": 3.6,
+      "sill": 0.9,
+      "flipped": false,
+      "cutter": "vertical",
+      "expected": {
+        "width": 1.524,
+        "height": 1.2192,
+        "depth": 0.25,
+        "origin": [-8.265553, 16.797725, 0.9],
+        "widthDirection": [-0.62932, 0.777146, 0.0],
+        "type": "Casement 5-0 x 4-0",
+        "material": "Timber",
+        "hostMaterial": "Masonry",
+        "basis": "Type dimensions only, in feet: 5 ft = 1.524 m, 4 ft = 1.2192 m."
+      }
+    },
+    {
+      "id": "masonry-door-cut-only",
+      "host": "masonry-129",
+      "type": "door-frameless",
+      "at": 5.4,
+      "sill": 0.0,
+      "flipped": false,
+      "cutter": "across",
+      "cut": { "width": { "value": 1000, "unit": "mm" }, "height": { "value": 2.2, "unit": "m" } },
+      "expected": {
+        "width": 1.0,
+        "height": 2.2,
+        "depth": 0.25,
+        "origin": [-9.39833, 18.196588, 0.0],
+        "widthDirection": [-0.62932, 0.777146, 0.0],
+        "type": "Frameless pivot",
+        "material": "Glass",
+        "hostMaterial": "Masonry",
+        "basis": "As brick-door-cut-only, in the plain wall without an Axis representation."
+      }
+    },
+    {
+      "id": "masonry-void",
+      "host": "masonry-129",
+      "type": null,
+      "at": 0.45,
+      "sill": 0.9,
+      "flipped": false,
+      "cutter": "across",
+      "cut": { "width": { "value": 0.5, "unit": "m" }, "height": { "value": 0.6, "unit": "m" } },
+      "expected": {
+        "width": 0.5,
+        "height": 0.6,
+        "depth": 0.25,
+        "origin": [-6.283194, 14.349716, 0.9],
+        "widthDirection": [-0.62932, 0.777146, 0.0],
+        "type": null,
+        "material": null,
+        "hostMaterial": "Masonry",
+        "basis": "As brick-void, in the plain wall without an Axis representation."
+      }
+    },
+    {
+      "id": "arc-door",
+      "host": "timber-arc",
+      "type": "door-flush",
+      "at": 2.0,
+      "sill": 0.0,
+      "flipped": false,
+      "cutter": "across",
+      "instance": { "width": { "value": 850, "unit": "mm" } },
+      "expected": {
+        "width": 0.85,
+        "height": 2.1,
+        "depth": 0.15,
+        "origin": [31.634574, -3.883968, 0.0],
+        "widthDirection": [0.660685, 0.750664, 0.0],
+        "type": "Flush 900 x 2100",
+        "material": "Timber",
+        "hostMaterial": "Timber",
+        "basis": "Curved wall, radius 4 m, turning left from (30, -5) at 20 degrees; the door stands 2.0 m of arc from the start, so its width axis is the tangent there (48.6 degrees). The instance Width of 850 mm overrides the type."
+      }
+    },
+    {
+      "id": "arc-window",
+      "host": "timber-arc",
+      "type": "window-fixed",
+      "at": 4.6,
+      "sill": 0.9,
+      "flipped": false,
+      "cutter": "vertical",
+      "expected": {
+        "width": 1.2,
+        "height": 1.2,
+        "depth": 0.15,
+        "origin": [32.621633, -1.527905, 0.9],
+        "widthDirection": [0.071669, 0.997428, 0.0],
+        "type": "Fixed 1200 x 1200",
+        "material": "Aluminium",
+        "hostMaterial": "Timber",
+        "basis": "The window stands 4.6 m of arc from the start, so its width axis is the tangent there (85.9 degrees). Type dimensions only."
+      }
+    }
+  ]
+}

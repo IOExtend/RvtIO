@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Fixtures\issue6-unfilled-opening.json" />
+    <EmbeddedResource Include="Fixtures\issue6-hosted-openings.json" />
     <ProjectReference Include="..\..\src\RvtIO\RvtIO.csproj" />
     <!-- The command line tool, run through its entry point by CliExitCodeTests. -->
     <ProjectReference Include="..\..\src\RvtIO.Cli\RvtIO.Cli.csproj" />

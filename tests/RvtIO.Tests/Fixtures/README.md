@@ -34,6 +34,81 @@ This covers unfilled extruded openings in straight walls. Curved hosts, curtain
 hosts and the separately cached quantities of certified cut-pair bodies are not
 covered by this fixture.
 
+# Hosted opening quantities regression (#6)
+
+`issue6-hosted-openings.json` is a reduced, synthetic model for the incorrect Width of hosted openings: four walls and twelve
+openings. It was written by hand from the modelling inputs below. It holds no Revit file, no capture of one and no project
+data, so it can be shared and attached to reports freely. Every side an opening has to measure is written down in the file
+(`expected`, with a `basis` sentence) from those inputs: the dimension of the family instance, else of its type, else of the cut,
+and the thickness of the wall. Nothing is computed from the exporter's output.
+
+| Wall | IFC class | Material, thickness | Axis representation | Direction |
+|---|---|---|---|---|
+| `brick-37` | `IfcWallStandardCase` | Brick, 0.20 m | yes | 37 degrees |
+| `concrete-217` | `IfcWallStandardCase` | Concrete, 0.30 m | yes | 217 degrees (drawn from right to left) |
+| `masonry-129` | plain `IfcWall` | Masonry, 0.25 m | **no** (direction from the Revit location line) | 129 degrees |
+| `timber-arc` | `IfcWallStandardCase` | Timber, 0.15 m | circle | arc of radius 4 m, 90 degrees, turning left |
+
+| Opening | Wall | Filler (type material) | Where the sides come from | Width x Height x Depth (m) |
+|---|---|---|---|---|
+| `brick-door` | brick-37 | door, Flush 900 x 2100 (Timber) | type, mm | 0.9 x 2.1 x 0.20 |
+| `brick-door-wide` | brick-37 | same type | instance Width 1.0 m over the type | 1.0 x 2.1 x 0.20 |
+| `brick-window-tall` | brick-37 | window, Fixed 1200 x 1200 (Aluminium) | instance Height 1.5 m over the type; cutter extruded up | 1.2 x 1.5 x 0.20 |
+| `brick-door-cut-only` | brick-37 | door, Frameless pivot (Glass), no dimension parameters | the cut itself, 1000 mm x 2.2 m | 1.0 x 2.2 x 0.20 |
+| `brick-void` | brick-37 | none | the cut, 0.5 x 0.6 m at a sill of 0.9 m | 0.5 x 0.6 x 0.20 |
+| `concrete-door-flipped` | concrete-217 | door, Imperial 3-0 x 7-0 (Steel), flipped | type, feet | 0.9144 x 2.1336 x 0.30 |
+| `masonry-door-narrow` | masonry-129 | door, Flush 900 x 2100 | instance Width 800 mm over the type | 0.8 x 2.1 x 0.25 |
+| `masonry-window` | masonry-129 | window, Casement 5-0 x 4-0 (Timber) | type, feet; cutter extruded up | 1.524 x 1.2192 x 0.25 |
+| `masonry-door-cut-only` | masonry-129 | door, Frameless pivot | the cut | 1.0 x 2.2 x 0.25 |
+| `masonry-void` | masonry-129 | none | the cut | 0.5 x 0.6 x 0.25 |
+| `arc-door` | timber-arc | door, Flush 900 x 2100 | instance Width 850 mm over the type | 0.85 x 2.1 x 0.15 |
+| `arc-window` | timber-arc | window, Fixed 1200 x 1200 | type, mm; cutter extruded up | 1.2 x 1.2 x 0.15 |
+
+Each opening also records the position of its placement (on the wall axis at the sill, in the model frame, metres) and the
+direction of its width axis, and the type name, type material and host material it has to keep. Width is the side along the wall
+(the tangent of the arc at the opening), Height the vertical side, Depth the side across the wall.
+
+`IfcHostedOpeningRegressionTests` writes the IFC records and Revit elements the quantity pass reads from the file
+(`HostedOpeningFixture.cs`: local placements, the cutter as an extruded rectangle, `IfcRelVoidsElement`, `IfcRelFillsElement`,
+the types with their materials, the wall layer, and the `Element` objects with dimensions in feet and the location curve),
+runs `ApplyCurrentBaseQuantities`, converts to metres, millimetres and feet like the export, and compares:
+
+- `StraightWallWithAxis_`, `StraightWallWithoutAxis_` and `CurvedWall_OpeningQuantitiesMatchTheModellingInputs`: Width, Height
+  and Depth of the `IfcOpeningElement`, all differences of one opening reported together.
+- `DoorOrWindow_CarriesTheDimensionsOfItsInstanceElseItsType`: the Height and Width the door or window itself carries.
+- `OpeningPlacement_IsKeptAndMatchesTheModellingInputs`: the pass changes no existing record, and the composed placement
+  of the opening is the one written in the file.
+- `TypeAndMaterialAssociations_AreKept`: filler type, type material and host layer material and thickness are as written,
+  and an opening nothing fills has no filler.
+- `ExpectedValues_FollowFromTheModellingInputs` and `Fixture_CoversTheVariationsOfTheIssue`: the written values agree with the
+  inputs, and the fixture still covers the variations it claims (door and window, several materials of fillers and hosts, rotated,
+  reversed, flipped, plain and curved hosts, instance against type dimensions, millimetres, metres and feet).
+
+```sh
+dotnet test tests/RvtIO.Tests/RvtIO.Tests.csproj --filter FullyQualifiedName~IfcHostedOpeningRegressionTests
+```
+
+State at b4dbeb6 (net10.0, 83 cases, 65 pass, 18 fail): the six openings of the walls with an Axis representation, and the
+filler dimensions, placement and association checks of all twelve, pass; they pin what already works. The failures are the
+bug:
+
+| Wall | Failing opening | What the pass writes instead |
+|---|---|---|
+| `masonry-129` (no Axis representation) | `masonry-door-cut-only`, `masonry-void` | Width 0.824 and 0.509 for 1.0 and 0.5 m; Depth 0.934 and 0.546 for 0.25 m |
+| `masonry-129` | `masonry-door-narrow`, `masonry-window` | Width and Height are the door's own, but Depth is 0.779 and 1.342 for 0.25 m |
+| `timber-arc` | `arc-door`, `arc-window` | Width 0.638 and 1.208, Height 0.562 and 0.236, Depth 1.2 for the window |
+
+The plain wall fails because `StraightWallHostCurrent` takes its direction from the Revit location line, which is in the model
+frame, and rotates it once more by the placement of the wall, whose X axis already runs along the wall. A wall with an Axis
+representation is read in its own frame and measures correctly. A door or window that holds its Width and Height masks the error
+in those two sides (only its Depth is measured), an opening whose family holds no dimension and one that nothing fills show it
+in Width and Height. The curved wall is left to the measure in the model frame on purpose (see the
+`...OpeningOfACurvedWall...` tests); its values here come from the modelling inputs and have not been checked against a
+reference exporter.
+
+Not covered: curtain walls, openings that a cut loop of the family symbol rebuilds (`ApplyCurrentDoorWindowOpenings`), a door
+whose width comes from the extent of its own solid, and the depth of banded walls.
+
 # Schema release selection regression (#31)
 
 `SchemaReleaseTests.SyntheticFilesKeepTheDeclaredTableAndRoutingWidths` builds
