@@ -192,9 +192,8 @@ internal enum FamilyEnds
 
 /// <summary>
 /// A combination of forms: the shape of the family is that of the extrusions, revolutions and sweeps <c>Members</c> names, which
-/// are always shown with it, and which no other combination holds. Without voids its faces are those of its members, whole: the
-/// union is not trimmed where they overlap. With <c>Voids</c>, the members that are cut out, its shape is the union of the
-/// others less the union of those (see <see cref="FamilyCombine"/>).
+/// are always shown with it, and which no other combination holds. If the file stores no voids, its faces are those of its
+/// members, whole. Otherwise its shape is the union of the solids less the active voids (see <see cref="FamilyCombine"/>).
 /// </summary>
 internal sealed record FamilyCombination(int ElementId, IReadOnlyList<int> Members)
 {
@@ -303,6 +302,10 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     public IReadOnlyList<FamilySweep> Sweeps { get; init; } = [];
 
     public IReadOnlyList<FamilyCombination> Combinations { get; init; } = [];
+
+    /// <summary>The parameter that decides whether a void of a combination cuts ("Cuts Geometry"), by the void: a type that gives
+    /// it zero cuts nothing with that void, which then is no part of its combination.</summary>
+    public IReadOnlyDictionary<int, long> VoidCutParameters { get; init; } = new Dictionary<int, long>();
 
     public IReadOnlyList<FamilyPlacement> Placements { get; init; } = [];
 

@@ -1,3 +1,4 @@
+using RvtIO.Geometry;
 using RvtIO.Geometry.Meshing;
 using RvtIO.Model;
 
@@ -152,15 +153,19 @@ internal static class FamilySavedState
                 return Mismatch($"element {sweep.ElementId}");
         // Revit stores the joined shape trimmed where its members overlap, and cuts a curved face of it again into facets of its
         // own: its faces are not those of the members. What is compared is the box of the shape, with the box of the members.
-        // With voids, the shape is computed, and compared with the stored one (see SameCut).
+        // A disabled void must leave no unmatched boundary, even when another void still cuts.
         foreach (var combination in model.Combinations)
         {
             if (!stored.TryGetValue(combination.ElementId, out var joined)) return Mismatch($"element {combination.ElementId}");
             List<GeoFace> Member(int form) => FamilyCombine.Shape(model, form, positions, 0);
+            // A void that the saved type does not let cut is no part of the shape.
+            var cutting = combination.Voids.Where(form => !model.VoidCutParameters.TryGetValue(form, out long parameter)
+                || values.TryGetValue(parameter, out double cuts) && cuts != 0).ToList();
             if (combination.Voids.Count == 0
                     ? !SameBox(joined, combination.Members.SelectMany(member => stored[member]))
                     : FamilyCombine.Join([.. combination.Members.Except(combination.Voids).Select(Member)],
-                        [.. combination.Voids.Select(Member)], _ => 0) is not { } cut || !SameCut(cut, joined))
+                        [.. cutting.Select(Member)], _ => 0) is not { } cut
+                        || (cutting.Count != combination.Voids.Count ? !SameFacetCoverage(cut, joined) : !SameCut(cut, joined)))
                 return Mismatch($"element {combination.ElementId}");
         }
         return (matched, null, model);
@@ -169,24 +174,10 @@ internal static class FamilySavedState
     /// <summary>Whether the shape computed for a combination with voids is the one the file stores. Revit may cut the curved faces
     /// of it into facets of its own, so what is compared is the flat faces: the plane of each one the file stores is a plane of the
     /// shape, the two leave the same holes open in it, and they cover one area in it unless a curved face of the file comes to that
-    /// plane; where the file stores no curved face, the two cover one area in all. With <paramref name="materialOf"/> the two must also
-    /// have the same materials: in each plane of a flat face of the file, and in all.</summary>
+    /// plane; where the file stores no curved face, the two cover one area in all. With <paramref name="materialOf"/>,
+    /// the two must also have the same materials: in each plane of a flat face of the file, and in all.</summary>
     internal static bool SameCut(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored, Func<GeoFace, int>? materialOf = null)
     {
-        static double[] Across(List<double[]> ring)
-        {
-            double x = 0, y = 0, z = 0;
-            for (int i = 1; i + 1 < ring.Count; i++)
-            {
-                double[] a = ring[i], b = ring[i + 1], o = ring[0];
-                x += (a[1] - o[1]) * (b[2] - o[2]) - (a[2] - o[2]) * (b[1] - o[1]);
-                y += (a[2] - o[2]) * (b[0] - o[0]) - (a[0] - o[0]) * (b[2] - o[2]);
-                z += (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-            }
-            return [x / 2, y / 2, z / 2];
-        }
-        static double Size(double[] vector) => Math.Sqrt(vector.Sum(value => value * value));
-        static IEnumerable<List<double[]>> Rings(GeoFace face) => new[] { face.OuterVertices! }.Concat(face.InnerVertices ?? []);
         static double Covered(IEnumerable<GeoFace> faces) =>
             faces.Sum(face => Size(Across(face.OuterVertices!)) - (face.InnerVertices ?? []).Sum(hole => Size(Across(hole))));
         // How far an area may be off with each corner off by the tolerance.
@@ -212,14 +203,12 @@ internal static class FamilySavedState
             if (materialOf != null && !theirs.Select(materialOf).ToHashSet().SetEquals(ours.Select(materialOf))) return false;
             // The middle of a hole that its own faces leave open is open in the other too: a cut one of the two has and the other
             // has not shows here, however finely its walls are cut.
-            int axis = Math.Abs(across[0]) >= Math.Max(Math.Abs(across[1]), Math.Abs(across[2])) ? 0
-                : Math.Abs(across[1]) >= Math.Abs(across[2]) ? 1 : 2;
-            List<(double X, double Y)> Flat(List<double[]> ring) => ring.ConvertAll(corner => (corner[(axis + 1) % 3], corner[(axis + 2) % 3]));
+            int axis = Projection(across);
             bool Covers(List<GeoFace> faces, (double X, double Y) at) =>
-                faces.Exists(face => GeTess.InsideEvenOdd(at, [.. Rings(face).Select(Flat)]));
+                faces.Exists(face => GeTess.InsideEvenOdd(at, [.. Rings(face).Select(ring => Flat(ring, axis))]));
             bool OpenInBoth(List<GeoFace> holed, List<GeoFace> other) => holed.SelectMany(face => face.InnerVertices ?? []).All(hole =>
             {
-                var loop = Flat(hole);
+                var loop = Flat(hole, axis);
                 if (GeTess.SignedArea(loop) < 0) loop.Reverse();
                 return FamilyCombine.Inner([loop]) is not { } at || Covers(holed, at) || !Covers(other, at);
             });
@@ -238,6 +227,63 @@ internal static class FamilySavedState
         if (materialOf != null && !stored.Select(materialOf).ToHashSet().SetEquals(built.Select(materialOf))) return false;
         return curved.Count > 0 || Math.Abs(Covered(built) - Covered(stored)) <= Slack(stored);
     }
+
+    // A differently faceted curve is not proof of the same boundary when a void is disabled. Require the same
+    // planar coverage in both directions, but let coplanar facets be split or joined.
+    private static bool SameFacetCoverage(IReadOnlyList<GeoFace> built, IReadOnlyList<GeoFace> stored)
+    {
+        if (built.Concat(stored).Any(face => face.OuterVertices == null || Rings(face).Any(ring =>
+                ring.Count < 3 || ring.Any(point => point.Length != 3 || !point.All(double.IsFinite))))) return false;
+        var faces = built.Select(face => (Face: face, Sign: 1)).Concat(stored.Select(face => (Face: face, Sign: -1)))
+            .Select(face => (face.Face, face.Sign, Across: Across(face.Face.OuterVertices!))).ToList();
+        if (faces.Exists(face => !double.IsFinite(Size(face.Across)))) return false;
+        faces.RemoveAll(face => Size(face.Across) <= Tolerance * Tolerance);
+        while (faces.Count > 0)
+        {
+            // The facet geometry gives its plane, not the normal of the curved surface it approximates.
+            var (face, _, across) = faces[0];
+            var origin = face.OuterVertices![0];
+            double distance = Size(across) * Tolerance;
+            bool InPlane(GeoFace candidate) => Rings(candidate).All(ring => ring.All(point =>
+                Math.Abs((point[0] - origin[0]) * across[0] + (point[1] - origin[1]) * across[1]
+                    + (point[2] - origin[2]) * across[2]) <= distance));
+            if (!InPlane(face)) return false;
+            int axis = Projection(across);
+            int u = (axis + 1) % 3, v = (axis + 2) % 3;
+            List<(double X, double Y)> Project(List<double[]> ring) =>
+                ring.ConvertAll(point => (point[u] - origin[u], point[v] - origin[v]));
+            var outlines = new List<(List<(double X, double Y)> Loop, int Sign)>();
+            faces.RemoveAll(candidate =>
+            {
+                if (!InPlane(candidate.Face)) return false;
+                outlines.Add((Project(candidate.Face.OuterVertices!), candidate.Sign));
+                foreach (var hole in candidate.Face.InnerVertices ?? []) outlines.Add((Project(hole), -candidate.Sign));
+                return true;
+            });
+            if (!PlanarBoundary.Cancels(outlines, Tolerance)) return false;
+        }
+        return true;
+    }
+
+    private static double[] Across(List<double[]> ring)
+    {
+        double x = 0, y = 0, z = 0;
+        for (int i = 1; i + 1 < ring.Count; i++)
+        {
+            double[] a = ring[i], b = ring[i + 1], o = ring[0];
+            x += (a[1] - o[1]) * (b[2] - o[2]) - (a[2] - o[2]) * (b[1] - o[1]);
+            y += (a[2] - o[2]) * (b[0] - o[0]) - (a[0] - o[0]) * (b[2] - o[2]);
+            z += (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+        }
+        return [x / 2, y / 2, z / 2];
+    }
+
+    private static double Size(double[] vector) => Math.Sqrt(vector.Sum(value => value * value));
+    private static IEnumerable<List<double[]>> Rings(GeoFace face) => new[] { face.OuterVertices! }.Concat(face.InnerVertices ?? []);
+    private static int Projection(double[] across) => Math.Abs(across[0]) >= Math.Max(Math.Abs(across[1]), Math.Abs(across[2])) ? 0
+        : Math.Abs(across[1]) >= Math.Abs(across[2]) ? 1 : 2;
+    private static List<(double X, double Y)> Flat(List<double[]> ring, int axis) =>
+        ring.ConvertAll(corner => (corner[(axis + 1) % 3], corner[(axis + 2) % 3]));
 
     /// <summary>The face, built for a comparison, as the other side of it: its normal turned and its loops run the other
     /// way.</summary>

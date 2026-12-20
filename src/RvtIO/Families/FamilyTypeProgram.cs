@@ -41,7 +41,7 @@ internal static class FamilyTypeProgram
             .Concat(forms.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
             .Concat(model.Placements.SelectMany(placement => new[] { placement.VisibilityParameterId, placement.Array?.CountParameterId }))
             .Concat(model.Revolutions.SelectMany(revolution => new[] { revolution.StartAngleParameterId, revolution.EndAngleParameterId }))
-            .OfType<long>().Concat(finishing).Distinct().Order().ToList();
+            .OfType<long>().Concat(model.VoidCutParameters.Values).Concat(finishing).Distinct().Order().ToList();
 
         // The stored face of each face of a form: the material it has without a parameter or the paint no parameter changes, and
         // what gives it one without its own.
@@ -442,6 +442,13 @@ internal static class FamilyTypeProgram
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
+                // The parameter that lets a void cut, by the void; data written before there were any has none.
+                if (written.VoidCutParameters.Count > 0)
+                {
+                    json.WriteStartObject("cuts");
+                    foreach (var (id, parameter) in written.VoidCutParameters.OrderBy(pair => pair.Key)) json.WriteNumber(Id(id), parameter);
+                    json.WriteEndObject();
+                }
                 json.WriteStartArray("placements");
                 foreach (var placement in written.Placements)
                 {

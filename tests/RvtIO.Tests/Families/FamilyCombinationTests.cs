@@ -482,6 +482,24 @@ public class FamilyCombinationTests
         AssertRefused(Leaf(Of(Extrusion)) with { Associations = [new(Extrusion, -1, 300)] }, "unrecognized-reference", "association -1 of element 50");
     }
 
+    // The parameter that lets a void cut ("Cuts Geometry") is carried by the void a combination holds; two parameters on one void, or
+    // the property on a solid or on a void no combination holds, are not read.
+    [Fact]
+    public void TheParameterThatLetsAVoidCutIsCarriedByTheVoid()
+    {
+        const long CutsProperty = -1155218;
+        FamilyRecords With(params FamilyAssociation[] associations) => WithAVoid(TwoCuts()) with { Associations = associations };
+
+        var model = FamilyModelBuilder.Build(With(new FamilyAssociation(SharedVoid, CutsProperty, 300))).Model!;
+
+        Assert.Equal(new Dictionary<int, long> { [SharedVoid] = 300 }, model.VoidCutParameters);
+        // The same parameter given twice is one; a second one is not read.
+        Assert.Single(FamilyModelBuilder.Build(With(new FamilyAssociation(SharedVoid, CutsProperty, 300), new FamilyAssociation(SharedVoid, CutsProperty, 300))).Model!.VoidCutParameters);
+        AssertRefused(With(new FamilyAssociation(SharedVoid, CutsProperty, 300), new FamilyAssociation(SharedVoid, CutsProperty, 301)), "unsupported-construct",
+            $"cuts of void {SharedVoid}");
+        AssertRefused(With(new FamilyAssociation(SecondSolid, CutsProperty, 300)), "unrecognized-reference", $"association {CutsProperty} of element {SecondSolid}");
+    }
+
     // What a splitter refers to beyond its sketch and the combination it cuts is not read.
     [Fact]
     public void AFaceSplitterThatRefersToAnotherFormOfTheModelIsRefused() =>
@@ -726,6 +744,87 @@ public class FamilyCombinationTests
 
     internal const long FinishParameter = 200;
 
+    internal const long CutsParameter = 210;
+
+    // The records of a cut whose void is let cut by a parameter, "Cuts Geometry" (-1155218).
+    internal static FamilyRecords CutWithCutsParameter()
+    {
+        var cut = CutRecords(constrainedVoid: true, savedHidden: false);
+        return cut with
+        {
+            Associations = [.. cut.Associations, new FamilyAssociation(CutVoid, -1155218, CutsParameter)],
+            UsedParameters = new HashSet<long> { WidthParameter, HeightParameter, CutsParameter },
+        };
+    }
+
+    // The painted cut of PaintedCutRecords whose void is let cut by a parameter.
+    internal static FamilyRecords PaintedCutWithCutsParameter(int paint)
+    {
+        var cut = PaintedCutRecords(paint);
+        return cut with
+        {
+            Associations = [.. cut.Associations, new FamilyAssociation(CutVoid, -1155218, CutsParameter)],
+            UsedParameters = new HashSet<long> { WidthParameter, HeightParameter, FinishParameter, CutsParameter },
+        };
+    }
+
+    // The saved type, at the height 2 with the material and the cut setting given, and the types after it; every one shows the cut.
+    internal static RvtFamilyTypes CutTypesWithFinishAndCuts(int savedFinish, int savedCuts, params (double Height, int Finish, int Cuts)[] others)
+    {
+        RvtFamilyType Type(string name, double height, int finish, int cuts) => new(name,
+        [
+            TypeValue((int)WidthParameter, StorageType.Double, 3.0), TypeValue((int)HeightParameter, StorageType.Double, height),
+            TypeValue((int)VisibleParameter, StorageType.Integer, 1), TypeValue((int)FinishParameter, StorageType.ElementId, finish),
+            TypeValue((int)CutsParameter, StorageType.Integer, cuts),
+        ]);
+        var storedAlike = new HashSet<long> { WidthParameter, VisibleParameter };
+        if (others.All(other => other.Height == 2)) storedAlike.Add(HeightParameter);
+        if (others.All(other => other.Finish == savedFinish)) storedAlike.Add(FinishParameter);
+        if (others.All(other => other.Cuts == savedCuts)) storedAlike.Add(CutsParameter);
+        var alikeSaved = new List<IReadOnlySet<long>> { new HashSet<long> { WidthParameter, HeightParameter, VisibleParameter, FinishParameter, CutsParameter } };
+        foreach (var (height, finish, cuts) in others)
+        {
+            var alike = new HashSet<long> { WidthParameter, VisibleParameter };
+            if (height == 2) alike.Add(HeightParameter);
+            if (finish == savedFinish) alike.Add(FinishParameter);
+            if (cuts == savedCuts) alike.Add(CutsParameter);
+            alikeSaved.Add(alike);
+        }
+        return new RvtFamilyTypes(0, [Type("saved", 2, savedFinish, savedCuts),
+            .. others.Select((other, index) => Type("other" + index, other.Height, other.Finish, other.Cuts))])
+        {
+            StoredAlike = storedAlike,
+            AlikeSaved = alikeSaved,
+        };
+    }
+
+    // The saved type, at the height 2 and the cut setting given, and the types after it at the heights and settings given; every
+    // one shows the cut.
+    internal static RvtFamilyTypes CutTypesWithCuts(int savedCuts, params (double Height, int Cuts)[] others)
+    {
+        RvtFamilyType Type(string name, double height, int cuts) => new(name,
+        [
+            TypeValue((int)WidthParameter, StorageType.Double, 3.0), TypeValue((int)HeightParameter, StorageType.Double, height),
+            TypeValue((int)VisibleParameter, StorageType.Integer, 1), TypeValue((int)CutsParameter, StorageType.Integer, cuts),
+        ]);
+        var storedAlike = new HashSet<long> { WidthParameter, VisibleParameter };
+        if (others.All(other => other.Height == 2)) storedAlike.Add(HeightParameter);
+        if (others.All(other => other.Cuts == savedCuts)) storedAlike.Add(CutsParameter);
+        var alikeSaved = new List<IReadOnlySet<long>> { new HashSet<long> { WidthParameter, HeightParameter, VisibleParameter, CutsParameter } };
+        foreach (var (height, cuts) in others)
+        {
+            var alike = new HashSet<long> { WidthParameter, VisibleParameter };
+            if (height == 2) alike.Add(HeightParameter);
+            if (cuts == savedCuts) alike.Add(CutsParameter);
+            alikeSaved.Add(alike);
+        }
+        return new RvtFamilyTypes(0, [Type("saved", 2, savedCuts), .. others.Select((other, index) => Type("other" + index, other.Height, other.Cuts))])
+        {
+            StoredAlike = storedAlike,
+            AlikeSaved = alikeSaved,
+        };
+    }
+
     // The saved type, at the height 2 and the material given, and the types after it at the heights and with the materials given;
     // every one shows the cut.
     internal static RvtFamilyTypes CutTypesWithFinish(int savedFinish, params (double Height, int Finish)[] others)
@@ -831,11 +930,61 @@ public class FamilyCombinationTests
         return records with { UsedParameters = new HashSet<long> { WidthParameter, HeightParameter } };
     }
 
-    internal static FamilyRecords TangentCut()
+    internal static FamilyRecords TangentCut() => RoundCut(-1.48, 0.02,
+        SyntheticFamily.Linear(80, 0, 12, [(2, 0, -1), (71, 1, -1)], [1], [-1], [0.02]));
+
+    internal static FamilyRecords RoundNotchWithCutsParameter(bool withCorner = false)
+    {
+        var cut = RoundCut(-1.5, 0.25, SyntheticFamily.Alignment(80, 0, (2, 0, -1), (71, 1, -1)));
+        if (withCorner)
+        {
+            const int Corner = 62, Sketch = 90;
+            var rectangular = CutRecords(constrainedVoid: true, savedHidden: false);
+            var form = rectangular.Extrusions.Single(extrusion => extrusion.Id == CutVoid);
+            cut = cut with
+            {
+                Extrusions = [.. cut.Extrusions, form with { Id = Corner, SketchId = Sketch,
+                    ProfileCurves = form.ProfileCurves.ToDictionary(pair => pair.Key, pair => new FamilyProfileCurve(pair.Value.LineId + 20, false)) }],
+                Lines = [.. cut.Lines, .. rectangular.Lines.Where(line => line.SketchId == 70)
+                    .Select(line => line with { Id = line.Id + 20, SketchId = Sketch })],
+                Joints = [.. cut.Joints, .. rectangular.Joints.Where(joint => joint.LineId is >= 71 and <= 74)
+                    .Select(joint => joint with { LineId = joint.LineId + 20, OtherLineId = joint.OtherLineId + 20 })],
+                Dimensions = [.. cut.Dimensions,
+                    SyntheticFamily.Alignment(100, 1, (4, 0, -1), (91, 0, -1)), SyntheticFamily.Alignment(101, 0, (3, 0, -1), (92, 0, -1)),
+                    SyntheticFamily.Alignment(102, 1, (6, 0, -1), (93, 0, -1)), SyntheticFamily.Alignment(103, 0, (1, 0, -1), (94, 0, -1)),
+                    SyntheticFamily.Alignment(104, 2, (8, 0, -1), (Corner, 0, -1))],
+                Referrers = [.. cut.Referrers, new(Corner, "ExtrusionElem", "ExtrusionElemExtrusionHelper.ExtrusionHelper.m_sketchId", Sketch)],
+                Combinations = [new(Combination, [Extrusion, CutVoid, Corner], Voids: [CutVoid, Corner])],
+            };
+        }
+        return cut with
+        {
+            Associations = [.. cut.Associations, new FamilyAssociation(CutVoid, -1155218, CutsParameter)],
+            UsedParameters = new HashSet<long> { WidthParameter, HeightParameter, CutsParameter },
+        };
+    }
+
+    internal static FamilyRecords CylinderWithDisabledVoid()
+    {
+        var disc = SyntheticArcs.Disc(parameter: WidthParameter);
+        var cut = CutRecords(constrainedVoid: false, savedHidden: false);
+        return disc with
+        {
+            Extrusions = [.. disc.Extrusions, cut.Extrusions.Single(form => form.Id == CutVoid)],
+            Lines = [.. disc.Lines, .. cut.Lines.Where(line => line.SketchId == 70)],
+            Joints = [.. disc.Joints, .. cut.Joints.Where(joint => joint.LineId is >= 71 and <= 74)],
+            Referrers = [.. disc.Referrers, .. cut.Referrers.Where(referrer => referrer.RecordId == CutVoid)],
+            Combinations = cut.Combinations,
+            Associations = [new(CutVoid, -1155218, CutsParameter)],
+            UsedParameters = new HashSet<long> { WidthParameter, HeightParameter, CutsParameter },
+        };
+    }
+
+    private static FamilyRecords RoundCut(double x, double radius, FamilyDimensionRecord centreX)
     {
         var leaf = SyntheticFamily.Leaf();
         var cut = CutRecords(constrainedVoid: true, savedHidden: false);
-        double[] centre = [-1.48, 0, 0];
+        double[] centre = [x, 0, 0];
         var hole = SyntheticArcs.Disc().Extrusions[0] with
         {
             Id = CutVoid, SketchId = 70,
@@ -845,13 +994,12 @@ public class FamilyCombinationTests
         return cut with
         {
             Extrusions = [.. leaf.Extrusions, hole],
-            Lines = [.. leaf.Lines, SyntheticArcs.Arc(71, 70, centre, 0.02, 0, Math.PI),
-                SyntheticArcs.Arc(72, 70, centre, 0.02, Math.PI, 2 * Math.PI)],
+            Lines = [.. leaf.Lines, SyntheticArcs.Arc(71, 70, centre, radius, 0, Math.PI),
+                SyntheticArcs.Arc(72, 70, centre, radius, Math.PI, 2 * Math.PI)],
             Joints = [.. leaf.Joints, new(71, 1, 72, 0), new(72, 1, 71, 0)],
             ArcEndAngles = [new(70, 71, 0), new(70, 71, 1), new(70, 72, 0), new(70, 72, 1)],
-            RadialDimensions = [new(85, new(71, 0, -1), -1, 0.02, 12, 1, false, 0)],
-            Dimensions = [.. leaf.Dimensions,
-                SyntheticFamily.Linear(80, 0, 12, [(2, 0, -1), (71, 1, -1)], [1], [-1], [0.02]),
+            RadialDimensions = [new(85, new(71, 0, -1), -1, radius, 12, 1, false, 0)],
+            Dimensions = [.. leaf.Dimensions, centreX,
                 SyntheticFamily.Alignment(81, 1, (4, 0, -1), (71, 1, -1)),
                 SyntheticFamily.Alignment(84, 2, (8, 0, -1), (CutVoid, 0, -1))],
         };
@@ -860,10 +1008,11 @@ public class FamilyCombinationTests
     // With <paramref name="savedValues"/> the faces of the solid are stored with the material its parameter or its paint gives each of
     // them at the saved type, and the cut joined from them takes those; the <paramref name="materials"/> are elements of the document.
     internal static RvtDocument CutDocument(FamilyRecords records, RvtFamilyTypes types, bool savedHidden, int? floorPaint = null,
-        IReadOnlyDictionary<long, double>? savedValues = null, IEnumerable<int>? materials = null)
+        IReadOnlyDictionary<long, double>? savedValues = null, IEnumerable<int>? materials = null, bool voidCuts = true)
     {
-        var model = FamilyModelBuilder.Build(records).Model!;
-        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        Assert.True(model != null, refusal?.ToString());
+        var positions = model!.Variables.Select(variable => variable.Stored).ToArray();
         var info = new RevitFileInfo { FamilyOwnerId = 5, IsStandaloneFamily = true };
         var facts = new List<FamilyElementFacts>();
         var materialIn = savedValues == null ? null : ElementMeshes.MaterialIn(savedValues);
@@ -885,7 +1034,7 @@ public class FamilyCombinationTests
             {
                 var solid = model.Extrusions.Single(form => form.ElementId == id);
                 return FamilyExtrusionBuilder.Faces(solid, positions, key => Stored(solid, key), allOut: true);
-            })], [Member(CutVoid)], face => Math.Max(face.RenderStyleId ?? 0, 0))!;
+            })], [.. cut.Voids.Where(id => id != CutVoid || voidCuts).Select(Member)], face => Math.Max(face.RenderStyleId ?? 0, 0))!;
         if (floorPaint is int paint)
         {
             info.Elements.Add(new Element { Id = paint, UniqueId = "paint", CategoryId = -2000700 });

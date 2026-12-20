@@ -191,6 +191,8 @@ internal static class FamilyModelBuilder
         private readonly Dictionary<int, int> _splitters = [];
         // The parameters that give the faces of a combination their material (the association of a face tag, property -1).
         private readonly HashSet<long> _faceMaterials = [];
+        // The parameter that decides whether a void of a combination cuts (property "Cuts Geometry"), by the void.
+        private readonly Dictionary<int, long> _voidCuts = [];
         // Lines of the profiles that run along no axis: their ends are places the joins of the profile fix.
         private HashSet<int> _slanted = [];
         // The lines of those that are reference lines in a sketch no form uses (FindLeaningReferenceLines).
@@ -2682,6 +2684,16 @@ internal static class FamilyModelBuilder
                     _faceMaterials.Add(association.FamilyParameterId);
                     continue;
                 }
+                // A void of a combination cuts in the types that give the parameter a value other than zero, and cuts nothing in the
+                // others. Its parameter is one: two parameters on one void, or a void no combination holds, are not read.
+                if (association.ElementPropertyId == (long)BuiltInParameter.VOID_CUTS_GEOMETRY
+                    && (records.Combinations ?? []).Any(combination => combination.Voids?.Contains(association.ElementId) == true))
+                {
+                    if (!_voidCuts.TryAdd(association.ElementId, association.FamilyParameterId)
+                            && _voidCuts[association.ElementId] != association.FamilyParameterId)
+                        throw Unsupported($"cuts of void {association.ElementId}");
+                    continue;
+                }
                 // The shape of a combination is that of its members: nothing else of it is read, but a material or a visibility
                 // that every solid member takes too, which is the same whichever of the two it is taken from. A void shows
                 // nothing: the faces it cuts are of the solid they cut.
@@ -3270,7 +3282,8 @@ internal static class FamilyModelBuilder
             {
                 Revolutions = [.. revolutions.Where(form => IsDrawn(form.ElementId))],
                 Sweeps = [.. sweeps.Where(form => IsDrawn(form.ElementId))],
-                Combinations = combinations, Placements = placements, FaceMaterialParameters = [.. _faceMaterials.Order()],
+                Combinations = combinations, VoidCutParameters = _voidCuts,
+                Placements = placements, FaceMaterialParameters = [.. _faceMaterials.Order()],
                 UnseenExtrusions = [.. extrusions.Where(form => !IsDrawn(form.ElementId))],
                 UnseenRevolutions = [.. revolutions.Where(form => !IsDrawn(form.ElementId))],
                 UnseenSweeps = [.. sweeps.Where(form => !IsDrawn(form.ElementId))],
