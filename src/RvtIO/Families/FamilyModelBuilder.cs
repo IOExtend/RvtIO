@@ -2902,6 +2902,7 @@ internal static class FamilyModelBuilder
         private void PlaceHostFaces(List<(FamilyDimensionRecord Record, int[] Nodes)> dimensions)
         {
             bool Unplaced(int node) => double.IsNaN(_nodes[Root(node)].Stored);
+            HashSet<int>? chains = null;
             for (bool placed = true; placed;)
             {
                 placed = false;
@@ -2920,6 +2921,9 @@ internal static class FamilyModelBuilder
                     for (int end = 0; end < 2; end++)
                     {
                         if (!Unplaced(nodes[end]) || Unplaced(nodes[1 - end])) continue;
+                        // A segment retained from a chain is not a stored single-segment dimension.
+                        chains ??= records.Dimensions.Where(d => d.References.Count > 2).Select(d => d.Id).ToHashSet();
+                        if (chains.Contains(record.Id)) continue;
                         int axis = AxisOf(record.Axis)!.Value;
                         double way = Math.Sign(record.Axis[axis]) * Math.Abs(record.SegmentValues[0]);
                         double at = _nodes[Root(nodes[1 - end])].Stored + (end == 0 ? -way : way);

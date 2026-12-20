@@ -1089,6 +1089,20 @@ public class FamilyModelBuilderTests
         Assert.Equal((0, 5), (start, end));
     }
 
+    [Fact]
+    public void AChainToAnUndrawnProfilePlaneDoesNotPlaceAHostFace()
+    {
+        var hosted = Hosted(true, 0, 10);
+        var records = (hosted with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Dimensions = [.. hosted.Dimensions.Where(d => d.Id != 24),
+                SyntheticFamily.Linear(24, 2, 8, [(60, 1, -1), (8, 0, -1), (82, 0, -1)], [0, 0], [-1, -1], [2, 1])],
+        }).Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82));
+
+        AssertRefused(records, "unrecognized-reference", "host face measured by 24");
+    }
+
     // The face referred to must be stored there, and be the first or the last along the axis: one inside the host can be
     // a side of an opening, which goes with the family.
     [Theory]
