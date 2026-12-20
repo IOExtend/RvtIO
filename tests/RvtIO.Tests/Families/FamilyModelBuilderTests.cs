@@ -766,12 +766,46 @@ public class FamilyModelBuilderTests
     public void WideElementIdsKeepTheCentrePlaneAsTheOldest()
     {
         var leaf = Unanchored();
-        var ids = new Parsing.ElementIdMap([]);
         // Allocate descending keys for the sketch lines, then the three planes in source order.
-        var keys = new[] { 41, 42, 43, 44, 1, 2, 3 }.ToDictionary(id => id, id => ids.Key((long)int.MaxValue + id));
+        var wide = RemapToWideElementIds(leaf, 41, 42, 43, 44, 1, 2, 3);
+
+        Assert.Equal(Shape(leaf, 4).Corners, Shape(wide, 4).Corners);
+    }
+
+    [Theory]
+    [InlineData(39)]
+    [InlineData(Connector)]
+    public void WideElementIdsKeepSketchLineConnectorCreationOrder(int connectorId)
+    {
+        const int measuredLine = 42;
+        var leaf = OnLine(SyntheticFamily.Alignment(37, 0, (measuredLine, 0, -1), (connectorId, 1, -1)));
+        leaf = leaf with
+        {
+            Connectors = new Dictionary<int, FamilyConnectorRecord> { [connectorId] = leaf.Connectors![Connector] },
+        };
+        var wide = RemapToWideElementIds(leaf, Math.Min(connectorId, measuredLine), Math.Max(connectorId, measuredLine));
+        if (connectorId < measuredLine)
+        {
+            Assert.Equal("unrecognized-reference", FamilyModelBuilder.Build(leaf).Refusal?.Code);
+            Assert.Equal("unrecognized-reference", FamilyModelBuilder.Build(wide).Refusal?.Code);
+        }
+        else
+        {
+            var (corners, start, end) = Shape(wide, 4, 3);
+            Assert.Equal(Shape(leaf, 4, 3).Corners, corners);
+            Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+            Assert.Equal(0, start, 1e-12);
+            Assert.Equal(3, end, 1e-12);
+        }
+    }
+
+    private static FamilyRecords RemapToWideElementIds(FamilyRecords leaf, params int[] elementIds)
+    {
+        var ids = new Parsing.ElementIdMap([]);
+        var keys = elementIds.ToDictionary(id => id, id => ids.Key((long)int.MaxValue + id));
         int Key(int id) => keys.GetValueOrDefault(id, id);
         var form = Assert.Single(leaf.Extrusions);
-        var wide = leaf with
+        return leaf with
         {
             SourceIds = keys.Values.ToDictionary(key => key, ids.SourceId),
             Planes = [.. leaf.Planes.Select(p => p with { ElementId = Key(p.ElementId) })],
@@ -784,9 +818,8 @@ public class FamilyModelBuilderTests
             Extrusions = [form with { ProfileCurves = form.ProfileCurves.ToDictionary(p => p.Key,
                 p => p.Value with { LineId = Key(p.Value.LineId) }) }],
             Referrers = [.. leaf.Referrers.Select(r => r with { RecordId = Key(r.RecordId), TargetId = Key(r.TargetId) })],
+            Connectors = leaf.Connectors?.ToDictionary(pair => Key(pair.Key), pair => pair.Value with { Host = Key(pair.Value.Host) }),
         };
-
-        Assert.Equal(Shape(leaf, 4).Corners, Shape(wide, 4).Corners);
     }
 
     // The oldest element is a line of a sketch that holds no form (a model line), aligned with the right side: it holds the
@@ -1089,6 +1122,21 @@ public class FamilyModelBuilderTests
         Assert.Equal((0, 5), (start, end));
     }
 
+    [Fact]
+    public void AChainToAnUndrawnProfilePlaneDoesNotPlaceAHostFace()
+    {
+        var hosted = Hosted(true, 0, 10);
+        var records = (hosted with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Dimensions = [.. hosted.Dimensions.Where(d => d.Id != 24),
+                SyntheticFamily.Linear(24, 2, 8, [(60, 1, -1), (8, 0, -1), (82, 0, -1)], [0, 0], [-1, -1], [2, 1])
+                    with { DrivenSegments = new HashSet<int> { 1 } }],
+        }).Add(new FamilyReferrer(80, "SweepElem", "ProfileData.m_thirdRefPlaneId", 82));
+
+        AssertRefused(records, "unrecognized-reference", "host face measured by 24");
+    }
+
     // The face referred to must be stored there, and be the first or the last along the axis: one inside the host can be
     // a side of an opening, which goes with the family.
     [Theory]
@@ -1332,6 +1380,26 @@ public class FamilyModelBuilderTests
         Assert.Equal(0, start, 1e-12);
         Assert.Equal(3, end, 1e-12);
     }
+
+    // A connector that stands on a straight line slides along that line only: line 41 runs along x.
+    private static FamilyRecords OnLine(params FamilyDimensionRecord[] dimensions) => WithConnector(
+        new FamilyConnectorRecord(41, new Dictionary<int, double[]> { [1] = [1, 0, 0], [2] = [0, -1, 0] }, false), dimensions);
+
+    [Fact]
+    public void ADimensionThatOnlyPlacesAConnectorAlongTheLineItStandsOnChangesNothing()
+    {
+        var (corners, start, end) = Shape(OnLine(SyntheticFamily.Alignment(37, 0, (3, 0, -1), (Connector, 1, -1))), 4, 3);
+
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(0, start, 1e-12);
+        Assert.Equal(3, end, 1e-12);
+    }
+
+    // Across its line it does not move, so a dimension across it holds what it stands on.
+    [Fact]
+    public void ADimensionThatPlacesAConnectorAcrossTheLineItStandsOnIsUnrecognized() =>
+        AssertRefused(OnLine(SyntheticFamily.Alignment(37, 1, (5, 0, -1), (Connector, 2, -1))), "unrecognized-reference",
+            $"element {Connector}");
 
     private static FamilyRecords OnHost(FamilyRecords records) => records with
     {

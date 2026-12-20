@@ -288,6 +288,12 @@ internal static class FamilyModelBuilder
             var read = records.Dimensions
                 .Where(dimension => !dimension.References.Any(reference => _apartLines.Contains(reference.ElementId))
                     && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension)).ToList();
+            if (records.UndrawnForms is { Count: > 0 })
+            {
+                var unreadPlanes = UndrawnProfilePlanes();
+                if (unreadPlanes.Count > 0)
+                    read = read.SelectMany(dimension => LeaveOutDrivenProfileDistances(dimension, unreadPlanes)).ToList();
+            }
             FindLeaningReferenceLines(read);
             var dimensions = read.Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
             Join();
@@ -1226,6 +1232,47 @@ internal static class FamilyModelBuilder
                 && parts.Sum(part => HeldEnds(part).Count(held => !held)) <= 1;
         }
 
+        // Unmapped source IDs share a key, which cannot identify a plane.
+        private HashSet<int> UndrawnProfilePlanes() => records.Referrers
+            .Where(referrer => referrer is { ClassName: "SweepElem", TargetId: not int.MinValue }
+                && referrer.Field is "ProfileData.m_profileRefPlaneId" or "ProfileData.m_thirdRefPlaneId" or "ProfileData.m_fourthRefPlaneId"
+                && !_sweeps.ContainsKey(referrer.RecordId) && !IsDrawn(referrer.RecordId)
+                && !_planes.ContainsKey(referrer.TargetId) && !_profilePlanes.ContainsKey(referrer.TargetId))
+            .Select(referrer => referrer.TargetId).ToHashSet();
+
+        private static IEnumerable<FamilyDimensionRecord> LeaveOutDrivenProfileDistances(FamilyDimensionRecord dimension, HashSet<int> unreadPlanes)
+        {
+            bool TouchesUnreadPlane(int segment) => unreadPlanes.Contains(dimension.References[segment].ElementId)
+                || unreadPlanes.Contains(dimension.References[segment + 1].ElementId);
+            int segments = dimension.SegmentFlags.Count;
+            // An unread plane can follow a drawn path. Keep the original dimension (and its refusal) unless every
+            // segment touching an unread plane is computed from other constraints by the dimension manager.
+            if (!dimension.OnlyShows || dimension.References.Count != segments + 1 || dimension.ParameterIds.Count != segments
+                || dimension.SegmentValues.Count != segments || dimension.DrivenSegments.Count == 0
+                || !dimension.References.Any(reference => unreadPlanes.Contains(reference.ElementId))
+                || Enumerable.Range(0, segments).Any(i => TouchesUnreadPlane(i) && !dimension.DrivenSegments.Contains(i)))
+            {
+                yield return dimension;
+                yield break;
+            }
+
+            // Other segments can still place geometry through weak equations.
+            for (int i = 0; i < segments; i++)
+            {
+                if (TouchesUnreadPlane(i)) continue;
+                yield return dimension with
+                {
+                    References = [dimension.References[i], dimension.References[i + 1]],
+                    SegmentFlags = [dimension.SegmentFlags[i]],
+                    SegmentValues = [dimension.SegmentValues[i]],
+                    ParameterIds = [dimension.ParameterIds[i]],
+                    DrivenSegments = dimension.DrivenSegments.Contains(i) ? new HashSet<int> { 0 } : new HashSet<int>(),
+                    RefPoints = dimension.RefPoints is { } points && points.Count == dimension.References.Count
+                        ? [points[i], points[i + 1]] : null,
+                };
+            }
+        }
+
         /// <summary>Whether the dimension measures a control icon (the arrow that flips an element), which has no place the
         /// family keeps. One that is unlocked and unlabelled only shows a distance and holds nothing; any other would hold
         /// something to a place this does not know.</summary>
@@ -1257,14 +1304,15 @@ internal static class FamilyModelBuilder
 
         /// <summary>Whether <paramref name="place"/> names a place the loose <paramref name="element"/> stands at along the axis: a
         /// plane the file stores, square to the axis, as <see cref="Resolve"/> takes it; or a whole straight line across the axis,
-        /// younger than the element. A line is younger than the plane it is drawn on, and so is what is younger than the line, so
+        /// older than the element. A line is younger than the plane it is drawn on, and so is what is younger than the line, so
         /// that cannot hold the place of the line, along the normal of its sketch either, where the model does not follow the
         /// line. An element older than the line might. shortcut: a line moved to a newer work plane is older than that plane,
         /// which the records do not show; read the plane of the sketch of a model line if that case turns up.</summary>
         private bool IsPlace(FamilyReference place, int element, int axis) =>
             _planes.TryGetValue(place.ElementId, out var plane) ? AxisOf(plane.Normal) == axis
             : _lines.TryGetValue(place.ElementId, out var line) && place is { GeometryTag: 0, SubTag: -1 }
-                && Direction(line) is int along && along != axis && element > line.Id;
+                && Direction(line) is int along && along != axis
+                && records.SourceIds.GetValueOrDefault(element, (long)element) > records.SourceIds.GetValueOrDefault(line.Id, (long)line.Id);
 
         private bool IsLoose(int element) =>
             records.HiddenTexts?.ContainsKey(element) == true || records.Connectors?.ContainsKey(element) == true;
@@ -1276,9 +1324,13 @@ internal static class FamilyModelBuilder
             if (records.HiddenTexts?.GetValueOrDefault(reference.ElementId) is { } text)
                 return !text.Pinned && Math.Abs(text.Normal[axis]) <= Tolerance;
             var connector = records.Connectors![reference.ElementId];
-            return !connector.Pinned && reference.SubTag == -1 && connector.CentrePlanes.TryGetValue(reference.GeometryTag, out var normal)
-                && Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance
-                && _planes.TryGetValue(connector.Host, out var host) && host.Normal.Length == 3 && Math.Abs(host.Normal[axis]) <= Tolerance;
+            if (connector.Pinned || reference.SubTag != -1 || !connector.CentrePlanes.TryGetValue(reference.GeometryTag, out var normal)
+                || !(Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance))
+                return false;
+            // One on a straight line slides along that line only. Its own plane that faces the axis holds the axis of the connector
+            // (the normal of the plane it stands on), so it stands on a plane through the line, not on one square to it.
+            if (_lines.TryGetValue(connector.Host, out var line)) return Direction(line) == axis; // null for a curve
+            return _planes.TryGetValue(connector.Host, out var host) && host.Normal.Length == 3 && Math.Abs(host.Normal[axis]) <= Tolerance;
         }
 
         private int[] Measured(FamilyDimensionRecord dimension)
@@ -2866,6 +2918,7 @@ internal static class FamilyModelBuilder
         private void PlaceHostFaces(List<(FamilyDimensionRecord Record, int[] Nodes)> dimensions)
         {
             bool Unplaced(int node) => double.IsNaN(_nodes[Root(node)].Stored);
+            HashSet<int>? chains = null;
             for (bool placed = true; placed;)
             {
                 placed = false;
@@ -2884,6 +2937,9 @@ internal static class FamilyModelBuilder
                     for (int end = 0; end < 2; end++)
                     {
                         if (!Unplaced(nodes[end]) || Unplaced(nodes[1 - end])) continue;
+                        // A segment retained from a chain is not a stored single-segment dimension.
+                        chains ??= records.Dimensions.Where(d => d.References.Count > 2).Select(d => d.Id).ToHashSet();
+                        if (chains.Contains(record.Id)) continue;
                         int axis = AxisOf(record.Axis)!.Value;
                         double way = Math.Sign(record.Axis[axis]) * Math.Abs(record.SegmentValues[0]);
                         double at = _nodes[Root(nodes[1 - end])].Stored + (end == 0 ? -way : way);

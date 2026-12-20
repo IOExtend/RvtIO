@@ -679,10 +679,11 @@ internal static class FamilyRelationReader
             return texts;
         }
 
-        /// <summary>The connectors on reference planes that a dimension names (<see cref="FamilyRecords.Connectors"/>). One bound
-        /// to a loop of edges, or standing on anything else, is left out: where it is follows what it stands on, so what places
-        /// it holds that, and the dimension is refused where it is measured. So is one whose own planes are not two planes of
-        /// different tags; a dimension to it that is left out for other reasons then refuses nothing.</summary>
+        /// <summary>The connectors on reference planes or on lines of a sketch that a dimension names
+        /// (<see cref="FamilyRecords.Connectors"/>). One bound to a loop of edges, or standing on anything else, is left out:
+        /// where it is follows what it stands on, so what places it holds that, and the dimension is refused where it is measured.
+        /// So is one whose own planes are not two planes of different tags; a dimension to it that is left out for other reasons
+        /// then refuses nothing.</summary>
         private Dictionary<int, FamilyConnectorRecord> Connectors(IReadOnlyList<FamilyDimensionRecord> dimensions)
         {
             var named = dimensions.SelectMany(dimension => dimension.References).Select(reference => reference.ElementId).ToHashSet();
@@ -694,7 +695,7 @@ internal static class FamilyRelationReader
                 {
                     if (Of("EdgeLoopRef").Length > 0 || Of("GeomOnPlaneRef") is not [var on]
                         || !_own.TryGetValue(Referenced(record.Integer("GeomRef.m_elemId", on)), out var host)
-                        || host.ClassName != "RefPlane") continue;
+                        || host.ClassName is not ("RefPlane" or "CurveElem")) continue;
                     // Its own planes through its centre, as its faces of tags 1 and 2 hold them.
                     var planes = new Dictionary<int, double[]>();
                     foreach (int face in Of("Face"))
