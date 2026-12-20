@@ -58,7 +58,9 @@ internal static class FamilyCapEdge
     /// <summary>The ids for the <paramref name="count"/> copies of a path: each is unused by the lines of <paramref name="lineIds"/>,
     /// by the halves of the circles of those lines (<see cref="FamilySketchLine.HalfId"/>), made now or when the profile of the sweep
     /// is read, and by the copies already made (<paramref name="copyIds"/>). The first copy takes <paramref name="count"/> below
-    /// every one of them, where they leave room, or the next unused id below that. Null when the ids run out.</summary>
+    /// every one of them, where they leave room, or the next unused id below that; where they leave none, the copies take the
+    /// unused ids above them, the lowest first. No copy takes <see cref="int.MinValue"/>, which is what a reference to an id no
+    /// element has is read as (a witness that names nothing must not name a copy). Null when the ids run out.</summary>
     internal static int? CopyIdBelow(IEnumerable<int> lineIds, IEnumerable<int> copyIds, int count)
     {
         var used = new HashSet<int>(copyIds);
@@ -68,19 +70,24 @@ internal static class FamilyCapEdge
             used.Add(FamilySketchLine.HalfId(id, 0));
             used.Add(FamilySketchLine.HalfId(id, 1));
         }
+        const long Floor = (long)int.MinValue + 1;
         long start = used.Count == 0 ? -1 : Math.Min(-1L, (long)used.Min() - 1);
-        if (start < int.MinValue) start = -1;
-        long candidate = start;
-        long first = 0;
-        for (int made = 0; made < count; made++)
+        if (count == 0) return (int)Math.Max(start, Floor);
+        // Down from the start to the floor, then up from the start (or the floor, where there is no room below the ids in use) to -1.
+        IEnumerable<long> Candidates()
         {
-            while (candidate >= int.MinValue && used.Contains((int)candidate)) candidate--;
-            if (candidate < int.MinValue) return null;
-            if (made == 0) first = candidate;
-            used.Add((int)candidate);
-            candidate--;
+            for (long id = start; id >= Floor; id--) yield return id;
+            for (long id = Math.Max(start + 1, Floor); id <= -1; id++) yield return id;
         }
-        return count == 0 ? (int)Math.Max(int.MinValue, start) : (int)first;
+        int made = 0;
+        long first = 0;
+        foreach (long candidate in Candidates())
+        {
+            if (used.Contains((int)candidate)) continue;
+            if (made++ == 0) first = candidate;
+            if (made == count) return (int)first;
+        }
+        return null;
     }
 
     /// <summary>The cap the copies of a path are the edges of (the end cap or the start cap of one extrusion), each copy of a

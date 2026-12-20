@@ -245,6 +245,40 @@ internal static class FamilyModelBuilder
 
         private bool IsDrawn(int form) => records.UndrawnForms?.Contains(form) != true;
 
+        /// <summary>A copy of an edge of a cap has the id of no element (see <see cref="FamilyEdgeCopy"/>), so nothing the file keeps
+        /// names one: a reference to an id that names nothing is read as a number no element has, and it must not resolve to the
+        /// copy that happens to have it.</summary>
+        private void CheckNoReferenceToCopy()
+        {
+            if (records.EdgeCopies.Count == 0) return;
+            foreach (var (source, reference) in FileReferences())
+                if (records.EdgeCopies.ContainsKey(reference.ElementId))
+                    throw Unrecognized($"reference of {Text(source)} to element {reference.ElementId}");
+        }
+
+        /// <summary>The references the records keep that the file wrote, with the element that holds each.</summary>
+        private IEnumerable<(int Source, FamilyReference Reference)> FileReferences()
+        {
+            foreach (var dimension in records.Dimensions)
+                foreach (var reference in dimension.References) yield return (dimension.Id, reference);
+            foreach (var radial in records.RadialDimensions ?? []) yield return (radial.Id, radial.Arc);
+            foreach (var alignment in records.ArcAlignments)
+            {
+                yield return (alignment.Id, alignment.First);
+                yield return (alignment.Id, alignment.Second);
+            }
+            foreach (var angle in records.AngularDimensions ?? [])
+                foreach (var reference in angle.References) yield return (angle.Id, reference);
+            foreach (var extrusion in records.Extrusions)
+                if (extrusion.PlaneHost is { } host) yield return (extrusion.Id, host);
+            foreach (var revolution in records.Revolutions ?? [])
+                if (revolution.PlaneHost is { } host) yield return (revolution.Id, host);
+            foreach (var sweep in records.Sweeps ?? [])
+                if (sweep.PathHost is { } host) yield return (sweep.Id, host);
+            foreach (var instance in records.Instances ?? [])
+                if (instance.Host is { } host) yield return (instance.Id, host);
+        }
+
         // Whether the dimension is an angle that is read, and every segment of it is as asked.
         private bool EverySegment(int id, Func<FamilyAngularDimension, bool> asked) => _angles[id].Any() && _angles[id].All(asked);
 
@@ -252,6 +286,7 @@ internal static class FamilyModelBuilder
         {
             if (records.UnsupportedContent.Count > 0)
                 throw Unsupported(string.Join(", ", records.UnsupportedContent.Distinct()));
+            CheckNoReferenceToCopy();
             foreach (var instance in _instances.Values.Where(instance => instance.Shown)) CheckInstance(instance);
             CheckArrays();
             foreach (var splitter in records.Referrers.Where(r => r is { ClassName: "FaceSplitter", Field: "FaceSplitter.m_sketchId" }))

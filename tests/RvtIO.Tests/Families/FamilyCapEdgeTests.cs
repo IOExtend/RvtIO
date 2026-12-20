@@ -134,6 +134,58 @@ public class FamilyCapEdgeTests
         Assert.NotNull(FamilyCapEdge.CopyIdBelow([int.MaxValue / 2 - 10], [], 1));
     }
 
+    // A reference to an id that no element has is read as int.MinValue: no copy takes it, whatever keys the other lines have, or
+    // that reference would name the copy. The keys here have halves that reach down to the ids next to it.
+    [Theory]
+    [InlineData(1073741822)]
+    [InlineData(1073741821)]
+    [InlineData(1073741820)]
+    [InlineData(int.MaxValue)]
+    [InlineData(int.MinValue + 1)]
+    public void ACopyNeverTakesTheIdAReferenceToNothingIsReadAs(int wide)
+    {
+        int[] lines = [61, 62, 63, 161, wide];
+        // As the reader makes them: one at a time, each clear of the lines and of the copies before it.
+        var made = new List<int>();
+        for (int i = 0; i < 3; i++) made.Add(FamilyCapEdge.CopyIdBelow(lines, made, 1)!.Value);
+
+        var taken = lines.SelectMany(line => new[] { line, FamilySketchLine.HalfId(line, 0), FamilySketchLine.HalfId(line, 1) }).ToList();
+        Assert.DoesNotContain(int.MinValue, made);
+        Assert.Equal(3, made.Distinct().Count());
+        Assert.All(made, id => Assert.True(id < 0));
+        Assert.All(made, id => Assert.DoesNotContain(id, taken));
+    }
+
+    [Fact]
+    public void ACopyDoesNotTakeTheIdOfAWitnessThatNamesNothingOrThatNamesACopy()
+    {
+        var plain = SyntheticCapPath.Records(true, false, 0.5);
+        // An unrelated straight line whose key and its halves leave one id above int.MinValue and no more below: of three copies
+        // the second would take int.MinValue.
+        var wide = new FamilySketchLine(1073741822, 62, true, [3, 0, 0], [4, 0, 0]);
+        var made = new List<int>();
+        int[] others = [.. plain.Lines.Where(line => !plain.EdgeCopies.ContainsKey(line.Id)).Select(line => line.Id), wide.Id];
+        for (int i = 0; i < 3; i++) made.Add(FamilyCapEdge.CopyIdBelow(others, made, 1)!.Value);
+        var records = SyntheticCapPath.Records(true, false, 0.5, made);
+        records = records with { Lines = [.. records.Lines, wide] };
+        Assert.Equal(made.Order(), records.EdgeCopies.Keys.Order());
+        Assert.NotNull(Built(records));
+
+        // A locked alignment of the top of the profile to what the reader gives an id no element has: it names nothing, and not the
+        // copy of the top edge (the second) either.
+        AssertRefused(records with { Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(134, 2, (int.MinValue, 0, -1), (162, 0, -1))] },
+            "unrecognized-reference", $"reference of 134 to element {int.MinValue}");
+        // Nor does a witness name a copy by its id, whichever id that is: a copy has the id of no element.
+        foreach (int copy in made)
+            AssertRefused(records with { Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(134, 2, (copy, 0, -1), (162, 0, -1))] },
+                "unrecognized-reference", $"reference of 134 to element {copy}");
+        // The plain copies -1 to -3, which an id the file has stored for nothing may be.
+        var small = SyntheticCapPath.Records(true, false, 0.5);
+        foreach (int copy in small.EdgeCopies.Keys)
+            AssertRefused(small with { Dimensions = [.. small.Dimensions, SyntheticFamily.Alignment(134, 2, (copy, 0, -1), (162, 0, -1))] },
+                "unrecognized-reference", $"reference of 134 to element {copy}");
+    }
+
     [Fact]
     public void APathOnEdgesOfSeveralCapsIsRefused()
     {
@@ -403,8 +455,9 @@ internal static class SyntheticCapPath
     /// <summary>The sweep of Pi with its path picked from the edges of the first three lines of the profile on the end cap
     /// (<paramref name="endCap"/>) or the start cap. The offset of that cap is the parameter <see cref="Distance"/>, which has
     /// <paramref name="value"/> in the type the family is saved at. The other cap is at 0.5 from the plane or at it: by default the
-    /// start is at the plane and the end 0.5 from it; with <paramref name="startBeyondEnd"/> the start is 0.5 from it and the end at it.</summary>
-    public static FamilyRecords Records(bool endCap, bool startBeyondEnd, double value)
+    /// start is at the plane and the end 0.5 from it; with <paramref name="startBeyondEnd"/> the start is 0.5 from it and the end at it.
+    /// The three copies have the ids -1, -2 and -3, or <paramref name="copyIds"/>.</summary>
+    public static FamilyRecords Records(bool endCap, bool startBeyondEnd, double value, IReadOnlyList<int>? copyIds = null)
     {
         double start = startBeyondEnd ? 0.5 : 0, end = startBeyondEnd ? 0 : 0.5;
         if (endCap) end = value;
@@ -420,7 +473,7 @@ internal static class SyntheticCapPath
         var lines = new List<FamilySketchLine>();
         for (int i = 0; i < 3; i++)
         {
-            var (line, copy) = FamilyCapEdge.Pick(extrusion, 20 + i, Profile, -1 - i, Record, FirstMember + i,
+            var (line, copy) = FamilyCapEdge.Pick(extrusion, 20 + i, Profile, copyIds?[i] ?? -1 - i, Record, FirstMember + i,
                 [Starts[i][0], cap, Starts[i][2]], [Ends[i][0], cap, Ends[i][2]], out string? why)!.Value;
             Assert.Null(why);
             lines.Add(line);
