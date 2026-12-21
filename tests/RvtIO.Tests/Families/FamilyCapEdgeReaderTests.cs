@@ -68,6 +68,11 @@ public class FamilyCapEdgeReaderTests
             {
                 Assert.Empty(records.EdgeCopies);
                 Assert.Equal(Local(pathLineSource), sweep.Path[0].LineId);
+                // The member of the path names the line, which an anchor of an undrawn sweep is checked by.
+                Assert.Contains(records.Referrers, r => r.Field == "Path3dMembership.GroupMembership.m_groupId"
+                    && r.RecordId == Local(MemberId) && r.TargetId == Local(PathId));
+                Assert.Contains(records.Referrers, r => r.Field == "EdgeRefCurveData.GeomRef.m_elemId"
+                    && r.RecordId == Local(MemberId) && r.TargetId == Local(pathLineSource));
             }
         }
         finally

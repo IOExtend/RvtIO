@@ -1287,6 +1287,56 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unverified-anchor", $"{line}"), (refusal?.Code, refusal?.Detail));
     }
 
+    // The line of the model line family is one of the sketch of a sweep no type draws (80, which is not read): Revit was not
+    // seen to hold a group by such a line, so a type that moves the group is refused. The sketch names the sweep as its user,
+    // or names the path 61 of the sweep, which names the sweep.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALineOfTheSketchOfAFormNoTypeDrawsDoesNotHoldItsGroup(bool throughPath)
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Referrers =
+            [
+                .. records.Referrers,
+                .. throughPath
+                    ? [new(60, "VarSketch", "SketchBase.m_userId", 61), new FamilyReferrer(61, "Path3d", "SketchBase.m_userId", 80)]
+                    : new[] { new FamilyReferrer(60, "VarSketch", "SketchBase.m_userId", 80) },
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The path of the sweep was picked from the line: its member 62 names the line, and no sketch names the sweep.
+    [Fact]
+    public void ALinePickedForThePathOfASweepNoTypeDrawsDoesNotHoldItsGroup()
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Referrers =
+            [
+                .. records.Referrers,
+                new(61, "Path3d", "SketchBase.m_userId", 80),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -5),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
+    }
+
     [Fact]
     public void APinnedPlaneAnchorsAGroupWithOlderElements()
     {

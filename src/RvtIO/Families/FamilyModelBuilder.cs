@@ -615,6 +615,28 @@ internal static class FamilyModelBuilder
             .Concat(_revolutions.Values.Select(r => r.SketchId))
             .Concat(_sweeps.Values.SelectMany(s => new[] { s.PathSketchId, s.ProfileSketchId })).Where(id => id > 0).ToHashSet();
 
+        // The sketches of the forms no type draws, whose records are not read (FamilyRelationReader.FormsToRead) or are left out
+        // (FamilyEmptyContent.Prune): a sketch names the form it is of, or a sketch that does, as its user.
+        private HashSet<int> UndrawnFormSketches()
+        {
+            var sketches = new HashSet<int>();
+            if (records.UndrawnForms is not { Count: > 0 } forms) return sketches;
+            var users = records.Referrers.Where(r => r.Field == "SketchBase.m_userId").ToList();
+            for (bool changed = true; changed;)
+            {
+                changed = false;
+                foreach (var user in users)
+                    if (forms.Contains(user.TargetId) || sketches.Contains(user.TargetId)) changed |= sketches.Add(user.RecordId);
+            }
+            // A 3D path holds no lines: each of its members names the line it was picked from, whose sketch names no form.
+            var members = records.Referrers.Where(r => r.Field == "Path3dMembership.GroupMembership.m_groupId" && sketches.Contains(r.TargetId))
+                .Select(r => r.RecordId).ToHashSet();
+            foreach (var pick in records.Referrers)
+                if (pick.Field == "EdgeRefCurveData.GeomRef.m_elemId" && members.Contains(pick.RecordId) && !members.Contains(pick.TargetId)
+                    && _lines.TryGetValue(pick.TargetId, out var picked)) sketches.Add(picked.SketchId);
+            return sketches;
+        }
+
         // Whether the curve after starts where the curve before stops, as a join of their sketch says.
         private bool Joined(FamilyProfileCurve before, FamilyProfileCurve after)
         {
@@ -3106,6 +3128,11 @@ internal static class FamilyModelBuilder
             // The sketches with a side whose slope a label gives (RelateSlopes): a right angle there would turn another side with
             // the label, which the model does not follow.
             var turning = _turningSlopes.Select(id => _lines[id].SketchId).ToHashSet();
+            // A right angle of a revolution may be of two slanted sides (it names none), which the model does not keep. A side
+            // square to a slanted one is slanted too, so beside a single slanted side it is of sides along the axes.
+            var slantedTurns = _revolutions.Values.SelectMany(Curves).Where(line => _slanted.Contains(line.Id))
+                .GroupBy(line => line.SketchId).Where(sides => sides.Select(line => line.Id).Distinct().Count() > 1)
+                .Select(sides => sides.Key).ToHashSet();
             foreach (var group in records.Constraints.Where(c => sketches.Contains(c.SketchId))
                 .GroupBy(c => (c.SketchId, c.ClassName)))
             {
@@ -3122,6 +3149,7 @@ internal static class FamilyModelBuilder
                     || name == "VarSketchAngleConstrObj" && group.Count() == records.EllipseAngles.Count(held => held.SketchId == sketch
                         && _ellipses.Contains(held.LineId))
                     || name == "VarSketchLSegPerpToLSegConstrObj" && !slanted.Contains(sketch) && !turning.Contains(sketch)
+                        && !slantedTurns.Contains(sketch)
                     || name == "VarSketchHorVerConstrObj" && (!slanted.Contains(sketch)
                         || group.All(c => c.CurveId is int id && _lines.TryGetValue(id, out var held) && Direction(held) != null))
                     // Each holds the end of an arc of a path tangent to a line, which CheckPathArc has looked at. A constraint names
@@ -3585,8 +3613,9 @@ internal static class FamilyModelBuilder
             // straight line of a sketch of its own that holds no form (the Revit API called the one compared a model line; the file
             // does not tell it from a reference line, and none was compared), in every type of the families it was compared with,
             // and moved the rest of the group. Any other oldest element, a face splitter's line among them, is not established to
-            // hold it.
+            // hold it. A sketch of a form no type draws holds a form all the same: none of its lines was compared.
             var profiles = FormSketches();
+            profiles.UnionWith(UndrawnFormSketches());
             bool Verified(int oldest) => _planes.ContainsKey(oldest)
                 || _lines.TryGetValue(oldest, out var line) && line.IsStraight && line.SketchId > 0 && !profiles.Contains(line.SketchId)
                     && !_splitters.ContainsValue(line.Id);
