@@ -2039,14 +2039,11 @@
     return inside;
   };
 
-  // The triangles of the loops of one face: the first loop is the outline, the others its holes.
+  // The triangles of the loops of one face: the first loop is the outline, the others its holes. No containment is asked: a
+  // hole may run along the outline, and there the answer would be rounding noise.
   const triangulateFace = (points, loops) => {
-    const polygons = loops.map((loop) => loop.map((index) => points[index]));
-    // The outline holds the holes most of whose points lie in it.
-    const holes = polygons.map((_, h) => h).slice(1)
-      .filter((h) => polygons[h].filter((point) => insideEvenOdd(point, polygons[0])).length * 2 > polygons[h].length);
     const triangles = [];
-    for (const piece of convexPieces(points, [loops[0], ...holes.map((h) => loops[h])])) {
+    for (const piece of convexPieces(points, loops)) {
       for (let j = 1; j < piece.length - 1; j++) triangles.push(piece[0], piece[j], piece[j + 1]);
     }
     return triangles;

@@ -329,6 +329,39 @@ public class ElementMeshesTests
         AssertWindingFollowsNormals(meshes);
     }
 
+    /// <summary>A hole may run along the outline: whether its points on that edge count as inside is rounding noise, so the face
+    /// says which rings are holes. Each edge of the outline, either turn and side of the rings, and every start point.</summary>
+    [Theory]
+    [InlineData(4, 0, 6, 2)]
+    [InlineData(8, 4, 10, 6)]
+    [InlineData(4, 8, 6, 10)]
+    [InlineData(0, 4, 2, 6)]
+    [InlineData(4, 1, 6, 3)]
+    public void HoleAlongTheOutline_StaysOpen(double left, double bottom, double right, double top)
+    {
+        double[][] outline = [[0, 0, 5], [10, 0, 5], [10, 10, 5], [0, 10, 5]];
+        double[][] hole = [[left, bottom, 5], [left, top, 5], [right, top, 5], [right, bottom, 5]];
+        for (int variant = 0; variant < 128; variant++)
+        {
+            double[][] outer = [.. outline.Skip(variant & 3), .. outline.Take(variant & 3)];
+            double[][] inner = [.. hole.Skip(variant >> 2 & 3), .. hole.Take(variant >> 2 & 3)];
+            if ((variant & 16) != 0) Array.Reverse(outer);
+            if ((variant & 32) != 0) Array.Reverse(inner);
+            var face = Face(outer, [0, 0, (variant & 64) != 0 ? -1 : 1]);
+            face.InnerVertices = [[.. inner]];
+
+            var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+            Assert.True(failed == 0 && Math.Abs(Area(meshes) - 96) < 1e-9, $"variant {variant}: {failed} failed, area {Area(meshes)}");
+            Assert.All(meshes.SelectMany(Triangles), t =>
+            {
+                double x = (t.A[0] + t.B[0] + t.C[0]) / 3, y = (t.A[1] + t.B[1] + t.C[1]) / 3;
+                Assert.False(x > left && x < right && y > bottom && y < top, $"variant {variant}: a triangle lies in the hole");
+            });
+            AssertWindingFollowsNormals(meshes);
+        }
+    }
+
     [Fact]
     public void RingAgainstItsNormal_IsWoundAroundTheNormal()
     {

@@ -1530,22 +1530,7 @@ public static class ElementMeshes
             if (ringIndex == 0) outerArea = ringArea;
         }
 
-        List<(int A, int B, int C)> triangles;
-        if (rings.Length == 1)
-        {
-            // One explicit outer ring is already a region with consecutive local indices.
-            // Use the same convex decomposition and fan order without classifying or remapping it.
-            triangles = new(outer.Count - 2);
-            foreach (var piece in GeTess.ConvexPieces(points, loops))
-                for (int j = 1; j < piece.Length - 1; j++)
-                    triangles.Add((piece[0], piece[j], piece[j + 1]));
-        }
-        else
-        {
-            var outerFlags = new bool[rings.Length];
-            outerFlags[0] = true;
-            triangles = GeTess.TriangulateProfile(points, loops, outerFlags);
-        }
+        var triangles = GeTess.TriangulateFace(points, loops);
         double coveredArea = 0;
         if (triangles.Count > 0)
         {

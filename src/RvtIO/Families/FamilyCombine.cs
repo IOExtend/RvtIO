@@ -294,7 +294,7 @@ internal static class FamilyCombine
             numbers.Add([.. Enumerable.Range(points.Count, ring.Count)]);
             points.AddRange(ring);
         }
-        return GeTess.TriangulateProfile(points, numbers, [.. Enumerable.Range(0, loops.Length).Select(ring => ring == 0)]);
+        return GeTess.TriangulateFace([.. points], numbers);
     }
 
     // How the corners of a triangle are weighed for a point inside it: its middle, then points off the lines through the middle.

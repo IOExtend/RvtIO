@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using RvtIO.BuiltIns;
 using RvtIO.Families;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using Xunit;
@@ -2388,6 +2389,47 @@ public class FamilyTypeProgramTests
           fs.closeSync(out);
         })();
         """;
+
+    /// <summary>The script takes a hole that runs along the outline as C# does. No family gives such a face alone, so the
+    /// function is asked by itself.</summary>
+    [SkippableFact]
+    public void Script_LeavesAHoleAlongTheOutlineOpen()
+    {
+        (double X, double Y)[] outline = [(0, 0), (10, 0), (10, 10), (0, 10)];
+        foreach (var (left, bottom) in new[] { (4, 0), (8, 4), (4, 8), (0, 4), (4, 1) })
+        {
+            (double X, double Y)[] points =
+                [.. outline, (left, bottom), (left, bottom + 2), (left + 2, bottom + 2), (left + 2, bottom)];
+            int[][] loops = [[0, 1, 2, 3], [4, 5, 6, 7]];
+            int[] expected = [.. GeTess.TriangulateFace(points, loops).SelectMany(t => new[] { t.A, t.B, t.C })];
+            Assert.Equal(96, expected.Chunk(3).Sum(t => Math.Abs(GeTess.SignedArea(t.Select(i => points[i]).ToArray()))), 9);
+
+            const string after = "  // ---- Solid forms joined";
+            string script = RvtFamilyTypeProgram.Script;
+            Assert.Contains(after, script);
+            string folder = Directory.CreateTempSubdirectory("rvtio-family-face-").FullName;
+            try
+            {
+                string path = Path.Combine(folder, "face.js");
+                File.WriteAllText(path, script.Replace(after, "  globalThis.triangulateFace = triangulateFace;\n" + after)
+                    + "\nconsole.log(globalThis.triangulateFace([" + string.Join(",", points.Select(p => FormattableString.Invariant($"[{p.X},{p.Y}]")))
+                    + "],[[0,1,2,3],[4,5,6,7]]).join(','));");
+                var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, UseShellExecute = false };
+                start.ArgumentList.Add(path);
+                Process? process = null;
+                try { process = Process.Start(start); }
+                catch (Win32Exception) { }
+                using (process ?? throw new SkipException("Node.js is not on the PATH."))
+                {
+                    string answer = process!.StandardOutput.ReadToEnd();
+                    process.WaitForExit();
+                    Assert.Equal(0, process.ExitCode);
+                    Assert.Equal(expected, answer.Trim().Split(',').Select(int.Parse));
+                }
+            }
+            finally { Directory.Delete(folder, recursive: true); }
+        }
+    }
 
     private static List<Answer> Run(string data)
     {

@@ -748,6 +748,17 @@ internal static class GeTess
         return result;
     }
 
+    /// <summary>The triangles of the loops of one face: the first loop is the outline and each other one a hole in it, as the
+    /// face says. No containment is asked: a hole may run along the outline, and there the answer would be rounding noise.</summary>
+    internal static List<(int A, int B, int C)> TriangulateFace((double X, double Y)[] pts, IReadOnlyList<int[]> loops)
+    {
+        var tris = new List<(int A, int B, int C)>(pts.Length);
+        foreach (var piece in ConvexPieces(pts, loops))
+            for (int j = 1; j < piece.Length - 1; j++)
+                tris.Add((piece[0], piece[j], piece[j + 1]));
+        return tris;
+    }
+
     internal static List<(int A, int B, int C)> TriangulateProfile(IReadOnlyList<(double X, double Y)> pts,
         IReadOnlyList<int[]> loops, bool[]? outerFlags = null)
     {
