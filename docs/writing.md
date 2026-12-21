@@ -38,8 +38,11 @@ rvtio set-parameter project.rvt wall.edited.rvt 42000 43000 "Inspected"
 ```
 
 The command accepts a built-in name or a signed 64-bit numeric ID. Use the positive definition element ID from the same project
-for a project, shared, or loaded-family parameter. The scope is local, non-workshared Revit 2020–2027 projects with exactly one
-readable project record for the element and a verified source for the parameter value.
+for a project, shared, or loaded-family parameter. The scope is local, non-workshared Revit 2020–2027 projects with a verified
+source for the parameter value. For stored parameter values such as Comments, an element can have records in several save
+increments. RvtIO edits the record in the latest partition that holds the element when its modification episode in
+`Global/ElemTable` routes there through `Global/DocumentIncrementTable`. Earlier copies remain byte-for-byte intact.
+An unresolved current record is refused with `unverified-parameter-storage`. This also applies to `edit-parameters` batches.
 
 | Owner | Supported parameters |
 | --- | --- |

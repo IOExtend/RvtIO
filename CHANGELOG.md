@@ -8,10 +8,23 @@ API between minor releases.
 
 ### Added
 
+- The types of a family are now computed when a connector is bound to the loop of edges of a face and an unlabelled dimension
+  or alignment only drags a free reference line after it: a straight line across the axis, drawn after the connector, alone in
+  a sketch no form is drawn from, unpinned and held by nothing else along the axis. The face places the connector, so the line
+  follows. Before, such a dimension was refused as an unrecognized reference. Any other dimension to a connector on a loop is
+  still refused.
 - The types of a family are now computed when a connector stands on a line of a sketch and a dimension only places it along that
   line, and when a dimension only shows the distance to the plane that the profile of a form no type draws stands on. Before,
   such a dimension was refused as an unrecognized reference, so the family kept the shapes stored in the file for its types.
   A connector on a line is free only along that line; a dimension across it is still refused.
+- A dimension that only shows the distance from the centre of a circle of the profile of a form no type draws to the plane that
+  profile stands on no longer makes a family refuse its types, when nothing else holds that centre along the axis. The types of
+  such a family are computed instead of keeping the stored shapes.
+
+- The types of a family are now computed when a circle of four quarter arcs leaves more than one of their ends free of an
+  angle, if every free end joins a held end of another quarter and the relations other than unlocked dimensions imply the
+  angles assumed at the free ends, so that no unlocked dimension would place the circle without them. Before, a second free end
+  made the profile unsupported and the family kept the shapes stored in the file for its types.
 
 - The types of a family are now computed when the path of a sweep is picked from the edges of one cap of an extrusion: the path
   lies where the cap does and follows the lines of the profile, so a parameter that sets the depth of the extrusion or the size

@@ -110,6 +110,8 @@ internal static class FamilyModelBuilder
 
         // The ends of arcs that the sketch holds at no angle, of a circle drawn as several arcs.
         private readonly HashSet<(int Line, int End)> _unheldEnds = [];
+        // The arcs of a circle of several such ends (see CheckUnheldEnds).
+        private readonly HashSet<int> _severalUnheld = [];
 
         // The arcs of profiles of extrusions and revolutions that turn no whole quarters from the axes through their centres, and
         // their ends, which lie on their circles (see FamilyArcEnd): the coordinates of the end, of the centre and the radius.
@@ -327,7 +329,17 @@ internal static class FamilyModelBuilder
             {
                 var unreadPlanes = UndrawnProfilePlanes();
                 if (unreadPlanes.Count > 0)
-                    read = read.SelectMany(dimension => LeaveOutDrivenProfileDistances(dimension, unreadPlanes)).ToList();
+                {
+                    var unreadHolds = new UnreadProfileHolds(records, unreadPlanes);
+                    var left = new List<FamilyDimensionRecord>(read.Count);
+                    foreach (var dimension in read)
+                    {
+                        // Only a dimension that names an unread plane can be left out: the rest stay as they are, unlooked at.
+                        if (NamesPlane(dimension, unreadPlanes)) left.AddRange(LeaveOutDrivenProfileDistances(dimension, unreadPlanes, unreadHolds));
+                        else left.Add(dimension);
+                    }
+                    read = left;
+                }
             }
             FindLeaningReferenceLines(read);
             var dimensions = read.Select(dimension => (Record: dimension, Nodes: Measured(dimension))).ToList();
@@ -425,12 +437,23 @@ internal static class FamilyModelBuilder
         }
 
         /// <summary>The angle assumed at an unheld end of an arc may only agree with the sketch, never put anything: what the
-        /// relations determine with it they must determine without it. That does not depend on the values.</summary>
+        /// relations determine with it they must determine without it. That does not depend on the values. Where a circle has
+        /// several such ends the relations that are not assumed must also imply each assumed angle, so that no weak relation
+        /// that would place the circle without them is displaced by them.</summary>
         private void CheckUnheldEnds(FamilyModel model)
         {
             int assumed = _equations.FindIndex(equation => equation.IsAssumed);
             if (assumed < 0) return;
             // The relations of the model start with these, in their order.
+            var several = Enumerable.Range(0, _equations.Count)
+                .Where(i => _equations[i].IsAssumed && _severalUnheld.Contains(_equations[i].Source)).ToList();
+            if (several.Count > 0)
+            {
+                var others = Enumerable.Range(0, model.Equations.Count)
+                    .Where(i => !model.Equations[i].IsWeak && !(i < _equations.Count && _equations[i].IsAssumed));
+                if (FamilySolver.FirstNotImplied(model, others, several) is int implied)
+                    throw Unsupported($"curve {_equations[implied].Source}");
+            }
             var without = model with { Equations = [.. model.Equations.Where((_, i) => i >= _equations.Count || !_equations[i].IsAssumed)] };
             var any = model.Equations.Select(equation => equation.ParameterId).OfType<long>().Distinct().ToDictionary(id => id, _ => 0.0);
             if (FamilySolver.Solve(without, any, structureOnly: true).Refusal?.Code == "underdetermined"
@@ -482,8 +505,13 @@ internal static class FamilyModelBuilder
                         // Without the constraint that holds an end at its angle the solver of the sketch may turn the arc.
                         else if (!HeldEnds(line).All(held => held))
                         {
+                            // CheckUnheldEnds refuses a type where the place assumed for a free end adds anything the relations do not give.
                             if (!CompletesCircle(extrusion, loop, line, axis)) throw Unsupported($"curve {line.Id}");
-                            _unheldEnds.Add((line.Id, HeldEnds(line)[0] ? 1 : 0));
+                            if (loop.Sum(part => HeldEnds(_lines[extrusion.ProfileCurves[part].LineId]).Count(held => !held)) > 1)
+                                _severalUnheld.Add(line.Id);
+                            var heldNow = HeldEnds(line);
+                            for (int free = 0; free < 2; free++)
+                                if (!heldNow[free]) _unheldEnds.Add((line.Id, free));
                         }
                     }
                     else if (Direction(line) is int along ? along == axis : !Slants(line, axis)) throw Unsupported($"curve {line.Id}");
@@ -1270,10 +1298,14 @@ internal static class FamilyModelBuilder
         private bool[] HeldEnds(FamilySketchLine line) => [.. Enumerable.Range(0, 2).Select(end =>
             records.ArcEndAngles?.Any(held => held.SketchId == line.SketchId && held.ArcLineId == line.Id && held.End == end) == true)];
 
+        // A stored end may be any value; only ends 0 and 1 of a curve have a held end.
+        private bool IsHeld(FamilySketchLine line, int end) => end is 0 or 1 && HeldEnds(line)[end];
+
         /// <summary>Whether the arc <paramref name="line"/>, with an end the sketch holds at no angle, is a part of one circle:
-        /// the loop is arcs of that circle that turn four quarters between them, each end joins another of them, and no other
-        /// end of the loop is free. The free end then is where the next part joins it, and the arc keeps the centre and the
-        /// radius of the other parts, which the joins and the held ends fix.</summary>
+        /// the loop is arcs of that circle that turn four quarters between them, each end joins another of them, and every end
+        /// the sketch holds at no angle joins an end that it holds. A free end then is where the held end it joins is, and the
+        /// arc keeps the centre and the radius of the other parts, which the joins and the held ends fix. Whether the other
+        /// relations imply the angles assumed at the free ends is for CheckUnheldEnds.</summary>
         private bool CompletesCircle(FamilyExtrusionRecord extrusion, IReadOnlyList<int> loop, FamilySketchLine line, int axis)
         {
             var parts = loop.Select(key => _lines[extrusion.ProfileCurves[key].LineId]).ToList();
@@ -1284,7 +1316,12 @@ internal static class FamilyModelBuilder
                 && parts.All(part => Enumerable.Range(0, 2).All(end => records.Joints.Any(joint => joint.OtherEnd is 0 or 1
                     && (joint.LineId == part.Id && joint.End == end && joint.OtherLineId != part.Id && ids.Contains(joint.OtherLineId)
                         || joint.OtherLineId == part.Id && joint.OtherEnd == end && joint.LineId != part.Id && ids.Contains(joint.LineId)))))
-                && parts.Sum(part => HeldEnds(part).Count(held => !held)) <= 1;
+                // Every end held at no angle joins an end that is held, so the circle puts it where the held end is.
+                && parts.All(part => Enumerable.Range(0, 2).All(end => HeldEnds(part)[end] || records.Joints.Any(joint =>
+                    joint.LineId == part.Id && joint.End == end && ids.Contains(joint.OtherLineId) && joint.OtherLineId != part.Id
+                        && IsHeld(_lines[joint.OtherLineId], joint.OtherEnd)
+                    || joint.OtherLineId == part.Id && joint.OtherEnd == end && ids.Contains(joint.LineId) && joint.LineId != part.Id
+                        && IsHeld(_lines[joint.LineId], joint.End))));
         }
 
         // Unmapped source IDs share a key, which cannot identify a plane.
@@ -1295,17 +1332,132 @@ internal static class FamilyModelBuilder
                 && !_planes.ContainsKey(referrer.TargetId) && !_profilePlanes.ContainsKey(referrer.TargetId))
             .Select(referrer => referrer.TargetId).ToHashSet();
 
-        private static IEnumerable<FamilyDimensionRecord> LeaveOutDrivenProfileDistances(FamilyDimensionRecord dimension, HashSet<int> unreadPlanes)
+        /// <summary>The records that hold a centre of a circle, indexed from the records at most once and only when a candidate
+        /// needs them: the profile sketch of each plane a sweep no type draws names, and the dimensions, angular dimensions,
+        /// arc alignments, joints and sketch constraints by what they name. A family with no candidate indexes nothing.</summary>
+        private sealed class UnreadProfileHolds(FamilyRecords records, IReadOnlySet<int> unreadPlanes)
+        {
+            // Plane -> sketch, where exactly one sweep names the plane and that sweep names one profile sketch.
+            private Dictionary<int, int>? _profileSketches;
+            // Element and axis (null for none) -> the ids of the dimensions naming it.
+            private readonly Dictionary<(int Element, int? Axis), List<int>> _dimensions = [];
+            private readonly HashSet<int> _angularElements = [];
+            private readonly HashSet<int> _alignedElements = [];
+            private readonly HashSet<int> _jointLines = [];
+            private readonly HashSet<int> _constrainedSketches = [];
+            private bool _holdsIndexed;
+
+            private Dictionary<int, int> IndexProfileSketches()
+            {
+                var profileSketches = new Dictionary<int, int>();
+                var sweeping = new Dictionary<int, HashSet<int>>();
+                var sketches = new Dictionary<int, HashSet<int>>();
+                foreach (var referrer in records.Referrers)
+                {
+                    if (referrer is not { ClassName: "SweepElem" }) continue;
+                    if (referrer.Field is "ProfileData.m_profileRefPlaneId" or "ProfileData.m_thirdRefPlaneId" or "ProfileData.m_fourthRefPlaneId")
+                    {
+                        if (!unreadPlanes.Contains(referrer.TargetId)) continue;
+                        if (!sweeping.TryGetValue(referrer.TargetId, out var sweeps)) sweeping[referrer.TargetId] = sweeps = [];
+                        sweeps.Add(referrer.RecordId);
+                    }
+                    else if (referrer.Field == "ProfileData.m_profileSketchId")
+                    {
+                        if (!sketches.TryGetValue(referrer.RecordId, out var profiles)) sketches[referrer.RecordId] = profiles = [];
+                        profiles.Add(referrer.TargetId);
+                    }
+                }
+                foreach (var (plane, sweeps) in sweeping)
+                    if (sweeps.Count == 1 && sketches.TryGetValue(sweeps.First(), out var profiles) && profiles.Count == 1)
+                        profileSketches[plane] = profiles.First();
+                return profileSketches;
+            }
+
+            private void IndexHolds()
+            {
+                _holdsIndexed = true;
+                foreach (var dimension in records.Dimensions)
+                {
+                    int? axis = AxisOf(dimension.Axis);
+                    foreach (var reference in dimension.References)
+                    {
+                        if (!_dimensions.TryGetValue((reference.ElementId, axis), out var ids))
+                            _dimensions[(reference.ElementId, axis)] = ids = [];
+                        ids.Add(dimension.Id);
+                    }
+                }
+                foreach (var angle in records.AngularDimensions ?? [])
+                    foreach (var reference in angle.References) _angularElements.Add(reference.ElementId);
+                foreach (var aligned in records.ArcAlignments)
+                {
+                    _alignedElements.Add(aligned.First.ElementId);
+                    _alignedElements.Add(aligned.Second.ElementId);
+                }
+                foreach (var joint in records.Joints)
+                {
+                    _jointLines.Add(joint.LineId);
+                    _jointLines.Add(joint.OtherLineId);
+                }
+                foreach (var constraint in records.Constraints) _constrainedSketches.Add(constraint.SketchId);
+            }
+
+            /// <summary>Whether <paramref name="plane"/> is the profile plane of exactly one sweep and the profile sketch of
+            /// that sweep is <paramref name="sketch"/>.</summary>
+            public bool ProfileSketchIs(int plane, int sketch) =>
+                (_profileSketches ??= IndexProfileSketches()).TryGetValue(plane, out var profile) && profile == sketch;
+
+            /// <summary>Whether anything besides <paramref name="dimension"/> holds the centre of <paramref name="circle"/>:
+            /// a dimension along <paramref name="axis"/> or along no axis, an angular dimension, an arc alignment, a joint or
+            /// a constraint in <paramref name="sketch"/>.</summary>
+            public bool HoldsCentre(int circle, int sketch, int axis, int dimension)
+            {
+                if (!_holdsIndexed) IndexHolds();
+                return NameDimension(circle, null, dimension) || NameDimension(circle, axis, dimension)
+                    || _angularElements.Contains(circle) || _alignedElements.Contains(circle)
+                    || _jointLines.Contains(circle) || _constrainedSketches.Contains(sketch);
+            }
+
+            private bool NameDimension(int element, int? axis, int excluded) =>
+                _dimensions.TryGetValue((element, axis), out var ids) && ids.Any(id => id != excluded);
+        }
+
+        /// <summary>Whether segment <paramref name="segment"/> of the dimension measures from the centre of a circle of the profile
+        /// sketch of a sweep that no type draws (and nothing reads) to a plane that profile stands on, and nothing else holds
+        /// that centre along the axis: no other dimension or alignment along it (or along no axis), no angular dimension, arc
+        /// alignment or joint naming the circle, and no constraint in its sketch. The circle is no part of any shape, so a weak
+        /// distance to a plane that follows the path of that sweep moves nothing that is drawn.</summary>
+        private bool OnlyPlacesUnreadCircle(FamilyDimensionRecord dimension, int segment, HashSet<int> unreadPlanes, UnreadProfileHolds holds)
+        {
+            if (dimension.References.Count != 2 || segment != 0 || AxisOf(dimension.Axis) is not int axis) return false;
+            var (plane, centre) = unreadPlanes.Contains(dimension.References[0].ElementId) ? (dimension.References[0], dimension.References[1])
+                : (dimension.References[1], dimension.References[0]);
+            if (unreadPlanes.Contains(centre.ElementId) || centre is not { GeometryTag: 1, SubTag: -1 }
+                || !_lines.TryGetValue(centre.ElementId, out var circle) || circle.Arc == null
+                || !holds.ProfileSketchIs(plane.ElementId, circle.SketchId))
+                return false;
+            return !holds.HoldsCentre(circle.Id, circle.SketchId, axis, dimension.Id);
+        }
+
+        private static bool NamesPlane(FamilyDimensionRecord dimension, HashSet<int> planes)
+        {
+            foreach (var reference in dimension.References)
+                if (planes.Contains(reference.ElementId)) return true;
+            return false;
+        }
+
+        private IEnumerable<FamilyDimensionRecord> LeaveOutDrivenProfileDistances(FamilyDimensionRecord dimension, HashSet<int> unreadPlanes, UnreadProfileHolds holds)
         {
             bool TouchesUnreadPlane(int segment) => unreadPlanes.Contains(dimension.References[segment].ElementId)
                 || unreadPlanes.Contains(dimension.References[segment + 1].ElementId);
             int segments = dimension.SegmentFlags.Count;
             // An unread plane can follow a drawn path. Keep the original dimension (and its refusal) unless every
-            // segment touching an unread plane is computed from other constraints by the dimension manager.
-            if (!dimension.OnlyShows || dimension.References.Count != segments + 1 || dimension.ParameterIds.Count != segments
-                || dimension.SegmentValues.Count != segments || dimension.DrivenSegments.Count == 0
+            // segment touching an unread plane is computed from other constraints by the dimension manager, or only
+            // places a circle that belongs to the sweep that plane is of.
+            if (segments == 0 || !dimension.OnlyShows || dimension.References.Count != segments + 1 || dimension.ParameterIds.Count != segments
+                || dimension.SegmentValues.Count != segments
                 || !dimension.References.Any(reference => unreadPlanes.Contains(reference.ElementId))
-                || Enumerable.Range(0, segments).Any(i => TouchesUnreadPlane(i) && !dimension.DrivenSegments.Contains(i)))
+                || Enumerable.Range(0, segments).Any(i => TouchesUnreadPlane(i) && !dimension.DrivenSegments.Contains(i)
+                    && !OnlyPlacesUnreadCircle(dimension, i, unreadPlanes, holds)))
             {
                 yield return dimension;
                 yield break;
@@ -1342,15 +1494,19 @@ internal static class FamilyModelBuilder
         /// <summary>Whether the dimension only places an element nothing else hangs from, a model text no type shows or a connector
         /// on a reference plane: unlabelled, it measures from the element to a plane, or to a whole line across the axis, along an
         /// axis the element is free to move along (<see cref="MovesAlong"/>), and no other dimension places the element along that
-        /// axis. The element moves nothing else, so the dimension holds nothing of the shape. Any other dimension to it is refused
-        /// where it is measured.</summary>
+        /// axis. The element moves nothing else, so the dimension holds nothing of the shape. A connector bound to the loop of edges
+        /// of a face is placed by that face and only drags a line after it (<see cref="FollowsLoopConnector"/>). Any other dimension
+        /// to it is refused where it is measured.</summary>
         private bool OnlyPlacesLooseElement(FamilyDimensionRecord dimension)
         {
             if (dimension.References is not [var first, var second] || IsLoose(first.ElementId) == IsLoose(second.ElementId)
                 || !dimension.HasKnownFlags || dimension.IsEquality || dimension.ParameterIds.Any(parameter => parameter != -1)
                 || AxisOf(dimension.Axis) is not int axis) return false;
             var (loose, other) = IsLoose(first.ElementId) ? (first, second) : (second, first);
-            if (!MovesAlong(loose, axis) || !IsPlace(other, loose.ElementId, axis) || records.Dimensions.Count(measuring =>
+            bool places = records.Connectors?.GetValueOrDefault(loose.ElementId) is { OnLoop: true } onLoop
+                ? FollowsLoopConnector(loose, onLoop, other, axis, dimension)
+                : MovesAlong(loose, axis) && IsPlace(other, loose.ElementId, axis);
+            if (!places || records.Dimensions.Count(measuring =>
                     measuring.References.Any(reference => reference.ElementId == loose.ElementId) && AxisOf(measuring.Axis) == axis) != 1)
                 return false;
             if (_planes.ContainsKey(other.ElementId)) _placedLoose.Add((loose.ElementId, other.ElementId));
@@ -1366,8 +1522,46 @@ internal static class FamilyModelBuilder
         private bool IsPlace(FamilyReference place, int element, int axis) =>
             _planes.TryGetValue(place.ElementId, out var plane) ? AxisOf(plane.Normal) == axis
             : _lines.TryGetValue(place.ElementId, out var line) && place is { GeometryTag: 0, SubTag: -1 }
-                && Direction(line) is int along && along != axis
-                && records.SourceIds.GetValueOrDefault(element, (long)element) > records.SourceIds.GetValueOrDefault(line.Id, (long)line.Id);
+                && Direction(line) is int along && along != axis && IsYounger(element, line.Id);
+
+        /// <summary>Whether the dimension only drags a line after a connector bound to the loop of edges of a face. The face places
+        /// the connector, so the dimension holds nothing of the form only when it is the line that moves: a straight reference line
+        /// across the axis, younger than the connector (the older element stays, <see cref="FamilyStay"/>), that no form is drawn
+        /// from and that nothing else of the family places along the axis (it is the only line of its sketch, which stands across
+        /// another axis; no other length, angle, joint, constraint or association holds it, and it refers to nothing but what
+        /// <see cref="NamesNothingElse"/> allows), and that is not pinned, as it is the one that has to move. Its own plane places
+        /// it along the normal of its sketch, so that one is not a way it follows. A sketch no form is drawn from is the one
+        /// <see cref="ReferenceSketchNormal"/> returns a normal for. The dimension must be one readable segment
+        /// (<see cref="KnownSegments"/>), so that nothing it would hold is dropped with it. The line may not be the one a face
+        /// splitter is drawn with: a dimension to the splitter resolves to that line.</summary>
+        private bool FollowsLoopConnector(FamilyReference loose, FamilyConnectorRecord connector, FamilyReference place, int axis,
+            FamilyDimensionRecord dimension) =>
+            !connector.Pinned && loose.SubTag == -1 && connector.CentrePlanes.TryGetValue(loose.GeometryTag, out var normal)
+            && Math.Abs(Math.Abs(normal[axis]) - 1) <= Tolerance && KnownSegments(dimension)
+            && _lines.TryGetValue(place.ElementId, out var line) && place is { GeometryTag: 0, SubTag: -1 } && !line.Pinned
+            && !_splitters.ContainsValue(line.Id)
+            && Direction(line) is int along && along != axis
+            && ReferenceSketchNormal(line.SketchId) is { } sketchNormal && AxisOf(sketchNormal) is int across && across != axis
+            && IsYounger(line.Id, loose.ElementId)
+            && StandsAlone(line.SketchId, [.. _lines.Values.Where(other => other.SketchId == line.SketchId)])
+            && _lines.Values.Count(other => other.SketchId == line.SketchId) == 1
+            && NamesNothingElse(line)
+            && !Angles.Any(angle => angle.References.Any(reference => reference.ElementId == line.Id))
+            && records.Dimensions.Where(other => other.Id != dimension.Id && other.References.Any(reference => reference.ElementId == line.Id))
+                .All(other => AxisOf(other.Axis) is int measured && measured != axis);
+
+        // Whether the line, the only one of its sketch, refers to nothing but what every line names: the family that owns it, the
+        // level it is listed at, its sketch and the sketch plane it is drawn on, which has to be the plane its sketch stands on
+        // (the one whose normal is read). Any other reference of the line, such as a side alignment to another line or the stick of
+        // an end to a face, holds it to something else, and moves it with that.
+        private bool NamesNothingElse(FamilySketchLine line) => records.Referrers.Where(r => r.RecordId == line.Id).All(r =>
+            r.TargetId == line.Id || r.Field is "Element.m_famId" or "Element.m_assocLevelId"
+            || r.Field == "SketchMembership.GroupMembership.m_groupId" && r.TargetId == line.SketchId
+            || r.Field == "CurveElem.m_sketchPlaneId" && records.Referrers.Any(sketch => sketch.RecordId == line.SketchId
+                && sketch.TargetId == r.TargetId && sketch.Field.EndsWith("Sketch.m_sketchPlaneId", StringComparison.Ordinal)));
+
+        private bool IsYounger(int element, int than) =>
+            records.SourceIds.GetValueOrDefault(element, (long)element) > records.SourceIds.GetValueOrDefault(than, (long)than);
 
         private bool IsLoose(int element) =>
             records.HiddenTexts?.ContainsKey(element) == true || records.Connectors?.ContainsKey(element) == true;
@@ -1388,13 +1582,13 @@ internal static class FamilyModelBuilder
             return _planes.TryGetValue(connector.Host, out var host) && host.Normal.Length == 3 && Math.Abs(host.Normal[axis]) <= Tolerance;
         }
 
-        private int[] Measured(FamilyDimensionRecord dimension)
+        // Whether the dimension's references, labels and values are one per segment, and every segment has the flag this
+        // reads for the kind of dimension.
+        private static bool KnownSegments(FamilyDimensionRecord dimension)
         {
-            string id = Text(dimension.Id);
             int segments = dimension.SegmentFlags.Count;
-            if (!dimension.HasKnownFlags) throw Unrecognized($"flags {dimension.Flags} of dimension {id}");
             bool equality = dimension.IsEquality;
-            bool known = dimension.References.Count == segments + 1 && dimension.ParameterIds.Count == segments
+            return dimension.References.Count == segments + 1 && dimension.ParameterIds.Count == segments
                 && dimension.SegmentValues.Count == segments
                 && Enumerable.Range(0, segments).All(i =>
                 {
@@ -1404,7 +1598,13 @@ internal static class FamilyModelBuilder
                         : equality ? !labelled && (flags == FamilyRules.EqualSegmentFlag || dimension.IsLockedEquality)
                         : flags is FamilyRules.UnlockedSegmentFlag or FamilyRules.LockedSegmentFlag;
                 });
-            if (!known) throw Unrecognized($"segments of dimension {id}");
+        }
+
+        private int[] Measured(FamilyDimensionRecord dimension)
+        {
+            string id = Text(dimension.Id);
+            if (!dimension.HasKnownFlags) throw Unrecognized($"flags {dimension.Flags} of dimension {id}");
+            if (!KnownSegments(dimension)) throw Unrecognized($"segments of dimension {id}");
             if (AxisOf(dimension.Axis) is not int axis) return Slanted(dimension);
             return [.. dimension.References.Select(reference => Resolve(reference, axis, dimension.Id))];
         }
