@@ -1,0 +1,78 @@
+diff --git a/src/RvtIO/Model/Parameter.cs b/src/RvtIO/Model/Parameter.cs
+index c7b559e2..a3e45267 100644
+--- a/src/RvtIO/Model/Parameter.cs
++++ b/src/RvtIO/Model/Parameter.cs
+@@ -66,8 +66,12 @@ namespace RvtIO.Model
+
+             internal bool Matches(Parameter parameter)
+             {
+-                if (parameter.Id != definition.Id || parameter._bits != bits || parameter._metadata != null
+-                    || !ReferenceEquals(parameter._definition, definition)) return false;
++                if (parameter.Id != definition.Id || parameter._bits != bits || parameter._metadata != null) return false;
++                // A full record can restore the same immutable definition from a different archive table.
++                if (!ReferenceEquals(parameter._definition, definition)
++                    && (parameter._definition is not DefinitionData other || other.External != null
++                        || other.Id != definition.Id || other.Name != definition.Name
++                        || other.BuiltInParameter != definition.BuiltInParameter)) return false;
+                 if (ReferenceEquals(parameter._value, value)) return true;
+                 return value switch
+                 {
+diff --git a/tests/RvtIO.Tests/ElementParameterArchiveTests.cs b/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
+index 8c943102..3e9f1c0e 100644
+--- a/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
++++ b/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
+@@ -82,6 +82,54 @@ public class ElementParameterArchiveTests
+         Assert.False(first.ReadParameters[0].HasNoRevitValue);
+     }
+
++    [Fact]
++    public void RestoredDefinitionsUseShortReferencesAfterAValueChange()
++    {
++        using var scratch = new CountedScratch();
++        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
++        const int id = -300;
++        Parameter Make(int value) => new(new Parameter.DefinitionData(id, "Label", "LABEL"))
++        {
++            Id = id, StorageType = StorageType.Integer, Value = value,
++        };
++        var seed = new Element { Parameters = [Make(1)] };
++        archive.Archive(seed);
++        var changed = new Element { Parameters = Enumerable.Range(0, 100).Select(_ => Make(2)).ToList() };
++        archive.Archive(changed);
++        foreach (var p in changed.Parameters)
++        {
++            Assert.Equal(2, p.Value);
++            p.Value = 1;
++        }
++        var restored = new Element { Parameters = changed.Parameters };
++        long before = scratch.Length;
++        archive.Archive(restored);
++        Assert.Equal(256, scratch.Length - before);
++        var first = restored.Parameters[0];
++        first.Definition.Name = "Edit";
++        first.Value = 9;
++        Assert.Equal("Label", restored.Parameters[1].DefinitionName);
++        Assert.Equal(1, restored.Parameters[1].Value);
++        Assert.Equal("Label", seed.ReadParameters[0].DefinitionName);
++    }
++
++    [Fact]
++    public void TemplateReuseChecksEveryDefinitionField()
++    {
++        const int id = -300;
++        Parameter Make(Parameter.DefinitionData data) => new(data) { Id = id, Value = 1 };
++        var template = Parameter.ArchiveTemplate.Capture(Make(new(id, "Label", "LABEL")))!;
++        Assert.True(template.Matches(Make(new(id, new string("Label".ToCharArray()), "LABEL"))));
++        Assert.False(template.Matches(Make(new(id - 1, "Label", "LABEL"))));
++        Assert.False(template.Matches(Make(new(id, "label", "LABEL"))));
++        Assert.False(template.Matches(Make(new(id, "Label", "OTHER"))));
++        Assert.False(template.Matches(Make(new(id, "Label"))));
++        Assert.False(template.Matches(Make(new(id, "Label", "LABEL", forgeId: "spec"))));
++        var editable = Make(new(id, "Label", "LABEL"));
++        _ = editable.Definition;
++        Assert.False(template.Matches(editable));
++    }
++
+     [Fact]
+     public void BuiltInReferencesRespectExactValuesFlagsDefinitionsAndSlotCollisions()
+     {

@@ -1,0 +1,223 @@
+diff --git a/src/RvtIO/Parsing/ElementBuilder.cs b/src/RvtIO/Parsing/ElementBuilder.cs
+index 4212b7b8..d94300de 100644
+--- a/src/RvtIO/Parsing/ElementBuilder.cs
++++ b/src/RvtIO/Parsing/ElementBuilder.cs
+@@ -3931,10 +3931,10 @@ internal static partial class ElementBuilder
+         private bool hasCategory, hasCategoryMt, hasFamily, hasHost, hasOffset;
+         private int emittedCategory;
+         private bool hasEditedBy;
+-        private byte geometryParameters;
++        private ushort geometryParameters;
+
+         // Presence decides whether a derived value can be appended or a placement edit is possible.
+-        private static byte GeometryBit(int id) => id switch
++        private static ushort GeometryBit(int id) => id switch
+         {
+             -1004005 => 1,  // CURVE_ELEM_LENGTH
+             -1004011 => 2,  // CURVE_IS_DETAIL
+@@ -3944,13 +3944,17 @@ internal static partial class ElementBuilder
+             -1012806 => 32, // HOST_VOLUME_COMPUTED
+             -1001364 => 64, // INSTANCE_FREE_HOST_OFFSET_PARAM
+             -1001360 => 128, // INSTANCE_ELEVATION_PARAM
++            -1001598 => 256, // STRUCTURAL_ELEVATION_AT_TOP
++            -1001561 => 512, // STRUCTURAL_ELEVATION_AT_BOTTOM
++            -1001657 => 1024, // STRUCTURAL_ELEVATION_AT_TOP_SURVEY
++            -1001658 => 2048, // STRUCTURAL_ELEVATION_AT_BOTTOM_SURVEY
+             _ => 0,
+         };
+
+         internal readonly bool? HasGeometryParameter(int id)
+         {
+             if (id == -1002108) return hasHost;
+-            byte bit = GeometryBit(id);
++            ushort bit = GeometryBit(id);
+             return bit == 0 ? null : (geometryParameters & bit) != 0;
+         }
+
+@@ -5894,7 +5898,7 @@ internal static partial class ElementBuilder
+
+     internal static int WallHeightOverrides, WallHeightSkippedNoElev;
+
+-    private static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state)
++    internal static void ApplyComputedHeights(RevitFileInfo info, ParsingState? state)
+     {
+         // (1) level elevations - three sources in priority order: a) an already-decoded LEVEL_ELEV
+         // parameter; b) the [elev][-0.0][-1.0] block-signature candidate; c) wall votes: for a wall
+@@ -5936,12 +5940,18 @@ internal static partial class ElementBuilder
+             }
+         }
+
++        List<Parameter>? additions = null;
+         foreach (var e in ElementsWithParameterEdits(info.Elements, state?.ArchiveSceneParameters))
+         {
+             if (e.CategoryId is not (-2000011 or -2000170 or -2000032 or -2001320 or -2001330 or -2001300)) continue;
++            var archived = state?.ArchiveSceneParameters != null ? e.ReadParameters as Element.IArchivedParameters : null;
+             void Add(int id, string name, double val)
+             {
+-                if (FindParameterById(e.Parameters, id) == null)
++                if (archived?.HasGeometryParameter(id) is bool present)
++                {
++                    if (!present) (additions ??= new(4)).Add(BipHelpers.MakeBipParam(id, name, StorageType.Double, val));
++                }
++                else if (FindParameterById(e.Parameters, id) == null)
+                     e.Parameters.Add(BipHelpers.MakeBipParam(id, name, StorageType.Double, val));
+             }
+
+@@ -5949,16 +5959,19 @@ internal static partial class ElementBuilder
+             if (e.CategoryId == -2000011)
+             {
+                 int baseId = -1, topId = -1; double bo = 0, to = 0;
+-                Parameter? hp = null; double? hAlt = null;
+-                foreach (var p in CollectionsMarshal.AsSpan(e.Parameters))
++                // Only a height override needs an editable copy. The last occurrence wins.
++                int index = -1, heightIndex = -1;
++                double? storedHeight = null, hAlt = null;
++                foreach (var p in e.ReadParameters)
+                 {
++                    index++;
+                     switch (p.Id)
+                     {
+                         case -1001107: if (p.Value is int b0 && b0 > 0) baseId = b0; break; // WALL_BASE_CONSTRAINT
+                         case -1001103: if (p.Value is int t0 && t0 > 0) topId = t0; break; // WALL_HEIGHT_TYPE
+                         case -1001108: if (p.Value is double b1) bo = b1; break; // WALL_BASE_OFFSET
+                         case -1001109: if (p.Value is double t1) to = t1; break; // WALL_TOP_OFFSET
+-                        case -1001105: hp = p; break; // WALL_USER_HEIGHT_PARAM
++                        case -1001105: heightIndex = index; storedHeight = p.Value as double?; break; // WALL_USER_HEIGHT_PARAM
+                         case -1001101: if (p.Value is double h1 && h1 > 0.1) hAlt = h1; break; // WALL_HEIGHT_PARAM
+                     }
+                 }
+@@ -5968,17 +5981,17 @@ internal static partial class ElementBuilder
+                     double h = te + to - be - bo;
+                     if (h > 0.1)
+                     {
+-                        if (hp != null) hp.Value = h;
++                        if (heightIndex >= 0) e.Parameters[heightIndex].Value = h;
+                         else Add(-1001105, "WALL_USER_HEIGHT_PARAM", h);
+                         WallHeightOverrides++;
+                     }
+                 }
+-                else if (hAlt is double ha && hp?.Value is double stored && Math.Abs(stored - ha) > 0.01)
++                else if (hAlt is double ha && storedHeight is double stored && Math.Abs(stored - ha) > 0.01)
+                 {
+                     // No usable level constraints: the stored value is the raw unconnected height;
+                     // the independently-computed WALL_HEIGHT_PARAM is closer to Revit's reported
+                     // height.
+-                    hp.Value = ha;
++                    e.Parameters[heightIndex].Value = ha;
+                     WallHeightOverrides++;
+                 }
+                 else if (baseId > 0 && topId > 0) WallHeightSkippedNoElev++;
+@@ -6001,6 +6014,11 @@ internal static partial class ElementBuilder
+                 Add(-1001561, "STRUCTURAL_ELEVATION_AT_BOTTOM", bb[2]);
+                 Add(-1001657, "STRUCTURAL_ELEVATION_AT_TOP_SURVEY", bb[5]);
+                 Add(-1001658, "STRUCTURAL_ELEVATION_AT_BOTTOM_SURVEY", bb[2]);
++                if (archived != null && additions is { Count: > 0 })
++                {
++                    archived.AppendDefaults(CollectionsMarshal.AsSpan(additions));
++                    additions.Clear();
++                }
+             }
+         }
+
+diff --git a/tests/RvtIO.Tests/ElementParameterArchiveTests.cs b/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
+index 8c943102..d84e0d51 100644
+--- a/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
++++ b/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
+@@ -8,6 +8,97 @@ namespace RvtIO.Tests;
+
+ public class ElementParameterArchiveTests
+ {
++    [Theory]
++    [InlineData(-2000032)]
++    [InlineData(-2001320)]
++    [InlineData(-2001330)]
++    [InlineData(-2001300)]
++    public void StructuralElevationsAppendOnlyMissingIdsInOrder(int category)
++    {
++        using var scratch = new CountedScratch();
++        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
++        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
++        int[] ids = [-1001598, -1001561, -1001657, -1001658];
++        var info = new RevitFileInfo();
++        for (int bits = 0; bits < 16; bits++)
++        {
++            var element = new Element { Id = bits + 1, CategoryId = category, BoundingBox = [0, 0, -3, 4, 5, 7] };
++            element.Parameters.Add(new() { Id = 1, Value = "original", StorageType = StorageType.String });
++            for (int i = 0; i < ids.Length; i++)
++                if ((bits & (1 << i)) != 0)
++                    element.Parameters.Add(new() { Id = ids[i], Value = 20.0 + i, StorageType = StorageType.Double });
++            archive.Archive(element);
++            info.Elements.Add(element);
++        }
++
++        ElementBuilder.ApplyComputedHeights(info, state);
++        var before = (scratch.Reads, scratch.Writes);
++        ElementBuilder.ApplyComputedHeights(info, state);
++        Assert.Equal(before, (scratch.Reads, scratch.Writes));
++        for (int bits = 0; bits < 16; bits++)
++        {
++            var parameters = Assert.IsAssignableFrom<Element.IArchivedParameters>(info.Elements[bits].ReadParameters);
++            Assert.True(parameters.NeedsValueFinalization);
++            Assert.Equal("original", parameters[0].Value);
++            var order = Enumerable.Range(0, 4).OrderBy(i => (bits & (1 << i)) == 0).ToArray();
++            Assert.Equal(order.Select(i => ids[i]), parameters.Skip(1).Select(p => p.Id));
++            foreach (int i in order)
++            {
++                Assert.True(parameters.HasGeometryParameter(ids[i]));
++                double expected = (bits & (1 << i)) != 0 ? 20.0 + i : i % 2 == 0 ? 7.0 : -3.0;
++                Assert.Equal(expected, parameters.Single(p => p.Id == ids[i]).Value);
++            }
++        }
++    }
++
++    [Fact]
++    public void StructuralElevationsWithDeferredUnitsMatchTheResidentEdit()
++    {
++        using var scratch = new CountedScratch();
++        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
++        var state = new ParsingState { ArchiveSceneParameters = archive.Archive };
++        var element = new Element
++        {
++            Id = 3, CategoryId = -2000032, BoundingBox = [0, 0, -3, 4, 5, 7],
++            Parameters = [new() { Id = -1001598, StorageType = StorageType.Double, Value = 3.0, UnitSymbol = "ft" }]
++        };
++        archive.Archive(element);
++        var info = new RevitFileInfo { Elements = [element] };
++        var display = new Parameter { UnitSymbol = "cm" }.SupplementalMetadata;
++        Assert.True(ElementParameterArchive.TryDeferDisplayUnits(element, Parameter.ZeroReferenceKinds.None, _ => display));
++        ElementBuilder.ApplyComputedHeights(info, state);
++        Assert.Equal(4, element.ReadParameters.Count);
++        Assert.Equal("cm", element.ReadParameters[0].UnitSymbol);
++        Assert.Equal(3.0, element.ReadParameters[0].Value);
++        Assert.All(element.ReadParameters.Skip(1), p => Assert.NotEqual("cm", p.UnitSymbol));
++    }
++
++    [Theory]
++    [InlineData(4.005, false)]
++    [InlineData(6.5, true)]
++    public void WallHeightEditsOnlyTheLastOccurrenceWhenRequired(double alternative, bool replace)
++    {
++        using var scratch = new CountedScratch();
++        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
++        var wall = new Element
++        {
++            Id = 8, CategoryId = -2000011,
++            Parameters =
++            [
++                new() { Id = -1001105, StorageType = StorageType.Double, Value = 1.0 },
++                new() { Id = -1001101, StorageType = StorageType.Double, Value = alternative },
++                new() { Id = -1001105, StorageType = StorageType.Double, Value = 4.0 },
++            ]
++        };
++        archive.Archive(wall);
++        int before = scratch.Writes;
++        ElementBuilder.ApplyComputedHeights(new RevitFileInfo { Elements = [wall] },
++            new ParsingState { ArchiveSceneParameters = archive.Archive });
++        if (!replace) Assert.Equal(before, scratch.Writes);
++        Assert.Equal(1.0, wall.ReadParameters[0].Value);
++        Assert.Equal(replace ? alternative : 4.0, wall.ReadParameters[2].Value);
++    }
++
+     [Fact]
+     public void ScratchWriterMatchesBinaryWriterAcrossBufferAndIntegerBoundaries()
+     {

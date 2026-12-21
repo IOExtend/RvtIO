@@ -1,0 +1,72 @@
+diff --git a/src/RvtIO/Internal/ElementParameterArchive.cs b/src/RvtIO/Internal/ElementParameterArchive.cs
+index 04eaf8d2..ef939332 100644
+--- a/src/RvtIO/Internal/ElementParameterArchive.cs
++++ b/src/RvtIO/Internal/ElementParameterArchive.cs
+@@ -96,7 +96,20 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
+         internal FamilyLevel Level;
+         internal int FamilyTypeId;
+         internal int FamilyAndTypeReferenceId;
+-        internal int? FirstBuiltInTypeParameterValue;
++        // Keep the generated equality and hash on primitive fields. The nullable
++        // comparer can fall back to the interpreter in browser AOT.
++        private int firstTypeValue;
++        private bool hasFirstTypeValue;
++        internal int? FirstBuiltInTypeParameterValue
++        {
++            readonly get => hasFirstTypeValue ? firstTypeValue : null;
++            set
++            {
++                firstTypeValue = value.GetValueOrDefault();
++                hasFirstTypeValue = value.HasValue;
++            }
++        }
++
+         internal int FirstTypeVote;
+         internal Parameter.ZeroReferenceKinds ZeroReferences;
+         internal int FirstPositiveCreatedPhase;
+diff --git a/tests/RvtIO.Tests/ElementParameterArchiveTests.cs b/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
+index 8c943102..56bcfd20 100644
+--- a/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
++++ b/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
+@@ -845,6 +845,41 @@ public class ElementParameterArchiveTests
+         Assert.True(parameter.HasNoRevitValue);
+     }
+
++    [Theory]
++    [InlineData(0)]
++    [InlineData(-1)]
++    [InlineData(int.MinValue)]
++    [InlineData(int.MaxValue)]
++    public void FirstTypeValueDistinguishesMissingFromEveryIntegerAfterRearchive(int value)
++    {
++        using var scratch = new CountedScratch();
++        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
++        static Element Make(int? first) => new()
++        {
++            Parameters = [new() { Id = -1002050, Value = first }, new() { Id = -1002050, Value = 2400 }],
++        };
++
++        var missing = Make(null);
++        var stored = Make(value);
++        var edited = Make(value);
++        archive.Archive(missing);
++        archive.Archive(stored);
++        archive.Archive(edited);
++        Assert.Null(missing.FirstBuiltInTypeParameterValue);
++        Assert.Equal(value, stored.FirstBuiltInTypeParameterValue);
++        Assert.NotSame(FactsOf(missing), FactsOf(stored));
++        Assert.Same(FactsOf(stored), FactsOf(edited));
++        Assert.Equal(0, scratch.Reads);
++
++        edited.Parameters[0].Value = null;
++        archive.Archive(edited);
++        Assert.Null(edited.FirstBuiltInTypeParameterValue);
++        Assert.Same(FactsOf(missing), FactsOf(edited));
++        Assert.Equal(value, stored.FirstBuiltInTypeParameterValue);
++        Assert.Equal(2400, edited.FirstTypeVote);
++        Assert.Equal(2, SharedFactsCount(archive));
++    }
++
+     [Theory]
+     [InlineData(1000, 2301, 2302, 2301)]
+     [InlineData(1000, -1, 2302, 2302)]

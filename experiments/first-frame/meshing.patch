@@ -1,0 +1,78 @@
+diff --git a/src/RvtIO/Meshes/ElementMeshes.cs b/src/RvtIO/Meshes/ElementMeshes.cs
+index 9f032f2f..c88c3fbe 100644
+--- a/src/RvtIO/Meshes/ElementMeshes.cs
++++ b/src/RvtIO/Meshes/ElementMeshes.cs
+@@ -199,14 +199,15 @@ public static class ElementMeshes
+             var (meshes, failed) = Draw(body, element.RootClassName != FamilyRules.ImportClass);
+             // A face left out of the reader's triangulation of its trim loops (see GeometryData.UntriangulatedFaces).
+             failed += body.UntriangulatedFaces;
+-            // A body with nothing but earlier states (a curtain wall) has nothing to draw: it is not missing geometry.
+-            var bodyFaces = body.ReadFaces;
+-            bool nothingToDraw = bodyFaces.Count > 0 && bodyFaces.All(face => face.EarlierState);
++            // Only an empty result needs the curtain-wall check. Restarting the face
++            // enumeration can load the first scratch page again after triangulation.
++            bool drawn = meshes.Count > 0
++                || body.ReadFaces is { Count: > 0 } bodyFaces && bodyFaces.All(face => face.EarlierState);
+             elements.Add(new ElementMesh
+             {
+                 ElementId = element.Id,
+                 Meshes = Keep(meshes),
+-                Coverage = CoverageOf(meshes.Count > 0 || nothingToDraw, body, failed, false),
++                Coverage = CoverageOf(drawn, body, failed, false),
+                 UntriangulatedFaces = failed,
+             });
+         }
+diff --git a/tests/RvtIO.Tests/ElementMeshesTests.cs b/tests/RvtIO.Tests/ElementMeshesTests.cs
+index 9008bfe3..bd7c13e0 100644
+--- a/tests/RvtIO.Tests/ElementMeshesTests.cs
++++ b/tests/RvtIO.Tests/ElementMeshesTests.cs
+@@ -152,6 +152,39 @@ public class ElementMeshesTests
+         Assert.Equal(MeshCoverage.Complete, element.Coverage);
+     }
+
++    [Theory]
++    [InlineData(false)]
++    [InlineData(true)]
++    public void ExtractDoesNotReopenArchivedFacesAfterDrawingTheBody(bool compact)
++    {
++        var retired = Face([[0, 0, 0], [2, 0, 0], [0, 2, 0]], [0, 0, 1]);
++        retired.GInfoFlags = RetiredFlags;
++        var live = Face([[0, 0, 1], [1, 0, 1], [0, 1, 1]], [0, 0, 1]);
++        var geometry = new GeometryData { Faces = [.. Enumerable.Repeat(retired, 1024), live] };
++        var product = Product(1, geometry);
++        using var scratch = new CountedScratch();
++        new GeometryFaceStore(new PartitionChunks.Backing(scratch), compact).Archive(product);
++        Assert.True(scratch.Length > 64 * 1024);
++
++        var element = Assert.Single(ElementMeshes.Extract(Document(product)).Elements);
++
++        Assert.Equal(scratch.Length, scratch.BytesRead);
++        Assert.Equal(0.5, Area(element.Meshes), 9);
++        Assert.Equal(MeshCoverage.Complete, element.Coverage);
++    }
++
++    private sealed class CountedScratch : MemoryStream
++    {
++        internal long BytesRead { get; private set; }
++
++        public override int Read(Span<byte> buffer)
++        {
++            int read = base.Read(buffer);
++            BytesRead += read;
++            return read;
++        }
++    }
++
+     // The body of a curtain wall is nothing but such faces: its panels are what is drawn.
+     [Fact]
+     public void ABodyOfNothingButEarlierFacesIsDrawnAsNothingAndIsNotMissing()
+@@ -514,7 +547,9 @@ public class ElementMeshesTests
+         Assert.Equal([0, 1, 2, 3, 4, 5], elements[10].Meshes[0].Indices);
+         Assert.Equal(2, elements[10].Meshes[0].Positions[^1]);
+         Assert.Empty(elements[11].Meshes);
++        Assert.Equal(MeshCoverage.NoGeometry, elements[11].Coverage);
+         Assert.Empty(elements[12].Meshes);
++        Assert.Equal(MeshCoverage.NoGeometry, elements[12].Coverage);
+         Assert.Equal(1, elements[12].UntriangulatedFaces);
+         var last = Assert.Single(elements[13].Meshes);
+         Assert.Equal(902, last.MaterialId);

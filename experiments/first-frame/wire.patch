@@ -1,0 +1,179 @@
+diff --git a/src/RvtIO/Internal/BrowserGRepWire.Generated.cs b/src/RvtIO/Internal/BrowserGRepWire.Generated.cs
+index b794d893..3bc10828 100644
+--- a/src/RvtIO/Internal/BrowserGRepWire.Generated.cs
++++ b/src/RvtIO/Internal/BrowserGRepWire.Generated.cs
+@@ -66,41 +66,41 @@ internal sealed partial class BrowserGRepWire
+             Flags = Reader.ReadUInt32(),
+             BoundingBox = ReadDoubles(),
+             RootBoundingBox = ReadDoubles(),
+-            Faces = (ReadList(() => ReadRef(_readFace ??= ReadGRepFace)!) as List<GRepFace>)!,
+-            InactiveFaces = (ReadList(() => ReadRef(_readFace ??= ReadGRepFace)!) as List<GRepFace>),
+-            MeshNodes = (ReadList(() => ReadRef(ReadGeometryNode)!) as List<GeometryNode>),
+-            NodeMeasures = (ReadList(() => ReadRef(ReadMeshNodeMeasure)!) as List<MeshNodeMeasure>),
++            Faces = (ReadList(_readFaceReference ??= () => ReadRef(_readFace ??= ReadGRepFace)!) as List<GRepFace>)!,
++            InactiveFaces = (ReadList(_readFaceReference) as List<GRepFace>),
++            MeshNodes = (ReadList(_readNodeReference ??= () => ReadRef(ReadGeometryNode)!) as List<GeometryNode>),
++            NodeMeasures = (ReadList(_readMeasureReference ??= () => ReadRef(ReadMeshNodeMeasure)!) as List<MeshNodeMeasure>),
+             CurvedSpaceBoundary = Reader.ReadBoolean(),
+-            Solids = (ReadList(() => ReadRef(ReadGRepSolid)!) as List<GRepSolid>)!,
++            Solids = (ReadList(_readSolidReference ??= () => ReadRef(_readSolid ??= ReadGRepSolid)!) as List<GRepSolid>)!,
+             DisplayOnlyNodes = (ReadList(() => (Reader.ReadInt32(), Reader.ReadInt32(), Reader.ReadInt32())) as List<(int Node, int Style, int RenderStyleId)>),
+             PreserveSourceFaceIdentity = Reader.ReadBoolean(),
+             IsOpenSurface = Reader.ReadBoolean(),
+-            LightingBodyMeasures = ReadNullable(() => (Reader.ReadDouble(), Reader.ReadDouble(), Reader.ReadInt32())),
+-            SourceBodyMeasures = ReadNullable(() => (Reader.ReadDouble(), Reader.ReadDouble(), Reader.ReadInt32())),
+-            SourceCapAreas = ReadNullable(() => (Reader.ReadDouble(), Reader.ReadDouble())),
+-            TrimmedBodyMeasures = ReadNullable(() => (Reader.ReadDouble(), Reader.ReadDouble())),
+-            FilledArea = ReadNullable(() => Reader.ReadDouble()),
++            LightingBodyMeasures = Reader.ReadBoolean() ? (Reader.ReadDouble(), Reader.ReadDouble(), Reader.ReadInt32()) : null,
++            SourceBodyMeasures = Reader.ReadBoolean() ? (Reader.ReadDouble(), Reader.ReadDouble(), Reader.ReadInt32()) : null,
++            SourceCapAreas = Reader.ReadBoolean() ? (Reader.ReadDouble(), Reader.ReadDouble()) : null,
++            TrimmedBodyMeasures = Reader.ReadBoolean() ? (Reader.ReadDouble(), Reader.ReadDouble()) : null,
++            FilledArea = Reader.ReadBoolean() ? Reader.ReadDouble() : null,
+             UntriangulatedFaces = Reader.ReadInt32(),
+             Transform = ReadDoubles(),
+             SymbolElemId = Reader.ReadInt32(),
+             InstanceTransform = ReadDoubles(),
+-            Instances = (ReadList(() => ReadRef(ReadGRepInstance)!) as List<GRepInstance>)!,
++            Instances = (ReadList(_readInstanceReference ??= () => ReadRef(_readInstance ??= ReadGRepInstance)!) as List<GRepInstance>)!,
+             FamilyClosurePlaneOrigin = ReadDoubles(),
+             FamilyClosurePlaneNormal = ReadDoubles(),
+             IsFamilyComplexCut = Reader.ReadBoolean(),
+-            QueueSummary = ReadNullable(() => (Reader.ReadInt32(), Reader.ReadInt32(), Reader.ReadInt32())),
++            QueueSummary = Reader.ReadBoolean() ? (Reader.ReadInt32(), Reader.ReadInt32(), Reader.ReadInt32()) : null,
+             QueueClassCounts = ReadDictionary(() => Reader.ReadUInt16(), () => Reader.ReadInt32()),
+             HasDetailLevelAlternatives = Reader.ReadBoolean(),
+-            Coarse = ReadRef(ReadGRepData),
+-            Medium = ReadRef(ReadGRepData),
+-            LightSourceFaces = (ReadList(() => ReadRef(_readFace ??= ReadGRepFace)!) as List<GRepFace>),
+-            LightSourceSolids = (ReadList(() => ReadRef(ReadGRepSolid)!) as List<GRepSolid>),
+-            ViewFacingLines = (ReadList(() => ReadRef(ReadViewFacingLine)!) as List<ViewFacingLine>),
+-            CoarseStrokes = (ReadList(() => ReadRef(ReadStyledModelLine)!) as List<StyledModelLine>),
+-            PipeElbow = ReadRef(ReadCoarsePipeElbow),
+-            ResolvedBodySource = ReadRef(ReadGRepInstance),
+-            BelowFineStrokes = (ReadList(() => ReadRef(ReadStyledModelLine)!) as List<StyledModelLine>),
+-            BelowFineTopStrokes = (ReadList(() => ReadRef(ReadStyledModelLine)!) as List<StyledModelLine>),
++            Coarse = ReadRef(_readData ??= ReadGRepData),
++            Medium = ReadRef(_readData),
++            LightSourceFaces = (ReadList(_readFaceReference) as List<GRepFace>),
++            LightSourceSolids = (ReadList(_readSolidReference) as List<GRepSolid>),
++            ViewFacingLines = (ReadList(_readFacingReference ??= () => ReadRef(ReadViewFacingLine)!) as List<ViewFacingLine>),
++            CoarseStrokes = (ReadList(_readStrokeReference ??= () => ReadRef(ReadStyledModelLine)!) as List<StyledModelLine>),
++            PipeElbow = ReadRef(_readElbow ??= ReadCoarsePipeElbow),
++            ResolvedBodySource = ReadRef(_readInstance ??= ReadGRepInstance),
++            BelowFineStrokes = (ReadList(_readStrokeReference) as List<StyledModelLine>),
++            BelowFineTopStrokes = (ReadList(_readStrokeReference) as List<StyledModelLine>),
+             BodyOnlyInFine = Reader.ReadBoolean(),
+             BodyOnlyAboveCoarse = Reader.ReadBoolean(),
+         };
+@@ -244,9 +244,9 @@ internal sealed partial class BrowserGRepWire
+             GeometryStyle = Reader.ReadInt32(),
+             GInfoFlags = Reader.ReadBoolean() ? Reader.ReadUInt32() : null,
+             GInfoTag = Reader.ReadBoolean() ? Reader.ReadInt32() : null,
+-            SurfaceRegions = (ReadList(() => ReadRef(ReadSurfaceRegion)!) as List<SurfaceMaterialRegion>),
++            SurfaceRegions = (ReadList(_readRegionReference ??= () => ReadRef(ReadSurfaceRegion)!) as List<SurfaceMaterialRegion>),
+             ExcludedFromTopPlan = Reader.ReadBoolean(),
+-            ModelPattern = ReadRef(ReadModelPattern),
++            ModelPattern = ReadRef(_readPattern ??= ReadModelPattern),
+             PolygonMesh = Reader.ReadBoolean(),
+             PolyMeshStyle = Reader.ReadInt32(),
+             FileNormalZ = Reader.ReadBoolean() ? Reader.ReadDouble() : null,
+@@ -264,7 +264,7 @@ internal sealed partial class BrowserGRepWire
+     {
+         return new GRepSolid()
+         {
+-            FaceIndices = (ReadList(() => Reader.ReadInt32()) as List<int>)!,
++            FaceIndices = (ReadList(_readIndex ??= () => Reader.ReadInt32()) as List<int>)!,
+             IsClosed = Reader.ReadBoolean(),
+         };
+     }
+diff --git a/src/RvtIO/Internal/BrowserGRepWire.cs b/src/RvtIO/Internal/BrowserGRepWire.cs
+index d37f7a1a..997a7f21 100644
+--- a/src/RvtIO/Internal/BrowserGRepWire.cs
++++ b/src/RvtIO/Internal/BrowserGRepWire.cs
+@@ -80,7 +80,7 @@ internal sealed partial class BrowserGRepWire
+             throw new InvalidDataException("Incomplete scene geometry placements.");
+         geometry.Instances = new List<GRepInstance>(count);
+         for (int i = 0; i < count; i++)
+-            geometry.Instances.Add(ReadRef(ReadGRepInstance) ?? throw new InvalidDataException("Missing scene geometry placement."));
++            geometry.Instances.Add(ReadRef(_readInstance ??= ReadGRepInstance) ?? throw new InvalidDataException("Missing scene geometry placement."));
+         if (headerOnly) Reader.EndRecord();
+         else if (Reader.Remaining == 0) throw new InvalidDataException("Missing scene geometry body.");
+         _read.Clear();
+@@ -215,7 +215,7 @@ internal sealed partial class BrowserGRepWire
+         _read.Clear();
+         _solidFaces.Clear();
+         _previousFace = null;
+-        var value = ReadRef(ReadGRepData) ?? throw new InvalidDataException("Missing geometry.");
++        var value = ReadRef(_readData ??= ReadGRepData) ?? throw new InvalidDataException("Missing geometry.");
+         for (int i = 0; i < _solidFaces.Count; i++)
+             _solidFaces[i].Solid = ReadList(() => ReadRef(ReadBrFace)!);
+
+@@ -286,7 +286,18 @@ internal sealed partial class BrowserGRepWire
+     // The same callbacks occur in every face of the record. Bind them once per
+     // reader/writer instead of once per field (including absent fields).
+     private Action<GRepFace>? _writeFace;
+-    private Func<GRepFace>? _readFace;
++    private Func<GRepData>? _readData;
++    private Func<GRepFace>? _readFace, _readFaceReference;
++    private Func<GRepSolid>? _readSolid, _readSolidReference;
++    private Func<GRepInstance>? _readInstance, _readInstanceReference;
++    private Func<SurfaceMaterialRegion>? _readRegionReference;
++    private Func<ModelFacePattern>? _readPattern;
++    private Func<StyledModelLine>? _readStrokeReference;
++    private Func<ViewFacingLine>? _readFacingReference;
++    private Func<GeometryNode>? _readNodeReference;
++    private Func<MeshNodeMeasure>? _readMeasureReference;
++    private Func<CoarsePipeElbow>? _readElbow;
++    private Func<int>? _readIndex;
+     private Action<double[]>? _writeCoordinates, _writePatchPoint;
+     private Func<double[]>? _readCoordinates, _readPatchPoint;
+     private Action<List<double[]>>? _writeRing;
+diff --git a/tests/RvtIO.Tests/GeometryReplayArchiveTests.cs b/tests/RvtIO.Tests/GeometryReplayArchiveTests.cs
+index 940210db..c0f8faf8 100644
+--- a/tests/RvtIO.Tests/GeometryReplayArchiveTests.cs
++++ b/tests/RvtIO.Tests/GeometryReplayArchiveTests.cs
+@@ -10,6 +10,43 @@ namespace RvtIO.Tests;
+
+ public class GeometryReplayArchiveTests
+ {
++    [Fact]
++    public void BorrowedReaderKeepsCallbacksLocalAndReferencesWithinEachRecord()
++    {
++        var face = new GRepFace { Vertices = [[1, 2, 3]] };
++        var stroke = new StyledModelLine([0, 1, 2], [3, 4, 5], 17);
++        var source = new GRepData
++        {
++            Faces = [face], InactiveFaces = [face], LightSourceFaces = [face],
++            CoarseStrokes = [stroke], BelowFineStrokes = [stroke], BelowFineTopStrokes = [stroke],
++            LightingBodyMeasures = (1, 2, 3), SourceBodyMeasures = (4, 5, 6),
++            SourceCapAreas = (7, 8), TrimmedBodyMeasures = (9, 10), FilledArea = -0.0,
++            QueueSummary = (11, 12, 13),
++        };
++        byte[] full = Encode(source, false);
++        var reader = new BrowserGRepWire.ArchiveReader();
++        var first = reader.Read(full);
++        var empty = reader.Read(Encode(new GRepData(), false));
++        Assert.Empty(empty.Faces);
++        Assert.Null(empty.FilledArea);
++        Assert.Null(empty.QueueSummary);
++        Assert.Null(empty.BelowFineTopStrokes);
++        var second = reader.Read(full);
++        Assert.NotSame(first.Faces[0], second.Faces[0]);
++        Assert.Same(second.Faces[0], Assert.Single(second.InactiveFaces!));
++        Assert.Same(second.Faces[0], Assert.Single(second.LightSourceFaces!));
++        Assert.Same(second.CoarseStrokes![0], Assert.Single(second.BelowFineStrokes!));
++        Assert.Same(second.CoarseStrokes[0], Assert.Single(second.BelowFineTopStrokes!));
++        Assert.Equal(source.LightingBodyMeasures, second.LightingBodyMeasures);
++        Assert.Equal(source.SourceBodyMeasures, second.SourceBodyMeasures);
++        Assert.Equal(source.SourceCapAreas, second.SourceCapAreas);
++        Assert.Equal(source.TrimmedBodyMeasures, second.TrimmedBodyMeasures);
++        Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0), BitConverter.DoubleToInt64Bits(second.FilledArea!.Value));
++        Assert.Equal(source.QueueSummary, second.QueueSummary);
++        Assert.Throws<EndOfStreamException>(() => reader.Read(full.AsMemory(0, full.Length - 1)));
++        Assert.Equal(17, Assert.Single(reader.Read(full).CoarseStrokes!).StyleId);
++    }
++
+     [Fact]
+     public void ArchivedGraphPreservesSharedFacesAndCoordinates()
+     {

@@ -1,0 +1,181 @@
+diff --git a/src/RvtIO/Internal/ElementParameterArchive.cs b/src/RvtIO/Internal/ElementParameterArchive.cs
+index 04eaf8d2..3b9d1e7d 100644
+--- a/src/RvtIO/Internal/ElementParameterArchive.cs
++++ b/src/RvtIO/Internal/ElementParameterArchive.cs
+@@ -206,6 +206,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
+     private readonly int[] definitionSlots = new int[DefinitionSlotCount];
+     private PartitionChunks.Chunk? cached;
+     private Parameter[]? cachedParameters;
++    private bool cacheExposed;
+
+     private Func<List<Parameter>, IReadOnlyList<Parameter>?, IReadOnlyList<Parameter>?>? storeParameters;
+
+@@ -506,46 +507,69 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
+     {
+         lock (readLock)
+         {
+-            if (ReferenceEquals(cached, block)) return cachedParameters!;
+-            var reader = new ParameterArchiveReader(backing.ReadTemporarily(block));
+-            var parameters = new Parameter[list.Count];
+-            int storedCount = list.StoredCount;
+-            for (int i = 0; i < parameters.Length; i++)
++            var parameters = ReadLocked(block, list);
++            // An enumerator may still use this array after the next cache miss.
++            cacheExposed = true;
++            return parameters;
++        }
++    }
++
++    private List<Parameter> CopyToList(PartitionChunks.Chunk block, ParameterList list)
++    {
++        // Finish copying before another reader can reuse the array.
++        lock (readLock) return new(ReadLocked(block, list));
++    }
++
++    private Parameter[] ReadLocked(PartitionChunks.Chunk block, ParameterList list)
++    {
++        if (ReferenceEquals(cached, block)) return cachedParameters!;
++        var reader = new ParameterArchiveReader(backing.ReadTemporarily(block));
++        Parameter[] parameters;
++        if (!cacheExposed && cachedParameters?.Length == list.Count)
++        {
++            parameters = cachedParameters;
++            // Never publish a partially decoded block if the read fails or reenters the archive.
++            cached = null;
++            cachedParameters = null;
++        }
++        else parameters = new Parameter[list.Count];
++        int storedCount = list.StoredCount;
++        for (int i = 0; i < parameters.Length; i++)
++        {
++            if (i == storedCount) reader = new ParameterArchiveReader(list.Tail!.Bytes);
++            byte header = reader.ReadByte();
++            if ((header & TemplateFlag) != 0)
+             {
+-                if (i == storedCount) reader = new ParameterArchiveReader(list.Tail!.Bytes);
+-                byte header = reader.ReadByte();
+-                if ((header & TemplateFlag) != 0)
+-                {
+-                    var restored = ReadTemplate(header, ref reader).Create();
+-                    if (restored.StorageType == StorageType.Double && list.UnitChange?.Invoke(restored) is { } display)
+-                        restored.SetDisplayUnits(display);
+-                    parameters[i] = restored;
+-                    continue;
+-                }
+-                var flags = (ParameterFlags)header;
+-                int id = reader.ReadInt32();
+-                StorageType storageType = (StorageType)reader.Read7BitEncodedInt();
+-                object? value = ReadValue(ref reader);
+-                var parameter = ReadParameter(ref reader);
+-                parameter.Id = id;
+-                parameter.StorageType = storageType;
+-                parameter.IsReadOnly = (flags & ParameterFlags.ReadOnly) != 0;
+-                parameter.IsApproximate = (flags & ParameterFlags.Approximate) != 0;
+-                parameter.Value = value;
+-                parameter.HasNoRevitValue = (flags & ParameterFlags.Missing) != 0;
+-                parameter.HasResolvedZeroElementId = (flags & ParameterFlags.ResolvedZero) != 0;
+-                parameter.FromNativeFields = (flags & ParameterFlags.Native) != 0;
+-                parameters[i] = parameter;
+-                if ((flags & ParameterFlags.Metadata) != 0)
+-                    parameter.RestoreSupplementalMetadata((flags & ParameterFlags.SharedMetadata) != 0
+-                        ? sharedMetadata[reader.Read7BitEncodedInt()] : ReadMetadata(ref reader));
+-                if (storageType == StorageType.Double && list.UnitChange?.Invoke(parameter) is { } units)
+-                    parameter.SetDisplayUnits(units);
++                var restored = ReadTemplate(header, ref reader).Create();
++                if (restored.StorageType == StorageType.Double && list.UnitChange?.Invoke(restored) is { } display)
++                    restored.SetDisplayUnits(display);
++                parameters[i] = restored;
++                continue;
+             }
+-            list.ApplyDeferredEdits(parameters);
+-            cached = block;
+-            return cachedParameters = parameters;
++            var flags = (ParameterFlags)header;
++            int id = reader.ReadInt32();
++            StorageType storageType = (StorageType)reader.Read7BitEncodedInt();
++            object? value = ReadValue(ref reader);
++            var parameter = ReadParameter(ref reader);
++            parameter.Id = id;
++            parameter.StorageType = storageType;
++            parameter.IsReadOnly = (flags & ParameterFlags.ReadOnly) != 0;
++            parameter.IsApproximate = (flags & ParameterFlags.Approximate) != 0;
++            parameter.Value = value;
++            parameter.HasNoRevitValue = (flags & ParameterFlags.Missing) != 0;
++            parameter.HasResolvedZeroElementId = (flags & ParameterFlags.ResolvedZero) != 0;
++            parameter.FromNativeFields = (flags & ParameterFlags.Native) != 0;
++            parameters[i] = parameter;
++            if ((flags & ParameterFlags.Metadata) != 0)
++                parameter.RestoreSupplementalMetadata((flags & ParameterFlags.SharedMetadata) != 0
++                    ? sharedMetadata[reader.Read7BitEncodedInt()] : ReadMetadata(ref reader));
++            if (storageType == StorageType.Double && list.UnitChange?.Invoke(parameter) is { } units)
++                parameter.SetDisplayUnits(units);
+         }
++        list.ApplyDeferredEdits(parameters);
++        cacheExposed = false;
++        cached = block;
++        return cachedParameters = parameters;
+     }
+
+     private static Parameter.Metadata ReadMetadata(ref ParameterArchiveReader reader)
+@@ -727,7 +751,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
+
+         public Parameter this[int index] => store.Read(block!, this)[index];
+         public IEnumerator<Parameter> GetEnumerator() => ((IEnumerable<Parameter>)store.Read(block!, this)).GetEnumerator();
+-        public List<Parameter> CopyToList() => new(store.Read(block!, this));
++        public List<Parameter> CopyToList() => store.CopyToList(block!, this);
+         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+         public int? EditableFamilyLevel => UnitChange == null && facts.Values.Level.Id != 0 ? facts.Values.Level.Id : null;
+diff --git a/tests/RvtIO.Tests/ElementParameterArchiveTests.cs b/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
+index 8c943102..4ca3f71c 100644
+--- a/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
++++ b/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
+@@ -126,6 +126,31 @@ public class ElementParameterArchiveTests
+         Assert.Equal("cm", element.ReadParameters[7].UnitSymbol);
+     }
+
++    [Fact]
++    public void EditingEqualSizedListsKeepsPriorEditsAndOpenEnumeratorsIndependent()
++    {
++        using var scratch = new CountedScratch();
++        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
++        var first = TextElement('a', 10);
++        var second = TextElement('b', 10);
++        var third = TextElement('c', 10);
++        archive.Archive(first);
++        archive.Archive(second);
++        archive.Archive(third);
++
++        var archived = first.ReadParameters;
++        var edited = Assert.Single(first.Parameters);
++        using var iterator = archived.GetEnumerator();
++        edited.Value = "edited";
++        var other = Assert.Single(second.Parameters);
++        Assert.Equal(new string('c', 10), Assert.Single(third.Parameters).Value);
++        Assert.Equal(new string('b', 10), other.Value);
++        Assert.True(iterator.MoveNext());
++        Assert.Same(edited, iterator.Current);
++        Assert.Equal("edited", iterator.Current.Value);
++        Assert.False(iterator.MoveNext());
++    }
++
+     [Fact]
+     public void AnUnassignedBuiltInReferenceFailsBothArchiveReaders()
+     {
+@@ -134,9 +159,16 @@ public class ElementParameterArchiveTests
+         var definition = new Parameter.DefinitionData(-1, "A");
+         var element = new Element { Parameters = [new(definition) { Id = -1, Value = true }] };
+         archive.Archive(element);
++        var other = TextElement('b', 10);
++        archive.Archive(other);
+         scratch.GetBuffer()[1] ^= 1;
++        var saved = other.ReadParameters;
++        var copy = Assert.Single(other.Parameters);
++        Assert.Throws<InvalidDataException>(() => element.Parameters);
++        Assert.Equal(copy.Value, saved[0].Value);
+         Assert.Throws<InvalidDataException>(() => element.ReadParameters[0]);
+         Assert.Throws<InvalidDataException>(() => element.RemovePresentPositiveParameterIds([1]));
++        Assert.Throws<InvalidDataException>(() => element.Parameters);
+     }
+
+     [Fact]

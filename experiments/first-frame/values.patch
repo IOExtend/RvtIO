@@ -1,0 +1,186 @@
+diff --git a/src/RvtIO/Internal/ElementParameterArchive.cs b/src/RvtIO/Internal/ElementParameterArchive.cs
+index 04eaf8d2..ab51506b 100644
+--- a/src/RvtIO/Internal/ElementParameterArchive.cs
++++ b/src/RvtIO/Internal/ElementParameterArchive.cs
+@@ -22,6 +22,9 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
+     // The high bit of the first byte selects a two-byte reference. A slot is assigned once:
+     // older lists can still refer to it after a collision or a later edit of the same built-in.
+     private const int TemplateFlag = 0x80;
++    // A regular row never has SharedMetadata without Metadata. Prefix a template
++    // reference with that otherwise unused byte when only the value differs.
++    private const byte TemplateWithValue = (byte)ParameterFlags.SharedMetadata;
+     private readonly Parameter.ArchiveTemplate?[] templates = new Parameter.ArchiveTemplate[1 << 15];
+
+     private enum ValueKind : byte { None, Integer, Double, Text, Boolean, SharedText }
+@@ -407,10 +410,13 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
+         {
+             int slot = parameter.Id & (templates.Length - 1);
+             var template = templates[slot] ??= Parameter.ArchiveTemplate.Capture(parameter);
+-            if (template != null && template.Matches(parameter))
++            if (template != null && template.MatchesExceptValue(parameter))
+             {
++                bool sameValue = template.MatchesValue(parameter);
++                if (!sameValue) writer.Write(TemplateWithValue);
+                 writer.Write((byte)(TemplateFlag | (slot >> 8)));
+                 writer.Write((byte)slot);
++                if (!sameValue) WriteValue(writer, parameter.Value);
+                 return;
+             }
+         }
+@@ -498,6 +504,11 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
+
+     private Parameter.ArchiveTemplate ReadTemplate(byte header, ref ParameterArchiveReader reader)
+     {
++        if (header == TemplateWithValue)
++        {
++            header = reader.ReadByte();
++            if ((header & TemplateFlag) == 0) throw new InvalidDataException("Invalid archived parameter template.");
++        }
+         int slot = ((header & (TemplateFlag - 1)) << 8) | reader.ReadByte();
+         return templates[slot] ?? throw new InvalidDataException("Unknown archived parameter template.");
+     }
+@@ -514,9 +525,10 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
+             {
+                 if (i == storedCount) reader = new ParameterArchiveReader(list.Tail!.Bytes);
+                 byte header = reader.ReadByte();
+-                if ((header & TemplateFlag) != 0)
++                if ((header & TemplateFlag) != 0 || header == TemplateWithValue)
+                 {
+-                    var restored = ReadTemplate(header, ref reader).Create();
++                    var template = ReadTemplate(header, ref reader);
++                    var restored = header == TemplateWithValue ? template.Create(ReadValue(ref reader)) : template.Create();
+                     if (restored.StorageType == StorageType.Double && list.UnitChange?.Invoke(restored) is { } display)
+                         restored.SetDisplayUnits(display);
+                     parameters[i] = restored;
+@@ -566,9 +578,10 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
+         for (int index = 0; index < count; index++)
+         {
+             byte header = reader.ReadByte();
+-            if ((header & TemplateFlag) != 0)
++            if ((header & TemplateFlag) != 0 || header == TemplateWithValue)
+             {
+                 var template = ReadTemplate(header, ref reader);
++                if (header == TemplateWithValue) SkipValue(ref reader);
+                 builtIns?.TryAdd(template.Id, start + index);
+                 continue;
+             }
+diff --git a/src/RvtIO/Model/Parameter.cs b/src/RvtIO/Model/Parameter.cs
+index c7b559e2..462ccdf5 100644
+--- a/src/RvtIO/Model/Parameter.cs
++++ b/src/RvtIO/Model/Parameter.cs
+@@ -64,10 +64,12 @@ namespace RvtIO.Model
+                 return new(definition, parameter._bits, parameter._value);
+             }
+
+-            internal bool Matches(Parameter parameter)
++            internal bool MatchesExceptValue(Parameter parameter) =>
++                parameter.Id == definition.Id && parameter._bits == bits && parameter._metadata == null
++                && ReferenceEquals(parameter._definition, definition);
++
++            internal bool MatchesValue(Parameter parameter)
+             {
+-                if (parameter.Id != definition.Id || parameter._bits != bits || parameter._metadata != null
+-                    || !ReferenceEquals(parameter._definition, definition)) return false;
+                 if (ReferenceEquals(parameter._value, value)) return true;
+                 return value switch
+                 {
+@@ -78,7 +80,11 @@ namespace RvtIO.Model
+                 };
+             }
+
+-            internal Parameter Create() => new(definition) { Id = definition.Id, _bits = bits, _value = value };
++            internal Parameter Create() => Create(value);
++
++            // The public setter clears the missing and resolved-zero flags.
++            internal Parameter Create(object? storedValue) =>
++                new(definition) { Id = definition.Id, _bits = bits, _value = storedValue };
+         }
+
+         internal void SetDefinitionData(DefinitionData definition) => Volatile.Write(ref _definition, definition);
+diff --git a/tests/RvtIO.Tests/ElementParameterArchiveTests.cs b/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
+index 8c943102..1ac5e564 100644
+--- a/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
++++ b/tests/RvtIO.Tests/ElementParameterArchiveTests.cs
+@@ -126,6 +126,82 @@ public class ElementParameterArchiveTests
+         Assert.Equal("cm", element.ReadParameters[7].UnitSymbol);
+     }
+
++    [Fact]
++    public void BuiltInsWithDifferentValuesShareTheirDefinitionAndFlags()
++    {
++        using var scratch = new CountedScratch();
++        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
++        var definition = new Parameter.DefinitionData(-1, "Label");
++        var element = new Element
++        {
++            Parameters = Enumerable.Range(0, 32).Select(i => new Parameter(definition)
++            {
++                Id = -1, StorageType = StorageType.Integer, Value = i,
++                IsReadOnly = true, FromNativeFields = true, HasNoRevitValue = true,
++            }).ToList(),
++        };
++        archive.Archive(element);
++        // Two bytes for the first reference, then 31 references with integer values.
++        Assert.Equal(256, scratch.Length);
++        var archived = Assert.IsAssignableFrom<Element.IArchivedParameters>(element.ReadParameters);
++        var positions = new Dictionary<int, int>();
++        Assert.True(archived.TryIndexBuiltIns(positions));
++        Assert.Equal(0, positions[-1]);
++        for (int i = 0; i < 32; i++)
++        {
++            var parameter = archived[i];
++            Assert.Equal(i, parameter.Value);
++            Assert.Equal("Label", parameter.DefinitionName);
++            Assert.True(parameter.IsReadOnly && parameter.FromNativeFields && parameter.HasNoRevitValue);
++        }
++        element.Parameters[2].Value = 99;
++        archive.Archive(element);
++        Assert.Equal(99, element.ReadParameters[2].Value);
++        Assert.False(element.ReadParameters[2].HasNoRevitValue);
++        Assert.Equal(3, element.ReadParameters[3].Value);
++        Assert.True(element.ReadParameters[3].HasNoRevitValue);
++    }
++
++    [Fact]
++    public void VariableTemplateValuesKeepTypesAndTheFollowingIdAligned()
++    {
++        using var scratch = new CountedScratch();
++        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
++        var definition = new Parameter.DefinitionData(-32768, "Mixed");
++        object?[] values = [null, 1, -0.0, true, false, "", "shared", new string('x', 513), "shared", null];
++        var element = new Element
++        {
++            Parameters = values.Select(value => new Parameter(definition)
++                { Id = definition.Id, Value = value }).ToList(),
++        };
++        element.Parameters.Add(new Parameter { Id = 7, Value = 31 });
++        archive.Archive(element);
++        var missing = new HashSet<int> { 7, 8 };
++        element.RemovePresentPositiveParameterIds(missing);
++        Assert.Equal(8, Assert.Single(missing));
++        Assert.Equal(values, element.ReadParameters.Take(values.Length).Select(p => p.Value));
++        Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits(Assert.IsType<double>(element.ReadParameters[2].Value)));
++        Assert.Equal(31, element.ReadParameters[^1].Value);
++    }
++
++    [Theory]
++    [InlineData(3, 0)] // Invalid reference header after the value prefix.
++    [InlineData(5, 255)] // Unknown value kind.
++    public void InvalidVariableTemplateFailsBothArchiveReaders(int offset, int replacement)
++    {
++        using var scratch = new CountedScratch();
++        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
++        var definition = new Parameter.DefinitionData(-1, "A");
++        var element = new Element
++        {
++            Parameters = [new(definition) { Id = -1, Value = 1 }, new(definition) { Id = -1, Value = 2 }],
++        };
++        archive.Archive(element);
++        scratch.GetBuffer()[offset] = (byte)replacement;
++        Assert.Throws<InvalidDataException>(() => element.ReadParameters[0]);
++        Assert.Throws<InvalidDataException>(() => element.RemovePresentPositiveParameterIds([1]));
++    }
++
+     [Fact]
+     public void AnUnassignedBuiltInReferenceFailsBothArchiveReaders()
+     {
