@@ -59,6 +59,28 @@ internal static class FamilySolver
         return notImplied;
     }
 
+    /// <summary>Which of <paramref name="asked"/> the relations determine, found for all of them in one structural pass: a
+    /// variable counts as determined where <see cref="Solve"/> asking for it refuses for anything but being underdetermined.</summary>
+    internal static HashSet<int> Determined(FamilyModel model, IReadOnlyDictionary<long, double> values, IReadOnlyList<int> asked)
+    {
+        FamilySolution Attempt(bool alongLines, out DeterminationProbe probe)
+        {
+            probe = new DeterminationProbe(asked);
+            return SolveOnce(model, values, structureOnly: true, asked: null, alongLines, centres: false, probe: probe);
+        }
+        static HashSet<int> Of(FamilySolution solution, DeterminationProbe probe) => solution.Refusal switch
+        {
+            null => [.. probe.Determined],
+            { Code: "underdetermined" } => [],
+            _ => [.. probe.Asked],
+        };
+        var solution = Attempt(false, out var probe);
+        if (model.ArcEnds.Any(end => end.Angle == null)
+            && (solution.Refusal != null || asked.Any(variable => !probe.Determined.Contains(variable))))
+            solution = Attempt(true, out probe);
+        return Of(solution, probe);
+    }
+
     /// <summary>The weak equations of <paramref name="model"/> that the equations at <paramref name="assumed"/> displace: with
     /// those held as strong relations, these yield at their turn where the model without them holds them. Found once for the
     /// model; indexes are into its equations.</summary>
@@ -81,6 +103,12 @@ internal static class FamilySolver
         var yieldedWithout = Yielded(without).Select(i => kept[i]).ToHashSet();
         return Enumerable.Range(0, model.Equations.Count)
             .Where(i => model.Equations[i].IsWeak && held.Contains(i) && !yieldedWithout.Contains(i)).ToHashSet();
+    }
+
+    private sealed class DeterminationProbe(IReadOnlyList<int> asked)
+    {
+        public IReadOnlyList<int> Asked { get; } = asked;
+        public HashSet<int> Determined { get; } = [];
     }
 
     /// <summary>Add coordinates uniquely determined by the locked relations that take no parameter.</summary>
@@ -150,7 +178,7 @@ internal static class FamilySolver
 
     private static FamilySolution SolveOnce(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
         IReadOnlyList<int>? asked, bool alongLines, bool centres, IReadOnlySet<int>? tested = null, List<int>? notImplied = null,
-        List<int>? yielded = null)
+        DeterminationProbe? probe = null, List<int>? yielded = null)
     {
         var targets = new double[model.Equations.Count];
         // The tangent a slope takes in this type, where a label gives it; null where the saved coefficients stand.
@@ -374,6 +402,9 @@ internal static class FamilySolver
             foreach (int e in group.Where(e => !yielding.Contains(e))) Hold(Reduced(e), pivots);
         }
         if (yielded != null) yielded.AddRange(all.Where(yielding.Contains));
+        if (probe != null)
+            foreach (int variable in probe.Asked)
+                if (Determined(variable)) probe.Determined.Add(variable);
         if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
         var undetermined = model.Extrusions.Where(extrusion => !UsedBy(extrusion).All(Determined))
             .Select(extrusion => (long)extrusion.ElementId)

@@ -743,6 +743,79 @@ public class FamilyArcTests
         }
     }
 
+    // Many four-quarter circles, each with one free end, share their datum planes: which ends the strong relations put is
+    // found once per equation set, so preparing them does not solve the whole family again for each free end.
+    [Fact]
+    public void ManyCirclesEachWithAFreeEndPrepareInOnePass()
+    {
+        var records = ManyQuarterDiscs(96);
+
+        FamilyModelBuilder.Build(records);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Null(refusal);
+        Assert.NotNull(model);
+        Assert.Equal(96, model!.Extrusions.Count);
+        Assert.True(allocated < 50_000_000, $"{allocated} bytes");
+    }
+
+    private static FamilyRecords ManyQuarterDiscs(int count)
+    {
+        var one = SyntheticArcs.QuarterDisc();
+        one = one with { ArcEndAngles = [.. one.ArcEndAngles!.Where(held => !(held.ArcLineId == 44 && held.End == 1))] };
+        static bool Plane(int id) => id is 1 or 4 or 7 or 8;
+        static int Id(int id, int offset) => Plane(id) ? id : id + offset;
+        var dimensions = new List<FamilyDimensionRecord>();
+        var lines = new List<FamilySketchLine>();
+        var joints = new List<FamilySketchJoint>();
+        var constraints = new List<FamilySketchConstraint>();
+        var extrusions = new List<FamilyExtrusionRecord>();
+        var referrers = new List<FamilyReferrer>();
+        var radials = new List<FamilyRadialDimension>();
+        var endAngles = new List<FamilyArcEndAngle>();
+        for (int i = 0; i < count; i++)
+        {
+            int offset = 1000 * i;
+            dimensions.AddRange(one.Dimensions.Select(dimension => dimension with
+            {
+                Id = dimension.Id + offset,
+                References = [.. dimension.References.Select(reference => reference with { ElementId = Id(reference.ElementId, offset) })],
+            }));
+            lines.AddRange(one.Lines.Select(line => line with
+            {
+                Id = line.Id + offset, SketchId = line.SketchId + offset,
+                CircleId = line.CircleId is int circle ? circle + offset : null,
+            }));
+            joints.AddRange(one.Joints.Select(joint => joint with { LineId = joint.LineId + offset, OtherLineId = joint.OtherLineId + offset }));
+            constraints.AddRange(one.Constraints.Select(constraint => constraint with
+            {
+                SketchId = constraint.SketchId + offset, CurveId = constraint.CurveId is int curve ? curve + offset : null,
+            }));
+            extrusions.AddRange(one.Extrusions.Select(extrusion => extrusion with
+            {
+                Id = extrusion.Id + offset, SketchId = extrusion.SketchId + offset,
+                PlaneHost = extrusion.PlaneHost is { } host ? host with { ElementId = Id(host.ElementId, offset) } : null,
+                ProfileCurves = extrusion.ProfileCurves.ToDictionary(pair => pair.Key, pair => pair.Value with { LineId = pair.Value.LineId + offset }),
+            }));
+            referrers.AddRange(one.Referrers.Select(referrer => referrer with
+            {
+                RecordId = referrer.RecordId + offset, TargetId = Id(referrer.TargetId, offset),
+            }));
+            radials.AddRange(one.RadialDimensions!.Select(radial => radial with
+            {
+                Id = radial.Id + offset, Arc = radial.Arc with { ElementId = Id(radial.Arc.ElementId, offset) },
+            }));
+            endAngles.AddRange(one.ArcEndAngles!.Select(end => end with { SketchId = end.SketchId + offset, ArcLineId = end.ArcLineId + offset }));
+        }
+        return one with
+        {
+            Dimensions = dimensions, Lines = lines, Joints = joints, Constraints = constraints, Extrusions = extrusions,
+            Referrers = referrers, RadialDimensions = radials, ArcEndAngles = endAngles,
+        };
+    }
+
     // Without a plane for one of the points where the quarters join, the angle assumed at the free end would be all that puts
     // the circle: Revit leaves that open.
     [Fact]

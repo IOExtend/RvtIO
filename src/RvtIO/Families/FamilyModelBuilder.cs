@@ -493,13 +493,16 @@ internal static class FamilyModelBuilder
                 Extrusions = [], Revolutions = [], Sweeps = [], Placements = [],
             };
             bool weaklyPut = false;
+            var ends = Enumerable.Range(0, _equations.Count).Where(i => _equations[i].IsAssumed)
+                .Select(i => model.Equations[i].Terms[0].Variable).ToList();
+            var firmPut = FamilySolver.Determined(firm, any, ends);
+            var othersPut = FamilySolver.Determined(without, any, ends);
             for (int i = 0; i < _equations.Count; i++)
             {
                 if (!_equations[i].IsAssumed) continue;
-                IReadOnlyList<int> end = [model.Equations[i].Terms[0].Variable];
-                if (FamilySolver.Solve(firm, any, structureOnly: true, end).Refusal?.Code != "underdetermined") continue;
-                if (FamilySolver.Solve(without, any, structureOnly: true, end).Refusal?.Code == "underdetermined")
-                    throw Unsupported($"curve {_equations[i].Source}");
+                int end = model.Equations[i].Terms[0].Variable;
+                if (firmPut.Contains(end)) continue;
+                if (!othersPut.Contains(end)) throw Unsupported($"curve {_equations[i].Source}");
                 weaklyPut = true;
             }
             // An end that the strong relations put still leaves the angle something to put where they do not hold its circle: the
