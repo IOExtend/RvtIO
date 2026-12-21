@@ -2284,14 +2284,6 @@ internal static partial class ElementBuilder
         uint elemId, uint typeId, ParsingState state, RevitFileInfo rvtInfo, HashSet<int>? parameterIds = null)
         => rvtInfo.Elements.Add(CreateElemTableElement(elemId, typeId, state, parameterIds ?? new()));
 
-    // A loop over the list: Select and ToList over its uint ids run interpreted in the browser build.
-    private static List<int> SignedIds(ReadOnlySpan<uint> ids)
-    {
-        var signed = new List<int>(ids.Length);
-        foreach (uint id in ids) signed.Add((int)id);
-        return signed;
-    }
-
     internal sealed class TableElementTiming
     {
         internal long Identity;
@@ -2412,13 +2404,13 @@ internal static partial class ElementBuilder
                     elem.Category = catName;
             }
 
-            if (rec.References.Count > 0)
+            if (rec.FieldReferenceIds is { Length: > 0 } references)
             {
-                elem.SetReferences(SignedIds(rec.ReferenceIds), state.KeepExportProvenance);
+                elem.SetRecordReferences(references, state.KeepExportProvenance);
                 if (state.KeepExportProvenance)
                 {
                     var refStrings = new Dictionary<string, List<string>>();
-                    foreach (var refId in rec.References)
+                    foreach (var refId in references)
                     {
                         if (refId == elemId) continue;
                         if (!state.ElemTable.ContainsKey(refId)) continue;
@@ -6221,8 +6213,8 @@ internal static partial class ElementBuilder
             ExpandInstanceGeometry(elem, grepData, state);
         }
 
-        if (rec.References.Count > 0)
-            elem.SetReferences(SignedIds(rec.ReferenceIds), state.KeepExportProvenance);
+        if (rec.FieldReferenceIds is { Length: > 0 } references)
+            elem.SetRecordReferences(references, state.KeepExportProvenance);
 
         parameterIds.Clear();
         // Body BIP entries

@@ -1523,6 +1523,16 @@ public class RvtSceneReaderTests
         Assert.True(stream.Length > 64 * 1024);
         Assert.NotSame(faces, geometry.ReadFaces);
         Assert.Equal(faces.Select(face => face.RenderStyleId), geometry.ReadFaces.Select(face => face.RenderStyleId));
+        // A second reader may replace the thread's temporary page between yields.
+        using (var first = geometry.ReadFaces.GetEnumerator())
+        {
+            Assert.True(first.MoveNext());
+            var initial = first.Current;
+            Assert.Equal(1000, geometry.ReadFaces[1000].RenderStyleId);
+            Assert.Equal(faces[0].OuterVertices![0], initial.OuterVertices![0]);
+            Assert.True(first.MoveNext());
+            Assert.Equal(faces[1].InnerVertices![0][1], first.Current.InnerVertices![0][1]);
+        }
         var restoredFrame = geometry.ReadFaces[1000];
         Assert.Equal(faces[1000].Origin, restoredFrame.Origin);
         Assert.Equal(faces[1000].XVector, restoredFrame.XVector);

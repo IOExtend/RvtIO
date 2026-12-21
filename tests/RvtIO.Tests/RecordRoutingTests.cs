@@ -93,6 +93,24 @@ public class RecordRoutingTests
     }
 
     [Fact]
+    public void ParsedEpisodesKeepTheFirstMatchingPartitionInFileOrder()
+    {
+        int[][] histories = [[], [-8], [-7, -7, -3, 0, 1], [3, 1, 3, 5, 4, 7], [int.MinValue, 0, int.MaxValue - 1]];
+        foreach (var history in histories)
+        {
+            var table = Parse(Table(history.Select(value => (value, 1, Array.Empty<(int, int)>()))));
+            long[] episodes = [long.MinValue, int.MinValue, -9, -8, -7, -6, -3, 0, 1, 3, 4, 5, 6, 7, 8,
+                int.MaxValue - 1, int.MaxValue, long.MaxValue];
+            foreach (long episode in episodes)
+            {
+                int expected = Array.FindIndex(history, value => value >= episode);
+                Assert.Equal(expected, DocumentIncrementTable.IncrementOf(table, episode));
+                Assert.Equal(expected < 0 ? (int?)null : expected, DocumentIncrementTable.Route(table, episode));
+            }
+        }
+    }
+
+    [Fact]
     public void ABrokenVersionHistoryDoesNotRoute()
     {
         // terminal count differs from the increment's own count

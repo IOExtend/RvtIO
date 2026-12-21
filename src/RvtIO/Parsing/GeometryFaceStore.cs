@@ -115,7 +115,10 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
         lock (pageLock)
         {
             if (ReferenceEquals(cachedPage, page) && ReferenceEquals(cachedPlacement, placement)) return cachedFaces!;
-            var reader = new ParameterArchiveReader(storage.Read(page.Block));
+            // Ordinary pages are fully decoded before the next scratch read. Placed
+            // instances may revisit the same symbol pages, so keep those cached.
+            var reader = new ParameterArchiveReader(placement == null
+                ? storage.ReadTemporarily(page.Block) : storage.Read(page.Block));
             var faces = new GeoFace[page.End - page.First];
             for (int i = 0; i < faces.Length; i++) faces[i] = ReadFace(ref reader);
             if (reader.HasRemaining) throw new InvalidDataException("Trailing bytes in archived face page.");

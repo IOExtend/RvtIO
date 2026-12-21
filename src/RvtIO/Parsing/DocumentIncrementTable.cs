@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Text;
 
 namespace RvtIO.Parsing;
@@ -27,6 +28,33 @@ internal static class DocumentIncrementTable
     }
 
     internal sealed record Table(IReadOnlyList<Increment> Increments, IReadOnlyList<Increment> Local, IReadOnlyList<(long First, long Second)> Permutation);
+
+    // Partition ordinals cannot be sorted. The first prefix reaching an episode ends
+    // at its first matching row, even when the file repeats or decreases m_greatest.
+    private sealed class ParsedIncrements : ReadOnlyCollection<Increment>
+    {
+        private readonly long[] maxima;
+
+        internal ParsedIncrements(List<Increment> rows) : base(rows)
+        {
+            maxima = new long[rows.Count];
+            long greatest = long.MinValue;
+            for (int i = 0; i < rows.Count; i++)
+                maxima[i] = greatest = Math.Max(greatest, rows[i].Greatest);
+        }
+
+        internal int FirstReaching(long episode)
+        {
+            int lo = 0, hi = maxima.Length;
+            while (lo < hi)
+            {
+                int mid = lo + (hi - lo) / 2;
+                if (maxima[mid] < episode) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo < maxima.Length ? lo : -1;
+        }
+    }
 
     private sealed class Reader(byte[] data, FormatsSchema schema)
     {
@@ -107,7 +135,7 @@ internal static class DocumentIncrementTable
             var permutation = ((List<object>)root["m_permutation"]).Cast<Dictionary<string, object>>()
                 .Select(p => ((long)((Dictionary<string, object>)p["first"])["m_id"], (long)p["second"]))
                 .ToList();
-            return new Table(increments, local, permutation);
+            return new Table(new ParsedIncrements(increments), local, permutation);
         }
         catch (Exception exception) when (exception is FormatException or KeyNotFoundException or InvalidCastException)
         {
@@ -148,6 +176,7 @@ internal static class DocumentIncrementTable
     /// last modified then. -1 when the episode lies outside every increment.</summary>
     internal static int IncrementOf(Table table, long episode)
     {
+        if (table.Increments is ParsedIncrements parsed) return parsed.FirstReaching(episode);
         for (int i = 0; i < table.Increments.Count; i++)
             if (table.Increments[i].Greatest >= episode) return i;
         return -1;

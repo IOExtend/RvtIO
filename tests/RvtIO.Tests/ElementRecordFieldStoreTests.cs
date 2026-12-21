@@ -7,6 +7,37 @@ namespace RvtIO.Tests;
 
 public class ElementRecordFieldStoreTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void BuildingAnElementReadsOnlyItsOwnFields(bool discovered, bool editable)
+    {
+        using var scratch = new MeasuredScratch();
+        var store = new ElementRecordFieldStore(new PartitionChunks.Backing(scratch));
+        var state = new ParsingState { KeepExportProvenance = editable };
+        var record = new ElementRecord { ElemId = 100, References = [13, 0, 13, uint.MaxValue, 0x80000000u] };
+        state.Records[100] = record;
+        record.ArchiveFields(store);
+        var other = new ElementRecord();
+        other.EditFields().EntryValues.AddRange(Enumerable.Range(0, 20000));
+        other.ArchiveFields(store);
+        store.Seal();
+        Assert.True(scratch.Length > 64 * 1024);
+
+        var element = discovered
+            ? ElementBuilder.CreateDiscoveredElement(100, state, [])
+            : ElementBuilder.CreateElemTableElement(100, 0, state, []);
+
+        Assert.Equal(new[] { 13, 0, 13, -1, int.MinValue }, element.ReadReferences);
+        if (editable) Assert.IsType<List<int>>(element.ReadReferences);
+        else Assert.IsType<int[]>(element.ReadReferences);
+        Assert.Equal(4 * sizeof(int) + 5 * sizeof(uint), scratch.BytesRead);
+        element.References![0] = 99;
+        Assert.Equal(13u, record.References[0]);
+    }
+
     [Fact]
     public void ArchivedFieldsCanBeReadBeforeAndAfterPageSeal()
     {

@@ -3560,6 +3560,19 @@ namespace RvtIO.Model
         internal void SetReferences(IEnumerable<int> references, bool editable) =>
             _references = editable ? references.ToList() : references.ToArray();
 
+        internal void SetRecordReferences(ReadOnlySpan<uint> ids, bool editable)
+        {
+            // Keep the original ID bits, including negative sentinels, in one owned copy.
+            var signed = System.Runtime.InteropServices.MemoryMarshal.Cast<uint, int>(ids);
+            if (editable)
+            {
+                var list = new List<int>(signed.Length);
+                list.AddRange(signed);
+                _references = list;
+            }
+            else _references = signed.ToArray();
+        }
+
         internal void ArchiveReferences(Func<int[], IReadOnlyList<int>> store)
         {
             // Short arrays already take less space than an index into scratch.

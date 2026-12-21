@@ -63,6 +63,11 @@ internal record ElementRecord
         _storedBody = stored;
         _body = default;
     }
+    // Element construction also needs the parameters. Decode the slice once, without
+    // fetching its entire page again for the graph-only reference scan below.
+    internal ReadOnlySpan<uint> FieldReferenceIds => _deferredR25Base.HasValue
+        ? ReferenceIds : CollectionsMarshal.AsSpan(Fields?.References);
+
     internal ReadOnlySpan<uint> ReferenceIds => _deferredR25Base is int pos
         ? CollectionsMarshal.AsSpan(_fieldStore!.ReadR25References(this, pos))
         : _fieldStore != null ? _fieldStore.ReadReferenceIds(_storedFields)
