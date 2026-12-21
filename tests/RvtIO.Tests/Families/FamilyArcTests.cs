@@ -718,6 +718,31 @@ public class FamilyArcTests
         }
     }
 
+    // A circle of quarters with one arc end free, the joined end held by an unlocked zero-length dimension instead of an
+    // alignment, and an unlocked height dimension beside the driving height label: the assumed angles displace the zero-length
+    // dimension, not the height, so the unlocked height yields and both the saved and the 3-foot types compute.
+    [Fact]
+    public void AnUnlockedHeightBesideDrivingHeightYieldsWithAFreeEndOfACircle()
+    {
+        var free = SyntheticArcs.QuarterDiscWithUnlockedHeight();
+        var model = Model(free);
+        Assert.All(model.Equations.Where(equation => equation.SourceElementId == 30), equation => Assert.True(equation.MustHold));
+        Assert.All(model.Equations.Where(equation => equation.SourceElementId == 61), equation => Assert.False(equation.MustHold));
+
+        foreach (double height in new[] { 2.0, 3.0 })
+        {
+            var (solved, positions) = Solve(free, (Diameter, 3), (Height, height));
+            Assert.Equal((1.5, 0), Corner(solved, positions, 0, 0));
+            Assert.Equal(height, positions[solved.Extrusions[0].End], 1e-12);
+        }
+        var held = SyntheticArcs.QuarterDiscWithUnlockedHeight(held: true);
+        foreach (double height in new[] { 2.0, 3.0 })
+        {
+            var (solved, positions) = Solve(held, (Diameter, 3), (Height, height));
+            Assert.Equal(height, positions[solved.Extrusions[0].End], 1e-12);
+        }
+    }
+
     // Without a plane for one of the points where the quarters join, the angle assumed at the free end would be all that puts
     // the circle: Revit leaves that open.
     [Fact]
@@ -1852,6 +1877,24 @@ internal static class SyntheticArcs
                 FaceHistory = new Dictionary<int, int[]> { [1] = [1], [0] = [2], [2] = [3, 0], [3] = [3, 1], [4] = [3, 2], [5] = [3, 3] },
             }],
             ArcEndAngles = EndAngles(arcs),
+        };
+    }
+
+    /// <summary><see cref="QuarterDisc"/> with one arc end free (<paramref name="held"/>: held as saved), the in-plane
+    /// alignment of its joined end replaced by an unlocked zero-length dimension, and an unlocked 2-foot height dimension beside
+    /// the driving height label.</summary>
+    public static FamilyRecords QuarterDiscWithUnlockedHeight(bool held = false)
+    {
+        var disc = QuarterDisc();
+        return disc with
+        {
+            ArcEndAngles = held ? disc.ArcEndAngles : [.. disc.ArcEndAngles!.Where(end => !(end.ArcLineId == 44 && end.End == 1))],
+            Dimensions =
+            [
+                .. disc.Dimensions.Where(dimension => dimension.Id != 30),
+                SyntheticFamily.Linear(30, 1, 8, [(4, 0, -1), (41, 0, 0)], [0], [-1], [0]),
+                SyntheticFamily.Linear(61, 2, 8, [(7, 0, -1), (8, 0, -1)], [0], [-1], [2]),
+            ],
         };
     }
 

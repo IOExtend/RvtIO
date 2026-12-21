@@ -506,13 +506,16 @@ internal static class FamilyModelBuilder
             // centre or the radius of the arc, held first from the end, would then make a weak relation that held them yield
             // unchecked (an unlocked radius). So the angle is taken for putting nothing only where the other strong relations
             // imply it as a row, not only where they determine the end; else every weak relation is checked as above.
-            if (!weaklyPut)
-            {
-                var assumedRows = Enumerable.Range(0, _equations.Count).Where(i => _equations[i].IsAssumed).ToHashSet();
-                weaklyPut = FamilySolver.NotImpliedByStrong(model, any, assumedRows).Count > 0;
-            }
-            return weaklyPut
-                ? model with { Equations = [.. model.Equations.Select(equation => equation.IsWeak ? equation with { MustHold = true } : equation)] }
+            var assumedRows = Enumerable.Range(0, _equations.Count).Where(i => _equations[i].IsAssumed).ToHashSet();
+            if (!weaklyPut) weaklyPut = FamilySolver.NotImpliedByStrong(model, any, assumedRows).Count > 0;
+            if (!weaklyPut) return model;
+            // Only a weak relation that the assumed angles displace is unchecked: one that yields to them where it holds without
+            // them. An unrelated weak relation, such as an unlocked dimension beside a driving one, yields either way and is not
+            // made mandatory by the assumption.
+            var displaced = FamilySolver.WeakDisplaced(model, assumedRows, any);
+            return displaced.Count > 0
+                ? model with { Equations = [.. model.Equations.Select((equation, i) => displaced.Contains(i)
+                    ? equation with { MustHold = true } : equation)] }
                 : model;
         }
 

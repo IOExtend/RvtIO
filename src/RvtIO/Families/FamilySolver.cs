@@ -59,6 +59,30 @@ internal static class FamilySolver
         return notImplied;
     }
 
+    /// <summary>The weak equations of <paramref name="model"/> that the equations at <paramref name="assumed"/> displace: with
+    /// those held as strong relations, these yield at their turn where the model without them holds them. Found once for the
+    /// model; indexes are into its equations.</summary>
+    internal static HashSet<int> WeakDisplaced(FamilyModel model, IReadOnlySet<int> assumed, IReadOnlyDictionary<long, double> values)
+    {
+        var without = model with { Equations = [.. model.Equations.Where((_, i) => !assumed.Contains(i))] };
+        var kept = Enumerable.Range(0, model.Equations.Count).Where(i => !assumed.Contains(i)).ToList();
+        List<int> Yielded(FamilyModel equations)
+        {
+            var yielded = new List<int>();
+            var solution = SolveOnce(equations, values, structureOnly: true, asked: null, alongLines: false, centres: false, yielded: yielded);
+            if (solution.Refusal != null && equations.ArcEnds.Any(end => end.Angle == null))
+            {
+                yielded.Clear();
+                SolveOnce(equations, values, structureOnly: true, asked: null, alongLines: true, centres: false, yielded: yielded);
+            }
+            return yielded;
+        }
+        var held = Yielded(model).ToHashSet();
+        var yieldedWithout = Yielded(without).Select(i => kept[i]).ToHashSet();
+        return Enumerable.Range(0, model.Equations.Count)
+            .Where(i => model.Equations[i].IsWeak && held.Contains(i) && !yieldedWithout.Contains(i)).ToHashSet();
+    }
+
     /// <summary>Add coordinates uniquely determined by the locked relations that take no parameter.</summary>
     internal static void AddFixedCoordinates(FamilyModel model, Dictionary<int, double> known)
     {
@@ -125,7 +149,8 @@ internal static class FamilySolver
     }
 
     private static FamilySolution SolveOnce(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
-        IReadOnlyList<int>? asked, bool alongLines, bool centres, IReadOnlySet<int>? tested = null, List<int>? notImplied = null)
+        IReadOnlyList<int>? asked, bool alongLines, bool centres, IReadOnlySet<int>? tested = null, List<int>? notImplied = null,
+        List<int>? yielded = null)
     {
         var targets = new double[model.Equations.Count];
         // The tangent a slope takes in this type, where a label gives it; null where the saved coefficients stand.
@@ -348,6 +373,7 @@ internal static class FamilySolver
             yielding.UnionWith(group.Where(e => Reduced(e).Coefficients.Count == 0));
             foreach (int e in group.Where(e => !yielding.Contains(e))) Hold(Reduced(e), pivots);
         }
+        if (yielded != null) yielded.AddRange(all.Where(yielding.Contains));
         if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
         var undetermined = model.Extrusions.Where(extrusion => !UsedBy(extrusion).All(Determined))
             .Select(extrusion => (long)extrusion.ElementId)

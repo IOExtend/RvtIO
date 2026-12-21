@@ -263,6 +263,22 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", ""], held);
     }
 
+    // An unlocked height dimension beside the driving height label is not made mandatory by a free end of a circle of quarters:
+    // both the saved and a taller type compute in C# and the page, while the unlocked zero-length dimension that holds the joined
+    // end is still checked.
+    [SkippableFact]
+    public void AnUnlockedHeightBesideDrivingHeightIsNotCheckedForAFreeEndAsInCSharp()
+    {
+        var free = AssertSame(Prepared(Model(SyntheticArcs.QuarterDiscWithUnlockedHeight())),
+            [(Width, 3), (Height, 2), (Diameter, 3)], [(Width, 3), (Height, 3), (Diameter, 3)],
+            [(Width, 3), (Height, 2), (Diameter, 2)]);
+        var held = AssertSame(Prepared(Model(SyntheticArcs.QuarterDiscWithUnlockedHeight(held: true))),
+            [(Width, 3), (Height, 2), (Diameter, 3)], [(Width, 3), (Height, 3), (Diameter, 3)]);
+
+        Assert.Equal(["", "", ""], free);
+        Assert.Equal(["", ""], held);
+    }
+
     // A free end of an arc that only an unlocked length puts: the page checks the length as C# does, so the type where it would
     // yield to the angle taken at the end is refused in both.
     [SkippableFact]
