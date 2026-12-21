@@ -172,14 +172,26 @@ public class ReadProgressTests
     {
         var counting = new Log();
         Read(WriteProject, new RvtReaderOptions { Progress = counting });
-        int updates = counting.Updates.Count;
-        Assert.True(updates > ProjectPhases.Length);
+        AssertWellFormed(counting.Updates, ProjectPhases);
 
-        for (int stop = 0; stop < updates; stop++)
+        // A scan reports its count at most every 500 ms, so the number of updates, and the position of each one, changes from one read
+        // to the next. Each read therefore stops at an update chosen by what it reports, not by its position: the first update of a
+        // phase, and the update that completes the count of a counted phase.
+        var stops = new List<(string Phase, bool AtEnd)>();
+        foreach (string phase in ProjectPhases)
         {
-            var thrown = new InvalidOperationException("stop at " + stop);
-            int at = stop;
-            var progress = new Log((index, _) => index == at ? thrown : null);
+            stops.Add((phase, false));
+            if (counting.Updates.Any(update => update.Phase == phase && update.Total > 0)) stops.Add((phase, true));
+        }
+
+        foreach (var (phase, atEnd) in stops)
+        {
+            var thrown = new InvalidOperationException($"stop at the {(atEnd ? "end" : "start")} of {phase}");
+            Log progress = null!;
+            bool IsStop(int index, RvtReadProgress update) => update.Phase == phase && (atEnd
+                ? update.Total > 0 && update.Completed == update.Total
+                : index == 0 || progress.Updates[index - 1].Phase != phase);
+            progress = new Log((index, update) => IsStop(index, update) ? thrown : null);
             string path = WriteFile(WriteProject);
             try
             {
@@ -187,9 +199,13 @@ public class ReadProgressTests
                 Assert.Same(thrown, caught);
             }
             finally { File.Delete(path); }
-            // Nothing is reported after the update that threw, and its phase is the one the unthrowing read reported at that index.
-            Assert.Equal(stop + 1, progress.Updates.Count);
-            Assert.Equal(counting.Updates[stop], progress.Updates[stop]);
+
+            // Nothing is reported after the update that threw, and the phases before it came in their order.
+            Assert.Equal(progress.Updates.Count - 1, Assert.Single(Enumerable.Range(0, progress.Updates.Count), index => IsStop(index, progress.Updates[index])));
+            var runs = new List<string>();
+            foreach (var update in progress.Updates)
+                if (runs.Count == 0 || runs[^1] != update.Phase) runs.Add(update.Phase);
+            Assert.Equal(ProjectPhases.Take(Array.IndexOf(ProjectPhases, phase) + 1), runs);
         }
     }
 
