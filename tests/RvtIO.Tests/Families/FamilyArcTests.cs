@@ -605,6 +605,43 @@ public class FamilyArcTests
         Assert.Contains(left.CenterV, together);
     }
 
+    [Fact]
+    public void AQueryThatNeedsTheSlantedLinePassDoesNotDropAFirstPassDetermination()
+    {
+        const int corner = 7, onSlantedLine = 8, free = 12;
+        FamilyVariable[] variables =
+        [
+            new(1, false), new(1, false), new(1.5, true), new(Math.Sqrt(0.5), true),
+            new(1, true), new(2, true), new(0.5, false), new(0.75, false),
+            new(1, false), new(1, false), new(0, true), new(Math.Sqrt(2), true), new(0, false),
+            new(1.5, false),
+        ];
+        var model = new FamilyModel(variables,
+        [
+            new([new(0, 1), new(1, -1)], null, 1, 0, 70),
+            new([new(0, 1)], null, 1, 2, 71, IsWeak: true),
+            new([new(13, 1), new(6, -1)], null, 1, 1, 72),
+            new([new(corner, 1), new(6, -1)], null, 1, 0.25, 73),
+            new([new(onSlantedLine, 1), new(9, -1)], null, 1, 0, 74),
+        ], [])
+        {
+            ArcEnds =
+            [
+                // On a retry the first end goes to its saved intersection (1, 1), not (2, 2) as the unlocked length gives it.
+                new(0, 1, 2, 2, 3, null, 80),
+                // The next arc takes its radius from (1, 2) and (2, 2), but cannot find it from (1, 2) and (1, 1).
+                new(4, 5, 13, 5, 6, Math.PI, 81), new(0, 1, 13, 5, 6, null, 81),
+                new(onSlantedLine, 9, 10, 10, 11, null, 82),
+            ],
+        };
+        var values = new Dictionary<long, double>();
+
+        Assert.Equal(0.75, FamilySolver.Solve(model, values, structureOnly: true, [corner]).Positions![corner], 1e-9);
+        Assert.Equal(1, FamilySolver.Solve(model, values, structureOnly: true, [onSlantedLine]).Positions![onSlantedLine], 1e-9);
+        Assert.Equal("underdetermined", FamilySolver.Solve(model, values, structureOnly: true, [free]).Refusal?.Code);
+        Assert.True(FamilySolver.Determined(model, values, [corner, onSlantedLine, free]).SetEquals([corner, onSlantedLine]));
+    }
+
     // A refusal that the values give (here a relation that holds at no value of its label but one) comes after the asking, and says
     // nothing of a variable that no relation determines: asked of it, in one pass or alone, it stays undetermined.
     [Fact]

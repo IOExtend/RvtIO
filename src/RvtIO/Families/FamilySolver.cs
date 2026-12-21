@@ -63,9 +63,9 @@ internal static class FamilySolver
     /// variable counts as determined where <see cref="Solve"/> asking for it refuses for anything but being underdetermined.</summary>
     internal static HashSet<int> Determined(FamilyModel model, IReadOnlyDictionary<long, double> values, IReadOnlyList<int> asked)
     {
-        FamilySolution Attempt(bool alongLines, out DeterminationProbe probe)
+        FamilySolution Attempt(bool alongLines, IReadOnlyList<int> queries, out DeterminationProbe probe)
         {
-            probe = new DeterminationProbe(asked);
+            probe = new DeterminationProbe(queries);
             return SolveOnce(model, values, structureOnly: true, asked: null, alongLines, centres: false, probe: probe);
         }
         static HashSet<int> Of(FamilySolution solution, DeterminationProbe probe) => solution.Refusal switch
@@ -76,11 +76,23 @@ internal static class FamilySolver
             // ones undetermined, as a query for one finds; a refusal before it never got to them.
             _ => probe.Collected ? [.. probe.Determined] : [.. probe.Asked],
         };
-        var solution = Attempt(false, out var probe);
-        if (model.ArcEnds.Any(end => end.Angle == null)
-            && (solution.Refusal != null || asked.Any(variable => !probe.Determined.Contains(variable))))
-            solution = Attempt(true, out probe);
-        return Of(solution, probe);
+        var solution = Attempt(false, asked, out var probe);
+        if (!model.ArcEnds.Any(end => end.Angle == null)) return Of(solution, probe);
+        if (solution.Refusal != null)
+        {
+            solution = Attempt(true, asked, out probe);
+            return Of(solution, probe);
+        }
+
+        // A single query that succeeded would not retry: the line pass can place an arc end differently.
+        var determined = Of(solution, probe);
+        var remaining = asked.Where(variable => !determined.Contains(variable)).ToArray();
+        if (remaining.Length > 0)
+        {
+            solution = Attempt(true, remaining, out probe);
+            determined.UnionWith(Of(solution, probe));
+        }
+        return determined;
     }
 
     /// <summary>The weak equations of <paramref name="model"/> that the equations at <paramref name="assumed"/> displace: with
