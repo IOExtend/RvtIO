@@ -7,6 +7,8 @@
   'use strict';
 
   const TOLERANCE = 1e-6; // feet
+  const SLOPE_LIMIT = 1e-9; // the cosine below which an angle is a right angle, where a slope has no tangent
+  const HALF_TURN = 1e-9; // the distance from half a turn (radians) within which an angle is one
   const FACETS = 18; // the facets the file cuts a turn of a revolution into
   const PROFILE_FACETS = 60; // at most, for a turn of an arc of a profile of a revolution when shown: 6 degrees
   const MESHER_TOLERANCE = -1e-10;
@@ -207,11 +209,27 @@
 
   const solveOnce = (model, values, alongLines, centres) => {
     const targets = [];
+    // The tangent a slope takes in this type, where a label gives it; null where the coefficients stand.
+    const tangents = [];
     for (const equation of model.equations) {
       if (equation.parameter === null) targets.push(equation.constant);
       else if (values.has(equation.parameter)) targets.push(equation.sign * values.get(equation.parameter));
       else return refusalOfIds('underdetermined', [equation.parameter]);
+      if (equation.slope === undefined) {
+        tangents.push(null);
+        continue;
+      }
+      if (!values.has(equation.slope)) return refusalOfIds('underdetermined', [equation.slope]);
+      const angle = values.get(equation.slope);
+      // Only an angle between zero and a half turn, on the side of a right angle that the file saved it on, and not a right angle
+      // (a line straight up has no tangent), gives a slope; a label that is not a number gives none.
+      if (!(angle > 0 && angle < Math.PI && (angle > Math.PI / 2) === equation.obtuse && Math.abs(Math.cos(angle)) > SLOPE_LIMIT))
+        return refusalOfIds('inconsistent', [equation.source]);
+      tangents.push(Math.abs(Math.tan(angle)));
     }
+    // The coefficient of the term `index` of a relation: of a slope a label gives, those after the first two are the tangent, with
+    // the sign the file draws the line leaning.
+    const weighed = (e, index, coefficient) => (tangents[e] !== null && index >= 2 ? Math.sign(coefficient) * tangents[e] : coefficient);
     const pivots = new Map(); // reduced: each row holds its own pivot, with 1, and free variables
     const reduce = (row) => {
       for (const variable of [...row.coefficients.keys()].filter((key) => pivots.has(key))) {
@@ -221,7 +239,8 @@
     };
     const reduced = (e) => {
       const row = { coefficients: new Map(), right: targets[e] };
-      for (const [variable, coefficient] of model.equations[e].terms) {
+      for (const [index, [variable, saved]] of model.equations[e].terms.entries()) {
+        const coefficient = weighed(e, index, saved);
         if (model.anchored[variable]) row.right -= coefficient * model.stored[variable];
         else addTo(row, variable, fractionOf(coefficient));
       }
@@ -246,6 +265,9 @@
     const valueOf = (variable) => (model.anchored[variable] ? model.stored[variable] : pivots.get(variable).right);
     const place = (variable, value) => hold(reduce({ coefficients: new Map([[variable, fraction(1n, 1n)]]), right: value }));
     const arcEnds = model.arcEnds ?? [];
+    // Whether a label gives a side its slope: the side turns in the types, and with it every line the relations hold an end of an
+    // arc on through it, whether the end is on that side or tied to it by other relations.
+    const turning = model.equations.some((equation) => equation.slope !== undefined);
     // The line the relations hold an end of an arc on, when they leave its two coordinates one variable t to move with:
     // u = u0 + u1*t and v = v0 + v1*t. A variable no relation places is its own t.
     const lineOf = (u, v) => {
@@ -317,7 +339,18 @@
         // The first end that only a line holds. It waits until nothing else places more, as another end may fix one of its
         // coordinates.
         let waiting = null;
-        for (const [u, v, centreU, centreV, radiusOf, angle, source] of arcEnds) {
+        for (const [u, v, centreU, centreV, radiusOf, angle, source, span] of arcEnds) {
+          // An end its span places is the centre plus the radius at the angle the span gives, once those are known.
+          if (span !== undefined) {
+            if (!determined(centreU) || !determined(centreV) || !determined(radiusOf) || !determined(span[0])
+                || (determined(u) && determined(v))) continue;
+            const at = span[1] + span[2] * valueOf(span[0]);
+            const reach = valueOf(radiusOf);
+            if (!determined(u)) place(u, valueOf(centreU) + reach * Math.cos(at));
+            if (!determined(v)) place(v, valueOf(centreV) + reach * Math.sin(at));
+            placed = true;
+            continue;
+          }
           if (throughEnds && angle !== null && !determined(radiusOf) && determined(u) && determined(v)) {
             const free = arcEnds.find((other) => other[5] === null && other[4] === radiusOf && other[6] === source);
             if (free !== undefined && determined(free[0]) && determined(free[1])) {
@@ -377,6 +410,10 @@
           placed = true;
         }
         if (!placed && waiting !== null) {
+          // Revit was shown to put the end where a line that keeps its slope meets the circle. Where a label gives a side its slope,
+          // the line an end is held on may turn with the label (the end on that side, or a fixed offset from a point of it), and
+          // where it then meets the circle was not shown: no end is placed on a line.
+          if (turning) return refusalOfIds('underdetermined', [waiting[6]]);
           const miss = placeOnLine(...waiting);
           if (miss !== null) return miss;
           placed = true;
@@ -423,14 +460,21 @@
     const broken = all.filter((e) => {
       if (yielding.has(e) && !model.equations[e].mustHold) return false;
       let sum = 0;
-      for (const [variable, coefficient] of model.equations[e].terms) sum += coefficient * positions[variable];
+      for (const [index, [variable, coefficient]] of model.equations[e].terms.entries()) {
+        sum += weighed(e, index, coefficient) * positions[variable];
+      }
       return !(Math.abs(sum - targets[e]) <= TOLERANCE);
     }).map((e) => model.equations[e].source);
     // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
-    for (const [u, v, centreU, centreV, radiusOf, angle, source] of arcEnds) {
+    for (const [u, v, centreU, centreV, radiusOf, ownAngle, source, span] of arcEnds) {
       // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
-      if (angle !== null && !(positions[radiusOf] > TOLERANCE)) broken.push(source);
+      if ((ownAngle !== null || span !== undefined) && !(positions[radiusOf] > TOLERANCE)) broken.push(source);
+      // An angle between the ends of an arc is a part of a turn: at none or all of one they are one point. At half a turn they
+      // are across the circle from each other, and which side of it the arc is on is no longer the one it is drawn on.
+      if (span !== undefined && !(positions[span[0]] > TOLERANCE && positions[span[0]] < 2 * Math.PI - TOLERANCE
+          && Math.abs(positions[span[0]] - Math.PI) >= HALF_TURN)) broken.push(source);
       if (![u, v, centreU, centreV, radiusOf].every(determined)) continue;
+      const angle = span !== undefined ? span[1] + span[2] * positions[span[0]] : ownAngle;
       const du = positions[u] - positions[centreU];
       const dv = positions[v] - positions[centreV];
       const radius = positions[radiusOf];

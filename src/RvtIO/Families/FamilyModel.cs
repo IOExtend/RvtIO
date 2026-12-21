@@ -14,9 +14,17 @@ internal readonly record struct FamilyTerm(int Variable, double Coefficient);
 /// holds only what the others leave free, and yields to them; a weak relation that must hold yields only where it holds, or the
 /// type is refused (inconsistent). An offset relation places an end of an extrusion from its sketch plane: its parameter may be
 /// below zero, where a labelled dimension may have no length but not less; so may an angle that its label holds.
+/// With a <c>SlopeParameterId</c> the relation is the run of a line along one axis against its run along the other, and the
+/// label of the angle it keeps with a plane gives the slope in each type: the first two terms are the run across, and each of
+/// the others is the tangent of the angle (in radians, the value of that parameter) with the sign of its coefficient, which is the
+/// way the file draws the line leaning. The line then keeps its angle however a type turns the label. The file shows the label
+/// of the angle it was saved with on one side of a right angle (<c>SlopeObtuse</c>: beyond it); a type that gives the label a
+/// value on the other side, or none between zero and a half turn, is refused, as nothing shows how Revit leans the line there.
+/// A relation without the parameter takes the coefficients as they are.
 /// </summary>
 internal sealed record FamilyEquation(IReadOnlyList<FamilyTerm> Terms, long? ParameterId, int Sign, double Constant,
-    int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MustHold = false, bool WorkPlane = false);
+    int SourceElementId, bool IsWeak = false, bool IsOffset = false, bool MustHold = false, bool WorkPlane = false,
+    long? SlopeParameterId = null, bool SlopeObtuse = false);
 
 /// <summary>The variables of a profile vertex; the component along the axis of its extrusion is not used.</summary>
 internal readonly record struct FamilyVertex(int X, int Y, int Z);
@@ -47,9 +55,16 @@ internal readonly record struct FamilyArcSegment(int CenterU, int CenterV, int R
 /// axis of its plane: it lies on the circle about (<c>CenterU</c>, <c>CenterV</c>) of the radius <c>Radius</c>. With an
 /// <c>Angle</c> (in radians, from U towards V) the sketch holds it at that angle, and it is the centre plus the radius that way.
 /// Without one it is where the circle meets what the other relations hold of it: one coordinate gives the other, on the side of
-/// the centre the end is saved on. <c>SourceElementId</c> is the arc.
+/// the centre the end is saved on. <c>SourceElementId</c> is the arc. With a <c>Span</c> the end is at the angle that variable
+/// (the angle of the arc between its ends, in radians) gives it, once the centre, the radius and the span are known.
 /// </summary>
-internal readonly record struct FamilyArcEnd(int U, int V, int CenterU, int CenterV, int Radius, double? Angle, int SourceElementId);
+internal readonly record struct FamilyArcEnd(int U, int V, int CenterU, int CenterV, int Radius, double? Angle, int SourceElementId,
+    FamilyArcSpan? Span = null);
+
+/// <summary>The angle of an end of an arc that its span places: <c>Base</c> plus <c>Factor</c> times the variable <c>Variable</c>,
+/// in radians from U towards V. An arc whose ends lie across a plane through its centre, at the angle between them that a label
+/// gives, has them at half the span either side of the way its middle points, which is <c>Base</c>.</summary>
+internal readonly record struct FamilyArcSpan(int Variable, double Base, double Factor);
 
 /// <summary>
 /// An extrusion of closed loops along <c>Axis</c> (0, 1 or 2 for X, Y or Z), from the variable <c>Start</c> to the

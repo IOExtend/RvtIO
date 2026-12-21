@@ -175,6 +175,24 @@ public class FamilyRevolutionTests
         Assert.Equal((bottom + top + Math.Sqrt(bottom * top)) * 4 / 3, Volume(Faces(model, Solved(model, 3, 4, 1.5))), 1e-9);
     }
 
+    // A right angle between two sides of a profile is not modelled. Beside a side whose slope a label gives, it would turn the other
+    // side with the label in the types, which the model does not follow: such a sketch is refused. Without the label, or without
+    // the right angle, the sketch is read as before.
+    [Theory]
+    [InlineData(-1L, false, null)]
+    [InlineData(-1L, true, null)]
+    [InlineData(104L, false, null)]
+    [InlineData(104L, true, "VarSketchLSegPerpToLSegConstrObj of sketch 40")]
+    public void ARightAngleInAProfileWithASideWhoseSlopeALabelGivesIsRefused(long label, bool perpendicular, string? refused)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(SyntheticRevolution.SquareTopped(label, perpendicular));
+
+        (string?, string?) expected = refused == null ? (null, null) : ("unrecognized-reference", refused);
+        Assert.Equal(expected, (refusal?.Code, refusal?.Detail));
+        // The label gives the slope of the side where the sketch is read.
+        if (model != null) Assert.Equal(label != -1, model.Equations.Any(equation => equation.SlopeParameterId == label));
+    }
+
     // The radius of the cylinder, 1, measured from the centre plane to a rim: the circle that the start of the curve 43 turns
     // at the top, or the end of the curve 41 at the bottom, which the edge tag 28 names, at the point of the profile the file
     // keeps.
@@ -1134,6 +1152,47 @@ internal static class SyntheticRevolution
     public static FamilyRecords Cylinder() => Records(1, 1);
 
     public static FamilyRecords Frustum() => Records(1, 0.5);
+
+    /// <summary>The <see cref="Frustum"/> whose top is cut square to its slanted side 42: the side 46 runs from the top of 42, on
+    /// the plane of the height, down to the axis, at the right angle to 42, held at its slope by the locked angle 38 to the
+    /// level. The angle 37 to the level holds 42 at its slope, labelled by <paramref name="label"/> (-1 for none), in place of the
+    /// top radius; with <paramref name="perpendicular"/> the sketch also holds the right angle between 42 and 46.</summary>
+    public static FamilyRecords SquareTopped(long label, bool perpendicular)
+    {
+        var frustum = Frustum();
+        FamilyAngularDimension[] angles =
+        [
+            new(37, [new(42, 0, -1), new(4, 0, -1)], label, Math.Atan(4), 12, FamilyRules.LockedSegmentFlag, false),
+            new(38, [new(46, 0, -1), new(4, 0, -1)], -1, Math.Atan(0.25), 12, FamilyRules.LockedSegmentFlag, false),
+        ];
+        return frustum with
+        {
+            Planes = [.. frustum.Planes.Where(plane => plane.ElementId != 6)],
+            Lines =
+            [
+                .. frustum.Lines.Where(line => line.Id is 41 or 42 or AxisLine),
+                new(46, 40, true, [0.5, 0, 2], [0, 0, 1.875]), new(44, 40, true, [0, 0, 1.875], [0, 0, 0]),
+            ],
+            Joints = [new(41, 1, 42, 0), new(42, 1, 46, 0), new(46, 1, 44, 0), new(44, 1, 41, 0)],
+            Dimensions =
+            [
+                .. frustum.Dimensions.Where(dimension => dimension.Id is not (22 or 33 or 35)),
+                SyntheticFamily.Alignment(33, 2, (5, 0, -1), (42, 0, 1)),
+            ],
+            Constraints =
+            [
+                .. frustum.Constraints,
+                .. perpendicular ? new[] { new FamilySketchConstraint(40, "VarSketchLSegPerpToLSegConstrObj") } : [],
+            ],
+            AngularDimensions = angles,
+            Referrers =
+            [
+                .. frustum.Referrers, new(37, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 42),
+                new(38, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 46),
+            ],
+            Revolutions = [Turn() with { Loops = [[new(41, false), new(42, false), new(46, false), new(44, false)]] }],
+        };
+    }
 
     /// <summary>The cylinder of <see cref="Rounded"/> whose top edge is bevelled by the arc 43 about the origin of the radius 2.5
     /// that the parameter of the top radius labels, its centre held to the centre plane and the level: from (2, 1.5) on the side

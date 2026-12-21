@@ -403,13 +403,14 @@ public class FamilyArcTests
         AssertRefused(disc with { ArcEndAngles = null }, "unsupported-construct", "41");
     }
 
-    // Two arcs that are not both joined at both ends and turn a full circle between them are no circle.
+    // Two arcs that join at both ends but turn no full circle between them leave the file drawing a joint apart: the end that no
+    // angle holds is taken where the file draws it, and the join then disagrees with the other arc.
     [Fact]
-    public void ATwoArcLoopOfOtherTurnsNeedsEveryEndHeld()
+    public void ATwoArcLoopThatTurnsNoFullCircleHasAJoinThatDisagrees()
     {
         var disc = SyntheticArcs.Disc().WithLine(42, line => SyntheticArcs.Arc(42, 40, [0, 0, 0], 1, Math.PI, 1.5 * Math.PI));
 
-        AssertRefused(disc with { ArcEndAngles = Without(disc, (42, 1)) }, "unsupported-construct", "42");
+        AssertRefused(disc with { ArcEndAngles = Without(disc, (42, 1)) }, "inconsistent", "42");
     }
 
     // A round profile family draws its circle as four quarters and holds seven of their eight ends at an angle (more may be free:
@@ -429,14 +430,179 @@ public class FamilyArcTests
         Assert.All(model.Extrusions[0].Arcs![0], a => Assert.Equal(1.5, positions[a!.Value.Radius], 1e-12));
     }
 
+    // A quarter whose two ends no angle holds, joined at both to ends that are held, with its own radius and centre held by a
+    // label and by the planes: the neighbours put its ends, so the angle taken at them agrees with the sketch and puts nothing.
     [Fact]
-    public void FourQuartersWithMoreFreeEndsOrNotOfOneCircleAreUnsupported()
+    public void ACircleOfFourQuartersWithAllEndsOfTwoFreeIsStillACircle()
+    {
+        var (model, positions) = Solve(WithFreeQuarters(SyntheticArcs.QuarterDisc(), 42, 44), (Diameter, 3));
+
+        Assert.Equal((1.5, 0), Corner(model, positions, 0, 0));
+        Assert.Equal((-1.5, 0), Corner(model, positions, 0, 2));
+        Assert.All(model.Extrusions[0].Arcs![0], a => Assert.Equal(1.5, positions[a!.Value.Radius], 1e-12));
+    }
+
+    // The same where neither the planes nor a label hold the centre and the radius of one of them: only the angle taken at its
+    // ends would put its circle.
+    [Fact]
+    public void AQuarterWithFreeEndsAndNoCircleHeldIsNotWhatPutsTheCircle()
+    {
+        var quarters = WithFreeQuarters(SyntheticArcs.QuarterDisc(), 42, 44);
+
+        AssertRefused(quarters with
+        {
+            Dimensions = [.. quarters.Dimensions.Where(d => d.Id is not (202 or 203))],
+            RadialDimensions = [.. quarters.RadialDimensions!.Where(r => r.Arc.ElementId != 44)],
+        }, "unsupported-construct", "curve");
+    }
+
+    // The arcs of the circle without any end held, each with a radial dimension and its centre aligned to both planes.
+    private static FamilyRecords WithFreeQuarters(FamilyRecords disc, params int[] arcs) => disc with
+    {
+        ArcEndAngles = [.. disc.ArcEndAngles!.Where(held => !arcs.Contains(held.ArcLineId))],
+        Dimensions =
+        [
+            .. disc.Dimensions,
+            .. arcs.SelectMany((arc, i) => new[]
+            {
+                SyntheticFamily.Alignment(200 + 2 * i, 0, (1, 0, -1), (arc, 1, -1)),
+                SyntheticFamily.Alignment(201 + 2 * i, 1, (4, 0, -1), (arc, 1, -1)),
+            }),
+        ],
+        RadialDimensions =
+        [
+            .. disc.RadialDimensions!,
+            .. arcs.Select((arc, i) => new FamilyRadialDimension(210 + i, new(arc, 0, -1), 102, 2, 12, 0, false, 9)),
+        ],
+        Referrers =
+        [
+            .. disc.Referrers,
+            .. arcs.Select((arc, i) => new FamilyReferrer(210 + i, "RadialDim", "ArcRef.GeomRef.m_elemId", arc)),
+        ],
+    };
+
+    // Two free ends of a circle of quarters leave the circle to the angles taken at them (unsupported); an arc that does not
+    // meet its neighbours where the file draws it is a join that disagrees (inconsistent).
+    [Fact]
+    public void FourQuartersWithMoreFreeEndsAreUnsupportedAndOneOffTheCircleHasAJoinThatDisagrees()
     {
         var disc = SyntheticArcs.QuarterDisc();
 
         AssertRefused(disc with { ArcEndAngles = Without(disc, (42, 1), (44, 1)) }, "unsupported-construct", "42");
         var other = disc.WithLine(42, _ => SyntheticArcs.Arc(42, 40, [0, 0.5, 0], 0.5, Math.PI / 2, Math.PI));
-        AssertRefused(other with { ArcEndAngles = Without(disc, (44, 1)) }, "unsupported-construct", "44");
+        AssertRefused(other with { ArcEndAngles = Without(disc, (44, 1)) }, "inconsistent", "42");
+    }
+
+    // An end that no angle holds, of a corner that is no part of a circle, is taken at the angle the file draws it. That is no
+    // guess where the relations put the end themselves (here a length from the front plane puts the start of the right side,
+    // where the corner ends): the angle then only agrees with them, and a type that moves the end contradicts it. Without that
+    // length the corner is refused: nothing but the angle would put its end (AnArcWhoseEndsAreNotHeldAtAnAngleRefuses).
+    [Fact]
+    public void ACornerWithAFreeEndThatTheOtherRelationsPutIsOnlyChecked()
+    {
+        var leaf = SyntheticArcs.RoundedLeaf();
+        var free = leaf with { ArcEndAngles = Without(leaf, (45, 1)) };
+        var held = free.Add(SyntheticFamily.Linear(70, 1, 12, [(5, 0, -1), (42, 0, 0)], [FamilyRules.LockedSegmentFlag], [-1], [0.25]));
+
+        var (model, positions) = Solve(held);
+        var corners = model.Extrusions[0].Loops[0].Select(v => (Math.Round(positions[v.X], 9), Math.Round(positions[v.Y], 9))).ToList();
+
+        Assert.Equal((1.5, -0.25), corners[2]);
+        // The radius moves the end that the length holds: nothing says the sketch then keeps the corner turned the way it is drawn.
+        var moved = FamilySolver.Solve(Model(held), new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = 0.4 });
+        Assert.Equal("inconsistent", moved.Refusal?.Code);
+        AssertRefused(free, "unsupported-construct", "45");
+    }
+
+    // The same corner whose free end only an unlocked length puts: the length is weak, and the angle taken at the end is a strong
+    // relation that the solver holds first, so the length would yield to it unchecked and the angle put the end. The length is
+    // checked instead: a type where it holds (the saved radius) puts the end where the length does, one where it would yield to
+    // the angle (another radius) is refused.
+    [Fact]
+    public void ACornerWithAFreeEndThatOnlyAnUnlockedLengthPutsIsCheckedAgainstIt()
+    {
+        var leaf = SyntheticArcs.RoundedLeaf();
+        var free = leaf with { ArcEndAngles = Without(leaf, (45, 1)) };
+        var model = Model(free.Add(SyntheticFamily.Linear(70, 1, 12, [(5, 0, -1), (42, 0, 0)], [FamilyRules.UnlockedSegmentFlag],
+            [-1], [0.25])));
+        Dictionary<long, double> Type(double radius) => new() { [Width] = 3, [Height] = 2, [Radius] = radius };
+
+        Assert.All(model.Equations.Where(equation => equation.IsWeak), equation => Assert.True(equation.MustHold));
+        Assert.Null(FamilySolver.Solve(model, Type(0.25)).Refusal);
+        var other = FamilySolver.Solve(model, Type(0.4)).Refusal;
+        Assert.Equal(("inconsistent", "70"), (other?.Code, other?.Detail));
+    }
+
+    // A labelled length puts the free end, but only an unlocked radius holds the circle: end 0 is held at its angle and end 1 is
+    // put, so the radius is free without the angle taken at end 1. That angle is strong and held first, so in a type it would put
+    // the radius and the centre, and the unlocked radius would yield to it unchecked. The radius is checked instead: a type where
+    // it holds (the saved length) is as saved, one where it would yield to the angle (another length) is refused.
+    [Fact]
+    public void ACornerWhoseCircleOnlyAnUnlockedRadiusHoldsIsCheckedAgainstIt()
+    {
+        var leaf = SyntheticArcs.RoundedLeaf();
+        var free = leaf with
+        {
+            ArcEndAngles = Without(leaf, (45, 1)),
+            RadialDimensions = [.. leaf.RadialDimensions!.Select(radial => radial.Id == 61
+                ? radial with { ParameterId = -1, SegmentFlags = FamilyRules.UnlockedSegmentFlag } : radial)],
+        };
+        var model = Model(free.Add(SyntheticFamily.Linear(70, 1, 12, [(5, 0, -1), (42, 0, 0)], [FamilyRules.LockedSegmentFlag],
+            [108], [0.25])));
+        Dictionary<long, double> Type(double length) => new() { [Width] = 3, [Height] = 2, [Radius] = 0.25, [108] = length };
+
+        Assert.All(model.Equations.Where(equation => equation.IsWeak), equation => Assert.True(equation.MustHold));
+        Assert.Null(FamilySolver.Solve(model, Type(0.25)).Refusal);
+        var other = FamilySolver.Solve(model, Type(0.2)).Refusal;
+        Assert.Equal(("inconsistent", "61"), (other?.Code, other?.Detail));
+    }
+
+    // Where the length is not there at all, nothing but the angle would put the end: refused.
+    [Fact]
+    public void ACornerWithAFreeEndThatNothingButTheAngleWouldPutIsUnsupported()
+    {
+        var leaf = SyntheticArcs.RoundedLeaf();
+
+        AssertRefused(leaf with { ArcEndAngles = Without(leaf, (45, 1)) }, "unsupported-construct", "45");
+    }
+
+    // An end of an arc that only a slanted line holds is where the line meets the circle (ADR-108), which Revit was shown to do for
+    // a line that keeps its slope. A line whose slope a label gives turns in the types, and where it then meets the circle was not
+    // shown: refused, in every type. The same line held at its slope by an unlabelled angle puts the end.
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(0.05)]
+    public void AnEndOfAnArcThatOnlyALineWhoseSlopeALabelGivesHoldsIsUnderdetermined(double turn)
+    {
+        var leaning = SyntheticArcs.LeaningFrontLeaf();
+        var kept = leaning with { AngularDimensions = [leaning.AngularDimensions![0] with { ParameterId = -1 }] };
+        var values = new Dictionary<long, double>
+            { [Width] = 3, [Height] = 2, [Radius] = 1.7, [107] = leaning.AngularDimensions![0].Value + turn };
+
+        var refusal = FamilySolver.Solve(Model(leaning), values).Refusal;
+
+        Assert.Equal(("underdetermined", "42"), (refusal?.Code, refusal?.Detail));
+        Assert.Null(FamilySolver.Solve(Model(kept), values).Refusal);
+    }
+
+    // Nor is an end that a line holds where the labelled side only puts that line: here the end of the arc is the end of the
+    // labelled side plus a fixed offset (a second side at a locked angle and a locked run), so it moves along a line as the label
+    // turns the side, and is no term of the labelled relation. Refused in every type too; unlabelled, the end is put.
+    [Theory]
+    [InlineData(-0.02)]
+    [InlineData(0.0)]
+    [InlineData(0.02)]
+    public void AnEndOfAnArcAnOffsetFromASideWhoseSlopeALabelGivesIsUnderdetermined(double turn)
+    {
+        var offset = SyntheticArcs.OffsetFrontLeaf();
+        var kept = offset with { AngularDimensions = [offset.AngularDimensions![0] with { ParameterId = -1 }, offset.AngularDimensions[1]] };
+        var values = new Dictionary<long, double>
+            { [Width] = 3, [Height] = 2, [Radius] = 1.6, [107] = offset.AngularDimensions[0].Value + turn };
+
+        var refusal = FamilySolver.Solve(Model(offset), values).Refusal;
+
+        Assert.Equal(("underdetermined", "42"), (refusal?.Code, refusal?.Detail));
+        Assert.Null(FamilySolver.Solve(Model(kept), values).Refusal);
     }
 
     // The quarters of QuarterDisc with its centre on both centre planes, so that the angles at the ends are not what places it.
@@ -1044,6 +1210,179 @@ public class FamilyArcTests
 
     private static Dictionary<long, double> BulgedValues(double radius) => new() { [Width] = 3, [Height] = 2, [Radius] = radius };
 
+    private const long Span = 106;
+
+    // An angle between the ends of an arc, mirrored about the plane its centre is on, puts them at half of it either side of
+    // the way the arc is drawn, whatever each type gives it: a quarter turn puts them on the diagonals; a back turn is the
+    // other way round the circle (more than half), still the way the arc is drawn.
+    [Theory]
+    [InlineData(Math.PI / 2, 1.6, false)]
+    [InlineData(0.8, 2.0, false)]
+    [InlineData(4.0, 1.0, false)]
+    [InlineData(Math.PI / 2, 1.6, true)]
+    [InlineData(0.8, 2.0, true)]
+    [InlineData(4.0, 1.0, true)]
+    public void TheEndsOfAnArcMeasuredByItsAngleAreHalfOfItEitherSideOfTheWayItIsDrawn(double angle, double radius, bool flipped)
+    {
+        var (model, positions) = Solve(SyntheticArcs.SpanLeaf(flipped), (Radius, radius), (Span, angle));
+
+        Assert.Equal((Math.Round(radius * Math.Cos(angle / 2), 9), Math.Round(-radius * Math.Sin(angle / 2), 9)),
+            Corner(model, positions, 0, 1));
+        Assert.Equal((Math.Round(radius * Math.Cos(angle / 2), 9), Math.Round(radius * Math.Sin(angle / 2), 9)),
+            Corner(model, positions, 0, 2));
+    }
+
+    // A whole turn or none has no ends to put.
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(2 * Math.PI)]
+    [InlineData(7.0)]
+    public void AnAngleOfAnArcThatIsNoTurnIsInconsistent(double angle)
+    {
+        var model = Model(SyntheticArcs.SpanLeaf());
+        var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = 1.6, [Span] = angle };
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, values).Refusal?.Code);
+    }
+
+    // The equality is only a mirror image where the centre is on the plane: without the alignment of the centre to the plane 4
+    // the ends are not where the angle puts them, and nothing says where else.
+    [Fact]
+    public void AnAngleOfAnArcWhoseCentreIsNotOnThePlaneOfItsEqualityIsRefused()
+    {
+        var span = SyntheticArcs.SpanLeaf();
+        var off = span with { Dimensions = [.. span.Dimensions.Where(dimension => dimension.Id != 36)] };
+
+        var (model, refusal) = FamilyModelBuilder.Build(off);
+
+        Assert.Null(model);
+        Assert.Equal("unrecognized-reference", refusal!.Code);
+        Assert.Contains("AngularDim 62", refusal.Detail);
+    }
+
+    // Without the equality nothing puts the ends in step with the angle, so it is no mirror image of one angle.
+    [Fact]
+    public void AnAngleOfAnArcWithNoEqualityOfItsEndsIsRefused()
+    {
+        var span = SyntheticArcs.SpanLeaf();
+        var without = span with { Dimensions = [.. span.Dimensions.Where(dimension => dimension.Id != 63)] };
+
+        var (model, refusal) = FamilyModelBuilder.Build(without);
+
+        Assert.Null(model);
+        Assert.Equal("unrecognized-reference", refusal!.Code);
+        Assert.Contains("AngularDim 62", refusal.Detail);
+    }
+
+    private static FamilyRecords WithEquality(FamilyRecords records, Func<FamilyDimensionRecord, FamilyDimensionRecord> change) =>
+        records with { Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == 63 ? change(dimension) : dimension)] };
+
+    // What makes the angle of an arc a turn about its centre is each of these, and without one the file keeps the shape it has
+    // for every type (the angle is then an angle that nothing here follows).
+    private static void AssertNotAnAngleOfTheArc(FamilyRecords records)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(records);
+
+        Assert.Null(model);
+        Assert.Equal("unrecognized-reference", refusal!.Code);
+        Assert.Contains("AngularDim 62", refusal.Detail);
+    }
+
+    // The plane of the equality across the axis the sketch is drawn along puts no end of the arc either side of it in the sketch.
+    // The arc is refused whether or not its centre is locked to that plane: the lock along the axis of the sketch is itself
+    // unsupported, so the check of the axis is not reached on its own.
+    [Fact]
+    public void AnEqualityAboutAPlaneAcrossTheAxisOfTheSketchIsNoMirrorOfTheEnds()
+    {
+        var span = SyntheticArcs.SpanLeaf();
+        var level = WithEquality(span, dimension => dimension with
+        {
+            Axis = [0, 0, 1],
+            References = [new(42, 0, 0), new(7, 0, -1), new(42, 0, 1)],
+        });
+
+        AssertNotAnAngleOfTheArc(level);
+        AssertRefused(level.Add(SyntheticFamily.Alignment(70, 2, (7, 0, -1), (42, 1, -1))), "unsupported-construct", "42");
+    }
+
+    // An equality of the same end twice measures nothing between the two.
+    [Fact]
+    public void AnEqualityOfOneEndOfTheArcTwiceIsRefused() =>
+        AssertNotAnAngleOfTheArc(WithEquality(SyntheticArcs.SpanLeaf(), dimension => dimension with
+        {
+            References = [new(42, 0, 1), new(4, 0, -1), new(42, 0, 1)],
+        }));
+
+    // Which end the chain starts from makes no difference.
+    [Fact]
+    public void AnEqualityOfTheEndsInTheOtherOrderPutsTheEndsTheSame()
+    {
+        var reversed = WithEquality(SyntheticArcs.SpanLeaf(), dimension => dimension with
+        {
+            References = [new(42, 0, 1), new(4, 0, -1), new(42, 0, 0)],
+        });
+
+        var (model, positions) = Solve(reversed, (Radius, 1.6), (Span, 0.8));
+
+        Assert.Equal((Math.Round(1.6 * Math.Cos(0.4), 9), Math.Round(-1.6 * Math.Sin(0.4), 9)), Corner(model, positions, 0, 1));
+        Assert.Equal((Math.Round(1.6 * Math.Cos(0.4), 9), Math.Round(1.6 * Math.Sin(0.4), 9)), Corner(model, positions, 0, 2));
+    }
+
+    // A second angle on the arc would say more of it than the one between its ends.
+    [Fact]
+    public void AnArcWithTwoAnglesIsRefused()
+    {
+        var span = SyntheticArcs.SpanLeaf();
+        var second = span.AngularDimensions![0] with { Id = 64, ParameterId = 107 };
+
+        AssertNotAnAngleOfTheArc(span with
+        {
+            AngularDimensions = [.. span.AngularDimensions, second],
+            Referrers = [.. span.Referrers, new(64, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 42)],
+        });
+    }
+
+    // An equality all of whose segments are locked at one length is held as a length, and puts no mirror image.
+    [Fact]
+    public void ALockedEqualityOfTheEndsIsNoMirrorImage() =>
+        AssertNotAnAngleOfTheArc(WithEquality(SyntheticArcs.SpanLeaf(), dimension => dimension with
+        {
+            SegmentFlags = [FamilyRules.EqualLockedSegmentFlag, FamilyRules.EqualLockedSegmentFlag],
+        }));
+
+    // An arc drawn with its ends at one distance from the plane has its middle along the plane or square to it. One whose
+    // middle points elsewhere (here at 0.15 of a radian) is not what the equality holds: its distances are not those the saved
+    // state keeps, and no way of the arc to keep is a quarter turn.
+    [Fact]
+    public void AnArcWhoseMiddleIsNoQuarterTurnIsRefused()
+    {
+        var span = SyntheticArcs.SpanLeaf();
+        const double start = -0.2, end = 0.5;
+        var arc = SyntheticArcs.Arc(42, 40, [0, 0, 0], 1.6, start, end);
+        var skewed = span.WithLine(42, _ => arc)
+            .WithLine(41, line => line with { Start = [-1.5, arc.Start[1], 0], End = arc.Start })
+            .WithLine(43, line => line with { Start = arc.End, End = [-1.5, arc.End[1], 0] })
+            .WithLine(44, line => line with { Start = [-1.5, arc.End[1], 0], End = [-1.5, arc.Start[1], 0] }) with
+        {
+            AngularDimensions = [span.AngularDimensions![0] with { Value = end - start }],
+        };
+
+        AssertNotAnAngleOfTheArc(skewed);
+    }
+
+    // A half turn or none or a whole turn leaves the angle no mirror image of the ends to turn: at none or all of a turn they are
+    // one point, and at half of one the arc may be on either side of the circle.
+    [Theory]
+    [InlineData(Math.PI)]
+    [InlineData(Math.PI + 1e-10)]
+    public void AnAngleOfAnArcThatIsHalfATurnIsInconsistent(double angle)
+    {
+        var model = Model(SyntheticArcs.SpanLeaf());
+        var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = 1.6, [Span] = angle };
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, values).Refusal?.Code);
+    }
+
     // The sketch holds both ends of the arc at their angles, and the front and the back put them 1 apart across the centre plane:
     // that fixes the radius, and the distance of the back end from the centre plane then fixes the centre, though nothing labels
     // the radius or places the centre. A circle the ends hold is a circle, whatever relations the arc is given besides.
@@ -1567,6 +1906,117 @@ internal static class SyntheticArcs
             Extrusions = [leaf.Extrusions[0] with { FaceFacets = new Dictionary<int, int> { [3] = 4 } }],
             Referrers = [.. leaf.Referrers, new FamilyReferrer(radial.Id, "RadialDim", "ArcRef.GeomRef.m_elemId", 42)],
             RadialDimensions = [radial],
+        };
+    }
+
+    /// <summary><see cref="BulgedLeaf"/> whose front side 41 runs from the front left corner down to the circle, 0.2 lower, where
+    /// the arc starts: the parameter 107 labels its angle to the front plane, which now holds only the start of the line. The front
+    /// end of the arc is where that line meets the circle, and nothing else holds it.</summary>
+    public static FamilyRecords LeaningFrontLeaf()
+    {
+        var bulged = BulgedLeaf();
+        const double radius = 1.6, low = -0.7;
+        double half = Math.Asin(0.5 / radius), front = Math.Asin(low / radius), reach = radius * Math.Cos(front);
+        var angle = new FamilyAngularDimension(65, [new(41, 0, -1), new(5, 0, -1)], 107, Math.Atan(0.2 / (reach + 1.5)), 12,
+            FamilyRules.LockedSegmentFlag, false);
+        return bulged with
+        {
+            Lines =
+            [
+                Line(41, [-1.5, -0.5, 0], [reach, low, 0]), Arc(42, 40, [0, 0, 0], radius, front, half),
+                .. bulged.Lines.Where(line => line.Id is 43 or 44),
+            ],
+            Dimensions = [.. bulged.Dimensions.Where(dimension => dimension.Id != 30), SyntheticFamily.Alignment(30, 1, (5, 0, -1), (44, 0, 1))],
+            AngularDimensions = [angle],
+            Constraints = [new(40, "VarSketchPPConstrObj"), new(40, "VarSketchHorVerConstrObj", 43)],
+            Referrers =
+            [
+                .. bulged.Referrers.Where(referrer => referrer.RecordId != 30),
+                new(30, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", 44),
+                new(angle.Id, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 41),
+            ],
+        };
+    }
+
+    /// <summary><see cref="LeaningFrontLeaf"/> whose labelled front side 41 runs only to (0.5, -0.6): a second side 46 runs from
+    /// there down to the circle, held at its slope by the locked angle 66 to the front plane and at its run along the first axis
+    /// by the locked length 67. The front end of the arc is then the end of 41 plus a fixed offset, and nothing else holds it.</summary>
+    public static FamilyRecords OffsetFrontLeaf()
+    {
+        var leaning = LeaningFrontLeaf();
+        const double radius = 1.6, low = -0.7;
+        double half = Math.Asin(0.5 / radius), front = Math.Asin(low / radius), reach = radius * Math.Cos(front);
+        double[] bend = [0.5, -0.6, 0];
+        double run = reach - bend[0];
+        var labelled = leaning.AngularDimensions![0] with { Value = Math.Atan(0.1 / 2.0) };
+        var held = new FamilyAngularDimension(66, [new(46, 0, -1), new(5, 0, -1)], -1, Math.Atan(0.1 / run), 12,
+            FamilyRules.LockedSegmentFlag, false);
+        var extrusion = leaning.Extrusions[0];
+        return leaning with
+        {
+            Lines =
+            [
+                Line(41, [-1.5, -0.5, 0], bend), Line(46, bend, [reach, low, 0]), Arc(42, 40, [0, 0, 0], radius, front, half),
+                .. leaning.Lines.Where(line => line.Id is 43 or 44),
+            ],
+            Joints = [new(41, 1, 46, 0), new(46, 1, 42, 0), .. leaning.Joints.Where(joint => joint.LineId != 41)],
+            Dimensions =
+            [
+                .. leaning.Dimensions,
+                SyntheticFamily.Linear(67, 0, 12, [(46, 0, 0), (46, 0, 1)], [FamilyRules.LockedSegmentFlag], [-1], [run]),
+            ],
+            AngularDimensions = [labelled, held],
+            Extrusions = [extrusion with
+            {
+                Loops = [[0, 4, 1, 2, 3]],
+                ProfileCurves = new Dictionary<int, FamilyProfileCurve>(extrusion.ProfileCurves) { [4] = new(46, false) },
+                FaceHistory = new Dictionary<int, int[]>(extrusion.FaceHistory) { [6] = [3, 4] },
+            }],
+            Referrers =
+            [
+                .. leaning.Referrers.Where(referrer => !(referrer.RecordId == 41 && referrer.ClassName == "CurveElem")),
+                new(held.Id, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 46),
+                new(67, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 46),
+                new(41, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 46),
+            ],
+        };
+    }
+
+    /// <summary><see cref="BulgedLeaf"/> whose arc 42 is measured by the angle between its ends, which the parameter 106 labels,
+    /// and held by an equality of its ends about the centre plane 4 (the front and the back no longer hold them): the ends are
+    /// 0.5 either side of that plane as saved, and at the angle 106 gives, however it changes, either side of the way the arc
+    /// is drawn, along the first axis. With <paramref name="flipped"/> the arc is written the other way round (its second axis
+    /// reversed): it starts at the back, and the profile runs along it from its end.</summary>
+    public static FamilyRecords SpanLeaf(bool flipped = false)
+    {
+        var bulged = BulgedLeaf();
+        double half = Math.Asin(0.5 / 1.6);
+        var span = new FamilyAngularDimension(62, [new(42, 0, 0), new(42, 0, 1)], 106, 2 * half, 12,
+            FamilyRules.UnlockedSegmentFlag, false);
+        var leaf = bulged with
+        {
+            Dimensions =
+            [
+                .. bulged.Dimensions.Where(dimension => dimension.Id is not (30 or 32)),
+                SyntheticFamily.Linear(63, 1, 140, [(42, 0, 0), (4, 0, -1), (42, 0, 1)], [2, 2], [-1, -1], [0.5, 0.5]),
+            ],
+            Referrers =
+            [
+                .. bulged.Referrers.Where(referrer => referrer.RecordId != 30),
+                new(span.Id, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 42),
+                new(63, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 4),
+            ],
+            AngularDimensions = [span],
+        };
+        if (!flipped) return leaf;
+        return leaf.WithLine(42, _ => Arc(42, 40, [0, 0, 0], 1.6, -half, half, flipped: true)) with
+        {
+            Joints = [new(41, 1, 42, 1), new(43, 0, 42, 0), new(43, 1, 44, 0), new(44, 1, 41, 0)],
+            Extrusions = [leaf.Extrusions[0] with
+            {
+                ProfileCurves = new Dictionary<int, FamilyProfileCurve>
+                    { [0] = new(41, false), [1] = new(42, true), [2] = new(43, false), [3] = new(44, false) },
+            }],
         };
     }
 

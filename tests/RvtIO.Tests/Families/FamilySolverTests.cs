@@ -86,6 +86,29 @@ public class FamilySolverTests
         Assert.Equal(2, FamilySolver.FirstNotImplied(model, [0], [2]));
     }
 
+    // A slope that a label gives has the coefficients of a type: the run v2 - v1 against v4 - v3 at the saved tangent 1 makes
+    // relation 3 a sum of the others, but at another label it is not. So the slope implies nothing and is not implied.
+    [Fact]
+    public void ASlopeALabelGivesImpliesNothing()
+    {
+        const long Angle = 300;
+        FamilyVariable[] variables = [new(0, false), new(1, false), new(0, false), new(1, false), new(0, false)];
+        FamilyEquation[] equations =
+        [
+            Constant(0, 10, (1, 1)), // v1 is 0
+            Constant(0, 11, (3, 1)), // v3 is 0
+            new([new(2, 1), new(1, -1), new(4, -1), new(3, 1)], null, 1, 0, 12, SlopeParameterId: Angle), // v2 - v1 = t·(v4 - v3)
+            Constant(0, 13, (2, 1), (4, -1)), // v2 is v4: only where t is 1
+        ];
+        var model = new FamilyModel(variables, equations, []);
+
+        Assert.Equal(3, FamilySolver.FirstNotImplied(model, [0, 1, 2], [3]));
+        Assert.Equal(2, FamilySolver.FirstNotImplied(model, [0, 1, 3], [2]));
+        // Without the label the same coefficients are those of the family, and imply it.
+        var unlabelled = model with { Equations = [.. equations.Select(e => e with { SlopeParameterId = null })] };
+        Assert.Null(FamilySolver.FirstNotImplied(unlabelled, [0, 1, 2], [3]));
+    }
+
     [Fact]
     public void WithoutTheEqualityItIsUnderdetermined()
     {

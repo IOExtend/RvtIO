@@ -13,6 +13,16 @@ API between minor releases.
   a sketch no form is drawn from, unpinned and held by nothing else along the axis. The face places the connector, so the line
   follows. Before, such a dimension was refused as an unrecognized reference. Any other dimension to a connector on a loop is
   still refused.
+- The types of a family are now computed when an arc of a profile has an end that the sketch holds at no angle and the other
+  relations of the sketch put that end (the angle the file draws it at is then only checked against them; before, only an arc
+  of a circle drawn as quarters was taken so), when the angle between the two ends of an arc is a label whose equality
+  about a plane its centre lies on mirrors the ends (the arc keeps the way it is drawn, whatever angle a type gives it, short
+  of half a turn). Before, such a family showed the shape of the saved type for every type. The page computes them as the
+  library does. The angle taken at such an end may only agree with the sketch: where it would otherwise put the end, or the
+  centre or the radius of its arc, ahead of a relation that yields (an unlocked radius or length), every such relation of the
+  family is checked, and a type where one of them does not hold is refused. An end that nothing but the angle would put keeps the
+  family refused, and so does a circle of four quarters with more than one such end whose angles the other relations do not
+  imply (see below).
 - The types of a family are now computed when a connector stands on a line of a sketch and a dimension only places it along that
   line, and when a dimension only shows the distance to the plane that the profile of a form no type draws stands on. Before,
   such a dimension was refused as an unrecognized reference, so the family kept the shapes stored in the file for its types.
@@ -32,6 +42,17 @@ API between minor releases.
   history of the extrusion has to agree with; a type that swaps the start and the end of the extrusion is refused. A path on the
   edges of several caps, on an edge that is no straight line of the profile, or on lines the file does not join is still
   refused. Before, such a path was refused, so the family kept the shapes stored in the file for its types.
+
+- The types of a family are now computed when a labelled angle between a slanted side of a profile and a plane (or a side along
+  an axis) gives that side its slope: each type leans the side by the tangent of the label, the way the file draws it. Before,
+  such an angle was refused as an unrecognized reference, so the types other than the saved one kept the shapes stored in the
+  file. A type whose label is a right angle, lies on the other side of one than the saved label, or is not between zero and a
+  half turn is refused. A side drawn at 45 degrees to the plane, a side of a profile family that a sweep
+  loads, and a side that a dimension along no axis measures (to the side, to an end of it or along it) keep being refused, and
+  so is a sketch with such a side that holds a right angle between two lines. So is a type that turns such a side where it is
+  the oldest element of a group nothing else holds, and every type of such a family that would put an end of an arc where a
+  line meets its circle: the line may turn with the label, whether the end is on the side or a fixed offset from a point of it.
+  The saved type is reproduced only when the label it saves gives the slope the file draws.
 
 ### Fixed
 
