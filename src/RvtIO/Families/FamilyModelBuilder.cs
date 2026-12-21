@@ -2246,8 +2246,8 @@ internal static class FamilyModelBuilder
         /// its ends at one distance from a plane that its centre is locked to, so that the circle of the radius about the centre
         /// has them at half that angle either side of the way its middle points. That way is a multiple of a quarter turn whichever
         /// the angle (the equality leaves two such ways, and the one the file draws is kept, as Revit keeps the side an arc is
-        /// drawn on). A type that gives the angle half a turn is refused by the solver: the ends are then across the circle from
-        /// each other, and the equality no longer tells on which side of it the arc is.</summary>
+        /// drawn on). A type that gives the angle half a turn or more is refused by the solver: nothing shows the side of the
+        /// circle Revit keeps the arc on there.</summary>
         private SpanArc? SpanOf(FamilySketchLine line, int axis)
         {
             if (HeldEnds(line).Any(held => held)) return null;

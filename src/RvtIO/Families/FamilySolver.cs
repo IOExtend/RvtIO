@@ -386,10 +386,10 @@ internal static class FamilySolver
             // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
             .Concat(model.ArcEnds.Where(end => (end.Angle != null || end.Span != null) && !(positions[end.Radius] > Tolerance))
                 .Select(end => (long)end.SourceElementId))
-            // An angle between the ends of an arc is a part of a turn: at none or all of one they are one point. At half a turn
-            // they are across the circle from each other, and which side of it the arc is on is no longer the one it is drawn on.
+            // An angle between the ends of an arc is above none: there they are one point. From half a turn on nothing shows the
+            // side of the circle Revit keeps the arc on.
             .Concat(model.ArcEnds.Where(end => end.Span is { } span && !(positions[span.Variable] > Tolerance
-                    && positions[span.Variable] < 2 * Math.PI - Tolerance && Math.Abs(positions[span.Variable] - Math.PI) >= HalfTurn))
+                    && positions[span.Variable] <= Math.PI - HalfTurn))
                 .Select(end => (long)end.SourceElementId)).ToList();
         if (broken.Count > 0) return Refused("inconsistent", broken);
         // A group no element of a checked kind holds may not move: where it goes would depend on which element Revit holds.

@@ -1213,15 +1213,12 @@ public class FamilyArcTests
     private const long Span = 106;
 
     // An angle between the ends of an arc, mirrored about the plane its centre is on, puts them at half of it either side of
-    // the way the arc is drawn, whatever each type gives it: a quarter turn puts them on the diagonals; a back turn is the
-    // other way round the circle (more than half), still the way the arc is drawn.
+    // the way the arc is drawn, whatever each type gives it short of half a turn: a quarter turn puts them on the diagonals.
     [Theory]
     [InlineData(Math.PI / 2, 1.6, false)]
     [InlineData(0.8, 2.0, false)]
-    [InlineData(4.0, 1.0, false)]
     [InlineData(Math.PI / 2, 1.6, true)]
     [InlineData(0.8, 2.0, true)]
-    [InlineData(4.0, 1.0, true)]
     public void TheEndsOfAnArcMeasuredByItsAngleAreHalfOfItEitherSideOfTheWayItIsDrawn(double angle, double radius, bool flipped)
     {
         var (model, positions) = Solve(SyntheticArcs.SpanLeaf(flipped), (Radius, radius), (Span, angle));
@@ -1232,12 +1229,15 @@ public class FamilyArcTests
             Corner(model, positions, 0, 2));
     }
 
-    // A whole turn or none has no ends to put.
+    // A whole turn or none has no ends to put. Half a turn or more is refused as well: nothing shows the side Revit keeps
+    // the arc on there.
     [Theory]
     [InlineData(0.0)]
+    [InlineData(Math.PI)]
+    [InlineData(4.0)]
     [InlineData(2 * Math.PI)]
     [InlineData(7.0)]
-    public void AnAngleOfAnArcThatIsNoTurnIsInconsistent(double angle)
+    public void AnAngleOfAnArcThatIsNoTurnShortOfHalfOfOneIsInconsistent(double angle)
     {
         var model = Model(SyntheticArcs.SpanLeaf());
         var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Radius] = 1.6, [Span] = angle };

@@ -734,7 +734,7 @@ public class FamilyTypeProgramTests
     }
 
     // An arc measured by the angle between its ends puts them at half of it either side of the way it is drawn: a quarter turn, a
-    // turn of more than half the circle, and an angle that is no turn.
+    // turn of more than half the circle and an angle that is no turn, both refused.
     [SkippableFact]
     public void AnArcMeasuredByItsAngleIsComputedAsInCSharp()
     {
@@ -746,8 +746,8 @@ public class FamilyTypeProgramTests
                 [(Width, 3), (Height, 2), (Radius, 1.6), (span, 7)], [(Width, 3), (Height, 2), (Radius, 1.6), (span, Math.PI)],
                 [(Width, 3), (Height, 2), (Radius, 1.6), (span, Math.PI + 1e-10)]);
 
-            // At half a turn the ends are across the circle: which side of it the arc is on is no longer the one it is drawn on.
-            Assert.Equal(["", "", "inconsistent", "inconsistent", "inconsistent", "inconsistent"], codes);
+            // Nothing shows the side of the circle Revit keeps the arc on from half a turn on.
+            Assert.Equal(["", "inconsistent", "inconsistent", "inconsistent", "inconsistent", "inconsistent"], codes);
         }
     }
 
