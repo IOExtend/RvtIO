@@ -760,10 +760,16 @@ public class FamilyTypeProgramTests
             var codes = AssertSame(Prepared(Model(SyntheticArcs.SpanLeaf(flipped))), [(Width, 3), (Height, 2), (Radius, 1.6), (span, Math.PI / 2)],
                 [(Width, 3), (Height, 2), (Radius, 1), (span, 4)], [(Width, 3), (Height, 2), (Radius, 1.6), (span, 0)],
                 [(Width, 3), (Height, 2), (Radius, 1.6), (span, 7)], [(Width, 3), (Height, 2), (Radius, 1.6), (span, Math.PI)],
-                [(Width, 3), (Height, 2), (Radius, 1.6), (span, Math.PI + 1e-10)]);
+                [(Width, 3), (Height, 2), (Radius, 1.6), (span, Math.PI + 1e-10)],
+                // An angle below a microradian still leaves the ends 0.005 ft apart at this radius.
+                [(Width, 3), (Height, 2), (Radius, 10_000), (span, 5e-7)],
+                [(Width, 3), (Height, 2), (Radius, 10_000), (span, 0)],
+                [(Width, 3), (Height, 2), (Radius, 10_000), (span, -5e-7)],
+                [(Width, 3), (Height, 2), (Radius, 10_000), (span, 1e-12)]);
 
             // Nothing shows the side of the circle Revit keeps the arc on from half a turn on.
-            Assert.Equal(["", "inconsistent", "inconsistent", "inconsistent", "inconsistent", "inconsistent"], codes);
+            Assert.Equal(["", "inconsistent", "inconsistent", "inconsistent", "inconsistent", "inconsistent",
+                "", "inconsistent", "inconsistent", "degenerate-geometry"], codes);
         }
     }
 

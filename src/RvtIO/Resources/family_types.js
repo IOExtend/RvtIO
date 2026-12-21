@@ -469,9 +469,9 @@
     for (const [u, v, centreU, centreV, radiusOf, ownAngle, source, span] of arcEnds) {
       // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
       if ((ownAngle !== null || span !== undefined) && !(positions[radiusOf] > TOLERANCE)) broken.push(source);
-      // An angle between the ends of an arc is above none: there they are one point. From half a turn on nothing shows the side
+      // A span must be positive; the profile checks whether its ends are too close. From half a turn on nothing shows the side
       // of the circle Revit keeps the arc on.
-      if (span !== undefined && !(positions[span[0]] > TOLERANCE && positions[span[0]] <= Math.PI - HALF_TURN)) broken.push(source);
+      if (span !== undefined && !(positions[span[0]] > 0 && positions[span[0]] <= Math.PI - HALF_TURN)) broken.push(source);
       if (![u, v, centreU, centreV, radiusOf].every(determined)) continue;
       const angle = span !== undefined ? span[1] + span[2] * positions[span[0]] : ownAngle;
       const du = positions[u] - positions[centreU];
