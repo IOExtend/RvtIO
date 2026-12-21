@@ -174,8 +174,8 @@ public class ReadProgressTests
         Read(WriteProject, new RvtReaderOptions { Progress = counting });
         AssertWellFormed(counting.Updates, ProjectPhases);
 
-        // A scan reports its intermediate counts at most every 500 ms, so the number of updates, and the position of each one, changes
-        // from one read to the next. Each read therefore stops at an update of the first read chosen by what it reports, not by its
+        // A scan reports its intermediate counts at most every 500 ms (IsTimed), so the number of updates, and the position of each one,
+        // changes from one read to the next. Each read therefore stops at an update of the first read chosen by what it reports, not by its
         // position: the n-th update with that phase, count and payload.
         var stops = counting.Updates.Select((update, index) => (Update: update, Occurrence: counting.Updates.Take(index).Count(earlier => earlier == update))).ToList();
         foreach (var (target, occurrence) in stops)
@@ -190,12 +190,13 @@ public class ReadProgressTests
             try { caught = Record.Exception(() => new RvtFileReader(new RvtReaderOptions { Progress = progress }).Read(path)); }
             finally { File.Delete(path); }
 
-            if (caught is null)
+            // The update that matches fired if the read reported it; then the read has to end there with the observer's exception.
+            bool fired = Enumerable.Range(0, progress.Updates.Count).Any(index => IsStop(index, progress.Updates[index]));
+            if (!fired)
             {
-                // Only an intermediate count of a scan, which its timer reports, can be missing from another read. The parameter stream
-                // reports each window it walks, with no timer.
-                Assert.True(target.Phase != "parameter-stream" && target.Total > 0 && target.Completed > 0 && target.Completed < target.Total,
-                    $"The read did not report {target}, occurrence {occurrence}.");
+                Assert.Null(caught);
+                // Only an update that a scan's 500 ms timer reports can be missing from another read.
+                Assert.True(IsTimed(target), $"The read did not report {target}, occurrence {occurrence}.");
                 continue;
             }
 
@@ -208,6 +209,12 @@ public class ReadProgressTests
             Assert.Equal(ProjectPhases.Take(Array.IndexOf(ProjectPhases, target.Phase) + 1), runs);
         }
     }
+
+    /// <summary>An update that a scan reports when its 500 ms timer runs out: an intermediate count of the element records, the property
+    /// scan or the model build, or an intermediate count of geometry blocks. Starts, ends and pass counts are always reported.</summary>
+    private static bool IsTimed(RvtReadProgress update) => update.GeometryBlocks is { } blocks
+        ? blocks.Completed > 0 && blocks.Completed < blocks.Total
+        : update.Phase is "element-records" or "element-properties" or "build-model" && update.Completed > 0 && update.Completed < update.Total;
 
     [Fact]
     public void CompactExport_ReportsTheSecondReadOfAWideFileAfterTheFirstOneCompleted()
