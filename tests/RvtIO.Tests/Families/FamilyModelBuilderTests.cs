@@ -207,6 +207,71 @@ public class FamilyModelBuilderTests
         Assert.Null(Solve(aligned, 4).Refusal);
     }
 
+    // The history numbers the caps by their offsets, the larger one 0; which cap the number names was not read from the file for a
+    // dimension where the start is not below the end, so a reference that depends on the number is not read there, but for the end of
+    // a curve that the point the dimension keeps for it tells (below). The edge of a curve across the axis of the dimension is where
+    // the curve is on either cap.
+    [Theory]
+    [InlineData(3, 2)] // the start above the end
+    [InlineData(2, 2)] // no depth
+    public void AnEdgeOfAnExtrusionWhoseStartIsNotBelowItsEndIsOnlyReadAcrossTheDimension(double start, double end)
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with
+        {
+            Start = start, End = end, EdgeHistory = new Dictionary<int, int[]> { [6] = [1, 0, 0] },
+        });
+
+        // Along the extrusion, and along the curve at its end.
+        AssertRefused(leaf.Add(SyntheticFamily.Alignment(35, 2, (8, 0, -1), (SyntheticFamily.Extrusion, 6, -1))),
+            "unrecognized-reference", "tag 6");
+        AssertRefused(leaf.Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (SyntheticFamily.Extrusion, 6, 1))),
+            "unrecognized-reference", "tag 6");
+        // Across the curve, which the line of the profile places whichever cap the edge is on.
+        Assert.Null(Solve(leaf.Add(SyntheticFamily.Alignment(35, 1, (5, 0, -1), (SyntheticFamily.Extrusion, 6, -1)))).Refusal);
+    }
+
+    [Fact]
+    public void AnEdgeOfAnExtrusionWhoseStartIsBelowItsEndIsReadAlongTheExtrusionToo()
+    {
+        var leaf = SyntheticFamily.Leaf().WithExtrusion(e => e with { EdgeHistory = new Dictionary<int, int[]> { [6] = [1, 0, 0] } });
+
+        Assert.Null(Solve(leaf.Add(SyntheticFamily.Alignment(35, 2, (8, 0, -1), (SyntheticFamily.Extrusion, 6, -1)))).Refusal);
+    }
+
+    // Where the start is above the end, the right plane is aligned to the right end of the edge of the front curve on the cap with
+    // the larger offset (the start cap, number 0), as the point the dimension keeps for the edge says: it is the end of the line of
+    // that curve on that cap, whichever end the number of the end of the edge names.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void AnEdgeEndOfAnExtrusionWhoseStartIsAboveItsEndIsTheOneThePointOfTheDimensionLiesAt(int sub)
+    {
+        var leaf = SyntheticFamily.Leaf().Without(31).WithExtrusion(e => e with
+        {
+            Start = 3, End = 2, EdgeHistory = new Dictionary<int, int[]> { [6] = [1, 0, 0] },
+        });
+        FamilyRecords Aligned(double[] point) => leaf.Add(SyntheticFamily.Alignment(31, 0, (3, 0, -1), (SyntheticFamily.Extrusion, 6, sub))
+            with { RefPoints = [[1.5, 0, 0], point] });
+
+        // The right end of the front curve, on the plane of the start cap: the width moves it and the caps stay (the model has the
+        // lower one first).
+        var (corners, low, high) = Shape(Aligned([1.5, -0.5, 3]), 4);
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)], corners);
+        Assert.Equal(2, low, 1e-12);
+        Assert.Equal(3, high, 1e-12);
+
+        // The left end is another place: the right plane would be held to it, and the width could not move it.
+        Assert.NotNull(Solve(Aligned([-1.5, -0.5, 3]), 4).Refusal);
+        // A point that is at neither end of the line on that cap (on the other cap, between the ends, off the curve), a point with
+        // no coordinates for the axes and a dimension that keeps no points name no end.
+        foreach (double[] point in new double[][] { [1.5, -0.5, 2], [0, -0.5, 3], [1.5, 0.5, 3], [1.5, -0.5] })
+            AssertRefused(Aligned(point), "unrecognized-reference", "tag 6");
+        AssertRefused(leaf.Add(SyntheticFamily.Alignment(31, 0, (3, 0, -1), (SyntheticFamily.Extrusion, 6, sub))), "unrecognized-reference", "tag 6");
+        // The same reference twice in one dimension has two points, and none is taken.
+        AssertRefused(leaf.Add(SyntheticFamily.Alignment(31, 0, (SyntheticFamily.Extrusion, 6, sub), (SyntheticFamily.Extrusion, 6, sub))
+            with { RefPoints = [[1.5, -0.5, 3], [1.5, -0.5, 3]] }), "unrecognized-reference", "tag 6");
+    }
+
     [Fact]
     public void AWholeCapEdgeAlongTheExtrusionIsItsCap()
     {

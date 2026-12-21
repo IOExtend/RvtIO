@@ -416,6 +416,7 @@ internal static class FamilyTypeProgram
                     Integers("bends", sweep.Bends.Select(radius => (long)radius));
                     json.WriteBoolean("ringsByRule", sweep.RingsByRule);
                     json.WriteNumber("capsTurned", (int)sweep.CapsTurned);
+                    if (sweep.CapEdgeCaps is { } caps) Integers("capEdgeCaps", [caps.Start, caps.End]);
                     if (sweep.Turn is { } turn)
                     {
                         json.WriteStartObject("turn");

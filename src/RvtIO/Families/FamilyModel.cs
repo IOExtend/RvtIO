@@ -178,6 +178,11 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
     /// <summary>The end faces of an open path that the file stores looking into the solid (see
     /// <see cref="FamilySweepBuilder"/>); they are then built so, in every type.</summary>
     public FamilyEnds CapsTurned { get; init; }
+
+    /// <summary>The variables of the start cap and of the end cap of the extrusion whose cap the path of a sweep is picked from the
+    /// edges of (see <see cref="FamilyCapEdge"/>); null for any other path. The path stays on the cap the edge was picked from only
+    /// in a type that keeps the caps in the order they have in the saved type.</summary>
+    public (int Start, int End)? CapEdgeCaps { get; init; }
 }
 
 /// <summary>The ends of the path of a sweep.</summary>

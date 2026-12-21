@@ -238,6 +238,9 @@ internal static class FamilyRelationReader
             (FamilyRecords Records, int SketchId, IReadOnlyList<IReadOnlyList<FamilyProfileCurve>> Loops)> _profiles = [];
         private readonly Dictionary<int, Record> _own = [];
         private readonly Dictionary<int, Record> _symbols = [];
+        // The extrusions read, which the path of a sweep may be picked from, and the lines of the paths read that are their edges.
+        private readonly Dictionary<int, FamilyExtrusionRecord> _readExtrusions = [];
+        private readonly Dictionary<int, FamilyEdgeCopy> _edgeCopies = [];
         private readonly Dictionary<int, long> _styleTypes = [];
         private readonly List<string> _unsupported = [];
         /// <summary>A symbol that is not read: a loaded family could follow any parameter through it.</summary>
@@ -399,14 +402,19 @@ internal static class FamilyRelationReader
             var extrusions = new List<FamilyExtrusionRecord>();
             var revolutions = new List<FamilyRevolutionRecord>();
             var sweeps = new List<FamilySweepRecord>();
-            foreach (var fact in FormsToRead(facts, dimensions, cuts))
+            // The sweeps are read last, as the path of one may be picked from an edge of an extrusion; the order is otherwise kept.
+            foreach (var fact in FormsToRead(facts, dimensions, cuts).OrderBy(fact => fact.ClassName == "SweepElem"))
             {
                 try
                 {
                     if (fact.ClassName == "RevolutionElem") revolutions.Add(Revolution(fact.ElementId, lines, joints));
                     else if (fact.ClassName == "SweepElem") sweeps.Add(Sweep(fact.ElementId, lines, joints));
                     else if (fact.ClassName == "BlendElem") extrusions.Add(Blend(fact.ElementId, byId, lines, joints, fact.Cutting));
-                    else extrusions.Add(Extrusion(fact.ElementId, byId, lines, joints));
+                    else
+                    {
+                        extrusions.Add(Extrusion(fact.ElementId, byId, lines, joints));
+                        _readExtrusions[fact.ElementId] = extrusions[^1];
+                    }
                 }
                 // A form no type draws that is not read leaves the shape complete: what names it is refused instead.
                 catch (Unread unread)
@@ -433,6 +441,7 @@ internal static class FamilyRelationReader
                 EllipseAngles = ellipseAngles,
                 ArcAlignments = aligned,
                 HasPaint = _own.Values.Any(record => record.Slots.Any(slot => record.SlotClass(slot) == "GeomMaterialMarker")),
+                EdgeCopies = _edgeCopies,
             };
         }
 
@@ -1095,7 +1104,7 @@ internal static class FamilyRelationReader
                 || Math.Abs(found.Sum(half => Math.Abs(half.Arc.EndAngle - half.Arc.StartAngle)) - 2 * Math.PI) > 1e-6
                 || !Meets(first.End, second.Start) || !Meets(second.End, first.Start))
                 return null;
-            return [.. found.Select((half, index) => (half.Tag, new FamilySketchLine(-(circle.Id * 2 + index) - 1, circle.SketchId,
+            return [.. found.Select((half, index) => (half.Tag, new FamilySketchLine(FamilySketchLine.HalfId(circle.Id, index), circle.SketchId,
                 false, ArcEnds(half.Arc).Start, ArcEnds(half.Arc).End, half.Arc, circle.Id)))];
         }
 
@@ -1477,7 +1486,7 @@ internal static class FamilyRelationReader
             if (path3d > 0)
             {
                 if (Referenced(record.Integer("SweepElem.m_pathSketchId")) > 0) throw new Unread($"path of sweep {key}");
-                path = PickedPath(key, path3d, all);
+                path = PickedPath(key, path3d, all, joints);
             }
             else
             {
@@ -1485,7 +1494,20 @@ internal static class FamilyRelationReader
                 if (Chains(drawn.Lines, joints, $"path of {key}") is not [var run]) throw new Unread($"path of {key}");
                 path = new(drawn.Sketch, drawn.Origin, drawn.Normal, run.Curves, run.Closed, Tagged(drawn.Sketch), line => line);
             }
-            if (symbol > 0) return LoadedSweep(record, path, Referenced(symbol), flipped, angle);
+            // The lines a path took from the edges of an extrusion join the others only once the sweep is read.
+            void Keep()
+            {
+                if (path.Copies is not { } copies) return;
+                all.AddRange(copies.Lines);
+                joints.AddRange(copies.Joints);
+                foreach (var (line, copy) in copies.Edges) _edgeCopies.Add(line, copy);
+            }
+            if (symbol > 0)
+            {
+                var loaded = LoadedSweep(record, path, Referenced(symbol), flipped, angle);
+                Keep();
+                return loaded;
+            }
             var profile = Drawn("ProfileData.m_profileSketchId");
             var circles = SplitProfileCircles(profile.Sketch, profile.Lines);
             var loops = Chains(circles.Lines, [.. joints, .. circles.Joints], $"profile of {key}");
@@ -1504,12 +1526,13 @@ internal static class FamilyRelationReader
             int on = path.OfPlane(Referenced(planes[0].Integer("ProfileRefPlane.m_curveElemId")))
                 ?? throw new Unread($"profile plane of sweep {key}");
             var (sides, ends) = SideFaces(record, Tagged(profile.Sketch, circles.Tags), path.ByTag);
-            var read = new FamilySweepRecord(key, path.Sketch.Key, path.Origin, path.Normal, Host(path.Sketch), path.Curves, path.Closed,
-                profile.Sketch.Key, profile.Origin, profile.Normal, [.. loops.Select(loop => loop.Curves)], on, [.. planes.Select(Plane)],
+            var read = new FamilySweepRecord(key, path.Sketch.Key, path.Origin, path.Normal, path.Copies == null ? Host(path.Sketch) : null,
+                path.Curves, path.Closed, profile.Sketch.Key, profile.Origin, profile.Normal, [.. loops.Select(loop => loop.Curves)], on, [.. planes.Select(Plane)],
                 sides, ends, Facets(elements[key]));
             // The halves of a circle join the lines only once the sweep is read: one that is not leaves none behind.
             all.AddRange(circles.Halves);
             joints.AddRange(circles.Joints);
+            Keep();
             return read;
         }
 
@@ -1544,8 +1567,8 @@ internal static class FamilyRelationReader
             // refused; name them when a family is met that measures to one.
             var ends = SideFaces(sweep, _ => null, path.ByTag).Ends;
             double[] normal = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
-            return new(key, path.Sketch.Key, path.Origin, path.Normal, Host(path.Sketch), path.Curves, path.Closed, 0, at, normal, [], on,
-                [Plane(plane)], new Dictionary<int, FamilySideFace>(), ends, Facets(elements[key]))
+            return new(key, path.Sketch.Key, path.Origin, path.Normal, path.Copies == null ? Host(path.Sketch) : null, path.Curves,
+                path.Closed, 0, at, normal, [], on, [Plane(plane)], new Dictionary<int, FamilySideFace>(), ends, Facets(elements[key]))
             {
                 Loaded = new(family.Records, family.SketchId, family.Loops, at, x, y, flipped, angle, parameters, values) { Formulas = formulas, FormulasNotRead = notRead },
             };
@@ -1647,12 +1670,23 @@ internal static class FamilyRelationReader
         /// they close, the sketch line of each curve tag of the path, and the sketch line a plane of the profile stands on by the
         /// element it names.</summary>
         private sealed record SweepPath(Record Sketch, double[] Origin, double[] Normal, IReadOnlyList<FamilyProfileCurve> Curves,
-            bool Closed, Func<long, int?> ByTag, Func<int, int?> OfPlane);
+            bool Closed, Func<long, int?> ByTag, Func<int, int?> OfPlane, PathCopies? Copies = null);
+
+        /// <summary>The lines of a path picked from the edges of a cap of an extrusion, which no sketch holds, the joins of their
+        /// ends, and what each is the edge of (<see cref="FamilyEdgeCopy"/>), by the id of the line.</summary>
+        private sealed record PathCopies(IReadOnlyList<FamilySketchLine> Lines, IReadOnlyList<FamilySketchJoint> Joints,
+            IReadOnlyDictionary<int, FamilyEdgeCopy> Edges);
+
+        /// <summary>What a member of a 3D path was picked from: a line (<c>Edge</c> null), or the edge of an extrusion with that
+        /// tag (<c>Element</c> is the extrusion).</summary>
+        private readonly record struct PickedMember(int Element, int? Edge = null);
 
         /// <summary>The path of a sweep along a 3D path: its record holds the curves (straight lines, in the order the path runs)
         /// and names, by the index of each, the member element that stands for it, which names the line it was picked from. The
-        /// lines are those of one sketch that lie where their curves do, and the path is as they are drawn.</summary>
-        private SweepPath PickedPath(int sweep, int key, List<FamilySketchLine> all)
+        /// lines are those of one sketch that lie where their curves do, and the path is as they are drawn. A path picked from
+        /// the edges of one cap of an extrusion lies in the plane of that cap, and its lines are copies of the lines of the profile
+        /// (<see cref="FamilyCapEdge"/>).</summary>
+        private SweepPath PickedPath(int sweep, int key, List<FamilySketchLine> all, List<FamilySketchJoint> joints)
         {
             var path = Own(key, "path of sweep " + sweep);
             if (path.ClassName != "Path3d" || Referenced(path.Integer("SketchBase.m_userId")) != sweep
@@ -1665,7 +1699,10 @@ internal static class FamilyRelationReader
             var arcs = new HashSet<int>();
             var picks = new Dictionary<int, int>();
             var ofMember = new Dictionary<int, int>();
-            foreach (int curve in path.Pointers("CurveLoop.m_curves", loop))
+            var copies = new Dictionary<int, FamilyEdgeCopy>();
+            var copied = new List<FamilySketchLine>();
+            var curveSlots = path.Pointers("CurveLoop.m_curves", loop);
+            foreach (int curve in curveSlots)
             {
                 // A spline and what else a path may be need more than the lines and arcs of a sketch.
                 bool arc = path.SlotClass(curve) == "GArc";
@@ -1675,13 +1712,38 @@ internal static class FamilyRelationReader
                 var (start, end) = arc ? ArcEnds(Arc(path, curve)) : Ends(path, curve);
                 curves.Add((tag, start, end));
                 if (arc) arcs.Add(tag);
-                int line = PickedLine(member, key, sweep, members.Values);
+                var pick = PickedLine(member, key, sweep, members.Values);
+                int line = pick.Element;
+                if (pick.Edge is int edge)
+                {
+                    if (arc) throw new Unread($"path of sweep {sweep} is an arc picked from an edge");
+                    // The id of a copy is the id of no element and of no half of a circle, whether that is made yet or only when the
+                    // profile of this sweep is read, and no other copy has it.
+                    int copy = FamilyCapEdge.CopyIdBelow(all.Select(existing => existing.Id), [.. _edgeCopies.Keys, .. copies.Keys], 1)
+                        ?? throw new Unread($"ids of the path of sweep {sweep}");
+                    var made = FamilyCapEdge.Pick(_readExtrusions[pick.Element], edge, all, copy, key, member, start, end, out string? reason)
+                        ?? throw new Unread($"path of sweep {sweep}: {reason}");
+                    line = made.Line.Id;
+                    copied.Add(made.Line);
+                    copies.Add(line, made.Copy);
+                }
                 if (!picks.TryAdd(tag, line)) throw new Unread($"path of sweep {sweep}");
                 ofMember[member] = line;
             }
-            if (FamilyPickedPath.From(curves, path.Integer("CurveLoop.m_open", loop) == 0, picks, all.ToDictionary(line => line.Id),
-                    arcs, out string? why) is not { } picked)
+            if (copies.Count > 0 && copies.Count != picks.Count) throw new Unread($"path of sweep {sweep} of edges and lines");
+            if (FamilyPickedPath.From(curves, path.Integer("CurveLoop.m_open", loop) == 0, picks,
+                    all.Concat(copied).ToDictionary(line => line.Id), arcs, out string? why) is not { } picked)
                 throw new Unread($"path of sweep {sweep}: {why}");
+            if (copies.Count > 0)
+            {
+                var one = FamilyCapEdge.OneCap(copies.Values, out string? several) ?? throw new Unread($"path of sweep {sweep}: {several}");
+                var joined = FamilyCapEdge.Joins(picked.Curves, picked.Closed, copies, joints, out string? apart)
+                    ?? throw new Unread($"path of sweep {sweep}: {apart}");
+                var extrusion = _readExtrusions[one.ExtrusionId];
+                return new(path, FamilyCapEdge.CapOrigin(extrusion, one.EndCap), extrusion.PlaneNormal, picked.Curves, picked.Closed,
+                    tag => picks.TryGetValue((int)tag, out int line) ? line : null,
+                    member => ofMember.TryGetValue(member, out int line) ? line : null, new PathCopies(copied, joined, copies));
+            }
             var sketch = Own(picked.SketchId, "sketch of the path of sweep " + sweep);
             if (!TfClassNames.IsSubclassOf(sketch.ClassName, "Sketch")) throw new Unread($"sketch of {sweep}");
             var (origin, normal) = Surface(sketch, sketch.Pointer("Sketch.m_pPlane"));
@@ -1691,8 +1753,8 @@ internal static class FamilyRelationReader
 
         /// <summary>The line a member of a 3D path was picked from: the data of its curve refers to three things, the member before
         /// it and the member after it in the path (when it has them) and the line, a whole curve of an element no member of the path
-        /// is.</summary>
-        private int PickedLine(int member, int path, int sweep, IReadOnlyCollection<int> members)
+        /// is. A member picked from an edge of an extrusion read names that extrusion, with the tag of the edge as its geometry tag.</summary>
+        private PickedMember PickedLine(int member, int path, int sweep, IReadOnlyCollection<int> members)
         {
             var element = Own(member, "member of the path of sweep " + sweep);
             if (element.ClassName != "CurveElem"
@@ -1707,9 +1769,13 @@ internal static class FamilyRelationReader
                 else if (name == "GeomRef.m_geomTag" && references.Count > 0) references[^1] = references[^1] with { GeometryTag = (int)value.Integer };
                 else if (name == "GeomRef.m_subTag" && references.Count > 0) references[^1] = references[^1] with { SubTag = (int)value.Integer };
             }
-            return references.Where(reference => reference.ElementId > 0 && !members.Contains(reference.ElementId)).ToArray()
-                    is [{ GeometryTag: 0, SubTag: -1 } picked]
-                ? picked.ElementId : throw new Unread($"member {member} of the path of sweep {sweep}");
+            var outside = references.Where(reference => reference.ElementId > 0 && !members.Contains(reference.ElementId)).ToArray();
+            if (outside is [{ SubTag: -1 } picked])
+            {
+                if (_readExtrusions.ContainsKey(picked.ElementId)) return new(picked.ElementId, picked.GeometryTag);
+                if (picked.GeometryTag == 0) return new(picked.ElementId);
+            }
+            throw new Unread($"member {member} of the path of sweep {sweep}");
         }
 
         /// <summary>The line of a sketch for each tag of its curves; the halves of a circle (by their tags) are lines of their own.</summary>

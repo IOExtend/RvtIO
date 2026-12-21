@@ -26,6 +26,13 @@ API between minor releases.
   angles assumed at the free ends, so that no unlocked dimension would place the circle without them. Before, a second free end
   made the profile unsupported and the family kept the shapes stored in the file for its types.
 
+- The types of a family are now computed when the path of a sweep is picked from the edges of one cap of an extrusion: the path
+  lies where the cap does and follows the lines of the profile, so a parameter that sets the depth of the extrusion or the size
+  of its profile moves the sweep. The cap is the plane the curves of the path lie on, which the number its edge has in the
+  history of the extrusion has to agree with; a type that swaps the start and the end of the extrusion is refused. A path on the
+  edges of several caps, on an edge that is no straight line of the profile, or on lines the file does not join is still
+  refused. Before, such a path was refused, so the family kept the shapes stored in the file for its types.
+
 ### Fixed
 
 - A void of a family whose types decide with a yes/no parameter ("Cuts Geometry") whether it cuts is part of the cut only in the

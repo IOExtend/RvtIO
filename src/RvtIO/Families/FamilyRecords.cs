@@ -104,7 +104,16 @@ internal sealed record FamilyArcEndAngle(int SketchId, int ArcLineId, int End);
 /// (<c>RevolutionCurveData.m_axis</c>), which is no part of its profile. <c>Ellipse</c> is set for an ellipse, whose ends are
 /// in <c>Start</c> and <c>End</c> too; it is no arc.</summary>
 internal sealed record FamilySketchLine(int Id, int SketchId, bool IsStraight, double[] Start, double[] End,
-    FamilyArc? Arc = null, int? CircleId = null, bool IsRevolutionAxis = false, FamilyEllipse? Ellipse = null, bool Pinned = false);
+    FamilyArc? Arc = null, int? CircleId = null, bool IsRevolutionAxis = false, FamilyEllipse? Ellipse = null, bool Pinned = false)
+{
+    /// <summary>The member of a 3D path this line stands for, which is the element its places count for: the copy of an edge of an
+    /// extrusion has an id no element has (see <see cref="FamilyEdgeCopy"/>).</summary>
+    public int? Member { get; init; }
+
+    /// <summary>The id of half <paramref name="half"/> (0 or 1) of the circle <paramref name="circleId"/>: -(2c + 1) and -(2c + 2),
+    /// which no two circles share. A half is made when the profile that holds the circle is read, so its id may be any of those.</summary>
+    public static int HalfId(int circleId, int half) => -(circleId * 2 + half) - 1;
+}
 
 /// <summary>End <c>End</c> of a curve joins end <c>OtherEnd</c> of another; <c>OtherEnd</c> -1: it lies on that curve.</summary>
 internal sealed record FamilySketchJoint(int LineId, int End, int OtherLineId, int OtherEnd);
@@ -333,4 +342,12 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>Whether an element of the family has paint on a face: it stays whatever material a parameter gives.</summary>
     public bool HasPaint { get; init; }
+
+    /// <summary>The lines of the path of a sweep that are copies of the edges of a cap of an extrusion, by the id of the line.</summary>
+    public IReadOnlyDictionary<int, FamilyEdgeCopy> EdgeCopies { get; init; } = new Dictionary<int, FamilyEdgeCopy>();
 }
+
+/// <summary>A line of a path that stands for an edge of a profile curve of an extrusion on one of its caps: the line of the sketch
+/// of that curve, <c>SourceLine</c>, moved along the normal of the extrusion to its end cap (<c>EndCap</c>) or to its start cap.
+/// It has the id of no element, and moves with the line and with the cap.</summary>
+internal readonly record struct FamilyEdgeCopy(int ExtrusionId, bool EndCap, int SourceLine);
