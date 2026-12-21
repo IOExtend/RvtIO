@@ -940,6 +940,107 @@ public class DerivedInstanceParamsTests
         Assert.Equal(5.0, Value(room, -1114188));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ArchivedFreeHostLabelSurvivesEvictionAndASecondEdit(bool appended)
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var level = Level(30, 0, "Ground");
+        var instance = new Element { Id = 1, NativeMasterSymbolId = 7, SerializedHostId = -1 };
+        instance.Parameters.Add(BipHelpers.MakeBipParam(-1001352, "FAMILY_LEVEL_PARAM", StorageType.ElementId, 30));
+        var host = BipHelpers.MakeBipParam(-1001363, "INSTANCE_FREE_HOST_PARAM", StorageType.String, "old");
+        if (!appended) instance.Parameters.Add(host);
+        archive.Archive(instance);
+        var list = Assert.IsAssignableFrom<Element.IArchivedParameters>(instance.ReadParameters);
+        if (appended) list.AppendDefaults([host]);
+        var info = new RevitFileInfo { Elements = [level, instance] };
+        void Rename(string family)
+        {
+            var names = RvtIO.Lookup.RevitSystemFamilyNames.ForTests(
+                new Dictionary<RvtIO.Lookup.SystemFamilyKind, string>(), null,
+                new Dictionary<RvtIO.Lookup.RevitUiText, string> { [RvtIO.Lookup.RevitUiText.LevelFamily] = family });
+            ElementBuilder.ApplyHostLabels(info, names, null, archiveParameters: e =>
+            {
+                if (e == instance) Assert.Same(list, e.ReadParameters);
+            });
+        }
+        scratch.Position = 0;
+        Rename("Level");
+        Assert.Equal(0, scratch.Position);
+        Assert.Equal("Level : Ground", list[1].Value);
+        Rename("Etage");
+        Assert.Equal("Etage : Ground", list[1].Value);
+
+        archive.Archive(level);
+        _ = level.ReadParameters[0];
+        Assert.Equal("Etage : Ground", instance.Parameters[1].Value);
+        // A subsequent full save may restore the exact original bytes.
+        instance.Parameters[1].Value = "old";
+        archive.Archive(instance);
+        Assert.Equal("old", instance.ReadParameters[1].Value);
+    }
+
+    [Fact]
+    public void ArchivedFreeHostUsesFirstOccurrencesAndPreservesOtherInstances()
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        Element Instance(int id)
+        {
+            var instance = new Element { Id = id, NativeMasterSymbolId = 7 };
+            instance.Parameters.Add(BipHelpers.MakeBipParam(-1001352, "FAMILY_LEVEL_PARAM", StorageType.ElementId, 30));
+            instance.Parameters.Add(BipHelpers.MakeBipParam(-1001352, "FAMILY_LEVEL_PARAM", StorageType.ElementId, 31));
+            instance.Parameters.Add(BipHelpers.MakeBipParam(-1001363, "INSTANCE_FREE_HOST_PARAM", StorageType.String, "old"));
+            instance.Parameters.Add(BipHelpers.MakeBipParam(-1001363, "INSTANCE_FREE_HOST_PARAM", StorageType.String, "other"));
+            archive.Archive(instance);
+            return instance;
+        }
+        var first = Instance(1);
+        var second = Instance(2);
+        var names = RvtIO.Lookup.RevitSystemFamilyNames.ForTests(
+            new Dictionary<RvtIO.Lookup.SystemFamilyKind, string>(), null,
+            new Dictionary<RvtIO.Lookup.RevitUiText, string> { [RvtIO.Lookup.RevitUiText.LevelFamily] = "Level" });
+        var info = new RevitFileInfo { Elements = [Level(30, 0, "Ground"), Level(31, 3, "Upper"), first] };
+        ElementBuilder.ApplyHostLabels(info, names, null, archiveParameters: archive.Archive);
+        Assert.Equal("old", second.ReadParameters[2].Value);
+        Assert.Equal("Level : Ground", first.ReadParameters[2].Value);
+        Assert.Equal("other", first.ReadParameters[3].Value);
+        first.CategoryId = -2001330;
+        ElementBuilder.ApplyHostLabels(info, names, null, archiveParameters: archive.Archive);
+        Assert.Equal("other", Assert.Single(first.ReadParameters, p => p.Id == -1001363).Value);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ArchivedFreeHostFallsBackForNonStringOrUnresolvedLevel(bool resolved)
+    {
+        using var scratch = new MemoryStream();
+        var archive = new ElementParameterArchive(new PartitionChunks.Backing(scratch));
+        var instance = new Element { Id = 1, NativeMasterSymbolId = 7 };
+        instance.Parameters.Add(BipHelpers.MakeBipParam(-1001352, "FAMILY_LEVEL_PARAM", StorageType.ElementId, resolved ? 30 : 31));
+        instance.Parameters.Add(resolved
+            ? BipHelpers.MakeBipParam(-1001363, "INSTANCE_FREE_HOST_PARAM", StorageType.Integer, 0, hasNoRevitValue: true)
+            : BipHelpers.MakeBipParam(-1001363, "INSTANCE_FREE_HOST_PARAM", StorageType.String, "old"));
+        archive.Archive(instance);
+        var names = RvtIO.Lookup.RevitSystemFamilyNames.ForTests(
+            new Dictionary<RvtIO.Lookup.SystemFamilyKind, string>(), null,
+            new Dictionary<RvtIO.Lookup.RevitUiText, string> { [RvtIO.Lookup.RevitUiText.LevelFamily] = "Level" });
+        var info = new RevitFileInfo { Elements = [Level(30, 0, "Ground"), instance] };
+        ElementBuilder.ApplyHostLabels(info, names, null, archiveParameters: archive.Archive);
+        if (!resolved)
+        {
+            Assert.False(instance.HasFreeHostParameter);
+            return;
+        }
+        var host = instance.ReadParameters[1];
+        Assert.Equal(StorageType.String, host.StorageType);
+        Assert.Equal("Level : Ground", host.Value);
+        Assert.False(host.HasNoRevitValue);
+    }
+
     [Fact]
     public void HostLabels_UseTheLocalizedTextsAndDropUnvalidatedHosts()
     {

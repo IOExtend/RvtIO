@@ -34,6 +34,14 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
     private readonly record struct FamilyLevel(int Index, int Id, bool Edited = false);
 
+    private readonly record struct FreeHost(int Index, bool Editable)
+    {
+        internal static FreeHost Read(Parameter parameter, int index) => new(index,
+            parameter.DefinitionName == "INSTANCE_FREE_HOST_PARAM" && parameter.StorageType == StorageType.String
+            && parameter.Value is string && !parameter.HasNoRevitValue
+            && !parameter.HasResolvedZeroElementId && string.IsNullOrEmpty(parameter.ForgeId));
+    }
+
     private enum DimensionValue : byte { Absent, Other, Double }
 
     [Flags]
@@ -96,7 +104,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         internal Element.ArchivedPhaseParameter DemolishedPhase;
         internal Element.WorksetParameter Workset;
         internal bool HasHostQuantityPlaceholder;
-        internal bool HasFreeHostParameter;
+        internal FreeHost Host;
         internal bool NeedsValueFinalization;
         internal Element.LocalParameterRules LocalRules;
         internal Element.ProductParameterValues ProductParameters;
@@ -241,7 +249,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         var level = new FamilyLevel(-1, 0);
         var workset = Element.WorksetParameter.Absent;
         bool quantityPlaceholder = false;
-        bool hasFreeHost = false;
+        var freeHost = new FreeHost(-1, false);
         bool needsFinalization = false;
         var localRules = Element.LocalParameterRules.None;
         bool hasWallStructuralSignal = false;
@@ -368,7 +376,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                     break;
             }
             quantityPlaceholder |= Parameter.IsHostQuantityPlaceholder(parameter);
-            hasFreeHost |= parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM;
+            if (freeHost.Index < 0 && parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM)
+                freeHost = FreeHost.Read(parameter, index);
             needsFinalization |= NeedsFinalization(parameter);
             WriteParameter(output, parameter);
         }
@@ -381,7 +390,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         if (NeedsOtherDimension(height, panelHeight) || NeedsOtherDimension(width, panelWidth))
             localRules |= Element.LocalParameterRules.PanelDimensions;
         archived.Save(encoded, parameters, zeroReferences, firstPhase, createdPhase, demolishedPhase, editablePhases, workset,
-            quantityPlaceholder, hasFreeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue,
+            quantityPlaceholder, freeHost, needsFinalization, localRules, firstBuiltInTypeParameterValue,
             level, typeParameters, firstTypeVote, familyTypeId, familyAndTypeReferenceId,
             new(productPhase, exportToIfc, exportTypeToIfc), isMainModel && !hasDesignOptionName, categoryFamily, nameFacts);
         output.Reset();
@@ -663,6 +672,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         internal DefaultTail? Tail { get; private set; }
         internal int StoredCount => Count - (Tail?.Count ?? 0);
         private SharedFacts facts = SharedFacts.Empty;
+        private string? freeHostLabel;
         internal Func<Parameter, Parameter.Metadata?>? UnitChange { get; private set; }
 
         internal void DeferDisplayUnits(Func<Parameter, Parameter.Metadata?> unitChange)
@@ -697,7 +707,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         public Element.ArchivedPhaseParameter DemolishedPhase => facts.Values.DemolishedPhase;
         public Element.WorksetParameter Workset => facts.Values.Workset;
         public bool HasHostQuantityPlaceholder => facts.Values.HasHostQuantityPlaceholder;
-        public bool HasFreeHostParameter => facts.Values.HasFreeHostParameter;
+        public bool HasFreeHostParameter => facts.Values.Host.Index >= 0;
         public bool NeedsValueFinalization => facts.Values.NeedsValueFinalization;
         public Element.LocalParameterRules LocalRules => facts.Values.LocalRules;
         public Element.ProductParameterValues ProductParameters => facts.Values.ProductParameters;
@@ -733,6 +743,19 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 facts = store.Share(facts, values);
                 if (ReferenceEquals(store.cached, block))
                     store.cachedParameters![values.Level.Index].Value = Parameter.BoxParsedValue(value);
+            }
+        }
+
+        public bool TryReplaceFreeHostLabel(string label)
+        {
+            // Only the first canonical string is editable without changing the list's summaries.
+            if (!facts.Values.Host.Editable) return false;
+            lock (store.readLock)
+            {
+                freeHostLabel = label;
+                if (ReferenceEquals(store.cached, block))
+                    store.cachedParameters![facts.Values.Host.Index].Value = label;
+                return true;
             }
         }
 
@@ -775,6 +798,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
         {
             var values = facts.Values;
             if (values.Level.Edited) parameters[values.Level.Index].Value = Parameter.BoxParsedValue(values.Level.Id);
+            if (freeHostLabel != null) parameters[values.Host.Index].Value = freeHostLabel;
             if ((values.PhaseEdits & PhaseFields.Created) != 0)
                 SetPhase(parameters[values.CreatedPhase.Index], values.CreatedPhase.ElementId!.Value);
             if ((values.PhaseEdits & PhaseFields.Demolished) != 0)
@@ -864,8 +888,8 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 {
                     values.ZeroReferences |= parameter.ClassifyZeroReference();
                     values.NeedsValueFinalization |= NeedsFinalization(parameter);
-                    if (parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM)
-                        values.HasFreeHostParameter = true;
+                    if (values.Host.Index < 0 && parameter.Id == (int)BuiltInParameter.INSTANCE_FREE_HOST_PARAM)
+                        values.Host = FreeHost.Read(parameter, Count);
                     if (parameter.Id == (int)BuiltInParameter.SCHEDULE_LEVEL_PARAM)
                         values.LocalRules &= ~Element.LocalParameterRules.ScheduleLevel;
                     if (parameter.Id == (int)BuiltInParameter.PHASE_CREATED)
@@ -932,20 +956,22 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
 
         internal void Save(ReadOnlySpan<byte> data, List<Parameter> parameters, Parameter.ZeroReferenceKinds zeroReferences,
             int firstPhase, Element.ArchivedPhaseParameter createdPhase, Element.ArchivedPhaseParameter demolishedPhase, PhaseFields editablePhases,
-            Element.WorksetParameter workset, bool quantityPlaceholder, bool hasFreeHost, bool needsFinalization,
+            Element.WorksetParameter workset, bool quantityPlaceholder, FreeHost freeHost, bool needsFinalization,
             Element.LocalParameterRules localRules, int? firstBuiltInTypeParameterValue,
             FamilyLevel level, TypeParameterReferences typeParameters, int firstTypeVote, int familyTypeId, int familyAndTypeReferenceId,
             Element.ProductParameterValues productParameters, bool needsMainModelName,
             ElementBuilder.CategoryFamilyParameterState categoryFamily, Element.ParameterNameFacts nameFacts)
         {
             // An unchanged edit keeps its previous block and decoded cache entry.
-            if (UnitChange == null && !facts.Values.Level.Edited && facts.Values.PhaseEdits == PhaseFields.None && block != null
+            if (UnitChange == null && freeHostLabel == null && !facts.Values.Level.Edited
+                && facts.Values.PhaseEdits == PhaseFields.None && block != null
                 && Count == parameters.Count && data.Length - (Tail?.Bytes.Length ?? 0) == block.Length
                 && (Tail == null || data[block.Length..].SequenceEqual(Tail.Bytes))
                 && data[..block.Length].SequenceEqual(store.backing.ReadTemporarily(block))) return;
             ReplaceBlock(data);
             Tail = null;
             UnitChange = null;
+            freeHostLabel = null;
             Count = parameters.Count;
             facts = store.Share(facts, new FactValues
             {
@@ -966,7 +992,7 @@ internal sealed class ElementParameterArchive(PartitionChunks.Backing storage)
                 DemolishedPhase = demolishedPhase,
                 Workset = workset,
                 HasHostQuantityPlaceholder = quantityPlaceholder,
-                HasFreeHostParameter = hasFreeHost,
+                Host = freeHost,
                 NeedsValueFinalization = needsFinalization,
                 LocalRules = localRules,
                 ProductParameters = productParameters,

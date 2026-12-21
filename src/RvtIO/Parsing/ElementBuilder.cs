@@ -17,7 +17,8 @@ internal static partial class ElementBuilder
     internal static void AttachGRepGeometry(Element element, GRepData source, ParsingState state, DirectSymbol? directSymbol = null)
     {
         // ApplyHeaderBoundingBoxes uses the element header outline. The tight box stays on the geometry.
-        element.Geometry = BuildGeometryData(source, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: true, state.Placements, state.Vectors);
+        element.Geometry = BuildGeometryData(source, state.SeparateFacesWithDistinctOpenings, includeEdgesAndInstances: true,
+            state.Placements, state.Vectors, state.ScratchPlacementCorners);
         ExpandInstanceGeometry(element, source, state, directSymbol: directSymbol);
     }
 
@@ -475,6 +476,22 @@ internal static partial class ElementBuilder
         // representation cannot make clearing every subsequent small lookup expensive.
         // One table per size class below 65536 corners. Larger tables are temporary.
         private readonly Dictionary<double[], int>?[] lookups = new Dictionary<double[], int>?[16];
+        private readonly Dictionary<List<double[]>, int>?[] faceLookups = new Dictionary<List<double[]>, int>?[16];
+
+        internal Dictionary<List<double[]>, int>? TakeFaceLookup(int faces)
+        {
+            int bucket = System.Numerics.BitOperations.Log2((uint)faces);
+            return bucket < faceLookups.Length ? Interlocked.Exchange(ref faceLookups[bucket], null) : null;
+        }
+
+        internal void ReturnFaceLookup(int faces, Dictionary<List<double[]>, int> lookup)
+        {
+            int bucket = System.Numerics.BitOperations.Log2((uint)faces);
+            if (bucket >= faceLookups.Length) return;
+            // A key holds the original polygon. Only retain empty tables between blocks.
+            lookup.Clear();
+            Interlocked.Exchange(ref faceLookups[bucket], lookup);
+        }
 
         private Index? Build(List<GeoFace> faces)
         {
@@ -1573,7 +1590,7 @@ internal static partial class ElementBuilder
 
     internal static GeometryData? BuildGeometryData(
         GRepData grep, bool separateFacesWithDistinctOpenings, bool includeEdgesAndInstances,
-        PlacementMatrix.Pool? placements = null, SharedArrays? vectors = null)
+        PlacementMatrix.Pool? placements = null, SharedArrays? vectors = null, PlacementCornerCache? scratch = null)
     {
         // Skip empty GRep records - no faces and no bounding box = no actual geometry to report.
         var faces = grep.Faces;
@@ -1660,7 +1677,7 @@ internal static partial class ElementBuilder
         // rescans) under different plane parameterizations. Deduplicate by the face's canonical 3D
         // corners: same 4 corner positions = same face.
         // Rings stay unchanged during this loop. Only matching hashes need a sorted key.
-        Dictionary<List<double[]>, int>? seenFaces = null;
+        Dictionary<List<double[]>, int>? seenFaces = faces.Count == 0 ? null : scratch?.TakeFaceLookup(faces.Count);
         Dictionary<string, int>? seenFacesWithOpenings = null;
         ref int FaceIndex(List<double[]> ring, List<List<double[]>>? openings, out bool exists)
         {
@@ -1853,6 +1870,8 @@ internal static partial class ElementBuilder
             if (grepFaceToGeoFace != null) grepFaceToGeoFace[grepFaceIndex] = geo.Faces.Count;
             geo.Faces.Add(geoFace);
         }
+
+        if (seenFaces != null) scratch?.ReturnFaceLookup(faces.Count, seenFaces);
 
         List<(int Node, int Style, int RenderStyleId)> ghostNodes = [];
         // A node can lose its polygons only if at least one face was deduplicated.
@@ -2919,7 +2938,15 @@ internal static partial class ElementBuilder
         {
             Parameter host;
             if (e.HasFreeHostParameter)
+            {
+                // A level label can be replaced without restoring and rewriting the instance's entire list.
+                if (archiveParameters != null && e.SerializedHostId is not > 0 && e.NativeMasterSymbolId != null
+                    && e.CategoryId is not (-2001330 or -2001320 or -2000100)
+                    && e.ReadParameters is Element.IArchivedParameters archived
+                    && archived.EditableFamilyLevel is int storedId && LevelLabel(storedId) is string text
+                    && archived.TryReplaceFreeHostLabel(text)) continue;
                 host = e.Parameters.First(p => p.Id == -1001363);
+            }
             else
             {
                 if (e.CategoryId is -2001330 or -2001320 or -2000100 || e.NativeMasterSymbolId == null)

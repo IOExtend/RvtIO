@@ -77,6 +77,37 @@ public class FaceCornerKeyTests
     }
 
     [Fact]
+    public void ScratchFaceLookupClearsKeysAndKeepsBlocksIndependent()
+    {
+        var state = new ParsingState { ScratchPlacementCorners = new() };
+        var scratch = state.ScratchPlacementCorners;
+        static GRepFace Triangle(double x) => new()
+        {
+            XVector = [0, 0, 1],
+            Vertices = [[x, 0, 0], [x + 1, 0, 0], [x, 1, 0]],
+        };
+        var block = new GRepData { Faces = [Triangle(0), Triangle(1), Triangle(0)] };
+        var first = ElementBuilder.OwnGeometry(1, block, state)!;
+        Assert.Equal(2, first.Faces.Count);
+        var table = scratch.TakeFaceLookup(3);
+        Assert.NotNull(table);
+        Assert.Empty(table);
+        Assert.Null(scratch.TakeFaceLookup(2));
+        scratch.ReturnFaceLookup(3, table);
+        Assert.Null(scratch.TakeFaceLookup(4));
+
+        var second = new RvtIO.Model.Element();
+        ElementBuilder.AttachGRepGeometry(second, new GRepData { Faces = [Triangle(1), Triangle(0)] }, state);
+        Assert.Same(table, scratch.TakeFaceLookup(2));
+        Assert.Empty(table);
+        Assert.Equal(2, second.Geometry!.Faces.Count);
+        Assert.Equal(1, second.Geometry.Faces[0].OuterVertices![0][0]);
+        Assert.Equal(0, first.Faces[0].OuterVertices![0][0]);
+        scratch.ReturnFaceLookup(65_536, table);
+        Assert.Null(scratch.TakeFaceLookup(65_536));
+    }
+
+    [Fact]
     public void Distinct_rings_with_colliding_corner_hashes_keep_their_own_faces()
     {
         // Equal high and low halves give the same Int64 hash as zero.

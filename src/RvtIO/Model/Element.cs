@@ -3291,6 +3291,7 @@ namespace RvtIO.Model
             WorksetParameter Workset { get; }
             bool HasHostQuantityPlaceholder { get; }
             bool HasFreeHostParameter { get; }
+            bool TryReplaceFreeHostLabel(string label);
             bool NeedsValueFinalization { get; }
             LocalParameterRules LocalRules { get; }
             ProductParameterValues ProductParameters { get; }
