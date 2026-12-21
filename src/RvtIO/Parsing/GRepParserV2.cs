@@ -849,9 +849,19 @@ internal static partial class GRepParserV2
                 current = sideA ? edge.NextA : edge.NextB;
             }
             if (previous != loop.Prev) return null;
-            var ring = JoinLoopEdges(allSegments, loopStart, edgeEnds, out bool firstReversed);
+            var ring = JoinLoopEdges(allSegments, loopStart, edgeEnds, out bool firstReversed, out bool told);
             if (ring == null) return null;
-            // The ring is joined from its points alone, so it may run against the walk the file stores for the loop.
+            // A loop whose points do not tell its way runs the way the file walks it, as every loop they tell does; the face takes
+            // its normal from the way of its outer ring. The only loop of a face keeps its start: prints close the dashes of a
+            // round pile at the seam of its cap. A loop beside holes is turned back to front, which keeps room profiles starting
+            // where they did.
+            if (!told && firstForward == firstReversed)
+            {
+                if (loopIndices.Count == 1) ring.Reverse(1, ring.Count - 1);
+                else ring.Reverse();
+                firstReversed = !firstReversed;
+            }
+            // The ring is joined from its points, so where they tell its way it may run against the walk the file stores for the loop.
             if (firstForward == firstReversed) againstFileWalk?.Add(ring);
             // Consecutive lattice vertices already differ, including across the closing side.
             // A triangle therefore has three distinct sides. A quad repeats a side only at a folded corner.
@@ -895,12 +905,15 @@ internal static partial class GRepParserV2
         }
 
         // Points of one OrderRingsW lattice bin that follow each other collapse into one vertex; a
-        // ring needs three.
-        static List<double[]>? JoinLoopEdges(List<(double[] A, double[] B)> segments, int start, List<int> ends, out bool firstReversed)
+        // ring needs three. The first edge runs the way its end that meets the next edge says; told is false where no end tells
+        // (a loop of one closed edge, or of two that meet at both ends: a circle in halves).
+        static List<double[]>? JoinLoopEdges(List<(double[] A, double[] B)> segments, int start, List<int> ends, out bool firstReversed,
+            out bool told)
         {
             static double Distance(double[] a, double[] b) => Math.Sqrt((a[0] - b[0]) * (a[0] - b[0])
                 + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
             firstReversed = false;
+            told = false;
             if (ends.Count == 0) return null;
             bool reverse = false;
             if (ends.Count > 1)
@@ -908,7 +921,10 @@ internal static partial class GRepParserV2
                 var nextStart = segments[ends[0]].A;
                 var nextEnd = segments[ends[1] - 1].B;
                 double Reach(double[] point) => Math.Min(Distance(point, nextStart), Distance(point, nextEnd));
-                reverse = Reach(segments[start].A) < Reach(segments[ends[0] - 1].B);
+                double fromStart = Reach(segments[start].A), fromEnd = Reach(segments[ends[0] - 1].B);
+                reverse = fromStart < fromEnd;
+                // Three edges or more follow each other one way, even where the first one has no length to tell it by.
+                told = ends.Count > 2 || fromStart > LoopVertexTolerance || fromEnd > LoopVertexTolerance;
             }
             firstReversed = reverse;
             var first = reverse ? segments[ends[0] - 1].B : segments[start].A;

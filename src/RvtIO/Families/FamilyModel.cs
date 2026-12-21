@@ -82,10 +82,6 @@ internal sealed record FamilyExtrusion(int ElementId, IReadOnlyList<IReadOnlyLis
     /// <summary>The profile at <c>End</c> of a blend, whose one loop is then the profile at <c>Start</c>; null for an
     /// extrusion, which has the same profile at both ends.</summary>
     public FamilyBlend? Blend { get; init; }
-
-    /// <summary>The loops of arcs alone whose two end faces look out of the solid, as the file stores them, instead of into it
-    /// as those of a circle otherwise do (see <see cref="FamilyExtrusionBuilder.WithCaps"/>).</summary>
-    public IReadOnlyList<int> OutwardCircles { get; init; } = [];
 }
 
 /// <summary>

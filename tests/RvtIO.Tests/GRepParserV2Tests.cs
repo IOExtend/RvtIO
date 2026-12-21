@@ -2031,6 +2031,39 @@ public class GRepParserV2Tests
         Assert.InRange(measure.Volume, 2 * Math.PI - 0.02, 2 * Math.PI + 0.02);
     }
 
+    // Where points are welded, the first edge of a loop can have no length, so its ends tell no way. The edges after it still
+    // follow each other as the loop lists them, so the ring stays as they lay it, whatever that edge says of the walk.
+    [Fact]
+    public void ALoopWhoseFirstEdgeHasNoLengthKeepsTheWayItsEdgesFollowEachOther()
+    {
+        const uint sentinel = 100, face = 10, other = 11;
+        var parser = typeof(GRepParserV2);
+        var c = new GRepParserV2.Cur();
+        c.Queue.Add((1254, (int)sentinel));
+        c.SpaceEdgeLoops[0] = new GRepParserV2.SpaceEdgeLoopRec { Face = face, Next = 201, Prev = 205 };
+        // the collapsed edge, then the sides of a unit square counter-clockwise from the corner it stands on
+        (double U, double V)[] points = [(0, 0), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0)];
+        for (int i = 0; i < 5; i++)
+        {
+            uint handle = 201 + (uint)i;
+            c.Edges.Add(new GRepParserV2.EdgeRec
+            {
+                Handle = handle, FaceA = face, FaceB = other, Flags = 1, // the face walks its coedge backwards
+                PrevA = i == 0 ? sentinel : handle - 1, NextA = i == 4 ? sentinel : handle + 1,
+                Start = new() { UA = points[i].U, VA = points[i].V }, EndP = new() { UA = points[i + 1].U, VA = points[i + 1].V },
+            });
+        }
+        var edges = parser.GetMethod("EdgesByHandle", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [c]);
+        var plane = parser.GetMethod("ToPlane", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [new GRepParserV2.SurfaceRec { Kind = GRepParserV2.SurfKind.Plane, O = [0, 0, 0], X = [1, 0, 0], Y = [0, 1, 0] }]);
+
+        var rings = (List<List<double[]>>?)parser.GetMethod("TryOrderLoopRings", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null,
+            [c, face, new List<int> { 0 }, edges, plane, new List<(double[] A, double[] B)>(), new HashSet<uint>(), null, null]);
+
+        var ring = Assert.Single(rings!);
+        Assert.Equal([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], ring.Select(point => (point[0], point[1])));
+    }
+
     /// <summary>Adds to a map of the reader whose value type is private to it.</summary>
     private readonly record struct MapByReflection(object Map)
     {

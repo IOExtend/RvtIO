@@ -56,6 +56,12 @@ API between minor releases.
 
 ### Fixed
 
+- A flat face whose loop is one closed edge or two edges meeting at both ends, such as the end of a round extrusion, takes the
+  way the file walks the loop, as other loops do. Before, it followed the order of the stored points, so such ends faced into
+  the solid and the read and computed meshes were left open. A computed type now faces the ends of every circle out of the solid,
+  and a family whose stored ends face otherwise is refused; the page script no longer gets `outwardCircles`. Projects hold such
+  faces too: their triangles, normals and loop order turn in GLB, Scene and IFC output, and shaded views of a print show ends
+  that were hidden. A far edge that only showed as the rim of an end painted over its own solid no longer prints.
 - A void of a family whose types decide with a yes/no parameter ("Cuts Geometry") whether it cuts is part of the cut only in the
   types that let it cut: the others show the solid whole, and the types that were refused as unrecognized are computed. The saved
   type that lets no void cut is no longer taken for the one with the cut.
