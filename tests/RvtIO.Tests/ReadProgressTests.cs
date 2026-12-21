@@ -176,21 +176,27 @@ public class ReadProgressTests
 
         // A scan reports its count at most every 500 ms, so the number of updates, and the position of each one, changes from one read
         // to the next. Each read therefore stops at an update chosen by what it reports, not by its position: the first update of a
-        // phase, and the update that completes the count of a counted phase.
-        var stops = new List<(string Phase, bool AtEnd)>();
+        // phase, the update of a phase that gives the element count (on which a caller can decide to stop the read), and the update
+        // that completes the count of a counted phase.
+        var stops = new List<(string Phase, Stop At)>();
         foreach (string phase in ProjectPhases)
         {
-            stops.Add((phase, false));
-            if (counting.Updates.Any(update => update.Phase == phase && update.Total > 0)) stops.Add((phase, true));
+            stops.Add((phase, Stop.Start));
+            if (counting.Updates.Any(update => update.Phase == phase && update.Elements != null)) stops.Add((phase, Stop.ElementCount));
+            if (counting.Updates.Any(update => update.Phase == phase && update.Total > 0)) stops.Add((phase, Stop.End));
         }
+        Assert.Contains(("metadata", Stop.ElementCount), stops);
 
-        foreach (var (phase, atEnd) in stops)
+        foreach (var (phase, at) in stops)
         {
-            var thrown = new InvalidOperationException($"stop at the {(atEnd ? "end" : "start")} of {phase}");
+            var thrown = new InvalidOperationException($"stop at {at} of {phase}");
             Log progress = null!;
-            bool IsStop(int index, RvtReadProgress update) => update.Phase == phase && (atEnd
-                ? update.Total > 0 && update.Completed == update.Total
-                : index == 0 || progress.Updates[index - 1].Phase != phase);
+            bool IsStop(int index, RvtReadProgress update) => update.Phase == phase && at switch
+            {
+                Stop.Start => index == 0 || progress.Updates[index - 1].Phase != phase,
+                Stop.ElementCount => update.Elements != null && !progress.Updates.Take(index).Any(earlier => earlier.Phase == phase && earlier.Elements != null),
+                _ => update.Total > 0 && update.Completed == update.Total,
+            };
             progress = new Log((index, update) => IsStop(index, update) ? thrown : null);
             string path = WriteFile(WriteProject);
             try
@@ -208,6 +214,8 @@ public class ReadProgressTests
             Assert.Equal(ProjectPhases.Take(Array.IndexOf(ProjectPhases, phase) + 1), runs);
         }
     }
+
+    private enum Stop { Start, ElementCount, End }
 
     [Fact]
     public void CompactExport_ReportsTheSecondReadOfAWideFileAfterTheFirstOneCompleted()
