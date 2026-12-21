@@ -557,6 +557,70 @@ public class FamilyArcTests
         Assert.Equal(("inconsistent", "61"), (other?.Code, other?.Detail));
     }
 
+    // The sketch holds only the upper end of the left arc at its angle: its radius is that of the circle through its ends, and its
+    // centre follows, once the weak relations have held what they can. A locked length from that centre (or from a plane) puts the
+    // free end of a corner, so the strong relations put it, and the family computes whichever way the length is measured.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFreeEndPutByTheCentreOfAnArcWhoseRadiusItsEndsFindIsStillOnlyChecked(bool fromCentre)
+    {
+        var records = SyntheticArcs.ArcSidedRoundedLeaf(fromCentre);
+
+        foreach (double width in new[] { 3.0, 4.0 })
+        {
+            var (model, positions) = Solve(records, (Width, width));
+            var left = model.Extrusions[0].Arcs![0][6]!.Value;
+
+            Assert.Equal(1, positions[left.Radius], 1e-8);
+            Assert.Equal(-width / 2 + Math.Sqrt(1 - 0.0625), positions[left.CenterU], 1e-8);
+            Assert.Equal(0, positions[left.CenterV], 1e-8);
+            Assert.Equal((width / 2, -0.25), Corner(model, positions, 0, 2));
+        }
+    }
+
+    // Which variables the relations determine is the same asked of all of them in one pass as asked of one at a time, also of
+    // those that only the second placing of the ends of arcs puts: the radius and the centre of an arc that only the circle
+    // through its ends gives, and the end of another arc that a length from the centre puts.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WhatTheRelationsDetermineIsTheSameAskedOfAllVariablesAtOnceAsOfOneAtATime(bool fromCentre)
+    {
+        var model = Model(SyntheticArcs.ArcSidedRoundedLeaf(fromCentre));
+        var values = model.Equations.Select(equation => equation.ParameterId).OfType<long>().Distinct().ToDictionary(id => id, _ => 0.0);
+        var variables = Enumerable.Range(0, model.Variables.Count).ToList();
+
+        var together = FamilySolver.Determined(model, values, variables);
+
+        foreach (int variable in variables)
+        {
+            bool alone = FamilySolver.Solve(model, values, structureOnly: true, [variable]).Refusal?.Code != "underdetermined";
+            Assert.True(alone == together.Contains(variable), $"variable {variable}: alone {alone}");
+        }
+        // The arc whose circle the ends give has a radius and a centre only that way.
+        var left = model.Extrusions[0].Arcs![0][6]!.Value;
+        Assert.Contains(left.Radius, together);
+        Assert.Contains(left.CenterU, together);
+        Assert.Contains(left.CenterV, together);
+    }
+
+    // A refusal that the values give (here a relation that holds at no value of its label but one) comes after the asking, and says
+    // nothing of a variable that no relation determines: asked of it, in one pass or alone, it stays undetermined.
+    [Fact]
+    public void ValuesThatTheRelationsRefuseDoNotMakeAnUndeterminedVariableDetermined()
+    {
+        FamilyVariable[] variables = [new(0, false), new(0, false), new(0, false)];
+        FamilyEquation[] equations = [new([new(1, 1)], null, 1, 1, 70), new([new(1, 1)], Width, 1, 0, 71)];
+        var model = new FamilyModel(variables, equations, []);
+        var values = new Dictionary<long, double> { [Width] = 0 };
+
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, values, structureOnly: true).Refusal?.Code);
+        Assert.Equal(new HashSet<int> { 1 }, FamilySolver.Determined(model, values, [0, 1, 2]));
+        foreach (int variable in new[] { 0, 1, 2 })
+            Assert.Equal(variable == 1, FamilySolver.Solve(model, values, structureOnly: true, [variable]).Refusal?.Code != "underdetermined");
+    }
+
     // Where the length is not there at all, nothing but the angle would put the end: refused.
     [Fact]
     public void ACornerWithAFreeEndThatNothingButTheAngleWouldPutIsUnsupported()
@@ -2341,6 +2405,30 @@ internal static class SyntheticArcs
             Referrers = [.. leaf.Referrers, .. radials.Select(r => new FamilyReferrer(r.Id, "RadialDim", "ArcRef.GeomRef.m_elemId", r.Arc.ElementId))],
             RadialDimensions = radials,
             ArcEndAngles = EndAngles(45, 46, 47, 48),
+        };
+    }
+
+    /// <summary><see cref="RoundedLeaf"/> whose left side 44 is an arc of the radius 1 through the points where that side met the
+    /// corners, (-1.5, ±0.25), both on the left plane: the sketch holds only its upper end (0) at its angle, and nothing labels
+    /// its radius or places its centre. The end 1 of the lower right corner 45 is free, and a locked length puts it 0.25 above
+    /// the centre of the left arc (or, with <paramref name="fromCentre"/> false, the front plane): the relations place the
+    /// centre of the left arc, and with it that corner, only once its radius has been found from its ends.</summary>
+    public static FamilyRecords ArcSidedRoundedLeaf(bool fromCentre = true)
+    {
+        const double radius = 1, a = 1.5, c = 0.25;
+        double half = Math.Asin(c / radius), centre = -a + Math.Sqrt(radius * radius - c * c);
+        var rounded = RoundedLeaf();
+        (int, int, int) origin = fromCentre ? (44, 1, -1) : (5, 0, -1);
+        return rounded with
+        {
+            Lines = [.. rounded.Lines.Select(line => line.Id == 44 ? Arc(44, 40, [centre, 0, 0], radius, Math.PI - half, Math.PI + half) : line)],
+            Dimensions =
+            [
+                .. rounded.Dimensions.Where(dimension => dimension.Id != 33),
+                SyntheticFamily.Alignment(33, 0, (2, 0, -1), (44, 0, 0)), SyntheticFamily.Alignment(37, 0, (2, 0, -1), (44, 0, 1)),
+                SyntheticFamily.Linear(70, 1, 12, [(42, 0, 0), origin], [FamilyRules.LockedSegmentFlag], [-1], [0.25]),
+            ],
+            ArcEndAngles = [.. rounded.ArcEndAngles!.Where(held => !(held.ArcLineId == 45 && held.End == 1)), new(40, 44, 0)],
         };
     }
 }

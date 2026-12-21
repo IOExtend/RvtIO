@@ -72,7 +72,9 @@ internal static class FamilySolver
         {
             null => [.. probe.Determined],
             { Code: "underdetermined" } => [],
-            _ => [.. probe.Asked],
+            // A refusal after the variables were asked (a check of the values, which here need not agree) leaves the undetermined
+            // ones undetermined, as a query for one finds; a refusal before it never got to them.
+            _ => probe.Collected ? [.. probe.Determined] : [.. probe.Asked],
         };
         var solution = Attempt(false, out var probe);
         if (model.ArcEnds.Any(end => end.Angle == null)
@@ -109,6 +111,9 @@ internal static class FamilySolver
     {
         public IReadOnlyList<int> Asked { get; } = asked;
         public HashSet<int> Determined { get; } = [];
+
+        /// <summary>Whether <see cref="Determined"/> was found, which a solve that is refused earlier does not get to.</summary>
+        public bool Collected { get; set; }
     }
 
     /// <summary>Add coordinates uniquely determined by the locked relations that take no parameter.</summary>
@@ -402,10 +407,15 @@ internal static class FamilySolver
             foreach (int e in group.Where(e => !yielding.Contains(e))) Hold(Reduced(e), pivots);
         }
         if (yielded != null) yielded.AddRange(all.Where(yielding.Contains));
+        if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
+        // Asked after the ends are placed through their circles, as a query for one variable is: that pass finds the radius and the
+        // centre of an arc from its ends, and what they place of other arcs follows.
         if (probe != null)
+        {
             foreach (int variable in probe.Asked)
                 if (Determined(variable)) probe.Determined.Add(variable);
-        if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
+            probe.Collected = true;
+        }
         var undetermined = model.Extrusions.Where(extrusion => !UsedBy(extrusion).All(Determined))
             .Select(extrusion => (long)extrusion.ElementId)
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
