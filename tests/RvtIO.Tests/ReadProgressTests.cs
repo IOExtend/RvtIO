@@ -174,48 +174,40 @@ public class ReadProgressTests
         Read(WriteProject, new RvtReaderOptions { Progress = counting });
         AssertWellFormed(counting.Updates, ProjectPhases);
 
-        // A scan reports its count at most every 500 ms, so the number of updates, and the position of each one, changes from one read
-        // to the next. Each read therefore stops at an update chosen by what it reports, not by its position: the first update of a
-        // phase, the update of a phase that gives the element count (on which a caller can decide to stop the read), and the update
-        // that completes the count of a counted phase.
-        var stops = new List<(string Phase, Stop At)>();
-        foreach (string phase in ProjectPhases)
+        // A scan reports its intermediate counts at most every 500 ms, so the number of updates, and the position of each one, changes
+        // from one read to the next. Each read therefore stops at an update of the first read chosen by what it reports, not by its
+        // position: the n-th update with that phase, count and payload.
+        var stops = counting.Updates.Select((update, index) => (Update: update, Occurrence: counting.Updates.Take(index).Count(earlier => earlier == update))).ToList();
+        foreach (var (target, occurrence) in stops)
         {
-            stops.Add((phase, Stop.Start));
-            if (counting.Updates.Any(update => update.Phase == phase && update.Elements != null)) stops.Add((phase, Stop.ElementCount));
-            if (counting.Updates.Any(update => update.Phase == phase && update.Total > 0)) stops.Add((phase, Stop.End));
-        }
-        Assert.Contains(("metadata", Stop.ElementCount), stops);
-
-        foreach (var (phase, at) in stops)
-        {
-            var thrown = new InvalidOperationException($"stop at {at} of {phase}");
+            var thrown = new InvalidOperationException($"stop at {target}, occurrence {occurrence}");
             Log progress = null!;
-            bool IsStop(int index, RvtReadProgress update) => update.Phase == phase && at switch
-            {
-                Stop.Start => index == 0 || progress.Updates[index - 1].Phase != phase,
-                Stop.ElementCount => update.Elements != null && !progress.Updates.Take(index).Any(earlier => earlier.Phase == phase && earlier.Elements != null),
-                _ => update.Total > 0 && update.Completed == update.Total,
-            };
+            bool IsStop(int index, RvtReadProgress update) =>
+                update == target && progress.Updates.Take(index).Count(earlier => earlier == target) == occurrence;
             progress = new Log((index, update) => IsStop(index, update) ? thrown : null);
             string path = WriteFile(WriteProject);
-            try
-            {
-                var caught = Assert.Throws<InvalidOperationException>(() => new RvtFileReader(new RvtReaderOptions { Progress = progress }).Read(path));
-                Assert.Same(thrown, caught);
-            }
+            Exception? caught;
+            try { caught = Record.Exception(() => new RvtFileReader(new RvtReaderOptions { Progress = progress }).Read(path)); }
             finally { File.Delete(path); }
 
+            if (caught is null)
+            {
+                // Only an intermediate count of a scan, which its timer reports, can be missing from another read. The parameter stream
+                // reports each window it walks, with no timer.
+                Assert.True(target.Phase != "parameter-stream" && target.Total > 0 && target.Completed > 0 && target.Completed < target.Total,
+                    $"The read did not report {target}, occurrence {occurrence}.");
+                continue;
+            }
+
+            Assert.Same(thrown, caught);
             // Nothing is reported after the update that threw, and the phases before it came in their order.
             Assert.Equal(progress.Updates.Count - 1, Assert.Single(Enumerable.Range(0, progress.Updates.Count), index => IsStop(index, progress.Updates[index])));
             var runs = new List<string>();
             foreach (var update in progress.Updates)
                 if (runs.Count == 0 || runs[^1] != update.Phase) runs.Add(update.Phase);
-            Assert.Equal(ProjectPhases.Take(Array.IndexOf(ProjectPhases, phase) + 1), runs);
+            Assert.Equal(ProjectPhases.Take(Array.IndexOf(ProjectPhases, target.Phase) + 1), runs);
         }
     }
-
-    private enum Stop { Start, ElementCount, End }
 
     [Fact]
     public void CompactExport_ReportsTheSecondReadOfAWideFileAfterTheFirstOneCompleted()
