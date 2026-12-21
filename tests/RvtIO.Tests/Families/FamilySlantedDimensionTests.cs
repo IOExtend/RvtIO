@@ -10,7 +10,7 @@ namespace RvtIO.Tests.Families;
 /// Lengths are in feet.</summary>
 public class FamilySlantedDimensionTests
 {
-    internal const long Width = 100, Height = 101, Depth = 102, Distance = 104;
+    internal const long Width = 100, Height = 101, Depth = 102, Distance = 104, Tilt = 103;
     internal static readonly double Root5 = Math.Sqrt(5);
 
     // The normal of the right side, which runs from (1.5, -0.5) to (1, 0.5): (2, 1) over its length.
@@ -93,6 +93,39 @@ public class FamilySlantedDimensionTests
         AssertRefused(With(FamilyModelBuilderTests.Trapezoid(), 39, [1, 42], Normal, Distance,
             FamilyRules.UnlockedSegmentFlag, 2.5 / Root5, [[0, 0, 0], [1.5, -0.5, 0]]), "unsupported-construct", "39");
 
+    // A side whose slope the label of an angle gives turns in the types that give the label another value, while a dimension along
+    // no axis keeps the direction the file drew it with. Measured to the side, that direction is the normal of the side as drawn;
+    // measured to an end of it, it is still a direction the side gives the dimension, which no Revit run showed to stay as the side
+    // turns: both are refused, and so is a length along the side between its two ends.
+    [Fact]
+    public void ALengthToASideWhoseSlopeALabelGivesIsUnsupported()
+    {
+        var labelled = FamilyModelBuilderTests.SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, parameter: Tilt).Without(35);
+        // Along the side, from its start (1.5, -0.5) to its end (1, 0.5): (-1, 2) over the root of 5.
+        double[] along = [-1 / Root5, 2 / Root5, 0];
+        var between = labelled.Add(SyntheticFamily.Linear(39, 0, 12, [(42, 0, 0), (42, 0, 1)], [FamilyRules.UnlockedSegmentFlag],
+                [Distance], [Root5 / 2]) with { Axis = along, RefPoints = [[1.5, -0.5, 0], [1, 0.5, 0]] })
+            .Add(new FamilyReferrer(39, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 42));
+
+        AssertRefused(With(labelled, 39, [1, 42], Normal, Distance, FamilyRules.UnlockedSegmentFlag, 2.5 / Root5,
+            [[0, 0, 0], [1.5, -0.5, 0]]), "unsupported-construct", "39");
+        AssertRefused(With(labelled, 39, [1, 42], Normal, Distance, FamilyRules.UnlockedSegmentFlag, 2.5 / Root5,
+            [[0, 0, 0], [1, 0.5, 0]], subTag: 1), "unsupported-construct", "39");
+        AssertRefused(between, "unsupported-construct", "39");
+    }
+
+    // The same length along a side that keeps the slope the file draws it at is read.
+    [Fact]
+    public void ALengthAlongASideThatKeepsItsSlopeIsRead()
+    {
+        double[] along = [-1 / Root5, 2 / Root5, 0];
+        var records = SlopedWithoutRightAlignment().Add(SyntheticFamily.Linear(39, 0, 12, [(42, 0, 0), (42, 0, 1)],
+                [FamilyRules.UnlockedSegmentFlag], [Distance], [Root5 / 2]) with { Axis = along, RefPoints = [[1.5, -0.5, 0], [1, 0.5, 0]] })
+            .Add(new FamilyReferrer(39, "LinearDimString", "GeomSegInPlaneRef.GeomRef.m_elemId", 42));
+
+        Assert.Null(FamilyModelBuilder.Build(records).Refusal);
+    }
+
     // The whole side is measured to across its normal only.
     [Fact]
     public void ALengthToASideThatIsNotAcrossTheDirectionIsUnsupported() =>
@@ -134,11 +167,25 @@ public class FamilySlantedDimensionTests
         Assert.Equal([(-1.5, -1), (1.5, -1), (1, 1), (-0.5, 1)],
             Corners(TwoSlantedSides(FamilyRules.UnlockedSegmentFlag, true), 3, 2, 0));
 
+    // An angle between two sides turns one from the other; it cannot turn the side whose slope a label gives, which would lose
+    // the label. Left unread, it is refused as any angle that holds nothing. The same sides with the right one unlabelled read it.
+    [Theory]
+    [InlineData(-1L, null)]
+    [InlineData(Tilt, "AngularDim 46")]
+    public void AnAngleBetweenSidesDoesNotTurnASideWhoseSlopeALabelGives(long rightLabel, string? refused)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(TwoSlantedSides(FamilyRules.UnlockedSegmentFlag, true, rightLabel));
+
+        Assert.Equal(refused == null, model != null);
+        if (refused == null) Assert.Null(refusal);
+        else Assert.Equal(("unrecognized-reference", refused), (refusal!.Code, refusal.Detail));
+    }
+
     /// <summary>The trapezoid with a left side that leans as the right one does: the right one held at its slope by an unlocked
     /// angle to the front plane, the left one by a locked angle to it or by none, and an angle between the two sides.</summary>
-    private static FamilyRecords TwoSlantedSides(long between, bool leftHeldByItsOwnAngle)
+    private static FamilyRecords TwoSlantedSides(long between, bool leftHeldByItsOwnAngle, long rightLabel = -1)
     {
-        var records = FamilyModelBuilderTests.SlopedTrapezoid(Depth, FamilyRules.UnlockedSegmentFlag, length: true)
+        var records = FamilyModelBuilderTests.SlopedTrapezoid(Depth, FamilyRules.UnlockedSegmentFlag, length: true, parameter: rightLabel)
             .WithLine(43, line => line with { End = [-1.0, 0.5, 0] })
             .WithLine(44, line => line with { Start = [-1.0, 0.5, 0] })
             .Without(33)

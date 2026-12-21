@@ -341,8 +341,8 @@ public class FamilyModelBuilderTests
 
     // The leaf with its back side shorter at the right: the end of the lower side stays on the right plane, and the end of the
     // upper side is half a foot from it, so the side between them is slanted.
-    internal static FamilyRecords Trapezoid() => SyntheticFamily.Leaf().Without(31)
-        .WithLine(42, line => line with { End = [1.0, 0.5, 0] }).WithLine(43, line => line with { Start = [1.0, 0.5, 0] })
+    internal static FamilyRecords Trapezoid(double upper = 1.0) => SyntheticFamily.Leaf().Without(31)
+        .WithLine(42, line => line with { End = [upper, 0.5, 0] }).WithLine(43, line => line with { Start = [upper, 0.5, 0] })
         .Add(SyntheticFamily.Alignment(35, 0, (3, 0, -1), (41, 0, 1)))
         .Add(SyntheticFamily.Linear(36, 0, 12, [(43, 0, 0), (3, 0, -1)], [1], [-1], [0.5])) with
         {
@@ -355,11 +355,13 @@ public class FamilyModelBuilderTests
     /// in place of the length from the right plane to its upper end (or as well as it, with <paramref name="length"/>). The
     /// side runs half a foot to the left for each foot to the back: the file draws it at atan 2 from the front plane and the
     /// front side, and at atan 0.5 from the right plane and the left side. A <paramref name="second"/> angle to another of
-    /// them holds it as well; <paramref name="reversed"/> draws the side from its upper end.</summary>
+    /// them holds it as well; <paramref name="reversed"/> draws the side from its upper end; with <paramref name="upper"/> of 2
+    /// it leans to the right (half a foot) instead.</summary>
     internal static FamilyRecords SlopedTrapezoid(long depth, long segmentFlags, int plane = 5, double? value = null,
-        bool length = false, long parameter = -1, int? second = null, bool reversed = false, long? secondFlags = null)
+        bool length = false, long parameter = -1, int? second = null, bool reversed = false, long? secondFlags = null,
+        double upper = 1.0)
     {
-        var records = (length ? Trapezoid() : Trapezoid().Without(36)).Without(23)
+        var records = (length ? Trapezoid(upper) : Trapezoid(upper).Without(36)).Without(23)
             .Add(SyntheticFamily.Linear(23, 1, 8, [(5, 0, -1), (6, 0, -1)], [0], [depth], [1]));
         if (reversed) records = Reversed(records, 42);
         FamilyAngularDimension Angle(int id, int other, double? angle, long flags) =>
@@ -462,16 +464,385 @@ public class FamilyModelBuilderTests
             FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Depth] = 2 }).Refusal?.Code);
     }
 
-    // A label would turn the side by the value of a type, which no relation of the model follows; an angle the file does not
-    // draw the side at measures something else; the level the sketch is drawn on is no plane the side leans from.
+    // A label on an angle to the front plane turns the side by the value of a type: the depth puts both its ends across the
+    // plane (a foot apart at the saved depth), so the angle puts the end that nothing else puts, along the plane; the side leans
+    // the way the file draws it.
     [Theory]
-    [InlineData(5, null, AngleParameter)]
+    [InlineData(1.0, 1.0)]
+    [InlineData(2.0, 1.0)]
+    [InlineData(1.0, 3.0)]
+    public void ALabelledAngleOfASlantedSideTurnsItFromThePlane(double depth, double tangent)
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 5, parameter: AngleParameter);
+        double angle = Math.Atan(tangent);
+
+        var model = Model(records);
+        var solution = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = depth, [AngleParameter] = angle });
+        Assert.Null(solution.Refusal);
+        var corners = Assert.Single(model.Extrusions).Loops[0]
+            .Select(v => (Math.Round(solution.Positions![v.X], 9), Math.Round(solution.Positions[v.Y], 9))).ToList();
+        // The side runs from the right front corner back: depth along y, a depth over the tangent along x, to the left.
+        Assert.Equal((Math.Round(1.5 - depth / tangent, 9), Math.Round(depth / 2, 9)), corners[2]);
+        Assert.Equal((1.5, -Math.Round(depth / 2, 9)), corners[1]);
+    }
+
+    // From the right plane the side runs the other way round: a depth along the plane puts the end across it by the tangent.
+    [Theory]
+    [InlineData(1.0, 0.5)]
+    [InlineData(2.0, 0.25)]
+    [InlineData(1.0, 2.0)]
+    public void ALabelledAngleToAPlaneAlongTheDepthPutsTheEndAcrossIt(double depth, double tangent)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 3, parameter: AngleParameter));
+        var solution = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = depth, [AngleParameter] = Math.Atan(tangent) });
+
+        Assert.Null(solution.Refusal);
+        var corner = Assert.Single(model.Extrusions).Loops[0][2];
+        Assert.Equal((Math.Round(1.5 - depth * tangent, 9), Math.Round(depth / 2, 9)),
+            (Math.Round(solution.Positions![corner.X], 9), Math.Round(solution.Positions[corner.Y], 9)));
+    }
+
+    // The side leans the way the file draws it, to the left or to the right, whichever end it is drawn from, and from either
+    // plane: the sign of its two runs in the file is the way each type turns it.
+    [Theory]
+    [InlineData(5, false, false)]
+    [InlineData(5, true, false)]
+    [InlineData(5, false, true)]
+    [InlineData(5, true, true)]
+    [InlineData(3, false, false)]
+    [InlineData(3, true, false)]
+    [InlineData(3, false, true)]
+    [InlineData(3, true, true)]
+    public void ALabelledAngleOfASlantedSideLeansTheWayTheFileDrawsIt(int plane, bool right, bool reversed)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, parameter: AngleParameter, reversed: reversed,
+            upper: right ? 2.0 : 1.0));
+        // Twice as deep as saved, and the angle turned so that the side runs one along for each across (from the front plane) or
+        // each along for one across (from the right plane).
+        var solution = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = 2, [AngleParameter] = Math.PI / 4 });
+
+        Assert.Null(solution.Refusal);
+        var corner = Assert.Single(model.Extrusions).Loops[0][2];
+        double lean = right ? 1 : -1;
+        Assert.Equal((Math.Round(1.5 + lean * 2, 9), 1.0),
+            (Math.Round(solution.Positions![corner.X], 9), Math.Round(solution.Positions[corner.Y], 9)));
+    }
+
+    // A right angle runs the side across the plane with no run along it. Where the relations put the run along and one end across,
+    // no end across is where the angle puts it; where they put both ends across and one end along, the side would run no way along
+    // whatever the ends across are, which the angle then does not hold: both are refused. A hair off a right angle is no right
+    // angle (the tangent is large, and the type is computed or not by its shape).
+    [Theory]
+    [InlineData(3, Math.PI / 2, "inconsistent")]
+    [InlineData(3, -Math.PI / 2, "inconsistent")]
+    [InlineData(3, double.NaN, "inconsistent")]
+    [InlineData(3, Math.PI / 2 + 1e-12, "inconsistent")]
+    [InlineData(5, Math.PI / 2, "inconsistent")]
+    [InlineData(5, Math.PI / 2 + 1e-12, "inconsistent")]
+    [InlineData(5, Math.PI / 2 - 1e-6, null)]
+    public void ALabelledRightAngleOfASlantedSideIsRefused(int plane, double angle, string? code)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, parameter: AngleParameter));
+        var solution = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = 1, [AngleParameter] = angle });
+
+        Assert.Equal(code, solution.Refusal?.Code);
+    }
+
+    // With the ends across the plane level there is no run across for a right angle to tell apart from one along it: the side
+    // would have no length, and the right angle is refused as it is with them apart.
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public void ALabelledRightAngleOfALevelSideIsRefused(int plane)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, parameter: AngleParameter));
+
+        var refusal = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = 0, [AngleParameter] = Math.PI / 2 }).Refusal;
+
+        Assert.Equal("inconsistent", refusal?.Code);
+    }
+
+    // An angle of none is no slope Revit was shown to give the side: refused, with the ends across the plane apart or level.
+    [Theory]
+    [InlineData(1.0, "inconsistent")]
+    [InlineData(0.0, "inconsistent")]
+    public void ALabelledAngleOfNoneOfASlantedSideLeavesNoWayAlong(double depth, string code)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 5, parameter: AngleParameter));
+
+        var refusal = FamilySolver.Solve(model,
+            new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = depth, [AngleParameter] = 0 }).Refusal;
+
+        Assert.Equal(code, refusal?.Code);
+        Assert.Equal("37", refusal!.Detail);
+    }
+
+    // What the relations determine does not depend on the values: the check of the structure gives every label the value 0, an
+    // angle that turns the side along the plane and so puts nothing from it, and still finds the model determined.
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public void TheStructureOfALabelledAngleOfASlantedSideDoesNotDependOnItsValue(int plane)
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, parameter: AngleParameter));
+        var zero = model.Equations.Select(equation => equation.ParameterId).OfType<long>().Distinct().ToDictionary(id => id, _ => 0.0);
+
+        Assert.NotEqual("underdetermined", FamilySolver.Solve(model, zero, structureOnly: true).Refusal?.Code);
+    }
+
+    // The upper end of the side stays where the angle puts it only if the relations leave it free: with its length from the
+    // right plane held as well, the angle has to agree with that length (a type that turns the side otherwise contradicts it).
+    [Fact]
+    public void ALabelledAngleOfASlantedSideHeldByALengthToItsEndHasToAgreeWithIt()
+    {
+        var model = Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 5, length: true, parameter: AngleParameter));
+        var values = new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Depth] = 1, [AngleParameter] = Math.Atan(2) };
+
+        Assert.Null(FamilySolver.Solve(model, values).Refusal);
+        values[AngleParameter] = Math.Atan(1);
+        Assert.Equal("inconsistent", FamilySolver.Solve(model, values).Refusal?.Code);
+    }
+
+    // An angle the file does not draw the side at measures something else, labelled or not; the level the sketch is drawn on is no
+    // plane the side leans from.
+    [Theory]
     [InlineData(5, 1.0, -1L)]
+    [InlineData(5, 1.0, AngleParameter)]
     [InlineData(3, 1.0, -1L)]
     [InlineData(7, null, -1L)]
+    [InlineData(7, null, AngleParameter)]
     public void AnyOtherAngleOfASlantedSideIsRefused(int plane, double? value, long parameter) =>
         AssertRefused(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, value, parameter: parameter),
             "unrecognized-reference", "AngularDim 37");
+
+    private static List<(double X, double Y)> LabelledCorners(FamilyRecords records, double width, double depth, double angle)
+    {
+        var model = Model(records);
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double>
+            { [Width] = width, [Height] = 2, [Depth] = depth, [AngleParameter] = angle });
+        Assert.Null(solution.Refusal);
+        return [.. Assert.Single(model.Extrusions).Loops[0]
+            .Select(v => (Math.Round(solution.Positions![v.X], 9), Math.Round(solution.Positions[v.Y], 9)))];
+    }
+
+    /// <summary>The <see cref="SlopedTrapezoid"/> whose angle to the front plane is labelled, saved on the acute side of a right
+    /// angle or on the obtuse one.</summary>
+    private static FamilyRecords Labelled(bool obtuse) => SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag,
+        value: obtuse ? Math.PI - DrawnAngle(5) : DrawnAngle(5), parameter: AngleParameter);
+
+    // The label of an angle turns the side by the value a type gives it, leaning the way the file draws it: the side runs as far
+    // along the plane as its depth over the tangent of the label, with the label on the side of a right angle that it was saved on.
+    [Theory]
+    [InlineData(4, 2, 2.0, false, 1.0)]
+    [InlineData(4, 2, 4.0, false, 1.5)]
+    [InlineData(4, 2, 4.0, true, 1.5)]
+    [InlineData(3, 1, 0.5, false, -0.5)]
+    [InlineData(3, 1, 0.5, true, -0.5)]
+    public void TheLabelOfAnAngleOfASlantedSideGivesItsSlopeInEachType(double width, double depth, double tangent, bool obtuse,
+        double upperRight)
+    {
+        double angle = Math.Atan(tangent);
+
+        Assert.Equal([(-width / 2, -depth / 2), (width / 2, -depth / 2), (upperRight, depth / 2), (-width / 2, depth / 2)],
+            LabelledCorners(Labelled(obtuse), width, depth, obtuse ? Math.PI - angle : angle));
+    }
+
+    // A label the file never saw the side at is no slope Revit was shown to give it: the other side of a right angle than the one
+    // the label was saved on, no angle at all (negative, none, a half turn or more) and the right angle itself refuse the type.
+    [Theory]
+    [InlineData(false, 2.0)]
+    [InlineData(false, Math.PI - 0.5)]
+    [InlineData(false, -0.5)]
+    [InlineData(false, -2.0)]
+    [InlineData(false, 0.0)]
+    [InlineData(false, Math.PI)]
+    [InlineData(false, 4.0)]
+    [InlineData(true, 1.0)]
+    [InlineData(true, 0.5)]
+    [InlineData(true, -2.0)]
+    [InlineData(true, 0.0)]
+    [InlineData(true, Math.PI)]
+    [InlineData(true, 4.0)]
+    public void ALabelBeyondTheRangeItWasSavedInRefusesTheType(bool obtuse, double angle)
+    {
+        var values = new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Depth] = 2, [AngleParameter] = angle };
+
+        var refusal = FamilySolver.Solve(Model(Labelled(obtuse)), values).Refusal;
+
+        Assert.Equal(("inconsistent", "37"), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The angle of a side that the file draws at 45 degrees to a plane is the angle to the plane across the other axis as well, so
+    // what the file saves proves nothing of which of them the label measures: refused. Unlabelled, one slope is all it keeps.
+    [Theory]
+    [InlineData(5, AngleParameter, false)]
+    [InlineData(3, AngleParameter, false)]
+    [InlineData(5, -1L, true)]
+    [InlineData(3, -1L, true)]
+    public void AnAngleOfASideDrawnAt45DegreesIsReadOnlyWithoutALabel(int plane, long parameter, bool read)
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, plane, Math.PI / 4, parameter: parameter)
+            .WithLine(42, line => line with { End = [0.5, 0.5, 0] }).WithLine(43, line => line with { Start = [0.5, 0.5, 0] });
+
+        if (read) Assert.Null(FamilyModelBuilder.Build(records).Refusal);
+        else AssertRefused(records, "unrecognized-reference", "AngularDim 37");
+    }
+
+    // The label sets the angle the side keeps from the plane the angle is measured to: to the plane across the other axis the side
+    // runs along the depth by the tangent, not the other way round.
+    [Fact]
+    public void TheLabelOfAnAngleToAnotherPlaneGivesItsSlopeFromThatPlane() =>
+        Assert.Equal([(-2, -1), (2, -1), (1.5, 1), (-2, 1)],
+            LabelledCorners(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 3, parameter: AngleParameter), 4, 2, Math.Atan(0.25)));
+
+    // A side straight up has no slope to run along the plane, and a label that is no angle none either; a type that gives no label
+    // leaves it open.
+    [Theory]
+    [InlineData(Math.PI / 2, "inconsistent", "37")]
+    [InlineData(double.NaN, "inconsistent", "37")]
+    [InlineData(null, "underdetermined", "103")]
+    public void ALabelThatGivesASlantedSideNoSlopeRefusesTheType(double? angle, string code, string detail)
+    {
+        var values = new Dictionary<long, double> { [Width] = 4, [Height] = 2, [Depth] = 2 };
+        if (angle is double given) values[AngleParameter] = given;
+
+        var refusal = FamilySolver.Solve(Model(SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, parameter: AngleParameter)),
+            values).Refusal;
+
+        Assert.Equal((code, detail), (refusal?.Code, refusal?.Detail));
+    }
+
+    // The slope of the saved type is the tangent of the label it saves, not the slope the file draws: a label that gives another
+    // slope, or none, does not reproduce the stored state, however well the drawing agrees with itself.
+    [Theory]
+    [InlineData(false, 0.0, true)]
+    [InlineData(false, 1e-9, true)]
+    [InlineData(false, 1e-3, false)]
+    [InlineData(false, -0.3, false)]
+    [InlineData(true, 0.0, true)]
+    [InlineData(true, 1e-3, false)]
+    public void TheSavedStateHoldsTheSlopeItsLabelGives(bool obtuse, double off, bool reproduced)
+    {
+        var model = Model(Labelled(obtuse));
+        double drawn = obtuse ? Math.PI - DrawnAngle(5) : DrawnAngle(5);
+        var stored = new Dictionary<int, IReadOnlyList<GeoFace>>
+        {
+            [model.Extrusions[0].ElementId] = FamilyExtrusionBuilder.Faces(model.Extrusions[0],
+                [.. model.Variables.Select(variable => variable.Stored)], _ => 40),
+        };
+        var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = 1, [AngleParameter] = drawn + off };
+
+        var refusal = FamilySavedState.Check(model, values, (_, _) => 40, stored);
+
+        (string?, string?) expected = reproduced ? (null, null) : ("saved-state-mismatch", "relation of 37");
+        Assert.Equal(expected, (refusal?.Code, refusal?.Detail));
+    }
+
+    // A label saved on the other side of a right angle than the drawing leans, or no angle at all, is no slope the saved type has.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void TheSavedStateRefusesALabelOnTheOtherSideOfARightAngle(bool obtuse, bool otherSide)
+    {
+        var model = Model(Labelled(obtuse));
+        double drawn = obtuse ? Math.PI - DrawnAngle(5) : DrawnAngle(5);
+        var stored = new Dictionary<int, IReadOnlyList<GeoFace>>
+        {
+            [model.Extrusions[0].ElementId] = FamilyExtrusionBuilder.Faces(model.Extrusions[0],
+                [.. model.Variables.Select(variable => variable.Stored)], _ => 40),
+        };
+        foreach (double label in new[] { otherSide ? Math.PI - drawn : drawn + 1, double.NaN, Math.PI / 2 })
+        {
+            var values = new Dictionary<long, double> { [Width] = 3, [Height] = 2, [Depth] = 1, [AngleParameter] = label };
+
+            var refusal = FamilySavedState.Check(model, values, (_, _) => 40, stored);
+
+            Assert.Equal(("saved-state-mismatch", "relation of 37"), (refusal?.Code, refusal?.Detail));
+        }
+    }
+
+    // A side whose slope a label gives may be the oldest element of a group nothing else holds (here the depth of the box, which no
+    // plane holds any more): the group stays where the file has it, but a side that turns cannot stay. Which of its runs, or its
+    // length, Revit then keeps was not established, so a type that turns the side is refused; the saved slope is computed.
+    [Fact]
+    public void ASideWhoseSlopeALabelGivesIsNoElementThatHoldsAGroupWhereItTurns()
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 5, parameter: AngleParameter).Without(30).Without(32).Without(23);
+        // The side was drawn before the other sides, after the planes.
+        records = records with { SourceIds = new Dictionary<int, long> { [42] = 10 } };
+        var model = Model(records);
+        Dictionary<long, double> Type(double tangent) =>
+            new() { [Width] = 3, [Height] = 2, [Depth] = 1, [AngleParameter] = Math.Atan(tangent) };
+
+        Assert.Null(FamilySolver.Solve(model, Type(2)).Refusal);
+        var turned = FamilySolver.Solve(model, Type(1)).Refusal;
+        Assert.Equal(("unverified-anchor", "42"), (turned?.Code, turned?.Detail));
+    }
+
+    // A second angle of the side holds it only as the same relation: the same label to a plane across the same axis. An unlabelled
+    // one, or another label, would hold the slope the file draws, which the label turns.
+    [Theory]
+    [InlineData(3, AngleParameter)]
+    [InlineData(3, -1L)]
+    [InlineData(3, 104L)]
+    [InlineData(41, -1L)]
+    [InlineData(41, 104L)]
+    [InlineData(5, -1L)]
+    [InlineData(5, 104L)]
+    public void AnotherAngleOfASideWhoseLabelGivesItsSlopeIsRefusedUnlessItIsTheSameRelation(int second, long parameter)
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, parameter: AngleParameter, second: second);
+        records = records with
+        {
+            AngularDimensions = [.. records.AngularDimensions!.Select(angle => angle.Id == 38 ? angle with { ParameterId = parameter } : angle)],
+        };
+
+        AssertRefused(records, "unrecognized-reference", "AngularDim 38");
+    }
+
+    // The same label to the plane or to the side along the same axis is the relation it holds. A label holds one value, so a second
+    // angle saved on the other side of a right angle than the first is no relation of it.
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(41, false)]
+    [InlineData(5, true)]
+    [InlineData(41, true)]
+    public void AnotherAngleToAPlaneAcrossTheSameAxisHoldsTheSameLabelledSlopeOnTheSameSideOnly(int second, bool otherSide)
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, parameter: AngleParameter, second: second);
+        records = records with
+        {
+            AngularDimensions = [.. records.AngularDimensions!.Select(angle => angle.Id == 38 && otherSide
+                ? angle with { Value = Math.PI - angle.Value } : angle)],
+        };
+
+        if (otherSide) AssertRefused(records, "unrecognized-reference", "AngularDim 38");
+        else Assert.Equal([(-2, -1), (2, -1), (1.5, 1), (-2, 1)], LabelledCorners(records, 4, 2, Math.Atan(4)));
+    }
+
+    // An unlabelled angle of the side that comes first holds the slope the file draws, which a label after it would turn: refused
+    // as it is when the label comes first (AnotherAngleOfASideWhoseLabelGivesItsSlopeIsRefusedUnlessItIsTheSameRelation), also
+    // where it is the same plane.
+    [Theory]
+    [InlineData(3)]
+    [InlineData(5)]
+    [InlineData(41)]
+    public void AnUnlabelledAngleOfASideBeforeALabelledOneIsRefusedAsAfterIt(int first)
+    {
+        var records = SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, first, second: 5);
+        records = records with
+        {
+            AngularDimensions = [.. records.AngularDimensions!.Select(angle => angle.Id == 38
+                ? angle with { ParameterId = AngleParameter } : angle)],
+        };
+
+        AssertRefused(records, "unrecognized-reference", "AngularDim 38");
+    }
 
     [Fact]
     public void ASlantedDimensionIsUnsupported()

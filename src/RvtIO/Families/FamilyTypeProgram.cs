@@ -37,7 +37,7 @@ internal static class FamilyTypeProgram
         // The parameters that give instances taken from the file their material.
         var finishing = (prepared.Carried?.Values.Select(instance => instance.Material) ?? []).OfType<long>().Distinct().ToList();
         // The parameters of the host a page reads.
-        var read = model.Equations.Select(equation => equation.ParameterId)
+        var read = model.Equations.SelectMany(equation => new[] { equation.ParameterId, equation.SlopeParameterId })
             .Concat(forms.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
             .Concat(model.Placements.SelectMany(placement => new[] { placement.VisibilityParameterId, placement.Array?.CountParameterId }))
             .Concat(model.Revolutions.SelectMany(revolution => new[] { revolution.StartAngleParameterId, revolution.EndAngleParameterId }))
@@ -305,12 +305,17 @@ internal static class FamilyTypeProgram
                     json.WriteNumber("source", equation.SourceElementId);
                     json.WriteBoolean("weak", equation.IsWeak);
                     if (equation.WorkPlane) json.WriteBoolean("workPlane", true);
+                    if (equation.SlopeParameterId is long slope)
+                    {
+                        json.WriteNumber("slope", slope);
+                        json.WriteBoolean("obtuse", equation.SlopeObtuse);
+                    }
                     json.WriteBoolean("offset", equation.IsOffset);
                     json.WriteBoolean("mustHold", equation.MustHold);
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
-                // [u, v, centre u, centre v, radius, angle or null, source]
+                // [u, v, centre u, centre v, radius, angle or null, source, and where a span places it: [variable, base, factor]]
                 json.WriteStartArray("arcEnds");
                 foreach (var end in written.ArcEnds)
                 {
@@ -319,6 +324,14 @@ internal static class FamilyTypeProgram
                     if (end.Angle is double angle) Number(null, angle);
                     else json.WriteNullValue();
                     json.WriteNumberValue(end.SourceElementId);
+                    if (end.Span is { } span)
+                    {
+                        json.WriteStartArray();
+                        json.WriteNumberValue(span.Variable);
+                        Number(null, span.Base);
+                        Number(null, span.Factor);
+                        json.WriteEndArray();
+                    }
                     json.WriteEndArray();
                 }
                 json.WriteEndArray();
@@ -483,7 +496,8 @@ internal static class FamilyTypeProgram
         return (Encoding.UTF8.GetString(stream.ToArray()), used);
 
         // The parameters of a loaded family that a page reads to compute it.
-        static IEnumerable<long> ReadBy(FamilyModel loaded) => loaded.Equations.Select(equation => equation.ParameterId)
+        static IEnumerable<long> ReadBy(FamilyModel loaded) => loaded.Equations
+            .SelectMany(equation => new[] { equation.ParameterId, equation.SlopeParameterId })
             .Concat(loaded.Extrusions.SelectMany(form => new[] { form.MaterialParameterId, form.VisibilityParameterId }))
             .Concat(loaded.Revolutions.SelectMany(form => new[]
             {

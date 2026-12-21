@@ -101,16 +101,21 @@ internal static class FamilyModelBuilder
         /// to each of its ends (U, V components of 1, 0 or -1).</summary>
         private sealed record ArcShape(int Way, int Quarters, (int U, int V) StartDirection, (int U, int V) EndDirection);
 
+        /// <summary>An arc of any turn whose ends are at half the angle <paramref name="Angle"/> measures either side of the direction
+        /// <paramref name="Mid"/> (radians, from the first axis towards the second), turning the way <paramref name="Way"/> says.</summary>
+        private sealed record SpanArc(FamilyAngularDimension Angle, double Mid, int Way);
+
         // IsSlope: the run of a line along one axis against its run along the other, which ties the two ends along each axis, not the
         // axes. IsMixed: a place along a direction that is along no axis, against the two coordinates it is made of (PlaceAlong): it
         // ties no group of a coordinate to another, but settles one of them where the other two are settled (see Anchor).
+        // SlopeParameter: the label that gives the slope of the line in each type, saved beyond a right angle when SlopeObtuse.
         private sealed record Equation(List<(int Node, double Coefficient)> Terms, long? Parameter, int Sign, double Constant,
             int Source, bool IsWeak, bool IsOffset = false, bool IsAssumed = false, bool IsSlope = false, bool IsMixed = false, bool MustHold = false,
-            (int Tag, int Axis)? Held = null, bool WorkPlane = false);
+            (int Tag, int Axis)? Held = null, bool WorkPlane = false, long? SlopeParameter = null, bool SlopeObtuse = false);
 
-        // The ends of arcs that the sketch holds at no angle, of a circle drawn as several arcs.
+        // The ends of arcs of a profile that the sketch holds at no angle.
         private readonly HashSet<(int Line, int End)> _unheldEnds = [];
-        // The arcs of a circle of several such ends (see CheckUnheldEnds).
+        // The arcs of a circle of quarters of several such ends (see FreeEndsJoinHeldEnds and CheckUnheldEnds).
         private readonly HashSet<int> _severalUnheld = [];
 
         // The arcs of profiles of extrusions and revolutions that turn no whole quarters from the axes through their centres, and
@@ -118,7 +123,14 @@ internal static class FamilyModelBuilder
         private readonly HashSet<int> _anyTurn = [];
         // The ellipses of the profiles of revolutions, each of whole quarters on axes of its plane (see EllipseShape).
         private readonly HashSet<int> _ellipses = [];
-        private readonly List<(int U, int V, int CentreU, int CentreV, int Radius, double? Angle, int Source)> _arcEnds = [];
+        private readonly List<(int U, int V, int CentreU, int CentreV, int Radius, double? Angle, int Source,
+            (int Node, double Base, double Factor)? Span)> _arcEnds = [];
+
+        // The arcs of any turn that an angle of their own between their ends turns about their centre, by the arc (SpanOf), and
+        // the angles that do it.
+        private readonly Dictionary<int, SpanArc> _spanArcs = [];
+        private readonly HashSet<FamilyAngularDimension> _spanAngles = [];
+
         // The arcs of any turn neither end of which the sketch holds at its angle (see KeepShapes).
         private readonly List<(FamilySketchLine Line, int Axis)> _looseArcs = [];
 
@@ -231,9 +243,13 @@ internal static class FamilyModelBuilder
         // The slanted lines that hold a slope, and those a dimension along no axis measures as a whole (with that dimension): such a
         // line is a place along the dimension only where it keeps its slope across it.
         private readonly HashSet<int> _heldSlopes = [];
+        // The slanted lines whose slope a label gives in each type: they turn, so no dimension across their direction measures them.
+        private readonly HashSet<int> _turningSlopes = [];
         // Lines whose slope no type may yield: strong, or weak but checked where the type is solved.
         private readonly HashSet<int> _firmSlopes = [];
         private readonly List<(int Dimension, int Line)> _measuredAcross = [];
+        // Every line a dimension along no axis measures, as a whole or at an end, with that dimension.
+        private readonly List<(int Dimension, int Line)> _measuredSlanted = [];
         private readonly HashSet<int> _turnArcs = [];
         // The loose elements the left-out dimensions place on a plane, and the plane each is placed on.
         private readonly List<(int Element, int Plane)> _placedLoose = [];
@@ -360,6 +376,11 @@ internal static class FamilyModelBuilder
             RelateSlopes();
             foreach (var (measuring, across) in _measuredAcross.Where(measured => !_heldSlopes.Contains(measured.Line)))
                 throw Unsupported($"slanted dimension {Text(measuring)} measured to line {across}");
+            // A dimension along no axis keeps the direction the file drew it with. A side whose slope a label gives turns in the
+            // types, and that direction then stands to it as no Revit run showed: measured to the side, to an end of it or along
+            // it, the dimension is not read.
+            foreach (var (measuring, turning) in _measuredSlanted.Where(measured => _turningSlopes.Contains(measured.Line)))
+                throw Unsupported($"slanted dimension {Text(measuring)} measured to line {turning}");
             var referencedLines = records.Dimensions.SelectMany(d => d.References)
                 .Select(r => _splitters.GetValueOrDefault(r.ElementId, r.ElementId))
                 .Where(id => _lines.ContainsKey(id) && !_apartLines.Contains(id)).ToHashSet();
@@ -432,18 +453,19 @@ internal static class FamilyModelBuilder
                 KeepShapes();
                 model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
             }
-            CheckUnheldEnds(model);
-            return KeepLooseEllipses(model);
+            return KeepLooseEllipses(CheckUnheldEnds(model));
         }
 
         /// <summary>The angle assumed at an unheld end of an arc may only agree with the sketch, never put anything: what the
-        /// relations determine with it they must determine without it. That does not depend on the values. Where a circle has
-        /// several such ends the relations that are not assumed must also imply each assumed angle, so that no weak relation
-        /// that would place the circle without them is displaced by them.</summary>
-        private void CheckUnheldEnds(FamilyModel model)
+        /// relations determine with it they must determine without it. That does not depend on the values. Where a circle of
+        /// quarters has several such ends the relations that are not assumed must also imply each assumed angle, so that no weak
+        /// relation that would place the circle without them is displaced by them. Where only weak relations put such an end, or
+        /// the other strong relations do not imply the angle (it would put the centre or the radius of its arc), the model is
+        /// returned with every weak relation checked (see below).</summary>
+        private FamilyModel CheckUnheldEnds(FamilyModel model)
         {
             int assumed = _equations.FindIndex(equation => equation.IsAssumed);
-            if (assumed < 0) return;
+            if (assumed < 0) return model;
             // The relations of the model start with these, in their order.
             var several = Enumerable.Range(0, _equations.Count)
                 .Where(i => _equations[i].IsAssumed && _severalUnheld.Contains(_equations[i].Source)).ToList();
@@ -459,6 +481,45 @@ internal static class FamilyModelBuilder
             if (FamilySolver.Solve(without, any, structureOnly: true).Refusal?.Code == "underdetermined"
                 && FamilySolver.Solve(model, any, structureOnly: true).Refusal?.Code != "underdetermined")
                 throw Unsupported($"curve {_equations[assumed].Source}");
+            // The assumed angle is strong, and so is held before an unchecked weak relation (an unlocked dimension), which then
+            // yields to it where they disagree: what only weak relations put of an unheld end, the angle would put instead,
+            // unchecked. An end that the relations do not put without the angle is refused. An end that only weak relations put
+            // with the others is where they put it only in a type where none of them yields to something else: every weak
+            // relation of the model is then checked, and a type where one does not hold is refused. Where all hold, the relations
+            // without the angle, which determine the end, hold, so the end is theirs and the angle only agrees with it.
+            var firm = without with
+            {
+                Equations = [.. without.Equations.Where(equation => !equation.IsWeak || equation.MustHold)],
+                Extrusions = [], Revolutions = [], Sweeps = [], Placements = [],
+            };
+            bool weaklyPut = false;
+            var ends = Enumerable.Range(0, _equations.Count).Where(i => _equations[i].IsAssumed)
+                .Select(i => model.Equations[i].Terms[0].Variable).ToList();
+            var firmPut = FamilySolver.Determined(firm, any, ends);
+            var othersPut = FamilySolver.Determined(without, any, ends);
+            for (int i = 0; i < _equations.Count; i++)
+            {
+                if (!_equations[i].IsAssumed) continue;
+                int end = model.Equations[i].Terms[0].Variable;
+                if (firmPut.Contains(end)) continue;
+                if (!othersPut.Contains(end)) throw Unsupported($"curve {_equations[i].Source}");
+                weaklyPut = true;
+            }
+            // An end that the strong relations put still leaves the angle something to put where they do not hold its circle: the
+            // centre or the radius of the arc, held first from the end, would then make a weak relation that held them yield
+            // unchecked (an unlocked radius). So the angle is taken for putting nothing only where the other strong relations
+            // imply it as a row, not only where they determine the end; else every weak relation is checked as above.
+            var assumedRows = Enumerable.Range(0, _equations.Count).Where(i => _equations[i].IsAssumed).ToHashSet();
+            if (!weaklyPut) weaklyPut = FamilySolver.NotImpliedByStrong(model, any, assumedRows).Count > 0;
+            if (!weaklyPut) return model;
+            // Only a weak relation that the assumed angles displace is unchecked: one that yields to them where it holds without
+            // them. An unrelated weak relation, such as an unlocked dimension beside a driving one, yields either way and is not
+            // made mandatory by the assumption.
+            var displaced = FamilySolver.WeakDisplaced(model, assumedRows, any);
+            return displaced.Count > 0
+                ? model with { Equations = [.. model.Equations.Select((equation, i) => displaced.Contains(i)
+                    ? equation with { MustHold = true } : equation)] }
+                : model;
         }
 
         /// <summary>The axis of an extrusion whose profile is straight lines in the plane of the sketch and quarter-turn arcs
@@ -493,7 +554,10 @@ internal static class FamilyModelBuilder
                     // its arcs in order, which needs arcs of quarters, and a sweep takes a loaded profile without the ends.
                     else if (line.Arc != null && QuarterShape(line, axis) == null && extrusion.Blend == null && !records.LinesAreShape
                         && TurnsAnyWay(line, axis))
+                    {
                         _anyTurn.Add(line.Id);
+                        if (SpanOf(line, axis) is { } span && _spanArcs.TryAdd(line.Id, span)) _spanAngles.Add(span.Angle);
+                    }
                     else if (line.Arc != null)
                     {
                         Shape(line, axis);
@@ -502,16 +566,21 @@ internal static class FamilyModelBuilder
                         {
                             if (!IsHalfOfCircle(line)) throw Unrecognized($"circle of curve {line.Id}");
                         }
-                        // Without the constraint that holds an end at its angle the solver of the sketch may turn the arc.
-                        else if (!HeldEnds(line).All(held => held))
+                        // Without the constraint that holds an end at its angle the solver of the sketch may turn the arc. Each such
+                        // end is taken at the angle the file draws it, which may only agree with the rest of the sketch (CheckUnheldEnds).
+                        else
                         {
-                            // CheckUnheldEnds refuses a type where the place assumed for a free end adds anything the relations do not give.
-                            if (!CompletesCircle(extrusion, loop, line, axis)) throw Unsupported($"curve {line.Id}");
-                            if (loop.Sum(part => HeldEnds(_lines[extrusion.ProfileCurves[part].LineId]).Count(held => !held)) > 1)
-                                _severalUnheld.Add(line.Id);
-                            var heldNow = HeldEnds(line);
-                            for (int free = 0; free < 2; free++)
-                                if (!heldNow[free]) _unheldEnds.Add((line.Id, free));
+                            var held = HeldEnds(line);
+                            for (int end = 0; end < 2; end++)
+                                if (!held[end]) _unheldEnds.Add((line.Id, end));
+                            // In a circle of quarters each such end must join a held end, and with more than one of them each
+                            // assumed angle must also be implied by the other relations (CheckUnheldEnds).
+                            if (!held.All(isHeld => isHeld) && IsCircleOfQuarters(extrusion, loop, line, axis))
+                            {
+                                if (!FreeEndsJoinHeldEnds(extrusion, loop)) throw Unsupported($"curve {line.Id}");
+                                if (loop.Sum(part => HeldEnds(_lines[extrusion.ProfileCurves[part].LineId]).Count(isHeld => !isHeld)) > 1)
+                                    _severalUnheld.Add(line.Id);
+                            }
                         }
                     }
                     else if (Direction(line) is int along ? along == axis : !Slants(line, axis)) throw Unsupported($"curve {line.Id}");
@@ -818,6 +887,9 @@ internal static class FamilyModelBuilder
             _laidStays.AddRange(model.Stays.Select(stay => new FamilyStay([.. stay.Variables.Select(own => own + offset)], sweep.Id)));
             foreach (var equation in model.Equations)
             {
+                // The angle of a label would have to be one the host gives, which is not read.
+                if (equation.SlopeParameterId != null)
+                    throw Unsupported($"angle of {equation.SourceElementId} in the profile of {sweep.Id}");
                 double target = equation.ParameterId is long parameter ? equation.Sign * loaded.Values[parameter] : equation.Constant;
                 // A weak one that the others override holds in no type.
                 if (equation.IsWeak
@@ -1301,27 +1373,38 @@ internal static class FamilyModelBuilder
         // A stored end may be any value; only ends 0 and 1 of a curve have a held end.
         private bool IsHeld(FamilySketchLine line, int end) => end is 0 or 1 && HeldEnds(line)[end];
 
-        /// <summary>Whether the arc <paramref name="line"/>, with an end the sketch holds at no angle, is a part of one circle:
-        /// the loop is arcs of that circle that turn four quarters between them, each end joins another of them, and every end
-        /// the sketch holds at no angle joins an end that it holds. A free end then is where the held end it joins is, and the
-        /// arc keeps the centre and the radius of the other parts, which the joins and the held ends fix. Whether the other
-        /// relations imply the angles assumed at the free ends is for CheckUnheldEnds.</summary>
-        private bool CompletesCircle(FamilyExtrusionRecord extrusion, IReadOnlyList<int> loop, FamilySketchLine line, int axis)
+        /// <summary>Whether the loop of the arc <paramref name="line"/> is one circle drawn as quarters: arcs of that circle,
+        /// each of whole quarters, that turn four quarters between them, each end joining another of them. An end of such a
+        /// circle that the sketch holds at no angle must join an end that it holds (<see cref="FreeEndsJoinHeldEnds"/>).</summary>
+        private bool IsCircleOfQuarters(FamilyExtrusionRecord extrusion, IReadOnlyList<int> loop, FamilySketchLine line, int axis)
         {
             var parts = loop.Select(key => _lines[extrusion.ProfileCurves[key].LineId]).ToList();
             var ids = parts.Select(part => part.Id).ToHashSet();
             if (ids.Count != parts.Count || parts.Any(part => part.Arc == null || !SameCircle(line.Arc!, part.Arc))) return false;
+            // A part of no whole quarters makes no circle of quarters; it is not refused here.
+            if (parts.Any(part => QuarterShape(part, axis) == null)) return false;
             return parts.Sum(part => Shape(part, axis).Quarters) == 4
                 // A join is listed from one curve, or from both.
                 && parts.All(part => Enumerable.Range(0, 2).All(end => records.Joints.Any(joint => joint.OtherEnd is 0 or 1
                     && (joint.LineId == part.Id && joint.End == end && joint.OtherLineId != part.Id && ids.Contains(joint.OtherLineId)
-                        || joint.OtherLineId == part.Id && joint.OtherEnd == end && joint.LineId != part.Id && ids.Contains(joint.LineId)))))
-                // Every end held at no angle joins an end that is held, so the circle puts it where the held end is.
-                && parts.All(part => Enumerable.Range(0, 2).All(end => HeldEnds(part)[end] || records.Joints.Any(joint =>
-                    joint.LineId == part.Id && joint.End == end && ids.Contains(joint.OtherLineId) && joint.OtherLineId != part.Id
-                        && IsHeld(_lines[joint.OtherLineId], joint.OtherEnd)
-                    || joint.OtherLineId == part.Id && joint.OtherEnd == end && ids.Contains(joint.LineId) && joint.LineId != part.Id
-                        && IsHeld(_lines[joint.LineId], joint.End))));
+                        || joint.OtherLineId == part.Id && joint.OtherEnd == end && joint.LineId != part.Id && ids.Contains(joint.LineId)))));
+        }
+
+        /// <summary>Whether every end of a circle of quarters (<see cref="IsCircleOfQuarters"/>) that the sketch holds at no angle
+        /// joins an end that it holds. A free end then is where the held end it joins is, and the arc keeps the centre and the
+        /// radius of the other parts, which the joins and the held ends fix; a free end that joins only a free end has no held end
+        /// to be put by, and the circle is refused. Such a circle with more than one free end has CheckUnheldEnds ask the other
+        /// relations to imply the angles assumed at them. The angle at a free end of an arc of any other loop is checked by
+        /// CheckUnheldEnds alone.</summary>
+        private bool FreeEndsJoinHeldEnds(FamilyExtrusionRecord extrusion, IReadOnlyList<int> loop)
+        {
+            var parts = loop.Select(key => _lines[extrusion.ProfileCurves[key].LineId]).ToList();
+            var ids = parts.Select(part => part.Id).ToHashSet();
+            return parts.All(part => Enumerable.Range(0, 2).All(end => HeldEnds(part)[end] || records.Joints.Any(joint =>
+                joint.LineId == part.Id && joint.End == end && ids.Contains(joint.OtherLineId) && joint.OtherLineId != part.Id
+                    && IsHeld(_lines[joint.OtherLineId], joint.OtherEnd)
+                || joint.OtherLineId == part.Id && joint.OtherEnd == end && ids.Contains(joint.LineId) && joint.LineId != part.Id
+                    && IsHeld(_lines[joint.LineId], joint.End))));
         }
 
         // Unmapped source IDs share a key, which cannot identify a plane.
@@ -1659,6 +1742,7 @@ internal static class FamilyModelBuilder
                 throw Unsupported(what);
             int u = (normal + 1) % 3, v = (normal + 2) % 3;
             int end = reference.SubTag == 1 ? 1 : 0;
+            _measuredSlanted.Add((dimension.Id, line.Id));
             if (reference.SubTag == -1)
             {
                 // A whole line is measured to across its own direction, which it keeps in every type or it is no place.
@@ -2163,6 +2247,40 @@ internal static class FamilyModelBuilder
                 AngleAt(arc.EndAngle));
         }
 
+        /// <summary>An arc of a profile that turns about its centre by the angle between its ends: no end is held at an angle, and
+        /// the one angle that measures it (a label, or a lock at the saved angle) is the one between its ends; an equality puts
+        /// its ends at one distance from a plane that its centre is locked to, so that the circle of the radius about the centre
+        /// has them at half that angle either side of the way its middle points. That way is a multiple of a quarter turn whichever
+        /// the angle (the equality leaves two such ways, and the one the file draws is kept, as Revit keeps the side an arc is
+        /// drawn on). A type that gives the angle half a turn or more is refused by the solver: nothing shows the side of the
+        /// circle Revit keeps the arc on there.</summary>
+        private SpanArc? SpanOf(FamilySketchLine line, int axis)
+        {
+            if (HeldEnds(line).Any(held => held)) return null;
+            var own = Angles.Where(angle => angle.References.Any(reference => reference.ElementId == line.Id)).ToList();
+            if (own is not [var angle] || !IsSpan(angle, line)
+                || !(angle.ParameterId != -1 || angle.SegmentFlags == FamilyRules.LockedSegmentFlag))
+                return null;
+            // The only equality that names it: the two ends of the arc with a plane between them.
+            var equalities = records.Dimensions.Where(d => d.IsEquality && d.References.Any(reference => reference.ElementId == line.Id)).ToList();
+            if (equalities is not [{ IsLockedEquality: false, HasKnownFlags: true, References: [var first, var plane, var last] } equality]
+                || equality.SegmentFlags.Count != 2 || first != new FamilyReference(line.Id, 0, 0) && first != new FamilyReference(line.Id, 0, 1)
+                || last != new FamilyReference(line.Id, 0, 1 - first.SubTag) || plane is not { GeometryTag: 0, SubTag: -1 }
+                || !_planes.TryGetValue(plane.ElementId, out var across) || AxisOf(across.Normal) is not int mirror
+                || mirror == axis || AxisOf(equality.Axis) != mirror)
+                return null;
+            // The centre is on the plane, so that mirrored ends are at angles that add up to twice the direction across it.
+            if (!LockedTo(line, mirror, 1, -1).Any(reference => reference.ElementId == plane.ElementId)) return null;
+            var (way, start, _) = AnyTurn(line, axis);
+            // The equality keeps the two ends at one distance from the plane, each on the side the file draws it, so the middle
+            // points along the plane or square to it: a multiple of a quarter turn. The only other arcs with their ends at one
+            // distance have them across the circle from each other, which has no one middle; those with a middle at a quarter
+            // turn have the ends on the axes (whole quarters, no arc of any turn), and the rest have a middle that is none.
+            double middle = start + way * Math.Abs(line.Arc!.EndAngle - line.Arc.StartAngle) / 2;
+            double quarter = Math.Round(middle / (Math.PI / 2)) * (Math.PI / 2);
+            return Math.Abs(middle - quarter) > Tolerance ? null : new(angle, quarter, way);
+        }
+
         // The halves of a closed circle share its centre and radius, and are the element it is.
         private int Centre(FamilySketchLine line, int axis) =>
             Keyed(("centre", line.CircleId ?? line.Id, axis), (line.Arc?.Center ?? line.Ellipse!.Center)[axis], line.CircleId ?? line.Id);
@@ -2214,7 +2332,7 @@ internal static class FamilyModelBuilder
             FamilyModel Strong(Func<Equation, bool> taken) => new(variables,
                 [.. _equations.Where(e => !e.IsWeak && taken(e)).Select(e => new FamilyEquation(
                     [.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
-                    e.Parameter, e.Sign, e.Constant, e.Source))],
+                    e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse))],
                 []);
             var every = Strong(_ => true);
             var others = Strong(e => !e.IsAssumed && !arcs.Contains(e.Source));
@@ -2243,7 +2361,7 @@ internal static class FamilyModelBuilder
                 var shape = Shape(line, axis);
                 foreach (var (end, direction) in new[] { (0, shape.StartDirection), (1, shape.EndDirection) })
                     _arcEnds.Add((Slot(line, end, (axis + 1) % 3), Slot(line, end, (axis + 2) % 3), Centre(line, (axis + 1) % 3),
-                        Centre(line, (axis + 2) % 3), Radius(line), Math.Atan2(direction.V, direction.U), id));
+                        Centre(line, (axis + 2) % 3), Radius(line), Math.Atan2(direction.V, direction.U), id, null));
             }
             foreach (var sweep in _sweeps.Values)
                 if (_shapes[sweep.Id].Turn is { } turn) RelateTurn(_lines[turn.Arc], _shapes[sweep.Id].Normal, turn);
@@ -2258,11 +2376,15 @@ internal static class FamilyModelBuilder
                     {
                         var (_, start, finish) = AnyTurn(line, axis);
                         var held = HeldEnds(line);
-                        if (!held[0] && !held[1]) _looseArcs.Add((line, axis));
+                        // The angle between its ends turns an arc about its centre: it keeps no shape of its own.
+                        var spanned = _spanArcs.GetValueOrDefault(line.Id);
+                        if (!held[0] && !held[1] && spanned == null) _looseArcs.Add((line, axis));
+                        int span = spanned == null ? -1 : SpanNode(spanned.Angle, line.Id);
                         foreach (var (end, angle) in new[] { (0, start), (1, finish) })
                         {
                             _arcEnds.Add((Slot(line, end, (axis + 1) % 3), Slot(line, end, (axis + 2) % 3), Centre(line, (axis + 1) % 3),
-                                Centre(line, (axis + 2) % 3), Radius(line), held[end] ? angle : null, line.Id));
+                                Centre(line, (axis + 2) % 3), Radius(line), held[end] ? angle : null, line.Id,
+                                spanned == null ? null : (span, spanned.Mid, spanned.Way * (end == 0 ? -0.5 : 0.5))));
                             // An end held at its angle is the centre plus the radius along that direction, whichever of the three the
                             // other relations place first: two held ends, or one with the radius, give the circle from the ends.
                             if (!held[end]) continue;
@@ -2294,6 +2416,17 @@ internal static class FamilyModelBuilder
                     }
                 }
             }
+        }
+
+        // The node of the angle between the ends of an arc, in radians: what its label gives in a type, or the saved angle where a
+        // lock holds it.
+        private int SpanNode(FamilyAngularDimension angle, int arc)
+        {
+            int node = Keyed(("span", arc), angle.Value, angle.Id);
+            _nodes[node].Length = true;
+            if (angle.ParameterId == -1) _nodes[node].Anchored = true;
+            else _equations.Add(new([(node, 1)], angle.ParameterId, 1, 0, angle.Id, false));
+            return node;
         }
 
         // Each end of a quarter arc is the centre plus the radius along the direction the file draws it in.
@@ -2474,13 +2607,16 @@ internal static class FamilyModelBuilder
             }
         }
 
-        /// <summary>An unlabelled angle between a slanted line of the profile of an extrusion or a revolution and a plane across
+        /// <summary>An angle between a slanted line of the profile of an extrusion or a revolution and a plane across
         /// an axis of the line's sketch, or a line along one: the line keeps the angle, so its run across that axis is its run
         /// along the other axis of the sketch times the slope it is drawn at. The angle must be the one the file draws, measured
-        /// from either side. A label would turn the line by the value of a type, which no relation of the model follows; an
-        /// unlocked angle holds only what the others leave free. All such angles of a line hold the one slope it is drawn at, so
-        /// the line keeps one relation for them, strong when one of them is locked: two slopes of it, which the rounding of their
-        /// tangents leaves a last bit apart, would be eliminated exactly as two, and lay the line flat.</summary>
+        /// from either side. A label of such a line turns it by the value of a type: its slope is then the tangent of the label in
+        /// each type, leaning the way the file draws it (see <see cref="FamilyEquation.SlopeParameterId"/>). That line has no one
+        /// direction to hold other lines at, and no dimension across its direction measures it. A label of a leaning reference
+        /// line holds it to the angle the file has (HoldAngle). An unlocked angle holds only what the others leave free. All such
+        /// angles of a line hold the one slope it is drawn at, so the line keeps one relation for them, strong when one of them is
+        /// locked: two slopes of it, which the rounding of their tangents leaves a last bit apart, would be eliminated exactly as
+        /// two, and lay the line flat.</summary>
         private void RelateSlopes()
         {
             var slanted = _extrusions.Values.SelectMany(Curves).Concat(_revolutions.Values.SelectMany(Curves))
@@ -2488,10 +2624,11 @@ internal static class FamilyModelBuilder
             var slopes = new Dictionary<int, Equation>();
             // The direction each line with a slope keeps, a unit vector in the plane of its sketch, the way the line is drawn.
             var directions = new Dictionary<int, double[]>();
-            // A leaning reference line may keep its slope by a label too: the label must have the angle the file has in every type
+            // The label of an angle of a slanted line of a profile sets the slope of that line in each type (SlopeParameter). A
+            // leaning reference line may keep its slope by a label too: the label must have the angle the file has in every type
             // (HoldAngle), which is then the angle a line keeps that no type turns.
             foreach (var angle in Angles.Where(angle => !angle.Driven && IsReadAngle(angle)
-                         && (angle.ParameterId == -1 || angle.References.Any(reference => _leaning.Contains(reference.ElementId)))))
+                         && (angle.ParameterId == -1 || angle.References.Any(reference => slanted.Contains(reference.ElementId)))))
             {
                 if (angle.References is not [var first, var second]) continue;
                 var (reference, other) = slanted.Contains(first.ElementId) ? (first, second) : (second, first);
@@ -2509,6 +2646,29 @@ internal static class FamilyModelBuilder
                 double measured = Math.Acos(Math.Min(1, Math.Abs(Math.Cos(angle.Value))));
                 if (!(Math.Abs(Math.Atan(Math.Abs(runV / runU)) - measured) <= Tolerance)) continue;
                 double slope = Math.Sign(runU) * Math.Sign(runV) * Math.Tan(measured);
+                // A label of a line of a profile gives the line the tangent of its angle in each type, with the sign the file leans it
+                // with. Where the angle is 45 degrees to the plane it is 45 to the plane across the other axis as well, so what
+                // the file saves does not tell which of them the label measures: no relation reads it. A line that holds a slope
+                // another way is left to it, and so is the angle.
+                if (angle.ParameterId != -1 && !_leaning.Contains(reference.ElementId))
+                {
+                    if (Math.Abs(Math.Atan(Math.Abs(runV / runU)) - Math.PI / 4) <= Tolerance) continue;
+                    List<(int Node, double Coefficient)> terms =
+                        [(Slot(line, 1, v), 1), (Slot(line, 0, v), -1), (Slot(line, 1, u), -slope), (Slot(line, 0, u), slope)];
+                    bool obtuse = angle.Value > Math.PI / 2;
+                    if (!slopes.TryGetValue(line.Id, out var kept))
+                        slopes[line.Id] = new(terms, null, 1, 0, angle.Id, false, IsSlope: true, SlopeParameter: angle.ParameterId,
+                            SlopeObtuse: obtuse);
+                    // Another angle of the line holds it only as the same relation: the same label, saved on the same side of a right
+                    // angle, to a plane across the same axis.
+                    else if (kept.SlopeParameter != angle.ParameterId || kept.SlopeObtuse != obtuse
+                        || !kept.Terms.Select(term => term.Node).SequenceEqual(terms.Select(term => term.Node)))
+                        continue;
+                    _slopeAngles.Add(angle);
+                    _turningSlopes.Add(line.Id);
+                    continue;
+                }
+                if (slopes.TryGetValue(line.Id, out var turning) && turning.SlopeParameter != null) continue;
                 bool weak = angle.ParameterId == -1 && angle.SegmentFlags == FamilyRules.UnlockedSegmentFlag;
                 if (!slopes.TryGetValue(line.Id, out var held) || held.IsWeak && !weak)
                     slopes[line.Id] = new([(Slot(line, 1, v), 1), (Slot(line, 0, v), -1), (Slot(line, 1, u), -slope), (Slot(line, 0, u), slope)],
@@ -2575,6 +2735,9 @@ internal static class FamilyModelBuilder
                         if (!IsReadAngle(angle) || !_slanted.Contains(from.ElementId) || !_slanted.Contains(to.ElementId)
                             || _lines[to.ElementId].SketchId != slant.SketchId) continue;
                         var (heldLine, line) = (_lines[from.ElementId], _lines[to.ElementId]);
+                        // A line whose slope a label gives turns with the label, so an angle to another line cannot hold it at the
+                        // direction the file draws; the angle stays unread.
+                        if (_turningSlopes.Contains(line.Id)) continue;
                         if (Turned(held ?? other!, heldLine, line, angle.Value, normal) is not { } turned) continue;
                         bool weak = slopes[heldLine.Id].IsWeak || angle.SegmentFlags == FamilyRules.UnlockedSegmentFlag;
                         int a = (normal + 1) % 3, b = (normal + 2) % 3;
@@ -2940,20 +3103,25 @@ internal static class FamilyModelBuilder
             // The profiles of extrusions and sweeps that have a slanted line.
             var slanted = _extrusions.Values.SelectMany(Curves).Concat(_sweeps.Values.SelectMany(Curves))
                 .Where(line => _slanted.Contains(line.Id)).Select(line => line.SketchId).Concat(_leaning.Select(id => _lines[id].SketchId)).ToHashSet();
+            // The sketches with a side whose slope a label gives (RelateSlopes): a right angle there would turn another side with
+            // the label, which the model does not follow.
+            var turning = _turningSlopes.Select(id => _lines[id].SketchId).ToHashSet();
             foreach (var group in records.Constraints.Where(c => sketches.Contains(c.SketchId))
                 .GroupBy(c => (c.SketchId, c.ClassName)))
             {
                 var (sketch, name) = group.Key;
                 // Why each may stay: point-point is the join of two curves (read in Join), horizontal/vertical is the axis a
                 // line keeps (Direction), perpendicular lines is the corner of two axis lines; an arc end angle holds the end
-                // of an arc where it is, and each arc of a profile is checked for it in CheckProfile. Beside a slanted line
+                // of an arc where it is, and each arc of a profile is checked for it in CheckProfile: an end of any arc it leaves
+                // unheld is taken at the angle the file draws it, which may only agree with what the other relations put
+                // (CheckUnheldEnds), and a type that disagrees is refused. Beside a slanted line
                 // that corner may be of slanted lines, which the model does not keep, and a horizontal/vertical one must name
                 // a line along an axis.
                 bool known = name is "VarSketchPPConstrObj" or "VarSketchArcEndAngleConstrObj"
                     // Each holds a parameter of an ellipse of a profile, which CheckRevolution has looked at.
                     || name == "VarSketchAngleConstrObj" && group.Count() == records.EllipseAngles.Count(held => held.SketchId == sketch
                         && _ellipses.Contains(held.LineId))
-                    || name == "VarSketchLSegPerpToLSegConstrObj" && !slanted.Contains(sketch)
+                    || name == "VarSketchLSegPerpToLSegConstrObj" && !slanted.Contains(sketch) && !turning.Contains(sketch)
                     || name == "VarSketchHorVerConstrObj" && (!slanted.Contains(sketch)
                         || group.All(c => c.CurveId is int id && _lines.TryGetValue(id, out var held) && Direction(held) != null))
                     // Each holds the end of an arc of a path tangent to a line, which CheckPathArc has looked at. A constraint names
@@ -3168,7 +3336,8 @@ internal static class FamilyModelBuilder
                         "Pattern" => records.Arrays.Any(array => array.Id == referrer.RecordId && _arrayGroups.ContainsKey(array.Groups[0])),
                         "ArcAlignment" => _relatedAlignments.Contains(referrer.RecordId),
                         "AngularDim" => EverySegment(referrer.RecordId, angle => _freeAngles.Contains(angle) || AngleApart(angle)
-                            || _turnAngles.Contains(angle) || _slopeAngles.Contains(angle) || HoldUnturned(angle, model, unturned)),
+                            || _turnAngles.Contains(angle) || _spanAngles.Contains(angle) || _slopeAngles.Contains(angle)
+                            || HoldUnturned(angle, model, unturned)),
                         "ExtentElem" or "DBViewPlan" or "DBViewSection" or "DBView3d" or "SunAndShadowSettings" or "Opening"
                             or "ComplexOpening" or "ConnectorElem" or "PostedWarningElem" or "ImportInstance" or "FilledRegion" => true,
                         var name => TfClassNames.IsSubclassOf(name, "HostObj"),
@@ -3425,7 +3594,18 @@ internal static class FamilyModelBuilder
             {
                 foreach (int node in group.Where(node => _nodes[node].Elements.Contains(oldest)))
                     _nodes[node].Anchored = true;
-                _stays.Add(([.. group], oldest, Verified(oldest)));
+                // A side whose slope a label gives cannot stay where the file has it in a type that turns it: which of its runs,
+                // or its length, Revit then keeps was not established. Its ends stay along both axes of its sketch, unverified, so
+                // such a type is refused.
+                if (_turningSlopes.Contains(oldest) && LineSketchNormal(_lines[oldest].SketchId) is { } normal
+                    && AxisOf(normal) is int across)
+                {
+                    var line = _lines[oldest];
+                    var ends = Enumerable.Range(0, 3).Where(axis => axis != across)
+                        .SelectMany(axis => new[] { Root(Slot(line, 0, axis)), Root(Slot(line, 1, axis)) });
+                    _stays.Add(([.. group.Union(ends)], oldest, false));
+                }
+                else _stays.Add(([.. group], oldest, Verified(oldest)));
             }
             // The host stays where it is.
             foreach (int node in hostFaces) _nodes[node].Anchored = true;
@@ -3450,7 +3630,8 @@ internal static class FamilyModelBuilder
             }
             var equations = _equations.Select(e => new FamilyEquation(
                 [.. e.Terms.Select(term => new FamilyTerm(Variable(term.Node), term.Coefficient))],
-                e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, e.MustHold, e.WorkPlane)).ToList();
+                e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, e.MustHold, e.WorkPlane, e.SlopeParameter,
+                e.SlopeObtuse)).ToList();
 
             // An arc of a profile in the plane square to the axis, run from its end when the loop runs it that way. One of any turn
             // runs between the corners of the loop (Quarters 0).
@@ -3636,7 +3817,8 @@ internal static class FamilyModelBuilder
                 UnseenRevolutions = [.. revolutions.Where(form => !IsDrawn(form.ElementId))],
                 UnseenSweeps = [.. sweeps.Where(form => !IsDrawn(form.ElementId))],
                 ArcEnds = [.. _arcEnds.Select(end => new FamilyArcEnd(Variable(end.U), Variable(end.V), Variable(end.CentreU),
-                    Variable(end.CentreV), Variable(end.Radius), end.Angle, end.Source))],
+                    Variable(end.CentreV), Variable(end.Radius), end.Angle, end.Source,
+                    end.Span is { } span ? new FamilyArcSpan(Variable(span.Node), span.Base, span.Factor) : null))],
                 Stays = [.. _stays.Select(stay => new FamilyStay(
                     [.. stay.Nodes.Concat(Shaping(stay.Nodes)).Select(Variable).Distinct().Order()], stay.Oldest, stay.Verified)), .. _laidStays],
                 HeldPlanes = [.. _heldPlanes.Values.OrderBy(plane => plane.ElementId).Select(plane => plane with

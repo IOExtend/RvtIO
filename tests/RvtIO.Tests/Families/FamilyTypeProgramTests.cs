@@ -17,7 +17,8 @@ namespace RvtIO.Tests.Families;
 public class FamilyTypeProgramTests
 {
     private const double Scale = 0.3048, Tolerance = 1e-9;
-    private const long Width = 100, Height = 101, Diameter = 102, Radius = 103, Depth = 105, Offset = 106, Finish = 200, Visible = 201;
+    private const long Width = 100, Height = 101, Diameter = 102, Radius = 103, Depth = 105, Offset = 106, Tilt = 107;
+    private const long Finish = 200, Visible = 201;
 
     // The materials of the synthetic families, and the graphics style 5 that gives material 9.
     private static bool IsMaterial(int id) => id is 7 or 8 or 9;
@@ -51,7 +52,9 @@ public class FamilyTypeProgramTests
     // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one.
     [InlineData(typeof(FamilyModel),
         "ArcEnds Combinations Equations Extrusions FaceMaterialParameters HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
-    [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId U V")]
+    [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId Span U V")]
+    // The angle that measures an arc is a variable the page is given, which puts the ends from the way the arc is drawn (Base).
+    [InlineData(typeof(FamilyArcSpan), "Base Factor Variable")]
     // A verified stay refuses no type, so the page is told of the others only.
     [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
     [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingsByRule Steps Turn VisibilityParameterId")]
@@ -59,7 +62,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
     [InlineData(typeof(FamilyVariable), "Anchored Stored")]
-    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SourceElementId Terms WorkPlane")]
+    [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SlopeObtuse SlopeParameterId SourceElementId Terms WorkPlane")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
     [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials OutwardCircles Paint Start VisibilityParameterId")]
@@ -160,6 +163,167 @@ public class FamilyTypeProgramTests
             [(Width, 3), (Height, 2), (Depth, 1)], [(Width, 4), (Height, 2), (Depth, 2)], [(Width, 4), (Height, 2), (Depth, 9)]);
 
         Assert.Equal(["", "", "degenerate-geometry"], codes);
+    }
+
+    // The label of the angle that holds a slanted side gives its relation the tangent of the type's value, which the page takes
+    // as C# does: the same corners, the right angle refused, a type without the label left underdetermined, and so is a label on
+    // the other side of a right angle than the one it was saved on, or below zero, at zero or a half turn or beyond.
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASlantedSideWhoseLabelGivesItsSlopeIsComputedAsInCSharp(bool obtuse)
+    {
+        double Side(double angle) => obtuse ? Math.PI - angle : angle;
+        (long, double)[] Type(double angle) => [(Width, 4), (Height, 2), (Depth, 2), (Tilt, angle)];
+        var saved = Side(Math.Atan(2));
+        var codes = AssertSame(Prepared(Model(FamilyModelBuilderTests.SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag,
+                value: saved, parameter: Tilt))),
+            Type(saved), Type(Side(Math.Atan(4))), Type(Side(Math.Atan(3))), Type(Math.PI / 2), [(Width, 4), (Height, 2), (Depth, 2)],
+            Type(Math.PI - saved), Type(-0.5), Type(0), Type(Math.PI), Type(4), Type(double.NaN));
+
+        Assert.Equal(["", "", "", "inconsistent", "underdetermined", "inconsistent", "inconsistent", "inconsistent", "inconsistent",
+            "inconsistent", "inconsistent"], codes);
+    }
+
+    // A label on the angle of the slanted side puts its upper end along the plane by the tangent of the value of a type; a value
+    // on the other side of a right angle than the saved one, none and a right angle are refused, with the ends level too.
+    [SkippableFact]
+    public void ALabelledAngleOfASlantedSideIsComputedAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(FamilyModelBuilderTests.SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 5,
+                parameter: 103))),
+            [(Width, 3), (Height, 2), (Depth, 1), (103, Math.Atan(2))], [(Width, 3), (Height, 2), (Depth, 2), (103, Math.PI - Math.Atan(1))],
+            [(Width, 3), (Height, 2), (Depth, 1), (103, 0)], [(Width, 3), (Height, 2), (Depth, 0), (103, 0)],
+            [(Width, 3), (Height, 2), (Depth, 1), (103, Math.PI / 2)], [(Width, 3), (Height, 2), (Depth, 1), (103, double.NaN)],
+            [(Width, 3), (Height, 2), (Depth, 0), (103, Math.PI / 2)]);
+
+        Assert.Equal(["", "inconsistent", "inconsistent", "inconsistent", "inconsistent", "inconsistent", "inconsistent"], codes);
+    }
+
+    // The same from the plane along the depth, where both ends along the plane are put and the angle puts one end across it, to
+    // the left or to the right as the file draws the side: a right angle has no run along it, for any end across, and so is refused.
+    [SkippableTheory]
+    [InlineData(1.0)]
+    [InlineData(2.0)]
+    public void ALabelledAngleToAPlaneAlongTheDepthIsComputedAsInCSharp(double upper)
+    {
+        var codes = AssertSame(Prepared(Model(FamilyModelBuilderTests.SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 3,
+                parameter: 103, upper: upper))),
+            [(Width, 3), (Height, 2), (Depth, 1), (103, Math.Atan(0.5))], [(Width, 3), (Height, 2), (Depth, 2), (103, Math.PI - Math.Atan(0.5))],
+            [(Width, 3), (Height, 2), (Depth, 1), (103, Math.PI / 2)], [(Width, 3), (Height, 2), (Depth, 1), (103, -Math.PI / 2)],
+            [(Width, 3), (Height, 2), (Depth, 1), (103, Math.PI / 2 + 1e-12)], [(Width, 3), (Height, 2), (Depth, 1), (103, double.NaN)]);
+
+        Assert.Equal(["", "inconsistent", "inconsistent", "inconsistent", "inconsistent", "inconsistent"], codes);
+    }
+
+    // A side whose slope a label gives may not hold the group it is the oldest element of where a type turns it; at the saved
+    // angle it stays, and the page refuses the turned type as C# does.
+    [SkippableFact]
+    public void ASideWhoseSlopeALabelGivesHoldsItsGroupOnlyAtTheSavedAngleAsInCSharp()
+    {
+        var records = FamilyModelBuilderTests.SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 5, parameter: 103)
+            .Without(30).Without(32).Without(23);
+        var codes = AssertSame(Prepared(Model(records with { SourceIds = new Dictionary<int, long> { [42] = 10 } })),
+            [(Width, 3), (Height, 2), (103, Math.Atan(2))], [(Width, 3), (Height, 2), (103, Math.Atan(1))]);
+
+        Assert.Equal(["", "unverified-anchor"], codes);
+    }
+
+    // An end of an arc that only a side whose slope a label gives holds is refused by the page as by C#, at any angle; held at its
+    // slope by an unlabelled angle, the side puts the end where it meets the circle in both.
+    [SkippableFact]
+    public void AnEndOfAnArcOnASideWhoseSlopeALabelGivesIsRefusedAsInCSharp()
+    {
+        var leaning = SyntheticArcs.LeaningFrontLeaf();
+        double saved = leaning.AngularDimensions![0].Value;
+        var kept = leaning with { AngularDimensions = [leaning.AngularDimensions[0] with { ParameterId = -1 }] };
+
+        var turning = AssertSame(Prepared(Model(leaning)), [(Width, 3), (Height, 2), (Radius, 1.6), (Tilt, saved)],
+            [(Width, 3), (Height, 2), (Radius, 1.7), (Tilt, saved + 0.05)]);
+        var held = AssertSame(Prepared(Model(kept)), [(Width, 3), (Height, 2), (Radius, 1.6)], [(Width, 3), (Height, 2), (Radius, 1.7)]);
+
+        Assert.Equal(["underdetermined", "underdetermined"], turning);
+        Assert.Equal(["", ""], held);
+    }
+
+    // The same where the end of the arc is a fixed offset from the end of the labelled side: the page refuses every type of it as
+    // C# does, and puts the end where the side keeps its slope.
+    [SkippableFact]
+    public void AnEndOfAnArcAnOffsetFromASideWhoseSlopeALabelGivesIsRefusedAsInCSharp()
+    {
+        var offset = SyntheticArcs.OffsetFrontLeaf();
+        double saved = offset.AngularDimensions![0].Value;
+        var kept = offset with { AngularDimensions = [offset.AngularDimensions[0] with { ParameterId = -1 }, offset.AngularDimensions[1]] };
+
+        var turning = AssertSame(Prepared(Model(offset)), [(Width, 3), (Height, 2), (Radius, 1.6), (Tilt, saved - 0.02)],
+            [(Width, 3), (Height, 2), (Radius, 1.6), (Tilt, saved)], [(Width, 3), (Height, 2), (Radius, 1.6), (Tilt, saved + 0.02)]);
+        var held = AssertSame(Prepared(Model(kept)), [(Width, 3), (Height, 2), (Radius, 1.6)], [(Width, 3), (Height, 2), (Radius, 1.7)]);
+
+        Assert.Equal(["underdetermined", "underdetermined", "underdetermined"], turning);
+        Assert.Equal(["", ""], held);
+    }
+
+    // An unlocked height dimension beside the driving height label is not made mandatory by a free end of a circle of quarters:
+    // both the saved and a taller type compute in C# and the page, while the unlocked zero-length dimension that holds the joined
+    // end is still checked.
+    [SkippableFact]
+    public void AnUnlockedHeightBesideDrivingHeightIsNotCheckedForAFreeEndAsInCSharp()
+    {
+        var free = AssertSame(Prepared(Model(SyntheticArcs.QuarterDiscWithUnlockedHeight())),
+            [(Width, 3), (Height, 2), (Diameter, 3)], [(Width, 3), (Height, 3), (Diameter, 3)],
+            [(Width, 3), (Height, 2), (Diameter, 2)]);
+        var held = AssertSame(Prepared(Model(SyntheticArcs.QuarterDiscWithUnlockedHeight(held: true))),
+            [(Width, 3), (Height, 2), (Diameter, 3)], [(Width, 3), (Height, 3), (Diameter, 3)]);
+
+        Assert.Equal(["", "", ""], free);
+        Assert.Equal(["", ""], held);
+    }
+
+    // A free end of an arc that only an unlocked length puts: the page checks the length as C# does, so the type where it would
+    // yield to the angle taken at the end is refused in both.
+    [SkippableFact]
+    public void AFreeEndOfAnArcThatOnlyAnUnlockedLengthPutsIsCheckedAsInCSharp()
+    {
+        var leaf = SyntheticArcs.RoundedLeaf();
+        var free = leaf with { ArcEndAngles = [.. leaf.ArcEndAngles!.Where(held => !(held.ArcLineId == 45 && held.End == 1))] };
+        var model = Model(free.Add(SyntheticFamily.Linear(70, 1, 12, [(5, 0, -1), (42, 0, 0)], [FamilyRules.UnlockedSegmentFlag],
+            [-1], [0.25])));
+
+        var codes = AssertSame(Prepared(model), [(Width, 3), (Height, 2), (Radius, 0.25)], [(Width, 3), (Height, 2), (Radius, 0.4)]);
+
+        Assert.Equal(["", "inconsistent"], codes);
+    }
+
+    // The same end put by a labelled length, where only an unlocked radius holds the circle of the arc.
+    [SkippableFact]
+    public void AFreeEndOfAnArcWhoseCircleOnlyAnUnlockedRadiusHoldsIsCheckedAsInCSharp()
+    {
+        var leaf = SyntheticArcs.RoundedLeaf();
+        var free = leaf with
+        {
+            ArcEndAngles = [.. leaf.ArcEndAngles!.Where(held => !(held.ArcLineId == 45 && held.End == 1))],
+            RadialDimensions = [.. leaf.RadialDimensions!.Select(radial => radial.Id == 61
+                ? radial with { ParameterId = -1, SegmentFlags = FamilyRules.UnlockedSegmentFlag } : radial)],
+        };
+        var model = Model(free.Add(SyntheticFamily.Linear(70, 1, 12, [(5, 0, -1), (42, 0, 0)], [FamilyRules.LockedSegmentFlag],
+            [108], [0.25])));
+
+        var codes = AssertSame(Prepared(model), [(Width, 3), (Height, 2), (Radius, 0.25), (108, 0.25)],
+            [(Width, 3), (Height, 2), (Radius, 0.25), (108, 0.2)]);
+
+        Assert.Equal(["", "inconsistent"], codes);
+    }
+
+    // Where the relations put both ends of the side as well (a length to its upper end), the angle has only to agree with them.
+    [SkippableFact]
+    public void ALabelledAngleOfASlantedSideHeldByALengthIsComputedAsInCSharp()
+    {
+        var codes = AssertSame(Prepared(Model(FamilyModelBuilderTests.SlopedTrapezoid(Depth, FamilyRules.LockedSegmentFlag, 5,
+                length: true, parameter: 103))),
+            [(Width, 4), (Height, 2), (Depth, 1), (103, Math.Atan(2))], [(Width, 4), (Height, 2), (Depth, 1), (103, Math.PI - Math.Atan(2))],
+            [(Width, 4), (Height, 2), (Depth, 1), (103, Math.Atan(1))]);
+
+        Assert.Equal(["", "inconsistent", "inconsistent"], codes);
     }
 
     // The place of a side along its normal is a sum of two coordinates against a point a plane keeps: the page eliminates it as
@@ -583,6 +747,30 @@ public class FamilyTypeProgramTests
 
         Assert.Equal(["", "", "", "", "inconsistent", "degenerate-geometry"], plate);
         Assert.Equal(["", "", "inconsistent", "degenerate-geometry"], turned);
+    }
+
+    // An arc measured by the angle between its ends puts them at half of it either side of the way it is drawn: a quarter turn, a
+    // turn of more than half the circle and an angle that is no turn, both refused.
+    [SkippableFact]
+    public void AnArcMeasuredByItsAngleIsComputedAsInCSharp()
+    {
+        const long span = 106;
+        foreach (bool flipped in new[] { false, true })
+        {
+            var codes = AssertSame(Prepared(Model(SyntheticArcs.SpanLeaf(flipped))), [(Width, 3), (Height, 2), (Radius, 1.6), (span, Math.PI / 2)],
+                [(Width, 3), (Height, 2), (Radius, 1), (span, 4)], [(Width, 3), (Height, 2), (Radius, 1.6), (span, 0)],
+                [(Width, 3), (Height, 2), (Radius, 1.6), (span, 7)], [(Width, 3), (Height, 2), (Radius, 1.6), (span, Math.PI)],
+                [(Width, 3), (Height, 2), (Radius, 1.6), (span, Math.PI + 1e-10)],
+                // An angle below a microradian still leaves the ends 0.005 ft apart at this radius.
+                [(Width, 3), (Height, 2), (Radius, 10_000), (span, 5e-7)],
+                [(Width, 3), (Height, 2), (Radius, 10_000), (span, 0)],
+                [(Width, 3), (Height, 2), (Radius, 10_000), (span, -5e-7)],
+                [(Width, 3), (Height, 2), (Radius, 10_000), (span, 1e-12)]);
+
+            // Nothing shows the side of the circle Revit keeps the arc on from half a turn on.
+            Assert.Equal(["", "inconsistent", "inconsistent", "inconsistent", "inconsistent", "inconsistent",
+                "", "inconsistent", "inconsistent", "degenerate-geometry"], codes);
+        }
     }
 
     // An arc of any turn the sketch holds at one end or both, with no radius and no centre of their own: with both ends held the

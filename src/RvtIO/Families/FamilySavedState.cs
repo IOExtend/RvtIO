@@ -53,7 +53,17 @@ internal static class FamilySavedState
         {
             double target = equation.ParameterId is not long parameter ? equation.Constant
                 : values.TryGetValue(parameter, out double value) ? equation.Sign * value : double.NaN;
-            if (!(Math.Abs(equation.Terms.Sum(term => term.Coefficient * positions[term.Variable]) - target) <= Tolerance))
+            // A slope that a label gives is the tangent of the label the saved type has, not the one the file draws: a label that
+            // gives no slope, or another one, is no stored state the relations reproduce.
+            double? tangent = null;
+            if (equation.SlopeParameterId is long slope)
+            {
+                if (!values.TryGetValue(slope, out double angle) || !FamilySolver.GivesSlope(angle, equation.SlopeObtuse))
+                    return Mismatch($"relation of {equation.SourceElementId}");
+                tangent = Math.Abs(Math.Tan(angle));
+            }
+            if (!(Math.Abs(equation.Terms.Select((term, t) => FamilySolver.Coefficient(term, t, tangent) * positions[term.Variable]).Sum()
+                    - target) <= Tolerance))
                 return Mismatch($"relation of {equation.SourceElementId}");
         }
         // The saved type gives a revolution the angles the file stores it at.

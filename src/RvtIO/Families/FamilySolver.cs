@@ -15,6 +15,22 @@ namespace RvtIO.Families;
 internal static class FamilySolver
 {
     private const double Tolerance = 1e-6; // feet
+    private const double HalfTurn = 1e-9; // the distance from half a turn (radians) within which an angle is one
+
+    /// <summary>The cosine below which an angle is taken for a right angle, where the slope of a line has no tangent.</summary>
+    private const double SlopeLimit = 1e-9;
+
+    /// <summary>Whether a label gives a line a slope: an angle between zero and a half turn, on the side of a right angle that the
+    /// file saved it on (<paramref name="obtuse"/>: beyond it), and not a right angle, where a line has no tangent. Revit was shown
+    /// to lean the line only so; a number that is none (NaN) gives none.</summary>
+    internal static bool GivesSlope(double angle, bool obtuse) =>
+        angle > 0 && angle < Math.PI && (angle > Math.PI / 2) == obtuse && Math.Abs(Math.Cos(angle)) > SlopeLimit;
+
+    /// <summary>The coefficient of the term <paramref name="index"/> of a relation in a type. Of a slope that a label gives (see
+    /// <see cref="FamilyEquation.SlopeParameterId"/>), the terms after the first two are the tangent the label has, with the
+    /// sign the file draws the line leaning.</summary>
+    internal static double Coefficient(FamilyTerm term, int index, double? tangent) =>
+        tangent is double slope && index >= 2 ? Math.Sign(term.Coefficient) * slope : term.Coefficient;
 
     /// <param name="structureOnly">Whether only what the relations determine is asked: an end of an arc is then placed whatever
     /// the values give it, not refused for a line that misses its circle or a side it has none of.</param>
@@ -32,11 +48,92 @@ internal static class FamilySolver
         return through.Refusal == null ? through : solution;
     }
 
+    /// <summary>The equations of <paramref name="tested"/> that the other strong relations of the model do not imply, with the
+    /// ends of arcs they place on their circles: held with those, each of these changes what the solver holds before the weak
+    /// relations, and so which weak relations yield. That is the span of the rows, not only what they determine, and it does not
+    /// depend on the values.</summary>
+    internal static List<int> NotImpliedByStrong(FamilyModel model, IReadOnlyDictionary<long, double> values, IReadOnlySet<int> tested)
+    {
+        var notImplied = new List<int>();
+        SolveOnce(model, values, structureOnly: true, asked: null, alongLines: false, centres: false, tested, notImplied);
+        return notImplied;
+    }
+
+    /// <summary>Which of <paramref name="asked"/> the relations determine, found for all of them in one structural pass: a
+    /// variable counts as determined where <see cref="Solve"/> asking for it refuses for anything but being underdetermined.</summary>
+    internal static HashSet<int> Determined(FamilyModel model, IReadOnlyDictionary<long, double> values, IReadOnlyList<int> asked)
+    {
+        FamilySolution Attempt(bool alongLines, IReadOnlyList<int> queries, out DeterminationProbe probe)
+        {
+            probe = new DeterminationProbe(queries);
+            return SolveOnce(model, values, structureOnly: true, asked: null, alongLines, centres: false, probe: probe);
+        }
+        static HashSet<int> Of(FamilySolution solution, DeterminationProbe probe) => solution.Refusal switch
+        {
+            null => [.. probe.Determined],
+            { Code: "underdetermined" } => [],
+            // A refusal after the variables were asked (a check of the values, which here need not agree) leaves the undetermined
+            // ones undetermined, as a query for one finds; a refusal before it never got to them.
+            _ => probe.Collected ? [.. probe.Determined] : [.. probe.Asked],
+        };
+        var solution = Attempt(false, asked, out var probe);
+        if (!model.ArcEnds.Any(end => end.Angle == null)) return Of(solution, probe);
+        if (solution.Refusal != null)
+        {
+            solution = Attempt(true, asked, out probe);
+            return Of(solution, probe);
+        }
+
+        // A single query that succeeded would not retry: the line pass can place an arc end differently.
+        var determined = Of(solution, probe);
+        var remaining = asked.Where(variable => !determined.Contains(variable)).ToArray();
+        if (remaining.Length > 0)
+        {
+            solution = Attempt(true, remaining, out probe);
+            determined.UnionWith(Of(solution, probe));
+        }
+        return determined;
+    }
+
+    /// <summary>The weak equations of <paramref name="model"/> that the equations at <paramref name="assumed"/> displace: with
+    /// those held as strong relations, these yield at their turn where the model without them holds them. Found once for the
+    /// model; indexes are into its equations.</summary>
+    internal static HashSet<int> WeakDisplaced(FamilyModel model, IReadOnlySet<int> assumed, IReadOnlyDictionary<long, double> values)
+    {
+        var without = model with { Equations = [.. model.Equations.Where((_, i) => !assumed.Contains(i))] };
+        var kept = Enumerable.Range(0, model.Equations.Count).Where(i => !assumed.Contains(i)).ToList();
+        List<int> Yielded(FamilyModel equations)
+        {
+            var yielded = new List<int>();
+            var solution = SolveOnce(equations, values, structureOnly: true, asked: null, alongLines: false, centres: false, yielded: yielded);
+            if (solution.Refusal != null && equations.ArcEnds.Any(end => end.Angle == null))
+            {
+                yielded.Clear();
+                SolveOnce(equations, values, structureOnly: true, asked: null, alongLines: true, centres: false, yielded: yielded);
+            }
+            return yielded;
+        }
+        var held = Yielded(model).ToHashSet();
+        var yieldedWithout = Yielded(without).Select(i => kept[i]).ToHashSet();
+        return Enumerable.Range(0, model.Equations.Count)
+            .Where(i => model.Equations[i].IsWeak && held.Contains(i) && !yieldedWithout.Contains(i)).ToHashSet();
+    }
+
+    private sealed class DeterminationProbe(IReadOnlyList<int> asked)
+    {
+        public IReadOnlyList<int> Asked { get; } = asked;
+        public HashSet<int> Determined { get; } = [];
+
+        /// <summary>Whether <see cref="Determined"/> was found, which a solve that is refused earlier does not get to.</summary>
+        public bool Collected { get; set; }
+    }
+
     /// <summary>Add coordinates uniquely determined by the locked relations that take no parameter.</summary>
     internal static void AddFixedCoordinates(FamilyModel model, Dictionary<int, double> known)
     {
         var pivots = new Dictionary<int, Row>();
-        foreach (var equation in model.Equations.Where(e => !e.IsWeak && e.ParameterId == null))
+        // A slope a label gives is no relation of the family alone: its coefficients are those of a type.
+        foreach (var equation in model.Equations.Where(e => !e.IsWeak && e.ParameterId == null && e.SlopeParameterId == null))
         {
             var row = new Row { Right = equation.Constant };
             foreach (var (variable, coefficient) in equation.Terms)
@@ -55,7 +152,9 @@ internal static class FamilySolver
     /// <summary>The first of the relations <paramref name="tested"/> (indexes into the equations of the model) that the relations
     /// <paramref name="given"/> do not imply, or null when they imply every one. A relation is implied when it is a sum of
     /// multiples of the given ones whatever the values of the parameters, each of which counts as a variable of its own, and
-    /// whatever the weak relations hold. Only coefficients are compared, so the answer does not depend on the values.</summary>
+    /// whatever the weak relations hold. Only coefficients are compared, so the answer does not depend on the values. A slope
+    /// that a label gives (<see cref="FamilyEquation.SlopeParameterId"/>) has the coefficients of a type: what it implies at the
+    /// saved label it need not imply at another, so it implies nothing, and is not implied.</summary>
     internal static int? FirstNotImplied(FamilyModel model, IEnumerable<int> given, IEnumerable<int> tested)
     {
         var parameters = model.Equations.Select(e => e.ParameterId).OfType<long>().Distinct()
@@ -70,9 +169,9 @@ internal static class FamilySolver
             return row;
         }
         var pivots = new Dictionary<int, Row>();
-        foreach (int e in given) Hold(Reduce(Of(e), pivots), pivots);
+        foreach (int e in given.Where(e => model.Equations[e].SlopeParameterId == null)) Hold(Reduce(Of(e), pivots), pivots);
         foreach (int e in tested)
-            if (Reduce(Of(e), pivots).Coefficients.Count > 0) return e;
+            if (model.Equations[e].SlopeParameterId != null || Reduce(Of(e), pivots).Coefficients.Count > 0) return e;
         return null;
     }
 
@@ -95,15 +194,23 @@ internal static class FamilySolver
     }
 
     private static FamilySolution SolveOnce(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
-        IReadOnlyList<int>? asked, bool alongLines, bool centres)
+        IReadOnlyList<int>? asked, bool alongLines, bool centres, IReadOnlySet<int>? tested = null, List<int>? notImplied = null,
+        DeterminationProbe? probe = null, List<int>? yielded = null)
     {
         var targets = new double[model.Equations.Count];
+        // The tangent a slope takes in this type, where a label gives it; null where the saved coefficients stand.
+        var tangents = new double?[model.Equations.Count];
         for (int e = 0; e < model.Equations.Count; e++)
         {
             var equation = model.Equations[e];
             if (equation.ParameterId is not long parameter) targets[e] = equation.Constant;
             else if (values.TryGetValue(parameter, out double value)) targets[e] = equation.Sign * value;
             else return Refused("underdetermined", [parameter]);
+            // What the relations determine does not depend on the values: the structure is asked with the slope as saved.
+            if (equation.SlopeParameterId is not long slope || structureOnly) continue;
+            if (!values.TryGetValue(slope, out double angle)) return Refused("underdetermined", [slope]);
+            if (!GivesSlope(angle, equation.SlopeObtuse)) return Refused("inconsistent", [equation.SourceElementId]);
+            tangents[e] = Math.Abs(Math.Tan(angle));
         }
 
         var pivots = new Dictionary<int, Row>(); // reduced: each row holds its own pivot, with 1, and free variables
@@ -111,8 +218,10 @@ internal static class FamilySolver
         Row Reduced(int e)
         {
             var row = new Row { Right = targets[e] };
-            foreach (var (variable, coefficient) in model.Equations[e].Terms)
+            var terms = model.Equations[e].Terms;
+            for (int t = 0; t < terms.Count; t++)
             {
+                var (variable, coefficient) = (terms[t].Variable, Coefficient(terms[t], t, tangents[e]));
                 if (model.Variables[variable].Anchored) row.Right -= coefficient * model.Variables[variable].Stored;
                 else row.Add(variable, Fraction.Of(coefficient));
             }
@@ -128,6 +237,9 @@ internal static class FamilySolver
             row.Add(variable, new Fraction(1));
             Hold(Reduce(row, pivots), pivots);
         }
+        // Whether a label gives a side its slope: the side turns in the types, and with it every line the relations hold an end
+        // of an arc on through it, whether the end is on that side or tied to it by other relations.
+        bool turning = model.Equations.Any(equation => equation.SlopeParameterId != null);
         // The line the relations hold an end of an arc on, when they leave its two coordinates one variable t to move with:
         // u = u0 + u1·t and v = v0 + v1·t. A variable no relation places is its own t.
         (int Free, double U0, double U1, double V0, double V1)? LineOf(FamilyArcEnd end)
@@ -196,6 +308,18 @@ internal static class FamilySolver
                 (FamilyArcEnd End, (int Free, double U0, double U1, double V0, double V1) Line)? waiting = null;
                 foreach (var end in model.ArcEnds)
                 {
+                    // An end its span places is the centre plus the radius at the angle the span gives, once those are known.
+                    if (end.Span is { } span)
+                    {
+                        if (!Determined(end.CenterU) || !Determined(end.CenterV) || !Determined(end.Radius) || !Determined(span.Variable)
+                            || Determined(end.U) && Determined(end.V))
+                            continue;
+                        double at = span.Base + span.Factor * Value(span.Variable), reach = Value(end.Radius);
+                        if (!Determined(end.U)) Place(end.U, Value(end.CenterU) + reach * Math.Cos(at));
+                        if (!Determined(end.V)) Place(end.V, Value(end.CenterV) + reach * Math.Sin(at));
+                        placed = true;
+                        continue;
+                    }
                     if (throughEnds && end.Angle is double held && !Determined(end.Radius) && Determined(end.U) && Determined(end.V)
                         && model.ArcEnds.Where(other => other.Angle == null && other.Radius == end.Radius
                             && other.SourceElementId == end.SourceElementId).Select(other => (FamilyArcEnd?)other).FirstOrDefault() is { } free
@@ -264,6 +388,10 @@ internal static class FamilySolver
                 }
                 if (!placed && waiting is { } last)
                 {
+                    // Revit was shown to put the end where a line that keeps its slope meets the circle. Where a label gives a
+                    // side its slope, the line an end is held on may turn with the label (the end on that side, or a fixed offset
+                    // from a point of it), and where it then meets the circle was not shown: no end is placed on a line.
+                    if (!structureOnly && turning) return Refused("underdetermined", [last.End.SourceElementId]);
                     if (PlaceOnLine(last.End, last.Line) is { } miss) return miss;
                     placed = true;
                 }
@@ -272,8 +400,16 @@ internal static class FamilySolver
         }
 
         var all = Enumerable.Range(0, model.Equations.Count).ToList();
-        foreach (int e in all.Where(e => !model.Equations[e].IsWeak)) Hold(Reduced(e), pivots);
-        if (PlaceArcEnds(false) is { } strongMiss) return strongMiss;
+        foreach (int e in all.Where(e => !model.Equations[e].IsWeak && tested?.Contains(e) != true)) Hold(Reduced(e), pivots);
+        var strongMiss = PlaceArcEnds(false);
+        // NotImpliedByStrong: a row the others reduce to no variables is implied by them. Where the ends could not be placed,
+        // nothing is taken for implied.
+        if (tested != null)
+        {
+            notImplied!.AddRange(strongMiss != null ? tested : tested.Where(e => Reduced(e).Coefficients.Count > 0));
+            return strongMiss ?? new([], null);
+        }
+        if (strongMiss != null) return strongMiss;
         // Work-plane offsets yield to driving constraints, but precede unlocked dimensions. Peers must hold together.
         var yielding = new HashSet<int>();
         foreach (bool workPlane in new[] { true, false })
@@ -282,7 +418,16 @@ internal static class FamilySolver
             yielding.UnionWith(group.Where(e => Reduced(e).Coefficients.Count == 0));
             foreach (int e in group.Where(e => !yielding.Contains(e))) Hold(Reduced(e), pivots);
         }
+        if (yielded != null) yielded.AddRange(all.Where(yielding.Contains));
         if (PlaceArcEnds(true) is { } weakMiss) return weakMiss;
+        // Asked after the ends are placed through their circles, as a query for one variable is: that pass finds the radius and the
+        // centre of an arc from its ends, and what they place of other arcs follows.
+        if (probe != null)
+        {
+            foreach (int variable in probe.Asked)
+                if (Determined(variable)) probe.Determined.Add(variable);
+            probe.Collected = true;
+        }
         var undetermined = model.Extrusions.Where(extrusion => !UsedBy(extrusion).All(Determined))
             .Select(extrusion => (long)extrusion.ElementId)
             .Concat(model.Revolutions.Where(revolution => !UsedBy(revolution).All(Determined)).Select(revolution => (long)revolution.ElementId))
@@ -310,14 +455,20 @@ internal static class FamilySolver
                 .Sum(term => term.Value.Value * positions[term.Key]);
 
         var broken = all.Where(e => (!yielding.Contains(e) || model.Equations[e].MustHold) && !(Math.Abs(
-                model.Equations[e].Terms.Sum(term => term.Coefficient * positions[term.Variable]) - targets[e]) <= Tolerance))
+                model.Equations[e].Terms.Select((term, t) => Coefficient(term, t, tangents[e]) * positions[term.Variable]).Sum()
+                - targets[e]) <= Tolerance))
             .Select(e => (long)model.Equations[e].SourceElementId)
             // An end the relations place must be on its circle, and at its angle when the sketch holds it there.
             .Concat(model.ArcEnds.Where(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }.All(Determined)
                     && !OnCircle(end, positions))
                 .Select(end => (long)end.SourceElementId))
             // At an angle the radius is above zero: below it the end is on the other side of the centre, placed or not.
-            .Concat(model.ArcEnds.Where(end => end.Angle != null && !(positions[end.Radius] > Tolerance))
+            .Concat(model.ArcEnds.Where(end => (end.Angle != null || end.Span != null) && !(positions[end.Radius] > Tolerance))
+                .Select(end => (long)end.SourceElementId))
+            // A span must be positive; the profile checks whether its ends are too close. From half a turn on nothing shows
+            // the side of the circle Revit keeps the arc on.
+            .Concat(model.ArcEnds.Where(end => end.Span is { } span && !(positions[span.Variable] > 0
+                    && positions[span.Variable] <= Math.PI - HalfTurn))
                 .Select(end => (long)end.SourceElementId)).ToList();
         if (broken.Count > 0) return Refused("inconsistent", broken);
         // A group no element of a checked kind holds may not move: where it goes would depend on which element Revit holds.
@@ -381,7 +532,8 @@ internal static class FamilySolver
     {
         double du = positions[end.U] - positions[end.CenterU], dv = positions[end.V] - positions[end.CenterV];
         double radius = positions[end.Radius];
-        return end.Angle is double angle
+        double? held = end.Span is { } span ? span.Base + span.Factor * positions[span.Variable] : end.Angle;
+        return held is double angle
             ? Math.Abs(du - radius * Math.Cos(angle)) <= Tolerance && Math.Abs(dv - radius * Math.Sin(angle)) <= Tolerance
             : Math.Abs(Math.Sqrt(du * du + dv * dv) - radius) <= Tolerance;
     }

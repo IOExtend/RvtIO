@@ -613,6 +613,19 @@ public class FamilyLoadedProfileTests
         AssertRefused(Swept(elliptic), "unsupported-construct", "ellipse in the profile of 50");
     }
 
+    // A side of the profile that an angle holds at its slope is laid with the profile; the label of that angle would have to be a
+    // parameter the host gives, which is not read: the sweep is refused, not laid at the slope the family was saved with.
+    [Theory]
+    [InlineData(-1L, null, null)]
+    [InlineData(203L, "unsupported-construct", "angle of 37 in the profile of 50")]
+    public void ALabelOfAnAngleOfALoadedProfileIsRefused(long label, string? code, string? detail)
+    {
+        var (model, refusal) = FamilyModelBuilder.Build(Swept(Leaning(label)));
+
+        Assert.Equal((code, detail), (refusal?.Code, refusal?.Detail));
+        Assert.Equal(code == null, model != null);
+    }
+
     private static void AssertSameFaces(IReadOnlyList<GeoFace> expected, IReadOnlyList<GeoFace> actual)
     {
         Assert.Equal(expected.Count, actual.Count);
@@ -673,6 +686,44 @@ internal static class SyntheticLoadedProfile
         ],
         [(41, false), (42, false), (43, false), (44, false)],
         new() { [Inside] = 0.2, [Thickness] = 0.25 });
+
+    /// <summary>The rectangle with its right side leaning, from 0.15 at the bottom to 0.05 at the top, held at that slope by a
+    /// locked angle to the lower plane; <paramref name="label"/> labels the angle, or is -1 for none.</summary>
+    public static FamilyLoadedProfile Leaning(long label)
+    {
+        var rectangle = Rectangle();
+        var records = rectangle.Records;
+        var values = new Dictionary<long, double>(rectangle.Values);
+        if (label != -1) values[label] = Math.Atan(3);
+        return rectangle with
+        {
+            Records = records with
+            {
+                Lines = [.. records.Lines.Select(line => line.Id switch
+                {
+                    42 => line with { End = [0.05, 0.3, 0] },
+                    43 => line with { Start = [0.05, 0.3, 0] },
+                    _ => line,
+                })],
+                Constraints =
+                [
+                    new(40, "VarSketchPPConstrObj"),
+                    .. new[] { 41, 43, 44 }.Select(id => new FamilySketchConstraint(40, "VarSketchHorVerConstrObj", id)),
+                ],
+                Dimensions =
+                [
+                    .. records.Dimensions.Where(dimension => dimension.Id != 32),
+                    SyntheticFamily.Linear(32, 0, 8, [(1, 0, -1), (42, 0, 0)], [0], [Inside], [0.15]),
+                ],
+                AngularDimensions =
+                [
+                    new(37, [new(42, 0, -1), new(4, 0, -1)], label, Math.Atan(3), 12, FamilyRules.LockedSegmentFlag, false),
+                ],
+                Referrers = [.. records.Referrers, new(37, "AngularDim", "GeomSegInPlaneRef.GeomRef.m_elemId", 42)],
+            },
+            Values = values,
+        };
+    }
 
     /// <summary>Formulas that give <see cref="Thickness"/> as five fourths of <see cref="Inside"/>: 0.25 where the drawing reaches
     /// 0.2, as it was saved. What they are given is <paramref name="seen"/>, by parameter.</summary>
