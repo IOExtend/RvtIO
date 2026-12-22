@@ -734,6 +734,30 @@
     }));
   };
 
+  // The points where the arcs of no whole quarters of the profile go furthest along an axis, between their ends, as sweepProfile
+  // gives its points.
+  const sweepExtremes = (sweep, positions) => {
+    if (sweep.arcs === null) return [];
+    const along = sweep.steps[sweep.on][0];
+    const across = 3 - sweep.normal - along;
+    const sideFirst = (along + 1) % 3 === across;
+    const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
+    const origin = positions[sweep.path[sweep.on][across]];
+    return sweep.loops.flatMap((loop, l) => loop.flatMap((corner, i) => {
+      const arc = sweep.arcs[l][i];
+      if (arc === null || arc[5] !== 0) return [];
+      const [cu, cv, radius] = arc.slice(0, 3).map((variable) => positions[variable]);
+      const angleOf = (at) => Math.atan2(positions[at[(along + 2) % 3]] - cv, positions[at[(along + 1) % 3]] - cu);
+      const whole = (angle) => angle - 2 * Math.PI * Math.floor(angle / (2 * Math.PI));
+      const start = angleOf(corner);
+      const turn = whole(arc[3] * (angleOf(loop[(i + 1) % loop.length]) - start));
+      return [[1, 0], [0, 1], [-1, 0], [0, -1]]
+        .filter((_, quarter) => whole(arc[3] * (Math.PI / 2 * quarter - start)) <= turn)
+        .map(([u, v]) => [cu + u * radius, cv + v * radius])
+        .map(([u, v]) => (sideFirst ? [way * (u - origin), v] : [way * (v - origin), u]));
+    }));
+  };
+
   // The point of the profile at a corner of the path: as far to the side of each segment that meets there as the profile has
   // it, so that at a mitre it is on both.
   const sweepPoint = (sweep, positions, corner, [a, b]) => {
@@ -905,7 +929,7 @@
     // along an axis: the facets it is cut into may stop short of that. An arc is [u, v, radius, way, start, quarters, facets].
     const quartered = sweep.arcs === null ? sweep
       : { ...sweep, arcs: sweep.arcs.map((loop) => loop.map((arc) => (arc === null ? null : [...arc.slice(0, 6), arc[5]]))) };
-    const points = sweepProfile(quartered, positions, 0).flatMap((outline) => outline.points);
+    const points = [...sweepProfile(quartered, positions, 0).flatMap((outline) => outline.points), ...sweepExtremes(sweep, positions)];
 
     // An arc of the path has a radius, and no point of the profile is further from its centre than that. One that turns through
     // an angle of a type turns some, and no more than half a turn: past that the torus meets itself.

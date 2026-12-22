@@ -1395,6 +1395,26 @@ public class FamilyModelBuilderTests
         AssertRefused(records, "unrecognized-reference", "flags 137 of dimension 24");
     }
 
+    // Revit 2022 writes the flags 13 on some unlocked lengths without a label, which it shows as it does those of flags 12: such a
+    // length yields to a label.
+    [Fact]
+    public void AnUnlockedUnlabelledLengthWithTheFlags13YieldsToALabel()
+    {
+        var records = SyntheticFamily.Leaf().Add(SyntheticFamily.Linear(36, 2, 13, [(7, 0, -1), (8, 0, -1)], [0], [-1], [2]));
+
+        var (_, start, end) = Shape(records, 3, 5);
+
+        Assert.Equal((0, 5), (start, end));
+    }
+
+    [Theory]
+    [InlineData(0, Height)]
+    [InlineData(1, Height)]
+    [InlineData(1, -1)]
+    public void ALabelledOrLockedLengthWithTheFlags13Refuses(long segment, long parameter) =>
+        AssertRefused(SyntheticFamily.Leaf().Add(SyntheticFamily.Linear(36, 2, 13, [(7, 0, -1), (8, 0, -1)], [segment], [parameter], [2])),
+            "unrecognized-reference", "flags 13 of dimension 36");
+
     // Revit 2022 writes the flags 140 on some unlocked labelled lengths of one segment too: no equality either.
     [Fact]
     public void AnUnlockedLabelledLengthWithTheFlags140HoldsItsLength()
