@@ -1330,6 +1330,7 @@ public class FamilyModelBuilderTests
         records = records with
         {
             UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -5 } },
             Referrers =
             [
                 .. records.Referrers,
@@ -1380,6 +1381,7 @@ public class FamilyModelBuilderTests
         records = records with
         {
             UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -6 } },
             Lines = [.. records.Lines, new(-6, 60, true, [0, 1, 0], [1.5, 1, 0])],
             Referrers =
             [
@@ -1405,6 +1407,7 @@ public class FamilyModelBuilderTests
         records = records with
         {
             UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -5 } },
             Referrers =
             [
                 .. records.Referrers,
@@ -1429,6 +1432,7 @@ public class FamilyModelBuilderTests
         records = records with
         {
             UndrawnForms = new HashSet<int> { 80 },
+            PathPicks = new Dictionary<int, IReadOnlySet<int>> { [61] = new HashSet<int> { -5 } },
             Lines = [.. records.Lines, new(-6, 60, true, [0, 1, 0], [1.5, 1, 0])],
             Referrers =
             [

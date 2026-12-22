@@ -637,13 +637,9 @@ internal static class FamilyModelBuilder
                 foreach (var user in users)
                     if (forms.Contains(user.TargetId) || sketches.Contains(user.TargetId)) changed |= sketches.Add(user.RecordId);
             }
-            // A 3D path holds no lines: each of its members names the line it was picked from, whose sketch names no form. Only
-            // that line belongs to the path; its siblings in the sketch stay lines of a sketch of their own.
-            var members = records.Referrers.Where(r => r.Field == "Path3dMembership.GroupMembership.m_groupId" && sketches.Contains(r.TargetId))
-                .Select(r => r.RecordId).ToHashSet();
-            foreach (var pick in records.Referrers)
-                if (pick.Field == "EdgeRefCurveData.GeomRef.m_elemId" && members.Contains(pick.RecordId) && !members.Contains(pick.TargetId)
-                    && _lines.ContainsKey(pick.TargetId)) lines.Add(pick.TargetId);
+            // Only lines picked by the path's curves belong to it; their siblings still belong to a sketch of their own.
+            foreach (var (path, picked) in records.PathPicks)
+                if (sketches.Contains(path)) lines.UnionWith(picked);
             return (sketches, lines);
         }
 

@@ -345,6 +345,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>The lines of the path of a sweep that are copies of the edges of a cap of an extrusion, by the id of the line.</summary>
     public IReadOnlyDictionary<int, FamilyEdgeCopy> EdgeCopies { get; init; } = new Dictionary<int, FamilyEdgeCopy>();
+
+    /// <summary>The source lines picked by the curve tags of each 3D path, including paths of forms not read.</summary>
+    public IReadOnlyDictionary<int, IReadOnlySet<int>> PathPicks { get; init; } = new Dictionary<int, IReadOnlySet<int>>();
 }
 
 /// <summary>A line of a path that stands for an edge of a profile curve of an extrusion on one of its caps: the line of the sketch

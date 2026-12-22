@@ -15,7 +15,8 @@ namespace RvtIO.Tests.Families;
 /// cap of an extrusion, with a key of a line above Int32.MaxValue.</summary>
 public class FamilyCapEdgeReaderTests
 {
-    private const int OwnerId = 70, SweepId = 50, PathId = 59, MemberId = 57;
+    private const int OwnerId = 70, SweepId = 51, PathId = 59, MemberId = 57;
+    private const int AnchorMemberId = 58, AnchorLineId = 1;
     private const int PathSketchId = 60, ProfileSketchId = 160, ProfileLineId = 161;
     private const int ExtrusionId = 150, SketchPlaneId = 90;
     private const int Plane0 = 80, Plane1 = 81, Plane2 = 82;
@@ -102,6 +103,68 @@ public class FamilyCapEdgeReaderTests
                 && r.RecordId == SweepId && r.TargetId == int.MinValue);
             Assert.Contains(records.Referrers, r => r.Field == "SketchBase.m_userId"
                 && r.RecordId == PathId && r.TargetId == int.MinValue);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)] // membership backlink only
+    [InlineData(true, false)]  // in the member table, but not named by a curve tag
+    [InlineData(true, true)]   // named by the curve tag
+    public void OnlyALineSelectedByACurveTagOfAnUndrawnPathLosesItsAnchor(bool inTable, bool picked)
+    {
+        const int pathLine = 61, centre = 9;
+        string path = TestFiles.Scratch($"undrawn-path-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, pathLine, AnchorLineId, ProfileLineId,
+                anchorMember: true, anchorInTable: inTable, picksAnchor: picked);
+            using var root = RootStorage.OpenRead(path);
+            int[] owners = [OwnerId, SketchPlaneId, Plane0, Plane1, Plane2, ProfileSketchId, ProfileLineId, SweepId,
+                PathId, MemberId, AnchorMemberId, AnchorLineId, pathLine, PathSketchId];
+            var elements = owners.ToDictionary(id => id, _ => new Element());
+            var decoded = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null,
+                [Form(SweepId, "SweepElem") with { ShownInFine = false, HiddenBySavedType = false }])!;
+            Assert.Empty(decoded.UnsupportedContent);
+            Assert.Empty(decoded.Sweeps!);
+            Assert.Contains(SweepId, decoded.UndrawnForms!);
+            Assert.Contains(decoded.Referrers, r => r == new FamilyReferrer(AnchorMemberId, "CurveElem",
+                "Path3dMembership.GroupMembership.m_groupId", PathId));
+
+            // Use the decoded path and model lines with the same extrusion and width relations in every case.
+            var leaf = SyntheticFamily.HeldByModelLine();
+            var records = decoded with
+            {
+                Lines = [.. leaf.Lines.Where(line => line.Id != -5), .. decoded.Lines.Where(line => line.SketchId == PathSketchId)],
+                Extrusions = leaf.Extrusions,
+                Joints = leaf.Joints,
+                Planes = [.. leaf.Planes.Select(plane => plane.ElementId == AnchorLineId ? plane with { ElementId = centre } : plane)],
+                Dimensions = [.. leaf.Dimensions.Select(d => d with
+                {
+                    References = [.. d.References.Select(r => r with
+                    {
+                        ElementId = r.ElementId switch { AnchorLineId => centre, -5 => AnchorLineId, _ => r.ElementId },
+                    })],
+                })],
+                Referrers = [.. leaf.Referrers, .. decoded.Referrers.Where(r => r.RecordId is SweepId or PathId or MemberId or AnchorMemberId)],
+            };
+            var (model, refusal) = FamilyModelBuilder.Build(records);
+            Assert.Null(refusal);
+            Assert.NotNull(model);
+            FamilySolution Solve(double width) => FamilySolver.Solve(model, new Dictionary<long, double> { [100] = width, [101] = 2 });
+            Assert.Null(Solve(3).Refusal);
+            var changed = Solve(4);
+            if (picked)
+                Assert.Equal(("unverified-anchor", "1"), (changed.Refusal?.Code, changed.Refusal?.Detail));
+            else
+            {
+                Assert.Null(changed.Refusal);
+                var loop = Assert.Single(Assert.Single(model.Extrusions).Loops);
+                Assert.Equal([-2.5, 1.5, 1.5, -2.5], loop.Select(vertex => Math.Round(changed.Positions![vertex.X], 9)));
+            }
         }
         finally
         {
@@ -271,7 +334,8 @@ public class FamilyCapEdgeReaderTests
     private static class SyntheticFamilyFile
     {
         internal static void Write(string path, bool capEdge, long pathLineSource, long otherLineSource, long profileLineSource,
-            long sweepProfileSketch = ProfileSketchId, long pathUser = SweepId)
+            long sweepProfileSketch = ProfileSketchId, long pathUser = SweepId, bool anchorMember = false,
+            bool anchorInTable = false, bool picksAnchor = false)
         {
             byte[] schema = BuildSchema();
             using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
@@ -291,12 +355,17 @@ public class FamilyCapEdgeReaderTests
                 ((ulong)profileLineSource, (ushort)Ids.CurveElem, Line(profileLineSource, ProfileSketchId, ProfileCurveTag, [0, 0, 0], [1, 0, 0])),
                 ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch)),
                 ((ulong)PathId, (ushort)Ids.Path3d,
-                    Path(pathUser, capEdge ? [0, 0, 0.5] : [0, 0, 0], capEdge ? [1, 0, 0.5] : [1, 0, 0])),
+                    Path(pathUser, capEdge ? [0, 0, 0.5] : picksAnchor ? [0, 1, 0] : [0, 0, 0],
+                        capEdge ? [1, 0, 0.5] : picksAnchor ? [1.5, 1, 0] : [1, 0, 0], anchorInTable, picksAnchor)),
                 ((ulong)MemberId, (ushort)Ids.CurveElem, capEdge
                     ? Member(ExtrusionId, EdgeTag, -1)
                     : Member(pathLineSource, 0, -1)),
-                ((ulong)otherLineSource, (ushort)Ids.CurveElem, Line(otherLineSource, 62, 0, [3, 0, 0], [4, 0, 0])),
+                ((ulong)otherLineSource, (ushort)Ids.CurveElem, anchorMember
+                    ? Line(otherLineSource, PathSketchId, 0, [0, 1, 0], [1.5, 1, 0])
+                    : Line(otherLineSource, 62, 0, [3, 0, 0], [4, 0, 0])),
             };
+            if (anchorMember)
+                records.Add(((ulong)AnchorMemberId, (ushort)Ids.CurveElem, Member(otherLineSource, 0, -1)));
             if (!capEdge)
             {
                 records.Add(((ulong)PathSketchId, (ushort)Ids.Sketch, Sketch(PathSketchId, false, [], [])));
@@ -404,12 +473,16 @@ public class FamilyCapEdgeReaderTests
             b.NullPointer();
         });
 
-        private static byte[] Path(long user, double[] start, double[] end) => Body.Root(b =>
+        private static byte[] Path(long user, double[] start, double[] end, bool anchorInTable, bool picksAnchor) => Body.Root(b =>
         {
             b.NullPointer();
             b.Pointer(Ids.CellList, cells => cells.PointerArray((Ids.Path3dGroupHelper, helper =>
             {
-                helper.Pointer(Ids.ElementIdIndexPairSet, set => set.Inline(1, (s, _) => { s.Id(MemberId); s.Int(PathCurveTag); }));
+                helper.Pointer(Ids.ElementIdIndexPairSet, set => set.Inline(anchorInTable ? 2 : 1, (s, i) =>
+                {
+                    s.Id(i == 0 ? MemberId : AnchorMemberId);
+                    s.Int(PathCurveTag + i);
+                }));
             })));
             b.Id(OwnerId);
             b.Bool(false);
@@ -419,7 +492,7 @@ public class FamilyCapEdgeReaderTests
                 loop.Bool(true);
                 loop.PointerArray((Ids.GLine, g =>
                 {
-                    g.Int(PathCurveTag);
+                    g.Int(picksAnchor ? PathCurveTag + 1 : PathCurveTag);
                     g.Doubles(0, 1);
                     g.Doubles(start[0], start[1], start[2]);
                     g.Doubles(end[0] - start[0], end[1] - start[1], end[2] - start[2]);
