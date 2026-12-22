@@ -71,6 +71,9 @@ API between minor releases.
   lengths, and stair inputs likewise come only from framed project records, so where a partition cannot be framed these values
   stay empty instead of being taken from the scan, where a loaded family's record could replace the project's. A file whose
   partitions are all framed keeps its class hints as before.
+- IFC export, current profile: a straight rectangular wall whose solid is trimmed at the bottom, by a join or a cut, now
+  starts at the bottom of that solid. Before, only its height came from the solid and its base from the location line plus the
+  base offset, so it kept its height but sat too low, by exactly the base offset where the solid starts at the level.
 - IFC export, current profile: an elevator or escalator now says what it is (`ELEVATOR` or `ESCALATOR` in the
   `OperationType` of an IFC2X3 `IfcTransportElement`, the `PredefinedType` of an IFC4 one and of the type), and one
   modelled in Specialty Equipment or Generic Models is an `IfcTransportElement` instead of an
