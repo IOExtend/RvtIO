@@ -309,6 +309,12 @@ public class IfcTransportElementTests
     [InlineData("Elevator Machine Room")]
     [InlineData("Scissor Lift")]
     [InlineData("Cabinet")]
+    [InlineData("Handrail - Escalator")]
+    [InlineData("Escalator - Handrail")]
+    [InlineData("Hand Rail Escalator")]
+    [InlineData("Balustrade - Escalator")]
+    [InlineData("Motor- Elevator")]
+    [InlineData("Counterweight -Passenger Lift")]
     public void OtherFamiliesOfTheProxyCategories_StayProxies(string family)
     {
         foreach (int category in new[] { SpecialityEquipmentCategoryId, GenericModelCategoryId })
@@ -317,6 +323,28 @@ public class IfcTransportElementTests
 
             Assert.Null(Transport(ifc));
             Assert.Contains("=IFCBUILDINGELEMENTPROXY(", ifc);
+        }
+    }
+
+    [Fact]
+    public void HandrailFamiliesBesideAnEscalator_StayProxies()
+    {
+        string[] families = ["Escalator", "Handrail - Escalator", "Escalator - Handrail"];
+        foreach (int category in new[] { SpecialityEquipmentCategoryId, GenericModelCategoryId })
+        {
+            var records = families.SelectMany((family, index) =>
+            {
+                var type = TypeSymbol(200 + index, "Type A", family);
+                type.CategoryId = category;
+                return new[] { type, TransportInstance(101 + index, type.Id, "Type A", family, categoryId: category) };
+            });
+
+            foreach (string ifc in BothSchemas(Document([.. records])))
+            {
+                Assert.Equal((".ESCALATOR.", ".ESCALATOR."), Transport(ifc));
+                Assert.Single(Regex.Matches(ifc, @"=IFCTRANSPORTELEMENT\([^\r\n]*,'101',"));
+                Assert.Equal(2, Regex.Matches(ifc, @"=IFCBUILDINGELEMENTPROXY\(").Count);
+            }
         }
     }
 

@@ -19,10 +19,11 @@ public partial class IfcExporter
     private static readonly string[] TransportElementTypes = ["ELEVATOR", "ESCALATOR", "MOVINGWALKWAY", "NOTDEFINED"];
 
     /// <summary>A family of Specialty Equipment or Generic Models that is an elevator or escalator itself: the noun ends the name,
-    /// and only a drive or use variant may follow a hyphen. "Elevator Door-Center", "Elevator Pit Ladder" and
-    /// "Elevator-Call Button" are parts of one and do not match; "lift" alone is left out (scissor lift, car lift).</summary>
+    /// only a drive or use variant may follow a hyphen and no spaced hyphen may precede it. "Elevator Door-Center", "Elevator Pit
+    /// Ladder", "Elevator-Call Button" and "Balustrade - Escalator" are parts of one and do not match; "lift" alone is left out
+    /// (scissor lift, car lift).</summary>
     private static readonly Regex TransportFamilyName = new(
-        @"(?:^|[\s_])(?:elevator|escalator|passenger[\s_]+lift)(?:[\s_]*\d+)?"
+        @"^(?:(?![\s_]-|-[\s_]).)*?(?<![^\s_])(?:elevator|escalator|passenger[\s_]+lift)(?:[\s_]*\d+)?"
         + @"(?:\s*-\s*(?:hydraulic|traction|electric|mrl|machine[\s-]room[\s-]less|passenger|service|freight|goods|glass|panoramic|straight|\d+))*\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -32,7 +33,7 @@ public partial class IfcExporter
 
     /// <summary>An accessory is a part whatever its position: "Call Button - Elevator" is not an elevator.</summary>
     private static readonly Regex TransportAccessoryName = new(
-        @"(?<![a-z])(?:call[\s_-]*button|buttons?|control[\s_-]*panels?|hall[\s_-]*lanterns?|indicators?|displays?|ladders?)(?![a-z])",
+        @"(?<![a-z])(?:call[\s_-]*button|buttons?|control[\s_-]*panels?|hall[\s_-]*lanterns?|hand[\s_-]*rails?|indicators?|displays?|ladders?)(?![a-z])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>Whether the current profile writes the element as IfcTransportElement: every element of Vertical Circulation, and
