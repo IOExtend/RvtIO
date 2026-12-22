@@ -427,6 +427,51 @@ public class IfcTransportElementTests
         Assert.Equal((".ESCALATOR.", ".ESCALATOR."), Transport(Export(info)));
     }
 
+    [Theory]
+    [InlineData("Elevator", "IfcBuildingElementProxy", false)]
+    [InlineData("Cabinet", "IfcTransportElement.ESCALATOR", true)]
+    public void FamilyInstanceWithoutTypeParameter_UsesTheTypeMapping(string family, string typeMapping, bool transport)
+    {
+        var info = OfFamily(family, GenericModelCategoryId, (instance, type) =>
+        {
+            instance.Parameters = [.. instance.Parameters!.Where(parameter => parameter.Id != -1002050)];
+            instance.NativeMasterSymbolId = 200;
+            type.Parameters = [.. type.Parameters ?? [], TextParameter(500, "IfcExportAs[Type]", typeMapping)];
+        });
+
+        foreach (string ifc in BothSchemas(info))
+        {
+            if (transport)
+                Assert.Equal((".ESCALATOR.", ".ESCALATOR."), Transport(ifc));
+            else
+            {
+                Assert.Null(Transport(ifc));
+                Assert.Contains("=IFCBUILDINGELEMENTPROXY(", ifc);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]  // resolved family type only
+    [InlineData(false, true)]  // native master symbol only
+    [InlineData(true, true)]   // both
+    public void FamilyInstanceWithoutTypeParameter_FallsBackToMasterSymbolOrResolvedType(bool useTypeId, bool useMasterSymbol)
+    {
+        var info = OfFamily("Elevator", GenericModelCategoryId, (instance, type) =>
+        {
+            instance.Parameters = [.. instance.Parameters!.Where(parameter => parameter.Id != -1002050)];
+            if (!useTypeId) instance.TypeId = -1;
+            instance.NativeMasterSymbolId = useMasterSymbol ? 200 : null;
+            type.Parameters = [.. type.Parameters ?? [], TextParameter(500, "IfcExportAs[Type]", "IfcBuildingElementProxy")];
+        });
+
+        foreach (string ifc in BothSchemas(info))
+        {
+            Assert.Null(Transport(ifc));
+            Assert.Contains("=IFCBUILDINGELEMENTPROXY(", ifc);
+        }
+    }
+
     [Fact]
     public void InstancesOfOneTypeThatDiffer_LeaveTheTypeNotDefined()
     {

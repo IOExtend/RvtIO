@@ -67814,6 +67814,10 @@ public partial class IfcExporter
                 continue;
 
             int typeElemId = ResolveTypeObjectElementId(instElem, elemById, currentProfile);
+            if (currentProfile && product.ifcType == "IFCTRANSPORTELEMENT"
+                && (typeElemId <= 0 || typeElemId == instElem.Id || !elemById.ContainsKey(typeElemId))
+                && TransportElementTypeElement(instElem, elemById) is { } transportType)
+                typeElemId = transportType.Id;
             if (typeElemId <= 0 || !elemById.TryGetValue(typeElemId, out var canonicalType))
                 continue;
 

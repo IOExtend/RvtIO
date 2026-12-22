@@ -76,8 +76,30 @@ public partial class IfcExporter
     private static string TransportOperationArgument(string transportType) =>
         transportType == "NOTDEFINED" ? "$" : $".{transportType}.";
 
-    private static Element? TransportElementTypeElement(Element element, IReadOnlyDictionary<int, Element> elementsById) =>
-        elementsById.GetValueOrDefault(ResolveTypeObjectElementId(element, elementsById, currentProfile: true));
+    private static Element? TransportElementTypeElement(Element element, IReadOnlyDictionary<int, Element> elementsById)
+    {
+        int typeObjectId = ResolveTypeObjectElementId(element, elementsById, currentProfile: true);
+        if (typeObjectId > 0 && typeObjectId != element.Id && elementsById.TryGetValue(typeObjectId, out Element? typeObject))
+            return typeObject;
+        // Some records link their type only through the master symbol or the resolved TypeId.
+        if (element.NativeMasterSymbolId is int masterSymbolId
+            && TryGetTransportTypeElement(element, masterSymbolId, elementsById, out typeObject))
+            return typeObject;
+        return TryGetTransportTypeElement(element, element.TypeId, elementsById, out typeObject) ? typeObject : null;
+    }
+
+    private static bool TryGetTransportTypeElement(Element element, int typeId, IReadOnlyDictionary<int, Element> elementsById,
+        out Element? type)
+    {
+        type = null;
+        if (typeId <= 0 || typeId == element.Id || !elementsById.TryGetValue(typeId, out Element? candidate)
+            || candidate.Id != typeId || candidate.CategoryId != element.CategoryId) return false;
+        // A type has no type of its own, or is a validated symbol.
+        if (candidate.TypeId > 0 && candidate.TypeId != candidate.Id
+            && candidate.NativeIsSymbol != true && candidate.ValidatedIfcTypeObjectName == null) return false;
+        type = candidate;
+        return true;
+    }
 
     private static string? TransportElementFamilyName(Element element, Element? type)
     {
