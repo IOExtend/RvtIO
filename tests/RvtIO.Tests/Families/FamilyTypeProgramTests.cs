@@ -2478,6 +2478,34 @@ public class FamilyTypeProgramTests
     }
 
     [SkippableTheory]
+    [InlineData(1e9, 10, -3e-7, 2, false, 1e10)]
+    [InlineData(1e9, 10, 0, 2, true, 9.6e9)]
+    [InlineData(1e3, 10, -3e-7, 2, false, 1e4)]
+    [InlineData(1e9, 1e-5, 3e-7, 9.7e-6, true, 8120)]
+    public void Script_PreservesPerpendicularTrimSeparation(double width, double height, double bottom,
+        double top, bool expectedOk, double expectedArea)
+    {
+        var answer = RunFaceScript(FormattableString.Invariant($$"""
+            const width = {{width}}, height = {{height}}, bottom = {{bottom}}, top = {{top}};
+            const outer = [[0,0,0],[width,0,0],[width,height,0],[0,height,0]];
+            const left = .4 * width, right = .6 * width;
+            const hole = [[left,bottom,0],[left,top,0],[right,top,0],[right,bottom,0]];
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner: [hole], normal: [0,0,1]}, target);
+            let area = 0, outside = false;
+            for (let i = 0; i < target.indices.length; i += 3) {
+              const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+              area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 2;
+              outside ||= [a,b,c].some(p => p[1] < 0 || p[1] > height);
+            }
+            console.log(JSON.stringify({ok, area, outside}));
+            """));
+        Assert.True(answer["ok"]!.GetValue<bool>() == expectedOk, $"{answer}");
+        Assert.InRange(answer["area"]!.GetValue<double>(), expectedArea - 1e-4, expectedArea + 1e-4);
+        Assert.False(answer["outside"]!.GetValue<bool>());
+    }
+
+    [SkippableTheory]
     [InlineData(true, false, false, 64)]
     [InlineData(true, true, false, 64)]
     [InlineData(false, false, false, 68)]

@@ -748,19 +748,23 @@ internal static class GeTess
         return result;
     }
 
+    private const double ContactRoundoff = 4 * 2.220446049250313e-16; // machine epsilon, not double.Epsilon
+
     private static bool OnFaceSegment((double X, double Y) a, (double X, double Y) b, (double X, double Y) p, out double t)
     {
         double dx = b.X - a.X, dy = b.Y - a.Y, length2 = dx * dx + dy * dy;
         t = length2 == 0 ? 0 : ((p.X - a.X) * dx + (p.Y - a.Y) * dy) / length2;
-        double s = Math.Clamp(t, 0, 1);
-        // Use the nearer endpoint to avoid subtracting a long edge from itself. Bound projection
-        // roundoff locally at the contact rather than by the extent of the whole face.
-        double rx = s <= .5 ? (p.X - a.X) - s * dx : (p.X - b.X) + (1 - s) * dx;
-        double ry = s <= .5 ? (p.Y - a.Y) - s * dy : (p.Y - b.Y) + (1 - s) * dy;
-        static double Magnitude((double X, double Y) v) => Math.Max(Math.Abs(v.X), Math.Abs(v.Y));
-        const double roundoff = 4 * 2.220446049250313e-16; // machine epsilon, not double.Epsilon
-        double tolerance = Math.Max(-RendererTolerance, roundoff * (Magnitude(p) + (1 - s) * Magnitude(a) + s * Magnitude(b)));
-        return Hypot(rx, ry) <= tolerance;
+        var near = t <= .5 ? a : b;
+        double px = p.X - near.X, py = p.Y - near.Y;
+        if (length2 == 0 || t < 0 || t > 1) return Hypot(px, py) <= -RendererTolerance;
+
+        // Bound roundoff in the perpendicular determinant. Along-edge magnitude must not enlarge
+        // the contact band of a horizontal or vertical edge.
+        double errorX = Math.Abs(p.X) + (1 - t) * Math.Abs(a.X) + t * Math.Abs(b.X);
+        double errorY = Math.Abs(p.Y) + (1 - t) * Math.Abs(a.Y) + t * Math.Abs(b.Y);
+        double tolerance = Math.Max(-RendererTolerance * Math.Sqrt(length2),
+            ContactRoundoff * (Math.Abs(dx) * errorY + Math.Abs(dy) * errorX));
+        return Math.Abs(dx * py - dy * px) <= tolerance;
     }
 
     private static bool RingInsideOutline((double X, double Y)[] pts, int[] ring, (double X, double Y)[] outline, out bool touches)

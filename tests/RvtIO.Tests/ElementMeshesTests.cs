@@ -419,6 +419,28 @@ public class ElementMeshesTests
         AssertWindingFollowsNormals(meshes);
     }
 
+    [Theory]
+    [InlineData(1e9, 10, -3e-7, 2, 1, 1e10)]
+    [InlineData(1e9, 10, 0, 2, 0, 9.6e9)]
+    [InlineData(1e3, 10, -3e-7, 2, 1, 1e4)]
+    [InlineData(1e9, 1e-5, 3e-7, 9.7e-6, 0, 8120)]
+    public void WideFace_PreservesPerpendicularTrimSeparation(double width, double height, double bottom,
+        double top, int expectedFailures, double expectedArea)
+    {
+        var face = Face([[0, 0, 0], [width, 0, 0], [width, height, 0], [0, height, 0]], [0, 0, 1]);
+        double left = .4 * width, right = .6 * width;
+        face.InnerVertices = [[[left, bottom, 0], [left, top, 0], [right, top, 0], [right, bottom, 0]]];
+
+        var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+        Assert.Equal(expectedFailures, failed);
+        Assert.InRange(Area(meshes), expectedArea - 1e-4, expectedArea + 1e-4);
+        Assert.All(meshes.SelectMany(Triangles), t =>
+        {
+            foreach (var p in new[] { t.A, t.B, t.C }) Assert.InRange(p[1], 0, height);
+        });
+    }
+
     [Fact]
     public void RingAgainstItsNormal_IsWoundAroundTheNormal()
     {

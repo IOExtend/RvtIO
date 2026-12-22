@@ -2039,16 +2039,20 @@
     return inside;
   };
 
+  const CONTACT_ROUNDOFF = 4 * Number.EPSILON;
   const faceSegmentContact = (a, b, p) => {
     const dx = b[0] - a[0], dy = b[1] - a[1], length2 = dx * dx + dy * dy;
     const t = length2 === 0 ? 0 : ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2;
-    const s = Math.min(1, Math.max(0, t));
-    // Bound projection roundoff locally and form the residual from the nearer endpoint.
-    const rx = s <= .5 ? (p[0] - a[0]) - s * dx : (p[0] - b[0]) + (1 - s) * dx;
-    const ry = s <= .5 ? (p[1] - a[1]) - s * dy : (p[1] - b[1]) + (1 - s) * dy;
-    const magnitude = (v) => Math.max(Math.abs(v[0]), Math.abs(v[1]));
-    const tolerance = Math.max(-MESHER_TOLERANCE, 4 * Number.EPSILON * (magnitude(p) + (1 - s) * magnitude(a) + s * magnitude(b)));
-    return hypot(rx, ry) <= tolerance ? t : NaN;
+    const near = t <= .5 ? a : b;
+    const px = p[0] - near[0], py = p[1] - near[1];
+    if (length2 === 0 || t < 0 || t > 1) return hypot(px, py) <= -MESHER_TOLERANCE ? t : NaN;
+
+    // Bound roundoff in the perpendicular determinant, not by the size of the along-edge coordinates.
+    const errorX = Math.abs(p[0]) + (1 - t) * Math.abs(a[0]) + t * Math.abs(b[0]);
+    const errorY = Math.abs(p[1]) + (1 - t) * Math.abs(a[1]) + t * Math.abs(b[1]);
+    const tolerance = Math.max(-MESHER_TOLERANCE * Math.sqrt(length2),
+      CONTACT_ROUNDOFF * (Math.abs(dx) * errorY + Math.abs(dy) * errorX));
+    return Math.abs(dx * py - dy * px) <= tolerance ? t : NaN;
   };
 
   // -1: exterior, 0: interior, 1: touches the boundary.
