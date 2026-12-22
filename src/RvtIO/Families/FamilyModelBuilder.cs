@@ -2694,6 +2694,7 @@ internal static class FamilyModelBuilder
             var model = new FamilyModel([.. Enumerable.Range(0, _nodes.Count).Select(node => new FamilyVariable(_nodes[node].Stored, _nodes[Root(node)].Anchored))],
                 [.. _equations.Select(e => new FamilyEquation([.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
                     e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse))], []);
+            var stays = _stays.SelectMany(stay => stay.Nodes).Select(Root).ToHashSet();
             foreach (var sweep in _sweeps.Values)
                 foreach (int index in _shapes[sweep.Id].Tangent)
                 {
@@ -2701,8 +2702,8 @@ internal static class FamilyModelBuilder
                     int normal = _shapes[sweep.Id].Normal, before = sweep.Path[index - 1].LineId, after = sweep.Path[index + 1].LineId;
                     int along = Direction(_lines[before]) ?? Direction(_lines[after])!.Value;
                     int touches = Direction(_lines[before]) == null == sweep.Path[index].Reversed ? 1 : 0;
-                    foreach (int node in new[] { Centre(arc, along), Slot(arc, touches, along), Slot(arc, touches, 3 - normal - along) })
-                        if (!Undetermined(model, [Root(node)])) throw Unsupported($"place of curve {arc.Id}");
+                    foreach (int node in new[] { Centre(arc, along), Slot(arc, touches, along), Slot(arc, 1 - touches, along), Slot(arc, touches, 3 - normal - along) })
+                        if (!Undetermined(model, [Root(node)]) || stays.Contains(Root(node))) throw Unsupported($"place of curve {arc.Id}");
                 }
         }
         // Each end of an arc is the centre plus the radius along the direction the end has from it.

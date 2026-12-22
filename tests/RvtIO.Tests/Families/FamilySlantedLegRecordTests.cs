@@ -218,14 +218,16 @@ public class FamilySlantedLegRecordTests
         double at = (tag == 1 ? arc.Arc!.Center : end == 0 ? arc.Start : arc.End)[axis];
         double[] normal = axis == 0 ? [1, 0, 0] : [0, 0, 1];
         foreach (bool pinned in new[] { true, false })
-            AssertRefused(records with
-            {
-                Planes = [.. records.Planes, new(13, "RefPlane", 12, [axis == 0 ? at : 0, 0, axis == 2 ? at : 0], normal, Pinned: true),
-                    new(14, "RefPlane", 12, [axis == 0 ? at : 0, 0, axis == 2 ? at : 0], normal)],
-                Dimensions = [.. records.Dimensions, SyntheticFamily.Alignment(57, axis, (pinned ? 13 : 14, 0, -1), (Arc, tag, end)),
-                    .. pinned ? Array.Empty<FamilyDimensionRecord>() : [SyntheticFamily.Linear(58, axis, 12, [(13, 0, -1), (14, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [0])]],
-                Referrers = [.. records.Referrers, new(57, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", Arc)],
-            }, "unsupported-construct", $"place of curve {Arc}");
+            foreach (long segmentFlag in new[] { FamilyRules.LockedSegmentFlag, FamilyRules.UnlockedSegmentFlag })
+                AssertRefused(records with
+                {
+                    Planes = [.. records.Planes, new(13, "RefPlane", 12, [axis == 0 ? at : 0, 0, axis == 2 ? at : 0], normal, Pinned: true),
+                        new(14, "RefPlane", 12, [axis == 0 ? at : 0, 0, axis == 2 ? at : 0], normal)],
+                    Dimensions = [.. records.Dimensions,
+                        SyntheticFamily.Alignment(57, axis, (pinned ? 13 : 14, 0, -1), (Arc, tag, end)) with { SegmentFlags = [segmentFlag] },
+                        .. pinned ? Array.Empty<FamilyDimensionRecord>() : [SyntheticFamily.Linear(58, axis, 12, [(13, 0, -1), (14, 0, -1)], [FamilyRules.LockedSegmentFlag], [-1], [0])]],
+                    Referrers = [.. records.Referrers, new(57, "Alignment", "GeomSegInPlaneRef.GeomRef.m_elemId", Arc)],
+                }, "unsupported-construct", $"place of curve {Arc}");
     }
 
     // Without an arc a leg along no axis meets the one before at a mitre, which nothing proves.
