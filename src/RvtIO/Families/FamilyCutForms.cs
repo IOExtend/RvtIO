@@ -4,9 +4,29 @@ using RvtIO.Model;
 
 namespace RvtIO.Families;
 
-/// <summary>The faces of one void of a cutter, placed in the frame of the host: its faces looking out of it, and for each whether
-/// it is flat (a cap, or a side along a straight edge of the profile) and not a facet of a curved side.</summary>
-internal sealed record CutterVoid(IReadOnlyList<GeoFace> Faces, IReadOnlyList<bool> Flat);
+/// <summary>A curved side of a form in the frame of the host, expressed in the frame of the form: a point of it lies on the
+/// curve of the side, and within the extent of the form along its axis.</summary>
+internal abstract record CurvedSide(double[][] Basis, double[] Origin)
+{
+    protected double[] Local(double[] point)
+    {
+        var local = new double[3];
+        for (int c = 0; c < 3; c++)
+        {
+            double sum = 0;
+            for (int axis = 0; axis < 3; axis++) sum += (point[axis] - Origin[axis]) * Basis[c][axis];
+            local[c] = sum;
+        }
+        return local;
+    }
+
+    public abstract bool Holds(double[] point, double tolerance);
+}
+
+/// <summary>The faces of one void of a cutter, placed in the frame of the host: its faces looking out of it, for each whether
+/// it is flat (a cap, or a side along a straight edge of the profile) and not a facet of a curved side, and the curves of the
+/// curved sides of the form that it comes from.</summary>
+internal sealed record CutterVoid(IReadOnlyList<GeoFace> Faces, IReadOnlyList<bool> Flat, IReadOnlyList<CurvedSide> Curved);
 
 /// <summary>A form of the family that the file stores cut by instances of loaded families (<see cref="FamilyModel.CutForms"/>):
 /// it is computed whole, and cut by the voids of those instances placed for the type. The cut of the saved type must be the one
@@ -152,7 +172,7 @@ internal static class FamilyCutForms
             return 0;
         }, facetsPerTurn, allOut: true);
         return new([.. faces.Select(face => FamilyNested.Place(placement.Basis, solution.Origin, face.Normal, face.OuterVertices!, face.InnerVertices))],
-            [.. keys.Select(key => IsFlat(form, key))]);
+            [.. keys.Select(key => IsFlat(form, key))], CurvedSides(form, solution.Positions, placement.Basis, solution.Origin));
     }
 
     // A cap, or a side along a straight edge of the profile, at both ends of a blend.
@@ -160,6 +180,107 @@ internal static class FamilyCutForms
         key.Kind != FamilyFaceKind.Side
         || form.Arcs?.ElementAtOrDefault(key.Loop)?.ElementAtOrDefault(key.Segment) == null
             && form.Blend?.Arcs?.ElementAtOrDefault(key.Segment) == null;
+
+    // The curves of the sides of the form that are not flat: the arcs of its profile, with the straight segments of a blend
+    // that meet them. A plain extrusion has the same profile at both ends; a blend joins the one at its start to the one at
+    // its end, so each curve holds at its own end only.
+    private static List<CurvedSide> CurvedSides(FamilyExtrusion form, IReadOnlyList<double> positions, double[][] basis,
+        double[] origin)
+    {
+        var sides = new List<CurvedSide>();
+        double start = positions[form.Start], end = positions[form.End];
+        int u = (form.Axis + 1) % 3, v = (form.Axis + 2) % 3;
+        static int Component(FamilyVertex vertex, int axis) => axis == 0 ? vertex.X : axis == 1 ? vertex.Y : vertex.Z;
+        void AddArc(IReadOnlyList<FamilyVertex> loop, FamilyArcSegment arc, int segment, double from, double to)
+        {
+            double centreU = positions[arc.CenterU], centreV = positions[arc.CenterV];
+            double radiusU = positions[arc.Radius], radiusV = arc.RadiusV is int across ? positions[across] : radiusU;
+            double startAngle, span;
+            if (arc.Quarters == 0)
+            {
+                double fromU = positions[Component(loop[segment], u)], fromV = positions[Component(loop[segment], v)];
+                var next = loop[(segment + 1) % loop.Count];
+                double toU = positions[Component(next, u)], toV = positions[Component(next, v)];
+                startAngle = Math.Atan2((fromV - centreV) / radiusV, (fromU - centreU) / radiusU);
+                double endAngle = Math.Atan2((toV - centreV) / radiusV, (toU - centreU) / radiusU);
+                span = arc.Way * (endAngle - startAngle);
+                span -= 2 * Math.PI * Math.Floor(span / (2 * Math.PI));
+            }
+            else
+            {
+                startAngle = Math.PI / 2 * arc.StartQuarter;
+                span = Math.PI / 2 * arc.Quarters;
+            }
+            sides.Add(new ArcSide(basis, origin, form.Axis, from, to, centreU, centreV, radiusU, radiusV, startAngle, span, arc.Way));
+        }
+        void AddLine(IReadOnlyList<FamilyVertex> loop, int segment, double depth)
+        {
+            double[] Corner(int index)
+            {
+                var corner = new double[3];
+                corner[form.Axis] = depth;
+                corner[u] = positions[Component(loop[index], u)];
+                corner[v] = positions[Component(loop[index], v)];
+                return corner;
+            }
+            sides.Add(new LineSide(basis, origin, Corner(segment), Corner((segment + 1) % loop.Count)));
+        }
+        var loopAtStart = form.Loops[0];
+        var arcsAtStart = form.Arcs?.ElementAtOrDefault(0);
+        if (form.Blend == null)
+        {
+            for (int segment = 0; segment < loopAtStart.Count; segment++)
+                if (arcsAtStart?.ElementAtOrDefault(segment) is { } arc) AddArc(loopAtStart, arc, segment, start, end);
+            return sides;
+        }
+        for (int segment = 0; segment < loopAtStart.Count; segment++)
+        {
+            var first = arcsAtStart?.ElementAtOrDefault(segment);
+            var second = form.Blend.Arcs?.ElementAtOrDefault(segment);
+            if (first == null && second == null) continue;
+            if (first is { } startArc) AddArc(loopAtStart, startArc, segment, start, start);
+            else AddLine(loopAtStart, segment, start);
+            if (second is { } endArc) AddArc(form.Blend.Loop, endArc, segment, end, end);
+            else AddLine(form.Blend.Loop, segment, end);
+        }
+        return sides;
+    }
+
+    private sealed record ArcSide(double[][] Basis, double[] Origin, int Axis, double From, double To, double CentreU,
+        double CentreV, double RadiusU, double RadiusV, double StartAngle, double Span, int Way) : CurvedSide(Basis, Origin)
+    {
+        public override bool Holds(double[] point, double tolerance)
+        {
+            var local = Local(point);
+            double along = local[Axis];
+            if (along < Math.Min(From, To) - tolerance || along > Math.Max(From, To) + tolerance) return false;
+            double u = local[(Axis + 1) % 3], v = local[(Axis + 2) % 3];
+            double du = (u - CentreU) / RadiusU, dv = (v - CentreV) / RadiusV;
+            if (!(double.IsFinite(du) && double.IsFinite(dv))) return false;
+            double angle = Math.Atan2(dv, du);
+            double x = CentreU + RadiusU * Math.Cos(angle), y = CentreV + RadiusV * Math.Sin(angle);
+            double dx = u - x, dy = v - y;
+            if (dx * dx + dy * dy > tolerance * tolerance) return false;
+            double delta = Way * (angle - StartAngle);
+            delta -= 2 * Math.PI * Math.Floor(delta / (2 * Math.PI));
+            double angular = tolerance / Math.Max(Math.Max(RadiusU, RadiusV), tolerance);
+            return delta <= Span + angular || delta >= 2 * Math.PI - angular;
+        }
+    }
+
+    private sealed record LineSide(double[][] Basis, double[] Origin, double[] From, double[] To) : CurvedSide(Basis, Origin)
+    {
+        public override bool Holds(double[] point, double tolerance)
+        {
+            var local = Local(point);
+            double[] side = [To[0] - From[0], To[1] - From[1], To[2] - From[2]];
+            double length = Dot(side, side);
+            double along = length > 0 ? Math.Clamp(Dot([local[0] - From[0], local[1] - From[1], local[2] - From[2]], side) / length, 0, 1) : 0;
+            double[] off = [local[0] - From[0] - along * side[0], local[1] - From[1] - along * side[1],
+                local[2] - From[2] - along * side[2]];
+            return Dot(off, off) <= tolerance * tolerance;
+        }
+    }
 
     /// <summary>Why the cut the voids of the saved type make of each cut form is not the stored one; null when it is. The saved
     /// type must show the cutters as the file stores the form; one that a parameter hides is no cutter that can be told from one
@@ -192,7 +313,9 @@ internal static class FamilyCutForms
             if (FamilyCombine.Join([own], [.. voids.Select(cut => cut.Faces)], _ => 0) is not { } cut
                 || !FamilySavedState.SameCut(cut, held)
                 || !SamePlanes(cut, held, own.Zip(keys, (face, key) => (face, IsFlat(plate, key)))
-                    .Concat(voids.SelectMany(placed => placed.Faces.Zip(placed.Flat)))))
+                    .Concat(voids.SelectMany(placed => placed.Faces.Zip(placed.Flat))))
+                || !SameCurved(held, CurvedSides(plate, positions, IdentityBasis, ZeroOrigin)
+                    .Concat(voids.SelectMany(placed => placed.Curved))))
                 return mismatch;
             // A void that cuts nothing leaves no face in the stored cut to be told by: nothing proves it is the size it is.
             for (int blind = 0; blind < voids.Count; blind++)
@@ -201,6 +324,17 @@ internal static class FamilyCutForms
                     return mismatch;
         }
         return null;
+    }
+
+    // Whether every corner of every curved face the file stores lies on a curved side of a form that was cut: a round hole
+    // whose radius a type changes no longer lies on the arc of the void that cuts it.
+    private static bool SameCurved(IReadOnlyList<GeoFace> stored, IEnumerable<CurvedSide> sides)
+    {
+        var curves = sides.ToList();
+        foreach (var face in stored.Where(face => face.CurvedSurface || face.Surface != null))
+            if (face.OuterVertices is not { } corners || corners.Exists(corner => !curves.Exists(side => side.Holds(corner, Tolerance))))
+                return false;
+        return true;
     }
 
     /// <summary>Whether the faces <paramref name="built"/> of a cut lie in the planes of the flat faces the file stores
@@ -267,4 +401,7 @@ internal static class FamilyCutForms
     }
 
     private static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+    private static readonly double[][] IdentityBasis = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    private static readonly double[] ZeroOrigin = [0, 0, 0];
 }

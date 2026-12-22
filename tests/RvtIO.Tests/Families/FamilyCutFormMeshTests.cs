@@ -43,6 +43,9 @@ internal sealed record CutterOptions
 
     /// <summary>The faces the file stores for the void of the loaded family; the box the void is when null.</summary>
     public Func<List<GeoFace>, List<GeoFace>>? VoidFaces { get; init; }
+
+    /// <summary>The void is a round one, through the plate, and the stored cut is a round hole of the width <see cref="Size"/>.</summary>
+    public bool Round { get; init; }
 }
 
 /// <summary>A plate (3 wide, 1 deep and 2 high, centred on the origin) cut by the voids of instances of a loaded family: it holds
@@ -99,11 +102,42 @@ internal static class CutterWorld
         return FamilyCombine.Join(plate, slots, _ => 0) ?? throw new InvalidOperationException("the plate cannot be cut");
     }
 
+    /// <summary>The plate cut by a round hole of the width <paramref name="size"/> at each of <paramref name="xs"/>, its walls
+    /// stored curved.</summary>
+    private static List<GeoFace> RoundCut(double size, IEnumerable<double> xs, double y = 0.25, double z = 0.5)
+    {
+        var holes = xs.Select(x => (IReadOnlyList<GeoFace>)Cylinder(x, y, size / 2, z, z + 2)).ToList();
+        IReadOnlyList<IReadOnlyList<GeoFace>> plate = [Box(-1.5, -0.5, 0, 1.5, 0.5, 2)];
+        var cut = FamilyCombine.Join(plate, holes, _ => 0) ?? throw new InvalidOperationException("the plate cannot be cut");
+        foreach (var face in cut)
+        {
+            var corners = face.OuterVertices!;
+            bool OnPlate = corners.TrueForAll(point => Math.Abs(Math.Abs(point[0]) - 1.5) <= 1e-9)
+                || corners.TrueForAll(point => Math.Abs(Math.Abs(point[1]) - 0.5) <= 1e-9)
+                || corners.TrueForAll(point => Math.Abs(point[2]) <= 1e-9)
+                || corners.TrueForAll(point => Math.Abs(point[2] - 2) <= 1e-9);
+            if (!OnPlate) face.CurvedSurface = true;
+        }
+        return cut;
+    }
+
+    /// <summary>The faces of a cylinder along Z, of the radius and from the level to the other, as 18 facets.</summary>
+    private static List<GeoFace> Cylinder(double x, double y, double radius, double start, double end)
+    {
+        double[] positions = [x + radius, y, x - radius, x, y, radius, start, end];
+        var extrusion = new FamilyExtrusion(1, [[new(0, 1, -1), new(2, 1, -1)]], 2, 6, 7,
+            new Dictionary<FamilyFaceKey, int>(), null, null,
+            [[new FamilyArcSegment(3, 4, 5, 1, 0, 2, 9), new FamilyArcSegment(3, 4, 5, 1, 2, 2, 9)]]);
+        return FamilyExtrusionBuilder.Faces(extrusion, positions, _ => 0);
+    }
+
     /// <summary>The loaded family: the form that stands for the face, and a void, both aligned to the planes of the family, so
-    /// that the width its parameter gives them is the width of both.</summary>
-    internal static FamilyRecords Loaded()
+    /// that the width its parameter gives them is the width of both. With <paramref name="round"/>, the void is a round one
+    /// about the centre planes.</summary>
+    internal static FamilyRecords Loaded(bool round = false)
     {
         var with = FamilyUnseenFormTests.With();
+        if (round) with = RoundVoid(with);
         int Map(int id) => id == SyntheticFamily.Extrusion ? StandIn : id == 80 ? Void : id;
         return with with
         {
@@ -117,6 +151,60 @@ internal static class CutterWorld
             UndrawnForms = new HashSet<int> { StandIn, Void },
             // The centre planes are pinned, as a template pins them: they hold the forms that nothing else holds.
             Planes = [.. with.Planes.Select(plane => plane.ElementId is 1 or 4 ? plane with { Pinned = true } : plane)],
+        };
+    }
+
+    // The void 80 of the records as a round one of the diameter Width, stored in 18 facets, its centre on the centre planes.
+    private static FamilyRecords RoundVoid(FamilyRecords with)
+    {
+        const int sketch = 90;
+        const double radius = 1.5; // Width 3 over two
+        FamilySketchLine[] arcs =
+        [
+            SyntheticArcs.Arc(91, sketch, [0, 0, 0], radius, 0, Math.PI),
+            SyntheticArcs.Arc(92, sketch, [0, 0, 0], radius, Math.PI, 2 * Math.PI),
+        ];
+        var box = with.Extrusions.Single(extrusion => extrusion.Id == 80);
+        var round = box with
+        {
+            Loops = [[0, 1]],
+            ProfileCurves = new Dictionary<int, FamilyProfileCurve> { [0] = new(91, false), [1] = new(92, false) },
+            FaceHistory = new Dictionary<int, int[]> { [1] = [1], [0] = [2], [2] = [3, 0], [3] = [3, 1] },
+            FaceFacets = new Dictionary<int, int> { [2] = 9, [3] = 9 },
+        };
+        var alignments = new[]
+        {
+            SyntheticFamily.Alignment(71, 0, (1, 0, -1), (91, 1, -1)),
+            SyntheticFamily.Alignment(72, 1, (4, 0, -1), (91, 1, -1)),
+        };
+        var radial = new FamilyRadialDimension(95, new(91, 0, -1), Width, 2 * radius, 12, 0, false, 9);
+        return with with
+        {
+            Lines = [.. with.Lines.Where(line => line.SketchId != sketch), .. arcs],
+            Joints = [.. with.Joints.Where(joint => joint.LineId < 91 || joint.LineId > 94)
+                .Where(joint => joint.OtherLineId < 91 || joint.OtherLineId > 94), new(91, 1, 92, 0), new(92, 1, 91, 0)],
+            Constraints =
+            [
+                .. with.Constraints.Where(constraint => constraint.SketchId != sketch),
+                new(sketch, "VarSketchPPConstrObj"), new(sketch, "VarSketchArcEndAngleConstrObj"),
+            ],
+            Dimensions = [.. with.Dimensions.Where(dimension => dimension.Id is not (71 or 72 or 73 or 74)), .. alignments],
+            RadialDimensions = [.. with.RadialDimensions ?? [], radial],
+            ArcEndAngles =
+            [
+                .. with.ArcEndAngles ?? [], new(sketch, 91, 0), new(sketch, 91, 1), new(sketch, 92, 0), new(sketch, 92, 1),
+            ],
+            Extrusions = [.. with.Extrusions.Select(extrusion => extrusion.Id == 80 ? round : extrusion)],
+            Referrers =
+            [
+                .. with.Referrers.Where(referrer => referrer.RecordId is not (71 or 72 or 73 or 74 or 91 or 92 or 93 or 94)),
+                .. arcs.Select(arc => new FamilyReferrer(arc.Id, "CurveElem", "SketchMembership.GroupMembership.m_groupId", sketch)),
+                .. alignments.Select(alignment => new FamilyReferrer(alignment.Id, "Alignment",
+                    "SketchMembership.GroupMembership.m_groupId", sketch)),
+                new(95, "RadialDim", "ArcRef.GeomRef.m_elemId", 91),
+                new(91, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 92),
+                new(92, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 91),
+            ],
         };
     }
 
@@ -167,7 +255,7 @@ internal static class CutterWorld
     /// <summary>The document of the host with the loaded family placed in it, and the types it has.</summary>
     internal static RvtDocument Document(CutterOptions options, params RvtFamilyType[] types)
     {
-        var loaded = Loaded();
+        var loaded = Loaded(options.Round);
         var (nestedModel, refusal) = FamilyModelBuilder.Build(loaded);
         Assert.Null(refusal);
         var host = Host(options);
@@ -176,8 +264,10 @@ internal static class CutterWorld
 
         var info = new RevitFileInfo { FamilyOwnerId = 1, IsStandaloneFamily = true };
         info.Elements.Add(new Element { Id = Concrete, Name = "Concrete", CategoryId = (int)BuiltInCategory.OST_Materials });
-        var plate = options.Faces?.Invoke(Cut(options.Size, options.Stored ?? options.Xs, options.Y, options.Z))
-            ?? Cut(options.Size, options.Stored ?? options.Xs, options.Y, options.Z);
+        var stored = options.Stored ?? options.Xs;
+        var whole = options.Round ? RoundCut(options.Size, stored, options.Y, options.Z)
+            : Cut(options.Size, stored, options.Y, options.Z);
+        var plate = options.Faces?.Invoke(whole) ?? whole;
         var voidFaces = FamilyExtrusionBuilder.Faces(voidForm, [.. nestedModel.Variables.Select(variable => variable.Stored)], _ => 0);
         foreach (var (id, faces) in new[]
                  {
@@ -550,5 +640,26 @@ public class FamilyCutFormMeshTests
 
         Assert.Equal("unsupported-construct", refusal?.Code);
         Assert.Equal($"cutter {CutterWorld.Members[2]} of element {Plate}", refusal?.Detail);
+    }
+
+    // A round hole through the plate: the curve of its walls is compared with the arc of the placed void, and a void of
+    // another radius is refused, though both are round.
+    [Theory]
+    [InlineData(0.6, false)]
+    [InlineData(0.9, true)]
+    public void ARoundVoidOfAnotherRadiusThanTheStoredHoleIsRefused(double size, bool refused)
+    {
+        var document = CutterWorld.Document(new CutterOptions { Round = true, Xs = [0], Y = 0, Z = 0, Size = 0.6 },
+            CutterWorld.Type(size));
+
+        var computed = Compute(document);
+
+        if (!refused)
+        {
+            Assert.Null(computed.Refusal);
+            double radius = size / 2, polygon = 0.5 * 18 * radius * radius * Math.Sin(2 * Math.PI / 18);
+            Assert.Equal(6 - 2 * polygon, ClosedSolid.Volume(CutterWorld.Drawn(computed)), 7);
+        }
+        else Assert.Equal(new RvtFamilyRefusal("saved-state-mismatch", $"element {Plate}"), computed.Refusal);
     }
 }
