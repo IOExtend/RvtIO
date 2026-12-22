@@ -302,6 +302,8 @@ public class IfcTransportElementTests
     [InlineData("Elevator Door-Center")]
     [InlineData("Elevator - Door")]
     [InlineData("Elevator-Call Button")]
+    [InlineData("Call Button - Elevator")]
+    [InlineData("Elevator - Call Button")]
     [InlineData("Elevator Pit Ladder")]
     [InlineData("Ladder for Elevator")]
     [InlineData("Elevator Machine Room")]
@@ -315,6 +317,18 @@ public class IfcTransportElementTests
 
             Assert.Null(Transport(ifc));
             Assert.Contains("=IFCBUILDINGELEMENTPROXY(", ifc);
+        }
+    }
+
+    [Fact]
+    public void AccessoryFamily_WithExplicitTransportMapping_IsATransportElement()
+    {
+        foreach (int category in new[] { SpecialityEquipmentCategoryId, GenericModelCategoryId })
+        {
+            var info = OfFamily("Call Button - Elevator", category, (instance, _) =>
+                instance.Parameters = [.. instance.Parameters!, TextParameter(500, "IfcExportAs", "IfcTransportElement.ESCALATOR")]);
+
+            Assert.Equal((".ESCALATOR.", ".ESCALATOR."), Transport(Export(info)));
         }
     }
 

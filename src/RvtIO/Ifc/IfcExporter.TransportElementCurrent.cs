@@ -30,6 +30,11 @@ public partial class IfcExporter
     private static readonly Regex TransportPartName = new(
         @"(?<![a-z])(?:door|doors|for|of|to|at)(?![a-z])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    /// <summary>An accessory is a part whatever its position: "Call Button - Elevator" is not an elevator.</summary>
+    private static readonly Regex TransportAccessoryName = new(
+        @"(?<![a-z])(?:call[\s_-]*button|buttons?|control[\s_-]*panels?|hall[\s_-]*lanterns?|indicators?|displays?|ladders?)(?![a-z])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     /// <summary>Whether the current profile writes the element as IfcTransportElement: every element of Vertical Circulation, and
     /// an element of Specialty Equipment or Generic Models that says so in "IfcExportAs" or, without such a parameter, whose family
     /// is named as an elevator or escalator. Other elements of the two categories stay what they were.</summary>
@@ -40,7 +45,8 @@ public partial class IfcExporter
         Element? type = TransportElementTypeElement(element, elementsById);
         if (DeclaredIfcExportAs(element, type) is { } declared) return IsTransportElementClass(declared.Class);
         string? family = TransportElementFamilyName(element, type);
-        return family != null && TransportFamilyName.IsMatch(family) && !TransportPartName.IsMatch(family);
+        return family != null && TransportFamilyName.IsMatch(family)
+            && !TransportPartName.IsMatch(family) && !TransportAccessoryName.IsMatch(family);
     }
 
     /// <summary>OperationType (IFC2X3) or PredefinedType (IFC4) of a transport element and of its type: the value the user set
@@ -59,8 +65,8 @@ public partial class IfcExporter
 
         string family = TransportElementFamilyName(element, type) ?? "";
         var words = Regex.Split(family.ToLowerInvariant(), "[^a-z]+");
-        // An "Elevator Door" is no elevator.
-        if (words.Contains("door") || words.Contains("doors")) return "NOTDEFINED";
+        // An "Elevator Door" or a call button is no elevator.
+        if (TransportPartName.IsMatch(family) || TransportAccessoryName.IsMatch(family)) return "NOTDEFINED";
         bool escalator = words.Contains("escalator") || words.Contains("escalators");
         bool elevator = words.Contains("elevator") || words.Contains("elevators") || words.Contains("lift") || words.Contains("lifts");
         return escalator == elevator ? "NOTDEFINED" : escalator ? "ESCALATOR" : "ELEVATOR";
