@@ -118,17 +118,29 @@ public class BlockParserResynchronizationTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RecoveryDiscoversBlockOnlyOwnerAtTheNextFrame(bool scratch)
+    [InlineData(false, 0, false)]
+    [InlineData(true, 0, false)]
+    [InlineData(false, 4, false)]
+    [InlineData(true, 4, false)]
+    [InlineData(false, 0, true)]
+    [InlineData(true, 4, true)]
+    public void RecoveryDiscoversBlockOnlyOwnerAtTheNextFrame(bool scratch, int padding, bool unknownClass)
     {
         const uint listed = 724, blockOnly = 735, decoy = 746;
         const int size = 0x8C, frameLength = 16 + size, first = 23;
-        var chunk = new byte[first + 3 * frameLength];
+        const int unknownLength = 24;
+        int next = first + 2 * frameLength + padding;
+        var chunk = new byte[next + (unknownClass ? unknownLength : 0) + frameLength];
         WriteHeader(chunk, 0, 713, 600, 0x089A);
         WriteImage(first, decoy, 256); // Footer alone does not establish alignment.
         WriteImage(first + frameLength, listed, 512);
-        WriteImage(first + 2 * frameLength, blockOnly, 1024);
+        if (unknownClass)
+        {
+            WriteHeader(chunk, next, 757, unknownLength - 16, 0xFFFE);
+            WriteWord(chunk, next + unknownLength - 4, unknownLength - 16);
+            next += unknownLength;
+        }
+        WriteImage(next, blockOnly, 1024);
 
         using var temporary = new MemoryStream();
         var chunks = new PartitionChunks(scratch ? new PartitionChunks.Backing(temporary) : null);

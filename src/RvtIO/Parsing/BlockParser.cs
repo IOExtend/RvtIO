@@ -329,7 +329,7 @@ internal static class BlockParser
         bool collectBlockOnlyIds, List<PendingGRep> pending, IReadOnlyList<(int Start, int End)>? recordRanges)
     {
         // A complete frame corroborates the next boundary. Require a listed owner
-        // again if the next byte is not the start of a complete frame.
+        // again if the walk loses alignment.
         int count = 0;
         bool atBoundary = false;
         int recordIndex = 0;
@@ -352,18 +352,24 @@ internal static class BlockParser
                     limit = record.Start;
                 }
             }
+            uint owner = LittleEndianBytes.U32(chunk, pos);
+            if (atBoundary && owner == 0 && limit - pos >= 4)
+            {
+                pos += 4;
+                continue;
+            }
             uint size = LittleEndianBytes.U32(chunk, pos + 8);
             if (size is >= 4 and <= MaxBlockSize && size <= limit - pos - 16
                 && LittleEndianBytes.U32(chunk, pos + 12 + (int)size) == size)
             {
-                uint owner = LittleEndianBytes.U32(chunk, pos);
                 ushort cls = LittleEndianBytes.U16(chunk, pos + 12);
                 bool knownOwner = state.AllKnownIds.Contains(owner);
-                if (ElementIdEncoding.IsSupported(owner) && (knownOwner || atBoundary)
-                    && cls != 0 && TfBlockDeserializer.HasClass(cls)
-                    && ParseBlock(chunk, pos, owner, size, knownOwner, state, collectBlockOnlyIds, pending))
+                bool knownClass = cls != 0 && TfBlockDeserializer.HasClass(cls);
+                if (ElementIdEncoding.IsSupported(owner) && cls != 0 && (atBoundary || knownOwner && knownClass))
                 {
-                    count++;
+                    // At a boundary the footer can carry alignment past an unknown class without decoding it.
+                    if (knownClass && ParseBlock(chunk, pos, owner, size, knownOwner, state, collectBlockOnlyIds, pending))
+                        count++;
                     pos += 16 + (int)size;
                     atBoundary = true;
                     continue;
