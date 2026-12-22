@@ -84,6 +84,31 @@ public class FamilyCapEdgeReaderTests
         }
     }
 
+    [Fact]
+    public void DifferentIdsThatNoElementHasAreReadAsOneUnresolvedKey()
+    {
+        string path = TestFiles.Scratch($"cap-edge-reader-{Guid.NewGuid():N}.rfa");
+        try
+        {
+            SyntheticFamilyFile.Write(path, false, 61, 65, ProfileLineId, Wide + 900, Wide + 901);
+            using var root = RootStorage.OpenRead(path);
+            long[] owners = [OwnerId, SketchPlaneId, Plane0, Plane1, Plane2, ProfileSketchId, ProfileLineId, SweepId,
+                PathId, MemberId, 65, 61, PathSketchId];
+            var elements = owners.ToDictionary(id => (int)id, _ => new Element());
+
+            var records = FamilyRelationReader.Read(root, elements, new ElementIdMap([]), OwnerId, null, [Form(SweepId, "SweepElem")])!;
+
+            Assert.Contains(records.Referrers, r => r.Field == "ProfileData.m_profileSketchId"
+                && r.RecordId == SweepId && r.TargetId == int.MinValue);
+            Assert.Contains(records.Referrers, r => r.Field == "SketchBase.m_userId"
+                && r.RecordId == PathId && r.TargetId == int.MinValue);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static FamilyElementFacts Form(int id, string className) =>
         new(id, className, IsForm: true, HasGeometry: true, Cutting: false, ShownInFine: true, HiddenBySavedType: null);
 
@@ -245,7 +270,8 @@ public class FamilyCapEdgeReaderTests
 
     private static class SyntheticFamilyFile
     {
-        internal static void Write(string path, bool capEdge, long pathLineSource, long otherLineSource, long profileLineSource)
+        internal static void Write(string path, bool capEdge, long pathLineSource, long otherLineSource, long profileLineSource,
+            long sweepProfileSketch = ProfileSketchId, long pathUser = SweepId)
         {
             byte[] schema = BuildSchema();
             using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
@@ -263,8 +289,9 @@ public class FamilyCapEdgeReaderTests
                 ((ulong)ProfileSketchId, (ushort)Ids.Sketch,
                     Sketch(ProfileSketchId, capEdge, capEdge ? [ProfileCurveTag] : [], capEdge ? [profileLineSource] : [])),
                 ((ulong)profileLineSource, (ushort)Ids.CurveElem, Line(profileLineSource, ProfileSketchId, ProfileCurveTag, [0, 0, 0], [1, 0, 0])),
-                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep()),
-                ((ulong)PathId, (ushort)Ids.Path3d, Path(capEdge ? [0, 0, 0.5] : [0, 0, 0], capEdge ? [1, 0, 0.5] : [1, 0, 0])),
+                ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch)),
+                ((ulong)PathId, (ushort)Ids.Path3d,
+                    Path(pathUser, capEdge ? [0, 0, 0.5] : [0, 0, 0], capEdge ? [1, 0, 0.5] : [1, 0, 0])),
                 ((ulong)MemberId, (ushort)Ids.CurveElem, capEdge
                     ? Member(ExtrusionId, EdgeTag, -1)
                     : Member(pathLineSource, 0, -1)),
@@ -377,7 +404,7 @@ public class FamilyCapEdgeReaderTests
             b.NullPointer();
         });
 
-        private static byte[] Path(double[] start, double[] end) => Body.Root(b =>
+        private static byte[] Path(long user, double[] start, double[] end) => Body.Root(b =>
         {
             b.NullPointer();
             b.Pointer(Ids.CellList, cells => cells.PointerArray((Ids.Path3dGroupHelper, helper =>
@@ -386,7 +413,7 @@ public class FamilyCapEdgeReaderTests
             })));
             b.Id(OwnerId);
             b.Bool(false);
-            b.Id(SweepId);
+            b.Id(user);
             b.PointerArray((Ids.CurveLoop, loop =>
             {
                 loop.Bool(true);
@@ -400,7 +427,7 @@ public class FamilyCapEdgeReaderTests
             }));
         });
 
-        private static byte[] Sweep() => Body.Root(b =>
+        private static byte[] Sweep(long profileSketch) => Body.Root(b =>
         {
             b.NullPointer();
             b.Pointer(Ids.CellList, cells => cells.PointerArray((Ids.GenSweepGStep, step =>
@@ -411,7 +438,7 @@ public class FamilyCapEdgeReaderTests
             b.Id(OwnerId);
             b.Bool(false);
             b.Double(0); b.Double(0); b.Double(0);
-            b.Id(ProfileSketchId);
+            b.Id(profileSketch);
             b.Id(-1);
             b.Id(Plane0);
             b.Id(Plane1);

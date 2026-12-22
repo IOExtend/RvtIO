@@ -623,8 +623,9 @@ internal static class FamilyModelBuilder
             var sketches = new HashSet<int>();
             var lines = new HashSet<int>();
             if (records.UndrawnForms is not { Count: > 0 } forms) return (sketches, lines);
+            // Every id no element has is read as int.MinValue (FamilyRelationReader.Referenced): two such links name nothing alike.
             foreach (var link in records.Referrers)
-                if (forms.Contains(link.RecordId) && (link.Field is "ProfileData.m_profileSketchId"
+                if (link.TargetId != int.MinValue && forms.Contains(link.RecordId) && (link.Field is "ProfileData.m_profileSketchId"
                         or "SweepElem.m_pathSketchId" or "SweepElem.m_path3dId" or "SweptBlendElem.m_path3dId"
                         or "RevolutionElem.m_sketchId" or "BlendElem.m_sketchIds"
                     || link.Field.EndsWith("ExtrusionHelper.m_sketchId", StringComparison.Ordinal)))

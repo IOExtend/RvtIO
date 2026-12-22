@@ -1396,6 +1396,31 @@ public class FamilyModelBuilderTests
         Assert.Equal([(-2.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-2.5, 0.5)], corners);
     }
 
+    // Two ids that no element has are both read as int.MinValue (FamilyCapEdgeReaderTests): the sketch the sweep names by one
+    // is not the user an unrelated path names by the other, so the line picked for that path still holds its group.
+    [Fact]
+    public void UnresolvedReferencesDoNotJoinAPathToASweepNoTypeDraws()
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Referrers =
+            [
+                .. records.Referrers,
+                new(80, "SweepElem", "ProfileData.m_profileSketchId", int.MinValue),
+                new(61, "Path3d", "SketchBase.m_userId", int.MinValue),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -5),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var (corners, _, _) = Shape(records, 4);
+
+        Assert.Equal([(-2.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-2.5, 0.5)], corners);
+    }
+
     // Picking the line that holds the group still takes it out of the lines of its own sketch.
     [Fact]
     public void APickedLineWithAnUnpickedSiblingInItsSketchDoesNotHoldItsGroup()
