@@ -1543,7 +1543,7 @@ public class RvtSceneReaderTests
     }
 
     [Fact]
-    public void ExportFacePagesKeepSharedSourceLoopsAndMeshNodes()
+    public void ExportFacePagesKeepSharedSourceLoopsAndStoreTheMeshNodes()
     {
         using var stream = new MemoryStream();
         var scratch = new SceneMeshScratch(stream);
@@ -1562,7 +1562,9 @@ public class RvtSceneReaderTests
 
         Assert.True(stream.Length > 64 * 1024);
         Assert.NotSame(faces, geometry.ReadFaces);
-        Assert.Same(nodes, geometry.MeshNodes);
+        var restoredNodes = geometry.MeshNodes!;
+        Assert.NotSame(nodes, restoredNodes);
+        Assert.Equal((1, 1L, 1.0), Assert.Single(restoredNodes) is var node ? (node.Node, node.NodeOrder, node.Diagonal) : default);
         Assert.Same(geometry.ReadFaces[0].SourceLoops, geometry.ReadFaces[^1].SourceLoops);
         Assert.Same(geometry.ReadFaces[0].SourceLoops![0], geometry.ReadFaces[^1].FirstSourceLoop);
         Assert.Equal(faces[^1].OuterVertices![2], geometry.ReadFaces[^1].OuterVertices![2]);

@@ -197,14 +197,57 @@ namespace RvtIO.Model
         internal List<GeoFace>? InactiveFaces { get { BuildRestOnDemand(); return _inactiveFaces; } set { BuildRestOnDemand(); _inactiveFaces = value; } }
 
         /// <summary>The Geometry nodes written as triangle sets, in the frame of <see cref="Faces"/> (see GRepParserV2.BuildNodes).</summary>
-        internal List<RvtIO.Parsing.GeometryNode>? MeshNodes { get { BuildRestOnDemand(); return _meshNodes; } set { BuildRestOnDemand(); _meshNodes = value; } }
+        internal List<RvtIO.Parsing.GeometryNode>? MeshNodes
+        {
+            get
+            {
+                BuildRestOnDemand();
+                return _meshNodesOnDemand is { } restore ? RestoredMeshNodes(restore) : _meshNodes;
+            }
+            set
+            {
+                BuildRestOnDemand();
+                _meshNodesOnDemand = null;
+                _restoredMeshNodes = null;
+                _meshNodes = value;
+            }
+        }
+
+        // The nodes of a built element that went to the export scratch: read back when the exporter asks for them, and kept only
+        // while something still holds the list it was given.
+        private Func<List<RvtIO.Parsing.GeometryNode>>? _meshNodesOnDemand;
+        private WeakReference<List<RvtIO.Parsing.GeometryNode>>? _restoredMeshNodes;
+        private int _storedMeshNodeCount;
+
+        private List<RvtIO.Parsing.GeometryNode> RestoredMeshNodes(Func<List<RvtIO.Parsing.GeometryNode>> restore)
+        {
+            lock (restore)
+            {
+                if (_restoredMeshNodes?.TryGetTarget(out var nodes) == true) return nodes;
+                nodes = restore();
+                _restoredMeshNodes = new(nodes);
+                return nodes;
+            }
+        }
+
+        /// <summary>Moves the mesh nodes to the export scratch once the faces went there: the nodes hold the face topology the
+        /// exporter meshes, the largest part of a built element. <paramref name="store"/> gives a way to read them back, or null
+        /// when it cannot keep them, and then they stay.</summary>
+        internal void ArchiveMeshNodes(Func<List<RvtIO.Parsing.GeometryNode>, Func<List<RvtIO.Parsing.GeometryNode>>?> store)
+        {
+            if (storedFaces == null || _restOnDemand || _meshNodesOnDemand != null || _meshNodes is not { Count: > 0 } nodes) return;
+            if (store(nodes) is not { } restore) return;
+            _meshNodesOnDemand = restore;
+            _storedMeshNodeCount = nodes.Count;
+            _meshNodes = null;
+        }
 
         private MeshNodeSummary[]? sceneMeshNodes;
 
         private readonly record struct MeshNodeSummary(int Node, bool Curved,
             (double Area, double Volume)? Measures, uint[]? Markers);
 
-        internal int MeshNodeCount => MeshNodes?.Count ?? sceneMeshNodes?.Length ?? 0;
+        internal int MeshNodeCount => _meshNodesOnDemand != null ? _storedMeshNodeCount : MeshNodes?.Count ?? sceneMeshNodes?.Length ?? 0;
 
         // The scene tessellates the polygons. Keep the analytic node facts used to compute element properties.
         internal void KeepSceneMeshNodeFacts()
