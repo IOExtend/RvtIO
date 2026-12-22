@@ -250,7 +250,8 @@ internal static class BlockParser
     internal const uint MaxBlockSize = 1_000_000;
 
     public static bool ParseChunk(byte[] chunk, ParsingState state, bool collectBlockOnlyIds = false,
-        List<PendingGRep>? deferred = null, bool recoverPartitionBlocks = true)
+        List<PendingGRep>? deferred = null, bool recoverPartitionBlocks = true,
+        IReadOnlyList<(int Start, int End)>? recordRanges = null)
     {
         // Block format: [elemId:4][hash:4][dataSize:4][classIdx:4][data: dataSize bytes]
         int pos = 0;
@@ -304,7 +305,7 @@ internal static class BlockParser
                 // Don't treat its payload as more frames. An unlisted overrun has
                 // neither owner nor footer evidence: recover only framed blocks.
                 if (recoverPartitionBlocks && !listed)
-                    blockCount += RecoverFramedBlocks(chunk, pos + 1, state, collectBlockOnlyIds, pendingAll);
+                    blockCount += RecoverFramedBlocks(chunk, pos + 1, state, collectBlockOnlyIds, pendingAll, recordRanges);
                 break;
             }
 
@@ -325,16 +326,34 @@ internal static class BlockParser
     }
 
     private static int RecoverFramedBlocks(byte[] chunk, int start, ParsingState state,
-        bool collectBlockOnlyIds, List<PendingGRep> pending)
+        bool collectBlockOnlyIds, List<PendingGRep> pending, IReadOnlyList<(int Start, int End)>? recordRanges)
     {
         // A complete frame corroborates the next boundary. Require a listed owner
         // again if the next byte is not the start of a complete frame.
         int count = 0;
         bool atBoundary = false;
+        int recordIndex = 0;
         for (int pos = start; pos <= chunk.Length - 20;)
         {
+            int limit = chunk.Length;
+            if (recordRanges != null)
+            {
+                while (recordIndex < recordRanges.Count && recordRanges[recordIndex].End <= pos) recordIndex++;
+                if (recordIndex < recordRanges.Count)
+                {
+                    var record = recordRanges[recordIndex];
+                    // Only extents accepted by the separate record walk can exclude bytes.
+                    if (pos >= record.Start)
+                    {
+                        pos = record.End;
+                        atBoundary = true;
+                        continue;
+                    }
+                    limit = record.Start;
+                }
+            }
             uint size = LittleEndianBytes.U32(chunk, pos + 8);
-            if (size is >= 4 and <= MaxBlockSize && size <= chunk.Length - pos - 16
+            if (size is >= 4 and <= MaxBlockSize && size <= limit - pos - 16
                 && LittleEndianBytes.U32(chunk, pos + 12 + (int)size) == size)
             {
                 uint owner = LittleEndianBytes.U32(chunk, pos);

@@ -1042,6 +1042,7 @@ public partial class RvtFileReader
             foreach (var record in state.Records.Values) record.Body = default;
             state.RecordChunks = [];
             state.NonRecordChunks = [];
+            state.LegacyRecordRanges = null;
             chunks.Clear();
             ReleaseStreams(partitionStreams, framedStreams);
             // After a rewrite these are the frames of the rewritten streams, a list of their own.
@@ -3011,6 +3012,7 @@ public partial class RvtFileReader
         private readonly bool[] isNonRecordChunk;
         private readonly ElementRecordFieldStore? fields;
         private readonly (int Offset, bool IsR25)[]? anchors;
+        private readonly int partitionRecordRangeCount;
         private readonly bool reuseReadBuffer, scanBlocks;
         private readonly ParsingState? recordScans, otherScans;
         private readonly PartitionChunks.ChunkMemoryScan scan;
@@ -3028,6 +3030,7 @@ public partial class RvtFileReader
             records = new PartitionChunks(chunks.Store);
             other = new PartitionChunks(chunks.Store);
             isNonRecordChunk = new bool[chunks.Count];
+            partitionRecordRangeCount = state.ReadsFramedRecords ? 0 : state.PartitionChunkCount;
             fields = chunks.Store is { } backing ? new ElementRecordFieldStore(backing) : null;
             clock = progress == null ? null : Stopwatch.StartNew();
             if (chunks.Count > 0) progress?.Report(new("element-records", 0, chunks.Count));
@@ -3073,11 +3076,15 @@ public partial class RvtFileReader
             var (offset, isR25) = anchors == null ? FindAnchor(chunk.Span) : anchors[index];
             if (offset >= 0)
             {
-                records.Add(chunks.Reference(index));
+                var reference = chunks.Reference(index);
+                records.Add(reference);
+                List<(int Start, int End)>? accepted = index < partitionRecordRangeCount ? [] : null;
                 if (isR25)
-                    RecordParser.ParseChunkR25(chunk, state, chunks, index, fields, offset);
+                    RecordParser.ParseChunkR25(chunk, state, chunks, index, fields, offset, accepted);
                 else
-                    RecordParser.ParseChunk(chunk, state, chunks, index, fields, offset);
+                    RecordParser.ParseChunk(chunk, state, chunks, index, fields, offset, accepted);
+                if (accepted is { Count: > 0 })
+                    (state.LegacyRecordRanges ??= new(ReferenceEqualityComparer.Instance))[reference] = accepted;
             }
             else
             {
@@ -5111,8 +5118,10 @@ public partial class RvtFileReader
                     int first = pending.Count;
                     // Global and Formats streams use other layouts: scanning beyond
                     // their old stop can mistake schema metadata for element blocks.
+                    bool recover = !skipPartitionScan && IsPartitionChunk(chunks, i);
                     BlockParser.ParseChunk(chunks[i], state, collectBlockOnlyIds, pending,
-                        recoverPartitionBlocks: !skipPartitionScan && IsPartitionChunk(chunks, i));
+                        recoverPartitionBlocks: recover, recordRanges: recover && segments != null
+                            ? state.LegacyRecordRanges?.GetValueOrDefault(segments.Reference(i)) : null);
                     if (segments?.Store == null) continue;
                     for (int j = first; j < pending.Count; j++)
                     {

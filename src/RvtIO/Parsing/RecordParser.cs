@@ -77,7 +77,7 @@ internal static class RecordParser
     }
 
     public static void ParseChunk(ReadOnlyMemory<byte> data, ParsingState state, PartitionChunks? source = null, int segment = 0,
-        ElementRecordFieldStore? fieldStore = null, int firstRecord = 0)
+        ElementRecordFieldStore? fieldStore = null, int firstRecord = 0, List<(int Start, int End)>? acceptedRanges = null)
     {
         ReadOnlySpan<byte> chunk = data.Span;
         int pos = FindAnchoredR22Record(chunk, state.AllKnownIds, firstRecord);
@@ -88,6 +88,7 @@ internal static class RecordParser
             if (TryReadR22Header(chunk, pos, out uint elemId, out int recordSize))
             {
                 int next = pos + recordSize;
+                if (acceptedRanges != null) AddRecordRange(acceptedRanges, pos, next);
                 uint bodySize = BitConverter.ToUInt32(chunk[(pos + 4)..]);
                 if (!state.Records.ContainsKey(elemId))
                 {
@@ -119,7 +120,7 @@ internal static class RecordParser
 
     /// <summary>Parse R25 records: [elemId:4][zero:4][hash:4][bodySize:4][body][bodySize:4]</summary>
     public static void ParseChunkR25(ReadOnlyMemory<byte> data, ParsingState state, PartitionChunks? source = null, int segment = 0,
-        ElementRecordFieldStore? fieldStore = null, int firstRecord = 0)
+        ElementRecordFieldStore? fieldStore = null, int firstRecord = 0, List<(int Start, int End)>? acceptedRanges = null)
     {
         ReadOnlySpan<byte> chunk = data.Span;
         int pos = FindAnchoredR25Record(chunk, state.AllKnownIds, firstRecord);
@@ -128,6 +129,7 @@ internal static class RecordParser
             if (TryReadR25Header(chunk, pos, out uint elemId, out int recordSize))
             {
                 int next = pos + recordSize;
+                if (acceptedRanges != null) AddRecordRange(acceptedRanges, pos, next);
                 uint bodySize = BitConverter.ToUInt32(chunk[(pos + 12)..]);
                 if (!state.Records.ContainsKey(elemId))
                 {
@@ -157,6 +159,15 @@ internal static class RecordParser
             }
             pos = FindAnchoredR25Record(chunk, state.AllKnownIds, pos + 1);
         }
+    }
+
+    private static void AddRecordRange(List<(int Start, int End)> ranges, int start, int end)
+    {
+        // The block recovery scan only needs the ends of contiguous record runs.
+        if (ranges.Count > 0 && ranges[^1].End == start)
+            ranges[^1] = (ranges[^1].Start, end);
+        else
+            ranges.Add((start, end));
     }
 
     private static bool TryReadR22Header(ReadOnlySpan<byte> chunk, int position,

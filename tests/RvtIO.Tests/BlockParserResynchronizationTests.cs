@@ -160,6 +160,59 @@ public class BlockParserResynchronizationTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void RecoveryDoesNotReadBlocksInsideIndexedRecords(bool scratch, bool r25)
+    {
+        const uint wall = 724, wallClass = 0x0DC4, floorClass = 0x0779, blockSize = 8;
+        const int recordStart = 23, recordBodySize = 64, blockLength = 16 + (int)blockSize;
+        int recordEnd = recordStart + recordBodySize + (r25 ? 20 : 12);
+        int lookalikeStart = recordEnd + 5;
+        int wallStart = lookalikeStart + 16;
+        var chunk = new byte[wallStart + blockLength];
+        WriteHeader(chunk, 0, 713, 400, wallClass);
+        WriteWord(chunk, recordStart, wall);
+        if (r25)
+        {
+            WriteWord(chunk, recordStart + 12, recordBodySize);
+            WriteWord(chunk, recordEnd - 4, recordBodySize);
+        }
+        else
+        {
+            WriteWord(chunk, recordStart + 4, recordBodySize);
+            WriteWord(chunk, recordStart + 8, 0x053C);
+        }
+        WriteHeader(chunk, recordStart + 20, wall, blockSize, floorClass);
+        WriteWord(chunk, recordStart + 20 + blockLength - 4, blockSize);
+
+        // This unlisted R22-looking header claims the rest of the chunk. Unlike
+        // the indexed record, its declared extent must not hide the actual wall.
+        WriteWord(chunk, lookalikeStart, 746);
+        WriteWord(chunk, lookalikeStart + 4, (uint)(chunk.Length - lookalikeStart - 12));
+        WriteWord(chunk, lookalikeStart + 8, 0x053C);
+        WriteHeader(chunk, wallStart, wall, blockSize, wallClass);
+        WriteWord(chunk, wallStart + blockLength - 4, blockSize);
+
+        using var temporary = new MemoryStream();
+        var chunks = new PartitionChunks(scratch ? new PartitionChunks.Backing(temporary) : null);
+        chunks.Add(chunk);
+        var state = new ParsingState
+        {
+            Chunks = chunks, PartitionChunkCount = 1, StaleCopiesRemoved = true,
+            AllKnownIds = [wall], ElemTable = new() { [wall] = 0 },
+        };
+        RvtFileReader.ClassifyAndParseRecords(chunks, state, null);
+        Assert.Equal(wall, Assert.Single(state.Records).Key);
+        Assert.Null(state.Records[wall].CategoryId);
+        RvtFileReader.ParseBlocks(state, null);
+
+        var row = ElementBuilder.CreateElemTableElement(wall, state.ElemTable[wall], state, []);
+        Assert.Equal("OST_Walls", row.Category);
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(false, false)]
     public void RecoveryDoesNotScanSplitKnownBlocksOrNonPartitionStreams(bool listed, bool partition)
