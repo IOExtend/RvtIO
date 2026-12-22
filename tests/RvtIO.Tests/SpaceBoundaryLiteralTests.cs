@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using RvtIO.Geometry;
 using RvtIO.Ifc;
 using RvtIO.Internal;
 using RvtIO.Model;
@@ -8,7 +9,7 @@ using Xunit;
 namespace RvtIO.Tests;
 
 /// <summary>
-/// The planar body of a room is written as the polygons of its coedges, one IfcFace per serialized Face, without welding the vertices or confirming
+/// The planar body of a room is written as the polygons of its coedges, one IfcFace per region of a serialized Face, without welding the vertices or confirming
 /// that the shell closes. sample project A room 5992163 has a sliver wall 0.9 mm wide next to a gap of
 /// 0.36 mm between two Edges (the welded reader cannot close it: 21 faces expected, no body in ours) and room 2766296 an Edge shared by four Faces
 /// (the shell cannot be oriented: 28 faces expected).
@@ -77,13 +78,13 @@ public class SpaceBoundaryLiteralTests
     }
 
     [SkippableFact]
-    public void TheSliverRoom_IsWrittenAsItsTwentyOneFaces_WithTheGapBetweenTheEdgesKept()
+    public void TheSliverRoom_IsWrittenAsTheRegionsOfItsTwentyOneFaces_WithTheGapBetweenTheEdgesKept()
     {
         var geometry = ElementBuilder.BuildGeometryData(Literal("sample-a-room-5992163-sliver", 5992163)!)!;
         string ifc = Export(geometry, 5992163, IfcProfile.Current);
         Assert.Single(Regex.Matches(ifc, "#[0-9]+=IFCFACETEDBREP[(]"));
-        Assert.Equal(21, Regex.Matches(ifc, "#[0-9]+=IFCFACE[(]").Count);
-        Assert.Single(Regex.Matches(ifc, "#[0-9]+=IFCFACEBOUND[(]"));
+        Assert.Equal(22, Regex.Matches(ifc, "#[0-9]+=IFCFACE[(]").Count);   // the triangle beside the ceiling is a face of its own
+        Assert.DoesNotContain("=IFCFACEBOUND(", ifc);
         // the two ends of the gap are two points (0.36 mm apart), not one
         var points = Regex.Matches(ifc, @"#[0-9]+=IFCCARTESIANPOINT[(][(]([-0-9.E]+),([-0-9.E]+),[-0-9.E]+[)][)];")
             .Select(m => (X: double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture),
@@ -93,12 +94,31 @@ public class SpaceBoundaryLiteralTests
     }
 
     [SkippableFact]
-    public void TheRoomWithAnEdgeOfFourFaces_IsWrittenAsItsTwentyEightFaces()
+    public void TheRoomWithAnEdgeOfFourFaces_IsWrittenAsTheRegionsOfItsTwentyEightFaces()
     {
         var literal = Literal("sample-a-room-2766296-fourfaces", 2766296)!;
         Assert.Equal(28, literal.Faces.Count);
         string ifc = Export(ElementBuilder.BuildGeometryData(literal)!, 2766296, IfcProfile.Current);
-        Assert.Equal(28, Regex.Matches(ifc, "#[0-9]+=IFCFACE[(]").Count);
+        Assert.Equal(literal.Faces.Sum(face => GeometryValidation.CoplanarRegions(face.SourceLoops!).Count),
+            Regex.Matches(ifc, "#[0-9]+=IFCFACE[(]").Count);
+    }
+
+    [Fact]
+    public void LoopsOfOneFace_AreAnIfcFacePerRegionWithItsOwnHoles()
+    {
+        static List<double[]> Square(double x, double min, double max) => [[x + min, min, 0], [x + max, min, 0], [x + max, max, 0], [x + min, max, 0]];
+        List<double[]> outer = Square(0, 0, 4), hole = Square(0, 1, 3), other = Square(10, 0, 2);
+        hole.Reverse();
+        List<double[]> slope = [[0, 0, 0], [4, 0, 0], [4, 4, 3], [0, 4, 3]];
+        var geometry = new GeometryData { BoundingBox = [0, 0, 0, 12, 4, 3] };
+        foreach (var loops in new List<List<double[]>>[] { [hole, outer, other], [slope] })
+            geometry.Faces.Add(new GeoFace { OuterVertices = loops[^1], SourceFace = (uint)geometry.Faces.Count + 1, SourceLoops = loops });
+
+        string ifc = Export(geometry, 700, IfcProfile.Current);
+
+        var types = Regex.Matches(ifc, @"#(\d+)=(IFCFACEOUTERBOUND|IFCFACEBOUND)\(").ToDictionary(match => match.Groups[1].Value, match => match.Groups[2].Value);
+        Assert.Equal([["IFCFACEBOUND", "IFCFACEOUTERBOUND"], ["IFCFACEOUTERBOUND"], ["IFCFACEOUTERBOUND"]],
+            Regex.Matches(ifc, @"=IFCFACE\(\(([^)]*)\)\);").Select(match => match.Groups[1].Value.Split(',').Select(token => types[token[1..]]).ToArray()));
     }
 
     [SkippableFact]

@@ -52,4 +52,80 @@ internal static class GeometryValidation
         }
         return true;
     }
+
+    /// <summary>
+    /// Groups the loops of one planar face into its connected regions: the outer loop of each and the holes directly inside
+    /// it, as indices into <paramref name="rings"/>, in the order of the outer loops. A loop inside a hole is a region again.
+    /// The loops may touch but not cross.
+    /// </summary>
+    internal static List<(int Outer, List<int> Holes)> CoplanarRegions(IReadOnlyList<IReadOnlyList<double[]>> rings)
+    {
+        if (rings.Count == 0) return [];
+        // one projection for all loops: along the axis the largest one is flattest against
+        double[] Normal(IReadOnlyList<double[]> ring)
+        {
+            double[] normal = [0, 0, 0];
+            for (int index = 0; index < ring.Count; index++)
+            {
+                var a = ring[index];
+                var b = ring[(index + 1) % ring.Count];
+                normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
+                normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
+                normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
+            }
+            return normal;
+        }
+        var normals = rings.Select(Normal).ToArray();
+        var plane = normals.MaxBy(normal => normal.Sum(value => value * value))!;
+        int drop = Enumerable.Range(0, 3).MaxBy(axis => Math.Abs(plane[axis]));
+        int first = drop == 0 ? 1 : 0, second = drop == 2 ? 1 : 2;
+        var flat = rings.Select(ring => ring.Select(point => (U: point[first], V: point[second])).ToArray()).ToArray();
+        var areas = normals.Select(normal => Math.Abs(normal[drop])).ToArray();
+
+        // the holder of a loop is the smallest loop around it; the largest loops come first, so it is placed before
+        var holder = new int[rings.Count];
+        var depth = new int[rings.Count];
+        foreach (int index in Enumerable.Range(0, rings.Count).OrderByDescending(index => areas[index]))
+        {
+            holder[index] = -1;
+            foreach (int candidate in Enumerable.Range(0, rings.Count).Where(other => areas[other] > areas[index]).OrderBy(other => areas[other]))
+                if (LiesInside(flat[index], flat[candidate]))
+                {
+                    holder[index] = candidate;
+                    depth[index] = depth[candidate] + 1;
+                    break;
+                }
+        }
+        return Enumerable.Range(0, rings.Count).Where(index => depth[index] % 2 == 0)
+            .Select(index => (index, Enumerable.Range(0, rings.Count).Where(hole => depth[hole] % 2 == 1 && holder[hole] == index).ToList()))
+            .ToList();
+    }
+
+    // Loops of one face do not cross, so one point tells. The corner or the middle of an edge farthest from the outline is
+    // taken: points where the loops touch may lie on either side by rounding or by the chords of an arc.
+    private static bool LiesInside((double U, double V)[] ring, (double U, double V)[] outline)
+    {
+        double farthest = 1e-9;
+        bool result = false;
+        for (int corner = 0; corner < ring.Length; corner++)
+        {
+            var next = ring[(corner + 1) % ring.Length];
+            foreach (var (u, v) in new[] { ring[corner], ((ring[corner].U + next.U) / 2, (ring[corner].V + next.V) / 2) })
+            {
+                bool inside = false;
+                double nearest = double.PositiveInfinity;
+                for (int index = 0; index < outline.Length; index++)
+                {
+                    var (u1, v1) = outline[index];
+                    var (u2, v2) = outline[(index + 1) % outline.Length];
+                    double du = u2 - u1, dv = v2 - v1, square = du * du + dv * dv;
+                    double along = square > 0 ? Math.Clamp(((u - u1) * du + (v - v1) * dv) / square, 0, 1) : 0;
+                    nearest = Math.Min(nearest, double.Hypot(u1 + along * du - u, v1 + along * dv - v));
+                    if ((v1 > v) != (v2 > v) && u < du * (v - v1) / dv + u1) inside = !inside;
+                }
+                if (nearest > farthest) (farthest, result) = (nearest, inside);
+            }
+        }
+        return result;
+    }
 }

@@ -66,6 +66,9 @@ API between minor releases.
 
 ### Fixed
 
+- IFC export, current profile: a flat face made of several separate regions is now one `IfcFace` per region, each with its own
+  outer bound and only its own holes as inner bounds. Before, all regions were bounds of a single `IfcFace`, so the outlines of
+  the other regions stood for holes outside its outer bound and a reader that subtracts inner bounds lost them.
 - Element classes come from the element's own framed project record even if another partition cannot be framed. Blocks found
   only by the byte scan no longer confer an own class or make a known class ambiguous. Wall location lines, railing hosts and
   lengths, and stair inputs likewise come only from framed project records, so where a partition cannot be framed these values
