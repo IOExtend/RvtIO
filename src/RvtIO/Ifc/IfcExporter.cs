@@ -9300,10 +9300,9 @@ public partial class IfcExporter
                     if (FaceBoundsCurrent(group.Select(member => prepared[member].Face).ToList(), first.SourceLoops) is { } regionBounds)
                     {
                         foreach (int member in group) done[member] = true;
-                        for (int region = 0; region < regionBounds.Count; region++)
+                        foreach (var bounds in regionBounds)
                         {
-                            int regionId = CreateBoundedFaceEntity(regionBounds[region]);
-                            if (regionId <= 0 && region < group.Count) regionId = CreateFaceEntity(prepared[group[region]].Face);
+                            int regionId = CreateBoundedFaceEntity(bounds);
                             if (regionId > 0) ids.Add(regionId);
                         }
                         continue;
@@ -9317,19 +9316,19 @@ public partial class IfcExporter
 
         int CreateBoundedFaceEntity(IReadOnlyList<(List<double[]> Ring, bool IsOuter)> bounds)
         {
-            var loops = new List<List<double[]>>();
-            foreach (var (ring, _) in bounds)
+            var loops = new List<(List<double[]> Ring, bool IsOuter)>();
+            foreach (var (ring, isOuter) in bounds)
             {
-                if (ring.Any(vertex => !SaneVertex(vertex))) return 0;
-                var clean = CleanLoop(ring);
-                if (!NonDegenerate(clean)) return 0;
-                loops.Add(clean);
+                // as in CreateFaceEntity: a hole that cannot be written is left out, an outline takes its face with it
+                var clean = ring.All(SaneVertex) ? CleanLoop(ring) : null;
+                if (clean != null && NonDegenerate(clean)) loops.Add((clean, isOuter));
+                else if (isOuter) return 0;
             }
             var boundIds = new List<int>();
-            for (int index = 0; index < loops.Count; index++)
+            foreach (var (ring, isOuter) in loops)
             {
-                int loopId = WritePolyLoop(loops[index]);
-                boundIds.Add(w.Add(bounds[index].IsOuter ? "IFCFACEOUTERBOUND" : "IFCFACEBOUND", $"#{loopId},.T."));
+                int loopId = WritePolyLoop(ring);
+                boundIds.Add(w.Add(isOuter ? "IFCFACEOUTERBOUND" : "IFCFACEBOUND", $"#{loopId},.T."));
             }
             return w.Add("IFCFACE", StepWriter.RefList(boundIds, static id => id));
         }

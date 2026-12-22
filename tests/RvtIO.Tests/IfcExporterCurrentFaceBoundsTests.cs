@@ -226,7 +226,20 @@ public class IfcExporterCurrentFaceBoundsTests
         Assert.DoesNotContain("=IFCFACEBOUND(", ifc);
     }
 
-    private static GeometryData BoxWithATouchingHole(bool sameWinding)
+    // The bounds of every IfcFace with the points of their polygons.
+    private static List<List<(bool IsOuter, List<double[]> Ring)>> ReadFaces(string ifc)
+    {
+        var points = Regex.Matches(ifc, @"#(\d+)=IFCCARTESIANPOINT\(\(([^,)]*),([^,)]*),([^)]*)\)\);").ToDictionary(match => match.Groups[1].Value,
+            match => Enumerable.Range(2, 3).Select(group => double.Parse(match.Groups[group].Value, CultureInfo.InvariantCulture)).ToArray());
+        var loops = Regex.Matches(ifc, @"#(\d+)=IFCPOLYLOOP\(\(([^)]*)\)\);").ToDictionary(match => match.Groups[1].Value,
+            match => match.Groups[2].Value.Split(',').Select(token => points[token[1..]]).ToList());
+        var bounds = Regex.Matches(ifc, @"#(\d+)=(IFCFACEOUTERBOUND|IFCFACEBOUND)\(#(\d+),\.T\.\);").ToDictionary(match => match.Groups[1].Value,
+            match => (IsOuter: match.Groups[2].Value == "IFCFACEOUTERBOUND", Ring: loops[match.Groups[3].Value]));
+        return Regex.Matches(ifc, @"=IFCFACE\(\(([^)]*)\)\);")
+            .Select(match => match.Groups[1].Value.Split(',').Select(token => bounds[token[1..]]).ToList()).ToList();
+    }
+
+    private static GeometryData BoxWithATouchingHole(bool sameWinding, bool withSliverRegion = false)
     {
         var outer = new List<double[]> { new[] { 0d, 0, 0 }, new[] { 4d, 0, 0 }, new[] { 4d, 4, 0 }, new[] { 0d, 4, 0 } };
         var triangle = new List<double[]> { new[] { 1d, 1, 0 }, new[] { 2d, 0, 0 }, new[] { 3d, 1, 0 } };
@@ -245,9 +258,17 @@ public class IfcExporterCurrentFaceBoundsTests
         faces.Add(Face([[4, 0, 0], [4, 4, 0], [4, 4, 3], [4, 0, 2]], 1, 14));
         faces.Add(Face([[4, 4, 0], [0, 4, 0], [0, 4, 3], [4, 4, 3]], 1, 15));
         faces.Add(Face([[0, 4, 0], [0, 0, 0], [0, 0, 2], [0, 4, 3]], 1, 16));
+        if (withSliverRegion)
+        {
+            // a second region of the same Face, with an inner loop of no area
+            var square = Square(6, 8);
+            List<double[]> sliver = [[6.5, 7, 0], [7, 7, 0], [7.5, 7, 0]];
+            loops.AddRange([square, sliver]);
+            faces.Add(new GeoFace { OuterVertices = square, InnerVertices = [sliver], GeometryNode = 1, SourceFace = 11, SourceLoops = loops });
+        }
         return new GeometryData
         {
-            BoundingBox = [0, 0, 0, 4, 4, 3], Faces = faces,
+            BoundingBox = [0, 0, 0, 8, 8, 3], Faces = faces,
             BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = Enumerable.Range(0, faces.Count).ToList() }],
         };
     }
@@ -268,19 +289,23 @@ public class IfcExporterCurrentFaceBoundsTests
 
         string ifc = Export(IfcProfile.Current, geometry);
 
-        var points = Regex.Matches(ifc, @"#(\d+)=IFCCARTESIANPOINT\(\(([^,)]*),([^,)]*),([^)]*)\)\)").ToDictionary(match => match.Groups[1].Value,
-            match => Enumerable.Range(2, 3).Select(group => double.Parse(match.Groups[group].Value, CultureInfo.InvariantCulture)).ToArray());
-        var loops = Regex.Matches(ifc, @"#(\d+)=IFCPOLYLOOP\(\(([^)]*)\)\)").ToDictionary(match => match.Groups[1].Value,
-            match => match.Groups[2].Value.Split(',').Select(token => points[token[1..]]).ToList());
-        var bounds = Regex.Matches(ifc, @"#(\d+)=(IFCFACEOUTERBOUND|IFCFACEBOUND)\(#(\d+),\.T\.\)").ToDictionary(match => match.Groups[1].Value,
-            match => (IsOuter: match.Groups[2].Value == "IFCFACEOUTERBOUND", Ring: loops[match.Groups[3].Value]));
-        var faces = Regex.Matches(ifc, @"=IFCFACE\(\(([^)]*)\)\);")
-            .Select(match => match.Groups[1].Value.Split(',').Select(token => bounds[token[1..]]).ToList()).ToList();
-        var bottom = Assert.Single(faces, face => face.All(bound => bound.Ring.All(point => point[2] == 0)));
+        var bottom = Assert.Single(ReadFaces(ifc), face => face.All(bound => bound.Ring.All(point => point[2] == 0)));
         Assert.Equal([true, false], bottom.Select(bound => bound.IsOuter));
         double unit = bottom[0].Ring.Max(point => point[0]) / 4;
         Assert.Equal(16.0, SignedArea(bottom[0].Ring) / (unit * unit), 6);
         Assert.Equal(-1.0, SignedArea(bottom[1].Ring) / (unit * unit), 6);
+    }
+
+    [Fact]
+    public void ExportCurrent_InnerLoopWithoutArea_IsLeftOutAndItsRegionIsStillWritten()
+    {
+        string ifc = Export(IfcProfile.Current, BoxWithATouchingHole(sameWinding: false, withSliverRegion: true));
+
+        var bottom = ReadFaces(ifc).Where(face => face.All(bound => bound.Ring.All(point => point[2] == 0))).ToList();
+        Assert.Equal([[true, false], [true]], bottom.Select(face => face.Select(bound => bound.IsOuter).ToArray()));
+        double unit = bottom[0][0].Ring.Max(point => point[0]) / 4;
+        Assert.Equal([[16.0, -1.0], [4.0]],
+            bottom.Select(face => face.Select(bound => Math.Round(SignedArea(bound.Ring) / (unit * unit), 6)).ToArray()));
     }
 
     // Three bodies of one solid that stand on one serialized Face (handle 11): a ring, a pillar inside the hole of the ring and
@@ -326,14 +351,7 @@ public class IfcExporterCurrentFaceBoundsTests
     {
         string ifc = Export(IfcProfile.Current, RingsAndAPillarOnOneFace());
 
-        var points = Regex.Matches(ifc, @"#(\d+)=IFCCARTESIANPOINT\(\(([^,)]*),([^,)]*),([^)]*)\)\);").ToDictionary(match => match.Groups[1].Value,
-            match => Enumerable.Range(2, 3).Select(group => double.Parse(match.Groups[group].Value, CultureInfo.InvariantCulture)).ToArray());
-        var loops = Regex.Matches(ifc, @"#(\d+)=IFCPOLYLOOP\(\(([^)]*)\)\);").ToDictionary(match => match.Groups[1].Value,
-            match => match.Groups[2].Value.Split(',').Select(token => points[token[1..]]).ToList());
-        var bounds = Regex.Matches(ifc, @"#(\d+)=(IFCFACEOUTERBOUND|IFCFACEBOUND)\(#(\d+),\.T\.\);").ToDictionary(match => match.Groups[1].Value,
-            match => (IsOuter: match.Groups[2].Value == "IFCFACEOUTERBOUND", Ring: loops[match.Groups[3].Value]));
-        var faces = Regex.Matches(ifc, @"=IFCFACE\(\(([^)]*)\)\);")
-            .Select(match => match.Groups[1].Value.Split(',').Select(token => bounds[token[1..]]).ToList()).ToList();
+        var faces = ReadFaces(ifc);
 
         foreach (var face in faces)
         {
