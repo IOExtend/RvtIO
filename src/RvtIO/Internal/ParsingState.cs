@@ -249,6 +249,12 @@ internal class ParsingState : JsonReadFacts
     /// element id to the partition number that holds its current copy (populated even when stale-copy pruning is disabled).</summary>
     public IReadOnlyDictionary<ulong, int>? IncrementRoutedPartitions { get; set; }
 
+    /// <summary>For multi-partition files whose element table and document increment table decode: the partition each element
+    /// row's last modification routes to. Unlike <see cref="IncrementRoutedPartitions"/>, this map is also filled when a
+    /// partition stream cannot be framed and the record census is unavailable; it can prove a framed copy current, and
+    /// leaves a framed copy whose partition it does not name unproven.</summary>
+    public IReadOnlyDictionary<ulong, int>? TableRoutedPartitions { get; set; }
+
     /// <summary>How many of the first <see cref="Chunks"/> are the chunks of the partition streams (the chunks of Formats and Global follow).</summary>
     public int PartitionChunkCount { get; set; }
     /// <summary>True when the streams of a file that was rewritten into the Revit 2022 layout were let go once its element

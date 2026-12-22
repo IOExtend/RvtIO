@@ -60,7 +60,7 @@ internal static class StairComponentSource
         RecordClassRoot(state, data, start, size, classId, owner);
     }
 
-    private static void RecordClassRoot(ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    internal static void RecordClassRoot(ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
     {
         if (!CountsClassRoot(state, classId, owner)) return;
         ushort? exactClass = TfBlockDeserializer.TryExtractOwnElementClass(data, start, size, classId, out int namedOwner)

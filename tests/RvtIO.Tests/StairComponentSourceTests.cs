@@ -188,7 +188,8 @@ public class StairComponentSourceTests
             AllKnownIds = [42],
             ElemRecOwningElementIds = new() { [42] = 43 },
             Chunks = [[.. header, .. family, .. header, .. project]],
-            FramedPartitions = [new PartitionFraming.Framed([project], [new(102, 42, 0, project.Length)], 4), null],
+            FramedPartitions = [new PartitionFraming.Framed([project], [new(102, 42, 0, project.Length)], 4, 0), null],
+            TableRoutedPartitions = new Dictionary<ulong, int> { [42] = 0 },
         };
         var run = new Element { Id = 42 };
 

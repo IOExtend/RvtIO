@@ -283,7 +283,8 @@ public partial class RvtFileReader
         Dictionary<string, TfClassRegistry.TfClassDef>? tfSchemas,
         Dictionary<uint, OwnPartitionParts.WallParts>? ownPartitionWallParts,
         bool staleCopiesRemoved,
-        (IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions) routing,
+        (IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions,
+            IReadOnlyDictionary<ulong, int>? Table) routing,
         bool elemTableIsExact,
         string? previewBase64,
         string? previewMime,
@@ -341,6 +342,7 @@ public partial class RvtFileReader
             StaleCopiesRemoved = staleCopiesRemoved,
             FramedPartitions = readFrames,
             IncrementRoutedPartitions = LocalPartitionRoutes(routing.Current, ids),
+            TableRoutedPartitions = LocalPartitionRoutes(routing.Table, ids),
             PartitionChunkCount = partitionChunkCount,
         };
         if (chunks.Store is { } geometryBacking)
@@ -1719,6 +1721,7 @@ public partial class RvtFileReader
             StaleCopiesRemoved = staleCopiesRemoved,
             FramedPartitions = readFrames,
             IncrementRoutedPartitions = LocalPartitionRoutes(routing.Current, ids),
+            TableRoutedPartitions = LocalPartitionRoutes(routing.Table, ids),
             PartitionChunkCount = partitionChunkCount,
         };
         ReadWideElementIndex(root, state, partitionStreams, framedStreams, wideSchema, diag);
@@ -2393,7 +2396,8 @@ public partial class RvtFileReader
         out Dictionary<uint, OwnPartitionParts.WallParts>? ownPartitionWallParts,
         out List<IReadOnlyList<byte[]>> partitionStreams, out List<PartitionFraming.Framed?> framedStreams,
         out bool staleCopiesRemoved,
-        out (IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions) routes,
+        out (IReadOnlyDictionary<ulong, int>? Current, IReadOnlyDictionary<ulong, int>? UnroutedTypePartitions,
+            IReadOnlyDictionary<ulong, int>? Table) routes,
         bool collectFamilyStorage = false, IProgress<RvtReadProgress>? progress = null, PartitionChunks.Backing? backing = null,
         IReadOnlyDictionary<string, (long Raw, long Payload)>? partitionPageLengths = null, bool collectWallParts = true)
     {
@@ -2513,9 +2517,21 @@ public partial class RvtFileReader
                 allChunks.AddRange(chunks);
             }
         }
-        routes = (routing?.Current, routing?.UnroutedTypePartitions);
+        routes = (routing?.Current, routing?.UnroutedTypePartitions, TableRoutes(routingInputs));
         diag?.WriteLine($"Total chunks: {allChunks.Count} decompressed");
         return allChunks;
+    }
+
+    /// <summary>The partition the element table and document increment table name for each row whose last modification routes to one
+    /// (<see cref="DocumentIncrementTable.Route"/>), or null when those tables did not decode.</summary>
+    private static Dictionary<ulong, int>? TableRoutes(RoutingInputs? inputs)
+    {
+        if (inputs == null) return null;
+        var routes = new Dictionary<ulong, int>();
+        foreach (var row in inputs.Rows)
+            if (row.LastModificationDate is int episode && DocumentIncrementTable.Route(inputs.Table, episode) is int partition)
+                routes[(ulong)row.Id] = partition;
+        return routes;
     }
 
     private static PartitionChunks PruneRoutedPartition(PartitionChunks chunks, ref PartitionFraming.Framed? framed,
@@ -4019,6 +4035,13 @@ public partial class RvtFileReader
         List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>? unanchoredTypeRoots = null,
         bool classAndOwnPayloadsOnly = false)
     {
+        // When a partition stream cannot be framed the census routing is unavailable, so a framed root of an element whose
+        // current copy is held by another partition would be the only counted one. Payloads therefore require the element
+        // table and increment table to name this root's partition; the own class may still come from the framed record.
+        bool partlyFramed = classAndOwnPayloadsOnly && state.FramedPartitions!.Any(frame => frame is not { IdWidth: 4 });
+        bool IsCurrentRoot(PartitionFraming.Framed frame, uint owner) =>
+            !partlyFramed || frame.Partition is int partition
+                && state.TableRoutedPartitions?.TryGetValue(owner, out int routed) == true && partition == routed;
         var roots = new List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>();
         foreach (var frame in state.FramedPartitions!)
         {
@@ -4044,10 +4067,25 @@ public partial class RvtFileReader
         if (state.WideSchema != null)
             foreach (var (_, _, classId, owner) in roots)
                 if (StairComponentSource.CountsClassRoot(state, classId, owner)) state.OwnedElementClassRoots.Remove(owner);
+        HashSet<uint>? ownersWithCurrentRoot = partlyFramed ? [] : null;
+        if (ownersWithCurrentRoot != null)
+            foreach (var (frame, _, _, owner) in roots)
+                if (IsCurrentRoot(frame, owner)) ownersWithCurrentRoot.Add(owner);
         foreach (var (frame, record, classId, owner) in roots)
         {
             if (classAndOwnPayloadsOnly)
             {
+                if (partlyFramed && !IsCurrentRoot(frame, owner))
+                {
+                    // A superseded framed copy cannot supply payloads; a current framed copy of the same owner wins, and otherwise
+                    // only the own class is kept from the framed record.
+                    if (!ownersWithCurrentRoot!.Contains(owner))
+                    {
+                        var (classData, classStart) = frame.ReadItem(record);
+                        StairComponentSource.RecordClassRoot(state, classData, classStart, (uint)(record.Length - 16), classId, owner);
+                    }
+                    continue;
+                }
                 if (StairComponentSource.NeedsRecord(state, classId, owner))
                 {
                     var (bytes, offset) = frame.ReadItem(record);
@@ -4096,6 +4134,8 @@ public partial class RvtFileReader
                 state.ElemClassIdx[owner] = classId;
 
         foreach (var (frame, record, classId, owner) in roots)
+        {
+            if (partlyFramed && !IsCurrentRoot(frame, owner)) continue;
             if (classId is 3524 or 361)
             {
                 var (data, start, _) = frame.Bytes(record);
@@ -4110,6 +4150,7 @@ public partial class RvtFileReader
                 state.RailingQuantityInputs[owner] = (1,
                     TfBlockDeserializer.ExtractOwnRailingQuantityInput(data, start, (uint)(record.Length - 16), classId));
             }
+        }
 
         if (classAndOwnPayloadsOnly || !state.StaleCopiesRemoved) return;
         foreach (var frame in state.FramedPartitions)

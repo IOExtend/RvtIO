@@ -121,6 +121,7 @@ public class RailingStairHostTests
         var decompressor = new ChunkDecompressor();
         var chunks = RvtFileReader.CutPartition(partition, framing, decompressor, out _, out var failure, out var frame);
         Assert.Null(failure);
+        frame = frame! with { Partition = 0 };
         var otherChunks = RvtFileReader.CutPartition(other, framing, decompressor, out _, out _, out var otherFrame);
         Assert.Equal(damaged, otherFrame == null);
         var state = new ParsingState
@@ -129,6 +130,7 @@ public class RailingStairHostTests
             ElemRecOwningElementIds = new() { [123] = -1 },
             Chunks = [.. chunks, .. otherChunks],
             FramedPartitions = [frame, otherFrame],
+            TableRoutedPartitions = new Dictionary<ulong, int> { [123] = 0 },
         };
         var railing = new Element { Id = 123 };
 

@@ -146,6 +146,7 @@ public class RailingQuantitySourceTests
         var chunks = RvtFileReader.CutPartition(partition, framing, decompressor, out _, out var failure, out var frame);
         Assert.Null(failure);
         Assert.NotNull(frame);
+        frame = frame! with { Partition = 0 };
         var otherChunks = RvtFileReader.CutPartition(other, framing, decompressor, out _, out _, out var otherFrame);
         Assert.Equal(damaged, otherFrame == null);
         var duplicate = duplicateSymbol ? frame with
@@ -158,6 +159,7 @@ public class RailingQuantitySourceTests
             ElemRecOwningElementIds = new() { [railing] = -1, [symbol] = -1 },
             Chunks = [.. chunks, .. otherChunks],
             FramedPartitions = duplicate == null ? [frame, otherFrame] : [frame, otherFrame, duplicate],
+            TableRoutedPartitions = new Dictionary<ulong, int> { [railing] = 0, [symbol] = 0 },
         };
         state.LegacyStairRoots[200] = (1, null); // Enable saved-plan reading.
         var element = new Element { Id = (int)railing, CategoryId = -2000126 };
