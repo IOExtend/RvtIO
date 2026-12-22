@@ -116,20 +116,29 @@ public class IfcExporterCurrentCutPairOpeningTests
     }
 
     [Theory]
-    [InlineData(false, 9.0, true)]    // the outline of the host reaches through the cutter: the cut end of the host
-    [InlineData(true, 9.0, true)]     // so it does past the middle of a joined cutter
-    [InlineData(true, 9.4, false)]    // the axis of a joined host is drawn to the middle of the cutter: no cut
-    [InlineData(false, 9.4, true)]
-    public void WallThatCutsOffTheEndOfTheHost_IsFoundByTheHostsOwnOutline(bool joined, double cutterCentre, bool cuts)
+    [InlineData(false, 9.0, true, 0.5, false)]    // the outline of the host reaches through the cutter: the cut end of the host
+    [InlineData(true, 9.0, true, 0.5, false)]     // so it does past the middle of a joined cutter
+    [InlineData(true, 9.4, false, 0.5, false)]    // the axis of a joined host is drawn to the middle of the cutter: no cut
+    [InlineData(false, 9.4, true, 0.5, false)]
+    [InlineData(true, 9.0, true, 0.25, false)]    // a thin host along X: the joined pair across its own 0.5 ft thickness
+    [InlineData(true, 9.0, true, 0.25, true)]     // a thin host along Y
+    public void WallThatCutsOffTheEndOfTheHost_IsFoundByTheHostsOwnOutline(
+        bool joined, double cutterCentre, bool cuts, double halfWidth, bool alongY)
     {
         // The body of the host ends at the side of the cutter, 0.6 ft before the middle; the outline of its record ends at 9.4.
-        var host = WithBody(1, [0, 0, 0], [cutterCentre - 0.6, 0, 0], 0.5, 0, 3);
+        var host = WithBody(1, [0, 0, 0], alongY ? [0, cutterCentre - 0.6, 0] : [cutterCentre - 0.6, 0, 0], halfWidth, 0, 3);
         host.CategoryId = -2000011;
-        host.Geometry!.BoundingBox = [0, -0.5, 0, cutterCentre - 0.6, 0.5, 3];
-        host.BoundingBox = [0, -0.5, 0, 9.4, 0.5, 3];
+        host.Geometry!.BoundingBox = alongY
+            ? [-halfWidth, 0, 0, halfWidth, cutterCentre - 0.6, 3]
+            : [0, -halfWidth, 0, cutterCentre - 0.6, halfWidth, 3];
+        host.BoundingBox = alongY
+            ? [-halfWidth, 0, 0, halfWidth, 9.4, 3]
+            : [0, -halfWidth, 0, 9.4, halfWidth, 3];
         host.BoundingBoxIsHeaderOutline = true;
         host.SerializedWallEndJoins = joined ? [new(1, 2, 0, 0)] : [];
-        var cutter = WithBody(2, [cutterCentre, -4, 0], [cutterCentre, 4, 0], 0.6, 0, 3);
+        var cutter = alongY
+            ? WithBody(2, [-4, cutterCentre, 0], [4, cutterCentre, 0], 0.6, 0, 3)
+            : WithBody(2, [cutterCentre, -4, 0], [cutterCentre, 4, 0], 0.6, 0, 3);
         cutter.CategoryId = -2000011;
         cutter.Parameters.Add(new Parameter { Id = -1001000, StorageType = StorageType.Double, Value = 1.2 });
 

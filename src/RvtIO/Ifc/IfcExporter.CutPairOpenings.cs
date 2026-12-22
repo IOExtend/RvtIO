@@ -149,23 +149,45 @@ public partial class IfcExporter
     {
         var body = host.DecodedBox ?? host.Geometry?.BoundingBox;
         var cutterBox = cutter.DecodedBox ?? cutter.Geometry?.BoundingBox;
-        if (Reaches(body, cutterBox, CutPairOverlapToleranceFt)) return true;
+        if (Reaches(body, cutterBox, CutPairOverlapToleranceFt, CutPairOverlapToleranceFt)) return true;
         if (host is not { CategoryId: WallsCategoryId, BoundingBoxIsHeaderOutline: true, SerializedWallEndJoins: { } joins }
             || cutter.CategoryId != WallsCategoryId || !TryGetSerializedWallWidthFeet(cutter, out double width))
             return false;
-        return Reaches(host.BoundingBox, cutterBox, joins.Any(join => join.ElementId == cutter.Id)
-            ? width / 2 + CutPairOverlapToleranceFt : CutPairOverlapToleranceFt);
+        if (!joins.Any(join => join.ElementId == cutter.Id))
+            return Reaches(host.BoundingBox, cutterBox, CutPairOverlapToleranceFt, CutPairOverlapToleranceFt);
 
-        static bool Reaches(double[]? a, double[]? b, double across)
+        // The half-width threshold applies along the host's axis only: across it the overlap never exceeds the host's
+        // own thickness, which may be thinner than half the cutter.
+        double along = width / 2 + CutPairOverlapToleranceFt;
+        return TryGetDominantHorizontalAxis(host.Location, out int axis)
+            ? Reaches(host.BoundingBox, cutterBox, axis == 0 ? along : CutPairOverlapToleranceFt,
+                axis == 1 ? along : CutPairOverlapToleranceFt)
+            : Reaches(host.BoundingBox, cutterBox, along, along);
+
+        static bool Reaches(double[]? a, double[]? b, double xThreshold, double yThreshold)
         {
             if (a is not { Length: >= 6 } || b is not { Length: >= 6 }
                 || a.Take(6).Any(value => !double.IsFinite(value)) || b.Take(6).Any(value => !double.IsFinite(value)))
                 return false;
             for (int axis = 0; axis < 3; axis++)
-                if (!(Math.Min(a[axis + 3], b[axis + 3]) - Math.Max(a[axis], b[axis]) > (axis < 2 ? across : CutPairOverlapToleranceFt)))
+            {
+                double threshold = axis == 0 ? xThreshold : axis == 1 ? yThreshold : CutPairOverlapToleranceFt;
+                if (!(Math.Min(a[axis + 3], b[axis + 3]) - Math.Max(a[axis], b[axis]) > threshold))
                     return false;
+            }
             return true;
         }
+    }
+
+    private static bool TryGetDominantHorizontalAxis(LocationCurve? location, out int axis)
+    {
+        axis = 0;
+        if (location is not { CurveType: "Line", StartPoint: { Length: >= 2 } start, EndPoint: { Length: >= 2 } end })
+            return false;
+        double dx = end[0] - start[0], dy = end[1] - start[1];
+        if (!double.IsFinite(dx) || !double.IsFinite(dy) || dx == 0 && dy == 0) return false;
+        axis = Math.Abs(dx) >= Math.Abs(dy) ? 0 : 1;
+        return true;
     }
 
     /// <summary>
