@@ -106,6 +106,10 @@ API between minor releases.
 - A hole of a face that runs along the outline stays open. Before, the mesher asked whether most of the points of a hole lie
   inside the outline, which is chance for points on it, so such a hole could be filled in GLB and Scene output, and a family
   type with such a face could be refused.
+- A file of another release than Revit 2022 whose partition stream leaves the known section layout more than 2 GiB before its
+  end is no longer refused with "Stream was too long": the rest of the stream stays in its own segments instead of being
+  copied into one array. The same holds for a rest just short of that size, which was copied and then failed the walk over its
+  blocks with an arithmetic overflow (#436).
 
 ## [0.10.0] - 2026-12-19
 
