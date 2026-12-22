@@ -4091,6 +4091,15 @@ public partial class RvtFileReader
                 var (data, start, _) = frame.Bytes(record);
                 RecordWallLocationLine(state, data, start, (uint)(record.Length - 16), classId, owner);
             }
+            else if (classId is 485 or 492
+                && state.WalkedElementClassRoots.GetValueOrDefault(owner) is { BlockCount: 1, ClassId: ushort ownClass }
+                && ownClass == classId)
+            {
+                // Both length and plan loops must come from the root that proved the class.
+                var (data, start) = frame.ReadItem(record);
+                state.RailingQuantityInputs[owner] = (1,
+                    TfBlockDeserializer.ExtractOwnRailingQuantityInput(data, start, (uint)(record.Length - 16), classId));
+            }
 
         if (classAndOwnPayloadsOnly || !state.StaleCopiesRemoved) return;
         foreach (var frame in state.FramedPartitions)
@@ -4305,12 +4314,6 @@ public partial class RvtFileReader
                 }
             }
             if (!state.ElemClassIdx.ContainsKey(eid)) state.ElemClassIdx[eid] = cls;
-            if (cls is 485 or 492)
-            {
-                var prior = state.RailingQuantityInputs.GetValueOrDefault(eid);
-                state.RailingQuantityInputs[eid] = (prior.BlockCount + 1,
-                    TfBlockDeserializer.ExtractOwnRailingQuantityInput(seg, bs, (uint)ds, cls));
-            }
             var completeWall = TfBlockDeserializer.IsSubclassOf(cls, 362)
                 ? new TfBlockDeserializer.WallCompleteInputRead(seg, bs, ds, cls) : null;
             RecordCurtainPanelOrder(state, seg, bs, ds, cls, eid, completeWall);

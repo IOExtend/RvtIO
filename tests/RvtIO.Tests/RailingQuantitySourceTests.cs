@@ -118,4 +118,98 @@ public class RailingQuantitySourceTests
         ElementBuilder.ApplyValidatedRailingLengths([element], state);
         Assert.Equal(validated ? 12.5 : null, element.ValidatedRailingLengthFeet);
     }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void RailingQuantitiesAndPlansComeFromUniqueFramedProjectRecords(bool damaged, bool duplicateSymbol)
+    {
+        const uint railing = 123, symbol = 124;
+        var header = CoverageCensusTests.R(railing, [0x3c, 0x05, 0, 0, 0, 0, 0, 0, 0, 0]);
+        var headers = new[] { header, header with { Owner = symbol } };
+        var geometry = new[] { CoverageCensusTests.R(railing, [1, 0, 0]), CoverageCensusTests.R(symbol, [1, 0, 0]) };
+        var ownRailing = CoverageCensusTests.R(railing, [.. QuantityBody(485, railing, symbol, 0), .. new byte[1_100_000]]);
+        var ownSymbol = CoverageCensusTests.R(symbol, [.. QuantityBody(492, symbol, railing, 12.5), .. new byte[1_100_000]]);
+        var familyRailing = CoverageCensusTests.R(railing, QuantityBody(485, railing, symbol, 0));
+        var familySymbol = CoverageCensusTests.R(symbol, QuantityBody(492, symbol, railing, 75));
+        var otherClass = CoverageCensusTests.R(symbol, [.. BitConverter.GetBytes((ushort)157), .. new byte[12]]);
+        byte[] partition = CoverageCensusTests.Partition(
+            (false, [headers, [ownRailing, ownSymbol], geometry]),
+            (true, [headers, [familyRailing, familySymbol], geometry]),
+            (true, [[headers[1]], [otherClass], [geometry[1]]]));
+        byte[] other = CoverageCensusTests.Partition(CoverageCensusTests.Block(false,
+            CoverageCensusTests.R(200, [1, 0, 0])));
+        if (damaged) other[^1] = 0;
+        var framing = (PartitionFraming.TagsOf(new FormatsSchema(CoverageCensusTests.Schema))!.Value, 4);
+        var decompressor = new ChunkDecompressor();
+        var chunks = RvtFileReader.CutPartition(partition, framing, decompressor, out _, out var failure, out var frame);
+        Assert.Null(failure);
+        Assert.NotNull(frame);
+        var otherChunks = RvtFileReader.CutPartition(other, framing, decompressor, out _, out _, out var otherFrame);
+        Assert.Equal(damaged, otherFrame == null);
+        var duplicate = duplicateSymbol ? frame with
+        {
+            Items = [frame.Items.Single(item => item is { Channel: 102, Owner: symbol })],
+        } : null;
+        var state = new ParsingState
+        {
+            AllKnownIds = [railing, symbol],
+            ElemRecOwningElementIds = new() { [railing] = -1, [symbol] = -1 },
+            Chunks = [.. chunks, .. otherChunks],
+            FramedPartitions = duplicate == null ? [frame, otherFrame] : [frame, otherFrame, duplicate],
+        };
+        state.LegacyStairRoots[200] = (1, null); // Enable saved-plan reading.
+        var element = new Element { Id = (int)railing, CategoryId = -2000126 };
+        var info = new RevitFileInfo { Elements = [element] };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        ElementBuilder.PostProcess(info, state);
+
+        Assert.Equal(duplicateSymbol ? null : 12.5, element.ValidatedRailingLengthFeet);
+        if (duplicateSymbol) Assert.Null(info.LegacyRailingPlans);
+        else
+        {
+            var plan = Assert.Single(info.LegacyRailingPlans!);
+            Assert.Equal((int)railing, plan.Key);
+            var loop = Assert.Single(plan.Value);
+            Assert.Equal(12.5, Assert.Single(loop.Lines).X2);
+        }
+    }
+
+    private static byte[] QuantityBody(ushort cls, uint owner, uint reciprocalId, double length)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(cls);
+        writer.Write(new byte[8 * sizeof(uint)]); // Element pointers and empty constraints.
+        writer.Write(1u); writer.Write(owner); // Project document handle and Element.m_id.
+        for (int i = 0; i < 7; i++) writer.Write(-1);
+        writer.Write(new byte[3]);
+        if (cls == 485)
+        {
+            writer.Write(new byte[6 * sizeof(uint) + 13 * sizeof(double)]); // Overrides, driver, transform, offset.
+            writer.Write(reciprocalId);
+            writer.Write(new byte[7 * sizeof(uint) + 2]);
+        }
+        else
+        {
+            writer.Write(new byte[3 * sizeof(uint)]); // Symbol info and two IDs.
+            writer.Write(1u); writer.Write(uint.MaxValue); writer.Write((ushort)3103); // Deferred railing loop.
+            writer.Write(new byte[4 * sizeof(uint)]); // Empty balusters, params/IDs, sweep and symbols.
+            writer.Write(length);
+            writer.Write(new byte[4 * sizeof(double)]); // Offset and direction.
+            writer.Write(reciprocalId);
+            writer.Write(new byte[3]);
+
+            writer.Write(uint.MaxValue); writer.Write((ushort)938); // Railing loop: curve loop and heights.
+            writer.Write(2u); writer.Write(0d); writer.Write(0d);
+            writer.Write(true); writer.Write(1u); writer.Write(uint.MaxValue); writer.Write((ushort)1736);
+            writer.Write(new byte[16]); // Line GInfo.
+            writer.Write(0d); writer.Write(length); // End parameters.
+            writer.Write(0d); writer.Write(0d); writer.Write(0d); // Origin.
+            writer.Write(1d); writer.Write(0d); writer.Write(0d); // Direction.
+        }
+        return stream.ToArray();
+    }
 }
