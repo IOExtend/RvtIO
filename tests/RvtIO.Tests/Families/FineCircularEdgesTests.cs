@@ -145,6 +145,47 @@ public sealed class FineCircularEdgesTests
         }
     }
 
+    // Each cap of the cylinder is a circle of two halves, so no end of an edge tells which way its loop runs: the loop runs the way
+    // the file walks it, and both caps look out of the solid. The sides of each cap are sides of the band faces, and the caps
+    // enclose the prism they cut the cylinder into: the band faces stand upright, so the volume under every face, signed by the
+    // way it looks, is that of the caps alone.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACylinderWhoseCapsAreCirclesInHalvesHasItsCapsLookingOut(bool fine)
+    {
+        GRepData cylinder = StackedCylinder(fine);
+
+        static (long, long, long) Key(double[] p) =>
+            ((long)Math.Round(p[0] * 1e9), (long)Math.Round(p[1] * 1e9), (long)Math.Round(p[2] * 1e9));
+        static IEnumerable<((long, long, long), (long, long, long))> Sides(List<double[]> ring) =>
+            ring.Select((point, i) => (Key(point), Key(ring[(i + 1) % ring.Count]))).Where(side => side.Item1 != side.Item2);
+        // the area of the ring in the xy plane, positive where it runs counter-clockwise seen from above
+        static double Area(List<double[]> ring) =>
+            ring.Select((a, i) => (a, b: ring[(i + 1) % ring.Count])).Sum(side => side.a[0] * side.b[1] - side.b[0] * side.a[1]) / 2;
+        var bandSides = cylinder.Faces.Where(face => face.SourceFace is >= 12 and <= 15)
+            .SelectMany(face => Sides(face.Vertices!)).SelectMany(side => new[] { side, (side.Item2, side.Item1) }).ToHashSet();
+
+        double volume = 0;
+        foreach (var (handle, height, up) in new[] { (10u, 0.0, false), (11u, 2.0, true) })
+        {
+            var cap = Assert.Single(cylinder.Faces, face => face.SourceFace == handle);
+            var ring = cap.Vertices!;
+            Assert.All(ring, point => Assert.Equal(height, point[2], 12));
+            Assert.Equal(up, cap.XVector[2] > 0);
+            // the ring runs counter-clockwise about the normal of its face
+            Assert.True(Area(ring) * cap.XVector[2] > 0);
+            Assert.All(Sides(ring), side => Assert.Contains(side, bandSides));
+            volume += height * Area(ring);
+        }
+        double prism = 2 * Math.Abs(Area(Assert.Single(cylinder.Faces, face => face.SourceFace == 10).Vertices!));
+        Assert.Equal(prism, volume, 9);
+        // the prism lies within the cylinder of radius 1 ft and height 2 ft
+        Assert.InRange(prism, 6, 2 * Math.PI);
+        // The turned cap still starts at the start of its first edge: what closes a pattern at a circle's seam reads it there.
+        Assert.Equal((1_000_000_000L, 0L, 0L), Key(Assert.Single(cylinder.Faces, face => face.SourceFace == 10).Vertices![0]));
+    }
+
     private static GRepData StackedCylinder(bool fine, int stored = StoredSegments)
     {
         var c = new GRepParserV2.Cur { RootTightBoundingBox = [-1, -1, 0, 1, 1, 2] };

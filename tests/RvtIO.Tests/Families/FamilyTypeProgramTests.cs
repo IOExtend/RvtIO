@@ -66,7 +66,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SlopeObtuse SlopeParameterId SourceElementId Terms WorkPlane")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
-    [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials OutwardCircles Paint Start VisibilityParameterId")]
+    [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
     [InlineData(typeof(FamilyBlend), "Arcs EndInward Loop StartInward")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
     // A whole turn is one whose angles the page is not given.
@@ -1954,8 +1954,7 @@ public class FamilyTypeProgramTests
     [SkippableFact]
     public void CircleCapsLookingOutAreComputedAsInCSharp()
     {
-        var disc = Model(SyntheticArcs.Disc());
-        var model = disc with { Extrusions = [disc.Extrusions[0] with { OutwardCircles = [0] }] };
+        var model = Model(SyntheticArcs.Disc());
 
         var codes = AssertSame(Prepared(model), [(Height, 2), (Diameter, 2)], [(Height, 3), (Diameter, 3)]);
 

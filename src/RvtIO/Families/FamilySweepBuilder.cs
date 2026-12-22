@@ -125,9 +125,8 @@ internal static class FamilySweepBuilder
 
     /// <summary>The sweep with its end faces turned over (<see cref="FamilySweep.CapsTurned"/>) where the file stores them so: its
     /// faces at the stored positions are the stored ones with both end faces, or one of them, looking into the solid, and are not
-    /// when both look out. The file does the same with the caps of an extrusion of a circle (see
-    /// <see cref="FamilyExtrusionBuilder"/>); how it comes to is not known, so it is read from the faces and not from the profile. A
-    /// sweep whose faces are none of these is as it was: the comparison with the stored state refuses it.</summary>
+    /// when both look out. How a file comes to that is not known, so it is read from the faces and not from the profile. A sweep
+    /// whose faces are none of these is as it was: the comparison with the stored state refuses it.</summary>
     // shortcut: the ways read at the saved type are those of every type; upgrade when a family is met whose types store one end face
     // of a sweep both ways.
     internal static FamilySweep WithCaps(FamilySweep sweep, IReadOnlyList<double> positions, IReadOnlyList<GeoFace> stored)

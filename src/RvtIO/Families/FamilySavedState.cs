@@ -15,9 +15,8 @@ internal static class FamilySavedState
         Match(model, values, material, stored).Refusal;
 
     /// <summary>The model with the arcs of the paths of its sweeps cut as the stored faces cut them (see
-    /// <see cref="FamilySweepBuilder.Cut(FamilyModel, IReadOnlyDictionary{int, IReadOnlyList{GeoFace}})"/>) and with the caps of
-    /// its circles looking as they do (see <see cref="Match"/>), and the stored face that each face it builds at the stored
-    /// positions is; or why the stored state is not reproduced.</summary>
+    /// <see cref="FamilySweepBuilder.Cut(FamilyModel, IReadOnlyDictionary{int, IReadOnlyList{GeoFace}})"/>), and the stored face
+    /// that each face it builds at the stored positions is; or why the stored state is not reproduced.</summary>
     internal static (FamilyModel? Model, Dictionary<(int ElementId, FamilyFaceKey Face), GeoFace>? Faces, RvtFamilyRefusal? Refusal) Reproduce(
         FamilyModel model, IReadOnlyDictionary<long, double> values, Func<FamilyExtrusion, FamilyFaceKey, int> material,
         IReadOnlyDictionary<int, IReadOnlyList<GeoFace>> stored, Func<GeoFace, int>? styled = null,
@@ -30,8 +29,7 @@ internal static class FamilySavedState
     }
 
     /// <summary>The stored face that each face built at the stored positions is, by the element and the face of the model, and
-    /// the model with the caps of the circles of its extrusions looking as the stored faces do (see
-    /// <see cref="FamilyExtrusionBuilder.WithCaps"/>); or why the stored state is not reproduced. <paramref name="values"/> are
+    /// the model; or why the stored state is not reproduced. <paramref name="values"/> are
     /// those of the saved type, and <paramref name="material"/> gives the material of a face in it. A face that a form gives no
     /// material (a parameter that holds none) is drawn with the material its graphics style gives (<paramref name="styled"/>),
     /// which is then what the stored face must have; without <paramref name="styled"/>, none. For nested forms,
@@ -76,9 +74,6 @@ internal static class FamilySavedState
         var matched = new Dictionary<(int, FamilyFaceKey), GeoFace>();
         // The voids of a combination are compared as the forms no type draws are, below.
         var cuts = model.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
-        var capped = model.Extrusions.Select(form => !cuts.Contains(form.ElementId) && stored.TryGetValue(form.ElementId, out var held)
-            ? FamilyExtrusionBuilder.WithCaps(form, positions, held) : form).ToList();
-        if (!capped.Zip(model.Extrusions).All(pair => ReferenceEquals(pair.First, pair.Second))) model = model with { Extrusions = capped };
         foreach (var extrusion in model.Extrusions.Where(form => !cuts.Contains(form.ElementId)))
         {
             if (!stored.TryGetValue(extrusion.ElementId, out var faces)) return Mismatch($"element {extrusion.ElementId}");

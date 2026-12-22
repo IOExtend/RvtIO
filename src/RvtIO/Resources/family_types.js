@@ -1045,7 +1045,6 @@
       return ring;
     };
     const ringOf = (loop, along, way) => cornersOf(loops[loop], along, way);
-    const ofArcs = (loop) => extrusion.arcs !== null && extrusion.arcs[loop].every((arc) => arc !== null);
 
     const start = positions[extrusion.start];
     const end = positions[extrusion.end];
@@ -1053,10 +1052,9 @@
     for (let loop = 0; loop < loops.length; loop++) {
       if (depth[loop] % 2 !== 0) continue;
       const holes = loops.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1);
-      // The file stores the caps of a loop of arcs alone, a circle, facing inward unless the loop is among outwardCircles, and those of the other loops outward.
-      const circle = !allOut && ofArcs(loop) && holes.every(ofArcs) && !(extrusion.outwardCircles ?? []).includes(loop);
+      // The caps of every loop, a circle as any other, face out of the solid.
       for (const [kind, along, way] of [[START_CAP, start, -1], [END_CAP, end, 1]]) {
-        const inward = blend === null ? circle : !allOut && (kind === START_CAP ? blend.startInward : blend.endInward);
+        const inward = blend !== null && !allOut && (kind === START_CAP ? blend.startInward : blend.endInward);
         const facing = inward ? -way : way;
         const normal = [0, 0, 0];
         normal[extrusion.axis] = facing;

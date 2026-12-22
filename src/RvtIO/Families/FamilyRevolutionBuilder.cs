@@ -342,8 +342,8 @@ internal static class FamilyRevolutionBuilder
     /// sections of a polygon inscribed in it, and where the sections of two surfaces meet, a corner lies on a side of that polygon,
     /// between two neighbouring corners that are on the circle, or between two corners of the regular polygon those define where
     /// the file leaves a corner out (see <see cref="Circles"/> and <see cref="OnChord"/>). The way a stored face faces is not
-    /// compared: the file stores the caps of a circle facing inward and one half of the side of a cone facing into the solid, so
-    /// the way the solid goes is held by the loops (<see cref="Holds"/>). With <paramref name="shapeOnly"/> the materials are
+    /// compared: the file stores one half of the side of a cone facing into the solid, so the way the solid goes is held by the
+    /// loops (<see cref="Holds"/>). With <paramref name="shapeOnly"/> the materials are
     /// not compared. <paramref name="patch"/> checks each face against its key and whether the surface is flat.</summary>
     internal static Dictionary<FamilyFaceKey, GeoFace>? Match(FamilyRevolution revolution, IReadOnlyList<double> positions,
         IReadOnlyList<GeoFace> stored, int? material = null, bool shapeOnly = false, Func<GeoFace, int>? styled = null,
