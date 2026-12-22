@@ -63586,16 +63586,17 @@ public partial class IfcExporter
         && hasMaterializedHostedOpeningOperand;
 
     /// <summary>Whether the "Export to IFC" flags keep an element out of the file: the instance flag (-1019012) is read first, 2 is No and 1 is Yes, which beats a No on
-    /// the type; any other value defers to the "Export Type to IFC" flag (-1019013) of the type of the element. In the current
-    /// profile, transport mapping categories use the same type lookup as mapping, regardless of the selected IFC class.</summary>
+    /// the type; any other value defers to the "Export Type to IFC" flag (-1019013) of the type of the element, found by its TypeId. In
+    /// the current profile, a transport mapping category whose TypeId names no element falls back to the type lookup of mapping
+    /// (the native master, then the type parameter), regardless of the selected IFC class.</summary>
     internal static bool ExportFlagIsNo(Element element, IReadOnlyDictionary<int, Element> elementsById, bool currentProfile = false)
     {
         int? own = element.FirstProductParameterInteger(Element.ProductParameter.ExportToIfc);
         if (own is 1 or 2) return own == 2;
-        Element? flagType = currentProfile && IsTransportMappingCategory(element.CategoryId)
-            ? TransportElementTypeElement(element, elementsById)
-            : null;
-        if (flagType == null && element.TypeId > 0) elementsById.TryGetValue(element.TypeId, out flagType);
+        Element? flagType = null;
+        if (element.TypeId > 0) elementsById.TryGetValue(element.TypeId, out flagType);
+        if (flagType == null && currentProfile && IsTransportMappingCategory(element.CategoryId))
+            flagType = TransportElementTypeElement(element, elementsById);
         return flagType?.FirstProductParameterInteger(Element.ProductParameter.ExportTypeToIfc) == 2;
     }
 

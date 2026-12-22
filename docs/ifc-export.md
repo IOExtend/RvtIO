@@ -59,7 +59,7 @@ The type is `OperationType` on an IFC2X3 occurrence, `PredefinedType` on an IFC4
 
 An instance that overrides a different IFC class on its Revit type does not inherit that class's predefined type, whether stored as a suffix or in a separate field.
 
-In these categories, `By Type` honors the type's `Export Type to IFC` flag even when the type maps to a proxy or is linked only by the native master symbol. An instance `Yes` or `No` overrides that flag.
+In these categories, `By Type` honors the type's `Export Type to IFC` flag even when the type maps to a proxy or is linked only by the native master symbol. The type is the one the occurrence's type id names, as in every other category; only when that names no element does the type found for mapping (the native master symbol, then the type parameter) stand in for it. An instance `Yes` or `No` overrides that flag.
 
 ---
 

@@ -315,6 +315,10 @@ public class IfcTransportElementTests
     [InlineData("Balustrade - Escalator")]
     [InlineData("Motor- Elevator")]
     [InlineData("Counterweight -Passenger Lift")]
+    [InlineData("Balustrade Escalator")]
+    [InlineData("Escalator Balustrade")]
+    [InlineData("Counterweight Elevator")]
+    [InlineData("Counter Weight - Elevator")]
     public void OtherFamiliesOfTheProxyCategories_StayProxies(string family)
     {
         foreach (int category in new[] { SpecialityEquipmentCategoryId, GenericModelCategoryId })
@@ -516,6 +520,37 @@ public class IfcTransportElementTests
                     Assert.DoesNotContain("=IFCTRANSPORTELEMENTTYPE(", ifc);
                     Assert.DoesNotContain("=IFCBUILDINGELEMENTPROXY(", ifc);
                 }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(2, 1, false)] // the type of TypeId says No, the one of the type parameter Yes
+    [InlineData(1, 2, true)]  // the type of TypeId says Yes, the one of the type parameter No
+    public void TheTypeIdDecidesTheExportFlag_WhenTheTypeParameterNamesAnotherType(int typeIdFlag, int parameterFlag, bool written)
+    {
+        foreach (int category in new[] { GenericModelCategoryId, SpecialityEquipmentCategoryId })
+        {
+            var byTypeId = TypeSymbol(200, "Type A", "Cabinet");
+            var byParameter = TypeSymbol(300, "Type B", "Cabinet");
+            foreach (var (type, flag) in new[] { (byTypeId, typeIdFlag), (byParameter, parameterFlag) })
+            {
+                type.CategoryId = category;
+                type.Category = ((RvtIO.BuiltIns.BuiltInCategory)category).ToString();
+                type.Parameters = [IntegerParameter(-1019013, "IFC_EXPORT_ELEMENT_TYPE", flag)];
+            }
+            var instance = TransportInstance(101, 200, "Type A", "Cabinet", categoryId: category);
+            instance.Parameters =
+            [
+                .. instance.Parameters!.Where(parameter => parameter.Id != -1002050),
+                new Parameter { Id = -1002050, Value = 300, StorageType = StorageType.ElementId, Definition = new Definition { Id = -1002050, Name = "ELEM_TYPE_PARAM" } },
+                IntegerParameter(-1019012, "IFC_EXPORT_ELEMENT", 0), // By Type
+            ];
+
+            foreach (string ifc in BothSchemas(Document(byTypeId, byParameter, instance)))
+            {
+                Assert.Null(Transport(ifc));
+                Assert.Equal(written, ifc.Contains("=IFCBUILDINGELEMENTPROXY("));
             }
         }
     }

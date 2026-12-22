@@ -33,7 +33,8 @@ public partial class IfcExporter
 
     /// <summary>An accessory is a part whatever its position: "Call Button - Elevator" is not an elevator.</summary>
     private static readonly Regex TransportAccessoryName = new(
-        @"(?<![a-z])(?:call[\s_-]*button|buttons?|control[\s_-]*panels?|hall[\s_-]*lanterns?|hand[\s_-]*rails?|indicators?|displays?|ladders?)(?![a-z])",
+        @"(?<![a-z])(?:call[\s_-]*button|buttons?|control[\s_-]*panels?|hall[\s_-]*lanterns?|hand[\s_-]*rails?|indicators?|displays?|ladders?"
+        + @"|balustrades?|counter[\s_-]*weights?)(?![a-z])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static bool IsTransportMappingCategory(int? categoryId) =>
