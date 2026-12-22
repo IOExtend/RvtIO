@@ -748,6 +748,21 @@ internal static class GeTess
         return result;
     }
 
+    private static bool OnFaceSegment((double X, double Y) a, (double X, double Y) b, (double X, double Y) p, out double t)
+    {
+        double dx = b.X - a.X, dy = b.Y - a.Y, length2 = dx * dx + dy * dy;
+        t = length2 == 0 ? 0 : ((p.X - a.X) * dx + (p.Y - a.Y) * dy) / length2;
+        double s = Math.Clamp(t, 0, 1);
+        // Use the nearer endpoint to avoid subtracting a long edge from itself. Bound projection
+        // roundoff locally at the contact rather than by the extent of the whole face.
+        double rx = s <= .5 ? (p.X - a.X) - s * dx : (p.X - b.X) + (1 - s) * dx;
+        double ry = s <= .5 ? (p.Y - a.Y) - s * dy : (p.Y - b.Y) + (1 - s) * dy;
+        static double Magnitude((double X, double Y) v) => Math.Max(Math.Abs(v.X), Math.Abs(v.Y));
+        const double roundoff = 4 * 2.220446049250313e-16; // machine epsilon, not double.Epsilon
+        double tolerance = Math.Max(-RendererTolerance, roundoff * (Magnitude(p) + (1 - s) * Magnitude(a) + s * Magnitude(b)));
+        return Hypot(rx, ry) <= tolerance;
+    }
+
     private static bool RingInsideOutline((double X, double Y)[] pts, int[] ring, (double X, double Y)[] outline, out bool touches)
     {
         const double tolerance = -RendererTolerance;
@@ -755,7 +770,7 @@ internal static class GeTess
         bool OnBoundary((double X, double Y) p)
         {
             for (int i = 0; i < outline.Length; i++)
-                if (SegParam(outline[i], outline[(i + 1) % outline.Length], p).Dist <= tolerance) return true;
+                if (OnFaceSegment(outline[i], outline[(i + 1) % outline.Length], p, out _)) return true;
             return false;
         }
 
@@ -780,7 +795,7 @@ internal static class GeTess
                 var q = outline[(j + 1) % outline.Length];
                 double sideP = dx * (p.Y - a.Y) - dy * (p.X - a.X);
                 double sideQ = dx * (q.Y - a.Y) - dy * (q.X - a.X);
-                if (Math.Abs(sideP) <= tolerance * length) AddCut(p);
+                if (OnFaceSegment(a, b, p, out double cut) && cut > 0 && cut < 1) (cuts ??= []).Add(cut);
                 if ((sideP < 0 && sideQ > 0) || (sideP > 0 && sideQ < 0))
                 {
                     double t = sideP / (sideP - sideQ);
@@ -838,8 +853,7 @@ internal static class GeTess
                 List<(double T, int Index)>? cuts = null;
                 foreach (int corner in other)
                 {
-                    var (t, distance) = SegParam(pts[a], pts[b], pts[corner]);
-                    if (t > 0 && t < 1 && distance <= tolerance && !Near(a, corner) && !Near(b, corner))
+                    if (OnFaceSegment(pts[a], pts[b], pts[corner], out double t) && t > 0 && t < 1 && !Near(a, corner) && !Near(b, corner))
                         (cuts ??= []).Add((t, corner));
                 }
                 if (cuts == null) continue;

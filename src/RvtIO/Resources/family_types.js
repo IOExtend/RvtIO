@@ -2039,10 +2039,22 @@
     return inside;
   };
 
+  const faceSegmentContact = (a, b, p) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], length2 = dx * dx + dy * dy;
+    const t = length2 === 0 ? 0 : ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2;
+    const s = Math.min(1, Math.max(0, t));
+    // Bound projection roundoff locally and form the residual from the nearer endpoint.
+    const rx = s <= .5 ? (p[0] - a[0]) - s * dx : (p[0] - b[0]) + (1 - s) * dx;
+    const ry = s <= .5 ? (p[1] - a[1]) - s * dy : (p[1] - b[1]) + (1 - s) * dy;
+    const magnitude = (v) => Math.max(Math.abs(v[0]), Math.abs(v[1]));
+    const tolerance = Math.max(-MESHER_TOLERANCE, 4 * Number.EPSILON * (magnitude(p) + (1 - s) * magnitude(a) + s * magnitude(b)));
+    return hypot(rx, ry) <= tolerance ? t : NaN;
+  };
+
   // -1: exterior, 0: interior, 1: touches the boundary.
   const ringLocation = (points, ring, outline) => {
     const tolerance = -MESHER_TOLERANCE;
-    const onBoundary = (p) => outline.some((a, i) => segmentParameter(a, outline[(i + 1) % outline.length], p)[1] <= tolerance);
+    const onBoundary = (p) => outline.some((a, i) => !Number.isNaN(faceSegmentContact(a, outline[(i + 1) % outline.length], p)));
     let location = 0;
     for (const i of ring) {
       if (onBoundary(points[i])) location = 1;
@@ -2065,7 +2077,8 @@
         const q = outline[(j + 1) % outline.length];
         const sideP = dx * (p[1] - a[1]) - dy * (p[0] - a[0]);
         const sideQ = dx * (q[1] - a[1]) - dy * (q[0] - a[0]);
-        if (Math.abs(sideP) <= tolerance * length) addCut(...p);
+        const cut = faceSegmentContact(a, b, p);
+        if (cut > 0 && cut < 1) cuts.push(cut);
         if ((sideP < 0 && sideQ > 0) || (sideP > 0 && sideQ < 0)) {
           const t = sideP / (sideP - sideQ);
           addCut(p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]));
@@ -2100,8 +2113,8 @@
         result.push(a);
         const cuts = [];
         for (const corner of other) {
-          const [t, distance] = segmentParameter(points[a], points[b], points[corner]);
-          if (t > 0 && t < 1 && distance <= tolerance && !near(a, corner) && !near(b, corner)) cuts.push([t, corner]);
+          const t = faceSegmentContact(points[a], points[b], points[corner]);
+          if (t > 0 && t < 1 && !near(a, corner) && !near(b, corner)) cuts.push([t, corner]);
         }
         for (const [, corner] of cuts.sort((p, q) => p[0] - q[0] || p[1] - q[1])) {
           if (!near(result[result.length - 1], corner)) result.push(corner);

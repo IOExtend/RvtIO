@@ -400,6 +400,25 @@ public class ElementMeshesTests
         Assert.Equal(1, failed);
     }
 
+    [Theory]
+    [InlineData(100000, 0)]
+    [InlineData(10000, 0)]
+    [InlineData(100000, -0.000001)]
+    public void WideTiltedNotch_DistinguishesBoundaryContactFromCrossing(double width, double bottom)
+    {
+        static double[] P(double x, double y) => [7 * x + 3 * y, 11 * x + 4 * y, 13 * x + 5 * y];
+        var face = Face([P(0, 10), P(0, 0), P(width, 0), P(width, 10)], [3, 4, -5]);
+        face.InnerVertices = [[P(.49 * width, bottom), P(.49 * width, 2), P(.51 * width, 2), P(.51 * width, bottom)]];
+
+        var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+        double expected = (bottom == 0 ? 9.96 : 10) * width;
+        double area = Area(meshes) / Math.Sqrt(50);
+        Assert.True(failed == (bottom == 0 ? 0 : 1) && Math.Abs(area - expected) < 1e-4,
+            $"{failed} failed, area {area}, expected {expected}");
+        AssertWindingFollowsNormals(meshes);
+    }
+
     [Fact]
     public void RingAgainstItsNormal_IsWoundAroundTheNormal()
     {

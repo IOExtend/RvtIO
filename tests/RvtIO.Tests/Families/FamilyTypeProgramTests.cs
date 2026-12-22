@@ -2453,6 +2453,30 @@ public class FamilyTypeProgramTests
         Assert.False(answer["ok"]!.GetValue<bool>());
     }
 
+    [SkippableTheory]
+    [InlineData(100000, 0)]
+    [InlineData(10000, 0)]
+    [InlineData(100000, -0.000001)]
+    public void Script_DistinguishesWideTiltedNotchFromCrossing(double width, double bottom)
+    {
+        var answer = RunFaceScript(FormattableString.Invariant($$"""
+            const p = (x,y) => [7*x+3*y, 11*x+4*y, 13*x+5*y];
+            const width = {{width}}, bottom = {{bottom}};
+            const outer = [p(0,10),p(0,0),p(width,0),p(width,10)];
+            const hole = [p(.49*width,bottom),p(.49*width,2),p(.51*width,2),p(.51*width,bottom)];
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner: [hole], normal: [3,4,-5]}, target);
+            let area = 0;
+            for (let i = 0; i < target.indices.length; i += 3) {
+              const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+              area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 10;
+            }
+            console.log(JSON.stringify({ok, area}));
+            """));
+        Assert.True(answer["ok"]!.GetValue<bool>() == (bottom == 0), $"{answer}");
+        Assert.Equal((bottom == 0 ? 9.96 : 10) * width, answer["area"]!.GetValue<double>(), 4);
+    }
+
     private static JsonNode RunFaceScript(string probe)
     {
         const string after = "  // ---- A type of the family (ElementMeshes.ComputeShape).";
