@@ -52,7 +52,7 @@ public class FamilyTypeProgramTests
     // only, for the model of a loaded family (FamilyHeldPlaces). The parameters that give the faces of a combination a material
     // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one.
     [InlineData(typeof(FamilyModel),
-        "ArcEnds Combinations Equations Extrusions FaceMaterialParameters HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
+        "ArcEnds Combinations Equations Extrusions FaceMaterialParameters Guides HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId Span U V")]
     // The angle that measures an arc is a variable the page is given, which puts the ends from the way the arc is drawn (Base).
     [InlineData(typeof(FamilyArcSpan), "Base Factor Variable")]
@@ -405,6 +405,50 @@ public class FamilyTypeProgramTests
 
             Assert.Equal([""], codes);
         }
+    }
+
+    // A guide triangle whose two sides are held at one angle, a few bits apart in the file, to the plane a label moves: the page
+    // eliminates its relations as C# does, and the type its width label does not hold is refused as in C#.
+    [SkippableFact]
+    public void AGuideTriangleIsComputedAsInCSharp()
+    {
+        (long, double)[] Type(double offset, double width) => [(FamilyReferenceSketchSlantTests.Width, 3),
+            (FamilyReferenceSketchSlantTests.Height, 2), (FamilyGuideSketchTests.Offset, offset), (FamilyGuideSketchTests.GuideWidth, width)];
+        var guide = AssertSame(Prepared(Model(FamilyGuideSketchTests.WithGuide(Math.PI / 3 + 9e-15))), Type(1.5, 1), Type(2.5, 1.8));
+        var conflicting = AssertSame(Prepared(Model(FamilyGuideSketchTests.WithConflictingWidth())), Type(1.5, 1), Type(1, 1));
+
+        // The guide line only looks at what an unlocked width places.
+        double saved = 1.5 * Math.Tan(Math.PI / 3) + 1;
+        var agreeing = AssertSame(Prepared(Model(FamilyGuideSketchTests.WithAgreeingGuide())), Type(saved, 1), Type(saved + 1, 1), Type(0.25, 1));
+
+        Assert.Equal(["", ""], guide);
+        Assert.Equal(["inconsistent", ""], conflicting);
+        Assert.Equal(["", "inconsistent", "inconsistent"], agreeing);
+    }
+
+    // The guides are looked at once, on the solution chosen without them (never on the retry that places an end of an arc along its
+    // line), and move nothing that an arc or a group that stays rests on: the page agrees.
+    [SkippableFact]
+    public void TheGuidesAreLookedAtOnTheChosenSolutionAsInCSharp()
+    {
+        var empty = Array.Empty<(long, double)>();
+        var onALine = AssertSame(Prepared(FamilyGuideSolverTests.ArcEndOnALine(guide: 1)), empty);
+        var agreeing = AssertSame(Prepared(FamilyGuideSolverTests.ArcEndOnALine(guide: 2)), empty);
+        (long, double)[] Type(double plane) => [(FamilyGuideSolverTests.Label, plane)];
+        var direct = AssertSame(Prepared(FamilyGuideSolverTests.TiedToAPlane(verified: false, throughALooseOne: false)), Type(1), Type(2));
+        var through = AssertSame(Prepared(FamilyGuideSolverTests.TiedToAPlane(verified: false, throughALooseOne: true)), Type(1), Type(2));
+        var held = AssertSame(Prepared(FamilyGuideSolverTests.TiedToAPlane(verified: true, throughALooseOne: false)), Type(1), Type(2));
+        var shared = AssertSame(Prepared(FamilyGuideSolverTests.SharedByALooseOne(looseFirst: false)), Type(1), Type(2));
+        var rested = AssertSame(Prepared(FamilyGuideFitTests.RadiusOnAGuidedCoordinate()),
+            [(FamilyGuideSolverTests.Label, 8), (Width, 5)], [(FamilyGuideSolverTests.Label, 8), (Width, 7)]);
+
+        Assert.Equal(["inconsistent"], onALine);
+        Assert.Equal([""], agreeing);
+        Assert.Equal(["", "inconsistent"], direct);
+        Assert.Equal(["", "inconsistent"], through);
+        Assert.Equal(["", "inconsistent"], held);
+        Assert.Equal(["", ""], shared);
+        Assert.Equal(["", "inconsistent"], rested);
     }
 
     // A sweep along the edges of a cap is the model of any other path: the page is given where the cap and the lines are as
@@ -2330,7 +2374,7 @@ public class FamilyTypeProgramTests
         [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.SweepAngle, angle)];
 
     /// <summary>Compares the types of a synthetic family and returns the refusal code of each, "" for a computed one.</summary>
-    private static string[] AssertSame(FamilyPreparation prepared, params (long Id, double Value)[][] types)
+    internal static string[] AssertSame(FamilyPreparation prepared, params (long Id, double Value)[][] types)
     {
         var values = types.Select(type => type.ToDictionary(item => item.Id, item => item.Value)).ToList();
         var expected = values.Select(type =>

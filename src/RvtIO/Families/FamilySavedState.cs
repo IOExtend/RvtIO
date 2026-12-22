@@ -49,7 +49,7 @@ internal static class FamilySavedState
             || held.All(face => Math.Max(face.RenderStyleId ?? 0, 0) == 0) ? value : styled(held[0]);
 
         var positions = model.Variables.Select(variable => variable.Stored).ToArray();
-        foreach (var equation in model.Equations)
+        foreach (var equation in model.Equations.Concat(model.Guides))
         {
             double target = equation.ParameterId is not long parameter ? equation.Constant
                 : values.TryGetValue(parameter, out double value) ? equation.Sign * value : double.NaN;

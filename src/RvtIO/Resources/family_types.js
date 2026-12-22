@@ -197,17 +197,21 @@
   // A line that holds an end of an arc is the last resort (FamilySolver): it is used only for the values that are not solved
   // without it.
   const solve = (model, values) => {
+    // The guides take no part in choosing: the solution is found without them, retries included, and they are looked at once, on
+    // the one chosen. A guide that is not met refuses the type; another solution is never looked for to meet it.
+    const chosen = (found, alongLines, centres) =>
+      found.refusal || !(model.guides ?? []).length ? found : solveOnce(model, values, alongLines, centres, true);
     const first = solveOnce(model, values, false, false);
-    if (!first.refusal || !(model.arcEnds ?? []).some((end) => end[5] === null)) return first;
+    if (!first.refusal || !(model.arcEnds ?? []).some((end) => end[5] === null)) return chosen(first, false, false);
     const solution = solveOnce(model, values, true, false);
     // The centre of a circle that the relations leave one coordinate of is looked for only in a model that is refused for
     // lacking it, so that nothing a type is computed with now changes.
-    if (solution.refusal?.code !== 'underdetermined') return solution;
+    if (solution.refusal?.code !== 'underdetermined') return chosen(solution, true, false);
     const through = solveOnce(model, values, true, true);
-    return through.refusal ? solution : through;
+    return through.refusal ? solution : chosen(through, true, true);
   };
 
-  const solveOnce = (model, values, alongLines, centres) => {
+  const solveOnce = (model, values, alongLines, centres, guides = false) => {
     const targets = [];
     // The tangent a slope takes in this type, where a label gives it; null where the coefficients stand.
     const tangents = [];
@@ -488,6 +492,27 @@
       if (variables.some((variable) => !(Math.abs(positions[variable] - model.stored[variable]) <= TOLERANCE))) {
         return refusalOfIds('unverified-anchor', [element]);
       }
+    }
+    if (!guides) return { positions };
+    // A guide may move only what the relations leave free and nothing else depends on: what they tie to an arc or to a group that
+    // stays stands where it was chosen (FamilySolver.UnmetGuide). The guides must then hold together for some place of the rest.
+    const chosen = new Set([...(model.guideHeld ?? []), ...arcEnds.flatMap((end) => [...end.slice(0, 5), ...(end[7] ? [end[7][0]] : [])])]);
+    for (let count = -1; count !== chosen.size;) {
+      count = chosen.size;
+      for (const row of pivots.values()) {
+        const keys = [...row.coefficients.keys()];
+        if (keys.some((key) => chosen.has(key))) keys.forEach((key) => chosen.add(key));
+      }
+    }
+    for (const [terms, constant, source] of model.guides) {
+      const row = { coefficients: new Map(), right: constant };
+      for (const [variable, coefficient] of terms) {
+        if (model.anchored[variable] || chosen.has(variable)) row.right -= coefficient * positions[variable];
+        else addTo(row, variable, fractionOf(coefficient));
+      }
+      reduce(row);
+      if (row.coefficients.size === 0 && !(Math.abs(row.right) <= TOLERANCE)) return refusalOfIds('inconsistent', [source]);
+      hold(row);
     }
     return { positions };
   };

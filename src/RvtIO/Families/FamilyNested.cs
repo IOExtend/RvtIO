@@ -111,7 +111,7 @@ internal static class FamilyNested
             return No("unsupported-construct", "a text it uses differs between its types");
         var (listed, hidden, gaps) = ElementMeshes.FamilyElements(info, data);
         if (gaps.Length > 0) return No("unsupported-construct", "incomplete: " + string.Join(", ", gaps));
-        var (model, refusal) = FamilyModelBuilder.Build(records);
+        var (model, refusal) = FamilyModelBuilder.Build(records, loaded: true);
         if (model == null) return No(refusal!.Code, refusal.Detail);
         if (model.Combinations.Count > 0 || model.Placements.Count > 0 || model.HeldPlanes.Any(held => held.Offsets.Count > 0))
             return No("unsupported-construct", "combinations or instances of its own");
@@ -145,7 +145,7 @@ internal static class FamilyNested
     internal static NestedShape? PrepareRelations(NestedFamilyData nested)
     {
         if (nested.Data.Types is not { Types.Count: > 0 } types || nested.Data.Records is not { } records
-            || FamilyModelBuilder.Build(records).Model is not { } model)
+            || FamilyModelBuilder.Build(records, loaded: true).Model is not { } model)
             return null;
         return new NestedShape
         {

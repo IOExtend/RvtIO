@@ -133,7 +133,10 @@ dimension may measure it; a length along a direction that runs along no axis, be
 that holds its slope in every type (one whose unlocked angle lets it turn is refused), and reference planes across an axis,
 is the difference of their coordinates along that direction, the
 plane taken as the point the file stores for the dimension, held where the plane is, so that a type that moves the plane is
-refused) and
+refused; a line of a sketch that no form uses, such as a guide triangle, is solved in the same way when such a length measures
+it or, in a family not loaded into another one, a locked angle holds it, where the other relations place every form without the
+angle; such a line is checked once, on the places the other relations give, so that it never changes them, and a type in which it
+would move an arc or a group that stays is refused) and
 arcs whose centre and radius the family fixes and whose ends lie on the axes through their centre, a whole number of quarter
 turns apart, or, in the profile of an extrusion that is not a blend and of a revolution, anywhere on their circle: at the
 angle the sketch holds an end at, else where the line that meets the end cuts the circle, on the side of the centre where
