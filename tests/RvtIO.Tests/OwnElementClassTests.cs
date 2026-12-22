@@ -641,7 +641,37 @@ public class OwnElementClassTests
 
         Assert.Equal(new StairComponentSource.ElementClassRoot(2, null), state.OwnedElementClassRoots[123]);
         Assert.Equal(state.OwnedElementClassRoots[123], state.WalkedElementClassRoots[123]);
-        Assert.Equal(3708, state.ElemClassIdx[123]);
+        Assert.False(state.ElemClassIdx.ContainsKey(123));
+    }
+
+    [Theory]
+    [InlineData(true, 3524, -2000011)]
+    [InlineData(false, 1913, -2000032)]
+    public void PartialFramingOnlySeedsClassHintsFromMatchingRoots(bool matchingOwner, ushort expectedClass, int expectedCategory)
+    {
+        byte[] wall = Frame(3524), floor = Frame(1913);
+        if (!matchingOwner) BitConverter.GetBytes(999).CopyTo(wall, 50);
+        const uint size = 2_000_000;
+        Array.Resize(ref wall, (int)size + 16);
+        BitConverter.TryWriteBytes(wall.AsSpan(8), size);
+        BitConverter.TryWriteBytes(wall.AsSpan(wall.Length - 4), size);
+        // The wall is framed but unavailable to the scan. The floor is in the
+        // readable bytes of a partition that could not be framed.
+        var state = new ParsingState
+        {
+            AllKnownIds = [123],
+            ElemRecOwningElementIds = new() { [123] = -1 },
+            Chunks = [wall, [.. floor, .. floor]],
+            FramedPartitions = [new PartitionFraming.Framed([wall], [new(102, 123, 0, wall.Length)], 4), null],
+        };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var element = new Element { Id = 123, CategoryId = -2000032 };
+        ElementBuilder.PostProcess(new RevitFileInfo { Elements = [element] }, state);
+
+        Assert.Equal(expectedClass, state.ElemClassIdx[123]);
+        Assert.Equal(matchingOwner ? expectedClass : (ushort?)null, state.WalkedElementClassRoots[123].ClassId);
+        Assert.Equal(expectedCategory, element.CategoryId);
     }
 
     [Fact]

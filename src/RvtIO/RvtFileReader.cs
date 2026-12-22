@@ -4026,7 +4026,6 @@ public partial class RvtFileReader
                     && frame.Partition != routed) continue;
                 // the item [owner:4][checksum:4][size:4][class:2 ...][size:4] is the block layout the walk hands over
                 ushort classId = frame.ReadBodyClass(record);
-                if (!state.ElemClassIdx.ContainsKey(owner)) state.ElemClassIdx[owner] = classId;
                 if (classId != R22Transcoder.UnknownTag) roots.Add((frame, record, classId, owner));
             }
         }
@@ -4080,6 +4079,12 @@ public partial class RvtFileReader
                     || part == currentPartition))
                 RecordProjectPhaseOrderSource(state, data, start, size, classId, owner);
         }
+        // Category and native-field recovery use this map too. A frame tag alone
+        // cannot seed it: the Element identity must agree and the root must be unique.
+        foreach (var (owner, root) in state.WalkedElementClassRoots)
+            if (root is { BlockCount: 1, ClassId: ushort classId } && !state.ElemClassIdx.ContainsKey(owner))
+                state.ElemClassIdx[owner] = classId;
+
         foreach (var (frame, record, classId, owner) in roots)
             if (classId is 3524 or 361)
             {
@@ -4184,12 +4189,13 @@ public partial class RvtFileReader
         {
             uint owner = schedule.Key;
             state.NativeParams.TryGetValue(owner, out var native);
-            if (state.ElemClassIdx.GetValueOrDefault(owner) != 1012
+            if ((state.ElemClassIdx.TryGetValue(owner, out ushort classHint) && classHint != 1012)
                 || (native?.Fields.GetValueOrDefault(typeField) ?? 0) > 0
                 || state.WalkedElementClassRoots.GetValueOrDefault(owner)?.BlockCount != schedule.Count())
                 continue;
 
-            // Without pruning, the remaining project copies must agree on the stored reference.
+            // Copies cannot seed a unique class hint, but they can each prove the
+            // schedule's ownership and agree on the stored reference.
             int typeId = 0;
             foreach (var (frame, item, classId, _) in schedule)
             {

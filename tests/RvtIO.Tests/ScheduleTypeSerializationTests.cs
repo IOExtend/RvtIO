@@ -66,6 +66,7 @@ public class ScheduleTypeSerializationTests
         RvtFileReader.RunTfStreamWalk(state);
         ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [schedule] }, state);
 
+        Assert.False(state.ElemClassIdx.ContainsKey(Owner));
         Assert.Equal((long)expected, schedule.TypeElementId);
     }
 
