@@ -74,16 +74,15 @@ public partial class IfcExporter
         IReadOnlyDictionary<int, (int HostId, int Position)> rankByElementId)
     {
         var indexById = new Dictionary<int, int>(w.EntityCount);
-        for (int i = 0; i < w.EntityCount; i++) indexById[w.EntityAt(i).Id] = i;
+        for (int i = 0; i < w.EntityCount; i++) indexById[w.IdAt(i)] = i;
 
         int rewritten = 0;
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (_, relationType, relationArgs) = w.EntityAt(i);
-            if (relationType != "IFCRELDEFINESBYTYPE") continue;
-            var relation = SplitStepArguments(relationArgs);
+            if (w.TypeAt(i) != "IFCRELDEFINESBYTYPE") continue;
+            var relation = SplitStepArguments(w.EntityAt(i).Args);
             if (relation.Length != 6 || !TryEntityId(relation[5], out int typeEntity)
-                || !indexById.TryGetValue(typeEntity, out int typeIndex) || w.EntityAt(typeIndex).Type != "IFCPLATETYPE"
+                || !indexById.TryGetValue(typeEntity, out int typeIndex) || w.TypeAt(typeIndex) != "IFCPLATETYPE"
                 || relation[4].Length < 3 || relation[4][0] != '(')
                 continue;
             var members = new List<(int Entity, int Element)>();

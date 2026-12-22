@@ -13,9 +13,8 @@ public partial class IfcExporter
         int count = w.EntityCount;
         for (int i = 0; i < count; i++)
         {
-            var entity = w.EntityAt(i);
-            if (entity.Type != "IFCRELVOIDSELEMENT") continue;
-            var args = SplitStepArguments(entity.Args);
+            if (w.TypeAt(i) != "IFCRELVOIDSELEMENT") continue;
+            var args = SplitStepArguments(w.EntityAt(i).Args);
             if (args.Length != 6 || args[4].Length < 2 || args[4][0] != '#'
                 || !int.TryParse(args[4].AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int host))
                 throw new InvalidOperationException("Invalid written IfcRelVoidsElement host.");
@@ -25,6 +24,7 @@ public partial class IfcExporter
         var replacedShapes = new List<int>();
         for (int i = 0; i < count; i++)
         {
+            if (w.TypeAt(i) != "IFCWALL") continue;
             var entity = w.EntityAt(i);
             // shortcut: void-bearing hosts and StandardCase keep their existing contract;
             // extend only after the source Body/Axis/opening operands are shown to agree.

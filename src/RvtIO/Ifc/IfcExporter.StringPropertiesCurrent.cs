@@ -13,9 +13,8 @@ public partial class IfcExporter
         int rewritten = 0;
         for (int i = 0; i < writer.EntityCount; i++)
         {
-            var (_, type, args) = writer.EntityAt(i);
-            if (type != "IFCPROPERTYSINGLEVALUE") continue;
-            string[] attributes = SplitStepArguments(args);
+            if (writer.TypeAt(i) != "IFCPROPERTYSINGLEVALUE") continue;
+            string[] attributes = SplitStepArguments(writer.EntityAt(i).Args);
             if (attributes.Length != 4) continue;
             string expression = attributes[2];
             int open = expression.IndexOf('(');

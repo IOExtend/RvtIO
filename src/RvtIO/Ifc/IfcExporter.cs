@@ -541,9 +541,9 @@ public partial class IfcExporter
         var entityArgsById = new Dictionary<int, string>();
         for (int i = 0; i < w.EntityCount; i++)
         {
+            if (w.TypeAt(i) != "IFCSTAIR") continue;
             var entity = w.EntityAt(i);
-            if (entity.Type == "IFCSTAIR")
-                entityArgsById[entity.Id] = entity.Args;
+            entityArgsById[entity.Id] = entity.Args;
         }
         if (entityArgsById.Count == 0) return;
         for (int i = 0; i < _exportedElementQualities.Count; i++)
@@ -6772,7 +6772,7 @@ public partial class IfcExporter
         }
         var openingEntityIds = new HashSet<int>();
         for (int index = 0; index < w.EntityCount; index++)
-            if (w.EntityAt(index).Type == "IFCOPENINGELEMENT") openingEntityIds.Add(w.EntityAt(index).Id);
+            if (w.TypeAt(index) == "IFCOPENINGELEMENT") openingEntityIds.Add(w.IdAt(index));
         foreach (var contents in storeyContents.Values) contents.RemoveAll(openingEntityIds.Contains);
         // A family instance in a room (FamInstDesignPropertyManager.m_idRoom) is contained in that
         // room's space instead of the storey; hosted doors and windows keep the storey
@@ -6835,7 +6835,7 @@ public partial class IfcExporter
         }
         var spaceGlobalIds = new Dictionary<int, string>();
         for (int index = 0; index < w.EntityCount; index++)
-            if (w.EntityAt(index) is { Type: "IFCSPACE" } spaceEntity
+            if (w.TypeAt(index) == "IFCSPACE" && w.EntityAt(index) is var spaceEntity
                 && SplitStepArguments(spaceEntity.Args)[0] is { Length: > 2 } spaceGlobalId)
                 spaceGlobalIds[spaceEntity.Id] = spaceGlobalId[1..^1];
         foreach (var (spaceEntityId, inSpace) in spaceContents.OrderBy(pair => pair.Key))
@@ -7019,9 +7019,8 @@ public partial class IfcExporter
         {
             for (int i = 0; i < w.EntityCount; i++)
             {
-                var (id, type, args) = w.EntityAt(i);
-                if (!sourceProductTags.TryGetValue(id, out var tag) || !ExportsIfcTagAttribute(type)) continue;
-                var attributes = SplitStepArguments(args);
+                if (!sourceProductTags.TryGetValue(w.IdAt(i), out var tag) || !ExportsIfcTagAttribute(w.TypeAt(i))) continue;
+                var attributes = SplitStepArguments(w.EntityAt(i).Args);
                 if (attributes.Length <= 7 || attributes[7] != S(tag.Key.ToString())) continue;
                 attributes[7] = S(tag.SourceId.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 w.ReplaceArgs(i, string.Join(",", attributes));
@@ -64238,8 +64237,8 @@ public partial class IfcExporter
     {
         for (int index = w.EntityCount - 1; index >= 0; index--)
         {
+            if (w.IdAt(index) != entityId) continue;
             var entity = w.EntityAt(index);
-            if (entity.Id != entityId) continue;
             if (entity.Type != "IFCPROPERTYSINGLEVALUE" || !entity.Args.StartsWith("'", StringComparison.Ordinal)) return null;
             int end = entity.Args.IndexOf('\'', 1);
             return end < 0 ? null : entity.Args[1..end];
@@ -64641,9 +64640,8 @@ public partial class IfcExporter
         var globalIds = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, _, args) = w.EntityAt(i);
-            indexById[id] = i;
-            if (FirstGlobalId(args) is { } globalId) globalIds.Add(globalId);
+            indexById[w.IdAt(i)] = i;
+            if (w.GlobalIdAt(i) is { } globalId) globalIds.Add(globalId);
         }
 
         // IFC2X3 references a property set from IfcRelDefinesByProperties and from the
@@ -64651,14 +64649,14 @@ public partial class IfcExporter
         var propertySetReferences = new Dictionary<int, int>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (_, type, args) = w.EntityAt(i);
+            string type = w.TypeAt(i);
             if (type != "IFCRELDEFINESBYPROPERTIES" && !type.EndsWith("TYPE", StringComparison.Ordinal)
                 && !type.EndsWith("STYLE", StringComparison.Ordinal))
                 continue;
-            foreach (Match reference in EntityReference.Matches(args))
+            foreach (Match reference in EntityReference.Matches(w.EntityAt(i).Args))
             {
                 int target = int.Parse(reference.Groups[1].ValueSpan, CultureInfo.InvariantCulture);
-                if (indexById.TryGetValue(target, out int targetIndex) && w.EntityAt(targetIndex).Type == "IFCPROPERTYSET")
+                if (indexById.TryGetValue(target, out int targetIndex) && w.TypeAt(targetIndex) == "IFCPROPERTYSET")
                     propertySetReferences[target] = propertySetReferences.GetValueOrDefault(target) + 1;
             }
         }
@@ -64666,8 +64664,8 @@ public partial class IfcExporter
         int renamed = 0;
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (_, type, args) = w.EntityAt(i);
-            if (type != "IFCRELDEFINESBYPROPERTIES") continue;
+            if (w.TypeAt(i) != "IFCRELDEFINESBYPROPERTIES") continue;
+            string args = w.EntityAt(i).Args;
             var relation = SingleObjectPropertyRelation.Match(args);
             if (!relation.Success) continue;
             int objectId = int.Parse(relation.Groups[1].ValueSpan, CultureInfo.InvariantCulture);
@@ -64675,7 +64673,7 @@ public partial class IfcExporter
             if (!indexById.TryGetValue(objectId, out int objectIndex)
                 || !indexById.TryGetValue(propertySetId, out int propertySetIndex)
                 || propertySetReferences.GetValueOrDefault(propertySetId) != 1
-                || FirstGlobalId(w.EntityAt(objectIndex).Args) is not { } objectGlobalId
+                || w.GlobalIdAt(objectIndex) is not { } objectGlobalId
                 || !exactGlobalIds.Contains(objectGlobalId))
                 continue;
             var (_, propertySetType, propertySetArgs) = w.EntityAt(propertySetIndex);
@@ -64727,12 +64725,13 @@ public partial class IfcExporter
         }
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, type, args) = w.EntityAt(i);
-            if (FirstGlobalId(args) is { } globalId)
+            int id = w.IdAt(i);
+            string type = w.TypeAt(i);
+            if (w.GlobalIdAt(i) is { } globalId)
                 globalIdCounts[globalId] = globalIdCounts.GetValueOrDefault(globalId) + 1;
             if (exactTypeGuids.ContainsKey(id)) { typeIndexes[id] = i; typeClassById[id] = type; }
             if (type != "IFCRELDEFINESBYTYPE") continue;
-            string[] arguments = SplitStepArguments(args);
+            string[] arguments = SplitStepArguments(w.EntityAt(i).Args);
             if (arguments.Length != 6 || !TryEntityId(arguments[5], out int typeId)
                 || !exactTypeGuids.ContainsKey(typeId))
                 continue;
@@ -64819,8 +64818,9 @@ public partial class IfcExporter
         var duplicateIds = new HashSet<int>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, type, args) = w.EntityAt(i);
-            if (FirstGlobalId(args) is { } guid)
+            int id = w.IdAt(i);
+            string type = w.TypeAt(i);
+            if (w.GlobalIdAt(i) is { } guid)
                 globalIdCounts[guid] = globalIdCounts.GetValueOrDefault(guid) + 1;
             if (exactTypeGuids.ContainsKey(id) && !typeIndexes.TryAdd(id, i))
                 duplicateIds.Add(id);
@@ -64942,13 +64942,14 @@ public partial class IfcExporter
         var openings = new List<int>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, type, args) = w.EntityAt(i);
+            int id = w.IdAt(i);
+            string type = w.TypeAt(i);
             indexById[id] = i;
-            if (FirstGlobalId(args) is { } globalId) globalIds.Add(globalId);
+            if (w.GlobalIdAt(i) is { } globalId) globalIds.Add(globalId);
             if (type == "IFCOPENINGELEMENT") openings.Add(i);
             else if (type is "IFCRELVOIDSELEMENT" or "IFCRELFILLSELEMENT")
             {
-                var references = EntityReference.Matches(args);
+                var references = EntityReference.Matches(w.EntityAt(i).Args);
                 if (references.Count < 3) continue;
                 int relating = int.Parse(references[^2].Groups[1].ValueSpan, CultureInfo.InvariantCulture);
                 int related = int.Parse(references[^1].Groups[1].ValueSpan, CultureInfo.InvariantCulture);
@@ -65131,13 +65132,14 @@ public partial class IfcExporter
         var openings = new List<int>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, type, args) = w.EntityAt(i);
+            int id = w.IdAt(i);
+            string type = w.TypeAt(i);
             indexById[id] = i;
-            if (FirstGlobalId(args) is { } globalId) globalIds.Add(globalId);
+            if (w.GlobalIdAt(i) is { } globalId) globalIds.Add(globalId);
             if (type == "IFCOPENINGELEMENT") openings.Add(i);
             else if (type == "IFCRELVOIDSELEMENT")
             {
-                var references = EntityReference.Matches(args);
+                var references = EntityReference.Matches(w.EntityAt(i).Args);
                 if (references.Count < 3) continue;
                 voidByOpening[int.Parse(references[^1].Groups[1].ValueSpan, CultureInfo.InvariantCulture)] =
                     (i, int.Parse(references[^2].Groups[1].ValueSpan, CultureInfo.InvariantCulture));
@@ -67396,7 +67398,7 @@ public partial class IfcExporter
         var hostEntityIds = products.Values.Select(product => product.entityId).ToHashSet();
         var hostGlobalIds = new Dictionary<int, string>();
         for (int index = 0; index < w.EntityCount; index++)
-            if (w.EntityAt(index) is var entity && hostEntityIds.Contains(entity.Id)
+            if (hostEntityIds.Contains(w.IdAt(index)) && w.EntityAt(index) is var entity
                 && SplitStepArguments(entity.Args)[0] is { Length: > 2 } hostGlobalId)
                 hostGlobalIds[entity.Id] = hostGlobalId[1..^1];
         if (currentProfile) return WriteConnectorGraphPortsForSchema(w, ownerHistId, elemById, products, hostGlobalIds, schema, diag);

@@ -15,7 +15,9 @@ public partial class IfcExporter
         string? projectGlobalId = null;
         for (int index = 0; index < w.EntityCount; index++)
         {
-            var (_, type, args) = w.EntityAt(index);
+            string type = w.TypeAt(index);
+            if (type is not ("IFCRELASSOCIATESMATERIAL" or "IFCRELDEFINESBYTYPE" or "IFCPROJECT")) continue;
+            string args = w.EntityAt(index).Args;
             switch (type)
             {
                 case "IFCRELASSOCIATESMATERIAL":
@@ -39,8 +41,8 @@ public partial class IfcExporter
         var globalIds = new Dictionary<int, string>();
         for (int index = 0; index < w.EntityCount; index++)
         {
-            var (id, _, args) = w.EntityAt(index);
-            if (needed.Contains(id) && FirstString(args) is { } globalId)
+            int id = w.IdAt(index);
+            if (needed.Contains(id) && FirstString(w.EntityAt(index).Args) is { } globalId)
                 globalIds[id] = globalId;
         }
 

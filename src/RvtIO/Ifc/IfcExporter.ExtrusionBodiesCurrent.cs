@@ -217,7 +217,7 @@ public partial class IfcExporter
     {
         int count = w.EntityCount;
         var indexById = new Dictionary<int, int>(count);
-        for (int i = 0; i < count; i++) indexById[w.EntityAt(i).Id] = i;
+        for (int i = 0; i < count; i++) indexById[w.IdAt(i)] = i;
         var globals = new GlobalsCurrent(w);
         var detached = new List<int>();
         int[]? referenceCounts = null;
@@ -225,7 +225,9 @@ public partial class IfcExporter
 
         for (int index = 0; index < count; index++)
         {
-            var (id, type, args) = w.EntityAt(index);
+            string type = w.TypeAt(index);
+            if (type is not ("IFCWALLSTANDARDCASE" or "IFCWALL")) continue;
+            var (id, _, args) = w.EntityAt(index);
             if (type == "IFCWALLSTANDARDCASE")
             {
                 Element? wallElement = productElementIdByEntity != null && elementsById != null

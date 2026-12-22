@@ -32,10 +32,12 @@ public partial class IfcExporter
         int count = w.EntityCount;
         for (int i = 0; i < count; i++)
         {
-            var (id, type, args) = w.EntityAt(i);
+            string type = w.TypeAt(i);
+            if (type == "IFCCOLUMNTYPE") { columnTypes.Add(w.IdAt(i)); continue; }
+            if (type is not ("IFCRELDEFINESBYTYPE" or "IFCPROPERTYSET" or "IFCRELDEFINESBYPROPERTIES")) continue;
+            var (id, _, args) = w.EntityAt(i);
             switch (type)
             {
-                case "IFCCOLUMNTYPE": columnTypes.Add(id); break;
                 case "IFCRELDEFINESBYTYPE":
                     int last = args.LastIndexOf('#');
                     if (last > 0 && int.TryParse(args.AsSpan(last + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int relating)
@@ -62,7 +64,7 @@ public partial class IfcExporter
         var targets = new List<(int EntityId, double Degrees)>();
         string? diagPath = Environment.GetEnvironmentVariable("RVTIO_PSET_DIAG");
         var indexById = new Dictionary<int, int>();
-        for (int i = 0; i < count; i++) indexById.TryAdd(w.EntityAt(i).Id, i); // a repeated id keeps its first entity
+        for (int i = 0; i < count; i++) indexById.TryAdd(w.IdAt(i), i); // a repeated id keeps its first entity
         foreach (var members in typeMembers)
         {
             // The members that share one mapped body are the extrusion of its first member (the lowest element id); a member with a

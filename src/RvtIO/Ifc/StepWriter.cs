@@ -108,6 +108,21 @@ internal class StepWriter
         return close < 0 ? null : Encoding.UTF8.GetString(text.Slice(1, close));
     }
 
+    /// <summary>The 22 characters between a quote at the start of the attribute text and a quote after them, as a GlobalId
+    /// is written; null when the text does not start so.</summary>
+    internal string? GlobalIdAt(int index)
+    {
+        var entity = _entities[index];
+        if (entity.Text != null) return GlobalIdOf(entity.Text);
+        var text = TextOf(entity);
+        if (text.Length < 24 || text[0] != (byte)'\'') return null;
+        // GlobalId characters are ASCII; other text is compared character by character
+        if (System.Text.Ascii.IsValid(text[1..23])) return text[23] == (byte)'\'' ? Encoding.ASCII.GetString(text[1..23]) : null;
+        return GlobalIdOf(Encoding.UTF8.GetString(text));
+    }
+
+    private static string? GlobalIdOf(string args) => args.Length >= 24 && args[0] == '\'' && args[23] == '\'' ? args[1..23] : null;
+
     /// <summary>The ids after each <c>#</c> in the attribute text of the entity at a place, in order.</summary>
     internal List<int> ReferencesAt(int index)
     {
