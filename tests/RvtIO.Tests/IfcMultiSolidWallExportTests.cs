@@ -98,6 +98,39 @@ public class IfcMultiSolidWallExportTests
         Assert.Equal(-3 * unitsPerFoot, origin[2] + depth, 6);
     }
 
+    // The level is at z = 0 and the location line on it. The parameters give offset .. offset + height, the body is trimmed.
+    [Theory]
+    [InlineData(-3.0, 12.0, null, 0.0, 9.0)]    // bottom trimmed up to the level: the offset must not be applied again
+    [InlineData(-3.0, 12.0, 20, 0.0, 9.0)]      // the same with a top constraint
+    [InlineData(-3.0, 40.0, null, 0.0, 9.0)]    // top trimmed as well: the Height parameter says nothing about the body
+    [InlineData(-3.0, 12.0, 20, -1.0, 9.0)]     // trimmed by another amount than the offset
+    [InlineData(2.0, 10.0, 20, 3.0, 12.0)]      // positive offset
+    [InlineData(0.0, 12.0, 20, 8.0, 12.0)]      // no offset at all
+    [InlineData(-3.0, 12.0, 20, -3.0, 9.0)]     // untrimmed walls keep their place
+    [InlineData(2.0, 10.0, 20, 2.0, 12.0)]
+    [InlineData(0.0, 12.0, null, 0.0, 12.0)]
+    public void TrimmedWall_BaseAndDepthComeFromTheSameBody(
+        double offset, double height, int? topLevel, double bodyBottom, double bodyTop)
+    {
+        var wall = Wall(Box(0, 10, bodyTop - bodyBottom, baseZ: bodyBottom));
+        wall.BoundingBox = wall.Geometry!.BoundingBox = [0, 0, bodyBottom, 10, 0.5, bodyTop];
+        wall.Parameters.AddRange(
+        [
+            new Parameter { Id = -1001108, StorageType = StorageType.Double, Value = offset },
+            new Parameter { Id = -1001103, StorageType = StorageType.ElementId, Value = topLevel ?? -1 },
+            new Parameter { Id = -1001105, StorageType = StorageType.Double, Value = height },
+        ]);
+
+        string ifc = Export(wall);
+        var entities = ByReference(ifc);
+        var occurrence = Args(Assert.Single(Entities(ifc, "IFCWALLSTANDARDCASE")));
+        var frame = Args(entities[Args(entities[occurrence[5]])[1]]);
+        double baseZ = Number(Args(entities[frame[0]])[0].Trim('(', ')').Split(',')[2]);
+        double depth = Number(Args(Assert.Single(Entities(ifc, "IFCEXTRUDEDAREASOLID")))[3]);
+        Assert.Equal(bodyBottom * 304.8, baseZ, 6);
+        Assert.Equal(bodyTop * 304.8, baseZ + depth, 6);
+    }
+
     [Theory]
     [InlineData(false, 0, 0)]
     [InlineData(true, 0, 0)]

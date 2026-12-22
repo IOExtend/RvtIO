@@ -1178,11 +1178,17 @@ public partial class IfcExporter
     /// other solids, closed or not, play no part. Metres.</summary>
     internal static double? OwnSimpleWallHeightCurrent(Element wall) => OwnWallHeightCurrent(wall, bodyRoute: false);
 
+    /// <summary>The bottom and the height of the solid <see cref="OwnSimpleWallHeightCurrent"/> measures, in metres. The two
+    /// belong together: a join or a cut can trim the solid at the bottom, and it then no longer starts at the base offset.</summary>
+    private static (double Bottom, double Height)? OwnSimpleWallZRangeCurrent(Element wall) => OwnWallZRangeCurrent(wall, bodyRoute: false);
+
     /// <summary>With <paramref name="bodyRoute"/> the height of a wall that is not simple rectangular as well (curved, leaning
     /// or edited walls): the generic body exporter writes it, and the quantities still take the Z range of the solid as Height
     /// (and the extrusion depth as Length), where the extrusion depth that is written first may come from the height
     /// parameter of the wall instead. A wall of several solids is measured on its first solid.</summary>
-    private static double? OwnWallHeightCurrent(Element wall, bool bodyRoute)
+    private static double? OwnWallHeightCurrent(Element wall, bool bodyRoute) => OwnWallZRangeCurrent(wall, bodyRoute)?.Height;
+
+    private static (double Bottom, double Height)? OwnWallZRangeCurrent(Element wall, bool bodyRoute)
     {
         // Inactive faces that make the wall not simple leave it to the body exporter (a tilted classifier face of the first solid).
         if (!bodyRoute && wall.Geometry?.InactiveFaces is { Count: > 0 } && PassesSimpleRectangularWallCurrent(wall) == false) return null;
@@ -1211,14 +1217,15 @@ public partial class IfcExporter
         body.BrepSolids![0].FaceIndices.All(index => (uint)index < (uint)body.Faces.Count)
             ? body.BrepSolids[0].FaceIndices.Select(index => body.Faces[index]).ToList() : null;
 
-    private static double? ZRangeMetresCurrent(IEnumerable<GeoFace> faces)
+    private static (double Bottom, double Height)? ZRangeMetresCurrent(IEnumerable<GeoFace> faces)
     {
         var points = faces.SelectMany(face => (face.OuterVertices ?? [])
             .Concat((face.InnerVertices ?? []).SelectMany(loop => loop))).ToList();
         if (points.Count < 8 || points.Any(point => point.Length != 3 || point.Any(value => !double.IsFinite(value))))
             return null;
-        double height = points.Max(point => point[2]) - points.Min(point => point[2]);
-        return height > 0 && double.IsFinite(height) ? height * FeetToMetres : null;
+        double bottom = points.Min(point => point[2]);
+        double height = points.Max(point => point[2]) - bottom;
+        return height > 0 && double.IsFinite(height) ? (bottom * FeetToMetres, height * FeetToMetres) : null;
     }
 
     /// <summary>Height and Width are the parameters "Height" and "Width" of the instance, then of its type
