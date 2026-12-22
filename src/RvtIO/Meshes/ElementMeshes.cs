@@ -1515,7 +1515,7 @@ public static class ElementMeshes
         var points = new (double X, double Y)[pointCount];
         var loops = new List<int[]>(rings.Length);
         int offset = 0;
-        double expectedArea = 0, outerArea = 0;
+        double expectedArea = 0, signedOuterArea = 0;
         for (int ringIndex = 0; ringIndex < rings.Length; ringIndex++)
         {
             var ring = rings[ringIndex];
@@ -1529,13 +1529,12 @@ public static class ElementMeshes
             if (rings.Length != 1) projected.CopyTo(points, offset);
             offset += ring.Count;
             loops.Add(loop);
-            double ringArea = Math.Abs(GeTess.SignedArea(projected));
-            expectedArea += ringIndex == 0 ? ringArea : -ringArea;
-            // the points of the first loop are the projected points of the first ring
-            if (ringIndex == 0) outerArea = ringArea;
+            double ringArea = GeTess.SignedArea(projected);
+            expectedArea += ringIndex == 0 ? Math.Abs(ringArea) : -Math.Abs(ringArea);
+            if (ringIndex == 0) signedOuterArea = ringArea;
         }
 
-        double tolerance = 1e-6 * outerArea + 1e-12;
+        double tolerance = 1e-6 * Math.Abs(signedOuterArea) + 1e-12;
         bool hasUnassignedHoles = false;
         List<(int A, int B, int C)> triangles;
         if (rings.Length == 1)
@@ -1549,7 +1548,8 @@ public static class ElementMeshes
         }
         else
         {
-            var outerFlags = new bool[rings.Length];
+            GeTess.SpliceBoundaryNotches(points, loops, signedOuterArea);
+            var outerFlags = new bool[loops.Count];
             outerFlags[0] = true;
             triangles = GeTess.TriangulateProfile(points, loops, outerFlags, out hasUnassignedHoles);
             // The inside vote can drop a boundary hole too small for the area check to catch.

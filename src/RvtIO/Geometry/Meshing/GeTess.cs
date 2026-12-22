@@ -482,6 +482,96 @@ internal static class GeTess
         return (t, Hypot(p.X - qx, p.Y - qy));
     }
 
+    /// <summary>Replace a shared outline segment with the inward walk of its cutout. Leaving that segment in both
+    /// contours allows the hole bridge and convex split to produce overlapping pieces.</summary>
+    internal static void SpliceBoundaryNotches((double X, double Y)[] points, List<int[]> loops, double signedOuterArea)
+    {
+        if (signedOuterArea == 0) return;
+        for (int h = 1; h < loops.Count; h++)
+        {
+            var outline = loops[0];
+            var hole = loops[h];
+            double holeArea = 0;
+            for (int j = 0; j < hole.Length; j++)
+            {
+                var a = points[hole[j]];
+                var b = points[hole[(j + 1) % hole.Length]];
+                holeArea += a.X * b.Y - a.Y * b.X;
+            }
+            if (holeArea == 0) continue;
+            int step = (signedOuterArea > 0) == (holeArea > 0) ? hole.Length - 1 : 1;
+            for (int i = 0; i < outline.Length; i++)
+            {
+                (double X, double Y) Point(int index) => points[outline[index % outline.Length]];
+                var a = Point(i);
+                var b = Point(i + 1);
+                double dx = b.X - a.X, dy = b.Y - a.Y;
+                double length = Hypot(dx, dy);
+                if (length == 0) continue;
+                double tolerance = Math.Min(-RendererTolerance, length * 1e-9);
+                dx /= length;
+                dy /= length;
+                double Along((double X, double Y) p) => (p.X - a.X) * dx + (p.Y - a.Y) * dy;
+                bool OnLine((double X, double Y) p) => Math.Abs((p.X - a.X) * dy - (p.Y - a.Y) * dx) <= tolerance;
+
+                // Start at the beginning of a straight outline run, which may have intermediate samples.
+                var previous = Point(i + outline.Length - 1);
+                if (Along(previous) < -tolerance && OnLine(previous)) continue;
+                int lastOnOutline = i + 1;
+                while (lastOnOutline + 1 < i + outline.Length)
+                {
+                    var next = Point(lastOnOutline + 1);
+                    double distance = Along(next);
+                    if (distance <= length || !OnLine(next)) break;
+                    length = distance;
+                    lastOnOutline++;
+                }
+
+                int start = -1, end = -1, onEdge = 0;
+                double min = double.PositiveInfinity, max = double.NegativeInfinity;
+                for (int j = 0; j < hole.Length; j++)
+                {
+                    var p = points[hole[j]];
+                    double t = Along(p);
+                    if (t < -tolerance || t > length + tolerance || !OnLine(p)) continue;
+                    onEdge++;
+                    if (t < min) { min = t; start = j; }
+                    if (t > max) { max = t; end = j; }
+                }
+                if (onEdge < 2 || onEdge == hole.Length || max - min <= tolerance) continue;
+
+                // The shared run must follow the outline backwards without a gap or a reversal.
+                int k = end;
+                double last = max;
+                for (int j = 1; j < onEdge; j++)
+                {
+                    k = (k + step) % hole.Length;
+                    var p = points[hole[k]];
+                    double t = Along(p);
+                    if (t < min || t > last || !OnLine(p)) { k = -1; break; }
+                    last = t;
+                }
+                if (k != start) continue;
+
+                int before = i, after = lastOnOutline;
+                while (before < lastOnOutline && Along(Point(before + 1)) <= min + tolerance) before++;
+                while (after > i && Along(Point(after - 1)) >= max - tolerance) after--;
+                if (before >= after) continue;
+                // Rotate only if the replaced run crosses the head of the outline.
+                int head = before < outline.Length && after > outline.Length ? after : outline.Length;
+                var spliced = new List<int>(outline.Length + hole.Length - onEdge + 2);
+                for (int j = head; j <= before + outline.Length; j++) spliced.Add(outline[j % outline.Length]);
+                if (min - Along(Point(before)) > tolerance) spliced.Add(hole[start]);
+                for (k = (start + step) % hole.Length; k != end; k = (k + step) % hole.Length) spliced.Add(hole[k]);
+                if (Along(Point(after)) - max > tolerance) spliced.Add(hole[end]);
+                for (int j = after; j < head; j++) spliced.Add(outline[j]);
+                loops[0] = spliced.ToArray();
+                loops.RemoveAt(h--);
+                break;
+            }
+        }
+    }
+
     /// <summary>A vertex that lies on a non adjacent edge pinches the contour: it is cut into two contours at that point.</summary>
     private static bool SplitOnCoincidentPoint(Contour c)
     {

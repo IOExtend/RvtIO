@@ -1,4 +1,5 @@
 using System.Reflection;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Parsing;
 using RvtIO.Internal;
 using Xunit;
@@ -2129,6 +2130,56 @@ public class GRepParserV2Tests
         }
         Assert.Equal(100 - holeSize * holeSize, area, 9);
         Assert.Equal(0, failed);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void TwoCoedgeWindingKeepsBothBoundaryCutoutsOpenInTheMesh(bool reversed, bool splitOutline)
+    {
+        (double X, double Y)[] diamond = [(7, 9.984), (7.008, 9.992), (7, 10), (6.992, 9.992)];
+        (double X, double Y)[] notch = [(1, 10), (1.002, 9.998), (1.004, 10)];
+        (double, double)[] top = splitOutline ? [(10, 10), (1.003, 10), (0, 10), (0, 0)] : [(10, 10), (0, 10), (0, 0)];
+        var parsed = ParsePlanarCoedgeLoops(
+            [(reversed, [(0, 0), (10, 0), (10, 10)]), (reversed, top)],
+            [(!reversed, [diamond[0], diamond[1], diamond[2]]), (!reversed, [diamond[2], diamond[3], diamond[0]])],
+            [(!reversed, [notch[0], notch[1]]), (!reversed, [notch[1], notch[2], notch[0]])]);
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(parsed)!.Faces);
+        Assert.Equal(2, face.InnerVertices!.Count);
+        int sign = reversed ? -1 : 1;
+        Assert.Equal(sign, face.Normal[2]);
+
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate([face], _ => 0);
+        var mesh = Assert.Single(meshes);
+        double area = 0;
+        foreach (var indices in mesh.Indices.Chunk(3))
+        {
+            var triangle = indices.Select(i => (X: mesh.Positions[3 * i], Y: mesh.Positions[3 * i + 1])).ToArray();
+            var (a, b, c) = (triangle[0], triangle[1], triangle[2]);
+            double cross = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+            Assert.True(sign * cross > 0);
+            area += Math.Abs(cross) / 2;
+            Assert.True(Separated(triangle, diamond) || Separated(diamond, triangle), "Mesh overlaps the diamond cutout.");
+            Assert.True(Separated(triangle, notch) || Separated(notch, triangle), "Mesh overlaps the triangular cutout.");
+        }
+        Assert.Equal(99.999868, area, 9);
+        Assert.Equal(0, failed);
+
+        // Convex polygons have no interior overlap if an edge of either separates them; touching is allowed.
+        static bool Separated((double X, double Y)[] polygon, (double X, double Y)[] other)
+        {
+            double side = Math.Sign(GeTess.SignedArea(polygon));
+            for (int i = 0; i < polygon.Length; i++)
+            {
+                var a = polygon[i];
+                var b = polygon[(i + 1) % polygon.Length];
+                double dx = b.X - a.X, dy = b.Y - a.Y;
+                double tolerance = 1e-10 * Math.Sqrt(dx * dx + dy * dy);
+                if (other.All(p => side * (dx * (p.Y - a.Y) - dy * (p.X - a.X)) <= tolerance)) return true;
+            }
+            return false;
+        }
     }
 
     private static GRepData ParsePlanarCoedgeLoops(params (bool Reversed, (double U, double V)[] Points)[][] loops)
