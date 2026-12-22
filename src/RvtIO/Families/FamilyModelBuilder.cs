@@ -683,6 +683,34 @@ internal static class FamilyModelBuilder
             .Concat(_revolutions.Values.Select(r => r.SketchId))
             .Concat(_sweeps.Values.SelectMany(s => new[] { s.PathSketchId, s.ProfileSketchId })).Where(id => id > 0).ToHashSet();
 
+        // The sketches of the forms no type draws, whose records are not read (FamilyRelationReader.FormsToRead) or are left out
+        // (FamilyEmptyContent.Prune), and the lines of those sketches picked for a 3D path: a sketch names the form it is of, a
+        // sketch that does, or the form itself names the sketch it draws in or the 3D path it runs along.
+        private (HashSet<int> Sketches, HashSet<int> Lines) UndrawnFormSketches()
+        {
+            var sketches = new HashSet<int>();
+            var lines = new HashSet<int>();
+            if (records.UndrawnForms is not { Count: > 0 } forms) return (sketches, lines);
+            // Every id no element has is read as int.MinValue (FamilyRelationReader.Referenced): two such links name nothing alike.
+            foreach (var link in records.Referrers)
+                if (link.TargetId != int.MinValue && forms.Contains(link.RecordId) && (link.Field is "ProfileData.m_profileSketchId"
+                        or "SweepElem.m_pathSketchId" or "SweepElem.m_path3dId" or "SweptBlendElem.m_path3dId"
+                        or "RevolutionElem.m_sketchId" or "BlendElem.m_sketchIds"
+                    || link.Field.EndsWith("ExtrusionHelper.m_sketchId", StringComparison.Ordinal)))
+                    sketches.Add(link.TargetId);
+            var users = records.Referrers.Where(r => r.Field == "SketchBase.m_userId").ToList();
+            for (bool changed = true; changed;)
+            {
+                changed = false;
+                foreach (var user in users)
+                    if (forms.Contains(user.TargetId) || sketches.Contains(user.TargetId)) changed |= sketches.Add(user.RecordId);
+            }
+            // Only lines picked by the path's curves belong to it; their siblings still belong to a sketch of their own.
+            foreach (var (path, picked) in records.PathPicks)
+                if (sketches.Contains(path)) lines.UnionWith(picked);
+            return (sketches, lines);
+        }
+
         // Whether the curve after starts where the curve before stops, as a join of their sketch says.
         private bool Joined(FamilyProfileCurve before, FamilyProfileCurve after)
         {
@@ -3206,6 +3234,11 @@ internal static class FamilyModelBuilder
             // The sketches with a side whose slope a label gives (RelateSlopes): a right angle there would turn another side with
             // the label, which the model does not follow.
             var turning = _turningSlopes.Select(id => _lines[id].SketchId).ToHashSet();
+            // A right angle of a revolution may be of two slanted sides (it names none), which the model does not keep. A side
+            // square to a slanted one is slanted too, so beside a single slanted side it is of sides along the axes.
+            var slantedTurns = _revolutions.Values.SelectMany(Curves).Where(line => _slanted.Contains(line.Id))
+                .GroupBy(line => line.SketchId).Where(sides => sides.Select(line => line.Id).Distinct().Count() > 1)
+                .Select(sides => sides.Key).ToHashSet();
             foreach (var group in records.Constraints.Where(c => sketches.Contains(c.SketchId))
                 .GroupBy(c => (c.SketchId, c.ClassName)))
             {
@@ -3222,6 +3255,7 @@ internal static class FamilyModelBuilder
                     || name == "VarSketchAngleConstrObj" && group.Count() == records.EllipseAngles.Count(held => held.SketchId == sketch
                         && _ellipses.Contains(held.LineId))
                     || name == "VarSketchLSegPerpToLSegConstrObj" && !slanted.Contains(sketch) && !turning.Contains(sketch)
+                        && !slantedTurns.Contains(sketch)
                     || name == "VarSketchHorVerConstrObj" && (!slanted.Contains(sketch)
                         || group.All(c => c.CurveId is int id && _lines.TryGetValue(id, out var held) && Direction(held) != null))
                     // Each holds the end of an arc of a path tangent to a line, which CheckPathArc has looked at. A constraint names
@@ -3685,11 +3719,13 @@ internal static class FamilyModelBuilder
             // straight line of a sketch of its own that holds no form (the Revit API called the one compared a model line; the file
             // does not tell it from a reference line, and none was compared), in every type of the families it was compared with,
             // and moved the rest of the group. Any other oldest element, a face splitter's line among them, is not established to
-            // hold it.
+            // hold it. A sketch of a form no type draws holds a form all the same: none of its lines was compared.
             var profiles = FormSketches();
+            var undrawn = UndrawnFormSketches();
+            profiles.UnionWith(undrawn.Sketches);
             bool Verified(int oldest) => _planes.ContainsKey(oldest)
                 || _lines.TryGetValue(oldest, out var line) && line.IsStraight && line.SketchId > 0 && !profiles.Contains(line.SketchId)
-                    && !_splitters.ContainsValue(line.Id);
+                    && !undrawn.Lines.Contains(line.Id) && !_splitters.ContainsValue(line.Id);
             foreach (var (group, oldest) in held.Where(stay => !settled.Contains(Find(stay.Nodes[0]))))
             {
                 foreach (int node in group.Where(node => _nodes[node].Elements.Contains(oldest)))

@@ -423,11 +423,12 @@ internal static class FamilyRelationReader
                 }
             }
 
+            var undrawn = facts.Where(fact => FamilyContent.IsUndrawnForm(fact, cuts.Contains(fact.ElementId)))
+                .Select(fact => fact.ElementId).ToHashSet();
             return new(dimensions, lines, joints, constraints, planes, extrusions, [.. referrers], associations,
                 formulas, _unsupported, radials, angles,
                 _own.Values.Where(record => record.ClassName == "ControlIconElem").Select(record => record.Key).ToHashSet(),
-                revolutions, combinations, instances, symbols, turns,
-                facts.Where(fact => FamilyContent.IsUndrawnForm(fact, cuts.Contains(fact.ElementId))).Select(fact => fact.ElementId).ToHashSet(),
+                revolutions, combinations, instances, symbols, turns, undrawn,
                 facts.Where(IsImport).Select(fact => fact.ElementId).ToHashSet(), sweeps)
             {
                 SourceIds = ids == null ? new Dictionary<int, long>()
@@ -442,6 +443,7 @@ internal static class FamilyRelationReader
                 ArcAlignments = aligned,
                 HasPaint = _own.Values.Any(record => record.Slots.Any(slot => record.SlotClass(slot) == "GeomMaterialMarker")),
                 EdgeCopies = _edgeCopies,
+                PathPicks = undrawn.Count == 0 ? new Dictionary<int, IReadOnlySet<int>>() : ReadPathPicks(referrers, byId),
             };
         }
 
@@ -1681,6 +1683,45 @@ internal static class FamilyRelationReader
         /// tag (<c>Element</c> is the extrusion).</summary>
         private readonly record struct PickedMember(int Element, int? Edge = null);
 
+        private Dictionary<long, int> PathMembers(Record path) =>
+            path.Slots.Where(i => path.SlotClass(i) == "Path3dGroupHelper").ToArray() is [var helper]
+                ? Elements(path, path.Pointer("GroupHelper.m_pElemIdsPairSet", helper))
+                : throw new Unread($"members of path {path.Key}");
+
+        // Even when the sweep itself is not read, the curve tags say which members were used. A membership backlink alone
+        // does not; nor does a table entry whose tag is not used by a curve. When the curve tags cannot be resolved, which
+        // members the curves use is not known, so any line that a linked member names may be picked.
+        private Dictionary<int, IReadOnlySet<int>> ReadPathPicks(IEnumerable<FamilyReferrer> referrers,
+            Dictionary<int, FamilySketchLine> lines)
+        {
+            var backlinks = referrers.Where(r => r.Field == "Path3dMembership.GroupMembership.m_groupId")
+                .ToLookup(r => r.TargetId, r => r.RecordId);
+            var sources = referrers.Where(r => r.Field == "EdgeRefCurveData.GeomRef.m_elemId" && lines.ContainsKey(r.TargetId))
+                .ToLookup(r => r.RecordId, r => r.TargetId);
+            var result = new Dictionary<int, IReadOnlySet<int>>();
+            foreach (var path in _own.Values.Where(record => record.ClassName == "Path3d"))
+            {
+                var picks = new HashSet<int>();
+                var linked = backlinks[path.Key].ToHashSet();
+                try
+                {
+                    var members = PathMembers(path);
+                    foreach (int loop in path.Pointers("Path3d.m_curveLoops", -1))
+                        foreach (int curve in path.Pointers("CurveLoop.m_curves", loop))
+                        {
+                            long tag = path.Integer("GInfo.m_tag", curve);
+                            if (!members.TryGetValue(tag, out int member) || !linked.Contains(member))
+                                throw new Unread($"member of curve {tag} of path {path.Key}");
+                            picks.UnionWith(sources[member].Where(source => !members.ContainsValue(source)));
+                        }
+                }
+                // The path need not be computable when its sweep is not used; then any line a linked member names may be picked.
+                catch (Unread) { picks.UnionWith(linked.SelectMany(member => sources[member])); }
+                if (picks.Count > 0) result.Add(path.Key, picks);
+            }
+            return result;
+        }
+
         /// <summary>The path of a sweep along a 3D path: its record holds the curves (straight lines, in the order the path runs)
         /// and names, by the index of each, the member element that stands for it, which names the line it was picked from. The
         /// lines are those of one sketch that lie where their curves do, and the path is as they are drawn. A path picked from
@@ -1691,10 +1732,9 @@ internal static class FamilyRelationReader
             var path = Own(key, "path of sweep " + sweep);
             if (path.ClassName != "Path3d" || Referenced(path.Integer("SketchBase.m_userId")) != sweep
                 || path.Pointers("Path3d.m_curveLoops", -1) is not [var loop]
-                || path.Slots.Where(i => path.SlotClass(i) == "Path3dGroupHelper").ToArray() is not [var helper]
                 || path.Integer("CurveLoop.m_open", loop) is not (0 or 1))
                 throw new Unread($"path of sweep {sweep}");
-            var members = Elements(path, path.Pointer("GroupHelper.m_pElemIdsPairSet", helper));
+            var members = PathMembers(path);
             var curves = new List<(int Tag, double[] Start, double[] End)>();
             var arcs = new HashSet<int>();
             var picks = new Dictionary<int, int>();

@@ -1217,6 +1217,23 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", ""], codes);
     }
 
+    // The same line in the sketch of a form no type draws holds nothing established: the page is told the stay, and refuses the
+    // wider type as C# does.
+    [SkippableFact]
+    public void AGroupHeldByALineOfAnUndrawnFormIsRefusedAsInCSharp()
+    {
+        var held = SyntheticFamily.HeldByModelLine();
+        held = held with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Referrers = [.. held.Referrers, new(60, "VarSketch", "SketchBase.m_userId", 80)],
+        };
+
+        var codes = AssertSame(Prepared(Model(held)), [(Width, 3), (Height, 2)], [(Width, 4), (Height, 2)]);
+
+        Assert.Equal(["", "unverified-anchor"], codes);
+    }
+
     [SkippableFact]
     public void ALabelledDimensionOfNoLengthIsComputedAsInCSharp()
     {
