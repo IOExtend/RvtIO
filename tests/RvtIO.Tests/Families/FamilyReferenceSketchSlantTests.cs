@@ -262,10 +262,19 @@ public class FamilyReferenceSketchSlantTests
     public void TheSidesOfTwoTailsAtDifferentSlopesAreNotAlignedWithoutBeingRead() =>
         AssertRefused(WithSecondTail(rise: 0.25), "unrecognized-reference", $"CurveElem {Tail}");
 
-    // Without a length along no axis the tail is no place something reads: the angle that turns it is an angle of a line that
-    // nothing holds, as before, and the sketch is not read.
+    // Without a length along no axis the tail is still a line that an angle turns, so it is read all the same: nothing holds
+    // its end, which nothing of the box needs either.
     [Fact]
-    public void ASketchWithoutASlantedDimensionIsReadAsBefore() =>
-        AssertRefused(WithTail() with { Dimensions = [.. WithTail().Dimensions.Where(d => d.Id != Length)] },
-            "unrecognized-reference", $"AngularDim {Turn}");
+    public void ASketchWithoutASlantedDimensionIsReadByTheAngleThatTurnsItsLine() =>
+        Assert.Equal([(-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5)],
+            Corners(WithTail() with { Dimensions = [.. WithTail().Dimensions.Where(d => d.Id != Length)] }, 4));
+
+    // An angle that is none of the file's stays refused where nothing else reads the sketch.
+    [Fact]
+    public void ASketchWhoseAngleIsNotTheOneTheFileDrawsIsRefused() =>
+        AssertRefused(WithTail() with
+        {
+            Dimensions = [.. WithTail().Dimensions.Where(d => d.Id != Length)],
+            AngularDimensions = [.. WithTail().AngularDimensions.Select(a => a with { Value = Math.PI / 3 })],
+        }, "unrecognized-reference", $"AngularDim {Turn}");
 }

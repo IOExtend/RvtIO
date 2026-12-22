@@ -13,14 +13,25 @@ internal static class FamilyModelBuilder
 {
     private const double Tolerance = 1e-6; // feet
 
-    public static (FamilyModel? Model, RvtFamilyRefusal? Refusal) Build(FamilyRecords records)
+    /// <param name="records">The records of the family.</param>
+    /// <param name="loaded">Whether the family is loaded into another one, which may ask where a plane of it goes that no form of
+    /// it follows: a guide sketch could place such a plane, so none is read there.</param>
+    public static (FamilyModel? Model, RvtFamilyRefusal? Refusal) Build(FamilyRecords records, bool loaded = false)
     {
         try
         {
             // A profile that stands elsewhere on the arc of its path is the one at the end the sketch holds, turned about the centre.
             var slid = FamilyProfileSlide.Apply(FamilyEmptyContent.Prune(records), out string? unsupported);
             if (unsupported != null) throw Unsupported(unsupported);
-            return (new Builder(slid).Build(), null);
+            try { return (new Builder(slid, false).Build(), null); }
+            // An angle that nothing reads stops the family: the guide sketches that carry it are read on a second pass, which
+            // only a family refused for such an angle takes, so no family built before is read another way. What it still
+            // refuses keeps the reason of the first pass.
+            catch (Refused first) when (!loaded && first.Refusal is { Code: "unrecognized-reference" } && first.Refusal.Detail.StartsWith("AngularDim ", StringComparison.Ordinal))
+            {
+                try { return (new Builder(slid, true).Build(), null); }
+                catch (Refused) { throw first; }
+            }
         }
         catch (Refused refused) { return (null, refused.Refusal); }
     }
@@ -83,7 +94,7 @@ internal static class FamilyModelBuilder
             : (new FamilyStep((normal + 2) % 3, way * radial.U), new FamilyStep((normal + 1) % 3, -radial.U));
     }
 
-    private sealed class Builder(FamilyRecords records)
+    private sealed class Builder(FamilyRecords records, bool readGuides)
     {
         // A coordinate; the coordinates the records join share the root of one tree.
         private sealed class Node
@@ -109,10 +120,13 @@ internal static class FamilyModelBuilder
         // axes. IsMixed: a place along a direction that is along no axis, against the two coordinates it is made of (PlaceAlong): it
         // ties no group of a coordinate to another, but settles one of them where the other two are settled (see Anchor).
         // SlopeParameter: the label that gives the slope of the line in each type, saved beyond a right angle when SlopeObtuse.
+        // IsGuide: a slope of a line of a guide sketch, which is no equation of the model but a check of it (see Assemble).
         private sealed record Equation(List<(int Node, double Coefficient)> Terms, long? Parameter, int Sign, double Constant,
             int Source, bool IsWeak, bool IsOffset = false, bool IsAssumed = false, bool IsSlope = false, bool IsMixed = false, bool MustHold = false,
-            (int Tag, int Axis)? Held = null, bool WorkPlane = false, long? SlopeParameter = null, bool SlopeObtuse = false);
+            (int Tag, int Axis)? Held = null, bool WorkPlane = false, long? SlopeParameter = null, bool SlopeObtuse = false, bool IsGuide = false);
 
+        // The slopes of the lines of guide sketches (see FamilyModel.Guides).
+        private readonly List<Equation> _guides = [];
         // The ends of arcs of a profile that the sketch holds at no angle.
         private readonly HashSet<(int Line, int End)> _unheldEnds = [];
         // The arcs of a circle of quarters of several such ends (see FreeEndsJoinHeldEnds and CheckUnheldEnds).
@@ -498,7 +512,16 @@ internal static class FamilyModelBuilder
                 KeepShapes(_halfHeldArcs);
                 model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
             }
+            CheckGuides(model);
             return KeepLooseEllipses(CheckUnheldEnds(model));
+        }
+
+        /// <summary>The slope of a guide line holds as well for a line that runs the other way or has no length, and nothing shows
+        /// what Revit does with such a type. So the slopes of guide lines only agree with a type or refuse it: a family whose
+        /// forms the other relations do not place is not read. That does not depend on the values.</summary>
+        private void CheckGuides(FamilyModel model)
+        {
+            if (_guides.Count > 0 && Undetermined(KeepLooseEllipses(model))) throw Unrecognized($"AngularDim {Text(_guides[0].Source)}");
         }
 
         /// <summary>The angle assumed at an unheld end of an arc may only agree with the sketch, never put anything: what the
@@ -890,7 +913,7 @@ internal static class FamilyModelBuilder
                 LinesAreShape = true,
                 Extrusions = [new(loaded.SketchId, loaded.SketchId, 0, 1, [0, 0, 0], [0, 0, 1], null, keys, curves,
                     new Dictionary<int, int[]>(), new Dictionary<int, int[]>(), new Dictionary<int, int>())],
-            });
+            }, loaded: true);
             if (model == null) throw Failed(refusal!);
             // The host does not tell the instances of the family what its types give them.
             if (model.HeldPlanes is [var held, ..]) throw Unsupported(held.Detail);
@@ -2752,6 +2775,12 @@ internal static class FamilyModelBuilder
                     continue;
                 }
                 if (slopes.TryGetValue(line.Id, out var turning) && turning.SlopeParameter != null) continue;
+                // The angle is stored with the rounding of its own computation, and two lines at one angle (the sides of a
+                // symmetric guide sketch) would get two tangents a few bits apart, which exact elimination takes for two
+                // relations: snapped as the directions of dimensions are (DirectionGrid). Only the lines of guide sketches are.
+                // The direction another line is turned from stays the exact one: the rounding would double in the turn.
+                double drawn = slope;
+                if (readGuides && _leaning.Contains(line.Id)) slope = Math.Round(slope * DirectionGrid) / DirectionGrid;
                 bool weak = angle.ParameterId == -1 && angle.SegmentFlags == FamilyRules.UnlockedSegmentFlag;
                 if (!slopes.TryGetValue(line.Id, out var held) || held.IsWeak && !weak)
                     slopes[line.Id] = new([(Slot(line, 1, v), 1), (Slot(line, 0, v), -1), (Slot(line, 1, u), -slope), (Slot(line, 0, u), slope)],
@@ -2759,12 +2788,17 @@ internal static class FamilyModelBuilder
                 if (!directions.ContainsKey(line.Id))
                 {
                     var heading = new double[3];
-                    (heading[u], heading[v]) = (1, slope);
+                    (heading[u], heading[v]) = (1, drawn);
                     directions.Add(line.Id, Oriented(heading, line));
                 }
                 if (_slopeAngles.Add(angle)) HoldAngle(angle);
             }
             PropagateSlopes(slopes, directions);
+            // Only locked angles of guide sketches are read, at the slope drawn: a label may only keep the angle it was saved with.
+            if (readGuides)
+                foreach (int line in slopes.Keys.Where(_leaning.Contains).ToList())
+                    slopes[line] = slopes[line] is { IsWeak: false, SlopeParameter: null } firm ? firm with { IsWeak = true, IsGuide = true }
+                        : throw Unrecognized($"AngularDim {Text(slopes[line].Source)}");
             // A side a dimension measures to across its direction is measured as drawn: a weak slope that yields to the places of
             // its ends may do so only where it still holds, or the type is refused.
             foreach (int line in _measuredAcross.Select(measured => measured.Line).Where(slopes.ContainsKey))
@@ -2825,7 +2859,12 @@ internal static class FamilyModelBuilder
                         bool weak = slopes[heldLine.Id].IsWeak || angle.SegmentFlags == FamilyRules.UnlockedSegmentFlag;
                         int a = (normal + 1) % 3, b = (normal + 2) % 3;
                         int across = Math.Abs(turned[a]) >= Math.Abs(turned[b]) ? a : b, run = a + b - across;
+                        bool guide = readGuides && _leaning.Contains(line.Id);
+                        // Two sides of a guide sketch at one angle get the same slope to the last bit only as the same ratio of the
+                        // same two axes, on the grid the first is on.
+                        if (guide) (across, run) = slopes[heldLine.Id].Terms[2].Node == Slot(heldLine, 1, a) ? (a, b) : (b, a);
                         double ratio = turned[run] / turned[across];
+                        if (guide) ratio = Math.Round(ratio * DirectionGrid) / DirectionGrid;
                         slopes[line.Id] = new([(Slot(line, 1, run), 1), (Slot(line, 0, run), -1), (Slot(line, 1, across), -ratio),
                             (Slot(line, 0, across), ratio)], null, 1, 0, angle.Id, weak, IsSlope: true);
                         directions.Add(line.Id, turned);
@@ -3135,13 +3174,19 @@ internal static class FamilyModelBuilder
         /// <summary>Where a length along no axis measures a line of a sketch that no form uses and something moves, the lines that
         /// lean in the sketches of that kind are places their neighbours put, as a leaning side of a profile is: the sketches are
         /// solved with the rest (their lines keep the slopes the angles give them, their ends meet where the file joins them), so
-        /// that a type that they do not hold is refused. Such a length is what makes a family read them at all: a family without
-        /// one is read as it was, and so is every one of them that builds.</summary>
+        /// that a type that they do not hold is refused. Such a length is what makes a family read them at all, and on the second
+        /// pass (<c>readGuides</c>) a locked angle of such a line: a family without either is read as it was, and so is every
+        /// one of them that builds.</summary>
         private void FindLeaningReferenceLines(List<FamilyDimensionRecord> read)
         {
             var forms = FormSketches();
             bool Reads(int sketch) => sketch > 0 && !forms.Contains(sketch) && ReferenceSketchNormal(sketch) is { } normal && AxisOf(normal) != null;
-            if (!read.Any(dimension => !dimension.IsAlignment && AxisOf(dimension.Axis) == null && dimension.References.Any(reference =>
+            // A read angle that no other rule has taken (a free end, a loose angle, a line apart) between a plane and a line of such
+            // a sketch needs the line in the model as well: it is the angle that stops the family otherwise (CheckReferrers).
+            bool Turns(FamilyAngularDimension angle) => IsReadAngle(angle) && angle.SegmentFlags == FamilyRules.LockedSegmentFlag && !angle.Driven && !_freeAngles.Contains(angle) && !AngleApart(angle)
+                && angle.References.Any(reference => _lines.TryGetValue(reference.ElementId, out var line) && !_apartLines.Contains(line.Id)
+                    && line.IsStraight && !line.IsRevolutionAxis && Reads(line.SketchId));
+            if (!(readGuides && Angles.Any(Turns)) && !read.Any(dimension => !dimension.IsAlignment && AxisOf(dimension.Axis) == null && dimension.References.Any(reference =>
                     _lines.TryGetValue(reference.ElementId, out var line) && !_apartLines.Contains(line.Id) && Reads(line.SketchId))))
                 return;
             var freeLines = _freeEnds.Select(end => end.Line).ToHashSet();
@@ -3719,6 +3764,10 @@ internal static class FamilyModelBuilder
                 }
                 return variable;
             }
+            // Until here a slope of a guide line ties what it runs between, so that nothing it could place is taken for unheld (see
+            // Anchor). The model is solved without it.
+            _guides.AddRange(_equations.Where(equation => equation.IsGuide));
+            _equations.RemoveAll(equation => equation.IsGuide);
             var equations = _equations.Select(e => new FamilyEquation(
                 [.. e.Terms.Select(term => new FamilyTerm(Variable(term.Node), term.Coefficient))],
                 e.Parameter, e.Sign, e.Constant, e.Source, e.IsWeak, e.IsOffset, e.MustHold, e.WorkPlane, e.SlopeParameter,
@@ -3900,6 +3949,8 @@ internal static class FamilyModelBuilder
             }
             return new(variables, equations, [.. extrusions.Where(form => IsDrawn(form.ElementId))])
             {
+                Guides = [.. _guides.Select(guide => new FamilyEquation(
+                    [.. guide.Terms.Select(term => new FamilyTerm(Variable(term.Node), term.Coefficient))], null, 1, guide.Constant, guide.Source))],
                 Revolutions = [.. revolutions.Where(form => IsDrawn(form.ElementId))],
                 Sweeps = [.. sweeps.Where(form => IsDrawn(form.ElementId))],
                 Combinations = combinations, VoidCutParameters = _voidCuts,

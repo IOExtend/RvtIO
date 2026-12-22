@@ -38,14 +38,20 @@ internal static class FamilySolver
     public static FamilySolution Solve(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly = false,
         IReadOnlyList<int>? asked = null)
     {
+        // The guides take no part in choosing: the solution is found without them, retries included, and they are looked at once,
+        // on the one chosen. A guide that is not met refuses the type; another solution is never looked for to meet it.
+        FamilySolution Chosen(FamilySolution found, bool alongLines, bool centres) =>
+            found.Refusal != null || structureOnly || model.Guides.Count == 0 ? found
+            : SolveOnce(model, values, structureOnly, asked, alongLines, centres, guides: true);
+
         var solution = SolveOnce(model, values, structureOnly, asked, alongLines: false, centres: false);
-        if (solution.Refusal == null || !model.ArcEnds.Any(end => end.Angle == null)) return solution;
+        if (solution.Refusal == null || !model.ArcEnds.Any(end => end.Angle == null)) return Chosen(solution, false, false);
         solution = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: false);
         // The centre of a circle that the relations leave one coordinate of is looked for only in a model that is refused for
         // lacking it, so that nothing a type is computed with now changes; and not in what only asks about the structure.
-        if (structureOnly || solution.Refusal?.Code != "underdetermined") return solution;
+        if (structureOnly || solution.Refusal?.Code != "underdetermined") return Chosen(solution, true, false);
         var through = SolveOnce(model, values, structureOnly, asked, alongLines: true, centres: true);
-        return through.Refusal == null ? through : solution;
+        return through.Refusal == null ? Chosen(through, true, true) : solution;
     }
 
     /// <summary>The equations of <paramref name="tested"/> that the other strong relations of the model do not imply, with the
@@ -195,7 +201,7 @@ internal static class FamilySolver
 
     private static FamilySolution SolveOnce(FamilyModel model, IReadOnlyDictionary<long, double> values, bool structureOnly,
         IReadOnlyList<int>? asked, bool alongLines, bool centres, IReadOnlySet<int>? tested = null, List<int>? notImplied = null,
-        DeterminationProbe? probe = null, List<int>? yielded = null)
+        DeterminationProbe? probe = null, List<int>? yielded = null, bool guides = false)
     {
         var targets = new double[model.Equations.Count];
         // The tangent a slope takes in this type, where a label gives it; null where the saved coefficients stand.
@@ -475,7 +481,37 @@ internal static class FamilySolver
         if (!structureOnly && model.Stays.FirstOrDefault(stay => !stay.Verified && stay.Variables.Any(variable =>
                 !(Math.Abs(positions[variable] - model.Variables[variable].Stored) <= Tolerance))) is { } moved)
             return Refused("unverified-anchor", [moved.ElementId]);
-        return new(positions, null);
+        return guides && UnmetGuide(model, pivots, positions) is { } unmet
+            ? Refused("inconsistent", [unmet.SourceElementId]) : new(positions, null);
+    }
+
+    // The first guide that the chosen positions do not meet. A guide may move only what the relations leave free and nothing else
+    // depends on: what they tie to an arc, whose circle is no linear relation, or to a group that stays, directly or through other
+    // free places, stands where it was chosen. That goes by whole groups of tied variables, as which of a group is the free one is
+    // only a matter of their numbers. The guides must then hold together for some place of the rest.
+    private static FamilyEquation? UnmetGuide(FamilyModel model, Dictionary<int, Row> pivots, double[] positions)
+    {
+        var chosen = model.Stays.SelectMany(stay => stay.Variables)
+            .Concat(model.ArcEnds.SelectMany(end => new[] { end.U, end.V, end.CenterU, end.CenterV, end.Radius }))
+            .Concat(model.ArcEnds.Select(end => end.Span?.Variable).OfType<int>()).ToHashSet();
+        for (int count = -1; count != chosen.Count;)
+        {
+            count = chosen.Count;
+            foreach (var row in pivots.Values.Where(row => row.Coefficients.Keys.Any(chosen.Contains))) chosen.UnionWith(row.Coefficients.Keys);
+        }
+        foreach (var guide in model.Guides)
+        {
+            var row = new Row { Right = guide.Constant };
+            foreach (var (variable, coefficient) in guide.Terms)
+            {
+                if (model.Variables[variable].Anchored || chosen.Contains(variable)) row.Right -= coefficient * positions[variable];
+                else row.Add(variable, Fraction.Of(coefficient));
+            }
+            Reduce(row, pivots);
+            if (row.Coefficients.Count == 0 && !(Math.Abs(row.Right) <= Tolerance)) return guide;
+            Hold(row, pivots);
+        }
+        return null;
     }
 
     // Maximise the smallest radius by simplex until it is positive. Each radius is the minimum plus a

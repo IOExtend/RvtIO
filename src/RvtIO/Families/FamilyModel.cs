@@ -313,6 +313,11 @@ internal sealed record FamilyProfileFormulas(int SweepId, FamilyLoadedFormulas F
 internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IReadOnlyList<FamilyEquation> Equations,
     IReadOnlyList<FamilyExtrusion> Extrusions)
 {
+    /// <summary>The slopes of lines of guide sketches, which no parameter gives. They place nothing: a type is solved without them,
+    /// and refused (inconsistent) where they do not hold with what that places, with the arcs and with the groups that stay
+    /// (<see cref="FamilyStay"/>).</summary>
+    public IReadOnlyList<FamilyEquation> Guides { get; init; } = [];
+
     public IReadOnlyList<FamilyRevolution> Revolutions { get; init; } = [];
 
     public IReadOnlyList<FamilySweep> Sweeps { get; init; } = [];

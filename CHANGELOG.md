@@ -8,6 +8,10 @@ API between minor releases.
 
 ### Added
 
+- The types of a family are now computed when a locked angle holds a line of a sketch that no form uses, such as a guide
+  triangle under a grille. Such a line may place no form: the sketch is looked at once, on the shape the other relations give, and
+  a type that does not meet it is refused, as is one in which it would move an arc or a group that stays. Only a family that was
+  refused for such an angle, and is not loaded into another one, is read this way; any other is read as before.
 - The types of a family are now computed when a connector is bound to the loop of edges of a face and an unlabelled dimension
   or alignment only drags a free reference line after it: a straight line across the axis, drawn after the connector, alone in
   a sketch no form is drawn from, unpinned and held by nothing else along the axis. The face places the connector, so the line
