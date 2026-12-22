@@ -55,14 +55,17 @@ public partial class IfcExporter
     internal static string ResolveTransportElementTypeCurrent(Element element, IReadOnlyDictionary<int, Element> elementsById)
     {
         Element? type = TransportElementTypeElement(element, elementsById);
-        var declaredClass = DeclaredIfcExportAs(element, type);
+        var instanceMapping = InstanceIfcExportAs(element);
+        var typeMapping = TypeIfcExportAs(type);
         // The user maps the element to another class, so nothing is derived for it.
-        if (declaredClass is { } other && !IsTransportElementClass(other.Class)) return "NOTDEFINED";
+        if ((instanceMapping ?? typeMapping) is { } other && !IsTransportElementClass(other.Class)) return "NOTDEFINED";
         // Every value of the instance comes before any of the type, whether it is a suffix of "IfcExportAs" or a field of its own.
-        string? declared = InstanceIfcExportAs(element)?.PredefinedType
-            ?? InstanceIfcOverrideText(element, IfcPredefinedTypeParamId, "IfcExportType", "IfcType")
-            ?? TypeIfcExportAs(type)?.PredefinedType
-            ?? IfcOverrideText(type, IfcTypePredefinedTypeParamId, "IfcExportType[Type]", "IfcType[Type]", "IfcExportType", "IfcType");
+        string? declared = instanceMapping?.PredefinedType
+            ?? InstanceIfcOverrideText(element, IfcPredefinedTypeParamId, "IfcExportType", "IfcType");
+        // A different IFC class on the type cannot supply a transport predefined type.
+        if (declared == null && (typeMapping is not { } mapping || IsTransportElementClass(mapping.Class)))
+            declared = typeMapping?.PredefinedType
+                ?? IfcOverrideText(type, IfcTypePredefinedTypeParamId, "IfcExportType[Type]", "IfcType[Type]", "IfcExportType", "IfcType");
         if (declared != null)
             return TransportElementTypes.FirstOrDefault(value => value.Equals(declared, StringComparison.OrdinalIgnoreCase)) ?? "NOTDEFINED";
 

@@ -459,6 +459,34 @@ public class IfcTransportElementTests
     }
 
     [Theory]
+    [InlineData("IfcBuildingElementProxy", null, ".ELEVATOR.")]
+    [InlineData("IfcBuildingElementProxy.NOTDEFINED", null, ".ELEVATOR.")]
+    [InlineData("IfcBuildingElementProxy", "NOTDEFINED", ".ELEVATOR.")]
+    [InlineData("IfcTransportElement.NOTDEFINED", null, ".NOTDEFINED.")]
+    [InlineData(null, "ESCALATOR", ".ESCALATOR.")]
+    public void InstanceTransportMapping_InheritsPredefinedTypeOnlyFromCompatibleTypeMapping(
+        string? typeMapping, string? typePredefinedType, string expected)
+    {
+        var info = OfFamily("Elevator", GenericModelCategoryId, (instance, type) =>
+        {
+            instance.Parameters = [.. instance.Parameters!,
+                IntegerParameter(-1019012, "IFC_EXPORT_ELEMENT", 1),
+                TextParameter(-1019014, "IFC_EXPORT_ELEMENT_AS", "IfcTransportElement")];
+            type.Parameters = [];
+            if (typeMapping != null)
+                type.Parameters.Add(TextParameter(-1019015, "IFC_EXPORT_ELEMENT_TYPE_AS", typeMapping));
+            if (typePredefinedType != null)
+                type.Parameters.Add(TextParameter(-1019017, "IFC_EXPORT_PREDEFINEDTYPE_TYPE", typePredefinedType));
+        });
+
+        foreach (string ifc in BothSchemas(info))
+        {
+            string operation = expected == ".NOTDEFINED." && ifc.Contains("FILE_SCHEMA(('IFC2X3'))") ? "$" : expected;
+            Assert.Equal((operation, expected), Transport(ifc));
+        }
+    }
+
+    [Theory]
     [InlineData(null, 2, false)] // the type says No
     [InlineData(0, 2, false)]    // By Type
     [InlineData(1, 2, true)]     // Yes on the instance beats the No of the type

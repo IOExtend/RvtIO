@@ -57,6 +57,8 @@ These elements are written as `IfcTransportElement`, with an `IfcTransportElemen
 
 The type is `OperationType` on an IFC2X3 occurrence, `PredefinedType` on an IFC4 occurrence and on the type object: `ELEVATOR`, `ESCALATOR` or `MOVINGWALKWAY` as set in `IfcExportAs` (`IfcTransportElement.ESCALATOR`), `IfcExportType` or "IFC Predefined Type", where a value of the instance wins over one of the type; otherwise `ELEVATOR` or `ESCALATOR` by the family name; otherwise not defined (unset on an IFC2X3 occurrence). The `Legacy` profile writes ramps and transport elements as `IfcBuildingElementProxy`, as before.
 
+An instance that overrides a different IFC class on its Revit type does not inherit that class's predefined type, whether stored as a suffix or in a separate field.
+
 ---
 
 ## Unified Export Configuration (`IfcExportConfiguration`)
