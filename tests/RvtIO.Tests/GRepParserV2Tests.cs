@@ -2182,6 +2182,52 @@ public class GRepParserV2Tests
         }
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(4, true)]
+    public void CutoutsAlongOneSideOfTheOutlineAreMeshedFromEveryStartOfTheRing(int start, bool largerCutoutFirst)
+    {
+        // The outer ring may start partway along the side the cutouts touch; the mesh covers the face once, with both cutouts open.
+        (double X, double Y)[] ring = [(5, 10), (0, 10), (0, 0), (10, 0), (10, 10)];
+        (double X, double Y)[] small = [(0.25, 8), (0.75, 8), (0.75, 10), (0.25, 10)];
+        (double X, double Y)[] large = [(1, 8), (3, 8), (3, 10), (1, 10)];
+        (double, double)[] Rotate((double X, double Y)[] points, int by) => [.. points.Skip(by), .. points.Take(by), points[by]];
+        (bool, (double, double)[])[] TwoCoedges((double X, double Y)[] points, int by, bool reversed)
+        {
+            var closed = Rotate(points, by % points.Length);
+            int middle = points.Length / 2;
+            return [(reversed, closed[..(middle + 1)]), (reversed, closed[middle..])];
+        }
+        var cutouts = largerCutoutFirst ? new[] { large, small } : [small, large];
+        var parsed = ParsePlanarCoedgeLoops([.. new[] { TwoCoedges(ring, start, false) }.Concat(cutouts.Select(c => TwoCoedges(c, 0, true)))]);
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(parsed)!.Faces);
+        Assert.Equal(2, face.InnerVertices!.Count);
+
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate([face], _ => 0);
+        var mesh = Assert.Single(meshes);
+        double area = 0;
+        foreach (var indices in mesh.Indices.Chunk(3))
+        {
+            var (a, b, c) = (indices[0], indices[1], indices[2]);
+            double ax = mesh.Positions[3 * a], ay = mesh.Positions[3 * a + 1];
+            double cross = (mesh.Positions[3 * b] - ax) * (mesh.Positions[3 * c + 1] - ay)
+                - (mesh.Positions[3 * b + 1] - ay) * (mesh.Positions[3 * c] - ax);
+            area += Math.Abs(cross) / 2;
+            double cx = (ax + mesh.Positions[3 * b] + mesh.Positions[3 * c]) / 3, cy = (ay + mesh.Positions[3 * b + 1] + mesh.Positions[3 * c + 1]) / 3;
+            foreach (var cutout in new[] { small, large })
+                Assert.False(cx > cutout[0].X && cx < cutout[1].X && cy > cutout[0].Y && cy < cutout[2].Y, "A triangle lies inside a cutout.");
+        }
+        Assert.Equal(95.0, area, 9);
+        Assert.Equal(0, failed);
+    }
     private static GRepData ParsePlanarCoedgeLoops(params (bool Reversed, (double U, double V)[] Points)[][] loops)
     {
         const uint face = 10;
