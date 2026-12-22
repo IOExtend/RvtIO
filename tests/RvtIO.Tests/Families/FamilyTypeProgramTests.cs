@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using RvtIO.BuiltIns;
 using RvtIO.Families;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using Xunit;
@@ -2406,6 +2407,201 @@ public class FamilyTypeProgramTests
         })();
         """;
 
+    /// <summary>The script takes a hole that runs along the outline as C# does. No family gives such a face alone, so the
+    /// function is asked by itself.</summary>
+    [SkippableFact]
+    public void Script_LeavesAHoleAlongTheOutlineOpen()
+    {
+        (double X, double Y)[] outline = [(0, 0), (10, 0), (10, 10), (0, 10)];
+        foreach (var (left, bottom) in new[] { (4, 0), (8, 4), (4, 8), (0, 4), (4, 1) })
+        {
+            (double X, double Y)[] points =
+                [.. outline, (left, bottom), (left, bottom + 2), (left + 2, bottom + 2), (left + 2, bottom)];
+            int[][] loops = [[0, 1, 2, 3], [4, 5, 6, 7]];
+            int[] expected = [.. GeTess.TriangulateFace(points, loops).SelectMany(t => new[] { t.A, t.B, t.C })];
+            Assert.Equal(96, expected.Chunk(3).Sum(t => Math.Abs(GeTess.SignedArea(t.Select(i => points[i]).ToArray()))), 9);
+
+            string coordinates = string.Join(",", points.Select(p => FormattableString.Invariant($"[{p.X},{p.Y}]")));
+            var answer = RunFaceScript($"console.log(JSON.stringify(triangulateFace([{coordinates}],[[0,1,2,3],[4,5,6,7]])));");
+            Assert.Equal(expected, answer.AsArray().Select(value => value!.GetValue<int>()));
+        }
+    }
+
+    [SkippableFact]
+    public void Script_LeavesATiltedNotchOpenForEveryOutlineStart()
+    {
+        var results = RunFaceScript("""
+            const p = (x,y) => [7*x+3*y, 11*x+4*y, 13*x+5*y];
+            const outline = [p(0,0),p(10,0),p(10,10),p(0,10)];
+            const hole = [p(4,0),p(4,2),p(6,2),p(6,0)];
+            const results = outline.map((_, start) => {
+              const outer = [...outline.slice(start), ...outline.slice(0,start)];
+              const target = {positions: [], normals: [], indices: []};
+              const ok = appendFace({outer, inner: [hole], normal: [3,4,-5]}, target);
+              let area = 0;
+              for (let i = 0; i < target.indices.length; i += 3) {
+                const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+                // The XY area is five times the area before tilting (the determinant of p's XY map).
+                area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 10;
+              }
+              return {ok, area};
+            });
+            console.log(JSON.stringify(results));
+            """).AsArray();
+        Assert.Equal(4, results.Count);
+        for (int i = 0; i < results.Count; i++)
+        {
+            var result = results[i]!;
+            Assert.True(result["ok"]!.GetValue<bool>() && result["area"]!.GetValue<double>() == 96, $"start {i}: {result}");
+        }
+    }
+
+    [SkippableFact]
+    public void Script_RejectsAThinRingCrossingTheOutline()
+    {
+        var answer = RunFaceScript("""
+            const outer = [[0,0,0],[10,0,0],[10,10,0],[0,10,0]];
+            const hole = [[9,4,0],[9,4.00001,0],[11,4.00001,0],[11,4,0]];
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner: [hole], normal: [0,0,1]}, target);
+            console.log(JSON.stringify({ok, maxX: Math.max(...target.positions.filter((_, i) => i % 3 === 0))}));
+            """);
+        Assert.Equal(10, answer["maxX"]!.GetValue<double>());
+        Assert.False(answer["ok"]!.GetValue<bool>());
+    }
+
+    [SkippableTheory]
+    [InlineData(100000, 0)]
+    [InlineData(10000, 0)]
+    [InlineData(100000, -0.000001)]
+    public void Script_DistinguishesWideTiltedNotchFromCrossing(double width, double bottom)
+    {
+        var answer = RunFaceScript(FormattableString.Invariant($$"""
+            const p = (x,y) => [7*x+3*y, 11*x+4*y, 13*x+5*y];
+            const width = {{width}}, bottom = {{bottom}};
+            const outer = [p(0,10),p(0,0),p(width,0),p(width,10)];
+            const hole = [p(.49*width,bottom),p(.49*width,2),p(.51*width,2),p(.51*width,bottom)];
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner: [hole], normal: [3,4,-5]}, target);
+            let area = 0;
+            for (let i = 0; i < target.indices.length; i += 3) {
+              const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+              area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 10;
+            }
+            console.log(JSON.stringify({ok, area}));
+            """));
+        Assert.True(answer["ok"]!.GetValue<bool>() == (bottom == 0), $"{answer}");
+        Assert.Equal((bottom == 0 ? 9.96 : 10) * width, answer["area"]!.GetValue<double>(), 4);
+    }
+
+    [SkippableTheory]
+    [InlineData(1e9, 10, -3e-7, 2, false, 1e10)]
+    [InlineData(1e9, 10, 0, 2, true, 9.6e9)]
+    [InlineData(1e3, 10, -3e-7, 2, false, 1e4)]
+    [InlineData(1e9, 1e-5, 3e-7, 9.7e-6, true, 8120)]
+    public void Script_PreservesPerpendicularTrimSeparation(double width, double height, double bottom,
+        double top, bool expectedOk, double expectedArea)
+    {
+        var answer = RunFaceScript(FormattableString.Invariant($$"""
+            const width = {{width}}, height = {{height}}, bottom = {{bottom}}, top = {{top}};
+            const outer = [[0,0,0],[width,0,0],[width,height,0],[0,height,0]];
+            const left = .4 * width, right = .6 * width;
+            const hole = [[left,bottom,0],[left,top,0],[right,top,0],[right,bottom,0]];
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner: [hole], normal: [0,0,1]}, target);
+            let area = 0, outside = false;
+            for (let i = 0; i < target.indices.length; i += 3) {
+              const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+              area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 2;
+              outside ||= [a,b,c].some(p => p[1] < 0 || p[1] > height);
+            }
+            console.log(JSON.stringify({ok, area, outside}));
+            """));
+        Assert.True(answer["ok"]!.GetValue<bool>() == expectedOk, $"{answer}");
+        Assert.InRange(answer["area"]!.GetValue<double>(), expectedArea - 1e-4, expectedArea + 1e-4);
+        Assert.False(answer["outside"]!.GetValue<bool>());
+    }
+
+    [SkippableTheory]
+    [InlineData(true, false, false, 64)]
+    [InlineData(true, true, false, 64)]
+    [InlineData(false, false, false, 68)]
+    [InlineData(true, false, true, 62)]
+    public void Script_PreservesBothRegionsOfANotchedFace(bool through, bool stripFirst, bool interiorHoles, double expected)
+    {
+        var answer = RunFaceScript($$"""
+            const outer = [[0,0,0],[10,0,0],[10,10,0],[0,10,0]];
+            const rect = (l,b,r,t) => [[l,b,0],[l,t,0],[r,t,0],[r,b,0]];
+            const notch = rect(6,4,10,8), strip = rect(2,{{(through ? 0 : 1)}},4,{{(through ? 10 : 9)}});
+            const inner = {{(stripFirst ? "[strip, notch]" : "[notch, strip]")}};
+            if ({{(interiorHoles ? "true" : "false")}}) inner.unshift(rect(.5,2,1.5,3),rect(7,1,8,2));
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner, normal: [0,0,1]}, target);
+            let area = 0, crossesStrip = false;
+            for (let i = 0; i < target.indices.length; i += 3) {
+              const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+              area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 2;
+              if (Math.max(a[0], b[0], c[0]) > 2 && Math.min(a[0], b[0], c[0]) < 4) crossesStrip = true;
+            }
+            console.log(JSON.stringify({ok, area, crossesStrip}));
+            """);
+        Assert.True(answer["ok"]!.GetValue<bool>(), $"{answer}");
+        Assert.Equal(expected, answer["area"]!.GetValue<double>(), 9);
+        if (through) Assert.False(answer["crossesStrip"]!.GetValue<bool>());
+    }
+
+    [SkippableFact]
+    public void Script_RejectsAnEdgeCrossingAConcavityWithInteriorVertices()
+    {
+        var answer = RunFaceScript("""
+            const outer = [[0,0,0],[10,0,0],[10,10,0],[3,10,0],[3,4,0],[2,4,0],[2,10,0],[0,10,0]];
+            const hole = [[1,5,0],[1,6,0],[8,6,0],[8,5,0]];
+            const target = {positions: [], normals: [], indices: []};
+            console.log(JSON.stringify(appendFace({outer, inner: [hole], normal: [0,0,1]}, target)));
+            """);
+        Assert.False(answer.GetValue<bool>());
+    }
+
+    private static JsonNode RunFaceScript(string probe)
+    {
+        const string after = "  // ---- A type of the family (ElementMeshes.ComputeShape).";
+        string script = RvtFamilyTypeProgram.Script;
+        Assert.Contains(after, script);
+        string folder = Directory.CreateTempSubdirectory("rvtio-family-face-").FullName;
+        try
+        {
+            string path = Path.Combine(folder, "face.js");
+            File.WriteAllText(path, script.Replace(after, "  {\n" + probe + "\n  }\n" + after));
+            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, UseShellExecute = false };
+            start.ArgumentList.Add(path);
+            using var process = StartNode(start);
+            string answer = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            Assert.Equal(0, process.ExitCode);
+            return JsonNode.Parse(answer)!;
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    private static Process StartNode(ProcessStartInfo start)
+    {
+        const int fileNotFound = 2; // ERROR_FILE_NOT_FOUND on Windows, ENOENT on Unix
+        try { return Process.Start(start) ?? throw new InvalidOperationException("Node.js did not start a process."); }
+        catch (Win32Exception error) when (error.NativeErrorCode == fileNotFound && !NodeExists())
+        {
+            throw new SkipException("Node.js is not on the PATH.");
+        }
+
+        static bool NodeExists()
+        {
+            // On Unix, a present executable with a missing interpreter can also report ENOENT.
+            string name = OperatingSystem.IsWindows() ? "node.exe" : "node";
+            return File.Exists(name) || File.Exists(Path.Combine(AppContext.BaseDirectory, name))
+                || (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                    .Any(directory => File.Exists(Path.Combine(directory.Trim('"'), name)));
+        }
+    }
+
     private static List<Answer> Run(string data)
     {
         string folder = Directory.CreateTempSubdirectory("rvtio-family-program-").FullName;
@@ -2418,12 +2614,9 @@ public class FamilyTypeProgramTests
             File.WriteAllText(input, data);
             var start = new ProcessStartInfo("node") { RedirectStandardError = true, UseShellExecute = false };
             foreach (string argument in new[] { harness, script, input, output }) start.ArgumentList.Add(argument);
-            Process? process = null;
-            try { process = Process.Start(start); }
-            catch (Win32Exception) { }
-            using (process ?? throw new SkipException("Node.js is not on the PATH."))
+            using (var process = StartNode(start))
             {
-                string error = process!.StandardError.ReadToEnd();
+                string error = process.StandardError.ReadToEnd();
                 process.WaitForExit();
                 Assert.True(process.ExitCode == 0, error);
             }

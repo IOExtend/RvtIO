@@ -62,6 +62,9 @@ API between minor releases.
 - A family type is refused, instead of computed with a shape its relations may not settle, when it moves a group whose oldest
   element is a line of the sketch of a form no type draws, and when the profile of a revolution has two or more slanted sides
   and its sketch holds a right angle between two lines.
+- A hole of a face that runs along the outline stays open. Before, the mesher asked whether most of the points of a hole lie
+  inside the outline, which is chance for points on it, so such a hole could be filled in GLB and Scene output, and a family
+  type with such a face could be refused.
 
 ## [0.10.0] - 2026-12-19
 
