@@ -116,6 +116,18 @@ the stream prefix. `NativePartitionTailBoundary_MatchesTheExpectedLayout` measur
 terminal marker. Both tests compare the native and re-encoded parity layouts. Changing one parity bit must report
 a bad tail while gzip decoding or partition framing still succeeds.
 
+## Door and window overall sizes
+
+`IfcDoorWindowOverallSizeSampleTests` exercises the current IFC2X3 profile with local samples:
+
+- `RVTIO_DOOR_WINDOW_ARCH25_RVT`: the Revit 2025 architecture model.
+- `RVTIO_DOOR_WINDOW_ARCH25_IFC`: its matching reference IFC2X3 in the same native length units.
+- `RVTIO_DOOR_WINDOW_DACH24_RVT`: the metric Revit 2024 DACH model.
+
+The architecture test compares both overall dimensions with the reference for occurrences whose authored wall cut
+is decoded but has no IFC fill relation. The DACH test checks that a recorded but undecoded cut does not replace
+the parameter-first fallback; it is not a claim of reference parity for undecoded cuts.
+
 ## Format corpus regression check
 
 Set `RVTIO_FORMAT_CORPUS` to a local JSON manifest and run the format corpus test.
