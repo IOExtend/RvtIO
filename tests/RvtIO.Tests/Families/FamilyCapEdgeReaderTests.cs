@@ -74,6 +74,9 @@ public class FamilyCapEdgeReaderTests
                 Assert.Contains(records.Referrers, r => r.Field == "EdgeRefCurveData.GeomRef.m_elemId"
                     && r.RecordId == Local(MemberId) && r.TargetId == Local(pathLineSource));
             }
+            // The sweep names its path, which the path of an undrawn sweep is known by.
+            Assert.Contains(records.Referrers, r => r.Field == "SweepElem.m_path3dId"
+                && r.RecordId == Local(SweepId) && r.TargetId == Local(PathId));
         }
         finally
         {

@@ -617,14 +617,15 @@ internal static class FamilyModelBuilder
 
         // The sketches of the forms no type draws, whose records are not read (FamilyRelationReader.FormsToRead) or are left out
         // (FamilyEmptyContent.Prune), and the lines of those sketches picked for a 3D path: a sketch names the form it is of, a
-        // sketch that does, or the form itself names the sketch it draws in.
+        // sketch that does, or the form itself names the sketch it draws in or the 3D path it runs along.
         private (HashSet<int> Sketches, HashSet<int> Lines) UndrawnFormSketches()
         {
             var sketches = new HashSet<int>();
             var lines = new HashSet<int>();
             if (records.UndrawnForms is not { Count: > 0 } forms) return (sketches, lines);
             foreach (var link in records.Referrers)
-                if (forms.Contains(link.RecordId) && (link.Field is "ProfileData.m_profileSketchId" or "SweepElem.m_pathSketchId"
+                if (forms.Contains(link.RecordId) && (link.Field is "ProfileData.m_profileSketchId"
+                        or "SweepElem.m_pathSketchId" or "SweepElem.m_path3dId" or "SweptBlendElem.m_path3dId"
                         or "RevolutionElem.m_sketchId" or "BlendElem.m_sketchIds"
                     || link.Field.EndsWith("ExtrusionHelper.m_sketchId", StringComparison.Ordinal)))
                     sketches.Add(link.TargetId);

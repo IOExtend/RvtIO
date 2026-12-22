@@ -1314,9 +1314,17 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
     }
 
+    // The path 61 names its sweep, or the sweep or swept blend names its path: either makes it the path of the form.
+    private static FamilyReferrer PathOfForm(string field) => field == "SketchBase.m_userId"
+        ? new(61, "Path3d", field, 80)
+        : new(80, field[..field.IndexOf('.')], field, 61);
+
     // The path of the sweep was picked from the line: its member 62 names the line, and no sketch names the sweep.
-    [Fact]
-    public void ALinePickedForThePathOfASweepNoTypeDrawsDoesNotHoldItsGroup()
+    [Theory]
+    [InlineData("SketchBase.m_userId")]
+    [InlineData("SweepElem.m_path3dId")]
+    [InlineData("SweptBlendElem.m_path3dId")]
+    public void ALinePickedForThePathOfASweepNoTypeDrawsDoesNotHoldItsGroup(string link)
     {
         var records = SyntheticFamily.HeldByModelLine();
         records = records with
@@ -1325,7 +1333,7 @@ public class FamilyModelBuilderTests
             Referrers =
             [
                 .. records.Referrers,
-                new(61, "Path3d", "SketchBase.m_userId", 80),
+                PathOfForm(link),
                 new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
                 new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -5),
             ],
@@ -1362,8 +1370,11 @@ public class FamilyModelBuilderTests
 
     // The path of the sweep was picked from another line of the sketch: the model line is still a line of a sketch of its own
     // and holds its group.
-    [Fact]
-    public void ASiblingOfALinePickedForThePathOfASweepNoTypeDrawsHoldsItsGroup()
+    [Theory]
+    [InlineData("SketchBase.m_userId")]
+    [InlineData("SweepElem.m_path3dId")]
+    [InlineData("SweptBlendElem.m_path3dId")]
+    public void ASiblingOfALinePickedForThePathOfASweepNoTypeDrawsHoldsItsGroup(string link)
     {
         var records = SyntheticFamily.HeldByModelLine();
         records = records with
@@ -1373,7 +1384,7 @@ public class FamilyModelBuilderTests
             Referrers =
             [
                 .. records.Referrers,
-                new(61, "Path3d", "SketchBase.m_userId", 80),
+                PathOfForm(link),
                 new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
                 new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -6),
             ],
