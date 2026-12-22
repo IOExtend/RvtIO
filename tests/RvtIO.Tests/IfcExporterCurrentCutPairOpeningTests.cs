@@ -115,6 +115,55 @@ public class IfcExporterCurrentCutPairOpeningTests
         Assert.False(IfcExporter.CutterBoxIntersectsHostCurrent(host, new Element { Id = 4, BoundingBox = [0, 0, 0, double.NaN, 1, 1] }));
     }
 
+    [Theory]
+    [InlineData(false, 9.0, true)]    // the outline of the host reaches through the cutter: the cut end of the host
+    [InlineData(true, 9.0, true)]     // so it does past the middle of a joined cutter
+    [InlineData(true, 9.4, false)]    // the axis of a joined host is drawn to the middle of the cutter: no cut
+    [InlineData(false, 9.4, true)]
+    public void WallThatCutsOffTheEndOfTheHost_IsFoundByTheHostsOwnOutline(bool joined, double cutterCentre, bool cuts)
+    {
+        // The body of the host ends at the side of the cutter, 0.6 ft before the middle; the outline of its record ends at 9.4.
+        var host = WithBody(1, [0, 0, 0], [cutterCentre - 0.6, 0, 0], 0.5, 0, 3);
+        host.CategoryId = -2000011;
+        host.Geometry!.BoundingBox = [0, -0.5, 0, cutterCentre - 0.6, 0.5, 3];
+        host.BoundingBox = [0, -0.5, 0, 9.4, 0.5, 3];
+        host.BoundingBoxIsHeaderOutline = true;
+        host.SerializedWallEndJoins = joined ? [new(1, 2, 0, 0)] : [];
+        var cutter = WithBody(2, [cutterCentre, -4, 0], [cutterCentre, 4, 0], 0.6, 0, 3);
+        cutter.CategoryId = -2000011;
+        cutter.Parameters.Add(new Parameter { Id = -1001000, StorageType = StorageType.Double, Value = 1.2 });
+
+        Assert.Equal(cuts, IfcExporter.CutterBoxIntersectsHostCurrent(host, cutter));
+        cutter.CategoryId = -2000032;   // only a wall cuts off the end of a wall
+        Assert.False(IfcExporter.CutterBoxIntersectsHostCurrent(host, cutter));
+    }
+
+    [Fact]
+    public void CurtainWallWithoutABody_OpensTheHostAlongItsOwnAxisLine()
+    {
+        var host = WithBody(1, [0, 0, 0], [10, 0, 0], 0.5, 0, 9);
+        host.CategoryId = -2000011;
+        host.Parameters.Add(new Parameter { Id = -1001000, StorageType = StorageType.Double, Value = 1.0 });
+        Element Cutter(double y) => new()
+        {
+            Id = 2, CategoryId = -2000011, OwnWallCrossSection = 1, OwnWallAxisLine = [[2, y, 1], [6, y, 1]],
+            Parameters =
+            [
+                new Parameter { Id = -1001108, StorageType = StorageType.Double, Value = 0.5 },
+                new Parameter { Id = -1001105, StorageType = StorageType.Double, Value = 7.0 },
+            ],
+        };
+
+        Assert.True(IfcExporter.TryBuildCutPairOpening(host, Cutter(0.1), out var opening));
+        Assert.Equal((4.0, 0.0, 4.0, 1.0, 1.5, 7.0),
+            (opening.CentreXFt, opening.CentreYFt, opening.WidthFt, opening.DepthFt, opening.BaseZFt, opening.HeightFt));
+
+        Assert.False(IfcExporter.TryBuildCutPairOpening(host, Cutter(1.5), out _));   // beside the host
+        var withoutHeight = Cutter(0);
+        withoutHeight.Parameters.RemoveAt(1);
+        Assert.False(IfcExporter.TryBuildCutPairOpening(host, withoutHeight, out _));
+    }
+
     [Fact]
     public void CutterBeyondTheHostsSides_KeepsItsWholeBody()
     {

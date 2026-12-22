@@ -12,12 +12,11 @@ namespace RvtIO.Parsing;
 /// Global/DocumentIncrementTable (<see cref="DocumentIncrementTable.Route"/>), the increment ordinal is the number of the partition
 /// stream, and that partition's copy is current. The table is followed where the copy it names is the latest holder's copy or has
 /// its bytes (measured: 1,559 of the 1,570 ids whose copies differ, and 10 more).
-/// A partition stream holds as many elements, of every block, as its increment row counts, so a later save that takes elements
-/// from an increment also takes them out of its stream. Where neither the increment of the element's episode nor the one the table
-/// names for it holds the element, every copy in an earlier partition is older than the element's last modification, and the latest
-/// holder's copy is current when the table's version histories lead to it from the episode's increment
-/// (<see cref="DocumentIncrementTable.Takers"/>) and the holder's own row is consistent and still holds elements. A table with a
-/// permutation of the episodes is not followed this way.
+/// Where neither the increment of the element's last modification nor the one the table names for it holds the element, a later save
+/// moved it. The number of a partition stream is the save that wrote it, so a copy in a later partition than the increment of the last
+/// modification was written after that modification and holds its result: the latest holder's copy is current when its partition is later
+/// and the holder's own row is consistent and still holds elements. The table need not record the move: its version histories lead to the
+/// latest holder for only part of these elements. A table with a permutation of the episodes is not followed this way.
 /// Any other case keeps every copy. Copies that are byte-identical in all three channels are interchangeable: the one in the stream
 /// the reader decompresses first stays.
 /// Records of the keyed content blocks (loaded family documents) are never project elements and are not touched.
@@ -164,10 +163,6 @@ internal static class RecordRouting
         var byId = new Dictionary<ulong, ElemTableLayout.Row>(rows.Count);
         foreach (var row in rows) byId[(ulong)row.Id] = row;
         var current = new Dictionary<ulong, int>();
-        DocumentIncrementTable.TakerGraph? edges = null;
-        var ancestors = new Dictionary<int, HashSet<int>>();   // the increments whose validated drops lead to a destination holder
-        long budget = 0, spent = 0, retained = 0;
-        bool exhausted = false;
         foreach (var (owner, partitions) in census.Holders)
         {
             if (partitions.Count < 2 || !byId.TryGetValue(owner, out var row)) continue;
@@ -182,10 +177,10 @@ internal static class RecordRouting
             // 1,559 of 1,570 ids, and the same bytes in 10 more).
             else if (routed is int r && partitions.Contains(r) && digests[partitions.IndexOf(r)].AsSpan().SequenceEqual(digests[partitions.IndexOf(partitions.Max())]))
                 keep = partitions.Max();
-            // The increment it names no longer holds the element: a later save took it, to the latest holder when the histories lead
-            // there. A permutation of the episodes is not interpreted.
+            // The increment it names no longer holds the element: a later save moved it, and the latest holder's copy was written after
+            // the last modification. A permutation of the episodes is not interpreted.
             else if (routed is int gone && !partitions.Contains(gone) && table.Permutation.Count == 0
-                && TakenToLatest(row.LastModificationDate!.Value, partitions))
+                && WrittenAfter(row.LastModificationDate!.Value, partitions))
                 keep = partitions.Max();
             // Where the table names another copy or none, nothing proves it and every copy stays.
             else continue;
@@ -193,44 +188,13 @@ internal static class RecordRouting
         }
         return current;
 
-        DocumentIncrementTable.TakerGraph Graph()
+        // The increment of the episode no longer holds the element, and a later one that still counts elements does.
+        bool WrittenAfter(int episode, List<int> holders)
         {
-            if (edges != null) return edges;
-            edges = DocumentIncrementTable.Edges(table);
-            // bound the shared walk and what it retains by the size of the table, so a long chain cannot grow quadratically
-            budget = 4L * (edges.IncrementCount + edges.EdgeCount) + 1024;
-            return edges;
-        }
-
-        // The increment of the episode no longer holds the element, and its version histories lead to the latest holder.
-        bool TakenToLatest(int episode, List<int> holders)
-        {
-            if (exhausted) return false;
-            int written = DocumentIncrementTable.IncrementOf(table, episode);
+            int written = DocumentIncrementTable.IncrementOf(table, episode), latest = holders.Max();
             // an increment that still holds it contradicts the redirect the table named
-            if (holders.Contains(written)) return false;
-            int latest = holders.Max();
-            var graph = Graph();
-            // the destination row must agree with the partition that physically holds the element: it is consistent and keeps elements
-            if (!graph.KeepsElements(latest)) return false;
-            if (ancestors.TryGetValue(latest, out var reached)) return reached.Contains(written);
-            // one reverse walk per destination answers every element that shares that latest holder
-            var set = new HashSet<int>();
-            var pending = new Stack<int>();
-            pending.Push(latest);
-            while (pending.Count > 0)
-            {
-                int node = pending.Pop();
-                foreach (int source in graph.PredecessorsOf(node))
-                {
-                    if (++spent > budget) { exhausted = true; return false; }
-                    if (set.Add(source)) pending.Push(source);
-                }
-            }
-            if (retained + set.Count > budget) { exhausted = true; return false; }
-            retained += set.Count;
-            ancestors[latest] = set;
-            return set.Contains(written);
+            return written >= 0 && !holders.Contains(written) && latest > written
+                && DocumentIncrementTable.KeepsElements(table, latest);
         }
     }
 

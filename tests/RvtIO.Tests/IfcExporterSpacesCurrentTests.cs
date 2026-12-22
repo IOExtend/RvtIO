@@ -60,9 +60,10 @@ public class IfcExporterSpacesCurrentTests
 
         string ifc = Export(info);
 
-        Assert.Equal("'Vestibule:2147483648'", Args(ifc, Ids(ifc, "IFCSPACE").Single(), "IFCSPACE")[2]);
+        Assert.Equal("'Vestibule :2147483648'", Args(ifc, Ids(ifc, "IFCSPACE").Single(), "IFCSPACE")[2]);
         Assert.Single(Ids(ifc, "IFCSPACETYPE"));
-        Assert.Equal("'Vestibule:100'", Args(ifc, Ids(ifc, "IFCSPACETYPE").Single(), "IFCSPACETYPE")[2]);
+        Assert.Equal("'Vestibule :100'", Args(ifc, Ids(ifc, "IFCSPACETYPE").Single(), "IFCSPACETYPE")[2]);
+        Assert.Contains("'Reference',$,IFCIDENTIFIER('Vestibule ')", ifc.Replace("'Reference','',", "'Reference',$,"));
         Assert.Empty(Ids(Export(info, new IfcExporter { Profile = IfcProfile.Legacy }), "IFCSPACE"));
     }
 

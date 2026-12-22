@@ -28,8 +28,10 @@ public class FamilySymbolReferenceSourceTests
     [InlineData(-2000150, true, false, true)]
     [InlineData(-2000150, false, false, false)]
     [InlineData(-2000150, true, true, false)]
+    [InlineData(-2001140, true, false, true)]
+    [InlineData(-2001140, true, true, false)]
     [InlineData(-2002000, true, false, false)]
-    public void CurrentFramedAnnotationUsesItsOwnUnambiguousSymbol(
+    public void CurrentFramedInstanceUsesItsOwnUnambiguousSymbol(
         int category, bool hasSymbol, bool duplicate, bool recovered)
     {
         var header = new byte[22];

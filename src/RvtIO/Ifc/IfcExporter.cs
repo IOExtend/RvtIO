@@ -7763,8 +7763,7 @@ public partial class IfcExporter
         double wallAxisY = wallDy / wallAxisLength;
 
         var owners = sketchOwners
-            .Where(owner => owner.Id != wall.Id
-                && owner.References?.Count(id => id == wall.Id) == 1
+            .Where(owner => owner.References?.Count(id => id == wall.Id) == 1
                 && sketchLinesByOwner.ContainsKey(owner.Id))
             .ToList();
         if (owners.Count == 0)
@@ -68774,11 +68773,12 @@ public partial class IfcExporter
             string? longName = elem.Name ?? (_geometryUndecoded ? RoomStringParam(elem, RoomNameParam) : null);
             if (number == null || string.IsNullOrEmpty(longName))
                 continue;
-            // Revit exports a placed room whose number was explicitly cleared using its name and element ID.
+            // Revit exports a placed room whose number was explicitly cleared using its element name and ID: that name is "<name> <number>",
+            // so the space before the missing number stays.
             bool emptyNumber = number.Length == 0;
             if (emptyNumber && (!CurrentProfile || elem.CategoryId != RoomCategoryId || elem.SerializedRoomIsLocationless != false))
                 continue;
-            string spaceName = emptyNumber ? $"{longName}:{elem.ElementId.ToString(CultureInfo.InvariantCulture)}" : number;
+            string spaceName = emptyNumber ? $"{longName} :{elem.ElementId.ToString(CultureInfo.InvariantCulture)}" : number;
 
             int storeyPlacementId = storeyPlacements[storeyId];
             int originPointId = w.Add("IFCCARTESIANPOINT", StepWriter.List(D(0), D(0), D(0)));
@@ -68865,7 +68865,7 @@ public partial class IfcExporter
                 schemeSpaces.Add(spaceEntityId);
             }
 
-            string referenceText = emptyNumber ? longName : $"{longName} {number}";
+            string referenceText = $"{longName} {number}";
             int referenceValueId = GetOrAddPropertySingleValue(
                 w, propertySingleValueIds, "Reference", $"IFCIDENTIFIER({S(referenceText)})");
             var commonValueIds = new List<int> { referenceValueId };

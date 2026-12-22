@@ -108,6 +108,12 @@ internal sealed class BuildingStoreyResolver
             }
         }
 
+        // A family instance without a level of its own that is placed on the work plane of a level belongs to that level.
+        if (_currentProfile && elem.NativeMasterSymbolId is > 0 && elem.SerializedHostId is int planeId && planeId > 0
+            && _elemById.TryGetValue(planeId, out var plane) && plane.SketchPlaneDatumId is int datumId
+            && _storeyIds.TryGetValue(datumId, out int planeStoreyId))
+            return planeStoreyId;
+
         // No stored level: the highest storey at or below the bottom of the element.
         if (_currentProfile)
             return ResolveByBottom(

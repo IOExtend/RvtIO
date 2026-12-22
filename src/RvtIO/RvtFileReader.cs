@@ -4191,7 +4191,8 @@ public partial class RvtFileReader
             }
         if (unanchoredTypeRoots != null)
             foreach (var (frame, record, classId, owner) in roots)
-                if (classId == 1794 && state.CurrentFramedCategories.GetValueOrDefault(owner) == -2000150
+                // Every family instance but a detail item, whose symbol is left to the other passes.
+                if (classId == 1794 && state.CurrentFramedCategories.GetValueOrDefault(owner) != -2002000
                     && (state.IncrementRoutedPartitions?.TryGetValue(owner, out int currentPartition) != true
                         || frame.Partition == currentPartition))
                     unanchoredTypeRoots.Add((frame, record, classId, owner));
