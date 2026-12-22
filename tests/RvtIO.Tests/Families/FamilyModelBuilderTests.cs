@@ -1360,6 +1360,55 @@ public class FamilyModelBuilderTests
         Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
     }
 
+    // The path of the sweep was picked from another line of the sketch: the model line is still a line of a sketch of its own
+    // and holds its group.
+    [Fact]
+    public void ASiblingOfALinePickedForThePathOfASweepNoTypeDrawsHoldsItsGroup()
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Lines = [.. records.Lines, new(-6, 60, true, [0, 1, 0], [1.5, 1, 0])],
+            Referrers =
+            [
+                .. records.Referrers,
+                new(61, "Path3d", "SketchBase.m_userId", 80),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -6),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var (corners, _, _) = Shape(records, 4);
+
+        Assert.Equal([(-2.5, -0.5), (1.5, -0.5), (1.5, 0.5), (-2.5, 0.5)], corners);
+    }
+
+    // Picking the line that holds the group still takes it out of the lines of its own sketch.
+    [Fact]
+    public void APickedLineWithAnUnpickedSiblingInItsSketchDoesNotHoldItsGroup()
+    {
+        var records = SyntheticFamily.HeldByModelLine();
+        records = records with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Lines = [.. records.Lines, new(-6, 60, true, [0, 1, 0], [1.5, 1, 0])],
+            Referrers =
+            [
+                .. records.Referrers,
+                new(61, "Path3d", "SketchBase.m_userId", 80),
+                new(62, "CurveElem", "Path3dMembership.GroupMembership.m_groupId", 61),
+                new(62, "CurveElem", "EdgeRefCurveData.GeomRef.m_elemId", -5),
+            ],
+        };
+
+        Assert.Null(Solve(records).Refusal);
+        var refusal = Solve(records, 4).Refusal;
+
+        Assert.Equal(("unverified-anchor", "-5"), (refusal?.Code, refusal?.Detail));
+    }
+
     [Fact]
     public void APinnedPlaneAnchorsAGroupWithOlderElements()
     {

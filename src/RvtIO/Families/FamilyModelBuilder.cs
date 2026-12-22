@@ -616,12 +616,13 @@ internal static class FamilyModelBuilder
             .Concat(_sweeps.Values.SelectMany(s => new[] { s.PathSketchId, s.ProfileSketchId })).Where(id => id > 0).ToHashSet();
 
         // The sketches of the forms no type draws, whose records are not read (FamilyRelationReader.FormsToRead) or are left out
-        // (FamilyEmptyContent.Prune): a sketch names the form it is of, a sketch that does, or the form itself names the sketch
-        // it draws in.
-        private HashSet<int> UndrawnFormSketches()
+        // (FamilyEmptyContent.Prune), and the lines of those sketches picked for a 3D path: a sketch names the form it is of, a
+        // sketch that does, or the form itself names the sketch it draws in.
+        private (HashSet<int> Sketches, HashSet<int> Lines) UndrawnFormSketches()
         {
             var sketches = new HashSet<int>();
-            if (records.UndrawnForms is not { Count: > 0 } forms) return sketches;
+            var lines = new HashSet<int>();
+            if (records.UndrawnForms is not { Count: > 0 } forms) return (sketches, lines);
             foreach (var link in records.Referrers)
                 if (forms.Contains(link.RecordId) && (link.Field is "ProfileData.m_profileSketchId" or "SweepElem.m_pathSketchId"
                         or "RevolutionElem.m_sketchId" or "BlendElem.m_sketchIds"
@@ -634,13 +635,14 @@ internal static class FamilyModelBuilder
                 foreach (var user in users)
                     if (forms.Contains(user.TargetId) || sketches.Contains(user.TargetId)) changed |= sketches.Add(user.RecordId);
             }
-            // A 3D path holds no lines: each of its members names the line it was picked from, whose sketch names no form.
+            // A 3D path holds no lines: each of its members names the line it was picked from, whose sketch names no form. Only
+            // that line belongs to the path; its siblings in the sketch stay lines of a sketch of their own.
             var members = records.Referrers.Where(r => r.Field == "Path3dMembership.GroupMembership.m_groupId" && sketches.Contains(r.TargetId))
                 .Select(r => r.RecordId).ToHashSet();
             foreach (var pick in records.Referrers)
                 if (pick.Field == "EdgeRefCurveData.GeomRef.m_elemId" && members.Contains(pick.RecordId) && !members.Contains(pick.TargetId)
-                    && _lines.TryGetValue(pick.TargetId, out var picked)) sketches.Add(picked.SketchId);
-            return sketches;
+                    && _lines.ContainsKey(pick.TargetId)) lines.Add(pick.TargetId);
+            return (sketches, lines);
         }
 
         // Whether the curve after starts where the curve before stops, as a join of their sketch says.
@@ -3621,10 +3623,11 @@ internal static class FamilyModelBuilder
             // and moved the rest of the group. Any other oldest element, a face splitter's line among them, is not established to
             // hold it. A sketch of a form no type draws holds a form all the same: none of its lines was compared.
             var profiles = FormSketches();
-            profiles.UnionWith(UndrawnFormSketches());
+            var undrawn = UndrawnFormSketches();
+            profiles.UnionWith(undrawn.Sketches);
             bool Verified(int oldest) => _planes.ContainsKey(oldest)
                 || _lines.TryGetValue(oldest, out var line) && line.IsStraight && line.SketchId > 0 && !profiles.Contains(line.SketchId)
-                    && !_splitters.ContainsValue(line.Id);
+                    && !undrawn.Lines.Contains(line.Id) && !_splitters.ContainsValue(line.Id);
             foreach (var (group, oldest) in held.Where(stay => !settled.Contains(Find(stay.Nodes[0]))))
             {
                 foreach (int node in group.Where(node => _nodes[node].Elements.Contains(oldest)))
