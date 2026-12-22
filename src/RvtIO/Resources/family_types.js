@@ -197,17 +197,21 @@
   // A line that holds an end of an arc is the last resort (FamilySolver): it is used only for the values that are not solved
   // without it.
   const solve = (model, values) => {
+    // The guides take no part in choosing: the solution is found without them, retries included, and they are looked at once, on
+    // the one chosen. A guide that is not met refuses the type; another solution is never looked for to meet it.
+    const chosen = (found, alongLines, centres) =>
+      found.refusal || !(model.guides ?? []).length ? found : solveOnce(model, values, alongLines, centres, true);
     const first = solveOnce(model, values, false, false);
-    if (!first.refusal || !(model.arcEnds ?? []).some((end) => end[5] === null)) return first;
+    if (!first.refusal || !(model.arcEnds ?? []).some((end) => end[5] === null)) return chosen(first, false, false);
     const solution = solveOnce(model, values, true, false);
     // The centre of a circle that the relations leave one coordinate of is looked for only in a model that is refused for
     // lacking it, so that nothing a type is computed with now changes.
-    if (solution.refusal?.code !== 'underdetermined') return solution;
+    if (solution.refusal?.code !== 'underdetermined') return chosen(solution, true, false);
     const through = solveOnce(model, values, true, true);
-    return through.refusal ? solution : through;
+    return through.refusal ? solution : chosen(through, true, true);
   };
 
-  const solveOnce = (model, values, alongLines, centres) => {
+  const solveOnce = (model, values, alongLines, centres, guides = false) => {
     const targets = [];
     // The tangent a slope takes in this type, where a label gives it; null where the coefficients stand.
     const tangents = [];
@@ -489,6 +493,27 @@
         return refusalOfIds('unverified-anchor', [element]);
       }
     }
+    if (!guides) return { positions };
+    // A guide may move only what the relations leave free and nothing else depends on: what they tie to an arc or to a group that
+    // stays stands where it was chosen (FamilySolver.UnmetGuide). The guides must then hold together for some place of the rest.
+    const chosen = new Set([...(model.guideHeld ?? []), ...arcEnds.flatMap((end) => [...end.slice(0, 5), ...(end[7] ? [end[7][0]] : [])])]);
+    for (let count = -1; count !== chosen.size;) {
+      count = chosen.size;
+      for (const row of pivots.values()) {
+        const keys = [...row.coefficients.keys()];
+        if (keys.some((key) => chosen.has(key))) keys.forEach((key) => chosen.add(key));
+      }
+    }
+    for (const [terms, constant, source] of model.guides) {
+      const row = { coefficients: new Map(), right: constant };
+      for (const [variable, coefficient] of terms) {
+        if (model.anchored[variable] || chosen.has(variable)) row.right -= coefficient * positions[variable];
+        else addTo(row, variable, fractionOf(coefficient));
+      }
+      reduce(row);
+      if (row.coefficients.size === 0 && !(Math.abs(row.right) <= TOLERANCE)) return refusalOfIds('inconsistent', [source]);
+      hold(row);
+    }
     return { positions };
   };
 
@@ -734,6 +759,30 @@
     }));
   };
 
+  // The points where the arcs of no whole quarters of the profile go furthest along an axis, between their ends, as sweepProfile
+  // gives its points.
+  const sweepExtremes = (sweep, positions) => {
+    if (sweep.arcs === null) return [];
+    const along = sweep.steps[sweep.on][0];
+    const across = 3 - sweep.normal - along;
+    const sideFirst = (along + 1) % 3 === across;
+    const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
+    const origin = positions[sweep.path[sweep.on][across]];
+    return sweep.loops.flatMap((loop, l) => loop.flatMap((corner, i) => {
+      const arc = sweep.arcs[l][i];
+      if (arc === null || arc[5] !== 0) return [];
+      const [cu, cv, radius] = arc.slice(0, 3).map((variable) => positions[variable]);
+      const angleOf = (at) => Math.atan2(positions[at[(along + 2) % 3]] - cv, positions[at[(along + 1) % 3]] - cu);
+      const whole = (angle) => angle - 2 * Math.PI * Math.floor(angle / (2 * Math.PI));
+      const start = angleOf(corner);
+      const turn = whole(arc[3] * (angleOf(loop[(i + 1) % loop.length]) - start));
+      return [[1, 0], [0, 1], [-1, 0], [0, -1]]
+        .filter((_, quarter) => whole(arc[3] * (Math.PI / 2 * quarter - start)) <= turn)
+        .map(([u, v]) => [cu + u * radius, cv + v * radius])
+        .map(([u, v]) => (sideFirst ? [way * (u - origin), v] : [way * (v - origin), u]));
+    }));
+  };
+
   // The point of the profile at a corner of the path: as far to the side of each segment that meets there as the profile has
   // it, so that at a mitre it is on both.
   const sweepPoint = (sweep, positions, corner, [a, b]) => {
@@ -905,7 +954,7 @@
     // along an axis: the facets it is cut into may stop short of that. An arc is [u, v, radius, way, start, quarters, facets].
     const quartered = sweep.arcs === null ? sweep
       : { ...sweep, arcs: sweep.arcs.map((loop) => loop.map((arc) => (arc === null ? null : [...arc.slice(0, 6), arc[5]]))) };
-    const points = sweepProfile(quartered, positions, 0).flatMap((outline) => outline.points);
+    const points = [...sweepProfile(quartered, positions, 0).flatMap((outline) => outline.points), ...sweepExtremes(sweep, positions)];
 
     // An arc of the path has a radius, and no point of the profile is further from its centre than that. One that turns through
     // an angle of a type turns some, and no more than half a turn: past that the torus meets itself.
@@ -1021,7 +1070,6 @@
       return ring;
     };
     const ringOf = (loop, along, way) => cornersOf(loops[loop], along, way);
-    const ofArcs = (loop) => extrusion.arcs !== null && extrusion.arcs[loop].every((arc) => arc !== null);
 
     const start = positions[extrusion.start];
     const end = positions[extrusion.end];
@@ -1029,10 +1077,9 @@
     for (let loop = 0; loop < loops.length; loop++) {
       if (depth[loop] % 2 !== 0) continue;
       const holes = loops.map((_, hole) => hole).filter((hole) => inside[loop][hole] && depth[hole] === depth[loop] + 1);
-      // The file stores the caps of a loop of arcs alone, a circle, facing inward unless the loop is among outwardCircles, and those of the other loops outward.
-      const circle = !allOut && ofArcs(loop) && holes.every(ofArcs) && !(extrusion.outwardCircles ?? []).includes(loop);
+      // The caps of every loop, a circle as any other, face out of the solid.
       for (const [kind, along, way] of [[START_CAP, start, -1], [END_CAP, end, 1]]) {
-        const inward = blend === null ? circle : !allOut && (kind === START_CAP ? blend.startInward : blend.endInward);
+        const inward = blend !== null && !allOut && (kind === START_CAP ? blend.startInward : blend.endInward);
         const facing = inward ? -way : way;
         const normal = [0, 0, 0];
         normal[extrusion.axis] = facing;
@@ -2039,15 +2086,219 @@
     return inside;
   };
 
-  // The triangles of the loops of one face: the first loop is the outline, the others its holes.
-  const triangulateFace = (points, loops) => {
-    const polygons = loops.map((loop) => loop.map((index) => points[index]));
-    // The outline holds the holes most of whose points lie in it.
-    const holes = polygons.map((_, h) => h).slice(1)
-      .filter((h) => polygons[h].filter((point) => insideEvenOdd(point, polygons[0])).length * 2 > polygons[h].length);
+  const CONTACT_ROUNDOFF = 4 * Number.EPSILON;
+  const faceSegmentContact = (a, b, p) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], length2 = dx * dx + dy * dy;
+    const t = length2 === 0 ? 0 : ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2;
+    const near = t <= .5 ? a : b;
+    const px = p[0] - near[0], py = p[1] - near[1];
+    if (length2 === 0 || t < 0 || t > 1) return hypot(px, py) <= -MESHER_TOLERANCE ? t : NaN;
+
+    // Bound roundoff in the perpendicular determinant, not by the size of the along-edge coordinates.
+    const errorX = Math.abs(p[0]) + (1 - t) * Math.abs(a[0]) + t * Math.abs(b[0]);
+    const errorY = Math.abs(p[1]) + (1 - t) * Math.abs(a[1]) + t * Math.abs(b[1]);
+    const tolerance = Math.max(-MESHER_TOLERANCE * Math.sqrt(length2),
+      CONTACT_ROUNDOFF * (Math.abs(dx) * errorY + Math.abs(dy) * errorX));
+    return Math.abs(dx * py - dy * px) <= tolerance ? t : NaN;
+  };
+
+  // -1: exterior, 0: interior, 1: touches the boundary.
+  const ringLocation = (points, ring, outline) => {
+    const tolerance = -MESHER_TOLERANCE;
+    if (ring.length === 0) return 0;
+    let left = points[ring[0]][0], right = left, bottom = points[ring[0]][1], top = bottom;
+    for (const i of ring) {
+      const [x,y] = points[i];
+      left = Math.min(left, x); right = Math.max(right, x);
+      bottom = Math.min(bottom, y); top = Math.max(top, y);
+    }
+    let scale = Math.max(Math.abs(left), Math.abs(right), Math.abs(bottom), Math.abs(top));
+    for (const [x,y] of outline) scale = Math.max(scale, Math.abs(x), Math.abs(y));
+    // Box padding only; contact is still decided in the perpendicular direction of each edge.
+    const pad = Math.max(tolerance, 4 * CONTACT_ROUNDOFF * scale);
+    const candidates = [];
+    for (let i = 0; i < outline.length; i++) {
+      const a = outline[i], b = outline[(i + 1) % outline.length];
+      const minX = Math.min(a[0], b[0]) - pad, maxX = Math.max(a[0], b[0]) + pad;
+      const minY = Math.min(a[1], b[1]) - pad, maxY = Math.max(a[1], b[1]) + pad;
+      if (minX <= right && maxX >= left && minY <= top && maxY >= bottom) candidates.push({i, minX, maxX, minY, maxY});
+    }
+    // When the whole ring box misses the boundary, one point classifies the connected ring.
+    if (candidates.length === 0) return insideEvenOdd(points[ring[0]], outline) ? 0 : -1;
+
+    const onBoundary = (p) => candidates.some(({i, minX, maxX, minY, maxY}) =>
+      p[0] >= minX && p[0] <= maxX && p[1] >= minY && p[1] <= maxY &&
+      !Number.isNaN(faceSegmentContact(outline[i], outline[(i + 1) % outline.length], p)));
+    let location = 0;
+    for (const i of ring) {
+      if (onBoundary(points[i])) location = 1;
+      else if (!insideEvenOdd(points[i], outline)) return -1;
+    }
+
+    // Test each interval between contacts: an edge can leave and reenter a concave outline.
+    for (let i = 0; i < ring.length; i++) {
+      const a = points[ring[i]];
+      const b = points[ring[(i + 1) % ring.length]];
+      const dx = b[0] - a[0], dy = b[1] - a[1], length = hypot(dx, dy);
+      if (length <= tolerance) continue;
+      const left = Math.min(a[0], b[0]), right = Math.max(a[0], b[0]);
+      const bottom = Math.min(a[1], b[1]), top = Math.max(a[1], b[1]);
+      const cuts = [];
+      const addCut = (x, y) => {
+        const t = ((x - a[0]) * dx + (y - a[1]) * dy) / (length * length);
+        if (t > 0 && t < 1) cuts.push(t);
+      };
+      let overlaps = false;
+      for (const {i: j, minX, maxX, minY, maxY} of candidates) {
+        if (minX > right || maxX < left || minY > top || maxY < bottom) continue;
+        overlaps = true;
+        const p = outline[j];
+        const q = outline[(j + 1) % outline.length];
+        const sideP = dx * (p[1] - a[1]) - dy * (p[0] - a[0]);
+        const sideQ = dx * (q[1] - a[1]) - dy * (q[0] - a[0]);
+        const cut = faceSegmentContact(a, b, p);
+        if (cut > 0 && cut < 1) cuts.push(cut);
+        if ((sideP < 0 && sideQ > 0) || (sideP > 0 && sideQ < 0)) {
+          const t = sideP / (sideP - sideQ);
+          addCut(p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]));
+        }
+      }
+      if (!overlaps) continue;
+      const insideBetween = (from, to) => {
+        const t = (from + to) / 2;
+        const p = [a[0] + t * dx, a[1] + t * dy];
+        return insideEvenOdd(p, outline) || onBoundary(p);
+      };
+      let previous = 0;
+      if (cuts.length > 0) location = 1;
+      for (const cut of cuts.sort((p, q) => p - q)) {
+        if (!insideBetween(previous, cut)) return -1;
+        previous = cut;
+      }
+      if (!insideBetween(previous, 1)) return -1;
+    }
+    return location;
+  };
+
+  // Align the subdivisions of a shared boundary and cancel its opposite edges.
+  const spliceNotch = (points, outline, hole) => {
+    const tolerance = -MESHER_TOLERANCE;
+    const near = (a, b) => a === b || hypot(points[a][0] - points[b][0], points[a][1] - points[b][1]) <= tolerance;
+    const alignedHole = hole.map((i) => outline.find((corner) => near(i, corner)) ?? i);
+    const split = (ring, other) => {
+      const result = [];
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length];
+        if (near(a, b)) continue;
+        result.push(a);
+        const cuts = [];
+        for (const corner of other) {
+          const t = faceSegmentContact(points[a], points[b], points[corner]);
+          if (t > 0 && t < 1 && !near(a, corner) && !near(b, corner)) cuts.push([t, corner]);
+        }
+        for (const [, corner] of cuts.sort((p, q) => p[0] - q[0] || p[1] - q[1])) {
+          if (!near(result[result.length - 1], corner)) result.push(corner);
+        }
+      }
+      return result;
+    };
+
+    const outerSplit = split(outline, alignedHole);
+    const holeSplit = split(alignedHole, outline);
+    if (outerSplit.length < 3 || holeSplit.length < 3) return null;
+    const areaOf = (ring) => signedArea(ring.map((i) => points[i]));
+    if ((areaOf(outerSplit) > 0) === (areaOf(holeSplit) > 0)) holeSplit.reverse();
+
+    const outerEdges = new Map();
+    for (let i = 0; i < outerSplit.length; i++) {
+      const key = `${outerSplit[i]} ${outerSplit[(i + 1) % outerSplit.length]}`;
+      if (outerEdges.has(key)) return null;
+      outerEdges.set(key, i);
+    }
+    const total = outerSplit.length + holeSplit.length;
+    let remaining = total;
+    const opposite = new Int32Array(total).fill(-1);
+    for (let i = 0; i < holeSplit.length; i++) {
+      const key = `${holeSplit[(i + 1) % holeSplit.length]} ${holeSplit[i]}`;
+      const edge = outerEdges.get(key);
+      if (edge === undefined) continue;
+      outerEdges.delete(key);
+      const innerEdge = outerSplit.length + i;
+      opposite[edge] = innerEdge;
+      opposite[innerEdge] = edge;
+      remaining -= 2;
+    }
+    if (remaining === total || remaining < 3) return null;
+
+    const outlines = [];
+    const visited = new Uint8Array(total);
+    const next = (i) => i === outerSplit.length - 1 ? 0 : i === total - 1 ? outerSplit.length : i + 1;
+    for (let start = 0; start < total; start++) {
+      if (opposite[start] >= 0 || visited[start]) continue;
+      const cycle = [];
+      let current = start;
+      do {
+        visited[current] = 1;
+        cycle.push(current < outerSplit.length ? outerSplit[current] : holeSplit[current - outerSplit.length]);
+        current = next(current);
+        // On a cancelled edge, continue from its opposite edge on the other ring.
+        while (opposite[current] >= 0) current = next(opposite[current]);
+      } while (current !== start);
+      if (cycle.length < 3) return null;
+      outlines.push(cycle);
+    }
+    return outlines;
+  };
+
+  // Reject holes that reach outside the outline, but allow boundary contact.
+  const triangulateFace = (points, loops, rejected = new Set()) => {
     const triangles = [];
-    for (const piece of convexPieces(points, [loops[0], ...holes.map((h) => loops[h])])) {
-      for (let j = 1; j < piece.length - 1; j++) triangles.push(piece[0], piece[j], piece[j + 1]);
+    const addRegion = (region) => {
+      for (const piece of convexPieces(points, region)) {
+        for (let j = 1; j < piece.length - 1; j++) triangles.push(piece[0], piece[j], piece[j + 1]);
+      }
+    };
+    if (loops.length <= 1) addRegion(loops);
+    else {
+      const outline = loops[0].map((index) => points[index]);
+      const accepted = [loops[0]], outlines = [loops[0]], unspliced = [];
+      const trySplice = (hole) => {
+        for (let i = 0; i < outlines.length; i++) {
+          const ring = outlines[i];
+          if (ring !== loops[0] && ringLocation(points, hole, ring.map((index) => points[index])) !== 1) continue;
+          const cycles = spliceNotch(points, ring, hole);
+          if (cycles === null) continue;
+          outlines[i] = cycles[0];
+          for (let j = 1; j < cycles.length; j++) outlines.splice(i + j, 0, cycles[j]);
+          return true;
+        }
+        return false;
+      };
+      for (let i = 1; i < loops.length; i++) {
+        const hole = loops[i], location = ringLocation(points, hole, outline);
+        if (location < 0) {
+          rejected.add(i);
+          continue;
+        }
+        accepted.push(hole);
+        if (location === 1 && trySplice(hole)) continue;
+        unspliced.push(hole);
+      }
+      if (outlines.length === 1) addRegion([outlines[0], ...unspliced]);
+      else {
+        // Assign remaining holes only after all of the boundary cuts have been applied.
+        const polygons = outlines.map((ring) => ring.map((index) => points[index]));
+        const regions = outlines.map((ring) => [ring]);
+        for (const hole of unspliced) {
+          const owner = polygons.findIndex((polygon) => ringLocation(points, hole, polygon) >= 0);
+          if (owner < 0) {
+            addRegion(accepted);
+            return triangles;
+          }
+          regions[owner].push(hole);
+        }
+        for (const region of regions) addRegion(region);
+      }
     }
     return triangles;
   };
@@ -2819,25 +3070,34 @@
       if (ringIndex === 0) outerArea = area;
     }
 
-    const triangles = triangulateFace(points, loops);
+    const rejected = new Set();
+    const triangles = triangulateFace(points, loops, rejected);
     let covered = 0;
     if (triangles.length > 0) {
       const first = target.positions.length / 3;
-      for (const ring of rings) {
+      const remap = rejected.size === 0 ? null : [];
+      for (let i = 0; i < rings.length; i++) {
+        if (rejected.has(i)) continue;
+        if (remap !== null) {
+          const next = target.positions.length / 3 - first;
+          loops[i].forEach((index, j) => remap[index] = next + j);
+        }
+        const ring = rings[i];
         for (const point of ring) {
           target.positions.push(point[0], point[1], point[2]);
           target.normals.push(nx, ny, nz);
         }
       }
       for (let i = 0; i < triangles.length; i += 3) {
-        const a = triangles[i];
-        const b = triangles[i + 1];
-        const c = triangles[i + 2];
+        let a = triangles[i];
+        let b = triangles[i + 1];
+        let c = triangles[i + 2];
         const pa = points[a];
         const pb = points[b];
         const pc = points[c];
         const area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
         covered += Math.abs(area) / 2;
+        if (remap !== null) [a, b, c] = [remap[a], remap[b], remap[c]];
         // Counter-clockwise in (u, v) is counter-clockwise around n.
         if (area < 0) target.indices.push(first + a, first + c, first + b);
         else target.indices.push(first + a, first + b, first + c);
@@ -2845,7 +3105,7 @@
     }
     // Without holes, more area than the outline is a fold of a polygon that is not quite planar, which still covers the face.
     const tolerance = 1e-6 * outerArea + 1e-12;
-    return covered >= expected - tolerance && (rings.length === 1 || covered <= expected + tolerance);
+    return rejected.size === 0 && covered >= expected - tolerance && (rings.length === 1 || covered <= expected + tolerance);
   };
 
   // One mesh for each material in the order the materials first appear, in the units of the page; null when a face fails.

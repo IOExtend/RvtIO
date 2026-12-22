@@ -15,6 +15,7 @@ A file may lie directly in the folder or in one level of subfolders (`2020`, `20
 |---|---|
 | `2022/TESTFILE.rvt` | the main project file of the integration tests |
 | `2020/Test_2020.rvt`, `2022/Test_2022.rvt`, `2025/Test_2025.rvt` | schema, element table and name tests of three Revit versions |
+| `Snowdon Towers Sample Architectural.rvt` | ramp and elevator classes, `IfcVerticalCirculationSampleTests` (the Autodesk sample installed with Revit 2024 or 2025) |
 | `bim_dump.txt` | the dump of an independent BIM reader for `TESTFILE.rvt`, read by `ReferenceApiTests` |
 | `formats_latest_decompressed.bin` | the decompressed `Formats/Latest` stream, read by `FormatsLatestAnalysisTests` |
 | `TestData/*.bin` | class blocks captured from project files (38 files, below) |
@@ -48,6 +49,12 @@ skipped; xunit 2.9.3 has no runtime skip of its own. `TestFiles.Find`, `FindRela
 needs no code of its own to skip. Tests that write diagnostic dumps write them to `rvtio-tests/<process id>-<guid>` in the
 system temporary folder (`TestFiles.Scratch`), one folder per test process, so concurrent runs (both target frameworks of one
 `dotnet test`, or runs from other checkouts) never share a file; no test uses a fixed absolute path.
+
+`BlockParserResynchronizationTests` replays partition chunks from the original Autodesk Revit 2020–2023 sample files.
+Use the files from the matching release's `Samples` folder (including the Japanese samples), or the corresponding
+[Autodesk sample downloads](https://help.autodesk.com/cloudhelp/2021/ENU/Revit-GetStarted/files/GUID-61EF2F22-3A1F-4317-B925-1E85F138BE88.htm).
+Place them under their release year in `RVTIO_TEST_FILES`, without opening and resaving them. The synthetic cases
+run without the samples.
 
 ## Native short pages
 
@@ -115,6 +122,18 @@ without separators, for example `crcio-tail-1274.rvt`. Each case skips if its RV
 the stream prefix. `NativePartitionTailBoundary_MatchesTheExpectedLayout` measures partition streams through the
 terminal marker. Both tests compare the native and re-encoded parity layouts. Changing one parity bit must report
 a bad tail while gzip decoding or partition framing still succeeds.
+
+## Door and window overall sizes
+
+`IfcDoorWindowOverallSizeSampleTests` exercises the current IFC2X3 profile with local samples:
+
+- `RVTIO_DOOR_WINDOW_ARCH25_RVT`: the Revit 2025 architecture model.
+- `RVTIO_DOOR_WINDOW_ARCH25_IFC`: its matching reference IFC2X3 in the same native length units.
+- `RVTIO_DOOR_WINDOW_DACH24_RVT`: the metric Revit 2024 DACH model.
+
+The architecture test compares both overall dimensions with the reference for occurrences whose authored wall cut
+is decoded but has no IFC fill relation. The DACH test checks that a recorded but undecoded cut does not replace
+the parameter-first fallback; it is not a claim of reference parity for undecoded cuts.
 
 ## Format corpus regression check
 

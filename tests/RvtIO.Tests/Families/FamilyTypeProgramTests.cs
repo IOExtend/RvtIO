@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using RvtIO.BuiltIns;
 using RvtIO.Families;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using Xunit;
@@ -51,7 +52,7 @@ public class FamilyTypeProgramTests
     // only, for the model of a loaded family (FamilyHeldPlaces). The parameters that give the faces of a combination a material
     // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one.
     [InlineData(typeof(FamilyModel),
-        "ArcEnds Combinations Equations Extrusions FaceMaterialParameters HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
+        "ArcEnds Combinations Equations Extrusions FaceMaterialParameters Guides HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId Span U V")]
     // The angle that measures an arc is a variable the page is given, which puts the ends from the way the arc is drawn (Base).
     [InlineData(typeof(FamilyArcSpan), "Base Factor Variable")]
@@ -65,7 +66,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SlopeObtuse SlopeParameterId SourceElementId Terms WorkPlane")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
-    [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials OutwardCircles Paint Start VisibilityParameterId")]
+    [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
     [InlineData(typeof(FamilyBlend), "Arcs EndInward Loop StartInward")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
     // A whole turn is one whose angles the page is not given.
@@ -366,6 +367,34 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "", "inconsistent"], codes);
     }
 
+    // An arc of no whole quarters in the profile of a sweep is cut in the page as in C#, and a type that moves what only stands
+    // where the file left it is refused there too.
+    [SkippableFact]
+    public void ArcsOfAnyTurnAndLooseTopsOfASweepAreComputedAsInCSharp()
+    {
+        double inside = 0.1 + 0.1 * Math.Cos(1.4);
+        var arc = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Rounded(1.4))),
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2)],
+            [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.2)]);
+        var half = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.HalfHeld(1.4))),
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.2), (SyntheticSweep.Offset, inside)],
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.25), (SyntheticSweep.Offset, inside + 0.05)],
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.25), (SyntheticSweep.Offset, inside)]);
+        var top = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.LooseTop())),
+            [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.2), (SyntheticSweep.Offset, 1)],
+            [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.2), (SyntheticSweep.Offset, 2)]);
+
+        double reach = 0.15 + Math.Sqrt(0.05 * 0.05 + 0.125 * 0.125);
+        var bulge = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Bulged())),
+            [(SyntheticSweep.Width, 2 * reach + 0.01), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2)],
+            [(SyntheticSweep.Width, 2 * reach - 0.01), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2)]);
+
+        Assert.Equal(["", ""], arc);
+        Assert.Equal(["", "", "inconsistent"], half);
+        Assert.Equal(["", "degenerate-geometry"], bulge);
+        Assert.Equal(["", "unverified-anchor"], top);
+    }
+
     [SkippableFact]
     public void SlantedSidesOfASweepAreComputedAsInCSharp()
     {
@@ -376,6 +405,50 @@ public class FamilyTypeProgramTests
 
             Assert.Equal([""], codes);
         }
+    }
+
+    // A guide triangle whose two sides are held at one angle, a few bits apart in the file, to the plane a label moves: the page
+    // eliminates its relations as C# does, and the type its width label does not hold is refused as in C#.
+    [SkippableFact]
+    public void AGuideTriangleIsComputedAsInCSharp()
+    {
+        (long, double)[] Type(double offset, double width) => [(FamilyReferenceSketchSlantTests.Width, 3),
+            (FamilyReferenceSketchSlantTests.Height, 2), (FamilyGuideSketchTests.Offset, offset), (FamilyGuideSketchTests.GuideWidth, width)];
+        var guide = AssertSame(Prepared(Model(FamilyGuideSketchTests.WithGuide(Math.PI / 3 + 9e-15))), Type(1.5, 1), Type(2.5, 1.8));
+        var conflicting = AssertSame(Prepared(Model(FamilyGuideSketchTests.WithConflictingWidth())), Type(1.5, 1), Type(1, 1));
+
+        // The guide line only looks at what an unlocked width places.
+        double saved = 1.5 * Math.Tan(Math.PI / 3) + 1;
+        var agreeing = AssertSame(Prepared(Model(FamilyGuideSketchTests.WithAgreeingGuide())), Type(saved, 1), Type(saved + 1, 1), Type(0.25, 1));
+
+        Assert.Equal(["", ""], guide);
+        Assert.Equal(["inconsistent", ""], conflicting);
+        Assert.Equal(["", "inconsistent", "inconsistent"], agreeing);
+    }
+
+    // The guides are looked at once, on the solution chosen without them (never on the retry that places an end of an arc along its
+    // line), and move nothing that an arc or a group that stays rests on: the page agrees.
+    [SkippableFact]
+    public void TheGuidesAreLookedAtOnTheChosenSolutionAsInCSharp()
+    {
+        var empty = Array.Empty<(long, double)>();
+        var onALine = AssertSame(Prepared(FamilyGuideSolverTests.ArcEndOnALine(guide: 1)), empty);
+        var agreeing = AssertSame(Prepared(FamilyGuideSolverTests.ArcEndOnALine(guide: 2)), empty);
+        (long, double)[] Type(double plane) => [(FamilyGuideSolverTests.Label, plane)];
+        var direct = AssertSame(Prepared(FamilyGuideSolverTests.TiedToAPlane(verified: false, throughALooseOne: false)), Type(1), Type(2));
+        var through = AssertSame(Prepared(FamilyGuideSolverTests.TiedToAPlane(verified: false, throughALooseOne: true)), Type(1), Type(2));
+        var held = AssertSame(Prepared(FamilyGuideSolverTests.TiedToAPlane(verified: true, throughALooseOne: false)), Type(1), Type(2));
+        var shared = AssertSame(Prepared(FamilyGuideSolverTests.SharedByALooseOne(looseFirst: false)), Type(1), Type(2));
+        var rested = AssertSame(Prepared(FamilyGuideFitTests.RadiusOnAGuidedCoordinate()),
+            [(FamilyGuideSolverTests.Label, 8), (Width, 5)], [(FamilyGuideSolverTests.Label, 8), (Width, 7)]);
+
+        Assert.Equal(["inconsistent"], onALine);
+        Assert.Equal([""], agreeing);
+        Assert.Equal(["", "inconsistent"], direct);
+        Assert.Equal(["", "inconsistent"], through);
+        Assert.Equal(["", "inconsistent"], held);
+        Assert.Equal(["", ""], shared);
+        Assert.Equal(["", "inconsistent"], rested);
     }
 
     // A sweep along the edges of a cap is the model of any other path: the page is given where the cap and the lines are as
@@ -1144,6 +1217,23 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", ""], codes);
     }
 
+    // The same line in the sketch of a form no type draws holds nothing established: the page is told the stay, and refuses the
+    // wider type as C# does.
+    [SkippableFact]
+    public void AGroupHeldByALineOfAnUndrawnFormIsRefusedAsInCSharp()
+    {
+        var held = SyntheticFamily.HeldByModelLine();
+        held = held with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Referrers = [.. held.Referrers, new(60, "VarSketch", "SketchBase.m_userId", 80)],
+        };
+
+        var codes = AssertSame(Prepared(Model(held)), [(Width, 3), (Height, 2)], [(Width, 4), (Height, 2)]);
+
+        Assert.Equal(["", "unverified-anchor"], codes);
+    }
+
     [SkippableFact]
     public void ALabelledDimensionOfNoLengthIsComputedAsInCSharp()
     {
@@ -1908,8 +1998,7 @@ public class FamilyTypeProgramTests
     [SkippableFact]
     public void CircleCapsLookingOutAreComputedAsInCSharp()
     {
-        var disc = Model(SyntheticArcs.Disc());
-        var model = disc with { Extrusions = [disc.Extrusions[0] with { OutwardCircles = [0] }] };
+        var model = Model(SyntheticArcs.Disc());
 
         var codes = AssertSame(Prepared(model), [(Height, 2), (Diameter, 2)], [(Height, 3), (Diameter, 3)]);
 
@@ -2301,7 +2390,7 @@ public class FamilyTypeProgramTests
         [(Width, 2), (Height, 2), (Depth, 0.2), (SyntheticSweep.Bend, 0.5), (SyntheticSweep.SweepAngle, angle)];
 
     /// <summary>Compares the types of a synthetic family and returns the refusal code of each, "" for a computed one.</summary>
-    private static string[] AssertSame(FamilyPreparation prepared, params (long Id, double Value)[][] types)
+    internal static string[] AssertSame(FamilyPreparation prepared, params (long Id, double Value)[][] types)
     {
         var values = types.Select(type => type.ToDictionary(item => item.Id, item => item.Value)).ToList();
         var expected = values.Select(type =>
@@ -2389,6 +2478,201 @@ public class FamilyTypeProgramTests
         })();
         """;
 
+    /// <summary>The script takes a hole that runs along the outline as C# does. No family gives such a face alone, so the
+    /// function is asked by itself.</summary>
+    [SkippableFact]
+    public void Script_LeavesAHoleAlongTheOutlineOpen()
+    {
+        (double X, double Y)[] outline = [(0, 0), (10, 0), (10, 10), (0, 10)];
+        foreach (var (left, bottom) in new[] { (4, 0), (8, 4), (4, 8), (0, 4), (4, 1) })
+        {
+            (double X, double Y)[] points =
+                [.. outline, (left, bottom), (left, bottom + 2), (left + 2, bottom + 2), (left + 2, bottom)];
+            int[][] loops = [[0, 1, 2, 3], [4, 5, 6, 7]];
+            int[] expected = [.. GeTess.TriangulateFace(points, loops).SelectMany(t => new[] { t.A, t.B, t.C })];
+            Assert.Equal(96, expected.Chunk(3).Sum(t => Math.Abs(GeTess.SignedArea(t.Select(i => points[i]).ToArray()))), 9);
+
+            string coordinates = string.Join(",", points.Select(p => FormattableString.Invariant($"[{p.X},{p.Y}]")));
+            var answer = RunFaceScript($"console.log(JSON.stringify(triangulateFace([{coordinates}],[[0,1,2,3],[4,5,6,7]])));");
+            Assert.Equal(expected, answer.AsArray().Select(value => value!.GetValue<int>()));
+        }
+    }
+
+    [SkippableFact]
+    public void Script_LeavesATiltedNotchOpenForEveryOutlineStart()
+    {
+        var results = RunFaceScript("""
+            const p = (x,y) => [7*x+3*y, 11*x+4*y, 13*x+5*y];
+            const outline = [p(0,0),p(10,0),p(10,10),p(0,10)];
+            const hole = [p(4,0),p(4,2),p(6,2),p(6,0)];
+            const results = outline.map((_, start) => {
+              const outer = [...outline.slice(start), ...outline.slice(0,start)];
+              const target = {positions: [], normals: [], indices: []};
+              const ok = appendFace({outer, inner: [hole], normal: [3,4,-5]}, target);
+              let area = 0;
+              for (let i = 0; i < target.indices.length; i += 3) {
+                const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+                // The XY area is five times the area before tilting (the determinant of p's XY map).
+                area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 10;
+              }
+              return {ok, area};
+            });
+            console.log(JSON.stringify(results));
+            """).AsArray();
+        Assert.Equal(4, results.Count);
+        for (int i = 0; i < results.Count; i++)
+        {
+            var result = results[i]!;
+            Assert.True(result["ok"]!.GetValue<bool>() && result["area"]!.GetValue<double>() == 96, $"start {i}: {result}");
+        }
+    }
+
+    [SkippableFact]
+    public void Script_RejectsAThinRingCrossingTheOutline()
+    {
+        var answer = RunFaceScript("""
+            const outer = [[0,0,0],[10,0,0],[10,10,0],[0,10,0]];
+            const hole = [[9,4,0],[9,4.00001,0],[11,4.00001,0],[11,4,0]];
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner: [hole], normal: [0,0,1]}, target);
+            console.log(JSON.stringify({ok, maxX: Math.max(...target.positions.filter((_, i) => i % 3 === 0))}));
+            """);
+        Assert.Equal(10, answer["maxX"]!.GetValue<double>());
+        Assert.False(answer["ok"]!.GetValue<bool>());
+    }
+
+    [SkippableTheory]
+    [InlineData(100000, 0)]
+    [InlineData(10000, 0)]
+    [InlineData(100000, -0.000001)]
+    public void Script_DistinguishesWideTiltedNotchFromCrossing(double width, double bottom)
+    {
+        var answer = RunFaceScript(FormattableString.Invariant($$"""
+            const p = (x,y) => [7*x+3*y, 11*x+4*y, 13*x+5*y];
+            const width = {{width}}, bottom = {{bottom}};
+            const outer = [p(0,10),p(0,0),p(width,0),p(width,10)];
+            const hole = [p(.49*width,bottom),p(.49*width,2),p(.51*width,2),p(.51*width,bottom)];
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner: [hole], normal: [3,4,-5]}, target);
+            let area = 0;
+            for (let i = 0; i < target.indices.length; i += 3) {
+              const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+              area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 10;
+            }
+            console.log(JSON.stringify({ok, area}));
+            """));
+        Assert.True(answer["ok"]!.GetValue<bool>() == (bottom == 0), $"{answer}");
+        Assert.Equal((bottom == 0 ? 9.96 : 10) * width, answer["area"]!.GetValue<double>(), 4);
+    }
+
+    [SkippableTheory]
+    [InlineData(1e9, 10, -3e-7, 2, false, 1e10)]
+    [InlineData(1e9, 10, 0, 2, true, 9.6e9)]
+    [InlineData(1e3, 10, -3e-7, 2, false, 1e4)]
+    [InlineData(1e9, 1e-5, 3e-7, 9.7e-6, true, 8120)]
+    public void Script_PreservesPerpendicularTrimSeparation(double width, double height, double bottom,
+        double top, bool expectedOk, double expectedArea)
+    {
+        var answer = RunFaceScript(FormattableString.Invariant($$"""
+            const width = {{width}}, height = {{height}}, bottom = {{bottom}}, top = {{top}};
+            const outer = [[0,0,0],[width,0,0],[width,height,0],[0,height,0]];
+            const left = .4 * width, right = .6 * width;
+            const hole = [[left,bottom,0],[left,top,0],[right,top,0],[right,bottom,0]];
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner: [hole], normal: [0,0,1]}, target);
+            let area = 0, outside = false;
+            for (let i = 0; i < target.indices.length; i += 3) {
+              const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+              area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 2;
+              outside ||= [a,b,c].some(p => p[1] < 0 || p[1] > height);
+            }
+            console.log(JSON.stringify({ok, area, outside}));
+            """));
+        Assert.True(answer["ok"]!.GetValue<bool>() == expectedOk, $"{answer}");
+        Assert.InRange(answer["area"]!.GetValue<double>(), expectedArea - 1e-4, expectedArea + 1e-4);
+        Assert.False(answer["outside"]!.GetValue<bool>());
+    }
+
+    [SkippableTheory]
+    [InlineData(true, false, false, 64)]
+    [InlineData(true, true, false, 64)]
+    [InlineData(false, false, false, 68)]
+    [InlineData(true, false, true, 62)]
+    public void Script_PreservesBothRegionsOfANotchedFace(bool through, bool stripFirst, bool interiorHoles, double expected)
+    {
+        var answer = RunFaceScript($$"""
+            const outer = [[0,0,0],[10,0,0],[10,10,0],[0,10,0]];
+            const rect = (l,b,r,t) => [[l,b,0],[l,t,0],[r,t,0],[r,b,0]];
+            const notch = rect(6,4,10,8), strip = rect(2,{{(through ? 0 : 1)}},4,{{(through ? 10 : 9)}});
+            const inner = {{(stripFirst ? "[strip, notch]" : "[notch, strip]")}};
+            if ({{(interiorHoles ? "true" : "false")}}) inner.unshift(rect(.5,2,1.5,3),rect(7,1,8,2));
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner, normal: [0,0,1]}, target);
+            let area = 0, crossesStrip = false;
+            for (let i = 0; i < target.indices.length; i += 3) {
+              const [a,b,c] = target.indices.slice(i,i+3).map(j => target.positions.slice(3*j,3*j+3));
+              area += Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) / 2;
+              if (Math.max(a[0], b[0], c[0]) > 2 && Math.min(a[0], b[0], c[0]) < 4) crossesStrip = true;
+            }
+            console.log(JSON.stringify({ok, area, crossesStrip}));
+            """);
+        Assert.True(answer["ok"]!.GetValue<bool>(), $"{answer}");
+        Assert.Equal(expected, answer["area"]!.GetValue<double>(), 9);
+        if (through) Assert.False(answer["crossesStrip"]!.GetValue<bool>());
+    }
+
+    [SkippableFact]
+    public void Script_RejectsAnEdgeCrossingAConcavityWithInteriorVertices()
+    {
+        var answer = RunFaceScript("""
+            const outer = [[0,0,0],[10,0,0],[10,10,0],[3,10,0],[3,4,0],[2,4,0],[2,10,0],[0,10,0]];
+            const hole = [[1,5,0],[1,6,0],[8,6,0],[8,5,0]];
+            const target = {positions: [], normals: [], indices: []};
+            console.log(JSON.stringify(appendFace({outer, inner: [hole], normal: [0,0,1]}, target)));
+            """);
+        Assert.False(answer.GetValue<bool>());
+    }
+
+    private static JsonNode RunFaceScript(string probe)
+    {
+        const string after = "  // ---- A type of the family (ElementMeshes.ComputeShape).";
+        string script = RvtFamilyTypeProgram.Script;
+        Assert.Contains(after, script);
+        string folder = Directory.CreateTempSubdirectory("rvtio-family-face-").FullName;
+        try
+        {
+            string path = Path.Combine(folder, "face.js");
+            File.WriteAllText(path, script.Replace(after, "  {\n" + probe + "\n  }\n" + after));
+            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, UseShellExecute = false };
+            start.ArgumentList.Add(path);
+            using var process = StartNode(start);
+            string answer = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            Assert.Equal(0, process.ExitCode);
+            return JsonNode.Parse(answer)!;
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    private static Process StartNode(ProcessStartInfo start)
+    {
+        const int fileNotFound = 2; // ERROR_FILE_NOT_FOUND on Windows, ENOENT on Unix
+        try { return Process.Start(start) ?? throw new InvalidOperationException("Node.js did not start a process."); }
+        catch (Win32Exception error) when (error.NativeErrorCode == fileNotFound && !NodeExists())
+        {
+            throw new SkipException("Node.js is not on the PATH.");
+        }
+
+        static bool NodeExists()
+        {
+            // On Unix, a present executable with a missing interpreter can also report ENOENT.
+            string name = OperatingSystem.IsWindows() ? "node.exe" : "node";
+            return File.Exists(name) || File.Exists(Path.Combine(AppContext.BaseDirectory, name))
+                || (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                    .Any(directory => File.Exists(Path.Combine(directory.Trim('"'), name)));
+        }
+    }
+
     private static List<Answer> Run(string data)
     {
         string folder = Directory.CreateTempSubdirectory("rvtio-family-program-").FullName;
@@ -2401,12 +2685,9 @@ public class FamilyTypeProgramTests
             File.WriteAllText(input, data);
             var start = new ProcessStartInfo("node") { RedirectStandardError = true, UseShellExecute = false };
             foreach (string argument in new[] { harness, script, input, output }) start.ArgumentList.Add(argument);
-            Process? process = null;
-            try { process = Process.Start(start); }
-            catch (Win32Exception) { }
-            using (process ?? throw new SkipException("Node.js is not on the PATH."))
+            using (var process = StartNode(start))
             {
-                string error = process!.StandardError.ReadToEnd();
+                string error = process.StandardError.ReadToEnd();
                 process.WaitForExit();
                 Assert.True(process.ExitCode == 0, error);
             }

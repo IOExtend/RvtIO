@@ -12,7 +12,7 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
     IReadOnlyList<double> SegmentValues, IReadOnlySet<int> DrivenSegments)
 {
     /// <summary>An unlocked, unlabelled dimension that is no equality only shows a distance and holds nothing.</summary>
-    public bool OnlyShows => !IsAlignment && FamilyRules.IsKnownDimensionFlags(false, Flags)
+    public bool OnlyShows => !IsAlignment && (FamilyRules.IsKnownDimensionFlags(false, Flags) || Flags == 13)
         && (Flags & FamilyRules.EqualityDimensionFlag) == 0 && ParameterIds.All(parameter => parameter == -1)
         && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag);
 
@@ -41,7 +41,11 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
 
     /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
     public bool HasKnownFlags => SpacesArray || IsLengthWithEqualityBit || IsInstanceLength || IsLockedLengthWithTheBit0x40
-        || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+        || IsShownLengthWithTheBit0x1 || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+
+    // Flags 13 (12 and the bit 0x1): Revit 2022 shows such a length unlocked and unlabelled, with one value in every type, as it does
+    // one of flags 12. What the bit means for a locked or a labelled one was not seen, so those stay unknown.
+    private bool IsShownLengthWithTheBit0x1 => Flags == 13 && OnlyShows;
 
     /// <summary>A dimension whose segments keep equal lengths.</summary>
     public bool IsEquality => SpacesArray || !IsAlignment && !IsLengthWithEqualityBit && (Flags & FamilyRules.EqualityDimensionFlag) != 0;
@@ -345,6 +349,9 @@ internal sealed record FamilyRecords(IReadOnlyList<FamilyDimensionRecord> Dimens
 
     /// <summary>The lines of the path of a sweep that are copies of the edges of a cap of an extrusion, by the id of the line.</summary>
     public IReadOnlyDictionary<int, FamilyEdgeCopy> EdgeCopies { get; init; } = new Dictionary<int, FamilyEdgeCopy>();
+
+    /// <summary>The source lines picked by the curve tags of each 3D path, including paths of forms not read.</summary>
+    public IReadOnlyDictionary<int, IReadOnlySet<int>> PathPicks { get; init; } = new Dictionary<int, IReadOnlySet<int>>();
 }
 
 /// <summary>A line of a path that stands for an edge of a profile curve of an extrusion on one of its caps: the line of the sketch

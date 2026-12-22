@@ -315,6 +315,31 @@ internal static class FamilyTypeProgram
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
+                // [[[variable, coefficient]], constant, source], and the variables of the groups that stay, which no guide moves
+                if (written.Guides.Count > 0)
+                {
+                    json.WriteStartArray("guideHeld");
+                    foreach (int variable in written.Stays.SelectMany(stay => stay.Variables).Distinct()) json.WriteNumberValue(variable);
+                    json.WriteEndArray();
+                    json.WriteStartArray("guides");
+                    foreach (var guide in written.Guides)
+                    {
+                        json.WriteStartArray();
+                        json.WriteStartArray();
+                        foreach (var term in guide.Terms)
+                        {
+                            json.WriteStartArray();
+                            json.WriteNumberValue(term.Variable);
+                            json.WriteNumberValue(term.Coefficient);
+                            json.WriteEndArray();
+                        }
+                        json.WriteEndArray();
+                        Number(null, guide.Constant);
+                        json.WriteNumberValue(guide.SourceElementId);
+                        json.WriteEndArray();
+                    }
+                    json.WriteEndArray();
+                }
                 // [u, v, centre u, centre v, radius, angle or null, source, and where a span places it: [variable, base, factor]]
                 json.WriteStartArray("arcEnds");
                 foreach (var end in written.ArcEnds)
@@ -367,7 +392,6 @@ internal static class FamilyTypeProgram
                         json.WriteBoolean("endInward", blend.EndInward);
                         json.WriteEndObject();
                     }
-                    if (extrusion.OutwardCircles.Count > 0) Integers("outwardCircles", extrusion.OutwardCircles.Select(loop => (long)loop));
                     Optional("material", extrusion.MaterialParameterId);
                     Optional("visibility", extrusion.VisibilityParameterId);
                     json.WriteEndObject();

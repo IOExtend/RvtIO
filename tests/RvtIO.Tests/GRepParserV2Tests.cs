@@ -1,4 +1,5 @@
 using System.Reflection;
+using RvtIO.Geometry.Meshing;
 using RvtIO.Parsing;
 using RvtIO.Internal;
 using Xunit;
@@ -2029,6 +2030,246 @@ public class GRepParserV2Tests
         var measure = Assert.Single(parsed.NodeMeasures);
         Assert.Equal(1, measure.Node);
         Assert.InRange(measure.Volume, 2 * Math.PI - 0.02, 2 * Math.PI + 0.02);
+    }
+
+    // Where points are welded, the first edge of a loop can have no length, so its ends tell no way. The edges after it still
+    // follow each other as the loop lists them, so the ring stays as they lay it, whatever that edge says of the walk.
+    [Fact]
+    public void ALoopWhoseFirstEdgeHasNoLengthKeepsTheWayItsEdgesFollowEachOther()
+    {
+        const uint sentinel = 100, face = 10, other = 11;
+        var parser = typeof(GRepParserV2);
+        var c = new GRepParserV2.Cur();
+        c.Queue.Add((1254, (int)sentinel));
+        c.SpaceEdgeLoops[0] = new GRepParserV2.SpaceEdgeLoopRec { Face = face, Next = 201, Prev = 205 };
+        // the collapsed edge, then the sides of a unit square counter-clockwise from the corner it stands on
+        (double U, double V)[] points = [(0, 0), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0)];
+        for (int i = 0; i < 5; i++)
+        {
+            uint handle = 201 + (uint)i;
+            c.Edges.Add(new GRepParserV2.EdgeRec
+            {
+                Handle = handle, FaceA = face, FaceB = other, Flags = 1, // the face walks its coedge backwards
+                PrevA = i == 0 ? sentinel : handle - 1, NextA = i == 4 ? sentinel : handle + 1,
+                Start = new() { UA = points[i].U, VA = points[i].V }, EndP = new() { UA = points[i + 1].U, VA = points[i + 1].V },
+            });
+        }
+        var edges = parser.GetMethod("EdgesByHandle", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [c]);
+        var plane = parser.GetMethod("ToPlane", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [new GRepParserV2.SurfaceRec { Kind = GRepParserV2.SurfKind.Plane, O = [0, 0, 0], X = [1, 0, 0], Y = [0, 1, 0] }]);
+
+        var rings = (List<List<double[]>>?)parser.GetMethod("TryOrderLoopRings", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null,
+            [c, face, new List<int> { 0 }, edges, plane, new List<(double[] A, double[] B)>(), new HashSet<uint>(), null, null]);
+
+        var ring = Assert.Single(rings!);
+        Assert.Equal([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], ring.Select(point => (point[0], point[1])));
+    }
+
+    [Theory]
+    [InlineData(0, false, true)]
+    [InlineData(1, false, false)]
+    [InlineData(1, true, false)]
+    [InlineData(1, false, true)]
+    [InlineData(1, true, true)]
+    [InlineData(2, false, true)]
+    [InlineData(2, true, true)]
+    public void CollapsedCoedgeDoesNotSetTheDirectionOfAClosedEdge(int collapsedCount, bool collapsedReversed, bool circleReversed)
+    {
+        var collapsed = (collapsedReversed, new (double U, double V)[] { (1, 0), (1, 0) });
+        (bool Reversed, (double U, double V)[] Points)[] loop =
+            [.. Enumerable.Repeat(collapsed, collapsedCount),
+             (circleReversed, [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 0)])];
+        var parsed = ParsePlanarCoedgeLoops(loop);
+
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(parsed)!.Faces);
+        int sign = circleReversed ? -1 : 1;
+        Assert.Equal(4, face.OuterVertices!.Count);
+        Assert.Equal(sign, face.Normal[2]);
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate([face], _ => 0);
+        Assert.Equal(0, failed);
+        var mesh = Assert.Single(meshes);
+        Assert.Equal(6, mesh.Indices.Length);
+        foreach (var triangle in mesh.Indices.Chunk(3))
+        {
+            int a = triangle[0] * 3, b = triangle[1] * 3, c = triangle[2] * 3;
+            var p = mesh.Positions;
+            Assert.True(sign * ((p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[b + 1] - p[a + 1]) * (p[c] - p[a])) > 0);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 10, 2)]
+    [InlineData(true, 10, 2)]
+    [InlineData(false, 9, 2)]
+    [InlineData(true, 9, 2)]
+    [InlineData(false, 10, 0.008)]
+    [InlineData(true, 10, 0.008)]
+    [InlineData(true, 9, 0.008)]
+    public void ReversingTwoCoedgesKeepsTheHoleOpenInTheMesh(bool reversed, double holeTop, double holeSize)
+    {
+        double bottom = holeTop - holeSize, right = 4 + holeSize;
+        var parsed = ParsePlanarCoedgeLoops(
+            [(reversed, [(0, 0), (10, 0), (10, 10)]), (reversed, [(10, 10), (0, 10), (0, 0)])],
+            [(!reversed, [(4, bottom), (right, bottom), (right, holeTop)]), (!reversed, [(right, holeTop), (4, holeTop), (4, bottom)])]);
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(parsed)!.Faces);
+        Assert.Single(face.InnerVertices!);
+        int sign = reversed ? -1 : 1;
+        Assert.Equal(sign, face.Normal[2]);
+
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate([face], _ => 0);
+
+        var mesh = Assert.Single(meshes);
+        double area = 0;
+        foreach (var triangle in mesh.Indices.Chunk(3))
+        {
+            int a = triangle[0] * 3, b = triangle[1] * 3, c = triangle[2] * 3;
+            var p = mesh.Positions;
+            double cross = (p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[b + 1] - p[a + 1]) * (p[c] - p[a]);
+            Assert.True(sign * cross > 0);
+            area += Math.Abs(cross) / 2;
+        }
+        Assert.Equal(100 - holeSize * holeSize, area, 9);
+        Assert.Equal(0, failed);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void TwoCoedgeWindingKeepsBothBoundaryCutoutsOpenInTheMesh(bool reversed, bool splitOutline)
+    {
+        (double X, double Y)[] diamond = [(7, 9.984), (7.008, 9.992), (7, 10), (6.992, 9.992)];
+        (double X, double Y)[] notch = [(1, 10), (1.002, 9.998), (1.004, 10)];
+        (double, double)[] top = splitOutline ? [(10, 10), (1.003, 10), (0, 10), (0, 0)] : [(10, 10), (0, 10), (0, 0)];
+        var parsed = ParsePlanarCoedgeLoops(
+            [(reversed, [(0, 0), (10, 0), (10, 10)]), (reversed, top)],
+            [(!reversed, [diamond[0], diamond[1], diamond[2]]), (!reversed, [diamond[2], diamond[3], diamond[0]])],
+            [(!reversed, [notch[0], notch[1]]), (!reversed, [notch[1], notch[2], notch[0]])]);
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(parsed)!.Faces);
+        Assert.Equal(2, face.InnerVertices!.Count);
+        int sign = reversed ? -1 : 1;
+        Assert.Equal(sign, face.Normal[2]);
+
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate([face], _ => 0);
+        var mesh = Assert.Single(meshes);
+        double area = 0;
+        foreach (var indices in mesh.Indices.Chunk(3))
+        {
+            var triangle = indices.Select(i => (X: mesh.Positions[3 * i], Y: mesh.Positions[3 * i + 1])).ToArray();
+            var (a, b, c) = (triangle[0], triangle[1], triangle[2]);
+            double cross = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+            Assert.True(sign * cross > 0);
+            area += Math.Abs(cross) / 2;
+            Assert.True(Separated(triangle, diamond) || Separated(diamond, triangle), "Mesh overlaps the diamond cutout.");
+            Assert.True(Separated(triangle, notch) || Separated(notch, triangle), "Mesh overlaps the triangular cutout.");
+        }
+        Assert.Equal(99.999868, area, 9);
+        Assert.Equal(0, failed);
+
+        // Convex polygons have no interior overlap if an edge of either separates them; touching is allowed.
+        static bool Separated((double X, double Y)[] polygon, (double X, double Y)[] other)
+        {
+            double side = Math.Sign(GeTess.SignedArea(polygon));
+            for (int i = 0; i < polygon.Length; i++)
+            {
+                var a = polygon[i];
+                var b = polygon[(i + 1) % polygon.Length];
+                double dx = b.X - a.X, dy = b.Y - a.Y;
+                double tolerance = 1e-10 * Math.Sqrt(dx * dx + dy * dy);
+                if (other.All(p => side * (dx * (p.Y - a.Y) - dy * (p.X - a.X)) <= tolerance)) return true;
+            }
+            return false;
+        }
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(4, true)]
+    public void CutoutsAlongOneSideOfTheOutlineAreMeshedFromEveryStartOfTheRing(int start, bool largerCutoutFirst)
+    {
+        // The outer ring may start partway along the side the cutouts touch; the mesh covers the face once, with both cutouts open.
+        (double X, double Y)[] ring = [(5, 10), (0, 10), (0, 0), (10, 0), (10, 10)];
+        (double X, double Y)[] small = [(0.25, 8), (0.75, 8), (0.75, 10), (0.25, 10)];
+        (double X, double Y)[] large = [(1, 8), (3, 8), (3, 10), (1, 10)];
+        (double, double)[] Rotate((double X, double Y)[] points, int by) => [.. points.Skip(by), .. points.Take(by), points[by]];
+        (bool, (double, double)[])[] TwoCoedges((double X, double Y)[] points, int by, bool reversed)
+        {
+            var closed = Rotate(points, by % points.Length);
+            int middle = points.Length / 2;
+            return [(reversed, closed[..(middle + 1)]), (reversed, closed[middle..])];
+        }
+        var cutouts = largerCutoutFirst ? new[] { large, small } : [small, large];
+        var parsed = ParsePlanarCoedgeLoops([.. new[] { TwoCoedges(ring, start, false) }.Concat(cutouts.Select(c => TwoCoedges(c, 0, true)))]);
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(parsed)!.Faces);
+        Assert.Equal(2, face.InnerVertices!.Count);
+
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate([face], _ => 0);
+        var mesh = Assert.Single(meshes);
+        double area = 0;
+        foreach (var indices in mesh.Indices.Chunk(3))
+        {
+            var (a, b, c) = (indices[0], indices[1], indices[2]);
+            double ax = mesh.Positions[3 * a], ay = mesh.Positions[3 * a + 1];
+            double cross = (mesh.Positions[3 * b] - ax) * (mesh.Positions[3 * c + 1] - ay)
+                - (mesh.Positions[3 * b + 1] - ay) * (mesh.Positions[3 * c] - ax);
+            area += Math.Abs(cross) / 2;
+            double cx = (ax + mesh.Positions[3 * b] + mesh.Positions[3 * c]) / 3, cy = (ay + mesh.Positions[3 * b + 1] + mesh.Positions[3 * c + 1]) / 3;
+            foreach (var cutout in new[] { small, large })
+                Assert.False(cx > cutout[0].X && cx < cutout[1].X && cy > cutout[0].Y && cy < cutout[2].Y, "A triangle lies inside a cutout.");
+        }
+        Assert.Equal(95.0, area, 9);
+        Assert.Equal(0, failed);
+    }
+    private static GRepData ParsePlanarCoedgeLoops(params (bool Reversed, (double U, double V)[] Points)[][] loops)
+    {
+        const uint face = 10;
+        var c = new GRepParserV2.Cur { RootTightBoundingBox = [-1, -1, 0, 10, 10, 0] };
+        c.Queue.AddRange([(1976, 3), (2092, 7), (1589, (int)face)]);
+        c.QueueLinks.AddRange([(-1, "m_subNodes"), (-1, "m_subNodes"), (1, "m_pFaces")]);
+        c.ObjectGInfo[3] = (0, 0, -1, 0x00088004u);
+        c.ObjectGInfo[7] = (0, 0, -1, 0x0008C004u);
+        c.ObjectGInfo[(int)face] = (0, 0, -1, 0x00088204u);
+        c.FaceOrder.Add(face);
+        c.FaceHasFirstLoop[face] = true;
+        c.DirectSurfaceByFace[face] = new()
+        {
+            Kind = GRepParserV2.SurfKind.Plane, O = [0, 0, 0], X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1],
+            Env = [-1, -1, 10, 10],
+        };
+        uint handle = 201;
+        for (int index = 0; index < loops.Length; index++)
+        {
+            uint sentinel = 101 + (uint)index;
+            int queueIndex = c.Queue.Count;
+            c.Queue.Add((1254, (int)sentinel));
+            c.QueueLinks.Add((queueIndex - 1, index == 0 ? "m_pFirstLoop" : "m_nextLoop"));
+            var loop = loops[index];
+            c.SpaceEdgeLoops[queueIndex] = new() { Face = face, Next = handle, Prev = handle + (uint)loop.Length - 1 };
+            for (int i = 0; i < loop.Length; i++, handle++)
+            {
+                var (reversed, points) = loop[i];
+                var edge = new GRepParserV2.EdgeRec
+                {
+                    Handle = handle, FaceA = face, FaceB = 20, Flags = reversed ? (byte)7 : (byte)6, HasEndpoints = true,
+                    PrevA = i == 0 ? sentinel : handle - 1, NextA = i == loop.Length - 1 ? sentinel : handle + 1,
+                    Start = new() { UA = points[0].U, VA = points[0].V },
+                    EndP = new() { UA = points[^1].U, VA = points[^1].V },
+                };
+                foreach (var point in points.AsSpan(1, points.Length - 2)) edge.Interior.Add(new() { UA = point.U, VA = point.V });
+                c.Edges.Add(edge);
+            }
+        }
+        c.LastLoops.Add(c.Queue.Count - 1);
+        var build = typeof(GRepParserV2).GetMethod("BuildGeometry", BindingFlags.Static | BindingFlags.NonPublic)!;
+        return Assert.IsType<GRepData>(build.Invoke(null, [c, false, false, false, false, GRepParserV2.BodyMeasure.None]));
     }
 
     /// <summary>Adds to a map of the reader whose value type is private to it.</summary>
