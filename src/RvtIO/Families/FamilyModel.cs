@@ -240,8 +240,18 @@ internal sealed record FamilyPlacement(int ElementId, int SymbolId, int MasterSy
 /// </summary>
 internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int Index, int Stored, bool LastHeld)
 {
+    /// <summary>The most members a type may give an array of cutters: a count above it is refused before any member is placed. It is
+    /// a bound on the work (each member is one more void to join to the form, and the join grows faster than the count when the voids
+    /// overlap it), not a limit of Revit; the same in the page (<c>MAX_CUTTER_MEMBERS</c>).</summary>
+    internal const int MaxCutterMembers = 100;
+
+    /// <summary>Whether the member cuts a form out (<see cref="FamilyModel.CutForms"/>). A type may give such an array more members
+    /// than the file stores. Revit's output for this kind of file has the ones beyond the stored members along the line of the first
+    /// two, which the file does not say; they are then computed from the first two (FamilyCutForms).</summary>
+    public bool Cutter { get; init; }
+
     // The count a type gives the array; null when it gives none, or one that is no whole number.
-    private int? Count(IReadOnlyDictionary<long, double> values) =>
+    internal int? Count(IReadOnlyDictionary<long, double> values) =>
         CountParameterId is not long parameter ? Stored
         : values.TryGetValue(parameter, out double count) && count == Math.Floor(count) && count is >= 0 and <= int.MaxValue ? (int)count
         : null;
@@ -251,7 +261,8 @@ internal sealed record FamilyArrayPlace(int ArrayId, long? CountParameterId, int
 
     /// <summary>The refusal of a type whose count the file does not store the members for; null for one it does.</summary>
     public RvtFamilyRefusal? Refusal(IReadOnlyDictionary<long, double> values) =>
-        Count(values) is int count && count >= 2 && count <= Stored && (!LastHeld || count == Stored) ? null
+        Count(values) is int count && count >= 2 && (count <= Stored || Cutter && !LastHeld && Stored >= 2 && count <= MaxCutterMembers)
+            && (!LastHeld || count == Stored) ? null
         : new("unsupported-construct", $"count of array {ArrayId}");
 }
 
@@ -323,6 +334,10 @@ internal sealed record FamilyModel(IReadOnlyList<FamilyVariable> Variables, IRea
     public IReadOnlyList<FamilySweep> Sweeps { get; init; } = [];
 
     public IReadOnlyList<FamilyCombination> Combinations { get; init; } = [];
+
+    /// <summary>The forms that are cut by instances of loaded families, with the elements of those instances. The file stores such
+    /// a form cut; it is computed whole and cut by the voids of the instances (FamilyCutForms), in the page as well.</summary>
+    public IReadOnlyDictionary<int, IReadOnlyList<int>> CutForms { get; init; } = new Dictionary<int, IReadOnlyList<int>>();
 
     /// <summary>The parameter that decides whether a void of a combination cuts ("Cuts Geometry"), by the void: a type that gives
     /// it zero cuts nothing with that void, which then is no part of its combination.</summary>

@@ -74,7 +74,8 @@ internal static class FamilySavedState
         var matched = new Dictionary<(int, FamilyFaceKey), GeoFace>();
         // The voids of a combination are compared as the forms no type draws are, below.
         var cuts = model.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
-        foreach (var extrusion in model.Extrusions.Where(form => !cuts.Contains(form.ElementId)))
+        // A form cut by instances is stored cut: it is compared with them once they are placed (FamilyCutForms).
+        foreach (var extrusion in model.Extrusions.Where(form => !cuts.Contains(form.ElementId) && !model.CutForms.ContainsKey(form.ElementId)))
         {
             if (!stored.TryGetValue(extrusion.ElementId, out var faces)) return Mismatch($"element {extrusion.ElementId}");
             // The builder asks for the material of each face as it makes it, in the order of the faces.

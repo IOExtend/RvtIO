@@ -445,6 +445,21 @@ public static class ElementMeshes
                 elements.Add(new ElementMesh { ElementId = id, Meshes = nestedMeshes, Coverage = MeshCoverage.Complete });
                 continue;
             }
+            // A form cut by instances of loaded families: whole, less the voids of the instances this type shows.
+            if (model.CutForms.ContainsKey(id) && IsBuilt(id))
+            {
+                if (StyledFaces(id, shown, prepared.Faces!, values, positions, facetsPerTurn, cutting: true) is not { } plate)
+                    return Refused("degenerate-geometry", id);
+                var (cutters, why) = FamilyCutForms.VoidsOf(prepared, records!, id, values, positions, facetsPerTurn);
+                if (cutters == null) return new(null, why);
+                // Voids that leave nothing of the form are no shape Revit is known to give a type.
+                if (FamilyCombine.Join([plate], [.. cutters.Select(cutter => cutter.Faces)], materialOf) is not { Count: > 0 } cutPlate)
+                    return Refused("degenerate-geometry", id);
+                var (cutMeshes, cutFailed) = Triangulate(cutPlate, materialOf);
+                if (cutFailed > 0) return Refused("degenerate-geometry", id);
+                elements.Add(new ElementMesh { ElementId = id, Meshes = cutMeshes, Coverage = MeshCoverage.Complete });
+                continue;
+            }
             joined.TryGetValue(id, out var combination);
             if (combination == null && !IsBuilt(id))
             {
@@ -838,16 +853,18 @@ public static class ElementMeshes
         var joined = CombinationOf(model);
         // A void shows nothing of its own: the visibility of the saved type is that of the solids of its combination.
         var cutters = model.Combinations.SelectMany(combination => combination.Voids).ToHashSet();
+        // An instance that cuts a form out is no listed element: the stored form holds what it does (FamilyCutForms).
+        var cutting = model.CutForms.Values.SelectMany(ids => ids).ToHashSet();
         bool Differs(int id, long? visibility) => IsShown(visibility, saved) == hidden.Contains(joined.GetValueOrDefault(id, id));
         if (!listed.Select(item => item.Element.Id).Order()
                 .SequenceEqual(model.Extrusions.Select(e => e.ElementId).Concat(model.Revolutions.Select(r => r.ElementId))
                     .Concat(model.Sweeps.Select(s => s.ElementId))
                     .Where(id => !joined.ContainsKey(id)).Concat(model.Combinations.Select(combination => combination.ElementId))
-                    .Concat(model.Placements.Select(placement => placement.ElementId)).Order())
+                    .Concat(model.Placements.Select(placement => placement.ElementId).Where(id => !cutting.Contains(id))).Order())
             || model.Extrusions.Any(extrusion => !cutters.Contains(extrusion.ElementId) && Differs(extrusion.ElementId, extrusion.VisibilityParameterId))
             || model.Revolutions.Any(revolution => !cutters.Contains(revolution.ElementId) && Differs(revolution.ElementId, revolution.VisibilityParameterId))
             || model.Sweeps.Any(sweep => !cutters.Contains(sweep.ElementId) && Differs(sweep.ElementId, sweep.VisibilityParameterId))
-            || model.Placements.Any(placement => Differs(placement.ElementId, placement.VisibilityParameterId)))
+            || model.Placements.Any(placement => !cutting.Contains(placement.ElementId) && Differs(placement.ElementId, placement.VisibilityParameterId)))
             return No("saved-state-mismatch", "the forms of the saved type");
 
         var storedFaces = StoredFaces(document.RawData, listed, model);
@@ -856,6 +873,7 @@ public static class ElementMeshes
             face => MaterialOf(document, Finished(face, null)));
         if (cut == null) return No(mismatch!.Code, mismatch.Detail);
         model = cut;
+        if (FamilyCutForms.Styles(model, storedFaces, matched!, saved, face => MaterialOf(document, Finished(face, null))) is { } unstyled) return No(unstyled.Code, unstyled.Detail);
         // Join takes every cut face's material from a solid, so the cut is the shape the file stores only where the materials it
         // gives its faces at the saved size are those the file stores: paint on a solid goes to the cut, paint on the cut itself does not.
         if (records.HasPaint)
@@ -892,6 +910,7 @@ public static class ElementMeshes
         var carried = new Dictionary<int, CarriedInstance>();
         // The loaded families that are read for instances that are not computed from them.
         var unmatched = new Dictionary<int, NestedShape>();
+        var cutting = model.CutForms.Values.SelectMany(ids => ids).ToHashSet();
         foreach (var placement in model.Placements)
         {
             // An imported drawing is the same in every type that shows it.
@@ -909,6 +928,19 @@ public static class ElementMeshes
             if (family.Nested?.SingleOrDefault(candidate => candidate.Link.HostFamilyId == familyId) is not { } data)
                 return No(new("unrecognized-reference", $"the document of family {familyId}"));
             if (!shapes.TryGetValue(familyId, out var shape)) shapes[familyId] = shape = FamilyNested.Prepare(data, document.RawData);
+            // An instance that cuts a form out stores no faces of its own: what it does is the cut of that form.
+            bool cuts = cutting.Contains(placement.ElementId);
+            if (cuts || shape.Shape is { IsCutter: true })
+            {
+                // A cut form is read with cutters whose shape is prepared as a cutter's, or it is not read at all.
+                if (shape.Shape == null)
+                    return No(new("unsupported-construct", $"cutter {placement.ElementId}: {shape.Refusal!.Code} {shape.Refusal.Detail}"));
+                if (!cuts || !shape.Shape.IsCutter)
+                    return No(new("unsupported-construct", $"instance {placement.ElementId} {(cuts ? "cuts with a family that does not" : "cuts a form that is not read")}"));
+                computed[placement.ElementId] = new NestedPlacementState(shape.Shape, new Dictionary<(int, FamilyFaceKey), GeoFace>())
+                    { Given = FamilyNested.GivenByHost(shape.Shape, placement, records) };
+                continue;
+            }
             var held = storedFaces.GetValueOrDefault(placement.ElementId);
             // Its profile is turned before it is compared with what the host stores.
             var standing = shape.Shape == null ? placement : FamilyNested.Turned(shape.Shape, placement, records);
@@ -930,8 +962,11 @@ public static class ElementMeshes
                     new Dictionary<long, double?> { [shows] = saved.TryGetValue(shows, out double hides) ? hides : null }, refusal!);
             else return No(refusal!);
         }
+        prepared = prepared with { Nested = computed, Carried = carried };
+        // A form cut by instances is stored cut: the cut they make must be the stored one.
+        if (FamilyCutForms.CheckSaved(prepared, records, saved, storedFaces) is { } wrong) return No(wrong);
         // What the loaded families place of the planes held as saved is calculated for each type.
-        return FamilyHeldPlaces.Calculate(prepared with { Nested = computed, Carried = carried }, family, types, unmatched);
+        return FamilyHeldPlaces.Calculate(prepared, family, types, unmatched);
     }
 
     /// <summary>An instance computed from its loaded family, once the instance at the saved type is the faces the file stores for

@@ -471,6 +471,26 @@ public class FamilyPlacementTests
         }, "unsupported-construct", "group 71 of array 80");
     }
 
+    // Measured from the last group to the first, a dimension spaces them as well: the equal spacing is the same relation.
+    [Fact]
+    public void ADimensionOfAnArrayThatSpacesItsGroupsInReverseIsRead()
+    {
+        var aligned = new[] { SyntheticFamily.Alignment(62, 0, (1, 0, -1), (Instance, 1, -1)),
+            SyntheticFamily.Alignment(65, 0, (3, 0, -1), (63, 1, -1)) };
+        var records = Arrayed([0, 1.5, 3], false, aligned);
+        var reversed = records with
+        {
+            Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == 81
+                ? dimension with { References = [.. dimension.References.Reverse()] } : dimension)],
+        };
+
+        var model = Built(reversed);
+
+        var positions = Solved(model, width: 8);
+        Assert.Equal(new double[] { 0, 4, 8 },
+            Members.Select(id => Math.Round(positions[model.Placements.Single(placement => placement.ElementId == id).Origin[0]], 9)));
+    }
+
     [Fact]
     public void ADimensionOfAnArrayThatDoesNotSpaceItsGroupsInOrderIsRefused()
     {
@@ -478,7 +498,7 @@ public class FamilyPlacementTests
         AssertRefused(records with
         {
             Dimensions = [.. records.Dimensions.Select(dimension => dimension.Id == 82
-                ? dimension with { References = [.. dimension.References.Reverse()] } : dimension)],
+                ? dimension with { References = [dimension.References[0], dimension.References[2], dimension.References[1]] } : dimension)],
         }, "unrecognized-reference", "dimensions of array 80");
     }
 

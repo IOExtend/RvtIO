@@ -44,6 +44,15 @@ internal static class FamilyRelationReader
         fact is { ClassName: "ExtrusionElem" or "RevolutionElem" or "SweepElem" or "BlendElem", IsForm: true,
             DrawnInViewsOnly: false, CutByOwnStep: false } && (fact.ShownInFine == false || fact.Cutting && !fact.CombinationMember);
 
+    /// <summary>The voids that cut the form that stands for the face a loaded family is placed on: they are read whether or not a
+    /// dimension names them, as the shape of the family is made of them.</summary>
+    internal static HashSet<int> StandInVoids(IEnumerable<FamilyElementFacts> facts) =>
+        StandInFacts(facts).SelectMany(fact => fact.CutBy!).ToHashSet();
+
+    // The forms that stand for the face a loaded family is placed on, cut by voids of their own.
+    private static IEnumerable<FamilyElementFacts> StandInFacts(IEnumerable<FamilyElementFacts> facts) =>
+        facts.Where(fact => fact.DrawsNothing && fact.CutBy != null);
+
     // The forms whose records are read: those that make up the shape, with the voids cut out of it (<c>cuts</c>), and those no
     // type draws that a relation which holds something names, so that they take part in it.
     internal static IEnumerable<FamilyElementFacts> FormsToRead(IEnumerable<FamilyElementFacts> facts,
@@ -51,8 +60,10 @@ internal static class FamilyRelationReader
     {
         var named = dimensions.Where(dimension => !dimension.OnlyShows).SelectMany(dimension => dimension.References)
             .Select(reference => reference.ElementId).ToHashSet();
-        return facts.Where(fact => Reader.IsRecomputed(fact) || cuts?.Contains(fact.ElementId) == true
-            || named.Contains(fact.ElementId) && IsUnseenForm(fact));
+        var all = facts.ToList();
+        var cutting = StandInVoids(all);
+        return all.Where(fact => Reader.IsRecomputed(fact) || cuts?.Contains(fact.ElementId) == true
+            || named.Contains(fact.ElementId) && IsUnseenForm(fact) || cutting.Contains(fact.ElementId));
     }
 
     /// <summary>The way the offsets of an extrusion run from a sketch of normal <paramref name="normal"/>: along it, or
@@ -399,6 +410,7 @@ internal static class FamilyRelationReader
                 [.. fact.Members!.Where(member => factsById[member].Cutting)]))
                 .ToList();
             var cuts = combinations.SelectMany(combination => combination.Voids!).ToHashSet();
+            var standInVoids = StandInVoids(facts);
             var extrusions = new List<FamilyExtrusionRecord>();
             var revolutions = new List<FamilyRevolutionRecord>();
             var sweeps = new List<FamilySweepRecord>();
@@ -419,7 +431,8 @@ internal static class FamilyRelationReader
                 // A form no type draws that is not read leaves the shape complete: what names it is refused instead.
                 catch (Unread unread)
                 {
-                    if (IsRecomputed(fact) || cuts.Contains(fact.ElementId)) _unsupported.Add(unread.Message);
+                    if (IsRecomputed(fact) || cuts.Contains(fact.ElementId) || standInVoids.Contains(fact.ElementId))
+                        _unsupported.Add(unread.Message);
                 }
             }
 
@@ -433,6 +446,9 @@ internal static class FamilyRelationReader
             {
                 SourceIds = ids == null ? new Dictionary<int, long>()
                     : _own.Keys.Where(key => ids.SourceId(key) != key).ToDictionary(key => key, ids.SourceId),
+                CutForms = facts.Where(fact => IsRecomputed(fact) && !fact.DrawsNothing && fact.CutBy is { Count: > 0 })
+                    .ToDictionary(fact => fact.ElementId, fact => fact.CutBy!),
+                StandIns = StandInFacts(facts).Select(fact => fact.ElementId).ToHashSet(),
                 UsedParameters = UsedParameters(references),
                 HiddenTexts = HiddenTexts(facts, dimensions),
                 Connectors = Connectors(dimensions),
@@ -604,7 +620,7 @@ internal static class FamilyRelationReader
             foreach (var fact in facts)
             {
                 if (!(fact.IsForm || fact.HasGeometry) || FamilyRules.IsNeverShown(fact.ClassName)
-                    || fact.DrawnInViewsOnly || fact.PlacesOwnFormsOnly || IsRecomputed(fact) || IsJoinedShape(fact, byId)
+                    || fact.DrawnInViewsOnly || fact.PlacesOwnFormsOnly || fact.DrawsNothing || IsRecomputed(fact) || IsJoinedShape(fact, byId)
                     || IsImport(fact) && !fact.CutByOwnStep) continue;
                 if (fact.CutByOwnStep) _unsupported.Add($"cut of {fact.ElementId}");
                 // A void is not drawn by itself, and a form off at Fine in no type: a combination that joins such a form is
