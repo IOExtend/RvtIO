@@ -9299,11 +9299,11 @@ public partial class IfcExporter
                             group.Add(other);
                     if (FaceBoundsCurrent(group.Select(member => prepared[member].Face).ToList(), first.SourceLoops) is { } regionBounds)
                     {
-                        for (int region = 0; region < group.Count; region++)
+                        foreach (int member in group) done[member] = true;
+                        for (int region = 0; region < regionBounds.Count; region++)
                         {
-                            done[group[region]] = true;
                             int regionId = CreateBoundedFaceEntity(regionBounds[region]);
-                            if (regionId <= 0) regionId = CreateFaceEntity(prepared[group[region]].Face);
+                            if (regionId <= 0 && region < group.Count) regionId = CreateFaceEntity(prepared[group[region]].Face);
                             if (regionId > 0) ids.Add(regionId);
                         }
                         continue;

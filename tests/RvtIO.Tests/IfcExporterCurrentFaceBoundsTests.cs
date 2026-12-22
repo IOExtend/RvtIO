@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using RvtIO.Geometry;
 using RvtIO.Ifc;
 using RvtIO.Model;
+using RvtIO.Parsing;
 using Xunit;
 
 namespace RvtIO.Tests;
@@ -223,6 +224,63 @@ public class IfcExporterCurrentFaceBoundsTests
         Assert.All(bounds, count => Assert.Equal(1, count));
         Assert.Equal(7, Regex.Matches(ifc, @"=IFCFACEOUTERBOUND\(").Count);   // one outer bound per face
         Assert.DoesNotContain("=IFCFACEBOUND(", ifc);
+    }
+
+    private static GeometryData BoxWithATouchingHole(bool sameWinding)
+    {
+        var outer = new List<double[]> { new[] { 0d, 0, 0 }, new[] { 4d, 0, 0 }, new[] { 4d, 4, 0 }, new[] { 0d, 4, 0 } };
+        var triangle = new List<double[]> { new[] { 1d, 1, 0 }, new[] { 2d, 0, 0 }, new[] { 3d, 1, 0 } };
+        if (!sameWinding) triangle.Reverse();
+        List<List<double[]>> loops = [outer, triangle];
+        var regions = GRepParserV2.ClassifyCoplanarRings(loops, exactPredicates: true);
+        var faces = new List<GeoFace>();
+        foreach (var region in regions)
+            faces.Add(new GeoFace
+            {
+                OuterVertices = region.Outer, InnerVertices = region.Holes.Count > 0 ? region.Holes : null,
+                GeometryNode = 1, SourceFace = 11, SourceLoops = loops,
+            });
+        faces.Add(Face([[0, 0, 2], [4, 0, 2], [4, 4, 3], [0, 4, 3]], 1, 12));
+        faces.Add(Face([[0, 0, 0], [4, 0, 0], [4, 0, 2], [0, 0, 2]], 1, 13));
+        faces.Add(Face([[4, 0, 0], [4, 4, 0], [4, 4, 3], [4, 0, 2]], 1, 14));
+        faces.Add(Face([[4, 4, 0], [0, 4, 0], [0, 4, 3], [4, 4, 3]], 1, 15));
+        faces.Add(Face([[0, 4, 0], [0, 0, 0], [0, 0, 2], [0, 4, 3]], 1, 16));
+        return new GeometryData
+        {
+            BoundingBox = [0, 0, 0, 4, 4, 3], Faces = faces,
+            BrepSolids = [new GeoBrepSolid { IsClosed = true, FaceIndices = Enumerable.Range(0, faces.Count).ToList() }],
+        };
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ExportCurrent_HoleTouchingItsOutline_IsAnInnerBoundOfItsRegion(bool sameWinding)
+    {
+        var geometry = BoxWithATouchingHole(sameWinding);
+        var bottomLoops = geometry.Faces[0].SourceLoops!;
+        var split = GRepParserV2.ClassifyCoplanarRings(bottomLoops, exactPredicates: true);
+        Assert.Equal(2, split.Count);
+        Assert.All(split, region => Assert.Empty(region.Holes));
+        var grouped = Assert.Single(GeometryValidation.CoplanarRegions(bottomLoops));
+        Assert.Equal(0, grouped.Outer);
+        Assert.Equal([1], grouped.Holes);
+
+        string ifc = Export(IfcProfile.Current, geometry);
+
+        var points = Regex.Matches(ifc, @"#(\d+)=IFCCARTESIANPOINT\(\(([^,)]*),([^,)]*),([^)]*)\)\)").ToDictionary(match => match.Groups[1].Value,
+            match => Enumerable.Range(2, 3).Select(group => double.Parse(match.Groups[group].Value, CultureInfo.InvariantCulture)).ToArray());
+        var loops = Regex.Matches(ifc, @"#(\d+)=IFCPOLYLOOP\(\(([^)]*)\)\)").ToDictionary(match => match.Groups[1].Value,
+            match => match.Groups[2].Value.Split(',').Select(token => points[token[1..]]).ToList());
+        var bounds = Regex.Matches(ifc, @"#(\d+)=(IFCFACEOUTERBOUND|IFCFACEBOUND)\(#(\d+),\.T\.\)").ToDictionary(match => match.Groups[1].Value,
+            match => (IsOuter: match.Groups[2].Value == "IFCFACEOUTERBOUND", Ring: loops[match.Groups[3].Value]));
+        var faces = Regex.Matches(ifc, @"=IFCFACE\(\(([^)]*)\)\);")
+            .Select(match => match.Groups[1].Value.Split(',').Select(token => bounds[token[1..]]).ToList()).ToList();
+        var bottom = Assert.Single(faces, face => face.All(bound => bound.Ring.All(point => point[2] == 0)));
+        Assert.Equal([true, false], bottom.Select(bound => bound.IsOuter));
+        double unit = bottom[0].Ring.Max(point => point[0]) / 4;
+        Assert.Equal(16.0, SignedArea(bottom[0].Ring) / (unit * unit), 6);
+        Assert.Equal(-1.0, SignedArea(bottom[1].Ring) / (unit * unit), 6);
     }
 
     // Three bodies of one solid that stand on one serialized Face (handle 11): a ring, a pillar inside the hole of the ring and
