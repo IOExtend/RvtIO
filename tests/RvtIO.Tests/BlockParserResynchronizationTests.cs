@@ -227,6 +227,38 @@ public class BlockParserResynchronizationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void RecoveryReadsAFramedBlockContainingAnIndexedRecordLookalike(bool scratch)
+    {
+        const uint wall = 724, size = 64;
+        const int wallStart = 23, recordStart = wallStart + 16 + 4;
+        var chunk = new byte[wallStart + 16 + (int)size];
+        WriteHeader(chunk, 0, 713, 400, 0x0200);
+        WriteHeader(chunk, wallStart, wall, size, 0x0200);
+        WriteWord(chunk, recordStart, wall);
+        WriteWord(chunk, recordStart + 4, 32);
+        WriteWord(chunk, recordStart + 8, 0x053C);
+        WriteWord(chunk, chunk.Length - 4, size);
+
+        using var temporary = new MemoryStream();
+        var chunks = new PartitionChunks(scratch ? new PartitionChunks.Backing(temporary) : null);
+        chunks.Add(chunk);
+        var state = new ParsingState
+        {
+            Chunks = chunks, PartitionChunkCount = 1, StaleCopiesRemoved = true,
+            AllKnownIds = [wall], ElemTable = new() { [wall] = 0 },
+        };
+        RvtFileReader.ClassifyAndParseRecords(chunks, state, null);
+        Assert.Null(state.Records[wall].CategoryId);
+
+        RvtFileReader.ParseBlocks(state, null);
+
+        var row = ElementBuilder.CreateElemTableElement(wall, state.ElemTable[wall], state, []);
+        Assert.Equal("OST_Walls", row.Category);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void RecoveryStopsAtASplitListedBlockAfterRegainingAlignment(bool scratch)
     {
         const uint listed = 724, split = 735, wall = 746, size = 8;
