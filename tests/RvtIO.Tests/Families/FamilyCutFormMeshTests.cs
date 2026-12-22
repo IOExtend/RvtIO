@@ -371,9 +371,42 @@ public class FamilyCutFormMeshTests
     [Fact]
     public void ACutterThatCutsNothingAtTheSavedTypeIsRefused()
     {
-        var document = CutterWorld.Document(Slots([-1.2, 0.2, 1.6]) with { Stored = [-1.2, 0.2] }, CutterWorld.Type(0.4, 3));
+        // The plate ends at 1.5 and the last void starts at 1.6: the cut is the stored one with it and without it.
+        var document = CutterWorld.Document(Slots([-1.2, 0.3, 1.8]) with { Stored = [-1.2, 0.3] }, CutterWorld.Type(0.4, 3));
 
-        Assert.Equal("saved-state-mismatch", Compute(document).Refusal?.Code);
+        Assert.Equal(new RvtFamilyRefusal("saved-state-mismatch", $"element {Plate}"), Compute(document).Refusal);
+    }
+
+    private static IEnumerable<(GeoFace Face, bool Flat)> Sources(bool flat = true) =>
+        CutterWorld.Box(-1.5, -0.5, 0, 1.5, 0.5, 2).Concat(CutterWorld.Box(-1, -0.25, 0.5, 0, 0.75, 2.5)).Select(face => (face, flat));
+
+    // Areas do not tell a cut from another where the file stores curved faces, so the flat faces are counted plane by plane.
+    [Fact]
+    public void ACutWithAWallTheFileDoesNotStoreIsNotTheStoredCut()
+    {
+        var cut = CutterWorld.Cut(1, [-0.5]);
+        var whole = CutterWorld.Box(-1.5, -0.5, 0, 1.5, 0.5, 2);
+
+        Assert.True(FamilyCutForms.SamePlanes(cut, cut, Sources()));
+        Assert.False(FamilyCutForms.SamePlanes(cut, whole, Sources()));
+        Assert.False(FamilyCutForms.SamePlanes(whole, cut, Sources()));
+        // The same walls as facets of a curved side lie in no plane the file must have.
+        var facets = cut.Where(face => !whole.Exists(side => side.Normal.SequenceEqual(face.Normal)
+            && Math.Abs(side.Normal.Zip(side.Origin, (n, o) => n * o).Sum() - face.Normal.Zip(face.OuterVertices![0], (n, o) => n * o).Sum()) < 1e-9));
+        Assert.False(FamilyCutForms.SamePlanes([.. whole, .. facets], whole, Sources()));
+        Assert.True(FamilyCutForms.SamePlanes([.. whole, .. facets], whole, Sources(flat: false)));
+    }
+
+    // A plane that holds another number of faces than the file has in it is another cut, though each face of it lies in a stored plane.
+    [Fact]
+    public void ACutWithAnotherNumberOfFacesInAPlaneIsNotTheStoredCut()
+    {
+        var whole = CutterWorld.Box(-1.5, -0.5, 0, 1.5, 0.5, 2);
+        var strips = CutterWorld.Box(-1.5, -0.5, 0, -0.5, 0.5, 2).Concat(CutterWorld.Box(0.5, -0.5, 0, 1.5, 0.5, 2))
+            .Where(face => Math.Abs(face.Normal[0]) < 0.5).Concat(whole.Where(face => Math.Abs(face.Normal[0]) > 0.5)).ToList();
+
+        Assert.False(FamilyCutForms.SamePlanes(strips, whole, Sources()));
+        Assert.False(FamilyCutForms.SamePlanes(whole, strips, Sources()));
     }
 
     // The slots divide the plate into strips: each plane of a strip holds as many faces as the file has in it.
