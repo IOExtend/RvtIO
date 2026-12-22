@@ -224,6 +224,66 @@ public class OwnElementClassTests
         Assert.Equal(new StairComponentSource.ElementClassRoot(2, null), walked.OwnedElementClassRoots[123]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SmallElementClassesComeFromTheirProjectRecordsEvenWhenAnotherPartitionCannotBeFramed(bool removeFamilyRecords)
+    {
+        const ushort linePattern = 2325, material = 2486;
+        byte[] pattern = Frame(linePattern), paint = Frame(material);
+        BitConverter.GetBytes(456u).CopyTo(paint, 0);
+        BitConverter.GetBytes(456).CopyTo(paint, 50);
+        // A loaded family can reuse both IDs. Neither of its roots belongs to the project table.
+        byte[] family = Frame(157);
+        byte[] stream = removeFamilyRecords ? [.. pattern, .. paint] : [.. family, .. pattern, .. paint, .. paint];
+        int start = removeFamilyRecords ? 0 : family.Length;
+        var state = new ParsingState
+        {
+            AllKnownIds = [123, 456],
+            ElemRecOwningElementIds = new() { [123] = -1, [456] = -1 },
+            Chunks = [stream],
+            FramedPartitions = [new PartitionFraming.Framed([stream],
+                [new(102, 123, start, pattern.Length), new(102, 456, start + pattern.Length, paint.Length)], 4), null],
+        };
+        Element[] elements = [new() { Id = 123 }, new() { Id = 456 }];
+
+        RvtFileReader.RunTfStreamWalk(state);
+        StairComponentSource.Apply(elements, state);
+
+        Assert.Multiple(
+            () => Assert.Equal("LinePatternElem", elements[0].RootClassName),
+            () => Assert.Equal("MaterialElem", elements[1].RootClassName),
+            () => Assert.Equal((linePattern, material), (state.ElemClassIdx[123], state.ElemClassIdx[456])));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void UnframedBytesCannotSupplyOrInvalidateAnOwnClass(bool hasSchemaSeed, bool duplicate)
+    {
+        const ushort material = 2486;
+        byte[] stream = Frame(material);
+        var state = new ParsingState
+        {
+            WideSchema = hasSchemaSeed ? new FileSchema(new SchemaDocument()) : null,
+            R22View = hasSchemaSeed,
+            AllKnownIds = [123],
+            ElemRecOwningElementIds = new() { [123] = -1 },
+            Chunks = [duplicate ? [.. stream, .. stream] : stream],
+            FramedPartitions = [null],
+        };
+        if (hasSchemaSeed) state.OwnedElementClassRoots[123] = new(1, material);
+        var element = new Element { Id = 123 };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        StairComponentSource.Apply([element], state);
+
+        Assert.Empty(state.WalkedElementClassRoots);
+        Assert.Equal(hasSchemaSeed ? "MaterialElem" : null, element.RootClassName);
+    }
+
     [Fact]
     public void AFileWithItsOwnClassSchema_CountsTheRecordInPlaceOfTheSeededRoot_AndKeepsTheSeedOfARootLeftWithoutA2022Class()
     {

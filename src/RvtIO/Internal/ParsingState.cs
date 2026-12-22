@@ -753,13 +753,11 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, StairComponentSource.MembershipRoot> StairMembershipRoots { get; } = new();
     public Dictionary<uint, StairComponentSource.ElementClassRoot> OwnedElementClassRoots { get; } = new();
 
-    /// <summary>The same root count as <see cref="OwnedElementClassRoots"/>, taken from the counted roots alone (the records of the project's
-    /// block, or the stream walk when a stream is not read by its framing). A file with its own class schema is seeded in
-    /// <see cref="OwnedElementClassRoots"/> by the schema index; read by the walk, the walk then counts the same block a second time, so
-    /// every id there reads as a duplicate; the stair source reads this table instead.</summary>
+    /// <summary>Root counts taken only from framed records in the project's own block.
+    /// Unlike <see cref="OwnedElementClassRoots"/>, this table does not contain seeds from the native schema index.</summary>
     public Dictionary<uint, StairComponentSource.ElementClassRoot> WalkedElementClassRoots { get; } = new();
 
-    /// <summary>The root count of the stair source: the stream walk's own count when the walk saw the element, else the seeded one.</summary>
+    /// <summary>The framed root count when available, otherwise the native schema seed.</summary>
     internal StairComponentSource.ElementClassRoot? StairClassRoot(uint id) =>
         WalkedElementClassRoots.TryGetValue(id, out var walked) ? walked
         : OwnedElementClassRoots.TryGetValue(id, out var seeded) ? seeded : null;

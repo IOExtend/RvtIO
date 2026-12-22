@@ -21,7 +21,7 @@ internal static class StairComponentSource
         || CountsClassRoot(state, classId, owner);
 
     internal static void Record(ParsingState state, byte[] data, int start, uint size,
-        ushort classId, uint owner)
+        ushort classId, uint owner, bool countClassRoot = true)
     {
         bool headerMatches = start >= 0 && start <= data.Length - 4
             && BitConverter.ToUInt32(data, start) == owner;
@@ -57,9 +57,13 @@ internal static class StairComponentSource
             state.StairMembershipRoots[owner] = state.StairMembershipRoots.TryGetValue(owner, out var prior)
                 ? new(prior.BlockCount + 1, null) : new(1, value);
         }
+        if (countClassRoot) RecordClassRoot(state, data, start, size, classId, owner);
+    }
+
+    internal static void RecordClassRoot(ParsingState state, byte[] data, int start, uint size, ushort classId, uint owner)
+    {
         if (!CountsClassRoot(state, classId, owner)) return;
-        ushort? exactClass = headerMatches
-            && TfBlockDeserializer.TryExtractOwnElementClass(data, start, size, classId, out int namedOwner)
+        ushort? exactClass = TfBlockDeserializer.TryExtractOwnElementClass(data, start, size, classId, out int namedOwner)
             && namedOwner == owner ? classId : null;
         state.OwnedElementClassRoots[owner] = state.OwnedElementClassRoots.TryGetValue(owner, out var existing)
             ? new(existing.BlockCount + 1, null) : new(1, exactClass);
