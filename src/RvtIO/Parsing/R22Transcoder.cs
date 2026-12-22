@@ -285,9 +285,9 @@ internal sealed class R22Transcoder
         }
         if (p < n)
         {
-            if (n - p > Array.MaxLength - output.Length)
+            if (n - p > TfStreamWalker.MaxResidentChunk - output.Length)
             {
-                // The tail cannot be exposed as one array. Keep its original segments.
+                // The tail cannot be read as one array. Keep its original segments.
                 Flush(true);
                 source.AppendTail(p, result);
             }
