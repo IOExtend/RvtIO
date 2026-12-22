@@ -333,12 +333,16 @@ internal static class FamilyCutForms
     }
 
     // Whether every corner of every curved face the file stores lies on a curved side of a form that was cut: a round hole
-    // whose radius a type changes no longer lies on the arc of the void that cuts it.
+    // whose radius a type changes no longer lies on the arc of the void that cuts it. The file draws a curved face as chords, so
+    // where the edge of a cut crosses one, the corner is on the chord and not on the arc: the corner is then taken to the nearest
+    // place of the surface the file stores for the face, if it stores one, which has the radius and the axis the arc must have.
     private static bool SameCurved(IReadOnlyList<GeoFace> stored, IEnumerable<CurvedSide> sides)
     {
         var curves = sides.ToList();
+        bool Held(double[] point) => curves.Exists(side => side.Holds(point, Tolerance));
         foreach (var face in stored.Where(face => face.CurvedSurface || face.Surface != null))
-            if (face.OuterVertices is not { } corners || corners.Exists(corner => !curves.Exists(side => side.Holds(corner, Tolerance))))
+            if (face.OuterVertices is not { } corners || corners.Exists(corner => !Held(corner)
+                    && !(face.Surface is { } surface && surface.TryLocate(corner, out var nearest, out _, out _, out _) && Held(nearest))))
                 return false;
         return true;
     }

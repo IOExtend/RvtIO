@@ -1,5 +1,6 @@
 using RvtIO.BuiltIns;
 using RvtIO.Families;
+using RvtIO.Internal;
 using RvtIO.Meshes;
 using RvtIO.Model;
 using RvtIO.Parsing;
@@ -715,6 +716,31 @@ public class FamilyCutFormMeshTests
             Assert.Equal(6 - 2 * polygon, ClosedSolid.Volume(CutterWorld.Drawn(computed)), 7);
         }
         else Assert.Equal(new RvtFamilyRefusal("saved-state-mismatch", $"element {Plate}"), computed.Refusal);
+    }
+
+    // The file draws a round wall as chords, so where another cut crosses a chord the corner is beside the arc, on the chord: the
+    // surface the file stores for the wall says which arc it is of. A void of another radius is still not the one of that surface.
+    [Theory]
+    [InlineData(0.6, false)]
+    [InlineData(0.9, true)]
+    public void ACornerOnAChordOfARoundWallIsComparedByTheSurfaceOfTheWall(double size, bool refused)
+    {
+        List<GeoFace> Crossed(List<GeoFace> faces)
+        {
+            foreach (var face in faces.Where(face => face.CurvedSurface))
+            {
+                face.Surface = ExactSurface.Cylinder([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], 0.3);
+                var ring = face.OuterVertices!;
+                int at = ring.FindIndex(corner => Math.Abs(corner[2] - ring[(ring.IndexOf(corner) + 1) % ring.Count][2]) < 1e-9);
+                var (a, b) = (ring[at], ring[(at + 1) % ring.Count]);
+                ring.Insert(at + 1, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, a[2]]);
+            }
+            return faces;
+        }
+        var document = CutterWorld.Document(new CutterOptions { Round = true, Xs = [0], Y = 0, Z = 0, Size = 0.6, Faces = Crossed },
+            CutterWorld.Type(size));
+
+        Assert.Equal(refused ? new RvtFamilyRefusal("saved-state-mismatch", $"element {Plate}") : null, Compute(document).Refusal);
     }
 
     // The profile of one void has two circles: the walls of the second hole lie on the arcs of its second loop. The type sizes
