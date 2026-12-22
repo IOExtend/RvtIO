@@ -916,7 +916,7 @@ public partial class IfcExporter
         _axisExtrusionBodyCurrent.Clear();
         // The elements that the writers outside the product loop may write: the product loop leaves out the ones whose export flags say No
         // (ExportFlagIsNo), and so must they. The whole list stays the source of lookups (hosts, types, levels).
-        var exportableElements = info.Elements.Where(element => !ExportFlagIsNo(element, elemById)).ToList();
+        var exportableElements = info.Elements.Where(element => !ExportFlagIsNo(element, elemById, CurrentProfile)).ToList();
         var writtenGridElementIds = CurrentProfile
             ? CreateCurrentGrids(w, ownerHistId, footPrintSubCtxId, axisId, exportableElements, info.ElemTableIsExact,
                 storeyIfcIds, storeyPlacements, storeyContents)
@@ -1881,7 +1881,7 @@ public partial class IfcExporter
                     _diag?.WriteLine($"Timing: product loop visited {processedProducts} records and wrote {exportedCount} products at {exportClock.Elapsed.TotalSeconds:F1}s");
                 }
             }
-            if (ExportFlagIsNo(elem, elemById)) { Skip(elem, "export-to-ifc-flag-no"); continue; }
+            if (ExportFlagIsNo(elem, elemById, CurrentProfile)) { Skip(elem, "export-to-ifc-flag-no"); continue; }
             if (spatialTerrainElementIds.Contains(elem.Id)
                 || groupDefinitionTopographyIds.Contains(elem.Id))
             { Skip(elem, "terrain-or-group-topography"); continue; }
@@ -1973,7 +1973,7 @@ public partial class IfcExporter
                     ? "IFCWALL"
                 : CurrentProfile && elem.CategoryId == RampCategoryId
                     ? "IFCRAMP"
-                : CurrentProfile && elem.CategoryId == VerticalCirculationCategoryId
+                : CurrentProfile && IsTransportElementCurrent(elem, elemById)
                     ? "IFCTRANSPORTELEMENT"
                 : MapCategoryToIfcTypeForSchema(elem.CategoryId, _resolvedConfig.Schema)
                     ?? (elem.CategoryId == null && elem.Transform != null && elem.TypeId > 0
@@ -4894,7 +4894,7 @@ public partial class IfcExporter
                 "IFCRAMP" =>
                     $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},.NOTDEFINED.",
                 "IFCTRANSPORTELEMENT" =>
-                    $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},$,$,$",
+                    $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},{TransportOperationArgument(ResolveTransportElementTypeCurrent(elem, elemById))},$,$",
                 "IFCSTAIRFLIGHT" =>
                     $"{S(productGlobalId)},{R(ownerHistId)},{S(elemName)},$,{S(elemTypeName)},{R(elemPlacementId)},{shapeArg},{S(elem.Id.ToString())},{(CurrentProfile ? StairFlightAttributes(elem, elemById, stairRuns) : "$,$,$,$")}",
                 "IFCCOLUMN" or "IFCBEAM" or "IFCMEMBER" or "IFCPLATE"
@@ -7631,8 +7631,8 @@ public partial class IfcExporter
         }
 
         // Reused verbatim by Pset_BuildingElementProxyCommon.Reference
-        // (ExportBuildingElementProxyCommonPropertySet).
-        if (ifcType == "IFCBUILDINGELEMENTPROXY")
+        // (ExportBuildingElementProxyCommonPropertySet). A transport element of a proxy category keeps it.
+        if (ifcType is "IFCBUILDINGELEMENTPROXY" or "IFCTRANSPORTELEMENT")
         {
             if (element.ValidatedProxyTypeReferenceIsBlocked)
                 return null;
@@ -63586,13 +63586,18 @@ public partial class IfcExporter
         && hasMaterializedHostedOpeningOperand;
 
     /// <summary>Whether the "Export to IFC" flags keep an element out of the file: the instance flag (-1019012) is read first, 2 is No and 1 is Yes, which beats a No on
-    /// the type; any other value defers to the "Export Type to IFC" flag (-1019013) of the type of the element.</summary>
-    internal static bool ExportFlagIsNo(Element element, IReadOnlyDictionary<int, Element> elementsById)
+    /// the type; any other value defers to the "Export Type to IFC" flag (-1019013) of the type of the element, found by its TypeId. In
+    /// the current profile, a transport mapping category whose TypeId names no element falls back to the type lookup of mapping
+    /// (the native master, then the type parameter), regardless of the selected IFC class.</summary>
+    internal static bool ExportFlagIsNo(Element element, IReadOnlyDictionary<int, Element> elementsById, bool currentProfile = false)
     {
         int? own = element.FirstProductParameterInteger(Element.ProductParameter.ExportToIfc);
         if (own is 1 or 2) return own == 2;
-        return element.TypeId > 0 && elementsById.TryGetValue(element.TypeId, out var flagType)
-            && flagType.FirstProductParameterInteger(Element.ProductParameter.ExportTypeToIfc) == 2;
+        Element? flagType = null;
+        if (element.TypeId > 0) elementsById.TryGetValue(element.TypeId, out flagType);
+        if (flagType == null && currentProfile && IsTransportMappingCategory(element.CategoryId))
+            flagType = TransportElementTypeElement(element, elementsById);
+        return flagType?.FirstProductParameterInteger(Element.ProductParameter.ExportTypeToIfc) == 2;
     }
 
     /// <summary>Exact product-role authority recovered from Element.m_unplacedOwnerId.</summary>
@@ -67814,6 +67819,10 @@ public partial class IfcExporter
                 continue;
 
             int typeElemId = ResolveTypeObjectElementId(instElem, elemById, currentProfile);
+            if (currentProfile && product.ifcType == "IFCTRANSPORTELEMENT"
+                && (typeElemId <= 0 || typeElemId == instElem.Id || !elemById.ContainsKey(typeElemId))
+                && TransportElementTypeElement(instElem, elemById) is { } transportType)
+                typeElemId = transportType.Id;
             if (typeElemId <= 0 || !elemById.TryGetValue(typeElemId, out var canonicalType))
                 continue;
 
@@ -67912,6 +67921,7 @@ public partial class IfcExporter
             // The slot of a door style holds its OperationType; doors that disagree leave it NOTDEFINED below.
             string predefinedType = currentProfile && typeClass == "IFCSTAIRFLIGHTTYPE" ? StairFlightTypePredefinedTypeCurrent(instElem)
                 : currentProfile && typeClass == "IFCDOORSTYLE" ? DoorStyleOperationCurrent(canonicalType, instElem)
+                : typeClass == "IFCTRANSPORTELEMENTTYPE" ? ResolveTransportElementTypeCurrent(instElem, elemById)
                 : ResolveNativeTypePredefinedType(canonicalType, instElem, typeClass, currentProfile);
             if (!typeGroups.TryGetValue(key, out var members))
             {
@@ -68286,7 +68296,7 @@ public partial class IfcExporter
         if (ifcType == "IFCWINDOW" && element.CategoryId == -2000014)
             return Own(element.ValidatedWindowTypeReferenceName, element.ValidatedWindowTypeReferenceIsExplicit,
                 element.ValidatedWindowTypeReferenceIsBlocked);
-        if (ifcType == "IFCBUILDINGELEMENTPROXY")
+        if (ifcType is "IFCBUILDINGELEMENTPROXY" or "IFCTRANSPORTELEMENT")
             return Own(element.ValidatedProxyTypeReferenceName, element.ValidatedProxyTypeReferenceIsExplicit,
                 element.ValidatedProxyTypeReferenceIsBlocked);
         if ((ifcType == "IFCROOF" && element.CategoryId == -2000035)

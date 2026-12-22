@@ -8,6 +8,10 @@ API between minor releases.
 
 ### Added
 
+- The types of a family are now computed when a locked angle holds a line of a sketch that no form uses, such as a guide
+  triangle under a grille. Such a line may place no form: the sketch is looked at once, on the shape the other relations give, and
+  a type that does not meet it is refused, as is one in which it would move an arc or a group that stays. Only a family that was
+  refused for such an angle, and is not loaded into another one, is read this way; any other is read as before.
 - The types of a family are now computed when a connector is bound to the loop of edges of a face and an unlabelled dimension
   or alignment only drags a free reference line after it: a straight line across the axis, drawn after the connector, alone in
   a sketch no form is drawn from, unpinned and held by nothing else along the axis. The face places the connector, so the line
@@ -67,6 +71,11 @@ API between minor releases.
   lengths, and stair inputs likewise come only from framed project records, so where a partition cannot be framed these values
   stay empty instead of being taken from the scan, where a loaded family's record could replace the project's. A file whose
   partitions are all framed keeps its class hints as before.
+- IFC export, current profile: an elevator or escalator now says what it is (`ELEVATOR` or `ESCALATOR` in the
+  `OperationType` of an IFC2X3 `IfcTransportElement`, the `PredefinedType` of an IFC4 one and of the type), and one
+  modelled in Specialty Equipment or Generic Models is an `IfcTransportElement` instead of an
+  `IfcBuildingElementProxy` when its family name or `IfcExportAs` says so (see
+  [Ramps and Transport Elements](docs/ifc-export.md#ramps-and-transport-elements-current-profile)).
 - A flat face whose loop is one closed edge or two edges meeting at both ends, such as the end of a round extrusion, takes the
   way the file walks the loop, as other loops do. Before, it followed the order of the stored points, so such ends faced into
   the solid and the read and computed meshes were left open. A computed type now faces the ends of every circle out of the solid,

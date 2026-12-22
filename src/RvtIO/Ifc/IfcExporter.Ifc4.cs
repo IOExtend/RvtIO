@@ -518,8 +518,9 @@ public partial class IfcExporter
                     break;
 
                 case "IFCTRANSPORTELEMENT":
+                    // IFC4 replaces OperationType and the two capacities with PredefinedType.
                     if (a.Length == 11)
-                        newArgs = $"{string.Join(",", a.Take(8))},.NOTDEFINED.";
+                        newArgs = $"{string.Join(",", a.Take(8))},{(a[8] == "$" ? ".NOTDEFINED." : a[8])}";
                     break;
 
                 case "IFCDOORSTYLE":

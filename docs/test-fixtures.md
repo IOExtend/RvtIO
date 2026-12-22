@@ -15,6 +15,7 @@ A file may lie directly in the folder or in one level of subfolders (`2020`, `20
 |---|---|
 | `2022/TESTFILE.rvt` | the main project file of the integration tests |
 | `2020/Test_2020.rvt`, `2022/Test_2022.rvt`, `2025/Test_2025.rvt` | schema, element table and name tests of three Revit versions |
+| `Snowdon Towers Sample Architectural.rvt` | ramp and elevator classes, `IfcVerticalCirculationSampleTests` (the Autodesk sample installed with Revit 2024 or 2025) |
 | `bim_dump.txt` | the dump of an independent BIM reader for `TESTFILE.rvt`, read by `ReferenceApiTests` |
 | `formats_latest_decompressed.bin` | the decompressed `Formats/Latest` stream, read by `FormatsLatestAnalysisTests` |
 | `TestData/*.bin` | class blocks captured from project files (38 files, below) |
@@ -121,6 +122,18 @@ without separators, for example `crcio-tail-1274.rvt`. Each case skips if its RV
 the stream prefix. `NativePartitionTailBoundary_MatchesTheExpectedLayout` measures partition streams through the
 terminal marker. Both tests compare the native and re-encoded parity layouts. Changing one parity bit must report
 a bad tail while gzip decoding or partition framing still succeeds.
+
+## Door and window overall sizes
+
+`IfcDoorWindowOverallSizeSampleTests` exercises the current IFC2X3 profile with local samples:
+
+- `RVTIO_DOOR_WINDOW_ARCH25_RVT`: the Revit 2025 architecture model.
+- `RVTIO_DOOR_WINDOW_ARCH25_IFC`: its matching reference IFC2X3 in the same native length units.
+- `RVTIO_DOOR_WINDOW_DACH24_RVT`: the metric Revit 2024 DACH model.
+
+The architecture test compares both overall dimensions with the reference for occurrences whose authored wall cut
+is decoded but has no IFC fill relation. The DACH test checks that a recorded but undecoded cut does not replace
+the parameter-first fallback; it is not a claim of reference parity for undecoded cuts.
 
 ## Format corpus regression check
 

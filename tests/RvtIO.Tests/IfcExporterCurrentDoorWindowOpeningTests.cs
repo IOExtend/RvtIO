@@ -11,7 +11,7 @@ public class IfcExporterCurrentDoorWindowOpeningTests
     private const int WallElement = 30, DoorElement = 31, SymbolElement = 50;
 
     private static (IfcExporterCurrentWallExtrusionTests.Fixture Fixture, int Opening, Dictionary<int, Element> Elements, Dictionary<int, int> Products)
-        Scene(double[] symbolBox, double turnDegrees = 0, string fillerType = "IFCDOOR")
+        Scene(double[] symbolBox, double turnDegrees = 0, string fillerType = "IFCDOOR", bool writeFill = true)
     {
         // the whole scene turned about the vertical axis: the wall, its location line and the instance transform
         double cos = Math.Cos(turnDegrees * Math.PI / 180), sin = Math.Sin(turnDegrees * Math.PI / 180);
@@ -30,7 +30,7 @@ public class IfcExporterCurrentDoorWindowOpeningTests
         int opening = f.W.Add("IFCOPENINGELEMENT", $"'g',#1,'Single-Flush:800 x 2100:31',$,'Opening',#{openingPlacement},#{shape},'31'");
         int door = f.W.Add(fillerType, $"'d',#1,'Single-Flush',$,$,#{openingPlacement},$,'31'");
         f.W.Add("IFCRELVOIDSELEMENT", $"'v',#1,$,$,#{wall},#{opening}");
-        f.W.Add("IFCRELFILLSELEMENT", $"'f',#1,$,$,#{opening},#{door}");
+        if (writeFill) f.W.Add("IFCRELFILLSELEMENT", $"'f',#1,$,$,#{opening},#{door}");
 
         double[][] loop = [[-1.3123359580052494, 0.3313648293963368, 0], [1.3123359580052485, 0.33136482939633194, 0],
             [1.3123359580052476, 0.33136482939633194, 6.889763779527558], [-1.3123359580052498, 0.3313648293963368, 6.889763779527558]];
@@ -49,6 +49,29 @@ public class IfcExporterCurrentDoorWindowOpeningTests
             [SymbolElement] = new() { Id = SymbolElement, Geometry = new GeometryData { BoundingBox = [0, 0, 0, 0, 0, 0], RootBoundingBox = symbolBox } },
         };
         return (f, opening, elements, new Dictionary<int, int> { [wall] = WallElement, [door] = DoorElement });
+    }
+
+    [Theory]
+    [InlineData("IFCDOOR", true)]
+    [InlineData("IFCWINDOW", true)]
+    [InlineData("IFCDOOR", false)]
+    public void UnlinkedFillerUsesOnlyItsOwnHostedCut(string ifcType, bool correctHost)
+    {
+        var (f, opening, elements, products) = Scene([-1, -1, 0, 1, 0.5, 3], 37, ifcType, writeFill: false);
+        var filler = elements[DoorElement];
+        filler.SerializedHostId = correctHost ? WallElement : SymbolElement;
+        int fillerId = products.Single(pair => pair.Value == DoorElement).Key;
+        int index = Enumerable.Range(0, f.W.EntityCount).Single(i => f.W.EntityAt(i).Id == fillerId);
+        f.W.ReplaceArgs(index, f.W.EntityAt(index).Args + ",2000.,700.");
+        string oldOpening = f.Find(opening).Args;
+        int count = f.W.EntityCount;
+
+        Assert.Equal(0, new IfcExporter().ApplyCurrentDoorWindowOpenings(f.W, elements, products));
+
+        Assert.Equal(correctHost ? 2100 : 2000, double.Parse(f.Attributes(fillerId)[8], System.Globalization.CultureInfo.InvariantCulture), 6);
+        Assert.Equal(correctHost ? 800 : 700, double.Parse(f.Attributes(fillerId)[9], System.Globalization.CultureInfo.InvariantCulture), 6);
+        Assert.Equal(oldOpening, f.Find(opening).Args);
+        Assert.Equal(count, f.W.EntityCount);
     }
 
     private static (string[] Placement, string[] Solid, string[] Profile) Read(IfcExporterCurrentWallExtrusionTests.Fixture f, int opening)
