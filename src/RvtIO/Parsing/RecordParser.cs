@@ -163,11 +163,9 @@ internal static class RecordParser
 
     private static void AddRecordRange(List<(int Start, int End)> ranges, int start, int end)
     {
-        // The block recovery scan only needs the ends of contiguous record runs.
-        if (ranges.Count > 0 && ranges[^1].End == start)
-            ranges[^1] = (ranges[^1].Start, end);
-        else
-            ranges.Add((start, end));
+        // Keep each start so block recovery can discard a lookalike without also
+        // discarding a real record at the lookalike's declared end.
+        ranges.Add((start, end));
     }
 
     private static bool TryReadR22Header(ReadOnlySpan<byte> chunk, int position,

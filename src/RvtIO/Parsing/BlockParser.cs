@@ -369,16 +369,20 @@ internal static class BlockParser
                 if (atBoundary || cls != 0 && TfBlockDeserializer.HasClass(cls))
                     break;
             }
-            if (size is >= 4 and <= MaxBlockSize && size <= remaining
+            if (limit - pos >= 16 && size is >= 4 and <= MaxBlockSize && size <= remaining
                 && LittleEndianBytes.U32(chunk, pos + 12 + (int)size) == size)
             {
                 int end = pos + 16 + (int)size;
                 ushort cls = LittleEndianBytes.U16(chunk, pos + 12);
                 bool knownOwner = state.AllKnownIds.Contains(owner);
                 bool knownClass = cls != 0 && TfBlockDeserializer.HasClass(cls);
-                if (ElementIdEncoding.IsSupported(owner) && cls != 0 && (atBoundary || knownOwner && knownClass)
-                    && (end <= limit || RecordsFitInsideBlock(recordRanges!, recordIndex, pos + 16, end)))
+                if (ElementIdEncoding.IsSupported(owner) && cls != 0 && (atBoundary || knownOwner && knownClass))
                 {
+                    // A record starting in this frame's body is a lookalike, even if
+                    // its size extends past the frame. Do not use its end as a stride.
+                    while (recordRanges != null && recordIndex < recordRanges.Count
+                        && recordRanges[recordIndex].Start < end)
+                        recordIndex++;
                     // At a boundary the footer can carry alignment past an unknown class without decoding it.
                     if (knownClass && ParseBlock(chunk, pos, owner, size, knownOwner, state, collectBlockOnlyIds, pending))
                         count++;
@@ -391,16 +395,6 @@ internal static class BlockParser
             pos++;
         }
         return count;
-    }
-
-    private static bool RecordsFitInsideBlock(IReadOnlyList<(int Start, int End)> ranges, int index, int bodyStart, int end)
-    {
-        // A complete footer-matched frame can contain record lookalikes. Still honor
-        // indexed ranges across the frame's header or end, or before the frame starts.
-        for (; index < ranges.Count && ranges[index].Start < end; index++)
-            if (ranges[index].Start < bodyStart || ranges[index].End > end)
-                return false;
-        return true;
     }
 
     /// <summary>Reads one block [elemId:4][hash:4][dataSize:4][classIdx:4][data] whose header the caller accepted: the block inventory, the

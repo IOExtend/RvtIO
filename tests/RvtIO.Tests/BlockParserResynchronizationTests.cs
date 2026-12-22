@@ -225,19 +225,35 @@ public class BlockParserResynchronizationTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RecoveryReadsAFramedBlockContainingAnIndexedRecordLookalike(bool scratch)
+    [InlineData(false, -16)]
+    [InlineData(true, -16)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 24)]
+    [InlineData(true, 24)]
+    public void RecoveryReadsBothBlocksDespiteAnIndexedRecordLookalike(bool scratch, int pastWallEnd)
     {
-        const uint wall = 724, size = 64;
+        const uint wall = 724, secondWall = 735, size = 64, secondSize = 8;
         const int wallStart = 23, recordStart = wallStart + 16 + 4;
-        var chunk = new byte[wallStart + 16 + (int)size];
+        const int wallEnd = wallStart + 16 + (int)size;
+        const int realRecordStart = wallEnd + 16 + (int)secondSize, realRecordSize = 48;
+        var chunk = new byte[realRecordStart + 12 + realRecordSize];
         WriteHeader(chunk, 0, 713, 400, 0x0200);
         WriteHeader(chunk, wallStart, wall, size, 0x0200);
         WriteWord(chunk, recordStart, wall);
-        WriteWord(chunk, recordStart + 4, 32);
+        WriteWord(chunk, recordStart + 4, (uint)(wallEnd + pastWallEnd - recordStart - 12));
         WriteWord(chunk, recordStart + 8, 0x053C);
-        WriteWord(chunk, chunk.Length - 4, size);
+        WriteWord(chunk, wallEnd - 4, size);
+        WriteHeader(chunk, wallEnd, secondWall, secondSize, 0x0200);
+        WriteWord(chunk, realRecordStart - 4, secondSize);
+
+        // A real record directly after the longest lookalike must still exclude its payload.
+        WriteWord(chunk, realRecordStart, wall);
+        WriteWord(chunk, realRecordStart + 4, realRecordSize);
+        WriteWord(chunk, realRecordStart + 8, 0x053C);
+        const int nested = realRecordStart + 12 + 5;
+        WriteHeader(chunk, nested, wall, secondSize, 0x077B);
+        WriteWord(chunk, nested + 12 + (int)secondSize, secondSize);
 
         using var temporary = new MemoryStream();
         var chunks = new PartitionChunks(scratch ? new PartitionChunks.Backing(temporary) : null);
@@ -245,7 +261,7 @@ public class BlockParserResynchronizationTests
         var state = new ParsingState
         {
             Chunks = chunks, PartitionChunkCount = 1, StaleCopiesRemoved = true,
-            AllKnownIds = [wall], ElemTable = new() { [wall] = 0 },
+            AllKnownIds = [wall, secondWall], ElemTable = new() { [wall] = 0, [secondWall] = 0 },
         };
         RvtFileReader.ClassifyAndParseRecords(chunks, state, null);
         Assert.Null(state.Records[wall].CategoryId);
@@ -254,6 +270,8 @@ public class BlockParserResynchronizationTests
 
         var row = ElementBuilder.CreateElemTableElement(wall, state.ElemTable[wall], state, []);
         Assert.Equal("OST_Walls", row.Category);
+        Assert.Equal(new[] { wall, secondWall }, state.BlockClassInventory[0x0200].SampleElemIds);
+        Assert.False(state.BlockClassInventory.ContainsKey(0x077B));
     }
 
     [Theory]
