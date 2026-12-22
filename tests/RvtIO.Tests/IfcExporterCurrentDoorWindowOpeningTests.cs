@@ -105,6 +105,31 @@ public class IfcExporterCurrentDoorWindowOpeningTests
         Assert.Equal(rough ? 3.25 * 304.8 : 914.4, Number(f.Attributes(fillerId)[9]), 6);
     }
 
+    // A cut the reader decoded but the opening pass did not measure (no fill relation and no cut of its own, or a failure
+    // such as a wall width conflict) is not a stored profile the reader does not decode: the nominal size stays.
+    [Theory]
+    [InlineData("unlinked")]
+    [InlineData("width-conflict")]
+    public void DecodedCutLoop_ThatIsNotMeasured_KeepsTheNominalSize(string mode)
+    {
+        var (f, _, elements, products) = Scene([-1, -1, 0, 1, 0.5, 3], 37, writeFill: mode == "width-conflict");
+        var door = elements[DoorElement];
+        door.OwnSingleFamilyCutout = null;
+        door.SerializedHostId = WallElement;
+        door.Transform = new InstanceTransform { SymbolId = SymbolElement, BasisX = [1, 0, 0], BasisY = [0, 1, 0], BasisZ = [0, 0, 1] };
+        door.Parameters = [Length(-1001300, 7), Length(-1001301, 3), Length(-1001304, 7.333), Length(-1001305, 3.25)];
+        elements[SymbolElement].SerializedCutLoopCount = 1;
+        elements[SymbolElement].FamilyCutLoops = [new FamilyCutLoopData([[-1, 0, 0], [1, 0, 0], [1, 0, 2], [-1, 0, 2]], [0, -1, 0], 0)];
+        if (mode == "width-conflict") elements[WallElement].Parameters.Add(WallWidth(0.303));
+        int fillerId = products.Single(pair => pair.Value == DoorElement).Key;
+        Append(f.W, fillerId, ",2133.6,914.4");
+
+        new IfcExporter().ApplyCurrentDoorWindowOpenings(f.W, elements, products);
+
+        Assert.Equal(2133.6, Number(f.Attributes(fillerId)[8]), 6);
+        Assert.Equal(914.4, Number(f.Attributes(fillerId)[9]), 6);
+    }
+
     [Fact]
     public void ReadCutLoop_WinsOverTheRoughSize()
     {
