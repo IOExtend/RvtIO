@@ -436,6 +436,7 @@ internal class ParsingState : JsonReadFacts
     public IReadOnlyList<byte[]> Chunks { get; set; } = [];
     public IReadOnlyList<byte[]> RecordChunks { get; set; } = [];
     public IReadOnlyList<byte[]> NonRecordChunks { get; set; } = [];
+    internal Dictionary<PartitionChunks.Chunk, List<(int Start, int End)>>? LegacyRecordRanges { get; set; }
     internal PartitionChunks.Backing? PartitionScratch => (Chunks as PartitionChunks)?.Store;
     public Dictionary<uint, double> WallTypeWidths { get; set; } = new();
 
