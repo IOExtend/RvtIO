@@ -24,7 +24,19 @@ jobs:
             8.0.x
       - run: dotnet restore RvtIO.slnx
       - run: dotnet build RvtIO.slnx -c Release --no-restore
-      - run: dotnet test RvtIO.slnx -c Release --no-build
+      - name: Test with coverage
+        run: dotnet test RvtIO.slnx -c Release --no-build --collect "XPlat Code Coverage" --results-directory coverage
+      - name: Generate coverage report
+        run: |
+          dotnet tool install --global dotnet-reportgenerator-globaltool --version 5.6.3
+          reportgenerator -reports:"coverage/**/coverage.cobertura.xml" -targetdir:coverage-report -reporttypes:"Html;MarkdownSummaryGithub;Cobertura"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.os }}
+          path: |
+            coverage-report/**
+            coverage/**/coverage.cobertura.xml
+          if-no-files-found: error
       - run: dotnet pack RvtIO.slnx -c Release --no-build -o artifacts
       - run: dotnet build src/RvtIO.Scene/RvtIO.Scene.csproj -c Release -p:BuildNativeCoreOnly=true --artifacts-path native-core-check
       - uses: actions/upload-artifact@v7
