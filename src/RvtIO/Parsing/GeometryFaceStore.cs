@@ -28,9 +28,84 @@ internal sealed class GeometryFaceStore(PartitionChunks.Backing storage, bool? c
 
     internal void ArchiveForExport(Element element)
     {
-        element.Geometry?.ArchiveFaces(StoreForExport);
-        element.SerializedComputedSymbolGeometry?.ArchiveFaces(StoreForExport);
-        element.FamilyCutGeometry?.ArchiveFaces(StoreForExport);
+        ArchiveForExport(element.Geometry);
+        ArchiveForExport(element.SerializedComputedSymbolGeometry);
+        ArchiveForExport(element.FamilyCutGeometry);
+    }
+
+    private void ArchiveForExport(GeometryData? geometry)
+    {
+        if (geometry == null) return;
+        geometry.ArchiveFaces(StoreForExport);
+        geometry.ArchiveMeshNodes(StoreMeshNodes);
+    }
+
+    private readonly MemoryStream nodeOutput = new();
+    private BrowserGRepWire? nodeCodec;
+    // The face topology of a node is stored once while a node still holds it: the placements of a symbol hold the faces of
+    // the symbol's nodes, each with a placement of its own.
+    private readonly ConditionalWeakTable<IReadOnlyList<RvtIO.Geometry.Meshing.BrFace>, StoredNodeFaces> storedFaces = new();
+
+    private sealed class StoredNodeFaces(Func<IReadOnlyList<RvtIO.Geometry.Meshing.BrFace>> read)
+    {
+        private WeakReference<IReadOnlyList<RvtIO.Geometry.Meshing.BrFace>>? restored;
+
+        internal IReadOnlyList<RvtIO.Geometry.Meshing.BrFace> Read()
+        {
+            lock (this)
+            {
+                if (restored?.TryGetTarget(out var faces) == true) return faces;
+                faces = read();
+                restored = new(faces);
+                return faces;
+            }
+        }
+    }
+
+    private readonly record struct StoredNode(GeometryNode Header, StoredNodeFaces Faces);
+
+    // A node keeps its own fields; its faces are written as the geometry replay archive writes a block, in a geometry that
+    // holds only a node with them.
+    private Func<List<GeometryNode>>? StoreMeshNodes(List<GeometryNode> nodes)
+    {
+        var stored = new StoredNode[nodes.Count];
+        lock (nodeOutput)
+        {
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                var node = nodes[i];
+                if (!storedFaces.TryGetValue(node.Faces, out var faces))
+                {
+                    if (StoreFaces(node.Faces) is not { } read) return null;
+                    faces = new StoredNodeFaces(read);
+                    storedFaces.Add(node.Faces, faces);
+                }
+                stored[i] = new(node with { Faces = [] }, faces);
+            }
+        }
+        return () =>
+        {
+            var restored = new List<GeometryNode>(stored.Length);
+            foreach (var (header, faces) in stored) restored.Add(header with { Faces = faces.Read() });
+            return restored;
+        };
+    }
+
+    private Func<IReadOnlyList<RvtIO.Geometry.Meshing.BrFace>>? StoreFaces(IReadOnlyList<RvtIO.Geometry.Meshing.BrFace> faces)
+    {
+        nodeOutput.SetLength(0);
+        nodeCodec ??= new BrowserGRepWire(writer: new BinaryWriter(nodeOutput));
+        if (!nodeCodec.TryWriteArchive(new GRepData { Faces = [], MeshNodes = [new GeometryNode(0, 0, faces, 0)] },
+                allowDeferredRootQuantities: false, out var profiles, out var surfaces))
+            return null;
+        var chunk = storage.Add(nodeOutput.GetBuffer().AsSpan(0, checked((int)nodeOutput.Length)));
+        return () =>
+        {
+            byte[] encoded = storage.Read(chunk);
+            var geometry = new BrowserGRepWire(encoded, profiles, surfaces).ReadRecord(0, encoded.Length);
+            return geometry.MeshNodes is [var node] ? node.Faces
+                : throw new InvalidDataException("The stored faces of a mesh node did not read back.");
+        };
     }
 
     private IReadOnlyList<GeoFace> StoreForExport(List<GeoFace> faces) => Store(faces, retainSourceLoops: true);
