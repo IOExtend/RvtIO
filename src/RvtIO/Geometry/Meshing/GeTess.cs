@@ -748,12 +748,93 @@ internal static class GeTess
         return result;
     }
 
-    /// <summary>The triangles of the loops of one face: the first loop is the outline and each other one a hole in it, as the
-    /// face says. No containment is asked: a hole may run along the outline, and there the answer would be rounding noise.</summary>
-    internal static List<(int A, int B, int C)> TriangulateFace((double X, double Y)[] pts, IReadOnlyList<int[]> loops)
+    private static bool RingInsideOutline((double X, double Y)[] pts, int[] ring, (double X, double Y)[] outline)
     {
+        const double tolerance = -RendererTolerance;
+        IReadOnlyList<(double X, double Y)>[] polygon = [outline];
+        bool InOrOn((double X, double Y) p)
+        {
+            if (InsideEvenOdd(p, polygon)) return true;
+            for (int i = 0; i < outline.Length; i++)
+                if (SegParam(outline[i], outline[(i + 1) % outline.Length], p).Dist <= tolerance) return true;
+            return false;
+        }
+
+        foreach (int i in ring)
+            if (!InOrOn(pts[i])) return false;
+
+        // Endpoints alone miss an edge that leaves and reenters a concave outline. Test each interval between contacts.
+        for (int i = 0; i < ring.Length; i++)
+        {
+            var a = pts[ring[i]];
+            var b = pts[ring[(i + 1) % ring.Length]];
+            double dx = b.X - a.X, dy = b.Y - a.Y, length = Hypot(dx, dy);
+            if (length <= tolerance) continue;
+            List<double>? cuts = null;
+            for (int j = 0; j < outline.Length; j++)
+            {
+                var p = outline[j];
+                var q = outline[(j + 1) % outline.Length];
+                double sideP = dx * (p.Y - a.Y) - dy * (p.X - a.X);
+                double sideQ = dx * (q.Y - a.Y) - dy * (q.X - a.X);
+                if (Math.Abs(sideP) <= tolerance * length) AddCut(p);
+                if ((sideP < 0 && sideQ > 0) || (sideP > 0 && sideQ < 0))
+                {
+                    double t = sideP / (sideP - sideQ);
+                    AddCut((p.X + t * (q.X - p.X), p.Y + t * (q.Y - p.Y)));
+                }
+            }
+            double previous = 0;
+            if (cuts != null)
+            {
+                cuts.Sort();
+                foreach (double cut in cuts)
+                {
+                    if (!InsideBetween(previous, cut)) return false;
+                    previous = cut;
+                }
+            }
+            if (!InsideBetween(previous, 1)) return false;
+
+            void AddCut((double X, double Y) p)
+            {
+                double t = ((p.X - a.X) * dx + (p.Y - a.Y) * dy) / (length * length);
+                if (t > 0 && t < 1) (cuts ??= []).Add(t);
+            }
+
+            bool InsideBetween(double from, double to)
+            {
+                double t = (from + to) / 2;
+                return InOrOn((a.X + t * dx, a.Y + t * dy));
+            }
+        }
+        return true;
+    }
+
+    internal static List<(int A, int B, int C)> TriangulateFace((double X, double Y)[] pts, IReadOnlyList<int[]> loops) =>
+        TriangulateFace(pts, loops, out _);
+
+    /// <summary>The first loop is the outline. Reject holes that reach outside it, but allow boundary contact.</summary>
+    internal static List<(int A, int B, int C)> TriangulateFace((double X, double Y)[] pts, IReadOnlyList<int[]> loops,
+        out bool[]? rejected)
+    {
+        rejected = null;
+        List<int[]>? accepted = null;
+        if (loops.Count > 1)
+        {
+            var outline = Array.ConvertAll(loops[0], i => pts[i]);
+            for (int i = 1; i < loops.Count; i++)
+            {
+                if (RingInsideOutline(pts, loops[i], outline)) accepted?.Add(loops[i]);
+                else
+                {
+                    (rejected ??= new bool[loops.Count])[i] = true;
+                    accepted ??= loops.Take(i).ToList();
+                }
+            }
+        }
         var tris = new List<(int A, int B, int C)>(pts.Length);
-        foreach (var piece in ConvexPieces(pts, loops))
+        foreach (var piece in ConvexPieces(pts, accepted ?? loops))
             for (int j = 1; j < piece.Length - 1; j++)
                 tris.Add((piece[0], piece[j], piece[j + 1]));
         return tris;

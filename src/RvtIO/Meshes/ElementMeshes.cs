@@ -1474,10 +1474,12 @@ public static class ElementMeshes
             }
         }
 
-        double AddTriangle(ReadOnlySpan<(double X, double Y)> vertices, int first, int a, int b, int c)
+        double AddTriangle(ReadOnlySpan<(double X, double Y)> vertices, int first, int a, int b, int c,
+            ReadOnlySpan<int> remap = default)
         {
             var (pa, pb, pc) = (vertices[a], vertices[b], vertices[c]);
             double cross = (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);
+            if (!remap.IsEmpty) (a, b, c) = (remap[a], remap[b], remap[c]);
             // Counter-clockwise in (u, v) is counter-clockwise around n.
             if (cross < 0) target.AddTriangle(first + a, first + c, first + b);
             else target.AddTriangle(first + a, first + b, first + c);
@@ -1530,19 +1532,29 @@ public static class ElementMeshes
             if (ringIndex == 0) outerArea = ringArea;
         }
 
-        var triangles = GeTess.TriangulateFace(points, loops);
+        var triangles = GeTess.TriangulateFace(points, loops, out var rejected);
         double coveredArea = 0;
         if (triangles.Count > 0)
         {
             int first = target.VertexCount;
-            foreach (var ring in rings) AddRing(ring);
+            Span<int> remap = rejected == null ? default : new int[points.Length];
+            int next = 0;
+            for (int i = 0; i < rings.Length; i++)
+            {
+                if (rejected != null)
+                {
+                    if (rejected[i]) continue;
+                    foreach (int index in loops[i]) remap[index] = next++;
+                }
+                AddRing(rings[i]);
+            }
             foreach (var (a, b, c) in CollectionsMarshal.AsSpan(triangles))
-                coveredArea += AddTriangle(points, first, a, b, c);
+                coveredArea += AddTriangle(points, first, a, b, c, remap);
         }
         // Without holes, more area than the outline is a fold of a polygon that is not quite planar (the dense polygons of a curved
         // surface), which still covers the face.
         double tolerance = 1e-6 * outerArea + 1e-12;
-        return coveredArea >= expectedArea - tolerance && (rings.Length == 1 || coveredArea <= expectedArea + tolerance);
+        return rejected == null && coveredArea >= expectedArea - tolerance && (rings.Length == 1 || coveredArea <= expectedArea + tolerance);
     }
 
     /// <summary>The vertices and triangles of one material.</summary>

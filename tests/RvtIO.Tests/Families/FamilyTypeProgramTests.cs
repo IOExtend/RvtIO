@@ -2404,31 +2404,50 @@ public class FamilyTypeProgramTests
             int[] expected = [.. GeTess.TriangulateFace(points, loops).SelectMany(t => new[] { t.A, t.B, t.C })];
             Assert.Equal(96, expected.Chunk(3).Sum(t => Math.Abs(GeTess.SignedArea(t.Select(i => points[i]).ToArray()))), 9);
 
-            const string after = "  // ---- Solid forms joined";
-            string script = RvtFamilyTypeProgram.Script;
-            Assert.Contains(after, script);
-            string folder = Directory.CreateTempSubdirectory("rvtio-family-face-").FullName;
-            try
-            {
-                string path = Path.Combine(folder, "face.js");
-                File.WriteAllText(path, script.Replace(after, "  globalThis.triangulateFace = triangulateFace;\n" + after)
-                    + "\nconsole.log(globalThis.triangulateFace([" + string.Join(",", points.Select(p => FormattableString.Invariant($"[{p.X},{p.Y}]")))
-                    + "],[[0,1,2,3],[4,5,6,7]]).join(','));");
-                var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, UseShellExecute = false };
-                start.ArgumentList.Add(path);
-                Process? process = null;
-                try { process = Process.Start(start); }
-                catch (Win32Exception) { }
-                using (process ?? throw new SkipException("Node.js is not on the PATH."))
-                {
-                    string answer = process!.StandardOutput.ReadToEnd();
-                    process.WaitForExit();
-                    Assert.Equal(0, process.ExitCode);
-                    Assert.Equal(expected, answer.Trim().Split(',').Select(int.Parse));
-                }
-            }
-            finally { Directory.Delete(folder, recursive: true); }
+            string coordinates = string.Join(",", points.Select(p => FormattableString.Invariant($"[{p.X},{p.Y}]")));
+            var answer = RunFaceScript($"console.log(JSON.stringify(triangulateFace([{coordinates}],[[0,1,2,3],[4,5,6,7]])));");
+            Assert.Equal(expected, answer.AsArray().Select(value => value!.GetValue<int>()));
         }
+    }
+
+    [SkippableFact]
+    public void Script_RejectsAThinRingCrossingTheOutline()
+    {
+        var answer = RunFaceScript("""
+            const outer = [[0,0,0],[10,0,0],[10,10,0],[0,10,0]];
+            const hole = [[9,4,0],[9,4.00001,0],[11,4.00001,0],[11,4,0]];
+            const target = {positions: [], normals: [], indices: []};
+            const ok = appendFace({outer, inner: [hole], normal: [0,0,1]}, target);
+            console.log(JSON.stringify({ok, maxX: Math.max(...target.positions.filter((_, i) => i % 3 === 0))}));
+            """);
+        Assert.Equal(10, answer["maxX"]!.GetValue<double>());
+        Assert.False(answer["ok"]!.GetValue<bool>());
+    }
+
+    private static JsonNode RunFaceScript(string probe)
+    {
+        const string after = "  // ---- A type of the family (ElementMeshes.ComputeShape).";
+        string script = RvtFamilyTypeProgram.Script;
+        Assert.Contains(after, script);
+        string folder = Directory.CreateTempSubdirectory("rvtio-family-face-").FullName;
+        try
+        {
+            string path = Path.Combine(folder, "face.js");
+            File.WriteAllText(path, script.Replace(after, "  {\n" + probe + "\n  }\n" + after));
+            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, UseShellExecute = false };
+            start.ArgumentList.Add(path);
+            Process? process = null;
+            try { process = Process.Start(start); }
+            catch (Win32Exception) { }
+            using (process ?? throw new SkipException("Node.js is not on the PATH."))
+            {
+                string answer = process!.StandardOutput.ReadToEnd();
+                process.WaitForExit();
+                Assert.Equal(0, process.ExitCode);
+                return JsonNode.Parse(answer)!;
+            }
+        }
+        finally { Directory.Delete(folder, recursive: true); }
     }
 
     private static List<Answer> Run(string data)

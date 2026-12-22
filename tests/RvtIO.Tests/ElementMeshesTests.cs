@@ -363,6 +363,19 @@ public class ElementMeshesTests
     }
 
     [Fact]
+    public void ThinRingCrossingTheOutline_DoesNotExportOutsideTheFace()
+    {
+        var face = Face([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]], [0, 0, 1]);
+        face.InnerVertices = [[[9, 4, 0], [9, 4.00001, 0], [11, 4.00001, 0], [11, 4, 0]]];
+
+        var (meshes, failed) = ElementMeshes.Triangulate([face], _ => 0);
+
+        Assert.All(meshes, mesh => Assert.All(mesh.Indices, index => Assert.InRange(mesh.Positions[3 * index], 0, 10)));
+        Assert.Equal(100, Area(meshes), 9);
+        Assert.Equal(1, failed);
+    }
+
+    [Fact]
     public void RingAgainstItsNormal_IsWoundAroundTheNormal()
     {
         // A mirrored placement keeps the order of the corners and maps the normal: the ring runs clockwise around it.

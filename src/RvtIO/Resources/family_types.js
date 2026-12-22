@@ -2039,9 +2039,58 @@
     return inside;
   };
 
-  // The triangles of the loops of one face: the first loop is the outline, the others its holes. No containment is asked: a
-  // hole may run along the outline, and there the answer would be rounding noise.
-  const triangulateFace = (points, loops) => {
+  const ringInsideOutline = (points, ring, outline) => {
+    const tolerance = -MESHER_TOLERANCE;
+    const inOrOn = (p) => insideEvenOdd(p, outline)
+      || outline.some((a, i) => segmentParameter(a, outline[(i + 1) % outline.length], p)[1] <= tolerance);
+    if (!ring.every((i) => inOrOn(points[i]))) return false;
+
+    // Test each interval between contacts: an edge can leave and reenter a concave outline.
+    for (let i = 0; i < ring.length; i++) {
+      const a = points[ring[i]];
+      const b = points[ring[(i + 1) % ring.length]];
+      const dx = b[0] - a[0], dy = b[1] - a[1], length = hypot(dx, dy);
+      if (length <= tolerance) continue;
+      const cuts = [];
+      const addCut = (x, y) => {
+        const t = ((x - a[0]) * dx + (y - a[1]) * dy) / (length * length);
+        if (t > 0 && t < 1) cuts.push(t);
+      };
+      for (let j = 0; j < outline.length; j++) {
+        const p = outline[j];
+        const q = outline[(j + 1) % outline.length];
+        const sideP = dx * (p[1] - a[1]) - dy * (p[0] - a[0]);
+        const sideQ = dx * (q[1] - a[1]) - dy * (q[0] - a[0]);
+        if (Math.abs(sideP) <= tolerance * length) addCut(...p);
+        if ((sideP < 0 && sideQ > 0) || (sideP > 0 && sideQ < 0)) {
+          const t = sideP / (sideP - sideQ);
+          addCut(p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]));
+        }
+      }
+      const insideBetween = (from, to) => {
+        const t = (from + to) / 2;
+        return inOrOn([a[0] + t * dx, a[1] + t * dy]);
+      };
+      let previous = 0;
+      for (const cut of cuts.sort((p, q) => p - q)) {
+        if (!insideBetween(previous, cut)) return false;
+        previous = cut;
+      }
+      if (!insideBetween(previous, 1)) return false;
+    }
+    return true;
+  };
+
+  // Reject holes that reach outside the outline, but allow boundary contact.
+  const triangulateFace = (points, loops, rejected = new Set()) => {
+    if (loops.length > 1) {
+      const outline = loops[0].map((index) => points[index]);
+      loops = loops.filter((loop, i) => {
+        if (i === 0 || ringInsideOutline(points, loop, outline)) return true;
+        rejected.add(i);
+        return false;
+      });
+    }
     const triangles = [];
     for (const piece of convexPieces(points, loops)) {
       for (let j = 1; j < piece.length - 1; j++) triangles.push(piece[0], piece[j], piece[j + 1]);
@@ -2816,25 +2865,34 @@
       if (ringIndex === 0) outerArea = area;
     }
 
-    const triangles = triangulateFace(points, loops);
+    const rejected = new Set();
+    const triangles = triangulateFace(points, loops, rejected);
     let covered = 0;
     if (triangles.length > 0) {
       const first = target.positions.length / 3;
-      for (const ring of rings) {
+      const remap = rejected.size === 0 ? null : [];
+      for (let i = 0; i < rings.length; i++) {
+        if (rejected.has(i)) continue;
+        if (remap !== null) {
+          const next = target.positions.length / 3 - first;
+          loops[i].forEach((index, j) => remap[index] = next + j);
+        }
+        const ring = rings[i];
         for (const point of ring) {
           target.positions.push(point[0], point[1], point[2]);
           target.normals.push(nx, ny, nz);
         }
       }
       for (let i = 0; i < triangles.length; i += 3) {
-        const a = triangles[i];
-        const b = triangles[i + 1];
-        const c = triangles[i + 2];
+        let a = triangles[i];
+        let b = triangles[i + 1];
+        let c = triangles[i + 2];
         const pa = points[a];
         const pb = points[b];
         const pc = points[c];
         const area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
         covered += Math.abs(area) / 2;
+        if (remap !== null) [a, b, c] = [remap[a], remap[b], remap[c]];
         // Counter-clockwise in (u, v) is counter-clockwise around n.
         if (area < 0) target.indices.push(first + a, first + c, first + b);
         else target.indices.push(first + a, first + b, first + c);
@@ -2842,7 +2900,7 @@
     }
     // Without holes, more area than the outline is a fold of a polygon that is not quite planar, which still covers the face.
     const tolerance = 1e-6 * outerArea + 1e-12;
-    return covered >= expected - tolerance && (rings.length === 1 || covered <= expected + tolerance);
+    return rejected.size === 0 && covered >= expected - tolerance && (rings.length === 1 || covered <= expected + tolerance);
   };
 
   // One mesh for each material in the order the materials first appear, in the units of the page; null when a face fails.
