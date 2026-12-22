@@ -1160,13 +1160,12 @@ public class FamilyArcTests
         Assert.Equal(2, caps.Count);
         Assert.All(faces.SelectMany(face => face.OuterVertices!),
             point => Assert.Equal(1, Math.Sqrt(point[0] * point[0] + point[1] * point[1]), 1e-9));
-        // The sides face outward. The caps face inward, as the file stores the caps of every circle it holds (17 extrusions
-        // of the corpus, drawn either way round), and the corners of each face wind round its normal.
+        // Every face looks out of the solid, the caps as the sides, and the corners of each face wind round its normal.
         foreach (var face in faces)
         {
             double outward = Enumerable.Range(0, 3).Sum(i => face.Normal[i] * (face.OuterVertices![0][i] - (i == 2 ? 1 : 0)));
-            Assert.True(face.OuterVertices!.Count == 12 ? outward < 0 : outward > 0);
-            var corners = face.OuterVertices;
+            Assert.True(outward > 0);
+            var corners = face.OuterVertices!;
             var wound = new double[3];
             for (int i = 0; i < corners.Count; i++)
             {
@@ -1177,12 +1176,19 @@ public class FamilyArcTests
             }
             Assert.True(Enumerable.Range(0, 3).Sum(i => face.Normal[i] * wound[i]) > 0);
         }
+        // What is drawn is closed, and its volume is that of the prism the facets cut the cylinder into.
+        double height = Math.Abs(caps[1].OuterVertices![0][2] - caps[0].OuterVertices![0][2]);
+        Assert.Equal(XyArea(caps[0].OuterVertices!) * height, ClosedSolid.Volume(faces), 9);
     }
 
+    // The area a ring encloses seen along z.
+    private static double XyArea(List<double[]> ring) => Math.Abs(Enumerable.Range(0, ring.Count)
+        .Sum(i => ring[i][0] * ring[(i + 1) % ring.Count][1] - ring[(i + 1) % ring.Count][0] * ring[i][1])) / 2;
+
     // A ring of two circles, the hole drawn the other way round (the extrusion of the flange ring of the sample valve): the
-    // caps of the outer circle face inward, as those of a circle alone, and carry the hole.
+    // caps of the outer circle face out of the solid, as those of any loop, and carry the hole.
     [Fact]
-    public void ARingOfTwoCirclesHasItsCapsFacingInward()
+    public void ARingOfTwoCirclesHasItsCapsFacingOutward()
     {
         // 0, 1 centre; 2, 3 outer and inner radius; 4, 5 ends of the extrusion; 6..9 the corners at +-2 and +-1 on the axis of U.
         double[] positions = [0, 0, 2, 1, 0, 1, 2, -2, 1, -1];
@@ -1196,7 +1202,7 @@ public class FamilyArcTests
 
         var caps = faces.Where(face => face.InnerVertices != null).ToList();
         Assert.Equal(2, caps.Count);
-        Assert.Equal([1.0, -1.0], caps.Select(cap => cap.Normal[2]));
+        Assert.Equal([-1.0, 1.0], caps.Select(cap => cap.Normal[2]));
         Assert.All(caps, cap => Assert.Single(cap.InnerVertices!));
         // Each corner of a face winds round its normal, the hole against the outline.
         foreach (var cap in caps)
@@ -1206,6 +1212,8 @@ public class FamilyArcTests
             Assert.True(cap.Normal[2] * Wound(cap.OuterVertices!) > 0);
             Assert.True(cap.Normal[2] * Wound(cap.InnerVertices![0]) < 0);
         }
+        // What is drawn is closed, and its volume is the area between the two circles times the length 1.
+        Assert.Equal(XyArea(caps[0].OuterVertices!) - XyArea(caps[0].InnerVertices![0]), ClosedSolid.Volume(faces), 9);
     }
 
     [Fact]
@@ -1264,16 +1272,15 @@ public class FamilyArcTests
         }
     }
 
-    // Some files store the caps of a circle looking out instead: which way is read from the faces of the saved type, one loop
-    // at a time, and every type is computed that way.
+    // The file stores the caps of a circle looking out of the solid, as those of any loop, and every type is computed that way.
     [Fact]
-    public void ACircleStoredWithItsCapsLookingOutKeepsThemSo()
+    public void ACircleStoredWithItsCapsLookingOutIsComputedSo()
     {
         var (model, positions) = Solve(SyntheticArcs.Disc(), (Diameter, 3));
         var values = new Dictionary<long, double> { [Height] = 2, [Diameter] = 2 };
         var stored = new Dictionary<int, IReadOnlyList<GeoFace>>
         {
-            [50] = FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)], _ => 0, allOut: true),
+            [50] = FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)], _ => 0),
         };
 
         var (read, _, refusal) = FamilySavedState.Reproduce(model, values, (_, _) => 0, stored);
@@ -1287,24 +1294,21 @@ public class FamilyArcTests
         int count = computed.Sum(face => face.OuterVertices!.Count);
         Assert.All(caps, cap => Assert.True(Enumerable.Range(0, 3)
             .Sum(i => cap.Normal[i] * (cap.OuterVertices![0][i] - middle[i] / count)) > 0));
+        Assert.True(ClosedSolid.Volume(computed) > 0);
     }
 
+    // A circle whose two end faces the file stores looking into the solid is not the solid the model builds: the family is refused.
     [Fact]
-    public void EachCircleOfAProfileKeepsItsOwnWay()
+    public void ACircleWhoseEndsLookIntoTheSolidIsRefused()
     {
-        // 0, 1 centre of the first circle; 2 centre of the second; 3 radius; 4, 5 ends; 6..9 the corners of the two.
-        double[] positions = [0, 0, 5, 1, 0, 1, 1, -1, 6, 4];
-        FamilyVertex Corner(int u) => new(u, 0, 0);
-        FamilyArcSegment Half(int centre, int quarter) => new(centre, 1, 3, 1, quarter, 2, 6);
-        var two = new FamilyExtrusion(50, [[Corner(6), Corner(7)], [Corner(8), Corner(9)]], 2, 4, 5,
-            new Dictionary<FamilyFaceKey, int>(), null, null,
-            [[Half(0, 0), Half(0, 2)], [Half(2, 0), Half(2, 2)]]);
-        var stored = FamilyExtrusionBuilder.Faces(two with { OutwardCircles = [1] }, positions, _ => 0);
+        var model = Model(SyntheticArcs.Disc());
+        var faces = FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)], _ => 0);
+        foreach (var cap in faces.Where(face => face.OuterVertices!.Count == 12)) FamilySavedState.TurnedOver(cap);
 
-        var read = FamilyExtrusionBuilder.WithCaps(two, positions, stored);
+        var refusal = FamilySavedState.Check(model, new Dictionary<long, double> { [Height] = 2, [Diameter] = 2 }, (_, _) => 0,
+            new Dictionary<int, IReadOnlyList<GeoFace>> { [50] = faces });
 
-        Assert.Equal([1], read.OutwardCircles!.Order());
-        Assert.Same(two, FamilyExtrusionBuilder.WithCaps(two, positions, FamilyExtrusionBuilder.Faces(two, positions, _ => 0)));
+        Assert.Equal("element 50", refusal?.Detail);
     }
 
     // A circle whose two end faces the file stores looking different ways is of neither way: the family is refused.
@@ -1321,15 +1325,15 @@ public class FamilyArcTests
         Assert.Equal("element 50", refusal?.Detail);
     }
 
-    // A loaded family takes the way of its circles from the faces of its own saved type.
+    // A loaded family whose saved type stores the caps of its circles looking out is prepared.
     [Fact]
-    public void ALoadedFamilyKeepsTheWayItStoresTheCapsOfItsCircles()
+    public void ALoadedFamilyWhoseCirclesLookOutIsPrepared()
     {
         var records = SyntheticArcs.Disc();
         var model = Model(records);
         var geometry = new GeometryData();
-        geometry.Faces.AddRange(FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)],
-            _ => 0, allOut: true));
+        geometry.Faces.AddRange(FamilyExtrusionBuilder.Faces(model.Extrusions[0], [.. model.Variables.Select(v => v.Stored)], _ => 0));
+        Assert.True(ClosedSolid.Volume(geometry.Faces) > 0);
         var info = new RevitFileInfo { IsStandaloneFamily = true };
         info.Elements.Add(new Element { Id = 50, UniqueId = "x50", Geometry = geometry });
         info.Family = new FamilyData
@@ -1351,7 +1355,7 @@ public class FamilyArcTests
         var (shape, refusal) = FamilyNested.Prepare(nested, info);
 
         Assert.True(refusal == null, refusal?.Detail);
-        Assert.Equal([0], shape!.Model.Extrusions[0].OutwardCircles);
+        Assert.NotNull(shape);
     }
 
     // The right side of the leaf bulges out as an arc about the origin of no whole quarters, whose ends the sketch holds at no

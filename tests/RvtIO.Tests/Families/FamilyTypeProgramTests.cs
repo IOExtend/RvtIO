@@ -66,7 +66,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyEquation), "Constant IsOffset IsWeak MustHold ParameterId Sign SlopeObtuse SlopeParameterId SourceElementId Terms WorkPlane")]
     [InlineData(typeof(FamilyTerm), "Coefficient Variable")]
     [InlineData(typeof(FamilyVertex), "X Y Z")]
-    [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials OutwardCircles Paint Start VisibilityParameterId")]
+    [InlineData(typeof(FamilyExtrusion), "Arcs Axis Blend ElementId End Loops MaterialParameterId Materials Paint Start VisibilityParameterId")]
     [InlineData(typeof(FamilyBlend), "Arcs EndInward Loop StartInward")]
     [InlineData(typeof(FamilyArcSegment), "CenterU CenterV Facets Quarters Radius RadiusV StartQuarter Way")]
     // A whole turn is one whose angles the page is not given.
@@ -365,6 +365,34 @@ public class FamilyTypeProgramTests
             Type(4, 0.5), Type(6, 0.5), Type(4, 0.75));
 
         Assert.Equal(["", "", "inconsistent"], codes);
+    }
+
+    // An arc of no whole quarters in the profile of a sweep is cut in the page as in C#, and a type that moves what only stands
+    // where the file left it is refused there too.
+    [SkippableFact]
+    public void ArcsOfAnyTurnAndLooseTopsOfASweepAreComputedAsInCSharp()
+    {
+        double inside = 0.1 + 0.1 * Math.Cos(1.4);
+        var arc = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Rounded(1.4))),
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2)],
+            [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.2)]);
+        var half = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.HalfHeld(1.4))),
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.2), (SyntheticSweep.Offset, inside)],
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.25), (SyntheticSweep.Offset, inside + 0.05)],
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.25), (SyntheticSweep.Offset, inside)]);
+        var top = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.LooseTop())),
+            [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.2), (SyntheticSweep.Offset, 1)],
+            [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.2), (SyntheticSweep.Offset, 2)]);
+
+        double reach = 0.15 + Math.Sqrt(0.05 * 0.05 + 0.125 * 0.125);
+        var bulge = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Bulged())),
+            [(SyntheticSweep.Width, 2 * reach + 0.01), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2)],
+            [(SyntheticSweep.Width, 2 * reach - 0.01), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2)]);
+
+        Assert.Equal(["", ""], arc);
+        Assert.Equal(["", "", "inconsistent"], half);
+        Assert.Equal(["", "degenerate-geometry"], bulge);
+        Assert.Equal(["", "unverified-anchor"], top);
     }
 
     [SkippableFact]
@@ -1145,6 +1173,23 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", ""], codes);
     }
 
+    // The same line in the sketch of a form no type draws holds nothing established: the page is told the stay, and refuses the
+    // wider type as C# does.
+    [SkippableFact]
+    public void AGroupHeldByALineOfAnUndrawnFormIsRefusedAsInCSharp()
+    {
+        var held = SyntheticFamily.HeldByModelLine();
+        held = held with
+        {
+            UndrawnForms = new HashSet<int> { 80 },
+            Referrers = [.. held.Referrers, new(60, "VarSketch", "SketchBase.m_userId", 80)],
+        };
+
+        var codes = AssertSame(Prepared(Model(held)), [(Width, 3), (Height, 2)], [(Width, 4), (Height, 2)]);
+
+        Assert.Equal(["", "unverified-anchor"], codes);
+    }
+
     [SkippableFact]
     public void ALabelledDimensionOfNoLengthIsComputedAsInCSharp()
     {
@@ -1909,8 +1954,7 @@ public class FamilyTypeProgramTests
     [SkippableFact]
     public void CircleCapsLookingOutAreComputedAsInCSharp()
     {
-        var disc = Model(SyntheticArcs.Disc());
-        var model = disc with { Extrusions = [disc.Extrusions[0] with { OutwardCircles = [0] }] };
+        var model = Model(SyntheticArcs.Disc());
 
         var codes = AssertSame(Prepared(model), [(Height, 2), (Diameter, 2)], [(Height, 3), (Diameter, 3)]);
 

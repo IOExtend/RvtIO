@@ -175,12 +175,12 @@ public class FamilyRevolutionTests
         Assert.Equal((bottom + top + Math.Sqrt(bottom * top)) * 4 / 3, Volume(Faces(model, Solved(model, 3, 4, 1.5))), 1e-9);
     }
 
-    // A right angle between two sides of a profile is not modelled. Beside a side whose slope a label gives, it would turn the other
-    // side with the label in the types, which the model does not follow: such a sketch is refused. Without the label, or without
-    // the right angle, the sketch is read as before.
+    // A right angle between two sides of a profile is not modelled, and the constraint does not name the sides it holds: with two
+    // slanted sides it may hold them, as in the profile of an extrusion, whether a label gives the slope (it would turn the other
+    // side with the label in the types) or not. Such a sketch is refused. Without the right angle the sketch is read as before.
     [Theory]
     [InlineData(-1L, false, null)]
-    [InlineData(-1L, true, null)]
+    [InlineData(-1L, true, "VarSketchLSegPerpToLSegConstrObj of sketch 40")]
     [InlineData(104L, false, null)]
     [InlineData(104L, true, "VarSketchLSegPerpToLSegConstrObj of sketch 40")]
     public void ARightAngleInAProfileWithASideWhoseSlopeALabelGivesIsRefused(long label, bool perpendicular, string? refused)
@@ -191,6 +191,21 @@ public class FamilyRevolutionTests
         Assert.Equal(expected, (refusal?.Code, refusal?.Detail));
         // The label gives the slope of the side where the sketch is read.
         if (model != null) Assert.Equal(label != -1, model.Equations.Any(equation => equation.SlopeParameterId == label));
+    }
+
+    // A side square to a slanted one is slanted too: where only one side is slanted, the right angle is of sides along the axes,
+    // which keep them, and the profile is computed as without it.
+    [Fact]
+    public void ARightAngleBesideTheOnlySlantedSideChangesNothing()
+    {
+        var frustum = SyntheticRevolution.Frustum();
+
+        var model = Model(frustum with
+        {
+            Constraints = [.. frustum.Constraints, new FamilySketchConstraint(40, "VarSketchLSegPerpToLSegConstrObj")],
+        });
+
+        Assert.Equal(Solved(Model(frustum), 3, 4, 1.5), Solved(model, 3, 4, 1.5));
     }
 
     // The radius of the cylinder, 1, measured from the centre plane to a rim: the circle that the start of the curve 43 turns
