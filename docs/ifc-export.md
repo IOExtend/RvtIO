@@ -53,7 +53,7 @@ These elements are written as `IfcTransportElement`, with an `IfcTransportElemen
 
 - every element of the Vertical Circulation category;
 - an element of Specialty Equipment or Generic Models whose family is named as an elevator or escalator: the name ends with `Elevator`, `Escalator` or `Passenger Lift`, optionally followed by a number or by a hyphen and a drive or use variant (`Elevator-Hydraulic`). A name with `door`, `for`, `of`, `to` or `at` in it does not count. `Elevator Door-Center`, `Elevator Pit Ladder` and `Scissor Lift` stay proxies. Family names in other languages are not recognized;
-- an element of those two categories that names `IfcTransportElement` in `IfcExportAs` (or the built-in "Export to IFC As"). Another class named there keeps the element from being reclassified by its family name.
+- an element of those two categories that names `IfcTransportElement` in `IfcExportAs` (or the built-in "Export to IFC As" when "Export to IFC" is not `By Type`; `By Type` uses the settings of the type). Another class named there keeps the element from being reclassified by its family name.
 
 The type is `OperationType` on an IFC2X3 occurrence, `PredefinedType` on an IFC4 occurrence and on the type object: `ELEVATOR`, `ESCALATOR` or `MOVINGWALKWAY` as set in `IfcExportAs` (`IfcTransportElement.ESCALATOR`), `IfcExportType` or "IFC Predefined Type"; otherwise `ELEVATOR` or `ESCALATOR` by the family name; otherwise not defined (unset on an IFC2X3 occurrence). The `Legacy` profile writes ramps and transport elements as `IfcBuildingElementProxy`, as before.
 

@@ -199,6 +199,15 @@ public class IfcTransportElementTests
     private static Parameter TextParameter(int id, string name, string value) =>
         new() { Id = id, StorageType = StorageType.String, Value = value, Definition = new Definition { Id = id, Name = name } };
 
+    private static Parameter IntegerParameter(int id, string name, int value) =>
+        new() { Id = id, StorageType = StorageType.Integer, Value = value, Definition = new Definition { Id = id, Name = name } };
+
+    private static IEnumerable<string> BothSchemas(RevitFileInfo info)
+    {
+        yield return Export(info);
+        yield return Export(info, new IfcExporter(IfcExportConfiguration.FromPreset(IfcExportPresetKind.Ifc4ReferenceView12), null));
+    }
+
     [Fact]
     public void VerticalCirculation_LegacyProfileStaysProxy()
     {
@@ -333,6 +342,52 @@ public class IfcTransportElementTests
         var transport = Transport(Export(info));
 
         Assert.Equal((expected == "NOTDEFINED" ? "$" : $".{expected}.", $".{expected}."), transport);
+    }
+
+    [Theory]
+    [InlineData(0, false)] // By Type: the type mapping (proxy) applies
+    [InlineData(1, true)]  // Yes: the instance mapping (transport) applies
+    public void ExportToIfcByType_HonorsTheTypeMappingOverTheInstanceMapping(int exportMode, bool transport)
+    {
+        var info = OfFamily("Elevator", GenericModelCategoryId, (instance, type) =>
+        {
+            instance.Parameters = [.. instance.Parameters!,
+                IntegerParameter(-1019012, "IFC_EXPORT_ELEMENT", exportMode),
+                TextParameter(-1019014, "IFC_EXPORT_ELEMENT_AS", "IfcTransportElement"),
+                TextParameter(-1019016, "IFC_EXPORT_PREDEFINEDTYPE", "ESCALATOR")];
+            type.Parameters = [.. type.Parameters ?? [],
+                TextParameter(-1019015, "IFC_EXPORT_ELEMENT_TYPE_AS", "IfcBuildingElementProxy")];
+        });
+
+        foreach (string ifc in BothSchemas(info))
+        {
+            if (transport)
+                Assert.Equal((".ESCALATOR.", ".ESCALATOR."), Transport(ifc));
+            else
+            {
+                Assert.Null(Transport(ifc));
+                Assert.Contains("=IFCBUILDINGELEMENTPROXY(", ifc);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0, ".MOVINGWALKWAY.")] // By Type: the type predefined type applies
+    [InlineData(1, ".ESCALATOR.")]     // Yes: the instance predefined type applies
+    public void ExportToIfcByType_HonorsTheTypePredefinedTypeOverTheInstancePredefinedType(int exportMode, string expected)
+    {
+        var info = OfFamily("Elevator", GenericModelCategoryId, (instance, type) =>
+        {
+            instance.Parameters = [.. instance.Parameters!,
+                IntegerParameter(-1019012, "IFC_EXPORT_ELEMENT", exportMode),
+                TextParameter(-1019014, "IFC_EXPORT_ELEMENT_AS", "IfcTransportElement"),
+                TextParameter(-1019016, "IFC_EXPORT_PREDEFINEDTYPE", "ESCALATOR")];
+            type.Parameters = [.. type.Parameters ?? [],
+                TextParameter(-1019015, "IFC_EXPORT_ELEMENT_TYPE_AS", "IfcTransportElement.MOVINGWALKWAY")];
+        });
+
+        foreach (string ifc in BothSchemas(info))
+            Assert.Equal((expected, expected), Transport(ifc));
     }
 
     [Fact]

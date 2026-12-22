@@ -52,7 +52,7 @@ public partial class IfcExporter
         // The user maps the element to another class, so nothing is derived for it.
         if (declaredClass is { } other && !IsTransportElementClass(other.Class)) return "NOTDEFINED";
         string? declared = declaredClass?.PredefinedType
-            ?? IfcOverrideText(element, IfcPredefinedTypeParamId, "IfcExportType", "IfcType")
+            ?? InstanceIfcOverrideText(element, IfcPredefinedTypeParamId, "IfcExportType", "IfcType")
             ?? IfcOverrideText(type, IfcTypePredefinedTypeParamId, "IfcExportType[Type]", "IfcType[Type]", "IfcExportType", "IfcType");
         if (declared != null)
             return TransportElementTypes.FirstOrDefault(value => value.Equals(declared, StringComparison.OrdinalIgnoreCase)) ?? "NOTDEFINED";
@@ -83,7 +83,7 @@ public partial class IfcExporter
     /// <summary>"IfcExportAs" of the instance, else of its type, split at the dot of "IfcClass.PREDEFINEDTYPE"; null when unset.</summary>
     private static (string Class, string? PredefinedType)? DeclaredIfcExportAs(Element element, Element? type)
     {
-        string? text = IfcOverrideText(element, IfcExportAsParamId, "IfcExportAs")
+        string? text = InstanceIfcOverrideText(element, IfcExportAsParamId, "IfcExportAs")
             ?? IfcOverrideText(type, IfcExportTypeAsParamId, "IfcExportAs[Type]", "IfcExportAs");
         if (text == null) return null;
         int dot = text.IndexOf('.');
@@ -93,6 +93,12 @@ public partial class IfcExporter
     private static bool IsTransportElementClass(string ifcClass) =>
         ifcClass.Equals("IfcTransportElement", StringComparison.OrdinalIgnoreCase)
         || ifcClass.Equals("IfcTransportElementType", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The instance value of a built-in override parameter, or its named fallback on a record without
+    /// "Export to IFC"; null when "Export to IFC" is By Type, where the settings of the type apply.</summary>
+    private static string? InstanceIfcOverrideText(Element element, int builtInId, params string[] names) =>
+        element.FirstProductParameterInteger(Element.ProductParameter.ExportToIfc) == 0
+            ? null : IfcOverrideText(element, builtInId, names);
 
     /// <summary>The text of Revit's own parameter, else of the first of the named parameters; empty for a value that is set but
     /// cannot be read, null when nothing is set.</summary>
