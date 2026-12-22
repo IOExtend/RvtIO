@@ -110,18 +110,25 @@ public class FamilyCapEdgeReaderTests
         }
     }
 
+    /// <summary>What keeps the member table of a path from saying which member a curve uses.</summary>
+    public enum PathDefect { None, RepeatedTag, NoMemberTable, CurveTagOutsideTable }
+
     [Theory]
-    [InlineData(false, false)] // membership backlink only
-    [InlineData(true, false)]  // in the member table, but not named by a curve tag
-    [InlineData(true, true)]   // named by the curve tag
-    public void OnlyALineSelectedByACurveTagOfAnUndrawnPathLosesItsAnchor(bool inTable, bool picked)
+    [InlineData(false, false, PathDefect.None)] // membership backlink only
+    [InlineData(true, false, PathDefect.None)]  // in the member table, but not named by a curve tag
+    [InlineData(true, true, PathDefect.None)]   // named by the curve tag
+    // The curve may pick the line, but which member it uses is not known: every line a linked member names may be picked.
+    [InlineData(true, true, PathDefect.RepeatedTag)]
+    [InlineData(true, true, PathDefect.NoMemberTable)]
+    [InlineData(true, true, PathDefect.CurveTagOutsideTable)]
+    public void OnlyALineSelectedByACurveTagOfAnUndrawnPathLosesItsAnchor(bool inTable, bool picked, PathDefect defect)
     {
         const int pathLine = 61, centre = 9;
         string path = TestFiles.Scratch($"undrawn-path-{Guid.NewGuid():N}.rfa");
         try
         {
             SyntheticFamilyFile.Write(path, false, pathLine, AnchorLineId, ProfileLineId,
-                anchorMember: true, anchorInTable: inTable, picksAnchor: picked);
+                anchorMember: true, anchorInTable: inTable, picksAnchor: picked, defect: defect);
             using var root = RootStorage.OpenRead(path);
             int[] owners = [OwnerId, SketchPlaneId, Plane0, Plane1, Plane2, ProfileSketchId, ProfileLineId, SweepId,
                 PathId, MemberId, AnchorMemberId, AnchorLineId, pathLine, PathSketchId];
@@ -190,7 +197,7 @@ public class FamilyCapEdgeReaderTests
         internal static int CurveHist, CurveHistEntry, RegenSketchCurvesGStep;
     }
 
-    private static byte[] BuildSchema()
+    private static byte[] BuildSchema(bool withoutMemberTable = false)
     {
         var schema = new SchemaStreamEditorTests.Writer();
         int next = 12;
@@ -229,7 +236,7 @@ public class FamilyCapEdgeReaderTests
         Ids.CurveLoop = Add("CurveLoop", null, B("m_open"), PtrArray("m_curves"));
         Ids.Path3d = Add("Path3d", Ids.SketchBase, PtrArray("m_curveLoops"));
         Ids.CellList = Add("CellList", null, PtrArray("m_cells"));
-        Ids.GroupHelper = Add("GroupHelper", null, Ptr("m_pElemIdsPairSet", 1));
+        Ids.GroupHelper = withoutMemberTable ? Add("GroupHelper", null) : Add("GroupHelper", null, Ptr("m_pElemIdsPairSet", 1));
         Ids.Path3dGroupHelper = Add("Path3dGroupHelper", Ids.GroupHelper);
         Ids.ElementIdPlusIndex = Add("ElementIdPlusIndex", null, Ref("m_elementId", Ids.ElementId), I("m_index"));
         Ids.ElementIdIndexPairSet = Add("ElementIdIndexPairSet", null, InlineArray("m_data", Ids.ElementIdPlusIndex));
@@ -335,9 +342,9 @@ public class FamilyCapEdgeReaderTests
     {
         internal static void Write(string path, bool capEdge, long pathLineSource, long otherLineSource, long profileLineSource,
             long sweepProfileSketch = ProfileSketchId, long pathUser = SweepId, bool anchorMember = false,
-            bool anchorInTable = false, bool picksAnchor = false)
+            bool anchorInTable = false, bool picksAnchor = false, PathDefect defect = PathDefect.None)
         {
-            byte[] schema = BuildSchema();
+            byte[] schema = BuildSchema(defect == PathDefect.NoMemberTable);
             using var root = RootStorage.Create(path, OpenMcdf.Version.V4);
             using (var formats = root.CreateStorage("Formats").CreateStream("Latest"))
                 formats.Write(PagedStreamCodec.Encode([], schema));
@@ -356,7 +363,7 @@ public class FamilyCapEdgeReaderTests
                 ((ulong)SweepId, (ushort)Ids.SweepElem, Sweep(sweepProfileSketch)),
                 ((ulong)PathId, (ushort)Ids.Path3d,
                     Path(pathUser, capEdge ? [0, 0, 0.5] : picksAnchor ? [0, 1, 0] : [0, 0, 0],
-                        capEdge ? [1, 0, 0.5] : picksAnchor ? [1.5, 1, 0] : [1, 0, 0], anchorInTable, picksAnchor)),
+                        capEdge ? [1, 0, 0.5] : picksAnchor ? [1.5, 1, 0] : [1, 0, 0], anchorInTable, picksAnchor, defect)),
                 ((ulong)MemberId, (ushort)Ids.CurveElem, capEdge
                     ? Member(ExtrusionId, EdgeTag, -1)
                     : Member(pathLineSource, 0, -1)),
@@ -473,15 +480,19 @@ public class FamilyCapEdgeReaderTests
             b.NullPointer();
         });
 
-        private static byte[] Path(long user, double[] start, double[] end, bool anchorInTable, bool picksAnchor) => Body.Root(b =>
+        private static byte[] Path(long user, double[] start, double[] end, bool anchorInTable, bool picksAnchor,
+            PathDefect defect = PathDefect.None) => Body.Root(b =>
         {
             b.NullPointer();
             b.Pointer(Ids.CellList, cells => cells.PointerArray((Ids.Path3dGroupHelper, helper =>
             {
-                helper.Pointer(Ids.ElementIdIndexPairSet, set => set.Inline(anchorInTable ? 2 : 1, (s, i) =>
+                if (defect == PathDefect.NoMemberTable) return;
+                int entries = (anchorInTable ? 2 : 1) + (defect == PathDefect.RepeatedTag ? 2 : 0);
+                helper.Pointer(Ids.ElementIdIndexPairSet, set => set.Inline(entries, (s, i) =>
                 {
+                    // The two entries after the members repeat a tag that no curve uses.
                     s.Id(i == 0 ? MemberId : AnchorMemberId);
-                    s.Int(PathCurveTag + i);
+                    s.Int(i < (anchorInTable ? 2 : 1) ? PathCurveTag + i : PathCurveTag + 5);
                 }));
             })));
             b.Id(OwnerId);
@@ -492,7 +503,7 @@ public class FamilyCapEdgeReaderTests
                 loop.Bool(true);
                 loop.PointerArray((Ids.GLine, g =>
                 {
-                    g.Int(picksAnchor ? PathCurveTag + 1 : PathCurveTag);
+                    g.Int(defect == PathDefect.CurveTagOutsideTable ? PathCurveTag + 7 : picksAnchor ? PathCurveTag + 1 : PathCurveTag);
                     g.Doubles(0, 1);
                     g.Doubles(start[0], start[1], start[2]);
                     g.Doubles(end[0] - start[0], end[1] - start[1], end[2] - start[2]);

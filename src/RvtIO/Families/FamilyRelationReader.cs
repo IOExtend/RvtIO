@@ -1689,7 +1689,8 @@ internal static class FamilyRelationReader
                 : throw new Unread($"members of path {path.Key}");
 
         // Even when the sweep itself is not read, the curve tags say which members were used. A membership backlink alone
-        // does not; nor does a table entry whose tag is not used by a curve.
+        // does not; nor does a table entry whose tag is not used by a curve. When the curve tags cannot be resolved, which
+        // members the curves use is not known, so any line that a linked member names may be picked.
         private Dictionary<int, IReadOnlySet<int>> ReadPathPicks(IEnumerable<FamilyReferrer> referrers,
             Dictionary<int, FamilySketchLine> lines)
         {
@@ -1701,18 +1702,21 @@ internal static class FamilyRelationReader
             foreach (var path in _own.Values.Where(record => record.ClassName == "Path3d"))
             {
                 var picks = new HashSet<int>();
+                var linked = backlinks[path.Key].ToHashSet();
                 try
                 {
                     var members = PathMembers(path);
-                    var linked = backlinks[path.Key].ToHashSet();
-                    var peers = members.Values.Concat(linked).ToHashSet();
-                    foreach (int loop in path.Places("Path3d.m_curveLoops", -1).OfType<int>())
-                        foreach (int curve in path.Places("CurveLoop.m_curves", loop).OfType<int>())
-                            if (path.Find("GInfo.m_tag", curve) is { Integer: var tag }
-                                && members.TryGetValue(tag, out int member) && linked.Contains(member))
-                                picks.UnionWith(sources[member].Where(source => !peers.Contains(source)));
+                    foreach (int loop in path.Pointers("Path3d.m_curveLoops", -1))
+                        foreach (int curve in path.Pointers("CurveLoop.m_curves", loop))
+                        {
+                            long tag = path.Integer("GInfo.m_tag", curve);
+                            if (!members.TryGetValue(tag, out int member) || !linked.Contains(member))
+                                throw new Unread($"member of curve {tag} of path {path.Key}");
+                            picks.UnionWith(sources[member].Where(source => !members.ContainsValue(source)));
+                        }
                 }
-                catch (Unread) { } // The path need not be computable when its sweep is not used.
+                // The path need not be computable when its sweep is not used; then any line a linked member names may be picked.
+                catch (Unread) { picks.UnionWith(linked.SelectMany(member => sources[member])); }
                 if (picks.Count > 0) result.Add(path.Key, picks);
             }
             return result;
