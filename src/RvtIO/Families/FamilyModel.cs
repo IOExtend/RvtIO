@@ -151,6 +151,16 @@ internal readonly record struct FamilyStep(int Axis, int Way);
 internal readonly record struct FamilyGap(FamilyVertex First, FamilyVertex Second);
 
 /// <summary>
+/// A leg of the path of a sweep along no axis of its plane. It lies on the line through the two points <c>From</c> and <c>To</c>
+/// (variables of the family, in the plane of the path), and its two corners are on that line: at the start of the leg the corner
+/// has the coordinate along the axis <c>HeldStart</c> from its own variable, at the end the one along <c>HeldEnd</c>, and the other
+/// coordinate of each is where the line is at that one, which is no variable: the vertex of the path repeats the variable of
+/// the held coordinate there, and the line replaces it. What holds the coordinate is the plane an end of the leg is aligned to,
+/// or the axis leg an arc joins it to.
+/// </summary>
+internal sealed record FamilySlant(FamilyVertex From, FamilyVertex To, int HeldStart, int HeldEnd);
+
+/// <summary>
 /// The one arc of a path of a sweep that is the whole path and turns through an angle the type gives: <c>Radius</c> and
 /// <c>Angle</c> (in radians) are the variables of its radius and of the angle, and <c>Centre</c> is the direction from where
 /// the profile stands to the centre of the arc, along an axis of the plane of the path. The path then holds one corner, where the
@@ -177,6 +187,13 @@ internal sealed record FamilySweep(int ElementId, int Normal, IReadOnlyList<Fami
     public IReadOnlyList<FamilyGap> Gaps { get; init; } = [];
 
     public IReadOnlyList<int> Bends { get; init; } = [];
+
+    /// <summary>Per step, the line a leg that runs along no axis of the plane of the path lies on, or null for a leg along an axis;
+    /// empty when no leg is slanted. The <c>Steps</c> entry of such a leg is only the axis it runs most along, with the way along
+    /// that, in the saved type. A corner of a slanted leg that an arc rounds is rounded by an arc tangent to both legs (<c>Bends</c>
+    /// is its radius), of any turn short of a half: the legs end the setback <c>radius * tan(turn / 2)</c> short of the corner. A
+    /// slanted leg has an arc at each end that is not an end of the path, and the profile is never on one.</summary>
+    public IReadOnlyList<FamilySlant?> Slants { get; init; } = [];
 
     /// <summary>Set for a path that is one arc of any angle (<c>Path</c> and <c>Steps</c> then hold its one corner and one step).</summary>
     public FamilyTurn? Turn { get; init; }

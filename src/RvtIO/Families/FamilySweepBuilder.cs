@@ -146,6 +146,111 @@ internal static class FamilySweepBuilder
     internal static (int Axis, int Way) Side(int normal, FamilyStep step) =>
         (3 - normal - step.Axis, step.Axis == (normal + 1) % 3 ? step.Way : -step.Way);
 
+    // The line a leg lies on when it runs along no axis of the plane of the path (see FamilySweep.Slants), else null.
+    private static FamilySlant? SlantOf(FamilySweep sweep, int segment) =>
+        sweep.Slants.Count > 0 && segment >= 0 && segment < sweep.Slants.Count ? sweep.Slants[segment] : null;
+
+    // Whether a corner of an open path has a leg next to it that runs along no axis (the arc that rounds it is then tangent to both).
+    private static bool LeansAt(FamilySweep sweep, int corner) => SlantOf(sweep, corner - 1) != null || SlantOf(sweep, corner) != null;
+
+    private static double[] Point(IReadOnlyList<double> positions, FamilyVertex vertex) =>
+        [positions[vertex.X], positions[vertex.Y], positions[vertex.Z]];
+
+    /// <summary>A corner of the path. Where a leg that runs along no axis starts or stops, one coordinate is the variable of the
+    /// corner and the other is where the line of the leg is at it; the vertex has no variable for that one (-1).</summary>
+    private static double[] Corner(FamilySweep sweep, IReadOnlyList<double> positions, int corner)
+    {
+        var vertex = sweep.Path[corner];
+        if (sweep.Slants.Count == 0) return [positions[vertex.X], positions[vertex.Y], positions[vertex.Z]];
+        double At(int variable) => variable < 0 ? 0 : positions[variable];
+        double[] at = [At(vertex.X), At(vertex.Y), At(vertex.Z)];
+        var (slant, held) = SlantOf(sweep, corner) is { } starting ? (starting, starting.HeldStart)
+            : SlantOf(sweep, corner - 1) is { } ending ? (ending, ending.HeldEnd) : (null, -1);
+        if (slant == null) return at;
+        int free = 3 - sweep.Normal - held;
+        double[] from = Point(positions, slant.From), to = Point(positions, slant.To);
+        at[free] = from[free] + (at[held] - from[held]) * (to[free] - from[free]) / (to[held] - from[held]);
+        return at;
+    }
+
+    /// <summary>The unit vector a leg of the path runs along.</summary>
+    private static double[] Run(FamilySweep sweep, IReadOnlyList<double> positions, int segment)
+    {
+        segment = (segment % sweep.Steps.Count + sweep.Steps.Count) % sweep.Steps.Count;
+        double[] run = new double[3];
+        if (SlantOf(sweep, segment) == null)
+        {
+            run[sweep.Steps[segment].Axis] = sweep.Steps[segment].Way;
+            return run;
+        }
+        double[] from = Corner(sweep, positions, segment), to = Corner(sweep, positions, segment + 1);
+        for (int axis = 0; axis < 3; axis++)
+            run[axis] = axis == sweep.Normal ? 0 : to[axis] - from[axis];
+        double length = Norm(run);
+        return [.. run.Select(component => component / length)];
+    }
+
+    /// <summary>The unit vector across a leg of the path in the plane of the path, to the side that A of the profile goes to: the
+    /// normal of the plane crossed with the way the leg runs (for a leg along an axis, the axis <see cref="Side"/> gives).</summary>
+    private static double[] SideOf(FamilySweep sweep, IReadOnlyList<double> positions, int segment)
+    {
+        segment = (segment % sweep.Steps.Count + sweep.Steps.Count) % sweep.Steps.Count;
+        double[] side = new double[3];
+        if (SlantOf(sweep, segment) == null)
+        {
+            var (axis, way) = Side(sweep.Normal, sweep.Steps[segment]);
+            side[axis] = way;
+            return side;
+        }
+        double[] up = new double[3];
+        up[sweep.Normal] = 1;
+        return Cross(up, Run(sweep, positions, segment));
+    }
+
+    /// <summary>How far short of the corner of two legs that an arc rounds the arc starts and stops: its radius for a quarter turn,
+    /// and for a turn between a leg that runs along no axis and another the radius times the tangent of half of it. Nothing where
+    /// no arc rounds the corner.</summary>
+    private static double Setback(FamilySweep sweep, IReadOnlyList<double> positions, int corner)
+    {
+        if (sweep.Bends.Count == 0 || sweep.Bends[corner] < 0) return 0;
+        double radius = positions[sweep.Bends[corner]];
+        if (!LeansAt(sweep, corner)) return radius;
+        var (first, second) = (Run(sweep, positions, corner - 1), Run(sweep, positions, corner));
+        return radius * Norm(Cross(first, second)) / (1 + Dot(first, second));
+    }
+
+    /// <summary>Whether the legs of the path that run along no axis are still what the model made them for these positions: each
+    /// corner of one is on its line, the leg runs the way it runs in the saved type, and every corner it has an arc at turns the
+    /// way it turns there, by less than half a turn, with both legs longer than the setbacks of their arcs (the generic checks of
+    /// <see cref="Holds"/> see to the lengths). A corner of such a leg and another that no arc rounds is none the model makes.</summary>
+    private static bool SlantsHold(FamilySweep sweep, IReadOnlyList<double> positions, double[] stored)
+    {
+        if (sweep.Closed || sweep.Turn != null || sweep.Slants.Count != sweep.Steps.Count) return false;
+        for (int corner = 1; corner < sweep.Steps.Count; corner++)
+            if (LeansAt(sweep, corner) && (sweep.Bends.Count == 0 || sweep.Bends[corner] < 0)) return false;
+        for (int segment = 0; segment < sweep.Steps.Count; segment++)
+        {
+            if (SlantOf(sweep, segment) is not { } slant) continue;
+            // Each corner is a place on the line from the one coordinate that holds it, so the line must not run along that one.
+            double[] from = Point(positions, slant.From), to = Point(positions, slant.To);
+            foreach (int held in new[] { slant.HeldStart, slant.HeldEnd })
+                if (!(Math.Abs(to[held] - from[held]) > Tolerance)) return false;
+            var run = Run(sweep, positions, segment);
+            if (!run.All(double.IsFinite) || !(Length(sweep, stored, segment) > Tolerance)) return false;
+            var saved = Run(sweep, stored, segment);
+            if (!(Dot(run, saved) > Tolerance)) return false;
+        }
+        for (int corner = 1; corner < sweep.Steps.Count; corner++)
+        {
+            if (!LeansAt(sweep, corner)) continue;
+            var (first, second) = (Run(sweep, positions, corner - 1), Run(sweep, positions, corner));
+            var (was, now) = (Cross(Run(sweep, stored, corner - 1), Run(sweep, stored, corner))[sweep.Normal], Cross(first, second)[sweep.Normal]);
+            // The same way round as saved, and short of a half turn and of none.
+            if (!(Math.Abs(now) > Tolerance && Math.Sign(now) == Math.Sign(was) && 1 + Dot(first, second) > Tolerance)) return false;
+        }
+        return true;
+    }
+
     /// <summary>A flat face per end of an open path; along each segment a flat face per facet of an arc of the profile, and
     /// one for each plane that the lines of the profile sweep, whole across the mitres. Normals point out of the solid, except
     /// those of the end faces of a sweep that has them turned over (<see cref="FamilySweep.CapsTurned"/>). With
@@ -165,6 +270,7 @@ internal static class FamilySweepBuilder
         foreach (var arc in (sweep.Arcs ?? []).SelectMany(loop => loop).OfType<FamilyArcSegment>())
             if (!(positions[arc.Radius] > Tolerance && double.IsFinite(positions[arc.Radius]))) return false;
         int along = sweep.Steps[sweep.On].Axis;
+        if (sweep.Slants.Count > 0 && !SlantsHold(sweep, positions, stored)) return false;
         foreach (var gap in sweep.Gaps)
             for (int axis = 0; axis < 3; axis++)
                 if (axis != along && !(Math.Abs(positions[Component(gap.First, axis)] - positions[Component(gap.Second, axis)]) <= Tolerance))
@@ -196,7 +302,11 @@ internal static class FamilySweepBuilder
             var step = sweep.Steps[segment];
             var (side, _) = Side(sweep.Normal, step);
             int next = (segment + 1) % sweep.Path.Count;
-            bool Goes(double from, double to) => (to - from) * step.Way > Tolerance;
+            bool leans = SlantOf(sweep, segment) != null;
+            double[] run = leans ? Run(sweep, positions, segment) : [];
+            bool Goes(double[] from, double[] to) => leans
+                ? (to[0] - from[0]) * run[0] + (to[1] - from[1]) * run[1] + (to[2] - from[2]) * run[2] > Tolerance
+                : (to[step.Axis] - from[step.Axis]) * step.Way > Tolerance;
             // A leg that no line of the file is, the rest of the way to the corner of an arc, stays as long as the arc leaves it.
             double length = Length(sweep, positions, segment);
             if (sweep.Bends.Count > 0 && Math.Abs(Length(sweep, stored, segment)) <= Tolerance)
@@ -211,15 +321,17 @@ internal static class FamilySweepBuilder
             {
                 var from = End(sweep, positions, segment, true, point);
                 var to = End(sweep, positions, segment, false, point);
-                if (!Goes(from[step.Axis], to[step.Axis])) return false;
+                if (!Goes(from, to)) return false;
                 foreach (var end in new[] { from, to })
                 {
-                    box = [Math.Min(box[0], end[step.Axis]), Math.Min(box[1], end[side]),
-                        Math.Max(box[2], end[step.Axis]), Math.Max(box[3], end[side])];
+                    // A leg that leans has its box in the axes of the plane of the path themselves.
+                    int first = leans ? (sweep.Normal + 1) % 3 : step.Axis, second = leans ? (sweep.Normal + 2) % 3 : side;
+                    box = [Math.Min(box[0], end[first]), Math.Min(box[1], end[second]),
+                        Math.Max(box[2], end[first]), Math.Max(box[3], end[second])];
                 }
             }
             // In the order of the axes of the plane of the path, the same for every segment.
-            boxes.Add((segment, step.Axis == (sweep.Normal + 1) % 3 ? box : [box[1], box[0], box[3], box[2]]));
+            boxes.Add((segment, leans || step.Axis == (sweep.Normal + 1) % 3 ? box : [box[1], box[0], box[3], box[2]]));
         }
         // shortcut: the boxes of the segments, not their shapes, and none of the arcs between them; a path that winds within the
         // reach of its profile is refused where its legs come that close. Upgrade when a family whose arcs reach a leg is met.
@@ -313,7 +425,7 @@ internal static class FamilySweepBuilder
         if (sweep.Arcs == null || sweep.Closed) return sweep;
         int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along, u = (along + 1) % 3, v = (along + 2) % 3;
         var (_, way) = Side(sweep.Normal, sweep.Steps[sweep.On]);
-        double origin = positions[Component(sweep.Path[sweep.On], across)];
+        double origin = Corner(sweep, positions, sweep.On)[across];
         var turned = TurnRing(sweep, positions);
         var counts = new Dictionary<(int Loop, int Arc), HashSet<int>>();
         foreach (int end in new[] { 0, sweep.Steps.Count })
@@ -392,7 +504,7 @@ internal static class FamilySweepBuilder
         if (sweep.Arcs == null) yield break;
         int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along;
         var (_, way) = Side(sweep.Normal, sweep.Steps[sweep.On]);
-        double origin = positions[Component(sweep.Path[sweep.On], across)];
+        double origin = Corner(sweep, positions, sweep.On)[across];
         for (int loop = 0; loop < sweep.Loops.Count; loop++)
             for (int i = 0; i < sweep.Loops[loop].Count; i++)
             {
@@ -416,7 +528,7 @@ internal static class FamilySweepBuilder
         int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along;
         bool sideFirst = (along + 1) % 3 == across;
         var (_, onWay) = Side(sweep.Normal, sweep.Steps[sweep.On]);
-        double origin = positions[Component(sweep.Path[sweep.On], across)];
+        double origin = Corner(sweep, positions, sweep.On)[across];
         for (int loop = 0; loop < sweep.Loops.Count; loop++)
             for (int i = 0; i < sweep.Loops[loop].Count; i++)
             {
@@ -450,15 +562,24 @@ internal static class FamilySweepBuilder
                     int leg = segment;
                     var step = sweep.Steps[leg];
                     var (side, way) = Side(sweep.Normal, step);
-                    var path = sweep.Path[leg];
-                    double[] corner = [positions[path.X], positions[path.Y], positions[path.Z]];
+                    double[] corner = Corner(sweep, positions, leg);
                     double[][] ends = [End(sweep, positions, leg, true, Point(0)), End(sweep, positions, leg, true, Point(1)),
                         End(sweep, positions, leg, false, Point(0)), End(sweep, positions, leg, false, Point(1))];
+                    // A leg that leans is measured along its own direction and across it, not along the axes.
+                    bool leans = SlantOf(sweep, leg) != null;
+                    double[] run = leans ? Run(sweep, positions, leg) : [], sideways = leans ? SideOf(sweep, positions, leg) : [];
                     yield return new(ends, [.. ends, End(sweep, positions, leg, true, Point(0.5)),
                         End(sweep, positions, leg, false, Point(0.5))], point =>
                     {
-                        var at = (A: way * (point[side] - corner[side]), B: point[sweep.Normal]);
+                        var at = leans ? (A: Dot(sideways, Difference(point, corner)), B: point[sweep.Normal])
+                            : (A: way * (point[side] - corner[side]), B: point[sweep.Normal]);
                         if (!OnArc(at.A, at.B)) return false;
+                        if (leans)
+                        {
+                            double along = Dot(run, point);
+                            return along >= Dot(run, End(sweep, positions, leg, true, at)) - Tolerance
+                                && along <= Dot(run, End(sweep, positions, leg, false, at)) + Tolerance;
+                        }
                         double reached = point[step.Axis] * step.Way;
                         return reached >= End(sweep, positions, leg, true, at)[step.Axis] * step.Way - Tolerance
                             && reached <= End(sweep, positions, leg, false, at)[step.Axis] * step.Way + Tolerance;
@@ -552,9 +673,24 @@ internal static class FamilySweepBuilder
     private static Ring? RingAt(FamilySweep sweep, IReadOnlyList<double> positions, int corner)
     {
         if (sweep.Bends.Count == 0 || sweep.Bends[corner] < 0) return null;
-        var (before, after) = (sweep.Steps[corner - 1], sweep.Steps[corner]);
         var vertex = sweep.Path[corner];
         double radius = positions[sweep.Bends[corner]];
+        if (LeansAt(sweep, corner))
+        {
+            // An arc of any turn tangent to both legs: its centre is the radius from each, on the side the path turns to, and it
+            // starts and stops the setback short of the corner.
+            var (first, second) = (Run(sweep, positions, corner - 1), Run(sweep, positions, corner));
+            double dot = Dot(first, second);
+            double[] cross = Cross(first, second);
+            double turning = cross[sweep.Normal], size = Norm(cross);
+            double setback = Setback(sweep, positions, corner);
+            // Across the first leg, to where the path turns: the way the normal crossed with the leg points when it turns that way.
+            var toward = SideOf(sweep, positions, corner - 1).Select(component => Math.Sign(turning) * component).ToArray();
+            var meet = Corner(sweep, positions, corner);
+            double[] middle = [.. Enumerable.Range(0, 3).Select(axis => meet[axis] - first[axis] * setback + toward[axis] * radius)];
+            return new(sweep.Normal, middle, radius, [.. toward.Select(component => -component)], first, Math.Sign(turning), Math.Atan2(size, dot));
+        }
+        var (before, after) = (sweep.Steps[corner - 1], sweep.Steps[corner]);
         double[] centre = [positions[vertex.X], positions[vertex.Y], positions[vertex.Z]], start = new double[3], stop = new double[3];
         centre[before.Axis] -= before.Way * radius;
         centre[after.Axis] += after.Way * radius;
@@ -593,10 +729,16 @@ internal static class FamilySweepBuilder
     {
         var step = sweep.Steps[segment];
         int next = (segment + 1) % sweep.Path.Count;
-        double length = (positions[Component(sweep.Path[next], step.Axis)] - positions[Component(sweep.Path[segment], step.Axis)]) * step.Way;
+        double[] from = Corner(sweep, positions, segment), to = Corner(sweep, positions, next);
+        double length;
+        if (SlantOf(sweep, segment) != null)
+        {
+            var run = Run(sweep, positions, segment);
+            length = Enumerable.Range(0, 3).Sum(axis => (to[axis] - from[axis]) * run[axis]);
+        }
+        else length = (to[step.Axis] - from[step.Axis]) * step.Way;
         if (sweep.Bends.Count == 0) return length;
-        return length - (sweep.Bends[segment] >= 0 ? positions[sweep.Bends[segment]] : 0)
-            - (sweep.Bends[next] >= 0 ? positions[sweep.Bends[next]] : 0);
+        return length - Setback(sweep, positions, segment) - Setback(sweep, positions, next);
     }
 
     // A leg between two arcs that meet, or the one before an arc that starts the path: it has no length and no faces. Nor has the
@@ -630,7 +772,8 @@ internal static class FamilySweepBuilder
             foreach (var (segment, corner, way) in new[] { (0, 0, -1), (steps - 1, steps, 1) })
             {
                 var normal = new double[3];
-                normal[sweep.Steps[segment].Axis] = way * sweep.Steps[segment].Way;
+                if (SlantOf(sweep, segment) != null) normal = [.. Run(sweep, positions, segment).Select(component => way * component)];
+                else normal[sweep.Steps[segment].Axis] = way * sweep.Steps[segment].Way;
                 if (turned != null && way > 0) normal = turned.Tangent(turned.Angle);
                 for (int loop = 0; loop < outlines.Count; loop++)
                 {
@@ -662,6 +805,8 @@ internal static class FamilySweepBuilder
         {
             var (side, way) = Side(sweep.Normal, sweep.Steps[segment]);
             if (Empty(sweep, positions, segment)) continue;
+            bool leans = SlantOf(sweep, segment) != null;
+            double[] across = leans ? SideOf(sweep, positions, segment) : [];
             for (int loop = 0; loop < outlines.Count; loop++)
             {
                 var (points, segments) = outlines[loop];
@@ -673,7 +818,11 @@ internal static class FamilySweepBuilder
                         End(sweep, positions, segment, false, q), End(sweep, positions, segment, false, p)];
                     var normal = new double[3];
                     // Across a side along an axis the part of the normal stays +0, not -0.
-                    if (b != 0) normal[side] = way * b / length;
+                    if (leans)
+                    {
+                        if (b != 0) for (int axis = 0; axis < 3; axis++) normal[axis] = across[axis] * b / length;
+                    }
+                    else if (b != 0) normal[side] = way * b / length;
                     if (a != 0) normal[sweep.Normal] = -a / length;
                     if (sweep.Arcs?[loop][segments[i]] != null)
                     {
@@ -754,6 +903,10 @@ internal static class FamilySweepBuilder
     private static double[] Cross(double[] a, double[] b) =>
         [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
+    private static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+    private static double Norm(double[] a) => Math.Sqrt(Dot(a, a));
+
     /// <summary>The faces that pieces of one plane make: the sides two of them share, run both ways, go, and what is left runs
     /// round the faces and their holes.</summary>
     private static IEnumerable<GeoFace> Joined(List<List<double[]>> pieces, double[] normal)
@@ -812,7 +965,7 @@ internal static class FamilySweepBuilder
         int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along;
         bool sideFirst = (along + 1) % 3 == across;
         var (_, way) = Side(sweep.Normal, sweep.Steps[sweep.On]);
-        double origin = positions[Component(sweep.Path[sweep.On], across)];
+        double origin = Corner(sweep, positions, sweep.On)[across];
         return [.. FamilyContourChecks.Outlines(sweep.Loops, sweep.Arcs, along, positions, facetsPerTurn).Select(outline =>
             (outline.Points.Select(point =>
             {
@@ -825,14 +978,21 @@ internal static class FamilySweepBuilder
     /// there as the profile has it, so that at a mitre it is on both.</summary>
     private static double[] At(FamilySweep sweep, IReadOnlyList<double> positions, int corner, (double A, double B) point)
     {
-        var vertex = sweep.Path[corner];
-        double[] at = [positions[vertex.X], positions[vertex.Y], positions[vertex.Z]];
+        double[] at = Corner(sweep, positions, corner);
         at[sweep.Normal] = point.B;
         int count = sweep.Steps.Count;
         // Segment corner - 1 ends there and segment corner starts there.
-        foreach (int segment in new[] { corner - 1, corner })
+        var meeting = new[] { corner - 1, corner }.Where(segment => sweep.Closed || segment >= 0 && segment < count).ToList();
+        if (meeting.Any(segment => SlantOf(sweep, segment) != null))
         {
-            if (!sweep.Closed && (segment < 0 || segment >= count)) continue;
+            // A leg along no axis ends the path here (a corner it shares with another is rounded by an arc, or is refused).
+            if (meeting.Count != 1) throw new InvalidOperationException("A mitre of a leg along no axis.");
+            var side = SideOf(sweep, positions, meeting[0]);
+            for (int axis = 0; axis < 3; axis++) at[axis] += point.A * side[axis];
+            return at;
+        }
+        foreach (int segment in meeting)
+        {
             var (side, way) = Side(sweep.Normal, sweep.Steps[(segment + count) % count]);
             at[side] += way * point.A;
         }
@@ -846,9 +1006,19 @@ internal static class FamilySweepBuilder
     {
         int corner = (start ? segment : segment + 1) % sweep.Path.Count;
         if (sweep.Bends.Count == 0 || sweep.Bends[corner] < 0) return At(sweep, positions, corner, point);
-        var vertex = sweep.Path[corner];
         var step = sweep.Steps[segment];
-        double[] at = [positions[vertex.X], positions[vertex.Y], positions[vertex.Z]];
+        double[] at = Corner(sweep, positions, corner);
+        if (LeansAt(sweep, corner))
+        {
+            // Where the arc of any turn starts or stops on this leg, short of the corner by its setback.
+            var run = Run(sweep, positions, segment);
+            double setback = Setback(sweep, positions, corner);
+            for (int axis = 0; axis < 3; axis++) at[axis] += (start ? 1 : -1) * run[axis] * setback;
+            at[sweep.Normal] = point.B;
+            var across = SideOf(sweep, positions, segment);
+            for (int axis = 0; axis < 3; axis++) at[axis] += across[axis] * point.A;
+            return at;
+        }
         at[step.Axis] += (start ? 1 : -1) * step.Way * positions[sweep.Bends[corner]];
         at[sweep.Normal] = point.B;
         var (side, way) = Side(sweep.Normal, step);

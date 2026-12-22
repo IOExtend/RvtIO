@@ -58,7 +58,9 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyArcSpan), "Base Factor Variable")]
     // A verified stay refuses no type, so the page is told of the others only.
     [InlineData(typeof(FamilyStay), "ElementId Variables Verified")]
-    [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingsByRule Steps Turn VisibilityParameterId")]
+    // The lines of the legs along no axis (Slants) are written as "slants" and read by the page.
+    [InlineData(typeof(FamilySweep), "Arcs Bends CapEdgeCaps CapsTurned Closed ElementId Gaps Loops MaterialParameterId Normal On Path RingsByRule Slants Steps Turn VisibilityParameterId")]
+    [InlineData(typeof(FamilySlant), "From HeldEnd HeldStart To")]
     [InlineData(typeof(FamilyTurn), "Angle Centre Radius")]
     [InlineData(typeof(FamilyStep), "Axis Way")]
     [InlineData(typeof(FamilyGap), "First Second")]
@@ -405,6 +407,43 @@ public class FamilyTypeProgramTests
 
             Assert.Equal([""], codes);
         }
+    }
+
+    // A leg of the path along no axis, rounded by an arc tangent to it, is swept in the page as in C#, and so are the types it
+    // refuses: the radius that leaves a leg no length or none, an end that runs the leg the other way or has it no length.
+    [SkippableTheory]
+    [InlineData(45, 1, false)]
+    [InlineData(45, -1, true)]
+    [InlineData(100, 1, true)]
+    [InlineData(20, -1, false)]
+    [InlineData(135, 1, false)]
+    public void ALegAlongNoAxisIsComputedAsInCSharp(double degrees, int sign, bool slantedFirst)
+    {
+        var (model, saved) = FamilySlantedLegTests.Family(degrees, sign, slantedFirst, Width, Height);
+        double corner = -1, end = saved[1].Value;
+        var codes = AssertSame(Prepared(model),
+            saved,
+            [(Width, 0.2), (Height, end)],
+            [(Width, 0.3), (Height, corner + 1.5 * (end - corner))],
+            [(Width, 0.3), (Height, corner - (end - corner))],
+            [(Width, 0.3), (Height, corner)],
+            [(Width, 6), (Height, end)],
+            [(Width, 0), (Height, end)]);
+
+        Assert.Equal(["", "", ""], codes[..3]);
+        Assert.All(codes[3..], code => Assert.NotEqual("", code));
+    }
+
+    // The same read from records, behind a mitre: the end moves with the plane that holds it and the arc with its radius, the
+    // radius that leaves the leg no length is refused.
+    [SkippableFact]
+    public void ALegAlongNoAxisReadFromRecordsIsComputedAsInCSharp()
+    {
+        (long, double)[] Type(double width, double radius) => [(Width, width), (Height, 2), (Depth, 0.2), (Tilt, radius)];
+        var codes = AssertSame(Prepared(SyntheticSweep.Built(FamilySlantedLegRecordTests.Records())),
+            Type(2, 0.4), Type(3, 0.4), Type(3.5, 0.15), Type(2, 3), Type(0.2, 0.4));
+
+        Assert.Equal(["", "", "", "degenerate-geometry", "degenerate-geometry"], codes);
     }
 
     // A guide triangle whose two sides are held at one angle, a few bits apart in the file, to the plane a label moves: the page
