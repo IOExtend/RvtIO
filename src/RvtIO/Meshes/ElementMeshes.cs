@@ -1474,15 +1474,12 @@ public static class ElementMeshes
             }
         }
 
-        static double TriangleCross(ReadOnlySpan<(double X, double Y)> vertices, int a, int b, int c)
+        double AddTriangle(ReadOnlySpan<(double X, double Y)> vertices, int first, int a, int b, int c,
+            ReadOnlySpan<int> remap = default)
         {
             var (pa, pb, pc) = (vertices[a], vertices[b], vertices[c]);
-            return (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);
-        }
-
-        double AddTriangle(ReadOnlySpan<(double X, double Y)> vertices, int first, int a, int b, int c)
-        {
-            double cross = TriangleCross(vertices, a, b, c);
+            double cross = (pb.X - pa.X) * (pc.Y - pa.Y) - (pb.Y - pa.Y) * (pc.X - pa.X);
+            if (!remap.IsEmpty) (a, b, c) = (remap[a], remap[b], remap[c]);
             // Counter-clockwise in (u, v) is counter-clockwise around n.
             if (cross < 0) target.AddTriangle(first + a, first + c, first + b);
             else target.AddTriangle(first + a, first + b, first + c);
@@ -1515,7 +1512,7 @@ public static class ElementMeshes
         var points = new (double X, double Y)[pointCount];
         var loops = new List<int[]>(rings.Length);
         int offset = 0;
-        double expectedArea = 0, signedOuterArea = 0;
+        double expectedArea = 0, outerArea = 0;
         for (int ringIndex = 0; ringIndex < rings.Length; ringIndex++)
         {
             var ring = rings[ringIndex];
@@ -1529,68 +1526,35 @@ public static class ElementMeshes
             if (rings.Length != 1) projected.CopyTo(points, offset);
             offset += ring.Count;
             loops.Add(loop);
-            double ringArea = GeTess.SignedArea(projected);
-            expectedArea += ringIndex == 0 ? Math.Abs(ringArea) : -Math.Abs(ringArea);
-            if (ringIndex == 0) signedOuterArea = ringArea;
+            double ringArea = Math.Abs(GeTess.SignedArea(projected));
+            expectedArea += ringIndex == 0 ? ringArea : -ringArea;
+            // the points of the first loop are the projected points of the first ring
+            if (ringIndex == 0) outerArea = ringArea;
         }
 
-        double tolerance = 1e-6 * Math.Abs(signedOuterArea) + 1e-12;
-        bool hasUnassignedHoles = false;
-        List<(int A, int B, int C)> triangles;
-        if (rings.Length == 1)
-        {
-            // One explicit outer ring is already a region with consecutive local indices.
-            // Use the same convex decomposition and fan order without classifying or remapping it.
-            triangles = new(outer.Count - 2);
-            foreach (var piece in GeTess.ConvexPieces(points, loops))
-                for (int j = 1; j < piece.Length - 1; j++)
-                    triangles.Add((piece[0], piece[j], piece[j + 1]));
-        }
-        else
-        {
-            GeTess.SpliceBoundaryNotches(points, loops, signedOuterArea);
-            var outerFlags = new bool[loops.Count];
-            outerFlags[0] = true;
-            triangles = GeTess.TriangulateProfile(points, loops, outerFlags, out hasUnassignedHoles);
-            // The inside vote can drop a boundary hole too small for the area check to catch.
-            // Retry with the explicit holes; keep partial triangles for diagnostics if the retry fails.
-            if (hasUnassignedHoles || Area(triangles) > expectedArea + tolerance)
-            {
-                var pieces = GeTess.ConvexPieces(points, loops, out bool ok);
-                if (ok)
-                {
-                    var retry = new List<(int A, int B, int C)>();
-                    foreach (var piece in pieces)
-                        for (int j = 1; j < piece.Length - 1; j++)
-                            retry.Add((piece[0], piece[j], piece[j + 1]));
-                    if (Math.Abs(Area(retry) - expectedArea) <= tolerance)
-                    {
-                        triangles = retry;
-                        hasUnassignedHoles = false;
-                    }
-                }
-            }
-
-            double Area(List<(int A, int B, int C)> source)
-            {
-                double area = 0;
-                foreach (var (a, b, c) in CollectionsMarshal.AsSpan(source))
-                    area += Math.Abs(TriangleCross(points, a, b, c)) / 2;
-                return area;
-            }
-        }
+        var triangles = GeTess.TriangulateFace(points, loops, out var rejected);
         double coveredArea = 0;
         if (triangles.Count > 0)
         {
             int first = target.VertexCount;
-            foreach (var ring in rings) AddRing(ring);
+            Span<int> remap = rejected == null ? default : new int[points.Length];
+            int next = 0;
+            for (int i = 0; i < rings.Length; i++)
+            {
+                if (rejected != null)
+                {
+                    if (rejected[i]) continue;
+                    foreach (int index in loops[i]) remap[index] = next++;
+                }
+                AddRing(rings[i]);
+            }
             foreach (var (a, b, c) in CollectionsMarshal.AsSpan(triangles))
-                coveredArea += AddTriangle(points, first, a, b, c);
+                coveredArea += AddTriangle(points, first, a, b, c, remap);
         }
         // Without holes, more area than the outline is a fold of a polygon that is not quite planar (the dense polygons of a curved
         // surface), which still covers the face.
-        return !hasUnassignedHoles && coveredArea >= expectedArea - tolerance
-            && (rings.Length == 1 || coveredArea <= expectedArea + tolerance);
+        double tolerance = 1e-6 * outerArea + 1e-12;
+        return rejected == null && coveredArea >= expectedArea - tolerance && (rings.Length == 1 || coveredArea <= expectedArea + tolerance);
     }
 
     /// <summary>The vertices and triangles of one material.</summary>
