@@ -71,6 +71,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
 
     // One entry per record of the file: the record itself when it stays in memory, or where it is stored in scratch, with the
     // facts a pass tests before it decodes it. A layout is an index into the layouts of the store, plus one; zero is none.
+    // A stored record with view data keeps that data in memory beside its place in scratch.
     private readonly struct Entry
     {
         private readonly object? value;
@@ -84,18 +85,21 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
             Features = Features.None;
         }
 
-        internal Entry(PartitionChunks.Chunk stored, int layout, Features features, int familyId)
+        internal Entry(PartitionChunks.Chunk stored, NativeParams.ViewData? view, int layout, Features features, int familyId)
         {
-            value = stored;
+            value = view == null ? stored : new StoredWithView(stored, view);
             this.layout = layout;
             Features = features;
             FamilyId = familyId;
         }
 
         internal NativeParams? Resident => value as NativeParams;
-        internal PartitionChunks.Chunk? Stored => value as PartitionChunks.Chunk;
+        internal PartitionChunks.Chunk? Stored => value as PartitionChunks.Chunk ?? (value as StoredWithView)?.Chunk;
+        internal NativeParams.ViewData? View => (value as StoredWithView)?.View;
         internal int Layout => layout;
     }
+
+    private sealed record StoredWithView(PartitionChunks.Chunk Chunk, NativeParams.ViewData View);
 
     private static Features FeaturesOf(NativeParams value, out int familyId)
     {
@@ -162,7 +166,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     public IEnumerable<NativeParams> Values => entries.Select(pair => Read(pair.Key, pair.Value));
 
     /// <summary>The records that can have all of <paramref name="required"/>, in the order of the store. A record kept in scratch is
-    /// decoded only if it has them; a record kept in memory, such as one with view data, is always given, as the caller tests
+    /// decoded only if it has them; a record kept in memory, in a store without scratch, is always given, as the caller tests
     /// it anyway.</summary>
     internal IEnumerable<KeyValuePair<uint, NativeParams>> Having(Features required)
     {
@@ -322,8 +326,8 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
 
     private Entry Store(NativeParams value)
     {
-        // Few records have view data, which WriteRecord does not name: those stay in memory whole.
-        if (backing == null || value.HasViewData) return new(value);
+        if (backing == null) return new(value);
+        // WriteRecord does not name view data: a record keeps it in memory and the rest in scratch.
         var writer = writeBuffer!;
         lock (writer)
         {
@@ -335,7 +339,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
             }
             finally { writer.Reset(); }
             var features = FeaturesOf(value, out int familyId);
-            return new(chunk, LayoutIndex(value.Fields.Layout), features, familyId);
+            return new(chunk, NativeParams.ViewData.Of(value), LayoutIndex(value.Fields.Layout), features, familyId);
         }
     }
 
@@ -420,6 +424,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
             parameters.NamedParams.Add(new NamedParam(reader.ReadInt32(), reader.ReadBoolean() ? reader.ReadString() : null,
                 reader.ReadDouble(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadBoolean(), reader.ReadBoolean()));
         if (reader.HasRemaining) parameters.PhaseStatusPresentation = ReadNullableInts(ref reader);
+        entry.View?.CopyTo(parameters);
         return parameters;
     }
 
