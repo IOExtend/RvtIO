@@ -4010,7 +4010,7 @@ public partial class RvtFileReader
     /// wall (<see cref="RecordWallLocationLine"/>) is read from its root record once every root is counted.</summary>
     internal static void RecordFramedRoots(ParsingState state,
         List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>? unanchoredTypeRoots = null,
-        bool classOnly = false)
+        bool classAndWallOnly = false)
     {
         var roots = new List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>();
         foreach (var frame in state.FramedPartitions!)
@@ -4021,7 +4021,7 @@ public partial class RvtFileReader
                 if (record.Channel != 102 || record.Length < 18 || record.Owner > uint.MaxValue) continue;
                 uint owner = (uint)record.Owner;
                 if (owner == 0 && !state.AllKnownIds.Contains(0)) continue;
-                if (classOnly && state.StaleCopiesRemoved
+                if (classAndWallOnly && state.StaleCopiesRemoved
                     && state.IncrementRoutedPartitions?.TryGetValue(owner, out int routed) == true
                     && frame.Partition != routed) continue;
                 // the item [owner:4][checksum:4][size:4][class:2 ...][size:4] is the block layout the walk hands over
@@ -4037,7 +4037,7 @@ public partial class RvtFileReader
                 if (StairComponentSource.CountsClassRoot(state, classId, owner)) state.OwnedElementClassRoots.Remove(owner);
         foreach (var (frame, record, classId, owner) in roots)
         {
-            if (classOnly)
+            if (classAndWallOnly)
             {
                 if (StairComponentSource.CountsClassRoot(state, classId, owner))
                 {
@@ -4080,7 +4080,6 @@ public partial class RvtFileReader
                     || part == currentPartition))
                 RecordProjectPhaseOrderSource(state, data, start, size, classId, owner);
         }
-        if (classOnly) return;
         foreach (var (frame, record, classId, owner) in roots)
             if (classId is 3524 or 361)
             {
@@ -4088,7 +4087,7 @@ public partial class RvtFileReader
                 RecordWallLocationLine(state, data, start, (uint)(record.Length - 16), classId, owner);
             }
 
-        if (!state.StaleCopiesRemoved) return;
+        if (classAndWallOnly || !state.StaleCopiesRemoved) return;
         foreach (var frame in state.FramedPartitions)
             foreach (var record in frame!.Items)
             {
@@ -4237,15 +4236,15 @@ public partial class RvtFileReader
         using var parameterQueue = paged && !TfBlockDeserializer.CaptureAllFields
             ? BrowserParameterQueueFactory?.Invoke() : null;
         var nativeBlocks = new TfNativeBlocks(state, segmentSources, parameterQueue);
-        // Class identity comes from framed project roots even if another partition cannot be framed.
-        // Keep the whole-file gate for the other per-root data recovered by the walk.
+        // Class identity and wall lines come from framed project roots even if another partition cannot be framed.
+        // A class match does not make a scanned wall payload the project's own record.
         bool framedRoots = state.ReadsFramedRecords;
         List<(PartitionFraming.Framed Frame, PartitionFraming.ProjectItem Item, ushort Class, uint Owner)>? unanchoredTypeRoots =
             framedRoots ? [] : null;
         bool traceParameters = OperatingSystem.IsBrowser() && (parameterQueue != null || BrowserDecodeParameterBatches != null);
         long framedStart = traceParameters ? Environment.TickCount64 : 0;
         if (framedRoots) RecordFramedRoots(state, unanchoredTypeRoots);
-        else if (state.FramedPartitions != null) RecordFramedRoots(state, classOnly: true);
+        else if (state.FramedPartitions != null) RecordFramedRoots(state, classAndWallOnly: true);
         long walkStart = traceParameters ? Environment.TickCount64 : 0;
         Action<long, long>? reportPosition = progress is null ? null
             : (completed, total) => progress.Report(new("parameter-stream", completed, total));
@@ -4309,7 +4308,6 @@ public partial class RvtFileReader
             }
             var completeWall = TfBlockDeserializer.IsSubclassOf(cls, 362)
                 ? new TfBlockDeserializer.WallCompleteInputRead(seg, bs, ds, cls) : null;
-            if (!framedRoots) RecordWallLocationLine(state, seg, bs, ds, cls, eid, completeWall);
             RecordCurtainPanelOrder(state, seg, bs, ds, cls, eid, completeWall);
             bool shareInstanceRoot = cls == 1794 && parameterQueue != null;
             if (!shareInstanceRoot && TfBlockDeserializer.IsSubclassOf(cls, 1794))
