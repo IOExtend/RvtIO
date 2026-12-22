@@ -158,9 +158,51 @@ public class BlockParserResynchronizationTests
 
         var info = new RevitFileInfo();
         foreach (uint id in state.BlockOnlyIds) ElementBuilder.BuildBlockOnlyElement(id, state, info);
-        var row = Assert.Single(info.Elements);
-        Assert.Equal((int)blockOnly, row.Id);
-        Assert.True(row.IsBlockOnly);
+        // A complete frame of a class without a schema is a block owner too: the footer carries the alignment and the owner is read.
+        Assert.Equal(unknownClass ? [(int)blockOnly, 757] : [(int)blockOnly], info.Elements.Select(e => e.Id).Order());
+        Assert.All(info.Elements, row => Assert.True(row.IsBlockOnly));
+
+        void WriteImage(int position, uint owner, uint width)
+        {
+            WriteHeader(chunk, position, owner, size, 0x089A);
+            WriteWord(chunk, position + 16 + 0x80, width);
+            WriteWord(chunk, position + 16 + 0x84, 768);
+            WriteWord(chunk, position + frameLength - 4, size);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoveryKeepsTheCategoryOfAListedOwnerWhoseClassHasNoSchema(bool scratch)
+    {
+        // 0x1100 maps to a category but has no shipped schema: the frame is read as the main loop reads it.
+        const uint listed = 724, levelOwner = 768, decoy = 746;
+        const ushort noSchemaClass = 0x1100;
+        const int size = 0x8C, frameLength = 16 + size, first = 23, smallSize = 8;
+        Assert.False(TfBlockDeserializer.HasClass(noSchemaClass));
+        int next = first + 2 * frameLength;
+        var chunk = new byte[next + 16 + smallSize];
+        WriteHeader(chunk, 0, 713, 600, 0x089A);
+        WriteImage(first, decoy, 256); // Footer alone does not establish alignment.
+        WriteImage(first + frameLength, listed, 512);
+        WriteHeader(chunk, next, levelOwner, smallSize, noSchemaClass);
+        WriteWord(chunk, next + 16 + smallSize - 4, smallSize);
+
+        using var temporary = new MemoryStream();
+        var chunks = new PartitionChunks(scratch ? new PartitionChunks.Backing(temporary) : null);
+        chunks.Add(chunk);
+        var state = new ParsingState
+        {
+            Chunks = chunks, PartitionChunkCount = 1, StaleCopiesRemoved = true,
+            AllKnownIds = [listed, levelOwner], ElemTable = new() { [listed] = 0, [levelOwner] = 0 },
+        };
+        RvtFileReader.ClassifyAndParseRecords(chunks, state, null);
+        state.Records[levelOwner] = new ElementRecord();
+        RvtFileReader.ParseBlocks(state, null);
+
+        Assert.Equal((512, 768), state.ImageSizes[listed]);
+        Assert.Equal(TfClassRegistry.R22TfClassIdToCategory[noSchemaClass], state.Records[levelOwner].CategoryId);
 
         void WriteImage(int position, uint owner, uint width)
         {

@@ -383,8 +383,10 @@ internal static class BlockParser
                     while (recordRanges != null && recordIndex < recordRanges.Count
                         && recordRanges[recordIndex].Start < end)
                         recordIndex++;
-                    // At a boundary the footer can carry alignment past an unknown class without decoding it.
-                    if (knownClass && ParseBlock(chunk, pos, owner, size, knownOwner, state, collectBlockOnlyIds, pending))
+                    // A frame accepted here is read whatever its class, as the main loop reads it: the owner and the category of a frame
+                    // at an established boundary do not depend on a schema for its body. Unaligned bytes still need a known class
+                    // (the enclosing condition).
+                    if (ParseBlock(chunk, pos, owner, size, knownOwner, state, collectBlockOnlyIds, pending))
                         count++;
                     pos = end;
                     atBoundary = true;
