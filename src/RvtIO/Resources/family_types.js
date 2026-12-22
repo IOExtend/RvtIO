@@ -130,6 +130,8 @@
   const usedBySweep = (sweep) => {
     const used = sweep.path.flat();
     for (const radius of sweep.bends ?? []) if (radius >= 0) used.push(radius);
+    // The line a leg along no axis lies on places the corners of that leg.
+    for (const slant of sweep.slants ?? []) if (slant !== null) used.push(...slant[0].flat());
     if (sweep.turn) used.push(sweep.turn.radius, sweep.turn.angle);
     const along = sweep.steps[sweep.on][0];
     for (const vertex of [...sweep.loops.flat(), ...sweep.gaps.flat()]) {
@@ -751,12 +753,114 @@
   // The axis square to a segment of a path in the plane of the path, and the way along it that a goes.
   const sideOfStep = (normal, [axis, way]) => [3 - normal - axis, axis === (normal + 1) % 3 ? way : -way];
 
+  // A leg of a path that runs along no axis of its plane (FamilySweep.Slants): [[from, to], heldStart, heldEnd], the two points of
+  // the line it lies on and the axis whose coordinate holds each of its corners; null for a leg along an axis, and for every leg
+  // of data that has none.
+  const slantOf = (sweep, segment) => {
+    const slants = sweep.slants ?? [];
+    return segment >= 0 && segment < slants.length ? slants[segment] ?? null : null;
+  };
+
+  // Whether a corner of an open path has a leg next to it that runs along no axis.
+  const leansAt = (sweep, corner) => slantOf(sweep, corner - 1) !== null || slantOf(sweep, corner) !== null;
+
+  const dotOf = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+  // A corner of the path (FamilySweepBuilder.Corner). Where a leg along no axis starts or stops, one coordinate is the variable of
+  // the corner and the other is where the line of the leg is at it.
+  const sweepCorner = (sweep, positions, corner) => {
+    const at = sweep.path[corner].map((variable) => positions[variable]);
+    if ((sweep.slants ?? []).length === 0) return at;
+    const starting = slantOf(sweep, corner);
+    const ending = slantOf(sweep, corner - 1);
+    const slant = starting ?? ending;
+    if (slant === null) return at;
+    const held = starting !== null ? slant[1] : slant[2];
+    const free = 3 - sweep.normal - held;
+    const [from, to] = slant[0].map((end) => end.map((variable) => positions[variable]));
+    at[free] = from[free] + (at[held] - from[held]) * (to[free] - from[free]) / (to[held] - from[held]);
+    return at;
+  };
+
+  // The unit vector a leg of the path runs along.
+  const sweepRun = (sweep, positions, segment) => {
+    const count = sweep.steps.length;
+    segment = (segment % count + count) % count;
+    const run = [0, 0, 0];
+    if (slantOf(sweep, segment) === null) {
+      run[sweep.steps[segment][0]] = sweep.steps[segment][1];
+      return run;
+    }
+    const from = sweepCorner(sweep, positions, segment);
+    const to = sweepCorner(sweep, positions, segment + 1);
+    for (let axis = 0; axis < 3; axis++) run[axis] = axis === sweep.normal ? 0 : to[axis] - from[axis];
+    const length = Math.sqrt(run[0] * run[0] + run[1] * run[1] + run[2] * run[2]);
+    return run.map((component) => component / length);
+  };
+
+  // The unit vector across a leg in the plane of the path, to the side that a of the profile goes to.
+  const sweepSide = (sweep, positions, segment) => {
+    const count = sweep.steps.length;
+    segment = (segment % count + count) % count;
+    const side = [0, 0, 0];
+    if (slantOf(sweep, segment) === null) {
+      const [axis, way] = sideOfStep(sweep.normal, sweep.steps[segment]);
+      side[axis] = way;
+      return side;
+    }
+    const up = [0, 0, 0];
+    up[sweep.normal] = 1;
+    return vectorCross(up, sweepRun(sweep, positions, segment));
+  };
+
+  // How far short of the corner of two legs an arc that rounds it starts and stops (FamilySweepBuilder.Setback).
+  const sweepSetback = (sweep, positions, corner) => {
+    const bends = sweep.bends ?? [];
+    if (bends.length === 0 || bends[corner] < 0) return 0;
+    const radius = positions[bends[corner]];
+    if (!leansAt(sweep, corner)) return radius;
+    const first = sweepRun(sweep, positions, corner - 1);
+    const second = sweepRun(sweep, positions, corner);
+    const dot = dotOf(first, second);
+    const cross = vectorCross(first, second);
+    return radius * Math.sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]) / (1 + dot);
+  };
+
+  // Whether the legs along no axis are still what the model made them for these positions (FamilySweepBuilder.SlantsHold).
+  const slantsHold = (sweep, positions, stored) => {
+    const count = sweep.steps.length;
+    const bends = sweep.bends ?? [];
+    if (sweep.closed || sweep.turn || (sweep.slants ?? []).length !== count) return false;
+    for (let corner = 1; corner < count; corner++) {
+      if (leansAt(sweep, corner) && (bends.length === 0 || bends[corner] < 0)) return false;
+    }
+    for (let segment = 0; segment < count; segment++) {
+      const slant = slantOf(sweep, segment);
+      if (slant === null) continue;
+      const [from, to] = slant[0].map((end) => end.map((variable) => positions[variable]));
+      for (const held of [slant[1], slant[2]]) if (!(Math.abs(to[held] - from[held]) > TOLERANCE)) return false;
+      const run = sweepRun(sweep, positions, segment);
+      if (!run.every(Number.isFinite) || !(sweepLength(sweep, stored, segment) > TOLERANCE)) return false;
+      if (!(dotOf(run, sweepRun(sweep, stored, segment)) > TOLERANCE)) return false;
+    }
+    for (let corner = 1; corner < count; corner++) {
+      if (!leansAt(sweep, corner)) continue;
+      const first = sweepRun(sweep, positions, corner - 1);
+      const second = sweepRun(sweep, positions, corner);
+      const was = vectorCross(sweepRun(sweep, stored, corner - 1), sweepRun(sweep, stored, corner))[sweep.normal];
+      const now = vectorCross(first, second)[sweep.normal];
+      // The same way round as saved, and short of a half turn and of none.
+      if (!(Math.abs(now) > TOLERANCE && Math.sign(now) === Math.sign(was) && 1 + dotOf(first, second) > TOLERANCE)) return false;
+    }
+    return true;
+  };
+
   const sweepProfile = (sweep, positions, facetsPerTurn) => {
     const along = sweep.steps[sweep.on][0];
     const across = 3 - sweep.normal - along;
     const sideFirst = (along + 1) % 3 === across;
     const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
-    const origin = positions[sweep.path[sweep.on][across]];
+    const origin = sweepCorner(sweep, positions, sweep.on)[across];
     return outlines(sweep, along, positions, facetsPerTurn).map(({ points, segments }) => ({
       points: points.map(([u, v]) => (sideFirst ? [way * (u - origin), v] : [way * (v - origin), u])),
       segments,
@@ -771,7 +875,7 @@
     const across = 3 - sweep.normal - along;
     const sideFirst = (along + 1) % 3 === across;
     const way = sideOfStep(sweep.normal, sweep.steps[sweep.on])[1];
-    const origin = positions[sweep.path[sweep.on][across]];
+    const origin = sweepCorner(sweep, positions, sweep.on)[across];
     return sweep.loops.flatMap((loop, l) => loop.flatMap((corner, i) => {
       const arc = sweep.arcs[l][i];
       if (arc === null || arc[5] !== 0) return [];
@@ -790,12 +894,19 @@
   // The point of the profile at a corner of the path: as far to the side of each segment that meets there as the profile has
   // it, so that at a mitre it is on both.
   const sweepPoint = (sweep, positions, corner, [a, b]) => {
-    const point = sweep.path[corner].map((variable) => positions[variable]);
+    const point = sweepCorner(sweep, positions, corner);
     point[sweep.normal] = b;
     const count = sweep.steps.length;
+    const meeting = [corner - 1, corner].filter((segment) => sweep.closed || (segment >= 0 && segment < count));
+    if (meeting.some((segment) => slantOf(sweep, segment) !== null)) {
+      // A leg along no axis ends the path here (a corner it shares with another is rounded by an arc, or is refused).
+      if (meeting.length !== 1) throw new Error('A mitre of a leg along no axis.');
+      const across = sweepSide(sweep, positions, meeting[0]);
+      for (let axis = 0; axis < 3; axis++) point[axis] += a * across[axis];
+      return point;
+    }
     // Segment corner - 1 ends there and segment corner starts there.
-    for (const segment of [corner - 1, corner]) {
-      if (!sweep.closed && (segment < 0 || segment >= count)) continue;
+    for (const segment of meeting) {
       const [side, way] = sideOfStep(sweep.normal, sweep.steps[(segment + count) % count]);
       point[side] += way * a;
     }
@@ -829,8 +940,25 @@
   const bendOf = (sweep, positions, corner) => {
     const variable = (sweep.bends ?? [])[corner] ?? -1;
     if (variable < 0) return null;
-    const [before, after] = [sweep.steps[corner - 1], sweep.steps[corner]];
     const radius = positions[variable];
+    if (leansAt(sweep, corner)) {
+      // An arc of any turn tangent to both legs: its centre is the radius from each, on the side the path turns to, and it starts
+      // and stops the setback short of the corner (FamilySweepBuilder.RingAt).
+      const first = sweepRun(sweep, positions, corner - 1);
+      const second = sweepRun(sweep, positions, corner);
+      const dot = dotOf(first, second);
+      const cross = vectorCross(first, second);
+      const turning = cross[sweep.normal];
+      const size = Math.sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
+      const setback = radius * size / (1 + dot);
+      const toward = sweepSide(sweep, positions, corner - 1).map((component) => Math.sign(turning) * component);
+      const meet = sweepCorner(sweep, positions, corner);
+      return {
+        normal: sweep.normal, centre: [0, 1, 2].map((axis) => meet[axis] - first[axis] * setback + toward[axis] * radius), radius,
+        start: toward.map((component) => -component), stop: first, q: Math.sign(turning), angle: Math.atan2(size, dot),
+      };
+    }
+    const [before, after] = [sweep.steps[corner - 1], sweep.steps[corner]];
     const centre = sweep.path[corner].map((position) => positions[position]);
     centre[before[0]] -= before[1] * radius;
     centre[after[0]] += after[1] * radius;
@@ -917,10 +1045,18 @@
   const sweepLength = (sweep, positions, segment) => {
     const [axis, way] = sweep.steps[segment];
     const next = (segment + 1) % sweep.path.length;
-    const length = (positions[sweep.path[next][axis]] - positions[sweep.path[segment][axis]]) * way;
+    const from = sweepCorner(sweep, positions, segment);
+    const to = sweepCorner(sweep, positions, next);
+    let length;
+    if (slantOf(sweep, segment) !== null) {
+      const run = sweepRun(sweep, positions, segment);
+      length = [0, 1, 2].reduce((sum, i) => sum + (to[i] - from[i]) * run[i], 0);
+    } else {
+      length = (to[axis] - from[axis]) * way;
+    }
     const bends = sweep.bends ?? [];
     if (bends.length === 0) return length;
-    return length - (bends[segment] >= 0 ? positions[bends[segment]] : 0) - (bends[next] >= 0 ? positions[bends[next]] : 0);
+    return length - sweepSetback(sweep, positions, segment) - sweepSetback(sweep, positions, next);
   };
 
   // A leg between two arcs that meet, or the one before an arc that starts the path: it has no length and no faces. Nor has the one
@@ -935,7 +1071,17 @@
     const bends = sweep.bends ?? [];
     if (bends.length === 0 || bends[corner] < 0) return sweepPoint(sweep, positions, corner, point);
     const [axis, way] = sweep.steps[segment];
-    const end = sweep.path[corner].map((variable) => positions[variable]);
+    const end = sweepCorner(sweep, positions, corner);
+    if (leansAt(sweep, corner)) {
+      // Where the arc of any turn starts or stops on this leg, short of the corner by its setback.
+      const run = sweepRun(sweep, positions, segment);
+      const setback = sweepSetback(sweep, positions, corner);
+      for (let i = 0; i < 3; i++) end[i] += (start ? 1 : -1) * run[i] * setback;
+      end[sweep.normal] = point[1];
+      const across = sweepSide(sweep, positions, segment);
+      for (let i = 0; i < 3; i++) end[i] += across[i] * point[0];
+      return end;
+    }
     end[axis] += (start ? 1 : -1) * way * positions[bends[corner]];
     end[sweep.normal] = point[1];
     const [side, sideWay] = sideOfStep(sweep.normal, sweep.steps[segment]);
@@ -946,6 +1092,7 @@
   const sweepHolds = (sweep, positions, stored) => {
     if (!radiiHold(sweep.arcs, positions)) return false;
     const along = sweep.steps[sweep.on][0];
+    if ((sweep.slants ?? []).length > 0 && !slantsHold(sweep, positions, stored)) return false;
     for (const [first, second] of sweep.gaps) {
       for (let axis = 0; axis < 3; axis++) {
         if (axis !== along && !(Math.abs(positions[first[axis]] - positions[second[axis]]) <= TOLERANCE)) return false;
@@ -976,7 +1123,11 @@
     for (let segment = 0; segment < sweep.steps.length; segment++) {
       const [axis, way] = sweep.steps[segment];
       const [side] = sideOfStep(sweep.normal, sweep.steps[segment]);
-      const goes = (from, to) => (to - from) * way > TOLERANCE;
+      const leans = slantOf(sweep, segment) !== null;
+      const run = leans ? sweepRun(sweep, positions, segment) : [];
+      const goes = (from, to) => (leans
+        ? (to[0] - from[0]) * run[0] + (to[1] - from[1]) * run[1] + (to[2] - from[2]) * run[2] > TOLERANCE
+        : (to[axis] - from[axis]) * way > TOLERANCE);
       // A leg that no line of the file is, the rest of the way to the corner of an arc, stays as long as the arc leaves it.
       const length = sweepLength(sweep, positions, segment);
       if (bends.length > 0 && Math.abs(sweepLength(sweep, stored, segment)) <= TOLERANCE) {
@@ -989,16 +1140,19 @@
       for (const point of points) {
         const from = sweepEnd(sweep, positions, segment, true, point);
         const to = sweepEnd(sweep, positions, segment, false, point);
-        if (!goes(from[axis], to[axis])) return false;
+        if (!goes(from, to)) return false;
+        // A leg that leans has its box in the axes of the plane of the path themselves.
+        const first = leans ? (sweep.normal + 1) % 3 : axis;
+        const second = leans ? (sweep.normal + 2) % 3 : side;
         for (const end of [from, to]) {
-          box[0] = Math.min(box[0], end[axis]);
-          box[1] = Math.min(box[1], end[side]);
-          box[2] = Math.max(box[2], end[axis]);
-          box[3] = Math.max(box[3], end[side]);
+          box[0] = Math.min(box[0], end[first]);
+          box[1] = Math.min(box[1], end[second]);
+          box[2] = Math.max(box[2], end[first]);
+          box[3] = Math.max(box[3], end[second]);
         }
       }
       // In the order of the axes of the plane of the path, the same for every segment.
-      boxes.push({ segment, box: axis === (sweep.normal + 1) % 3 ? box : [box[1], box[0], box[3], box[2]] });
+      boxes.push({ segment, box: leans || axis === (sweep.normal + 1) % 3 ? box : [box[1], box[0], box[3], box[2]] });
     }
     // Two legs are neighbours only when no leg lies between them, the ones of no length that arcs leave out not counting.
     for (let first = 0; first < boxes.length; first++) {
@@ -1401,7 +1555,8 @@
     if (!sweep.closed) {
       for (const [segment, corner, way] of [[0, 0, -1], [count - 1, count, 1]]) {
         let normal = [0, 0, 0];
-        normal[sweep.steps[segment][0]] = way * sweep.steps[segment][1];
+        if (slantOf(sweep, segment) !== null) normal = sweepRun(sweep, positions, segment).map((component) => way * component);
+        else normal[sweep.steps[segment][0]] = way * sweep.steps[segment][1];
         if (turned !== null && way > 0) normal = ringTangent(turned, turned.angle);
         const ring = (loop) => {
           const points = shapes[loop].points.map((point) => turned !== null && way > 0
@@ -1430,6 +1585,8 @@
     for (let segment = 0; segment < count; segment++) {
       const [side, way] = sideOfStep(sweep.normal, sweep.steps[segment]);
       if (sweepEmpty(sweep, positions, segment)) continue;
+      const leans = slantOf(sweep, segment) !== null;
+      const across = leans ? sweepSide(sweep, positions, segment) : [];
       shapes.forEach(({ points, segments }, loop) => {
         for (let i = 0; i < points.length; i++) {
           const p = points[i];
@@ -1441,7 +1598,9 @@
             sweepEnd(sweep, positions, segment, false, q), sweepEnd(sweep, positions, segment, false, p)];
           const normal = [0, 0, 0];
           // Across a side along an axis the part of the normal stays +0, not -0.
-          if (b !== 0) normal[side] = way * b / length;
+          if (leans) {
+            if (b !== 0) for (let axis = 0; axis < 3; axis++) normal[axis] = across[axis] * b / length;
+          } else if (b !== 0) normal[side] = way * b / length;
           if (a !== 0) normal[sweep.normal] = -a / length;
           if (sweep.arcs !== null && sweep.arcs[loop][segments[i]] !== null) {
             curved.push({ key: SWEEP_KEY, outer: quad, inner: null, normal });

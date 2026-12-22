@@ -17,6 +17,12 @@ API between minor releases.
   beyond the count a type gives it cuts nothing, and the members of an array beyond those the file stores stand along the line of
   its first two. Any other array is still refused for a count beyond the stored members. The page computes these types as the
   library does. Before, every type of such a family kept the shape stored for it or was refused for the cut.
+- The types of a family are now computed when the path of a sweep has a leg along no axis of its plane, next to a leg along an
+  axis and rounded to it by a tangent arc of any turn below half a turn, in C# and in the page. The end of such a leg that the path
+  starts or stops at must be held by a locked alignment or a dimension, and a type is refused where a leg runs the other way
+  than saved, a corner turns the other way, or a leg is no longer than its arc takes. A corner without an arc, a bend between two
+  such legs and a profile on one are still refused.
+  The saved type of such a family, drawn from the faces the file stores until now, is computed too and has the facets of the others.
 - The types of a family are now computed when a locked angle holds a line of a sketch that no form uses, such as a guide
   triangle under a grille. Such a line may place no form: the sketch is looked at once, on the shape the other relations give, and
   a type that does not meet it is refused, as is one in which it would move an arc or a group that stays. Only a family that was
@@ -97,6 +103,12 @@ API between minor releases.
   lengths, and stair inputs likewise come only from framed project records, so where a partition cannot be framed these values
   stay empty instead of being taken from the scan, where a loaded family's record could replace the project's. A file whose
   partitions are all framed keeps its class hints as before.
+- IFC export, current profile: `OverallHeight` and `OverallWidth` of a door or window whose family cuts its wall with a
+  stored profile the reader does not decode are the instance's own Rough Height and Rough Width instead of the nominal
+  Height and Width. A door or window of a curtain wall without a height parameter, whose solid keeps the same clearance
+  below and above inside its box, is as high as the box, in `OverallHeight` and in the `Height` quantity (its `Area`
+  follows). A door or window without a parameter and without a solid in its frame has the `OverallWidth` of its `Width`
+  quantity.
 - IFC export, current profile: a straight rectangular wall whose solid is trimmed at the bottom, by a join or a cut, now
   starts at the bottom of that solid. Before, only its height came from the solid and its base from the location line plus the
   base offset, so it kept its height but sat too low, by exactly the base offset where the solid starts at the level.

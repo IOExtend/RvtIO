@@ -127,13 +127,13 @@ a bad tail while gzip decoding or partition framing still succeeds.
 
 `IfcDoorWindowOverallSizeSampleTests` exercises the current IFC2X3 profile with local samples:
 
-- `RVTIO_DOOR_WINDOW_ARCH25_RVT`: the Revit 2025 architecture model.
+- `RVTIO_DOOR_WINDOW_ARCH25_RVT`: the Revit 2025 architecture model (`Snowdon Towers Sample Architectural.rvt`).
 - `RVTIO_DOOR_WINDOW_ARCH25_IFC`: its matching reference IFC2X3 in the same native length units.
-- `RVTIO_DOOR_WINDOW_DACH24_RVT`: the metric Revit 2024 DACH model.
+- `RVTIO_DOOR_WINDOW_DACH24_RVT`: the metric Autodesk Revit 2024 DACH sample project (`DACHsampleproject.rvt`).
+- `RVTIO_DOOR_WINDOW_DACH24_IFC`: its matching reference IFC2X3 in the same native length units.
 
-The architecture test compares both overall dimensions with the reference for occurrences whose authored wall cut
-is decoded but has no IFC fill relation. The DACH test checks that a recorded but undecoded cut does not replace
-the parameter-first fallback; it is not a claim of reference parity for undecoded cuts.
+Each test compares OverallHeight, OverallWidth and the Height quantity of every door and window with the reference. The
+DACH test lists the elements whose values are known to differ.
 
 ## Format corpus regression check
 
