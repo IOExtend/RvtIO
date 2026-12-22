@@ -230,6 +230,35 @@ public class FamilySlantedLegRecordTests
                 }, "unsupported-construct", $"place of curve {Arc}");
     }
 
+    // The relations of the tangent bend are read here, not by Relate: their flags and segments are checked as those of any dimension.
+    [Theory]
+    [InlineData(40, 14)]
+    [InlineData(42, 12)]
+    public void ADimensionOfTheTangentBendWithUnknownFlagsIsRefused(int id, long known)
+    {
+        var records = Records();
+        long flags = known | (1L << 20);
+
+        AssertRefused(records with { Dimensions = [.. records.Dimensions.Select(d => d.Id == id ? d with { Flags = flags } : d)] },
+            "unrecognized-reference", $"flags {flags} of dimension {id}");
+    }
+
+    [Theory]
+    [InlineData(40, true)]
+    [InlineData(40, false)]
+    [InlineData(42, true)]
+    [InlineData(42, false)]
+    public void ADimensionOfTheTangentBendWithoutParameterOrValueOfEachSegmentIsRefused(int id, bool parameters)
+    {
+        var records = Records();
+
+        AssertRefused(records with
+        {
+            Dimensions = [.. records.Dimensions.Select(d => d.Id == id
+                ? parameters ? d with { ParameterIds = [] } : d with { SegmentValues = [] } : d)],
+        }, "unrecognized-reference", $"segments of dimension {id}");
+    }
+
     // Without an arc a leg along no axis meets the one before at a mitre, which nothing proves.
     [Fact]
     public void ACornerOfTheSlantedLegWithoutAnArcIsRefused()

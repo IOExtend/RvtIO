@@ -556,8 +556,10 @@ internal static class FamilyModelBuilder
                         if (Direction(leg) != null) continue;
                         var alignments = records.Dimensions.Where(d => d.IsAlignment && d.References.Count == 2
                             && d.References.Contains(new(leg.Id, 0, -1))).ToList();
-                        if (alignments is not [var alignment] || alignment.SegmentFlags is not [FamilyRules.LockedSegmentFlag])
-                            throw Unsupported($"curve {leg.Id} lies on no line");
+                        if (alignments is not [var alignment]) throw Unsupported($"curve {leg.Id} lies on no line");
+                        if (!alignment.HasKnownFlags) throw Unrecognized($"flags {alignment.Flags} of dimension {Text(alignment.Id)}");
+                        if (!KnownSegments(alignment)) throw Unrecognized($"segments of dimension {Text(alignment.Id)}");
+                        if (alignment.SegmentFlags is not [FamilyRules.LockedSegmentFlag]) throw Unsupported($"curve {leg.Id} lies on no line");
                         int other = alignment.References.First(reference => reference.ElementId != leg.Id).ElementId;
                         if (!_lines.TryGetValue(other, out var onLine) || !onLine.IsStraight || onLine.SketchId == leg.SketchId
                             || !Slants(onLine, shape.Normal) || _apartLines.Contains(other)
@@ -586,11 +588,16 @@ internal static class FamilyModelBuilder
                         // The distance from the line to the centre of the arc is the radius: one length between the two.
                         var measuring = records.Dimensions.Where(d => !d.IsAlignment && d.References.Count == 2
                             && d.References.Contains(new(other, 0, -1)) && d.References.Contains(new(arc.Id, 1, -1))).ToList();
-                        if (measuring is [var radius] && radius.SegmentFlags.Count == 1 && !radius.IsEquality
-                            && radius.SegmentFlags[0] is FamilyRules.LockedSegmentFlag or FamilyRules.UnlockedSegmentFlag
-                            && Math.Abs(Math.Abs(radius.SegmentValues[0]) - arc.Arc!.Radius) <= Tolerance
-                            && _tangentRadius.TryAdd(arc.Id, radius))
-                            _tangentRead.Add(radius.Id);
+                        if (measuring is [var radius])
+                        {
+                            if (!radius.HasKnownFlags) throw Unrecognized($"flags {radius.Flags} of dimension {Text(radius.Id)}");
+                            if (!KnownSegments(radius)) throw Unrecognized($"segments of dimension {Text(radius.Id)}");
+                            if (radius.SegmentFlags.Count == 1 && !radius.IsEquality
+                                && radius.SegmentFlags[0] is FamilyRules.LockedSegmentFlag or FamilyRules.UnlockedSegmentFlag
+                                && Math.Abs(Math.Abs(radius.SegmentValues[0]) - arc.Arc!.Radius) <= Tolerance
+                                && _tangentRadius.TryAdd(arc.Id, radius))
+                                _tangentRead.Add(radius.Id);
+                        }
                     }
                 }
             }
