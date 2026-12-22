@@ -461,6 +461,25 @@ internal static class FamilyTypeProgram
                     foreach (var gap in sweep.Gaps) Corners([gap.First, gap.Second]);
                     json.WriteEndArray();
                     Integers("bends", sweep.Bends.Select(radius => (long)radius));
+                    // Per step, the line a leg along no axis lies on and the axes that hold its corners; only for a sweep that has one.
+                    if (sweep.Slants.Count > 0)
+                    {
+                        json.WriteStartArray("slants");
+                        foreach (var slant in sweep.Slants)
+                        {
+                            if (slant == null)
+                            {
+                                json.WriteNullValue();
+                                continue;
+                            }
+                            json.WriteStartArray();
+                            Corners([slant.From, slant.To]);
+                            json.WriteNumberValue(slant.HeldStart);
+                            json.WriteNumberValue(slant.HeldEnd);
+                            json.WriteEndArray();
+                        }
+                        json.WriteEndArray();
+                    }
                     json.WriteBoolean("ringsByRule", sweep.RingsByRule);
                     json.WriteNumber("capsTurned", (int)sweep.CapsTurned);
                     if (sweep.CapEdgeCaps is { } caps) Integers("capEdgeCaps", [caps.Start, caps.End]);

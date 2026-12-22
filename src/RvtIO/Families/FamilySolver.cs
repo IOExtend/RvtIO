@@ -624,6 +624,13 @@ internal static class FamilySolver
             yield return corner.Z;
         }
         foreach (int radius in sweep.Bends.Where(radius => radius >= 0)) yield return radius;
+        // The line a leg along no axis lies on places the corners of that leg.
+        foreach (var end in sweep.Slants.OfType<FamilySlant>().SelectMany(slant => new[] { slant.From, slant.To }))
+        {
+            yield return end.X;
+            yield return end.Y;
+            yield return end.Z;
+        }
         if (sweep.Turn is { } turn)
         {
             yield return turn.Radius;

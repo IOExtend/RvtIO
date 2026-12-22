@@ -17,6 +17,12 @@ API between minor releases.
   beyond the count a type gives it cuts nothing, and the members of an array beyond those the file stores stand along the line of
   its first two. Any other array is still refused for a count beyond the stored members. The page computes these types as the
   library does. Before, every type of such a family kept the shape stored for it or was refused for the cut.
+- The types of a family are now computed when the path of a sweep has a leg along no axis of its plane, next to a leg along an
+  axis and rounded to it by a tangent arc of any turn below half a turn, in C# and in the page. The end of such a leg that the path
+  starts or stops at must be held by a locked alignment or a dimension, and a type is refused where a leg runs the other way
+  than saved, a corner turns the other way, or a leg is no longer than its arc takes. A corner without an arc, a bend between two
+  such legs and a profile on one are still refused.
+  The saved type of such a family, drawn from the faces the file stores until now, is computed too and has the facets of the others.
 - The types of a family are now computed when a locked angle holds a line of a sketch that no form uses, such as a guide
   triangle under a grille. Such a line may place no form: the sketch is looked at once, on the shape the other relations give, and
   a type that does not meet it is refused, as is one in which it would move an arc or a group that stays. Only a family that was

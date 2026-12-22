@@ -171,6 +171,12 @@ internal static class FamilyModelBuilder
             public int Along => Steps[On].Axis;
 
             public TurnShape? Turn { get; init; }
+
+            /// <summary>Per step, whether the leg runs along no axis (see <see cref="FamilySweep.Slants"/>).</summary>
+            public IReadOnlyList<bool> Slants { get; init; } = [];
+
+            /// <summary>Per curve of the path: the arcs of any turn that round a corner next to a slanted leg.</summary>
+            public IReadOnlySet<int> Tangent { get; init; } = new HashSet<int>();
         }
 
         /// <summary>An arc that is the whole path of a sweep and turns through the angle of a dimension of its own: the curve of the
@@ -184,7 +190,12 @@ internal static class FamilyModelBuilder
         // for the coordinate along what the corner is on); the radius of the arc of each corner of the path (-1 for none); the
         // radius and the angle of the arc that is the whole path.
         private sealed record PlacedSweep(int[][] Path, int[][][] Loops, (int[] First, int[] Second)[] Gaps, int[] Bends,
-            (int Radius, int Angle)? Turn = null);
+            (int Radius, int Angle)? Turn = null)
+        {
+            /// <summary>Per leg of the path: the nodes of the two ends of the line a leg along no axis lies on, and the axis whose
+            /// coordinate holds each of its corners (see <see cref="FamilySlant"/>); null for a leg along an axis.</summary>
+            public (int[] From, int[] To, int HeldStart, int HeldEnd)?[] Slants { get; init; } = [];
+        }
 
         private readonly Dictionary<int, FamilySweepRecord> _sweeps = (records.Sweeps ?? []).ToDictionary(sweep => sweep.Id);
         private readonly Dictionary<int, SweepShape> _shapes = [];
@@ -227,6 +238,12 @@ internal static class FamilyModelBuilder
         private HashSet<int> _slanted = [];
         // The lines of those that are reference lines in a sketch no form uses (FindLeaningReferenceLines).
         private readonly HashSet<int> _leaning = [];
+        // The arcs of a path that turn through any angle between a slanted leg and the next leg (see FindTangentBends), the reference
+        // line each such slanted leg lies on, and the dimensions that those two relations stand for (read there, not by Relate).
+        private readonly HashSet<int> _tangentArcs = [];
+        private readonly Dictionary<int, int> _collinear = [];
+        private readonly HashSet<int> _tangentRead = [];
+        private readonly Dictionary<int, FamilyDimensionRecord> _tangentRadius = [];
         private readonly List<Node> _nodes = [];
         private readonly Dictionary<object, int> _keys = [];
         private readonly List<Equation> _equations = [];
@@ -346,6 +363,7 @@ internal static class FamilyModelBuilder
                 .Where(line => line.Arc != null).DistinctBy(line => line.Id).ToList();
             // So does an ellipse.
             FindApart();
+            FindTangentBends();
             _heldArcs = [.. HeldArcs(arcs)];
             _profileArcs = arcs.Select(line => line.Id).Concat(_ellipses).Concat(_heldArcs).ToHashSet();
             // What the sketch holds of a closed circle (its radius, its centre) holds the halves the profile has of it.
@@ -356,7 +374,7 @@ internal static class FamilyModelBuilder
             HoldAngles();
             var read = records.Dimensions
                 .Where(dimension => !dimension.References.Any(reference => _apartLines.Contains(reference.ElementId))
-                    && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension)).ToList();
+                    && !_tangentRead.Contains(dimension.Id) && !OnFreeEnd(dimension) && !OnControlIcon(dimension) && !OnlyPlacesLooseElement(dimension)).ToList();
             if (records.UndrawnForms is { Count: > 0 })
             {
                 var unreadPlanes = UndrawnProfilePlanes();
@@ -488,6 +506,7 @@ internal static class FamilyModelBuilder
                     _stays.Add(([circle.Key], circle.First().Line.Id, false));
             }
             KeepUnplacedCentres();
+            CheckTangentBends();
             // So is a member of an array that makes up the two it is spread from (see spreading): it stands where the file left
             // it. Whether Revit keeps that place or the spacing when the other moves is not known, so a type that moves the
             // members along the axis is refused.
@@ -514,6 +533,74 @@ internal static class FamilyModelBuilder
             }
             CheckGuides(model);
             return KeepLooseEllipses(CheckUnheldEnds(model));
+        }
+
+        /// <summary>An arc of a path between a slanted leg and the next leg is tangent to both (one constraint at each end). The slanted
+        /// leg lies on a reference line (a locked alignment of the two whole lines) that the planes and lines of the family place, which
+        /// is where the corner of the legs is; the radius of the arc is the distance from the centre to that line, which a dimension
+        /// between the two measures. Anything of that shape the file does not say outright is not read.</summary>
+        private void FindTangentBends()
+        {
+            foreach (var sweep in _sweeps.Values)
+            {
+                var shape = _shapes[sweep.Id];
+                foreach (int index in shape.Tangent)
+                {
+                    var arc = _lines[sweep.Path[index].LineId];
+                    _tangentArcs.Add(arc.Id);
+                    bool both = Direction(_lines[sweep.Path[index - 1].LineId]) == null && Direction(_lines[sweep.Path[index + 1].LineId]) == null;
+                    if (both) throw Unsupported($"curve {arc.Id} between two slanted legs");
+                    foreach (int neighbour in new[] { index - 1, index + 1 })
+                    {
+                        var leg = _lines[sweep.Path[neighbour].LineId];
+                        if (Direction(leg) != null) continue;
+                        var alignments = records.Dimensions.Where(d => d.IsAlignment && d.References.Count == 2
+                            && d.References.Contains(new(leg.Id, 0, -1))).ToList();
+                        if (alignments is not [var alignment]) throw Unsupported($"curve {leg.Id} lies on no line");
+                        if (!alignment.HasKnownFlags) throw Unrecognized($"flags {alignment.Flags} of dimension {Text(alignment.Id)}");
+                        if (!KnownSegments(alignment)) throw Unrecognized($"segments of dimension {Text(alignment.Id)}");
+                        if (alignment.SegmentFlags is not [FamilyRules.LockedSegmentFlag]) throw Unsupported($"curve {leg.Id} lies on no line");
+                        int other = alignment.References.First(reference => reference.ElementId != leg.Id).ElementId;
+                        if (!_lines.TryGetValue(other, out var onLine) || !onLine.IsStraight || onLine.SketchId == leg.SketchId
+                            || !Slants(onLine, shape.Normal) || _apartLines.Contains(other)
+                            || !(Math.Abs(onLine.Start[shape.Normal] - sweep.PathOrigin[shape.Normal]) <= Tolerance))
+                            throw Unsupported($"curve {leg.Id} lies on no line");
+                        // At the saved type the leg is a part of that line.
+                        double[] along = [.. Enumerable.Range(0, 3).Select(c => onLine.End[c] - onLine.Start[c])];
+                        int u = (shape.Normal + 1) % 3, v = (shape.Normal + 2) % 3;
+                        foreach (var end in new[] { leg.Start, leg.End })
+                        {
+                            double[] off = [.. Enumerable.Range(0, 3).Select(c => end[c] - onLine.Start[c])];
+                            double cross = (along[u] * off[v] - along[v] * off[u]) / Math.Sqrt(along[u] * along[u] + along[v] * along[v]);
+                            if (!(Math.Abs(cross) <= Tolerance)) throw Unsupported($"curve {leg.Id} lies on no line");
+                        }
+                        // Where the arc is tangent to the line is the foot of the perpendicular from its centre, a radius away: the
+                        // arc as saved stops there, and the type's radius then moves the legs along the line without leaving it.
+                        double[] centre = arc.Arc!.Center;
+                        double at = ((centre[u] - onLine.Start[u]) * along[u] + (centre[v] - onLine.Start[v]) * along[v])
+                            / (along[u] * along[u] + along[v] * along[v]);
+                        double[] foot = [.. Enumerable.Range(0, 3).Select(c => onLine.Start[c] + at * along[c])];
+                        double Apart(double[] point) => Math.Sqrt(Math.Pow(point[u] - foot[u], 2) + Math.Pow(point[v] - foot[v], 2));
+                        if (!(Math.Abs(Apart(centre) - arc.Arc.Radius) <= Tolerance) || !new[] { arc.Start, arc.End }.Any(end => Apart(end) <= Tolerance))
+                            throw Unsupported($"curve {arc.Id} is not tangent to curve {leg.Id}");
+                        _collinear[leg.Id] = other;
+                        _tangentRead.Add(alignment.Id);
+                        // The distance from the line to the centre of the arc is the radius: one length between the two.
+                        var measuring = records.Dimensions.Where(d => !d.IsAlignment && d.References.Count == 2
+                            && d.References.Contains(new(other, 0, -1)) && d.References.Contains(new(arc.Id, 1, -1))).ToList();
+                        if (measuring is [var radius])
+                        {
+                            if (!radius.HasKnownFlags) throw Unrecognized($"flags {radius.Flags} of dimension {Text(radius.Id)}");
+                            if (!KnownSegments(radius)) throw Unrecognized($"segments of dimension {Text(radius.Id)}");
+                            if (radius.SegmentFlags.Count == 1 && !radius.IsEquality
+                                && radius.SegmentFlags[0] is FamilyRules.LockedSegmentFlag or FamilyRules.UnlockedSegmentFlag
+                                && Math.Abs(Math.Abs(radius.SegmentValues[0]) - arc.Arc!.Radius) <= Tolerance
+                                && _tangentRadius.TryAdd(arc.Id, radius))
+                                _tangentRead.Add(radius.Id);
+                        }
+                    }
+                }
+            }
         }
 
         /// <summary>The slope of a guide line holds as well for a line that runs the other way or has no length, and nothing shows
@@ -751,10 +838,16 @@ internal static class FamilyModelBuilder
             TurnShape? turn = path.Count == 1 && _lines[path[0].LineId].Arc != null
                 && Angles.Any(angle => angle.References.Any(reference => reference.ElementId == path[0].LineId))
                 ? CheckTurn(sweep, path[0], normal) : null;
+            var slants = new List<bool>();
+            var tangentBends = new HashSet<int>();
+            bool tangentPending = false; // an arc of any turn has left the path: the next curve is the leg it runs on to
+            bool Slanted(int index) => index >= 0 && index < path.Count && _lines[path[index].LineId] is { Arc: null } leg
+                && Direction(leg) == null;
             if (turn != null)
             {
                 steps.Add(turn.Tangent);
                 legs.Add(-1);
+                slants.Add(false);
             }
             for (int i = 0; i < path.Count && turn == null; i++)
             {
@@ -763,17 +856,51 @@ internal static class FamilyModelBuilder
                 if (i > 0 && !Joined(path[i - 1], curve)) throw Unsupported($"path of {sweep.Id}");
                 if (line.Arc == null)
                 {
-                    if (Direction(line) is not int along || along == normal
-                        || !(Math.Abs(line.Start[normal] - sweep.PathOrigin[normal]) <= Tolerance))
-                        throw Unsupported($"curve {line.Id}");
+                    // A leg along an axis, or one that leans in the plane of the path: its step is the axis it runs most along.
+                    bool slanted = Slants(line, normal);
+                    int along;
+                    if (slanted)
+                    {
+                        int u = (normal + 1) % 3, v = (normal + 2) % 3;
+                        along = Math.Abs(line.End[u] - line.Start[u]) >= Math.Abs(line.End[v] - line.Start[v]) ? u : v;
+                    }
+                    else if (Direction(line) is int axis && axis != normal) along = axis;
+                    else throw Unsupported($"curve {line.Id}");
+                    if (!(Math.Abs(line.Start[normal] - sweep.PathOrigin[normal]) <= Tolerance)) throw Unsupported($"curve {line.Id}");
                     var step = new FamilyStep(along, Math.Sign(line.End[along] - line.Start[along]) * (curve.Reversed ? -1 : 1));
                     // A line runs on from an arc as the arc leaves the path, and meets another line across it.
-                    if (pending is { } left ? left != step : steps.Count > 0 && steps[^1].Axis == step.Axis)
+                    if (tangentPending)
+                    {
+                        // The arc of any turn runs on to a leg that is not parallel to the one before; that holds where the legs
+                        // meet (see FamilySweepBuilder.Holds).
+                        if (!slanted && !slants[^1]) throw Unsupported($"path of {sweep.Id}");
+                        tangentPending = false;
+                    }
+                    else if (pending is { } left ? left != step
+                        : steps.Count > 0 && steps[^1].Axis == step.Axis && !slanted && !slants[^1])
                         throw Unsupported($"path of {sweep.Id}");
                     steps.Add(step);
+                    slants.Add(slanted);
                     legs.Add(i);
                     bends.Add(-1);
                     pending = null;
+                    continue;
+                }
+                if (Slanted(i - 1) || Slanted(i + 1))
+                {
+                    if (Slanted(i - 1) && Slanted(i + 1)) throw Unsupported($"curve {line.Id} between two slanted legs");
+                    // An arc next to a slanted leg turns through any angle: it is tangent to the legs before and after it, which
+                    // the sketch holds by a constraint at each end, and no angle holds either end.
+                    if (steps.Count == 0 || pending != null || tangentPending || i + 1 >= path.Count || _lines[path[i + 1].LineId].Arc != null
+                        || AxisOf(Normal(line.Arc)) != normal
+                        || !(Math.Abs(line.Arc.Center[normal] - sweep.PathOrigin[normal]) <= Tolerance)
+                        || !(line.Arc.Radius > Tolerance) || HeldEnds(line).Any(end => end))
+                        throw Unsupported($"curve {line.Id}");
+                    bends[^1] = i;
+                    tangentBends.Add(i);
+                    tangents += 2;
+                    if (tangentArc < 0) tangentArc = line.Id;
+                    tangentPending = true;
                     continue;
                 }
                 var (starts, stops) = Tangents(line, curve.Reversed, normal);
@@ -783,6 +910,7 @@ internal static class FamilyModelBuilder
                     // Nothing of the file runs up to the arc: the corner it rounds is that far on.
                     if (pending is { } left && left != starts) throw Unsupported($"path of {sweep.Id}");
                     steps.Add(starts);
+                    slants.Add(false);
                     legs.Add(-1);
                     bends.Add(-1);
                 }
@@ -793,18 +921,37 @@ internal static class FamilyModelBuilder
                 if (held > 0 && tangentArc < 0) tangentArc = line.Id;
                 tangents += held;
             }
+            if (tangentPending) throw Unsupported($"path of {sweep.Id}");
+            // A leg along no axis meets what is next to it at an arc tangent to both, never at a mitre, and the line it lies on is
+            // read from the arc beside it (see FindTangentBends).
+            if (slants.Any(slanted => slanted) && sweep.Closed) throw Unsupported($"path of {sweep.Id}");
+            for (int leg = 0; leg < slants.Count; leg++)
+            {
+                if (!slants[leg]) continue;
+                int rounded = 0;
+                foreach (int corner in new[] { leg, leg + 1 })
+                {
+                    if (corner == 0 || corner >= steps.Count) continue;
+                    if (bends[corner] < 0 || !tangentBends.Contains(bends[corner])) throw Unsupported($"corner of curve {path[legs[leg]].LineId}");
+                    rounded++;
+                }
+                if (rounded == 0) throw Unsupported($"curve {path[legs[leg]].LineId}");
+            }
             if (pending is { } last)
             {
                 steps.Add(last);
+                slants.Add(false);
                 legs.Add(-1);
                 bends.Add(-1);
             }
             if (sweep.Closed)
             {
-                // A closed path of lines meets at every corner, and its last corner is its first.
+                // A closed path of lines meets at every corner, and its last corner is its first. Two legs along one axis, or a
+                // slanted leg and one parallel to it, are caught where the legs are measured (see FamilySweepBuilder.Holds).
                 bends.RemoveAt(bends.Count - 1);
                 for (int i = 0; i < path.Count; i++)
-                    if (!Joined(path[i], path[(i + 1) % path.Count]) || steps[i].Axis == steps[(i + 1) % path.Count].Axis)
+                    if (!Joined(path[i], path[(i + 1) % path.Count])
+                        || steps[i].Axis == steps[(i + 1) % path.Count].Axis && !slants[i] && !slants[(i + 1) % path.Count])
                         throw Unsupported($"path of {sweep.Id}");
             }
             // The ends of the arcs that no angle holds are held by the tangent that each of them has to a leg: one constraint each.
@@ -825,7 +972,8 @@ internal static class FamilyModelBuilder
                 else if (plane == stops.Axis) (on, onEnd) = (corner, curve.Reversed ? 0 : 1);
                 else throw Unsupported($"profile plane of {sweep.Id}");
             }
-            var shape = new SweepShape(normal, on, steps, legs, bends, onEnd) { Turn = turn };
+            if (slants[on]) throw Unsupported($"profile of {sweep.Id} on a slanted leg");
+            var shape = new SweepShape(normal, on, steps, legs, bends, onEnd) { Turn = turn, Slants = slants, Tangent = tangentBends };
             int across = shape.Along, side = 3 - normal - across;
             if (AxisOf(sweep.ProfileNormal) != across) throw Unsupported($"profile plane of {sweep.Id}");
             var onLine = _lines[sweep.ProfileLine];
@@ -1235,6 +1383,8 @@ internal static class FamilyModelBuilder
             if (reference.SubTag == -1 && !sweep.Closed && sweep.EndFaces?.TryGetValue(reference.GeometryTag, out bool atEnd) == true)
             {
                 var edge = sweep.Path[atEnd ? sweep.Path.Count - 1 : 0];
+                // A face across a leg along no axis is not across an axis, and nothing places it.
+                if (shape.Slants[atEnd ? shape.Steps.Count - 1 : 0]) throw unknown;
                 return shape.Steps[atEnd ? shape.Steps.Count - 1 : 0].Axis == axis
                     ? Slot(_lines[edge.LineId], atEnd == edge.Reversed ? 0 : 1, axis) : throw unknown;
             }
@@ -1244,7 +1394,7 @@ internal static class FamilyModelBuilder
             // A face along an arc of the path is no leg of it: nothing measures to one.
             int onCurve = sweep.Path.ToList().FindIndex(curve => curve.LineId == face.PathLine);
             int segment = onCurve < 0 ? -1 : shape.Legs.ToList().IndexOf(onCurve);
-            if (segment < 0 || Direction(profile) is not int along) throw unknown;
+            if (segment < 0 || shape.Slants[segment] || Direction(profile) is not int along) throw unknown;
             // A line across the plane of the path makes faces level with that plane.
             if (along != shape.Normal) return axis == shape.Normal ? Slot(profile, -1, axis) : throw unknown;
             var (offset, way) = FamilySweepBuilder.Side(shape.Normal, shape.Steps[segment]);
@@ -1290,11 +1440,15 @@ internal static class FamilyModelBuilder
             int[] Corner(FamilyProfileCurve curve, int end, int skipped) =>
                 [.. Enumerable.Range(0, 3).Select(c => c == skipped ? -1 : Slot(_lines[curve.LineId], end, c))];
             int count = sweep.Path.Count, legs = shape.Steps.Count;
+            // The axis whose coordinate holds a corner of a leg along no axis: -1 at a corner of no such leg.
+            var held = Enumerable.Repeat(-1, legs + 1).ToArray();
             var path = Enumerable.Range(0, shape.Turn != null ? 1 : sweep.Closed ? legs : legs + 1).Select(corner =>
             {
                 int[] at;
                 // The path of an arc that is all of it has one corner, where the profile stands.
                 if (shape.Turn is { } turn) at = Corner(sweep.Path[0], turn.Held, shape.Normal);
+                else if (shape.Bends[corner] >= 0 && shape.Tangent.Contains(shape.Bends[corner]))
+                    (at, held[corner]) = TangentCorner(sweep, shape, corner);
                 else if (shape.Bends[corner] >= 0)
                 {
                     // Where the legs either side of the arc would meet: along the leg before it, as far as the leg after is, and along
@@ -1311,11 +1465,28 @@ internal static class FamilyModelBuilder
                     bool first = corner == 0 && !sweep.Closed;
                     var curve = sweep.Path[first ? 0 : sweep.Closed ? (corner + count - 1) % count
                         : corner == legs ? count - 1 : shape.Legs[corner - 1]];
-                    at = Corner(curve, first == curve.Reversed ? 1 : 0, shape.Normal);
+                    int end = first == curve.Reversed ? 1 : 0;
+                    at = Corner(curve, end, shape.Normal);
+                    // An end of the path that a leg along no axis has is where the line of the leg is at the coordinate that
+                    // something holds of the end (see FreeEnd); a mitre in the middle of the path has no free end.
+                    if ((first || corner == legs) && shape.Slants[first ? 0 : legs - 1])
+                    {
+                        held[corner] = FreeEnd(sweep, curve, end, shape.Normal);
+                        at[3 - shape.Normal - held[corner]] = at[held[corner]] = Slot(_lines[curve.LineId], end, held[corner]);
+                    }
                 }
                 at[shape.Normal] = plane;
                 return at;
             }).ToArray();
+            var slants = new (int[] From, int[] To, int HeldStart, int HeldEnd)?[shape.Slants.Count];
+            for (int leg = 0; leg < slants.Length; leg++)
+            {
+                if (!shape.Slants[leg]) continue;
+                var reference = _lines[_collinear[sweep.Path[shape.Legs[leg]].LineId]];
+                int[] End(int e) => [.. Enumerable.Range(0, 3).Select(c => c == shape.Normal ? plane : Slot(reference, e, c))];
+                slants[leg] = (End(0), End(1), held[leg], held[leg + 1]);
+                CheckOnlyRelations(sweep, _lines[sweep.Path[shape.Legs[leg]].LineId], shape, leg);
+            }
             int[] bends = [.. shape.Bends.Select(arc => arc >= 0 ? Radius(_lines[sweep.Path[arc].LineId]) : -1)];
             var loops = sweep.Loops.Select(loop => Enumerable.Range(0, loop.Count).Select(i =>
             {
@@ -1326,7 +1497,58 @@ internal static class FamilyModelBuilder
                 .Where(i => !Joined(loop[(i + loop.Count - 1) % loop.Count], loop[i]))
                 .Select(i => (loops[l][i], Corner(loop[i], loop[i].Reversed ? 1 : 0, shape.Along)))).ToArray();
             return new(path, loops, gaps, bends,
-                shape.Turn is { } turned ? (Radius(_lines[turned.Arc]), Keyed(("turnangle", turned.Arc), 0, turned.Angle.Id)) : null);
+                shape.Turn is { } turned ? (Radius(_lines[turned.Arc]), Keyed(("turnangle", turned.Arc), 0, turned.Angle.Id)) : null)
+            {
+                Slants = shape.Slants.Any(slanted => slanted) ? slants : [],
+            };
+        }
+
+        /// <summary>The corner where an axis leg and a slanted leg meet that an arc of any turn rounds, and the axis that holds it:
+        /// across the axis leg, the corner is on that leg, which the arc is tangent to (see <see cref="RelateTangentBend"/>); the
+        /// other coordinate is where the line of the slanted leg is there, which is no node (the node of the leg stands for it).</summary>
+        private (int[] At, int Held) TangentCorner(FamilySweepRecord sweep, SweepShape shape, int corner)
+        {
+            var before = _lines[sweep.Path[shape.Legs[corner - 1]].LineId];
+            var after = _lines[sweep.Path[shape.Legs[corner]].LineId];
+            var axisLeg = Direction(before) != null ? before : after;
+            int along = Direction(axisLeg)!.Value, across = 3 - shape.Normal - along;
+            int node = Slot(axisLeg, -1, across);
+            int[] at = [-1, -1, -1];
+            at[across] = at[along] = node;
+            return (at, across);
+        }
+
+        /// <summary>The axis of the coordinate that something holds of the end <paramref name="end"/> of the leg along no axis that
+        /// starts or stops the path: a locked alignment of it, or a dimension that is locked or a parameter's, to a plane or a line
+        /// across one axis of the plane of the path. Where nothing does the file does not say where the leg stops, whatever it is at
+        /// the type it was saved in.</summary>
+        private int FreeEnd(FamilySweepRecord sweep, FamilyProfileCurve curve, int end, int normal)
+        {
+            // One length between the end and another place that nothing computes: a driven one, or one of an equality, holds nothing.
+            var holding = records.Dimensions.Where(d => d.References.Contains(new(curve.LineId, 0, end))
+                && d.References.Count == 2 && !d.IsEquality && !d.DrivenSegments.Contains(0)
+                && (d.IsAlignment ? d.SegmentFlags is [FamilyRules.LockedSegmentFlag] : !d.OnlyShows)
+                && AxisOf(d.Axis) is int axis && axis != normal && !_apartLines.Contains(curve.LineId)).ToList();
+            if (holding.Select(d => AxisOf(d.Axis)).Distinct().ToList() is not [int held])
+                throw Unsupported($"end of curve {curve.LineId} of {sweep.Id}");
+            return held;
+        }
+
+        /// <summary>A leg along no axis is placed by the line it lies on, its ends and its arcs, and nothing else may measure it:
+        /// a relation to it that none of these reads would be left out of the model.</summary>
+        private void CheckOnlyRelations(FamilySweepRecord sweep, FamilySketchLine leg, SweepShape shape, int index)
+        {
+            // The ends of the leg that the path starts or stops at.
+            var curve = sweep.Path[shape.Legs[index]];
+            var free = new List<int>();
+            if (index == 0) free.Add(curve.Reversed ? 1 : 0);
+            if (index == shape.Steps.Count - 1) free.Add(curve.Reversed ? 0 : 1);
+            foreach (var dimension in records.Dimensions.Where(d => d.References.Any(r => r.ElementId == leg.Id)))
+                if (!_tangentRead.Contains(dimension.Id)
+                    && !dimension.References.Where(r => r.ElementId == leg.Id).All(r => r.GeometryTag == 0 && free.Contains(r.SubTag)))
+                    throw Unsupported($"dimension {Text(dimension.Id)} measured to curve {leg.Id}");
+            if (Angles.Any(angle => angle.References.Any(r => r.ElementId == leg.Id)))
+                throw Unsupported($"angle measured to curve {leg.Id}");
         }
 
         // The profile of a sweep is carried with its path, so an unlocked dimension holds a place of it only from the profile
@@ -2470,6 +2692,27 @@ internal static class FamilyModelBuilder
                 _nodes[node].Anchored = true;
         }
 
+        /// <summary>Where an arc tangent to a slanted leg touches its legs follows from the legs and its radius, which the builder of
+        /// the faces finds and no variable of the model has. So nothing may hold that place, or hang from it: the arc would leave what
+        /// holds it, or what hangs from it would stay where it was saved, in a type that turns the leg or changes the radius.</summary>
+        private void CheckTangentBends()
+        {
+            if (_tangentArcs.Count == 0) return;
+            var model = new FamilyModel([.. Enumerable.Range(0, _nodes.Count).Select(node => new FamilyVariable(_nodes[node].Stored, _nodes[Root(node)].Anchored))],
+                [.. _equations.Select(e => new FamilyEquation([.. e.Terms.Select(term => new FamilyTerm(Root(term.Node), term.Coefficient))],
+                    e.Parameter, e.Sign, e.Constant, e.Source, SlopeParameterId: e.SlopeParameter, SlopeObtuse: e.SlopeObtuse))], []);
+            var stays = _stays.SelectMany(stay => stay.Nodes).Select(Root).ToHashSet();
+            foreach (var sweep in _sweeps.Values)
+                foreach (int index in _shapes[sweep.Id].Tangent)
+                {
+                    var arc = _lines[sweep.Path[index].LineId];
+                    int normal = _shapes[sweep.Id].Normal, before = sweep.Path[index - 1].LineId, after = sweep.Path[index + 1].LineId;
+                    int along = Direction(_lines[before]) ?? Direction(_lines[after])!.Value;
+                    int touches = Direction(_lines[before]) == null == sweep.Path[index].Reversed ? 1 : 0;
+                    foreach (int node in new[] { Centre(arc, along), Slot(arc, touches, along), Slot(arc, 1 - touches, along), Slot(arc, touches, 3 - normal - along) })
+                        if (!Undetermined(model, [Root(node)]) || stays.Contains(Root(node))) throw Unsupported($"place of curve {arc.Id}");
+                }
+        }
         // Each end of an arc is the centre plus the radius along the direction the end has from it.
         private void RelateArcs(Dictionary<int, int> axes, Dictionary<int, (int Axis, int Normal)> turns)
         {
@@ -2498,6 +2741,11 @@ internal static class FamilyModelBuilder
                 foreach (var line in curves.Where(line => _ellipses.Contains(line.Id)).DistinctBy(line => line.Id)) RelateEllipse(line, axis);
                 foreach (var line in curves.Where(line => line.Arc != null && !_turnArcs.Contains(line.Id)).DistinctBy(line => line.Id))
                 {
+                    if (_tangentArcs.Contains(line.Id))
+                    {
+                        RelateTangentBend(line, axis);
+                        continue;
+                    }
                     // An end of an arc of any turn is on its circle: at its angle where the sketch holds it there, else where the
                     // circle meets what holds the end.
                     if (_anyTurn.Contains(line.Id))
@@ -2544,6 +2792,42 @@ internal static class FamilyModelBuilder
                         _keptArcs.AddRange([.. centre.Except(aligned), Radius(line)]);
                     }
                 }
+            }
+        }
+
+        /// <summary>An arc of a path tangent to the legs either side of it (see <see cref="FindTangentBends"/>): its radius is the
+        /// length that its dimension from the line of the slanted leg gives, and where it touches an axis leg it is a radius from the
+        /// centre across that leg, level with the centre. Where it touches the slanted leg is the foot of the perpendicular from the
+        /// centre: no relation of the model, the builder of the faces finds it from the legs and the radius.</summary>
+        private void RelateTangentBend(FamilySketchLine arc, int normal)
+        {
+            int radius = Radius(arc);
+            ArcPlane(arc, normal);
+            if (_tangentRadius.TryGetValue(arc.Id, out var dimension))
+            {
+                if (dimension.ParameterIds[0] != -1) _equations.Add(new([(radius, 1)], dimension.ParameterIds[0], 1, 0, dimension.Id, false));
+                else if (dimension.SegmentFlags[0] == FamilyRules.LockedSegmentFlag)
+                    _equations.Add(new([(radius, 1)], null, 1, Math.Abs(dimension.SegmentValues[0]), dimension.Id, false));
+                else if (!dimension.DrivenSegments.Contains(0))
+                    _equations.Add(new([(radius, 1)], null, 1, Math.Abs(dimension.SegmentValues[0]), dimension.Id, true));
+            }
+            else if (!(records.RadialDimensions ?? []).Any(radial => radial.Arc.ElementId == arc.Id))
+                throw Unsupported($"radius of curve {arc.Id}");
+            var centre = arc.Arc!.Center;
+            for (int end = 0; end < 2; end++)
+            {
+                // A join is listed from either of its curves.
+                int? joined = records.Joints.Select(j => j.LineId == arc.Id && j.End == end && j.OtherEnd is 0 or 1 ? j.OtherLineId
+                    : j.OtherLineId == arc.Id && j.OtherEnd == end && j.End is 0 or 1 ? j.LineId : (int?)null).FirstOrDefault(id => id != null);
+                if (joined is not int other || !_lines.TryGetValue(other, out var leg)) throw Unsupported($"curve {arc.Id}");
+                if (Direction(leg) is not int along) continue;
+                int across = 3 - normal - along;
+                double[] at = end == 0 ? arc.Start : arc.End;
+                double side = Math.Sign(at[across] - centre[across]);
+                if (!(Math.Abs(Math.Abs(at[across] - centre[across]) - arc.Arc.Radius) <= Tolerance && Math.Abs(at[along] - centre[along]) <= Tolerance))
+                    throw Unsupported($"curve {arc.Id}");
+                _equations.Add(new([(Slot(arc, end, across), 1), (Centre(arc, across), -1), (radius, -side)], null, 1, 0, arc.Id, false));
+                _equations.Add(new([(Slot(arc, end, along), 1), (Centre(arc, along), -1)], null, 1, 0, arc.Id, false));
             }
         }
 
@@ -2958,6 +3242,14 @@ internal static class FamilyModelBuilder
                     // An end on a curve or a join that is not between ends leaves the arc's end somewhere this does not know.
                     if (joint.End is not (0 or 1) || joint.OtherEnd is not (0 or 1))
                         throw Unsupported($"join of curve {line.Id}");
+                    for (int axis = 0; axis < 3; axis++)
+                        Merge(Slot(line, joint.End, axis), Slot(other, joint.OtherEnd, axis), line.Id);
+                    continue;
+                }
+                if (_collinear.ContainsValue(line.Id) || _collinear.ContainsValue(other.Id))
+                {
+                    // The ends of the line a slanted leg lies on are where the lines it joins end.
+                    if (joint.End is not (0 or 1) || joint.OtherEnd is not (0 or 1)) throw Unsupported($"join of curve {line.Id}");
                     for (int axis = 0; axis < 3; axis++)
                         Merge(Slot(line, joint.End, axis), Slot(other, joint.OtherEnd, axis), line.Id);
                     continue;
@@ -3949,6 +4241,8 @@ internal static class FamilyModelBuilder
                 {
                     Gaps = [.. gaps.Select(gap => new FamilyGap(Corner(gap.First), Corner(gap.Second)))],
                     Bends = bends.Any(arc => arc >= 0) ? [.. bends.Select(arc => arc >= 0 ? Variable(arc) : -1)] : [],
+                    Slants = [.. swept[sweep.Id].Slants.Select(slant => slant is { } s
+                        ? new FamilySlant(Corner(s.From), Corner(s.To), s.HeldStart, s.HeldEnd) : null)],
                     Turn = turnNodes is { } nodes ? new FamilyTurn(Variable(nodes.Radius), Variable(nodes.Angle), shape.Turn!.Centre) : null,
                     CapEdgeCaps = sweep.Path.Count > 0 && records.EdgeCopies.TryGetValue(sweep.Path[0].LineId, out var copy)
                         ? (Variable(Cap(_extrusions[copy.ExtrusionId], false)), Variable(Cap(_extrusions[copy.ExtrusionId], true))) : null,
