@@ -250,7 +250,7 @@ internal static class BlockParser
     internal const uint MaxBlockSize = 1_000_000;
 
     public static bool ParseChunk(byte[] chunk, ParsingState state, bool collectBlockOnlyIds = false,
-        List<PendingGRep>? deferred = null)
+        List<PendingGRep>? deferred = null, bool recoverPartitionBlocks = true)
     {
         // Block format: [elemId:4][hash:4][dataSize:4][classIdx:4][data: dataSize bytes]
         int pos = 0;
@@ -296,10 +296,15 @@ internal static class BlockParser
             // Skip zero-elemId entries (padding/terminators) in 4-byte strides
             if (eid == 0) { pos += 4; continue; }
             if (dataSize == 0) { pos++; continue; }
-            // Hard stop if block would exceed chunk (format broken at this point)
-            if (pos + 16 + (int)dataSize > chunk.Length)
+            if (dataSize > chunk.Length - pos - 16)
             {
-                if (state.StaleCopiesRemoved && !state.AllKnownIds.Contains(eid)) { pos++; continue; }
+                bool listed = state.AllKnownIds.Contains(eid);
+                if (!listed && !recoverPartitionBlocks && state.StaleCopiesRemoved) { pos++; continue; }
+                // A listed owner's block may genuinely continue in the next chunk.
+                // Don't treat its payload as more frames. An unlisted overrun has
+                // neither owner nor footer evidence: recover only framed blocks.
+                if (recoverPartitionBlocks && !listed)
+                    blockCount += RecoverFramedBlocks(chunk, pos + 1, state, pendingAll);
                 break;
             }
 
@@ -317,6 +322,32 @@ internal static class BlockParser
         }
         if (deferred == null) ApplyPendingGReps(state, pendingAll);
         return blockCount > 0;
+    }
+
+    private static int RecoverFramedBlocks(byte[] chunk, int start, ParsingState state, List<PendingGRep> pending)
+    {
+        // Once alignment is lost, continue checking full frames to the end of the
+        // chunk. A plausible owner or a record-looking prefix alone is not a stride.
+        int count = 0;
+        for (int pos = start; pos <= chunk.Length - 20;)
+        {
+            uint size = LittleEndianBytes.U32(chunk, pos + 8);
+            if (size is >= 4 and <= MaxBlockSize && size <= chunk.Length - pos - 16
+                && LittleEndianBytes.U32(chunk, pos + 12 + (int)size) == size)
+            {
+                uint owner = LittleEndianBytes.U32(chunk, pos);
+                ushort cls = LittleEndianBytes.U16(chunk, pos + 12);
+                if (owner != 0 && state.AllKnownIds.Contains(owner) && cls != 0 && TfBlockDeserializer.HasClass(cls)
+                    && ParseBlock(chunk, pos, owner, size, knownOwner: true, state, collectBlockOnlyIds: false, pending))
+                {
+                    count++;
+                    pos += 16 + (int)size;
+                    continue;
+                }
+            }
+            pos++;
+        }
+        return count;
     }
 
     /// <summary>Reads one block [elemId:4][hash:4][dataSize:4][classIdx:4][data] whose header the caller accepted: the block inventory, the

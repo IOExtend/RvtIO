@@ -5037,17 +5037,22 @@ public partial class RvtFileReader
         bool framedBlocks = state.ReadsFramedRecords;
         bool skipPartitionScan = framedBlocks
             || (!state.R22View && state.WideSchema != null && WideElementRecords.IdWidth(state.WideSchema) == 8);
+        var partitionSegments = (state.Chunks as PartitionChunks);
+        var partitionRefs = partitionSegments == null ? null : Enumerable.Range(0, state.PartitionChunkCount)
+            .Select(partitionSegments.Reference).ToHashSet(ReferenceEqualityComparer.Instance);
+        var partitionArrays = partitionSegments != null ? null : state.Chunks.Take(state.PartitionChunkCount)
+            .ToHashSet(ReferenceEqualityComparer.Instance);
+
+        bool IsPartitionChunk(IReadOnlyList<byte[]> list, int index) =>
+            list is PartitionChunks segments && partitionRefs != null
+                ? partitionRefs.Contains(segments.Reference(index)) : partitionArrays?.Contains(list[index]) == true;
+
         IReadOnlyList<byte[]> GetLegacyScanChunks(IReadOnlyList<byte[]> list)
         {
             if (!skipPartitionScan) return list;
-            if (state.Chunks is PartitionChunks { Store: not null } stored && list is PartitionChunks selected)
-            {
-                var excluded = Enumerable.Range(0, state.PartitionChunkCount).Select(stored.Reference)
-                    .ToHashSet(ReferenceEqualityComparer.Instance);
-                return selected.Select(Enumerable.Range(0, selected.Count).Where(i => !excluded.Contains(selected.Reference(i))));
-            }
-            var partitionChunks = state.Chunks.Take(state.PartitionChunkCount).ToHashSet(ReferenceEqualityComparer.Instance);
-            return list.Where(chunk => !partitionChunks.Contains(chunk)).ToArray();
+            if (list is PartitionChunks selected)
+                return selected.Select(Enumerable.Range(0, selected.Count).Where(i => !IsPartitionChunk(list, i)));
+            return list.Where((_, i) => !IsPartitionChunk(list, i)).ToArray();
         }
         var nonRecordScan = GetLegacyScanChunks(state.NonRecordChunks);
         var recordScan = GetLegacyScanChunks(state.RecordChunks);
@@ -5104,7 +5109,10 @@ public partial class RvtFileReader
                 for (int i = 0; i < chunks.Count; i++)
                 {
                     int first = pending.Count;
-                    BlockParser.ParseChunk(chunks[i], state, collectBlockOnlyIds, pending);
+                    // Global and Formats streams use other layouts: scanning beyond
+                    // their old stop can mistake schema metadata for element blocks.
+                    BlockParser.ParseChunk(chunks[i], state, collectBlockOnlyIds, pending,
+                        recoverPartitionBlocks: !skipPartitionScan && IsPartitionChunk(chunks, i));
                     if (segments?.Store == null) continue;
                     for (int j = first; j < pending.Count; j++)
                     {

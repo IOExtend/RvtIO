@@ -1,0 +1,150 @@
+using System.Buffers.Binary;
+using OpenMcdf;
+using RvtIO.Internal;
+using RvtIO.Model;
+using RvtIO.Parsing;
+using Xunit;
+
+namespace RvtIO.Tests;
+
+public class BlockParserResynchronizationTests
+{
+    [SkippableFact]
+    public void Revit2021AdvancedSample_FallbackDecodesTheRoutedWallRoot()
+    {
+        string path = TestFiles.FindRelative("2021/rac_advanced_sample_project.rvt");
+        const uint wall = 143858;
+        var (_, source) = new RvtFileReader(new RvtReaderOptions { R22Layout = true }).ReadWithState(path);
+        // The production reader now normally reads this file by its framing. Use that framing
+        // to identify the current root, then exercise the fallback on its original chunk.
+        Assert.True(source.StaleCopiesRemoved);
+        var (frame, root) = Assert.Single(from partition in source.FramedPartitions!.OfType<PartitionFraming.Framed>()
+            from item in partition.Items where item.Channel == 102 && item.Owner == wall select (partition, item));
+        var (bytes, start, copied) = frame.Bytes(root);
+        Assert.False(copied);
+        Assert.Equal(19_962, root.Length);
+
+        var fallback = new ParsingState { AllKnownIds = new(source.ElemTable.Keys) };
+        fallback.AllKnownIds.UnionWith(source.Records.Keys);
+        fallback.Records[wall] = new ElementRecord { CategoryId = -2000011 };
+        var exact = new Dictionary<uint, List<CurveDriverData>>();
+        BlockParser.ExtractCurveDriverFromBlock(bytes, start + 16, start + root.Length, wall, exact, fallback.Records);
+        var expected = Assert.Single(exact[wall]);
+
+        BlockParser.ParseChunk(bytes, fallback, deferred: []);
+
+        Assert.True(fallback.CurveDriverCandidates.TryGetValue(wall, out var candidates));
+        var actual = Assert.Single(candidates);
+        Assert.Equal(expected.IsArc, actual.IsArc);
+        Assert.Equal(expected.OriginPoint, actual.OriginPoint);
+        Assert.Equal(expected.DirectionVector, actual.DirectionVector);
+        Assert.Equal(expected.EndParams, actual.EndParams);
+    }
+
+    // Public Autodesk sample files, with one representative recovered frame per
+    // affected sample. Offsets refer to the inflated segment, not the RVT file.
+    [SkippableTheory]
+    [InlineData("2020/BIM_Projekt_Golden_Nugget-Architektur_und_Ingenieurbau.rvt", 65, 38, 56951, 56983)]
+    [InlineData("2020/BIM_Projekt_Golden_Nugget-Gebaeudetechnik.rvt", 107, 767, 76534, 76548)]
+    [InlineData("2020/rac_basic_sample_family.rfa", 65, 2, 15, 595)]
+    [InlineData("2020/rst_advanced_sample_family.rfa", 163, 2, 15, 623)]
+    [InlineData("2020/rst_advanced_sample_project.rvt", 6, 161, 75533, 75590)]
+    [InlineData("2021/rac_basic_sample_family.rfa", 66, 7, 22, 828)]
+    [InlineData("2021/rst_advanced_sample_family.rfa", 164, 9, 22, 954)]
+    [InlineData("2021/rst_advanced_sample_project.rvt", 7, 162, 35074, 35131)]
+    [InlineData("2021/サンプル構造.rvt", 11, 533, 18762, 18828)]
+    [InlineData("2022/rac_basic_sample_family.rfa", 67, 7, 4, 810)]
+    [InlineData("2022/rst_advanced_sample_family.rfa", 165, 9, 4, 936)]
+    [InlineData("2022/rst_advanced_sample_project.rvt", 8, 166, 35660, 35717)]
+    [InlineData("2022/サンプル意匠.rvt", 62, 704, 61049, 61081)]
+    [InlineData("2022/サンプル構造.rvt", 14, 756, 7215, 7281)]
+    [InlineData("2023/Arch Link Model.rvt", 9, 367, 148, 4482)]
+    [InlineData("2023/rac_advanced_sample_project.rvt", 10, 396, 29560, 29880)]
+    [InlineData("2023/rac_basic_sample_family.rfa", 69, 7, 4, 810)]
+    [InlineData("2023/rst_advanced_sample_family.rfa", 167, 9, 4, 936)]
+    [InlineData("2023/rst_advanced_sample_project.rvt", 9, 160, 35974, 36031)]
+    [InlineData("2023/サンプル意匠.rvt", 76, 689, 126373, 126434)]
+    [InlineData("2023/サンプル構造.rvt", 21, 691, 46570, 46639)]
+    public void PublicSample_FallbackReadsAFrameAfterAnUnlistedOverrun(
+        string relative, int partition, int segment, int overrun, int start)
+    {
+        using var file = RootStorage.OpenRead(TestFiles.FindRelative(relative));
+        var elements = ElemTableReader.Read(file);
+        new RvtFileReader().DecompressPartitions(file, null, out _, out _, out var frames, out _, out _, collectWallParts: false);
+        var frame = Assert.Single(frames.OfType<PartitionFraming.Framed>(), f => f.Partition == partition);
+        long streamOffset = frame.Segments.Take(segment).Sum(bytes => (long)bytes.Length) + start;
+        var expected = Assert.Single(frame.Items, item => item.Offset == streamOffset && item.Channel is 102 or 103);
+        var chunk = frame.Segments[segment];
+        uint id = checked((uint)expected.Owner);
+        uint unlisted = BinaryPrimitives.ReadUInt32LittleEndian(chunk.AsSpan(overrun));
+        uint size = BinaryPrimitives.ReadUInt32LittleEndian(chunk.AsSpan(overrun + 8));
+        Assert.DoesNotContain(unlisted, elements.Keys);
+        Assert.InRange(size, (uint)(chunk.Length - overrun - 15), BlockParser.MaxBlockSize);
+        ushort cls = BinaryPrimitives.ReadUInt16LittleEndian(chunk.AsSpan(start + 12));
+        Assert.Contains(id, elements.Keys);
+
+        // Isolate this occurrence: a different copy of the same owner cannot pass.
+        var state = new ParsingState { AllKnownIds = [id] };
+        byte[] throughFrame = chunk.AsSpan(overrun, start - overrun + expected.Length).ToArray();
+        BlockParser.ParseChunk(throughFrame, state, collectBlockOnlyIds: true, deferred: []);
+
+        Assert.True(state.BlockClassInventory.TryGetValue(cls, out var hits));
+        Assert.Contains(id, hits.SampleElemIds);
+        Assert.Empty(state.BlockOnlyIds);
+    }
+
+    [Fact]
+    public void UnlistedOverrunDoesNotHideAnUnalignedFramedBlock()
+    {
+        const uint unlisted = 713, real = 724, decoy = 735;
+        const uint oversize = 400, realSize = 0x88, imageSymbol = 0x089A;
+        const int decoyStart = 21, realStart = 177;
+        var chunk = new byte[realStart + 16 + (int)realSize];
+        WriteHeader(chunk, 0, unlisted, oversize, imageSymbol);
+        // A listed owner and a plausible class are not enough when unaligned.
+        WriteHeader(chunk, decoyStart, decoy, realSize, imageSymbol);
+        WriteWord(chunk, decoyStart + 16 + 0x80, 1024);
+        WriteWord(chunk, decoyStart + 16 + 0x84, 768);
+        WriteHeader(chunk, realStart, real, realSize, imageSymbol);
+        WriteWord(chunk, realStart + 16 + 0x80, 512);
+        WriteWord(chunk, realStart + 16 + 0x84, realSize);
+        var state = new ParsingState { AllKnownIds = [real, decoy] };
+
+        BlockParser.ParseChunk(chunk, state, collectBlockOnlyIds: true);
+
+        Assert.Equal((512, (int)realSize), Assert.Single(state.ImageSizes).Value);
+        Assert.True(state.ImageSizes.ContainsKey(real));
+        Assert.Empty(state.BlockOnlyIds);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void RecoveryDoesNotScanSplitKnownBlocksOrNonPartitionStreams(bool listed, bool partition)
+    {
+        const uint first = 713, nested = 724, imageSymbol = 0x089A;
+        const uint nestedSize = 0x88;
+        const int nestedStart = 23;
+        var chunk = new byte[nestedStart + 16 + (int)nestedSize];
+        WriteHeader(chunk, 0, first, 400, imageSymbol);
+        WriteHeader(chunk, nestedStart, nested, nestedSize, imageSymbol);
+        WriteWord(chunk, nestedStart + 16 + 0x80, 512);
+        WriteWord(chunk, nestedStart + 16 + 0x84, nestedSize);
+        var state = new ParsingState { AllKnownIds = [nested] };
+        if (listed) state.AllKnownIds.Add(first);
+
+        Assert.False(BlockParser.ParseChunk(chunk, state, recoverPartitionBlocks: partition));
+        Assert.Empty(state.ImageSizes);
+    }
+
+    private static void WriteHeader(byte[] bytes, int start, uint owner, uint size, uint cls)
+    {
+        WriteWord(bytes, start, owner);
+        WriteWord(bytes, start + 4, 0xEBABCDD5);
+        WriteWord(bytes, start + 8, size);
+        WriteWord(bytes, start + 12, cls);
+    }
+
+    private static void WriteWord(byte[] bytes, int start, uint value) =>
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(start), value);
+}
