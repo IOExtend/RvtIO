@@ -1611,11 +1611,13 @@ public partial class RvtFileReader
 
     internal static void MergeElemScanStringsInChunkOrder(
         Dictionary<uint, List<string>>?[] partialResults,
-        Dictionary<uint, List<string>> elemScanStrings, bool namesAndCaptionsOnly = false, Dictionary<uint, HashSet<string>>? mergeSeen = null)
+        Dictionary<uint, List<string>> elemScanStrings, bool namesAndCaptionsOnly = false, Dictionary<uint, HashSet<string>>? mergeSeen = null,
+        Dictionary<string, string>? sharedStrings = null)
     {
         // HashSet-backed dedupe: rebar-heavy models attribute thousands of strings per
         // element, and List.Contains per insert made this merge quadratic.
         mergeSeen ??= new();
+        sharedStrings ??= new(StringComparer.Ordinal);
         for (int chunkIndex = 0; chunkIndex < partialResults.Length; chunkIndex++)
         {
             var partial = partialResults[chunkIndex];
@@ -1623,7 +1625,7 @@ public partial class RvtFileReader
             if (partial == null) continue;
 
             foreach (var (eid, strings) in partial)
-                MergeOwnerStrings(eid, strings, elemScanStrings, namesAndCaptionsOnly, mergeSeen);
+                MergeOwnerStrings(eid, strings, elemScanStrings, namesAndCaptionsOnly, mergeSeen, sharedStrings);
         }
     }
 
@@ -1632,6 +1634,7 @@ public partial class RvtFileReader
         Dictionary<uint, List<string>> elemScanStrings, bool namesAndCaptionsOnly = false)
     {
         var mergeSeen = new Dictionary<uint, HashSet<string>>();
+        var sharedStrings = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int chunkIndex = 0; chunkIndex < partialResults.Length; chunkIndex++)
         {
             var partial = partialResults[chunkIndex];
@@ -1639,24 +1642,38 @@ public partial class RvtFileReader
             if (partial == null) continue;
 
             foreach (var (eid, strings) in partial)
-                MergeOwnerStrings(eid, strings, elemScanStrings, namesAndCaptionsOnly, mergeSeen);
+                MergeOwnerStrings(eid, strings, elemScanStrings, namesAndCaptionsOnly, mergeSeen, sharedStrings);
         }
     }
 
     private static void MergeOwnerStrings(uint eid, List<string> strings, Dictionary<uint, List<string>> elemScanStrings,
-        bool namesAndCaptionsOnly, Dictionary<uint, HashSet<string>> mergeSeen)
+        bool namesAndCaptionsOnly, Dictionary<uint, HashSet<string>> mergeSeen, Dictionary<string, string> sharedStrings)
     {
         // ScanChunk has already deduplicated each local list. Transfer the first
         // one; only owners seen in another chunk need a cross-chunk membership set.
-        if (elemScanStrings.TryAdd(eid, strings)) return;
+        if (elemScanStrings.TryAdd(eid, strings))
+        {
+            // Every record of a large model has a list here, most hold one name, and the records of a type share it: keep one
+            // copy of each name, and no spare slots, for the rest of the read.
+            for (int i = 0; i < strings.Count; i++) strings[i] = SharedString(strings[i], sharedStrings);
+            strings.TrimExcess();
+            return;
+        }
         var list = elemScanStrings[eid];
         mergeSeen.TryGetValue(eid, out var seen);
         foreach (var s in strings)
         {
             if (namesAndCaptionsOnly && list.Count > 0 && !StringScanner.UsedForParameterCaption(s)) continue;
             if (seen == null) mergeSeen[eid] = seen = new HashSet<string>(list);
-            if (seen.Add(s)) list.Add(s);
+            if (seen.Add(s)) list.Add(SharedString(s, sharedStrings));
         }
+    }
+
+    private static string SharedString(string value, Dictionary<string, string> sharedStrings)
+    {
+        ref string? shared = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(sharedStrings, value, out bool known);
+        if (!known) shared = value;
+        return shared!;
     }
 
     /// <summary>Read and parse a Revit file, returning both the structured data and internal parsing state.</summary>
@@ -4483,6 +4500,13 @@ public partial class RvtFileReader
             blockGeometry.GetAwaiter().GetResult();
             DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements");
         }
+        // The walk has filled the tables it keeps for every record, and the block geometry that read them alongside it is done.
+        // Each grew by doubling, so up to half of it is empty slots; give those back before geometry recovery, the peak of the read.
+        state.HeaderCategories.TrimExcess();
+        state.HeaderDesignOptions.TrimExcess();
+        state.HeaderBoundingBoxes.TrimExcess();
+        state.ComputedSymbolTargetClasses.TrimExcess();
+        state.NativeParams.TrimExcess();
         // A record that nothing refers to yet (ProjectElementsOnly) has no geometry decoded: see the waves below.
         var workers = OperatingSystem.IsBrowser() && paged && state.ReadSourceSceneGeometry
             && !state.FineCircularEdges && !state.KeepSurfaces && !state.CollectPrintGraphics && !DiagnosticSink.IsActive

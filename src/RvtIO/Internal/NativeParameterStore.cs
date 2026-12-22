@@ -16,6 +16,11 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     private const int FieldNameLengthLimit = 512;
     internal const string DefiningGroupInstanceField = "1333:m_definingGroupInstId";
     private readonly Dictionary<uint, Entry> entries = [];
+    // Few stored records carry extensible storage, and few distinct layouts are shared by all records, so both stay out of
+    // the entry: an entry is kept for every record of the file.
+    private Dictionary<uint, IReadOnlyList<ExtensibleStorageEntity>>? entities;
+    private readonly List<NativeFieldLayout> layouts = [];
+    private readonly Dictionary<NativeFieldLayout, int> layoutIndexes = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, int> fieldNameIds = new(StringComparer.Ordinal);
     private readonly List<string> fieldNames = [];
     private Dictionary<uint, int>? definingGroups;
@@ -64,10 +69,33 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
         LegacyStairType = 1 << 27,
     }
 
-    // The flags and family id together occupy the former 64-bit flags slot.
-    private readonly record struct Entry(NativeParams? Resident, PartitionChunks.Chunk? Stored,
-        IReadOnlyList<ExtensibleStorageEntity>? Entities, NativeFieldLayout? Layout = null,
-        Features Features = Features.None, int FamilyId = 0);
+    // One entry per record of the file: the record itself when it stays in memory, or where it is stored in scratch, with the
+    // facts a pass tests before it decodes it. A layout is an index into the layouts of the store, plus one; zero is none.
+    private readonly struct Entry
+    {
+        private readonly object? value;
+        private readonly int layout;
+        internal readonly Features Features;
+        internal readonly int FamilyId;
+
+        internal Entry(NativeParams resident)
+        {
+            value = resident;
+            Features = Features.None;
+        }
+
+        internal Entry(PartitionChunks.Chunk stored, int layout, Features features, int familyId)
+        {
+            value = stored;
+            this.layout = layout;
+            Features = features;
+            FamilyId = familyId;
+        }
+
+        internal NativeParams? Resident => value as NativeParams;
+        internal PartitionChunks.Chunk? Stored => value as PartitionChunks.Chunk;
+        internal int Layout => layout;
+    }
 
     private static Features FeaturesOf(NativeParams value, out int familyId)
     {
@@ -113,10 +141,13 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
 
     public NativeParams this[uint id]
     {
-        get => Read(entries[id]);
+        get => Read(id, entries[id]);
         set
         {
-            entries[id] = Store(value);
+            var entry = Store(value);
+            entries[id] = entry;
+            if (entry.Stored != null && value.ExtensibleStorage != null) (entities ??= [])[id] = value.ExtensibleStorage;
+            else entities?.Remove(id);
             if (backing == null) return;
             if (value.Fields.TryGetValue(DefiningGroupInstanceField, out int defining) && defining > 0)
                 (definingGroups ??= [])[id] = defining;
@@ -128,7 +159,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     internal bool UsesScratch => backing != null;
     public int Count => entries.Count;
     public IEnumerable<uint> Keys => entries.Keys;
-    public IEnumerable<NativeParams> Values => entries.Values.Select(Read);
+    public IEnumerable<NativeParams> Values => entries.Select(pair => Read(pair.Key, pair.Value));
 
     /// <summary>The records that can have all of <paramref name="required"/>, in the order of the store. A record kept in scratch is
     /// decoded only if it has them; a record kept in memory, such as one with view data, is always given, as the caller tests
@@ -136,20 +167,28 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     internal IEnumerable<KeyValuePair<uint, NativeParams>> Having(Features required)
     {
         foreach (var (id, entry) in entries)
-            if (entry.Resident != null || (entry.Features & required) == required) yield return new(id, Read(entry));
+            if (entry.Resident != null || (entry.Features & required) == required) yield return new(id, Read(id, entry));
     }
     public bool ContainsKey(uint id) => entries.ContainsKey(id);
     internal void Remove(uint id)
     {
         entries.Remove(id);
+        entities?.Remove(id);
         definingGroups?.Remove(id);
     }
 
-    internal void TrimExcess() => entries.TrimExcess();
+    internal void TrimExcess()
+    {
+        entries.TrimExcess();
+        entities?.TrimExcess();
+    }
 
     internal void Clear()
     {
         entries.Clear();
+        entities?.Clear();
+        layouts.Clear();
+        layoutIndexes.Clear();
         fieldNameIds.Clear();
         fieldNames.Clear();
         definingGroups?.Clear();
@@ -193,7 +232,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     internal bool TryGetValueHaving(uint id, Features required, [NotNullWhen(true)] out NativeParams? value)
     {
         value = entries.TryGetValue(id, out var entry) && (entry.Resident != null || (entry.Features & required) == required)
-            ? Read(entry) : null;
+            ? Read(id, entry) : null;
         return value != null;
     }
 
@@ -248,7 +287,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
             var reader = new ParameterArchiveReader(bytes);
             VisitIntPairs(ref reader);
             VisitIntPairs(ref reader);
-            if (entry.Layout is { } layout)
+            if (LayoutOf(entry) is { } layout)
             {
                 foreach (int value in ReadCompactFields(ref reader, layout)) visit(value);
                 return;
@@ -276,7 +315,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
 
     public IEnumerator<KeyValuePair<uint, NativeParams>> GetEnumerator()
     {
-        foreach (var (id, entry) in entries) yield return new(id, Read(entry));
+        foreach (var (id, entry) in entries) yield return new(id, Read(id, entry));
     }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
@@ -284,7 +323,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     private Entry Store(NativeParams value)
     {
         // Few records have view data, which WriteRecord does not name: those stay in memory whole.
-        if (backing == null || value.HasViewData) return new(value, null, null);
+        if (backing == null || value.HasViewData) return new(value);
         var writer = writeBuffer!;
         lock (writer)
         {
@@ -296,7 +335,7 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
             }
             finally { writer.Reset(); }
             var features = FeaturesOf(value, out int familyId);
-            return new(null, chunk, value.ExtensibleStorage, value.Fields.Layout, features, familyId);
+            return new(chunk, LayoutIndex(value.Fields.Layout), features, familyId);
         }
     }
 
@@ -335,14 +374,28 @@ internal sealed class NativeParameterStore : IReadOnlyDictionary<uint, NativePar
     private static ReadOnlySpan<int> ReadCompactFields(ref ParameterArchiveReader reader, NativeFieldLayout layout) =>
         MemoryMarshal.Cast<byte, int>(reader.Take(checked(layout.Keys.Length * sizeof(int))));
 
-    private NativeParams Read(Entry entry)
+    private int LayoutIndex(NativeFieldLayout? layout)
+    {
+        if (layout == null) return 0;
+        if (!layoutIndexes.TryGetValue(layout, out int index))
+        {
+            layouts.Add(layout);
+            index = layouts.Count;
+            layoutIndexes.Add(layout, index);
+        }
+        return index;
+    }
+
+    private NativeFieldLayout? LayoutOf(Entry entry) => entry.Layout == 0 ? null : layouts[entry.Layout - 1];
+
+    private NativeParams Read(uint id, Entry entry)
     {
         if (entry.Resident is { } resident) return resident;
         var reader = new ParameterArchiveReader(backing!.ReadTemporarily(entry.Stored!));
-        var parameters = new NativeParams { ExtensibleStorage = entry.Entities };
+        var parameters = new NativeParams { ExtensibleStorage = entities?.GetValueOrDefault(id) };
         ReadPairs(ref reader, ref parameters.ElementIds, static (ref ParameterArchiveReader r) => r.ReadInt32());
         ReadPairs(ref reader, ref parameters.Ints, static (ref ParameterArchiveReader r) => r.ReadInt32());
-        if (entry.Layout is { } layout)
+        if (LayoutOf(entry) is { } layout)
             parameters.Fields.Restore(layout, ReadCompactFields(ref reader, layout));
         else
         {
