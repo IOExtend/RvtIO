@@ -273,7 +273,10 @@ public partial class IfcExporter
             Element? type = TypeOfCurrent(element, elementsById);
             double? height = DoorWindowHeightParameterFeetCurrent(element, type) == null ? size.Height : null;
             double? width = DoorWindowWidthParameterFeetCurrent(element, type) == null ? size.Width : null;
-            if (hostClass != null && !inCurtainWall && LinkedFamilyType(element, elementsById)?.SerializedCutLoopCount is > 0)
+            if (hostClass != null && !inCurtainWall
+                && element.OwnSingleFamilyCutout == null
+                && !LinkedFamilyCutTypes(element, elementsById).Any(cutType => cutType.FamilyCutLoops is { Count: > 0 })
+                && LinkedFamilyType(element, elementsById)?.SerializedCutLoopCount is > 0)
             {
                 height = ExactParameterFeetCurrent(element, null, RoughHeightParameterId) * FeetToMetres ?? height;
                 width = ExactParameterFeetCurrent(element, null, RoughWidthParameterId) * FeetToMetres ?? width;
