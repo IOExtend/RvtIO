@@ -58,8 +58,10 @@ public partial class IfcExporter
         var declaredClass = DeclaredIfcExportAs(element, type);
         // The user maps the element to another class, so nothing is derived for it.
         if (declaredClass is { } other && !IsTransportElementClass(other.Class)) return "NOTDEFINED";
-        string? declared = declaredClass?.PredefinedType
+        // Every value of the instance comes before any of the type, whether it is a suffix of "IfcExportAs" or a field of its own.
+        string? declared = InstanceIfcExportAs(element)?.PredefinedType
             ?? InstanceIfcOverrideText(element, IfcPredefinedTypeParamId, "IfcExportType", "IfcType")
+            ?? TypeIfcExportAs(type)?.PredefinedType
             ?? IfcOverrideText(type, IfcTypePredefinedTypeParamId, "IfcExportType[Type]", "IfcType[Type]", "IfcExportType", "IfcType");
         if (declared != null)
             return TransportElementTypes.FirstOrDefault(value => value.Equals(declared, StringComparison.OrdinalIgnoreCase)) ?? "NOTDEFINED";
@@ -109,11 +111,19 @@ public partial class IfcExporter
         return string.IsNullOrEmpty(type?.FamilyName) ? element.FamilyName : type.FamilyName;
     }
 
-    /// <summary>"IfcExportAs" of the instance, else of its type, split at the dot of "IfcClass.PREDEFINEDTYPE"; null when unset.</summary>
-    private static (string Class, string? PredefinedType)? DeclaredIfcExportAs(Element element, Element? type)
+    /// <summary>"IfcExportAs" of the instance, else of its type; null when unset.</summary>
+    private static (string Class, string? PredefinedType)? DeclaredIfcExportAs(Element element, Element? type) =>
+        InstanceIfcExportAs(element) ?? TypeIfcExportAs(type);
+
+    private static (string Class, string? PredefinedType)? InstanceIfcExportAs(Element element) =>
+        SplitIfcExportAs(InstanceIfcOverrideText(element, IfcExportAsParamId, "IfcExportAs"));
+
+    private static (string Class, string? PredefinedType)? TypeIfcExportAs(Element? type) =>
+        SplitIfcExportAs(IfcOverrideText(type, IfcExportTypeAsParamId, "IfcExportAs[Type]", "IfcExportAs"));
+
+    /// <summary>Splits "IfcClass.PREDEFINEDTYPE" at the dot.</summary>
+    private static (string Class, string? PredefinedType)? SplitIfcExportAs(string? text)
     {
-        string? text = InstanceIfcOverrideText(element, IfcExportAsParamId, "IfcExportAs")
-            ?? IfcOverrideText(type, IfcExportTypeAsParamId, "IfcExportAs[Type]", "IfcExportAs");
         if (text == null) return null;
         int dot = text.IndexOf('.');
         return dot < 0 ? (text.Trim(), null) : (text[..dot].Trim(), text[(dot + 1)..].Trim());

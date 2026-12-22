@@ -432,6 +432,32 @@ public class IfcTransportElementTests
             Assert.Equal((expected, expected), Transport(ifc));
     }
 
+    [Theory]
+    [InlineData(false, "ESCALATOR", ".ESCALATOR.")] // the instance value wins over the type
+    [InlineData(true, "ESCALATOR", ".ESCALATOR.")]
+    [InlineData(false, null, ".MOVINGWALKWAY.")]    // else the type value applies
+    [InlineData(true, null, ".MOVINGWALKWAY.")]
+    public void TypePredefinedType_ReadsTheSameAsASuffixOrAsAField(bool instanceClass, string? instanceValue, string expected)
+    {
+        foreach (bool suffix in new[] { true, false })
+        {
+            var info = OfFamily("Elevator", GenericModelCategoryId, (instance, type) =>
+            {
+                instance.Parameters = [.. instance.Parameters!, IntegerParameter(-1019012, "IFC_EXPORT_ELEMENT", 1)];
+                if (instanceClass)
+                    instance.Parameters = [.. instance.Parameters, TextParameter(-1019014, "IFC_EXPORT_ELEMENT_AS", "IfcTransportElement")];
+                if (instanceValue != null)
+                    instance.Parameters = [.. instance.Parameters, TextParameter(-1019016, "IFC_EXPORT_PREDEFINEDTYPE", instanceValue)];
+                type.Parameters = suffix
+                    ? [TextParameter(500, "IfcExportAs[Type]", "IfcTransportElement.MOVINGWALKWAY")]
+                    : [TextParameter(500, "IfcExportAs[Type]", "IfcTransportElement"), TextParameter(501, "IfcExportType[Type]", "MOVINGWALKWAY")];
+            });
+
+            foreach (string ifc in BothSchemas(info))
+                Assert.Equal((expected, expected), Transport(ifc));
+        }
+    }
+
     [Fact]
     public void IfcExportAsAnotherClass_KeepsTheElevatorFamilyAProxy()
     {
