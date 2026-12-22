@@ -2517,18 +2517,32 @@ public class FamilyTypeProgramTests
             File.WriteAllText(path, script.Replace(after, "  {\n" + probe + "\n  }\n" + after));
             var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, UseShellExecute = false };
             start.ArgumentList.Add(path);
-            Process? process = null;
-            try { process = Process.Start(start); }
-            catch (Win32Exception) { }
-            using (process ?? throw new SkipException("Node.js is not on the PATH."))
-            {
-                string answer = process!.StandardOutput.ReadToEnd();
-                process.WaitForExit();
-                Assert.Equal(0, process.ExitCode);
-                return JsonNode.Parse(answer)!;
-            }
+            using var process = StartNode(start);
+            string answer = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            Assert.Equal(0, process.ExitCode);
+            return JsonNode.Parse(answer)!;
         }
         finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    private static Process StartNode(ProcessStartInfo start)
+    {
+        const int fileNotFound = 2; // ERROR_FILE_NOT_FOUND on Windows, ENOENT on Unix
+        try { return Process.Start(start) ?? throw new InvalidOperationException("Node.js did not start a process."); }
+        catch (Win32Exception error) when (error.NativeErrorCode == fileNotFound && !NodeExists())
+        {
+            throw new SkipException("Node.js is not on the PATH.");
+        }
+
+        static bool NodeExists()
+        {
+            // On Unix, a present executable with a missing interpreter can also report ENOENT.
+            string name = OperatingSystem.IsWindows() ? "node.exe" : "node";
+            return File.Exists(name) || File.Exists(Path.Combine(AppContext.BaseDirectory, name))
+                || (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                    .Any(directory => File.Exists(Path.Combine(directory.Trim('"'), name)));
+        }
     }
 
     private static List<Answer> Run(string data)
@@ -2543,12 +2557,9 @@ public class FamilyTypeProgramTests
             File.WriteAllText(input, data);
             var start = new ProcessStartInfo("node") { RedirectStandardError = true, UseShellExecute = false };
             foreach (string argument in new[] { harness, script, input, output }) start.ArgumentList.Add(argument);
-            Process? process = null;
-            try { process = Process.Start(start); }
-            catch (Win32Exception) { }
-            using (process ?? throw new SkipException("Node.js is not on the PATH."))
+            using (var process = StartNode(start))
             {
-                string error = process!.StandardError.ReadToEnd();
+                string error = process.StandardError.ReadToEnd();
                 process.WaitForExit();
                 Assert.True(process.ExitCode == 0, error);
             }
