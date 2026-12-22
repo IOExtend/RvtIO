@@ -74,6 +74,137 @@ public class IfcExporterCurrentDoorWindowOpeningTests
         Assert.Equal(count, f.W.EntityCount);
     }
 
+    // The door of the scene with a cut its symbol stores and the reader did not decode (no cut of its own), written with the
+    // nominal 7 x 3 ft of its parameters; the Rough Height and Width are 7.333 x 3.25 ft.
+    [Theory]
+    [InlineData("IFCDOOR", 1, "instance", true, true)]
+    [InlineData("IFCWINDOW", 1, "instance", true, true)]
+    [InlineData("IFCDOOR", 0, "instance", true, false)] // the family stores no cut loop: the nominal size stays
+    [InlineData("IFCDOOR", 1, "type", true, false)] // the rough size of the type is no measure of the cut
+    [InlineData("IFCDOOR", 1, "estimate", true, false)] // nor is a bounding-box estimate
+    [InlineData("IFCDOOR", 1, "instance", false, false)] // not hosted by a wall
+    public void UnreadCutLoop_TakesTheInstancesOwnRoughSize(string ifcType, int cutLoops, string holder, bool inWall, bool rough)
+    {
+        var (f, _, elements, products) = Scene([-1, -1, 0, 1, 0.5, 3], 37, ifcType);
+        var door = elements[DoorElement];
+        door.OwnSingleFamilyCutout = null;
+        door.SerializedHostId = inWall ? WallElement : SymbolElement;
+        door.Transform = new InstanceTransform { SymbolId = SymbolElement, BasisX = [1, 0, 0], BasisY = [0, 1, 0], BasisZ = [0, 0, 1] };
+        door.Parameters = [Length(-1001300, 7), Length(-1001301, 3)];
+        elements[SymbolElement].SerializedCutLoopCount = cutLoops;
+        var owner = holder == "type" ? elements[SymbolElement] : door;
+        owner.Parameters.Add(Length(-1001304, 7.333));
+        owner.Parameters.Add(Length(-1001305, 3.25));
+        if (holder == "estimate") door.BoundingBoxDimensionParamIds = [-1001304, -1001305];
+        int fillerId = products.Single(pair => pair.Value == DoorElement).Key;
+        Append(f.W, fillerId, ",2133.6,914.4");
+
+        new IfcExporter().ApplyCurrentDoorWindowOpenings(f.W, elements, products);
+
+        Assert.Equal(rough ? 7.333 * 304.8 : 2133.6, Number(f.Attributes(fillerId)[8]), 6);
+        Assert.Equal(rough ? 3.25 * 304.8 : 914.4, Number(f.Attributes(fillerId)[9]), 6);
+    }
+
+    [Fact]
+    public void ReadCutLoop_WinsOverTheRoughSize()
+    {
+        var (f, _, elements, products) = Scene([-1, -1, 0, 1, 0.5, 3]);
+        var door = elements[DoorElement];
+        door.SerializedHostId = WallElement;
+        door.Parameters = [Length(-1001304, 7.333), Length(-1001305, 3.25)];
+        elements[SymbolElement].SerializedCutLoopCount = 1;
+        door.Transform = new InstanceTransform { SymbolId = SymbolElement };
+        int fillerId = products.Single(pair => pair.Value == DoorElement).Key;
+        Append(f.W, fillerId, ",2000.,700.");
+
+        new IfcExporter().ApplyCurrentDoorWindowOpenings(f.W, elements, products);
+
+        Assert.Equal(2100, Number(f.Attributes(fillerId)[8]), 6);
+        Assert.Equal(800, Number(f.Attributes(fillerId)[9]), 6);
+    }
+
+    // A panel door of a curtain wall holds no dimension parameter and its solid is 6.66 ft high. With the same clearance
+    // below and above inside its box the door is as high as the box; a box that only reaches further on one side, or by
+    // different amounts, leaves the height of the solid.
+    [Theory]
+    [InlineData(0.02, 0.02, 6.7)]
+    [InlineData(0, 1.4, 6.66)]
+    [InlineData(0.02, 0, 6.66)]
+    [InlineData(0.02, 0.04, 6.66)]
+    public void CurtainInsertWithoutAHeight_WithAnEvenClearance_IsAsHighAsItsBox(double below, double above, double heightFeet)
+    {
+        const double bottom = 10, top = bottom + 6.66;
+        var w = new StepWriter();
+        int owner = w.Add("IFCOWNERHISTORY", "$,$,$,.NOCHANGE.,$,$,$,0");
+        int curtain = w.Add("IFCCURTAINWALL", "'c',#1,'Curtain',$,$,$,$,'30'");
+        int door = w.Add("IFCDOOR", "'d',#1,'Door',$,$,$,$,'31',2029.968,914.4");
+        var elements = new Dictionary<int, Element>
+        {
+            [30] = new() { Id = 30, CategoryId = -2000011 },
+            [31] = new()
+            {
+                Id = 31, SerializedHostId = 30,
+                Transform = new InstanceTransform { Origin = [0, 0, bottom], BasisX = [1, 0, 0], BasisZ = [0, 0, 1] },
+                Geometry = new GeometryData
+                {
+                    BoundingBox = [0, 0, bottom - below, 3, 0.25, top + above],
+                    Faces = [new GeoFace { OuterVertices = [[0, 0, bottom], [3, 0, bottom], [3, 0.25, top], [0, 0.25, top]] }],
+                },
+            },
+        };
+        var products = new Dictionary<int, int> { [curtain] = 30, [door] = 31 };
+        var exporter = new IfcExporter();
+
+        exporter.ApplyCurrentBaseQuantities(w, elements, products,
+            new Dictionary<int, (int, int, string)> { [30] = (curtain, 0, "IFCCURTAINWALL"), [31] = (door, 0, "IFCDOOR") }, owner);
+        exporter.ApplyCurrentDoorWindowOpenings(w, elements, products);
+
+        var entities = Enumerable.Range(0, w.EntityCount).Select(w.EntityAt).ToList();
+        double Quantity(string name) => Number(IfcExporter.SplitStepArguments(
+            Assert.Single(entities, e => e.Type.StartsWith("IFCQUANTITY", StringComparison.Ordinal) && e.Args.StartsWith($"'{name}'", StringComparison.Ordinal)).Args)[3]);
+        Assert.Equal(heightFeet * 0.3048, Quantity("Height"), 9);
+        Assert.Equal(3 * 0.3048, Quantity("Width"), 9);
+        Assert.Equal(heightFeet * 3 * 0.3048 * 0.3048, Quantity("Area"), 9);
+        var attributes = IfcExporter.SplitStepArguments(entities.Single(e => e.Id == door).Args);
+        Assert.Equal(heightFeet * 304.8, Number(attributes[8]), 6);
+        Assert.Equal(914.4, Number(attributes[9]), 6);
+    }
+
+    // Without a parameter and without a solid in its frame the width is that of the family symbol, as in the quantities, not
+    // the longer side of the box in the model.
+    [Fact]
+    public void DoorWithoutAWidthOrAFrame_HasTheWidthOfItsSymbol()
+    {
+        var w = new StepWriter();
+        int door = w.Add("IFCDOOR", "'d',#1,'Door',$,$,$,$,'31',2133.6,975.36");
+        var elements = new Dictionary<int, Element>
+        {
+            [31] = new()
+            {
+                Id = 31, Transform = new InstanceTransform { SymbolId = 50 },
+                Geometry = new GeometryData { BoundingBox = [0, 0, 0, 3, 3.2, 7] },
+            },
+            [50] = new() { Id = 50, Geometry = new GeometryData { RootBoundingBox = [0, 0, 0, 3, 3.2, 7] } },
+        };
+
+        new IfcExporter().ApplyCurrentDoorWindowOpenings(w, elements, new Dictionary<int, int> { [door] = 31 });
+
+        var attributes = IfcExporter.SplitStepArguments(w.EntityAt(0).Args);
+        Assert.Equal(2133.6, Number(attributes[8]), 6);
+        Assert.Equal(914.4, Number(attributes[9]), 6);
+    }
+
+    private static Parameter Length(int id, double feet) =>
+        new() { Id = id, Value = feet, StorageType = StorageType.Double, Definition = new Definition { Id = id, Name = "P" + id } };
+
+    private static double Number(string token) => double.Parse(token, System.Globalization.CultureInfo.InvariantCulture);
+
+    private static void Append(StepWriter w, int entityId, string attributes)
+    {
+        int index = Enumerable.Range(0, w.EntityCount).Single(i => w.EntityAt(i).Id == entityId);
+        w.ReplaceArgs(index, w.EntityAt(index).Args + attributes);
+    }
+
     private static (string[] Placement, string[] Solid, string[] Profile) Read(IfcExporterCurrentWallExtrusionTests.Fixture f, int opening)
     {
         var attributes = f.Attributes(opening);

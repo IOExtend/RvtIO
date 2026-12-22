@@ -71,6 +71,12 @@ API between minor releases.
   lengths, and stair inputs likewise come only from framed project records, so where a partition cannot be framed these values
   stay empty instead of being taken from the scan, where a loaded family's record could replace the project's. A file whose
   partitions are all framed keeps its class hints as before.
+- IFC export, current profile: `OverallHeight` and `OverallWidth` of a door or window whose family cuts its wall with a
+  stored profile the reader does not decode are the instance's own Rough Height and Rough Width instead of the nominal
+  Height and Width. A door or window of a curtain wall without a height parameter, whose solid keeps the same clearance
+  below and above inside its box, is as high as the box, in `OverallHeight` and in the `Height` quantity (its `Area`
+  follows). A door or window without a parameter and without a solid in its frame has the `OverallWidth` of its `Width`
+  quantity.
 - IFC export, current profile: an elevator or escalator now says what it is (`ELEVATOR` or `ESCALATOR` in the
   `OperationType` of an IFC2X3 `IfcTransportElement`, the `PredefinedType` of an IFC4 one and of the type), and one
   modelled in Specialty Equipment or Generic Models is an `IfcTransportElement` instead of an
