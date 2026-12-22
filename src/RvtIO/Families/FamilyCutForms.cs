@@ -225,14 +225,20 @@ internal static class FamilyCutForms
             }
             sides.Add(new LineSide(basis, origin, Corner(segment), Corner((segment + 1) % loop.Count)));
         }
-        var loopAtStart = form.Loops[0];
-        var arcsAtStart = form.Arcs?.ElementAtOrDefault(0);
         if (form.Blend == null)
         {
-            for (int segment = 0; segment < loopAtStart.Count; segment++)
-                if (arcsAtStart?.ElementAtOrDefault(segment) is { } arc) AddArc(loopAtStart, arc, segment, start, end);
+            for (int index = 0; index < form.Loops.Count; index++)
+            {
+                var loop = form.Loops[index];
+                var arcs = form.Arcs?.ElementAtOrDefault(index);
+                for (int segment = 0; segment < loop.Count; segment++)
+                    if (arcs?.ElementAtOrDefault(segment) is { } arc) AddArc(loop, arc, segment, start, end);
+            }
             return sides;
         }
+        // A blend has one loop at each end.
+        var loopAtStart = form.Loops[0];
+        var arcsAtStart = form.Arcs?.ElementAtOrDefault(0);
         for (int segment = 0; segment < loopAtStart.Count; segment++)
         {
             var first = arcsAtStart?.ElementAtOrDefault(segment);

@@ -46,6 +46,9 @@ internal sealed record CutterOptions
 
     /// <summary>The void is a round one, through the plate, and the stored cut is a round hole of the width <see cref="Size"/>.</summary>
     public bool Round { get; init; }
+
+    /// <summary>The profile of the round void has a second circle of the radius 0.3, 2 further along x.</summary>
+    public bool TwoCircles { get; init; }
 }
 
 /// <summary>A plate (3 wide, 1 deep and 2 high, centred on the origin) cut by the voids of instances of a loaded family: it holds
@@ -133,11 +136,12 @@ internal static class CutterWorld
 
     /// <summary>The loaded family: the form that stands for the face, and a void, both aligned to the planes of the family, so
     /// that the width its parameter gives them is the width of both. With <paramref name="round"/>, the void is a round one
-    /// about the centre planes.</summary>
-    internal static FamilyRecords Loaded(bool round = false)
+    /// about the centre planes; with <paramref name="twoCircles"/> too, its profile has a second circle.</summary>
+    internal static FamilyRecords Loaded(bool round = false, bool twoCircles = false)
     {
         var with = FamilyUnseenFormTests.With();
         if (round) with = RoundVoid(with);
+        if (twoCircles) with = SecondCircle(with);
         int Map(int id) => id == SyntheticFamily.Extrusion ? StandIn : id == 80 ? Void : id;
         return with with
         {
@@ -208,6 +212,56 @@ internal static class CutterWorld
         };
     }
 
+    // A second circle in the sketch of the round void, a second loop of its profile, locked at the radius 0.3: its centre is
+    // on the front/back centre plane and on a pinned plane 2 to the right of the other one.
+    private static FamilyRecords SecondCircle(FamilyRecords round)
+    {
+        const int sketch = 90;
+        FamilySketchLine[] arcs =
+        [
+            SyntheticArcs.Arc(93, sketch, [2, 0, 0], 0.3, 0, Math.PI),
+            SyntheticArcs.Arc(94, sketch, [2, 0, 0], 0.3, Math.PI, 2 * Math.PI),
+        ];
+        var alignments = new[]
+        {
+            SyntheticFamily.Alignment(96, 0, (9, 0, -1), (93, 1, -1)),
+            SyntheticFamily.Alignment(97, 1, (4, 0, -1), (93, 1, -1)),
+        };
+        return round with
+        {
+            Planes = [.. round.Planes, new(9, "RefPlane", 12, [2, 0, 0], [1, 0, 0], Pinned: true)],
+            Lines = [.. round.Lines, .. arcs],
+            Joints = [.. round.Joints, new(93, 1, 94, 0), new(94, 1, 93, 0)],
+            Dimensions = [.. round.Dimensions, .. alignments],
+            RadialDimensions =
+            [
+                .. round.RadialDimensions!,
+                new FamilyRadialDimension(98, new(93, 0, -1), -1, 0.6, 12, FamilyRules.LockedSegmentFlag, false, 9),
+            ],
+            ArcEndAngles =
+            [
+                .. round.ArcEndAngles!, new(sketch, 93, 0), new(sketch, 93, 1), new(sketch, 94, 0), new(sketch, 94, 1),
+            ],
+            Extrusions = [.. round.Extrusions.Select(extrusion => extrusion.Id != 80 ? extrusion : extrusion with
+            {
+                Loops = [[0, 1], [2, 3]],
+                ProfileCurves = new Dictionary<int, FamilyProfileCurve>(extrusion.ProfileCurves) { [2] = new(93, false), [3] = new(94, false) },
+                FaceHistory = new Dictionary<int, int[]>(extrusion.FaceHistory) { [4] = [3, 2], [5] = [3, 3] },
+                FaceFacets = new Dictionary<int, int>(extrusion.FaceFacets!) { [4] = 9, [5] = 9 },
+            })],
+            Referrers =
+            [
+                .. round.Referrers,
+                .. arcs.Select(arc => new FamilyReferrer(arc.Id, "CurveElem", "SketchMembership.GroupMembership.m_groupId", sketch)),
+                .. alignments.Select(alignment => new FamilyReferrer(alignment.Id, "Alignment",
+                    "SketchMembership.GroupMembership.m_groupId", sketch)),
+                new(98, "RadialDim", "ArcRef.GeomRef.m_elemId", 93),
+                new(93, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 94),
+                new(94, "CurveElem", "CurveElemDriver.EndInfo.m_elemId", 93),
+            ],
+        };
+    }
+
     /// <summary>The records of the host: the plate, cut by the instances.</summary>
     internal static FamilyRecords Host(CutterOptions options)
     {
@@ -255,7 +309,7 @@ internal static class CutterWorld
     /// <summary>The document of the host with the loaded family placed in it, and the types it has.</summary>
     internal static RvtDocument Document(CutterOptions options, params RvtFamilyType[] types)
     {
-        var loaded = Loaded(options.Round);
+        var loaded = Loaded(options.Round, options.TwoCircles);
         var (nestedModel, refusal) = FamilyModelBuilder.Build(loaded);
         Assert.Null(refusal);
         var host = Host(options);
@@ -661,5 +715,19 @@ public class FamilyCutFormMeshTests
             Assert.Equal(6 - 2 * polygon, ClosedSolid.Volume(CutterWorld.Drawn(computed)), 7);
         }
         else Assert.Equal(new RvtFamilyRefusal("saved-state-mismatch", $"element {Plate}"), computed.Refusal);
+    }
+
+    // The profile of one void has two circles: the walls of the second hole lie on the arcs of its second loop. The type sizes
+    // the first circle only.
+    [Fact]
+    public void AVoidWithTwoCirclesCutsBothRoundHoles()
+    {
+        var options = new CutterOptions { Round = true, TwoCircles = true, Xs = [-1], Y = 0, Z = 0, Size = 0.6, Stored = [-1, 1] };
+        var document = CutterWorld.Document(options, CutterWorld.Type(0.6), CutterWorld.Type(0.4));
+
+        // The plate less a hole 2 high of 18 facets.
+        double Hole(double radius) => 2 * 0.5 * 18 * radius * radius * Math.Sin(2 * Math.PI / 18);
+        Assert.Equal(6 - 2 * Hole(0.3), Volume(document, 0), 7);
+        Assert.Equal(6 - Hole(0.2) - Hole(0.3), Volume(document, 1), 7);
     }
 }
