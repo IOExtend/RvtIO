@@ -52,7 +52,7 @@ public class FamilyTypeProgramTests
     // only, for the model of a loaded family (FamilyHeldPlaces). The parameters that give the faces of a combination a material
     // (FaceMaterialParameters) are checked in C#, which writes the refusal of each type that stores a material for one.
     [InlineData(typeof(FamilyModel),
-        "ArcEnds Combinations Equations Extrusions FaceMaterialParameters Guides HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
+        "ArcEnds Combinations CutForms Equations Extrusions FaceMaterialParameters Guides HeldPlanes Placements Places ProfileFormulas Revolutions Stays Sweeps UnseenExtrusions UnseenRevolutions UnseenSweeps Variables VoidCutParameters")]
     [InlineData(typeof(FamilyArcEnd), "Angle CenterU CenterV Radius SourceElementId Span U V")]
     // The angle that measures an arc is a variable the page is given, which puts the ends from the way the arc is drawn (Base).
     [InlineData(typeof(FamilyArcSpan), "Base Factor Variable")]
@@ -76,7 +76,7 @@ public class FamilyTypeProgramTests
     [InlineData(typeof(FamilyPlacement), "Array Basis ElementId MasterSymbolId Origin SymbolId VisibilityParameterId")]
     // Whether a type refuses an array for its count is decided in C#, which writes that refusal for each type; the page hides
     // the members beyond the count.
-    [InlineData(typeof(FamilyArrayPlace), "ArrayId CountParameterId Index LastHeld Stored")]
+    [InlineData(typeof(FamilyArrayPlace), "ArrayId CountParameterId Cutter Index LastHeld Stored")]
     [InlineData(typeof(FamilyFaceKey), "Kind Loop Segment")]
     [InlineData(typeof(FamilyFaceKind), "EndCap Side StartCap")]
     // Given says which materials the host gives: the program writes the parameter of only those faces.
@@ -84,7 +84,7 @@ public class FamilyTypeProgramTests
     // Link, formulas, types and type values of a loaded family are read in C# only; what turns its profile turns the basis of a
     // placement, which the page is given. Whether the model is of the relations alone is used in C# only, for the proof of a plane
     // that stays (FamilyHeldPlaces).
-    [InlineData(typeof(NestedShape), "Formulas Link Matched Model RelationsOnly Stored TurnedBy TypeValues Types")]
+    [InlineData(typeof(NestedShape), "Formulas IsCutter Link Matched Model RelationsOnly Stored TurnedBy TypeValues Types Voids")]
     public void TheModelHasNoMemberThePageWasNotToldOf(Type type, string members)
     {
         var found = (type.IsEnum ? Enum.GetNames(type) : type
@@ -2161,6 +2161,82 @@ public class FamilyTypeProgramTests
         Assert.Equal(expected, codes);
         var two = ElementMeshes.ComputeShape(prepared, null, new Dictionary<long, double> { [count] = 2 }, MaterialOf, 0);
         if (!lastHeld) Assert.Equal([1, 1, 0], two.Elements!.Select(element => element.Meshes.Count));
+    }
+
+    // The types of a document of a family with a cut form, in the script and in C#: the refusals, the elements and the triangles.
+    private static string[] AssertSameCut(RvtDocument document)
+    {
+        var indexes = Enumerable.Range(0, document.FamilyTypes!.Types.Count).ToList();
+        var expected = indexes.Select(index => ElementMeshes.ComputeFamilyType(document, index, smooth: true)).ToList();
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, indexes, Scale);
+        Assert.NotNull(program.Data);
+        Compare(expected, Run(program.Data), "cut form", document.RawData.Family!.Prepared!);
+        using var data = System.Text.Json.JsonDocument.Parse(program.Data);
+        Assert.True(data.RootElement.GetProperty("model").TryGetProperty("cutForms", out _));
+        return expected.Select(type => type.Refusal?.Code ?? "").ToArray();
+    }
+
+    // The size of the void of the instance a type gives, and a type that gives it none: the void has no extent.
+    [SkippableFact]
+    public void ACutOfAVoidThatTheTypeSizesIsComputedAsInCSharp()
+    {
+        var codes = AssertSameCut(CutterWorld.Document(new CutterOptions(), CutterWorld.Type(3), CutterWorld.Type(2), CutterWorld.Type(1),
+            CutterWorld.Type(0), CutterWorld.Type(-1), CutterWorld.Type(1e5), CutterWorld.Type(1e7), CutterWorld.Type(1e10)));
+
+        // The voids of the last two reach further than any model does: the page is not asked to join them (it would not end).
+        Assert.Equal(["", "", "", "degenerate-geometry", "degenerate-geometry", "", "unsupported-construct", "unsupported-construct"], codes);
+    }
+
+    [SkippableFact]
+    public void VoidsThatLeaveNothingOfTheCutFormAreRefusedOnThePageToo()
+    {
+        var codes = AssertSameCut(CutterWorld.Document(new CutterOptions { Xs = [0], Y = 0, Z = 0, Size = 2 },
+            CutterWorld.Type(2), CutterWorld.Type(4)));
+
+        Assert.Equal(["", "degenerate-geometry"], codes);
+    }
+
+    // Three members are stored: a type gives fewer, as many, more (the ones beyond stand along the line of the first two), and
+    // counts that cannot be extended to are refused before any member is placed.
+    [SkippableFact]
+    public void ACutByAnArrayOfInstancesIsComputedAsInCSharp()
+    {
+        var types = new[] { 3, 2, 4, 5, 22, FamilyArrayPlace.MaxCutterMembers + 1, 1001, int.MaxValue, 0, 1, 2.5, -1 }.Select(count => CutterWorld.Type(0.4, count)).ToArray();
+
+        var codes = AssertSameCut(CutterWorld.Document(new CutterOptions { Xs = [-1.2, -0.7, -0.2], Size = 0.4 }, types));
+
+        Assert.Equal(["", "", "", "", "", .. Enumerable.Repeat("unsupported-construct", 7)], codes);
+    }
+
+    [SkippableFact]
+    public void ACutByAnArrayThatHoldsItsLastMemberIsComputedAsInCSharp()
+    {
+        var codes = AssertSameCut(CutterWorld.Document(new CutterOptions { Xs = [-1.2, -0.6, 0], Size = 0.4, LastHeld = true },
+            CutterWorld.Type(0.4, 3), CutterWorld.Type(0.4, 2), CutterWorld.Type(0.4, 4)));
+
+        Assert.Equal(["", "unsupported-construct", "unsupported-construct"], codes);
+    }
+
+    [SkippableFact]
+    public void MembersThatDoNotStandAlikeAreNotExtendedOnThePageEither()
+    {
+        var codes = AssertSameCut(CutterWorld.Document(new CutterOptions { Xs = [-1.2, -0.6, 0], Size = 0.4, MirroredMember = 2 },
+            CutterWorld.Type(0.4, 3), CutterWorld.Type(0.4, 2), CutterWorld.Type(0.4, 5)));
+
+        Assert.Equal(["", "", "unsupported-construct"], codes);
+    }
+
+    // A cutter that a parameter shows and hides is refused for the family, before a page is given anything.
+    [SkippableFact]
+    public void ACutterThatAParameterHidesGivesThePageNoProgram()
+    {
+        var document = CutterWorld.Document(new CutterOptions { Hideable = true }, CutterWorld.Type(3));
+
+        var program = ElementMeshes.BuildFamilyTypeProgram(document, [0], Scale);
+
+        Assert.Null(program.Data);
+        Assert.Equal(ElementMeshes.ComputeFamilyType(document, 0, smooth: true).Refusal, program.Refusal);
+        Assert.Equal("unsupported-construct", program.Refusal?.Code);
     }
 
     // The halves of this circle of 0.1 meet above and below the path, so it reaches furthest to the side in the middle of each

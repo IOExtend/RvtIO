@@ -153,10 +153,18 @@ placed by the origin and basis of the instance; a reference
 plane of an instance that a dimension measures and that misses its origin, and a flat face of the shape the file stores for its
 symbol or a reference line of it across the dimension that a dimension measures, stays as far from it as in the saved type, so
 a type that gives the instance other values is not computed),
+and of an extrusion or a blend that the file stores cut by instances of a loaded family that holds only voids and the form that
+stands for the face it is placed on (the form is built whole and cut by the voids of the instances a type shows, as a combination
+with voids is; the members of an array of such instances beyond the members the file stores stand along the line of its first
+two, which the output of Revit for this kind of file shows and the file does not say; the cut of the saved type must be the one
+the file stores, in the same planes with as many faces in each, with each instance cutting something, and an instance that a
+parameter hides, a void further than any model reaches, an array of more than 100 members, and voids that leave nothing of the
+form are refused),
 placed by reference planes (one drawn in the sketch of a form among them when it stands across the plane of that sketch, which
 is not the sketch of the profile of a sweep), dimensions (the one labelled with the built-in length of the instance of a beam or
 a line-based family among them, which takes the value each type stores), radius and diameter dimensions, alignments and joined sketch lines the
-reader recognizes, with no cuts but those of a combination, and no formula on a parameter that moves the shape, and only when what
+reader recognizes, with no cuts but those of a combination and of instances of loaded families, and no formula on a parameter that
+moves the shape, and only when what
 is computed for the saved type is what the file stores for it. A control icon (the arrow that flips a form) of the family
 is not a relation; a dimension to it that no parameter labels is ignored. The code of a refusal says what stands in the way:
 

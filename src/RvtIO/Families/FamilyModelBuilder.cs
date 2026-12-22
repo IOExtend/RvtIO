@@ -1934,10 +1934,33 @@ internal static class FamilyModelBuilder
                         || !_arrayGroups.TryAdd(array.Groups[index], (array, index, instance)))
                         throw Unsupported($"group {array.Groups[index]} of array {array.Id}");
                 bool Spaces(int id) => records.Dimensions.FirstOrDefault(dimension => dimension.Id == id) is { SpacesArray: true } spacing
-                    && spacing.References.Select(reference => reference.ElementId).SequenceEqual(array.Groups);
+                    && (spacing.References.Select(reference => reference.ElementId).SequenceEqual(array.Groups)
+                        || spacing.References.Select(reference => reference.ElementId).SequenceEqual(array.Groups.Reverse()));
                 if (!array.DimensionIds.All(Spaces)) throw Unrecognized($"dimensions of array {array.Id}");
             }
         }
+
+        /// <summary>Each instance that cuts a form out is a shown instance of the family that no type hides by a parameter, and an
+        /// array of cutters is made of cutters only, all of them cutting the same forms.</summary>
+        private void CheckCutters()
+        {
+            foreach (var (form, cutters) in records.CutForms)
+                foreach (int cutter in cutters)
+                    if (_instances.GetValueOrDefault(cutter) is not { Shown: true } || BoundOf(cutter, BuiltInParameter.IS_VISIBLE_PARAM) != null)
+                        throw Unsupported($"cutter {cutter} of element {form}");
+            foreach (var array in _arrayGroups.Values.Select(member => member.Array).Distinct())
+            {
+                var members = _arrayGroups.Values.Where(member => member.Array == array).Select(member => member.Instance.Id).ToList();
+                foreach (var cutters in records.CutForms.Values)
+                    if (members.Count(cutters.Contains) is > 0 and var some && some != members.Count)
+                        throw Unsupported($"array {array.Id} of cutters and other instances");
+            }
+        }
+
+        // The family parameter a property of an element is bound to, when one is.
+        private long? BoundOf(int element, BuiltInParameter property) => records.Associations
+            .Where(a => a.ElementId == element && a.ElementPropertyId == (long)property)
+            .Select(a => (long?)a.FamilyParameterId).FirstOrDefault();
 
         /// <summary>The stand of an instance is a turn or a reflection, and the plane it stands on, when it names one, is square
         /// to an axis.</summary>
@@ -3841,16 +3864,15 @@ internal static class FamilyModelBuilder
                 }
                 long? materialParameter = Bound(BuiltInParameter.MATERIAL_ID_PARAM);
                 return new FamilyExtrusion(extrusion.Id, loops, axis, lower, Variable(high),
-                    Materials(extrusion, extrusion.FaceMaterials, swapped), materialParameter,
-                    Bound(BuiltInParameter.IS_VISIBLE_PARAM), arcs)
+                    Materials(extrusion, records.CutForms.ContainsKey(extrusion.Id) ? CutFormMaterials(extrusion)
+                        // Never drawn: what a cut adds to the faces of the stand-in has no material to give.
+                        : records.StandIns.Contains(extrusion.Id) ? extrusion.FaceMaterials.Where(pair => extrusion.FaceHistory.ContainsKey(pair.Key))
+                        : extrusion.FaceMaterials, swapped), materialParameter, Bound(BuiltInParameter.IS_VISIBLE_PARAM), arcs)
                 {
                     Paint = materialParameter == null ? null : Paint(extrusion, swapped),
                     Blend = blend,
                 };
             }).ToList();
-            long? BoundOf(int element, BuiltInParameter property) => records.Associations
-                .Where(a => a.ElementId == element && a.ElementPropertyId == (long)property)
-                .Select(a => (long?)a.FamilyParameterId).FirstOrDefault();
             var revolutions = _revolutions.Values.Select(revolution =>
             {
                 var (axis, normal) = turns[revolution.Id];
@@ -3934,8 +3956,10 @@ internal static class FamilyModelBuilder
             }).ToList();
             var combinations = (records.Combinations ?? []).Select(combination =>
                 new FamilyCombination(combination.Id, [.. combination.Members]) { Voids = [.. combination.Voids ?? []] }).ToList();
+            CheckCutters();
             var members = _arrayGroups.Values.ToDictionary(member => member.Instance.Id, member => new FamilyArrayPlace(
-                member.Array.Id, member.Array.CountParameterId, member.Index, member.Array.Groups.Count, member.Array.LastHeld));
+                member.Array.Id, member.Array.CountParameterId, member.Index, member.Array.Groups.Count, member.Array.LastHeld)
+                { Cutter = records.CutForms.Values.Any(cutters => cutters.Contains(member.Instance.Id)) });
             var placements = _instances.Values.Where(instance => instance.Shown).Select(instance => new FamilyPlacement(
                 instance.Id, instance.SymbolId, instance.MasterSymbolId, [.. origins[instance.Id].Select(Variable)], instance.Basis,
                 BoundOf(instance.Id, BuiltInParameter.IS_VISIBLE_PARAM)) { Array = members.GetValueOrDefault(instance.Id) }).ToList();
@@ -3953,7 +3977,7 @@ internal static class FamilyModelBuilder
                     [.. guide.Terms.Select(term => new FamilyTerm(Variable(term.Node), term.Coefficient))], null, 1, guide.Constant, guide.Source))],
                 Revolutions = [.. revolutions.Where(form => IsDrawn(form.ElementId))],
                 Sweeps = [.. sweeps.Where(form => IsDrawn(form.ElementId))],
-                Combinations = combinations, VoidCutParameters = _voidCuts,
+                Combinations = combinations, VoidCutParameters = _voidCuts, CutForms = records.CutForms,
                 Placements = placements, FaceMaterialParameters = [.. _faceMaterials.Order()],
                 UnseenExtrusions = [.. extrusions.Where(form => !IsDrawn(form.ElementId))],
                 UnseenRevolutions = [.. revolutions.Where(form => !IsDrawn(form.ElementId))],
@@ -4016,6 +4040,17 @@ internal static class FamilyModelBuilder
             if (Materials(extrusion, bare, swapped).Keys.Any(paint.ContainsKey))
                 throw Unsupported($"paint of element {extrusion.Id}");
             return paint.Count > 0 ? paint : null;
+        }
+
+        /// <summary>The materials of the faces a cut form has of its own. The walls a cut adds have tags of no face of the form; they
+        /// are drawn as the form is, so each must have the material of the faces the form keeps.</summary>
+        private static IEnumerable<KeyValuePair<int, int>> CutFormMaterials(FamilyExtrusionRecord extrusion)
+        {
+            var kept = extrusion.FaceMaterials.Where(pair => extrusion.FaceHistory.ContainsKey(pair.Key)).ToList();
+            if (extrusion.FaceMaterials.Where(pair => !extrusion.FaceHistory.ContainsKey(pair.Key))
+                .Any(pair => kept.Count == 0 || kept.Any(own => own.Value != pair.Value)))
+                throw Unsupported($"materials of the cut faces of element {extrusion.Id}");
+            return kept;
         }
 
         /// <summary>Materials given by face tag, by the faces of the model, whose start cap is the lower one.</summary>

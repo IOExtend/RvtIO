@@ -8,6 +8,15 @@ API between minor releases.
 
 ### Added
 
+- The types of a family are now computed when an extrusion or a blend is stored cut by instances of a loaded family that holds
+  only voids and the form standing for the face it is placed on, as a grille is cut by its slots: the form is built whole and cut
+  by the voids of the instances a type shows. The cut of the saved type must be the one the file stores (the same flat planes, with
+  as many faces in each, and each instance must cut something), so a void too many or too few refuses every type. An instance that
+  a parameter shows and hides, a void further than any model reaches, an array of more than 100 members and voids that leave nothing
+  of the form are refused. Two rules come from the output of Revit for this kind of file and not from the file: a member of an array
+  beyond the count a type gives it cuts nothing, and the members of an array beyond those the file stores stand along the line of
+  its first two. Any other array is still refused for a count beyond the stored members. The page computes these types as the
+  library does. Before, every type of such a family kept the shape stored for it or was refused for the cut.
 - The types of a family are now computed when a locked angle holds a line of a sketch that no form uses, such as a guide
   triangle under a grille. Such a line may place no form: the sketch is looked at once, on the shape the other relations give, and
   a type that does not meet it is refused, as is one in which it would move an arc or a group that stays. Only a family that was
