@@ -32,3 +32,30 @@ jobs:
           name: packages-${{ matrix.os }}
           path: artifacts/*.nupkg
           if-no-files-found: error
+
+  # Instrumented tests run several times slower, so coverage stays off the build matrix.
+  # Windows, so that the code that only runs there (PDF text measurement) is measured.
+  coverage:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          dotnet-version: |
+            8.0.x
+      - run: dotnet restore RvtIO.slnx
+      - run: dotnet build RvtIO.slnx -c Release --no-restore
+      - name: Test with coverage
+        run: dotnet test RvtIO.slnx -c Release --no-build --collect "XPlat Code Coverage" --results-directory coverage
+      - name: Generate coverage report
+        run: |
+          dotnet tool install --global dotnet-reportgenerator-globaltool --version 5.6.3
+          reportgenerator -reports:"coverage/**/coverage.cobertura.xml" -targetdir:coverage-report -reporttypes:"Html;MarkdownSummaryGithub;Cobertura"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-windows-latest
+          path: |
+            coverage-report/**
+            coverage/**/coverage.cobertura.xml
+          if-no-files-found: error
