@@ -1536,6 +1536,7 @@ public static class ElementMeshes
         }
 
         double tolerance = 1e-6 * outerArea + 1e-12;
+        bool hasUnassignedHoles = false;
         List<(int A, int B, int C)> triangles;
         if (rings.Length == 1)
         {
@@ -1550,10 +1551,10 @@ public static class ElementMeshes
         {
             var outerFlags = new bool[rings.Length];
             outerFlags[0] = true;
-            triangles = GeTess.TriangulateProfile(points, loops, outerFlags);
-            // The profile's inside vote can drop a hole along the outline when the face normal flips.
-            // Retry with the face's explicit hole rings, but keep the old triangles if the retry does not cover the face.
-            if (Area(triangles) > expectedArea + tolerance)
+            triangles = GeTess.TriangulateProfile(points, loops, outerFlags, out hasUnassignedHoles);
+            // The inside vote can drop a boundary hole too small for the area check to catch.
+            // Retry with the explicit holes; keep partial triangles for diagnostics if the retry fails.
+            if (hasUnassignedHoles || Area(triangles) > expectedArea + tolerance)
             {
                 var pieces = GeTess.ConvexPieces(points, loops, out bool ok);
                 if (ok)
@@ -1562,7 +1563,11 @@ public static class ElementMeshes
                     foreach (var piece in pieces)
                         for (int j = 1; j < piece.Length - 1; j++)
                             retry.Add((piece[0], piece[j], piece[j + 1]));
-                    if (Math.Abs(Area(retry) - expectedArea) <= tolerance) triangles = retry;
+                    if (Math.Abs(Area(retry) - expectedArea) <= tolerance)
+                    {
+                        triangles = retry;
+                        hasUnassignedHoles = false;
+                    }
                 }
             }
 
@@ -1584,7 +1589,8 @@ public static class ElementMeshes
         }
         // Without holes, more area than the outline is a fold of a polygon that is not quite planar (the dense polygons of a curved
         // surface), which still covers the face.
-        return coveredArea >= expectedArea - tolerance && (rings.Length == 1 || coveredArea <= expectedArea + tolerance);
+        return !hasUnassignedHoles && coveredArea >= expectedArea - tolerance
+            && (rings.Length == 1 || coveredArea <= expectedArea + tolerance);
     }
 
     /// <summary>The vertices and triangles of one material.</summary>

@@ -2081,16 +2081,19 @@ public class GRepParserV2Tests
     }
 
     [Theory]
-    [InlineData(false, 10)]
-    [InlineData(true, 10)]
-    [InlineData(false, 9)]
-    [InlineData(true, 9)]
-    public void ReversingTwoCoedgesKeepsTheHoleOpenInTheMesh(bool reversed, double holeTop)
+    [InlineData(false, 10, 2)]
+    [InlineData(true, 10, 2)]
+    [InlineData(false, 9, 2)]
+    [InlineData(true, 9, 2)]
+    [InlineData(false, 10, 0.008)]
+    [InlineData(true, 10, 0.008)]
+    [InlineData(true, 9, 0.008)]
+    public void ReversingTwoCoedgesKeepsTheHoleOpenInTheMesh(bool reversed, double holeTop, double holeSize)
     {
-        double bottom = holeTop - 2;
+        double bottom = holeTop - holeSize, right = 4 + holeSize;
         var parsed = ParsePlanarCoedgeLoops(
             [(reversed, [(0, 0), (10, 0), (10, 10)]), (reversed, [(10, 10), (0, 10), (0, 0)])],
-            [(!reversed, [(4, bottom), (6, bottom), (6, holeTop)]), (!reversed, [(6, holeTop), (4, holeTop), (4, bottom)])]);
+            [(!reversed, [(4, bottom), (right, bottom), (right, holeTop)]), (!reversed, [(right, holeTop), (4, holeTop), (4, bottom)])]);
         var face = Assert.Single(ElementBuilder.BuildGeometryData(parsed)!.Faces);
         Assert.Single(face.InnerVertices!);
         int sign = reversed ? -1 : 1;
@@ -2108,7 +2111,7 @@ public class GRepParserV2Tests
             Assert.True(sign * cross > 0);
             area += Math.Abs(cross) / 2;
         }
-        Assert.Equal(96, area, 9);
+        Assert.Equal(100 - holeSize * holeSize, area, 9);
         Assert.Equal(0, failed);
     }
 

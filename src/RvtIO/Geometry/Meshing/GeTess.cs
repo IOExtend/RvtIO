@@ -749,7 +749,11 @@ internal static class GeTess
     }
 
     internal static List<(int A, int B, int C)> TriangulateProfile(IReadOnlyList<(double X, double Y)> pts,
-        IReadOnlyList<int[]> loops, bool[]? outerFlags = null)
+        IReadOnlyList<int[]> loops, bool[]? outerFlags = null) =>
+        TriangulateProfile(pts, loops, outerFlags, out _);
+
+    internal static List<(int A, int B, int C)> TriangulateProfile(IReadOnlyList<(double X, double Y)> pts,
+        IReadOnlyList<int[]> loops, bool[]? outerFlags, out bool hasUnassignedHoles)
     {
         // loops, not queries: a query over numbers or structs runs through the interpreter of a browser runtime
         int total = 0;
@@ -775,14 +779,17 @@ internal static class GeTess
             polys.Add(poly);
         }
         var tris = new List<(int A, int B, int C)>();
+        int assigned = 0;
         foreach (var (outer, holes) in ClassifyProfile(polys, outerFlags))
         {
+            assigned += 1 + holes.Count;
             var region = new List<int[]>(holes.Count + 1) { local[outer] };
             foreach (int h in holes) region.Add(local[h]);
             foreach (var piece in ConvexPieces(coords, region))
                 for (int j = 1; j < piece.Length - 1; j++)
                     tris.Add((flat[piece[0]], flat[piece[j]], flat[piece[j + 1]]));
         }
+        hasUnassignedHoles = assigned < loops.Count;
         return tris;
     }
 }
