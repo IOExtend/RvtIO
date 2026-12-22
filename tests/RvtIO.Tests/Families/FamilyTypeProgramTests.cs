@@ -367,6 +367,34 @@ public class FamilyTypeProgramTests
         Assert.Equal(["", "", "inconsistent"], codes);
     }
 
+    // An arc of no whole quarters in the profile of a sweep is cut in the page as in C#, and a type that moves what only stands
+    // where the file left it is refused there too.
+    [SkippableFact]
+    public void ArcsOfAnyTurnAndLooseTopsOfASweepAreComputedAsInCSharp()
+    {
+        double inside = 0.1 + 0.1 * Math.Cos(1.4);
+        var arc = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Rounded(1.4))),
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2)],
+            [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.2)]);
+        var half = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.HalfHeld(1.4))),
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.2), (SyntheticSweep.Offset, inside)],
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.25), (SyntheticSweep.Offset, inside + 0.05)],
+            [(SyntheticSweep.Width, 2), (SyntheticSweep.Height, 3), (SyntheticSweep.Depth, 0.25), (SyntheticSweep.Offset, inside)]);
+        var top = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.LooseTop())),
+            [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.2), (SyntheticSweep.Offset, 1)],
+            [(SyntheticSweep.Width, 3), (SyntheticSweep.Height, 4), (SyntheticSweep.Depth, 0.2), (SyntheticSweep.Offset, 2)]);
+
+        double reach = 0.15 + Math.Sqrt(0.05 * 0.05 + 0.125 * 0.125);
+        var bulge = AssertSame(Prepared(SyntheticSweep.Built(SyntheticSweep.Bulged())),
+            [(SyntheticSweep.Width, 2 * reach + 0.01), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2)],
+            [(SyntheticSweep.Width, 2 * reach - 0.01), (SyntheticSweep.Height, 2), (SyntheticSweep.Depth, 0.2)]);
+
+        Assert.Equal(["", ""], arc);
+        Assert.Equal(["", "", "inconsistent"], half);
+        Assert.Equal(["", "degenerate-geometry"], bulge);
+        Assert.Equal(["", "unverified-anchor"], top);
+    }
+
     [SkippableFact]
     public void SlantedSidesOfASweepAreComputedAsInCSharp()
     {

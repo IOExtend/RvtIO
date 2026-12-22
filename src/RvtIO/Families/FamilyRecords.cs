@@ -12,7 +12,7 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
     IReadOnlyList<double> SegmentValues, IReadOnlySet<int> DrivenSegments)
 {
     /// <summary>An unlocked, unlabelled dimension that is no equality only shows a distance and holds nothing.</summary>
-    public bool OnlyShows => !IsAlignment && FamilyRules.IsKnownDimensionFlags(false, Flags)
+    public bool OnlyShows => !IsAlignment && (FamilyRules.IsKnownDimensionFlags(false, Flags) || Flags == 13)
         && (Flags & FamilyRules.EqualityDimensionFlag) == 0 && ParameterIds.All(parameter => parameter == -1)
         && SegmentFlags.All(flags => flags == FamilyRules.UnlockedSegmentFlag);
 
@@ -41,7 +41,11 @@ internal sealed record FamilyDimensionRecord(int Id, bool IsAlignment, double[] 
 
     /// <summary>Whether the flags are those of a dimension whose relations were checked against Revit.</summary>
     public bool HasKnownFlags => SpacesArray || IsLengthWithEqualityBit || IsInstanceLength || IsLockedLengthWithTheBit0x40
-        || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+        || IsShownLengthWithTheBit0x1 || FamilyRules.IsKnownDimensionFlags(IsAlignment, Flags);
+
+    // Flags 13 (12 and the bit 0x1): Revit 2022 shows such a length unlocked and unlabelled, with one value in every type, as it does
+    // one of flags 12. What the bit means for a locked or a labelled one was not seen, so those stay unknown.
+    private bool IsShownLengthWithTheBit0x1 => Flags == 13 && OnlyShows;
 
     /// <summary>A dimension whose segments keep equal lengths.</summary>
     public bool IsEquality => SpacesArray || !IsAlignment && !IsLengthWithEqualityBit && (Flags & FamilyRules.EqualityDimensionFlag) != 0;

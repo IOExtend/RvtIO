@@ -54,6 +54,12 @@ API between minor releases.
   line meets its circle: the line may turn with the label, whether the end is on the side or a fixed offset from a point of it.
   The saved type is reproduced only when the label it saves gives the slope the file draws.
 
+- The types of a family are now computed when the profile of a sweep along a straight path has an arc of no whole quarters, and
+  when an unlocked, unlabelled length has the flags 13. Such an arc that the sketch holds at one end only goes with its two
+  ends as it is drawn, and a type that would change its radius is refused. A corner of the profile of any sweep that nothing
+  holds across the plane of the path stands where the file draws it, and a type that moves that plane or the rest of the profile
+  across it is refused. Before, such a family kept the shape of the saved type for every type.
+
 ### Fixed
 
 - A void of a family whose types decide with a yes/no parameter ("Cuts Geometry") whether it cuts is part of the cut only in the

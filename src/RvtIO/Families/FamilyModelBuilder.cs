@@ -133,6 +133,8 @@ internal static class FamilyModelBuilder
 
         // The arcs of any turn neither end of which the sketch holds at its angle (see KeepShapes).
         private readonly List<(FamilySketchLine Line, int Axis)> _looseArcs = [];
+        // Those of a sweep profile that the sketch holds at one end.
+        private readonly List<(FamilySketchLine Line, int Axis)> _halfHeldArcs = [];
 
         // The groups that stay where they are stored, by their nodes, and the oldest element of each, which holds it. A group whose
         // oldest is of a kind Revit was seen to hold it (Verified) stays where it is stored all the same but refuses no type.
@@ -435,6 +437,42 @@ internal static class FamilyModelBuilder
                 .Concat(origins.Values.SelectMany(origin => origin)));
             // After what holds each group is found: a kept arc is no place that the rest of its family can hang from.
             foreach (int node in _keptArcs) _nodes[Root(node)].Anchored = true;
+            // A coordinate of a corner of a drawn sweep profile across the plane of its path that no equation has, that nothing
+            // holds already and that is no end of an arc, which its circle ties, stands where the file left it. Whether Revit carries
+            // it with the plane of the path or with the rest of the profile is not known, so a type that moves either across that
+            // plane is refused.
+            var arcEnds = _arcEnds.SelectMany(end => new[] { Root(end.U), Root(end.V) }).ToHashSet();
+            foreach (var (id, placedSweep) in swept.Where(pair => IsDrawn(pair.Key)))
+            {
+                int normal = _shapes[id].Normal, pathNode = Root(Slot(_lines[_sweeps[id].Path[0].LineId], 0, normal));
+                var across = placedSweep.Loops.SelectMany(loop => loop.Select(corner => corner[normal])).Where(node => node >= 0)
+                    .Select(Root).Append(pathNode).Distinct().ToList();
+                var loose = across.Where(node => node != pathNode && !_nodes[node].Anchored && !related.Contains(node)
+                    && !spaced.Contains(node) && !arcEnds.Contains(node)).ToList();
+                if (loose.Count == 0) continue;
+                foreach (int node in loose) _nodes[node].Anchored = true;
+                _stays.Add((across, id, false));
+            }
+            // The two ends of an arc of a sweep profile and its angle at one of them give a circle of another radius when they move
+            // apart. Revit was not seen to do that to such an arc: unless something else gives the radius, a type that changes it is
+            // refused.
+            // Only a relation between radii gives one: a radius or a diameter does, and an alignment passes it on, but the arc it
+            // names may itself have its radius from this one.
+            if (_halfHeldArcs.Count > 0)
+            {
+                var ungiven = _keys.Where(key => key.Key is ("radius", int)).Select(key => Root(key.Value)).ToHashSet();
+                var giving = _equations.Where(equation => !equation.IsWeak)
+                    .Select(equation => equation.Terms.Select(term => Root(term.Node)).Distinct().ToList())
+                    .Where(nodes => nodes.All(ungiven.Contains)).ToList();
+                for (bool given = true; given;)
+                {
+                    given = false;
+                    foreach (var radii in giving)
+                        if (radii.Where(ungiven.Contains).ToList() is [int only]) given |= ungiven.Remove(only);
+                }
+                foreach (var circle in _halfHeldArcs.GroupBy(arc => Root(Radius(arc.Line))).Where(circle => ungiven.Contains(circle.Key)))
+                    _stays.Add(([circle.Key], circle.First().Line.Id, false));
+            }
             KeepUnplacedCentres();
             // So is a member of an array that makes up the two it is spread from (see spreading): it stands where the file left
             // it. Whether Revit keeps that place or the spacing when the other moves is not known, so a type that moves the
@@ -450,7 +488,14 @@ internal static class FamilyModelBuilder
             // without that, they place as before. It does not depend on the values.
             if (_looseArcs.Count > 0 && Undetermined(KeepLooseEllipses(model)))
             {
-                KeepShapes();
+                KeepShapes(_looseArcs);
+                model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
+            }
+            // So does an arc of a sweep profile that the sketch holds at one end only, where nothing else gives it a shape: Revit
+            // 2022 moved such an arc with both its ends in the types it was seen in.
+            if (_halfHeldArcs.Count > 0 && Undetermined(KeepLooseEllipses(model)))
+            {
+                KeepShapes(_halfHeldArcs);
                 model = Assemble(axes, caps, vertices, turns, placed, swept, origins);
             }
             return KeepLooseEllipses(CheckUnheldEnds(model));
@@ -761,7 +806,7 @@ internal static class FamilyModelBuilder
                     if (!_lines.TryGetValue(curve.LineId, out var line) || line.SketchId != sweep.ProfileSketchId)
                         throw Unrecognized($"profile curve {curve.LineId} of {sweep.Id}");
                 if (bent && loop.Any(curve => _lines[curve.LineId].Arc == null)) throw Unsupported($"profile of {sweep.Id} along an arc");
-                foreach (var curve in loop) CheckSwept(sweep, _lines[curve.LineId], across);
+                foreach (var curve in loop) CheckSwept(sweep, _lines[curve.LineId], across, bent);
                 // Two curves no join makes one corner of: one such place at most, where they end together.
                 int gaps = 0;
                 for (int i = 0; i < loop.Count; i++)
@@ -1059,7 +1104,7 @@ internal static class FamilyModelBuilder
             .Select(pair => pair.First.CompareTo(pair.Second) < 0 ? pair : (pair.Second, pair.First)).Distinct().Count();
 
         // A curve of the profile of a sweep: a straight line in its plane, or a quarter arc that the sketch cannot turn.
-        private void CheckSwept(FamilySweepRecord sweep, FamilySketchLine line, int across)
+        private void CheckSwept(FamilySweepRecord sweep, FamilySketchLine line, int across, bool bent)
         {
             if (!(Math.Abs(line.Start[across] - sweep.ProfileOrigin[across]) <= Tolerance
                     && Math.Abs(line.End[across] - sweep.ProfileOrigin[across]) <= Tolerance))
@@ -1067,6 +1112,14 @@ internal static class FamilyModelBuilder
             if (line.Arc == null)
             {
                 if (Direction(line) is int along ? along == across : !Slants(line, across)) throw Unsupported($"curve {line.Id}");
+                return;
+            }
+            // An arc of no whole quarters runs between the corners of the profile along a straight path, as in an extrusion; round
+            // an arc of the path its faces are not cut that way, so there it is refused as before.
+            if (!bent && QuarterShape(line, across) == null && !records.LinesAreShape && TurnsAnyWay(line, across))
+            {
+                _anyTurn.Add(line.Id);
+                if (SpanOf(line, across) is { } span && _spanArcs.TryAdd(line.Id, span)) _spanAngles.Add(span.Angle);
                 return;
             }
             Shape(line, across);
@@ -2295,9 +2348,9 @@ internal static class FamilyModelBuilder
         // An arc no held angle holds keeps its radius, and its centre keeps its place from both ends: Revit 2022 moved such
         // an arc with its ends in every type it was seen in. These yield to what does hold the circle; where the ends move
         // apart they contradict each other and the type is refused.
-        private void KeepShapes()
+        private void KeepShapes(List<(FamilySketchLine Line, int Axis)> arcs)
         {
-            foreach (var (line, axis) in _looseArcs)
+            foreach (var (line, axis) in arcs)
             {
                 int radius = Radius(line);
                 _equations.Add(new([(radius, 1)], null, 1, _nodes[Root(radius)].Stored, line.Id, true));
@@ -2351,6 +2404,7 @@ internal static class FamilyModelBuilder
                 .Concat(_sweeps.Values.Select(s => (Axis: _shapes[s.Id].Along, Curves: Curves(s), Turned: false)))
                 // The arcs of a path are in the plane of the path.
                 .Concat(_sweeps.Values.Select(s => (Axis: _shapes[s.Id].Normal, Curves: PathCurves(s), Turned: false)));
+            var sweepArcs = _sweeps.Values.SelectMany(sweep => Curves(sweep)).Select(line => line.Id).ToHashSet();
             foreach (int id in _heldArcs)
             {
                 var line = _lines[id];
@@ -2379,6 +2433,7 @@ internal static class FamilyModelBuilder
                         // The angle between its ends turns an arc about its centre: it keeps no shape of its own.
                         var spanned = _spanArcs.GetValueOrDefault(line.Id);
                         if (!held[0] && !held[1] && spanned == null) _looseArcs.Add((line, axis));
+                        else if (held[0] != held[1] && sweepArcs.Contains(line.Id)) _halfHeldArcs.Add((line, axis));
                         int span = spanned == null ? -1 : SpanNode(spanned.Angle, line.Id);
                         foreach (var (end, angle) in new[] { (0, start), (1, finish) })
                         {
@@ -3775,7 +3830,7 @@ internal static class FamilyModelBuilder
                             && !(_lines.TryGetValue(face.Value.PathLine, out var along) && along.Arc != null))
                         .Select(face => sweep.FaceFacets?.GetValueOrDefault(face.Key) ?? 0).Where(count => count > 0).Distinct().ToList();
                     if (stored.Count > 1) throw Unsupported($"facets of curve {curve.LineId} of sweep {sweep.Id}");
-                    return Segment(line, shape.Along, curve.Reversed, stored.FirstOrDefault(3 * Shape(line, shape.Along).Quarters));
+                    return Segment(line, shape.Along, curve.Reversed, stored.FirstOrDefault(3 * Quarters(line, shape.Along)));
                 }
                 IReadOnlyList<IReadOnlyList<FamilyArcSegment?>>? arcs = !Curves(sweep).Any(line => line.Arc != null)
                     ? null : [.. sweep.Loops.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(Arc)])];

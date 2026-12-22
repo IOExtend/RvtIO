@@ -180,7 +180,7 @@ internal static class FamilySweepBuilder
             Arcs = [.. sweep.Arcs.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(arc =>
                 arc is { } own ? own with { Facets = own.Quarters } : arc)])],
         };
-        var points = Profile(quartered, positions, 0).SelectMany(outline => outline.Points).ToList();
+        var points = Profile(quartered, positions, 0).SelectMany(outline => outline.Points).Concat(Extremes(sweep, positions)).ToList();
         // An arc of the path has a radius, and no point of the profile is further from its centre than that. One that turns through
         // an angle of a type turns some, and no more than half a turn: past that the torus meets itself.
         foreach (var ring in Rings(sweep, positions))
@@ -373,6 +373,44 @@ internal static class FamilySweepBuilder
             && Samples.All(sample => face.Surface!.TryLocate(sample, out var nearest, out _, out _, out _) && Close(nearest, sample));
     }
 
+    /// <summary>The angle an arc of no whole quarters starts at and how far it turns: it runs from the corner of its loop before it
+    /// to the one after it (see <see cref="FamilyContourChecks.Between"/>).</summary>
+    private static (double Start, double Turn) TurnOf(FamilySweep sweep, IReadOnlyList<double> positions, int loop, int i,
+        FamilyArcSegment arc)
+    {
+        int along = sweep.Steps[sweep.On].Axis, u = (along + 1) % 3, v = (along + 2) % 3;
+        double At(FamilyVertex corner) => Math.Atan2(positions[Component(corner, v)] - positions[arc.CenterV],
+            positions[Component(corner, u)] - positions[arc.CenterU]);
+        double start = At(sweep.Loops[loop][i]);
+        double turn = arc.Way * (At(sweep.Loops[loop][(i + 1) % sweep.Loops[loop].Count]) - start);
+        return (start, turn - 2 * Math.PI * Math.Floor(turn / (2 * Math.PI)));
+    }
+
+    /// <summary>The points where the arcs of no whole quarters of the profile go furthest along an axis, between their ends, in A
+    /// and B as <see cref="Profile"/> gives them.</summary>
+    private static IEnumerable<(double U, double V)> Extremes(FamilySweep sweep, IReadOnlyList<double> positions)
+    {
+        if (sweep.Arcs == null) yield break;
+        int along = sweep.Steps[sweep.On].Axis, across = 3 - sweep.Normal - along;
+        var (_, way) = Side(sweep.Normal, sweep.Steps[sweep.On]);
+        double origin = positions[Component(sweep.Path[sweep.On], across)];
+        for (int loop = 0; loop < sweep.Loops.Count; loop++)
+            for (int i = 0; i < sweep.Loops[loop].Count; i++)
+            {
+                if (sweep.Arcs[loop][i] is not { Quarters: 0 } arc) continue;
+                var (start, turn) = TurnOf(sweep, positions, loop, i, arc);
+                double radius = positions[arc.Radius];
+                foreach (var (quarter, u, v) in new[] { (0, 1, 0), (1, 0, 1), (2, -1, 0), (3, 0, -1) })
+                {
+                    double from = arc.Way * (Math.PI / 2 * quarter - start);
+                    if (!(from - 2 * Math.PI * Math.Floor(from / (2 * Math.PI)) <= turn)) continue;
+                    var point = (U: positions[arc.CenterU] + u * radius, V: positions[arc.CenterV] + v * radius);
+                    var (m, b) = (along + 1) % 3 == across ? point : (point.V, point.U);
+                    yield return (way * (m - origin), b);
+                }
+            }
+    }
+
     private static IEnumerable<Piece> Pieces(FamilySweep sweep, IReadOnlyList<double> positions)
     {
         if (sweep.Arcs == null) yield break;
@@ -385,7 +423,8 @@ internal static class FamilySweepBuilder
             {
                 if (sweep.Arcs[loop][i] is not { } arc) continue;
                 double centreU = positions[arc.CenterU], centreV = positions[arc.CenterV], radius = positions[arc.Radius];
-                double start = Math.PI / 2 * arc.StartQuarter, turn = Math.PI / 2 * arc.Quarters;
+                var (start, turn) = arc.Quarters == 0 ? TurnOf(sweep, positions, loop, i, arc)
+                    : (Math.PI / 2 * arc.StartQuarter, Math.PI / 2 * arc.Quarters);
                 (double A, double B) Point(double part)
                 {
                     double angle = start + arc.Way * turn * part;
