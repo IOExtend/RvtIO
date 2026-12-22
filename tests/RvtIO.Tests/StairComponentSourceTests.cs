@@ -173,6 +173,33 @@ public class StairComponentSourceTests
         Assert.Equal(2, reversed.StairRunInputRoots[42].BlockCount); Assert.Null(reversed.StairRunInputRoots[42].Input);
     }
 
+    [Fact]
+    public void StairRunInputComesFromTheFramedProjectRootRatherThanTheScan()
+    {
+        byte[] project = StairRunInputTests.Build(3725).Bytes;
+        byte[] family = StairRunInputTests.Build(3721).Bytes;
+        byte[] header = new byte[22];
+        BitConverter.GetBytes(42u).CopyTo(header, 0);
+        BitConverter.GetBytes(10u).CopyTo(header, 4);
+        BitConverter.GetBytes((ushort)0x053c).CopyTo(header, 8);
+        BitConverter.GetBytes(10u).CopyTo(header, 18);
+        var state = new ParsingState
+        {
+            AllKnownIds = [42],
+            ElemRecOwningElementIds = new() { [42] = 43 },
+            Chunks = [[.. header, .. family, .. header, .. project]],
+            FramedPartitions = [new PartitionFraming.Framed([project], [new(102, 42, 0, project.Length)], 4), null],
+        };
+        var run = new Element { Id = 42 };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        StairComponentSource.Apply([run], state);
+
+        Assert.Equal("StairsRun", run.RootClassName);
+        Assert.NotNull(run.SerializedStairRunInput);
+        Assert.Equal(TfBlockDeserializer.StairRunStyle.Straight, run.SerializedStairRunInput.Style);
+    }
+
     private static TfBlockDeserializer.StairComponentIds Membership(int owner, int[]? core = null)
         => new(owner, core ?? [200], [], [400], -1);
     private static (List<Element>, ParsingState) Fixture()

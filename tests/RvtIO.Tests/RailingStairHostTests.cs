@@ -100,6 +100,72 @@ public class RailingStairHostTests
         StairComponentSource.Record(state, bytes, 0, Size(bytes), 485, 123);
         Assert.Equal((2, (int?)null), state.RailingStairHostRoots[123]);
     }
+
+    [Theory]
+    [InlineData(false, 456)]
+    [InlineData(true, 456)]
+    [InlineData(true, 0)]
+    public void RailingHostComesFromItsProjectRecordEvenWhenAnotherPartitionCannotBeFramed(bool damaged, int host)
+    {
+        // The project root exceeds the byte walk's size limit, but the family root does not.
+        byte[] project = [.. Frame(host)[12..^4], .. new byte[1_100_000]];
+        var header = CoverageCensusTests.R(123, [0x3c, 0x05, 0, 0, 0, 0, 0, 0, 0, 0]);
+        var geometry = CoverageCensusTests.R(123, [1, 0, 0]);
+        byte[] partition = CoverageCensusTests.Partition(
+            (false, [[header], [CoverageCensusTests.R(123, project)], [geometry]]),
+            (true, [[header], [CoverageCensusTests.R(123, Frame(700)[12..^4])], [geometry]]));
+        byte[] other = CoverageCensusTests.Partition(CoverageCensusTests.Block(false,
+            CoverageCensusTests.R(200, [1, 0, 0])));
+        if (damaged) other[^1] = 0;
+        var framing = (PartitionFraming.TagsOf(new FormatsSchema(CoverageCensusTests.Schema))!.Value, 4);
+        var decompressor = new ChunkDecompressor();
+        var chunks = RvtFileReader.CutPartition(partition, framing, decompressor, out _, out var failure, out var frame);
+        Assert.Null(failure);
+        var otherChunks = RvtFileReader.CutPartition(other, framing, decompressor, out _, out _, out var otherFrame);
+        Assert.Equal(damaged, otherFrame == null);
+        var state = new ParsingState
+        {
+            AllKnownIds = [123],
+            ElemRecOwningElementIds = new() { [123] = -1 },
+            Chunks = [.. chunks, .. otherChunks],
+            FramedPartitions = [frame, otherFrame],
+        };
+        var railing = new Element { Id = 123 };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        StairComponentSource.Apply([railing], state);
+
+        Assert.Equal("BaseRailing", railing.RootClassName);
+        Assert.Equal(host == 0 ? null : (int?)host, railing.SerializedRailingStairHostId);
+    }
+
+    [Fact]
+    public void AnOwnClassSeedDoesNotLetUnframedBytesSupplyARailingHost()
+    {
+        byte[] header = new byte[22];
+        BitConverter.GetBytes(123u).CopyTo(header, 0);
+        BitConverter.GetBytes(10u).CopyTo(header, 4);
+        BitConverter.GetBytes((ushort)0x053c).CopyTo(header, 8);
+        BitConverter.GetBytes(10u).CopyTo(header, 18);
+        var state = new ParsingState
+        {
+            WideSchema = new FileSchema(new SchemaDocument()),
+            R22View = true,
+            AllKnownIds = [123],
+            ElemRecOwningElementIds = new() { [123] = -1 },
+            Chunks = [[.. header, .. Frame(700)]],
+            FramedPartitions = [null],
+        };
+        state.OwnedElementClassRoots[123] = new(1, 485);
+        var railing = new Element { Id = 123 };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        StairComponentSource.Apply([railing], state);
+
+        Assert.Equal("BaseRailing", railing.RootClassName);
+        Assert.Null(railing.SerializedRailingStairHostId);
+    }
+
     private static uint Size(byte[] bytes) => BitConverter.ToUInt32(bytes, 8);
     private static byte[] Frame(int host, int? component = null)
     {
