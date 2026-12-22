@@ -56,11 +56,11 @@ API between minor releases.
 
 ### Fixed
 
+- Element classes come from the element's own framed project record even if another partition cannot be framed. Blocks found
+  only by the byte scan no longer confer an own class or make a known class ambiguous.
 - A void of a family whose types decide with a yes/no parameter ("Cuts Geometry") whether it cuts is part of the cut only in the
   types that let it cut: the others show the solid whole, and the types that were refused as unrecognized are computed. The saved
   type that lets no void cut is no longer taken for the one with the cut.
-- Element classes come from the element's own framed project record even if another partition cannot be framed. Blocks found
-  only by the byte scan no longer confer an own class or make a known class ambiguous.
 
 ## [0.10.0] - 2026-12-19
 
