@@ -17,7 +17,9 @@ internal class StepWriter
     // The attribute text of the entities, UTF-8 in blocks: one string per entity costs a header and two bytes a
     // character, and the whole file is held here until it is written (several hundred MB for a large model in a
     // 32-bit browser heap). Text longer than a block keeps its string.
-    private const int BlockSize = 256 * 1024;
+    // One block fills most of a large-object section of the browser's collector (1 MiB, less its headers); a smaller block
+    // that does not divide it leaves the rest of the section unused.
+    private const int BlockSize = 1_000_000;
     private readonly List<byte[]> _blocks = new();
     private int _textLength;
     // Text of entities that were already written before a checkpoint can be replaced after it; a rollback does not
@@ -154,17 +156,22 @@ internal class StepWriter
     }
 
     /// <summary>Replaces the attribute list of an already written entity.</summary>
-    internal void ReplaceArgs(int index, string args)
-    {
-        var entity = _entities[index];
-        _entities[index] = Store(entity.Id, entity.Type, args);
-        _keptTextLength = _textLength;
-    }
+    internal void ReplaceArgs(int index, string args) => Replace(index, _entities[index].Type, args);
 
     /// <summary>Replaces the class and the attribute list of an already written entity.</summary>
-    internal void ReplaceEntity(int index, string type, string args)
+    internal void ReplaceEntity(int index, string type, string args) => Replace(index, type, args);
+
+    private void Replace(int index, string type, string args)
     {
         var entity = _entities[index];
+        int length = Encoding.UTF8.GetByteCount(args);
+        if (entity.Text == null && length <= entity.Length)
+        {
+            // most rewrites shorten the text or keep its length: they take the place of the old text
+            Encoding.UTF8.GetBytes(args, _blocks[entity.Position / BlockSize].AsSpan(entity.Position % BlockSize, length));
+            _entities[index] = entity with { Type = type, Length = length };
+            return;
+        }
         _entities[index] = Store(entity.Id, type, args);
         _keptTextLength = _textLength;
     }

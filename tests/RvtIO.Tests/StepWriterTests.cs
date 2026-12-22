@@ -61,14 +61,16 @@ public class StepWriterTests
     {
         var w = new StepWriter();
         int first = w.Add("IFCCARTESIANPOINT", "(0.,0.,0.)");
-        int named = w.Add("IFCWALL", "'2O2Fr$t4X7Zf8NOew3FLOH',#1,'Стена \\X2\\0410\\X0\\',$");
+        int named = w.Add("IFCWALL", "'2O2Fr$t4X7Zf8NOew3FLOH',#1,'Стена \\X2\\0410\\X0\\',$,$,$");
         var checkpoint = w.CreateCheckpoint();
         w.Add("IFCDIRECTION", "(1.,0.,0.)");
         // an entity written before the checkpoint changes after it: a rollback keeps its new text
         w.ReplaceArgs(0, "(1.,2.,3.)");
         w.Add("IFCDIRECTION", "(0.,1.,0.)");
+        // a shorter text takes the place of the old one
+        w.ReplaceEntity(1, "IFCWALL", "'2O2Fr$t4X7Zf8NOew3FLOH',#1,'Стена \\X2\\0410\\X0\\',$");
         w.Rollback(checkpoint);
-        string large = "(" + string.Join(",", Enumerable.Range(1, 80_000).Select(id => $"#{id}")) + ")";
+        string large = "(" + string.Join(",", Enumerable.Range(1, 200_000).Select(id => $"#{id}")) + ")";
         int relation = w.Add("IFCRELAGGREGATES", large);
         int after = w.Add("IFCDIRECTION", "(0.,0.,1.)");
 
@@ -82,7 +84,7 @@ public class StepWriterTests
         Assert.True(w.ArgsStartWithQuote(1));
         Assert.False(w.ArgsStartWithQuote(2));
         Assert.Equal([1], w.ReferencesAt(1));
-        Assert.Equal(Enumerable.Range(1, 80_000), w.ReferencesAt(2));
+        Assert.Equal(Enumerable.Range(1, 200_000), w.ReferencesAt(2));
 
         var text = new StringWriter { NewLine = "\n" };
         w.WriteTo(text, "f", "IFC2X3", "d", "a", timestamp: DateTimeOffset.UnixEpoch);
