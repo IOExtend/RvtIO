@@ -4476,6 +4476,13 @@ public partial class RvtFileReader
             blockGeometry.GetAwaiter().GetResult();
             DiagnosticSink.WriteLine($"GRep blocks: {state.GrepBlocks.Count} elements");
         }
+        // The walk has filled the tables it keeps for every record, and the block geometry that read them alongside it is done.
+        // Each grew by doubling, so up to half of it is empty slots; give those back before geometry recovery, the peak of the read.
+        state.HeaderCategories.TrimExcess();
+        state.HeaderDesignOptions.TrimExcess();
+        state.HeaderBoundingBoxes.TrimExcess();
+        state.ComputedSymbolTargetClasses.TrimExcess();
+        state.NativeParams.TrimExcess();
         // A record that nothing refers to yet (ProjectElementsOnly) has no geometry decoded: see the waves below.
         var workers = OperatingSystem.IsBrowser() && paged && state.ReadSourceSceneGeometry
             && !state.FineCircularEdges && !state.KeepSurfaces && !state.CollectPrintGraphics && !DiagnosticSink.IsActive

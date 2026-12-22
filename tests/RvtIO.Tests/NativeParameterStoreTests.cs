@@ -237,6 +237,34 @@ public class NativeParameterStoreTests
         Assert.False(store.TryGetValue(9, out _));
     }
 
+    [Fact]
+    public void ExtensibleStorageFollowsTheLastStoredValueOfItsRecord()
+    {
+        using var scratch = new MemoryStream();
+        var store = new NativeParameterStore(new PartitionChunks.Backing(scratch));
+        IReadOnlyList<ExtensibleStorageEntity> entities =
+            [new ExtensibleStorageEntity(Guid.Empty, "schema", new Dictionary<string, object?> { ["value"] = 7 })];
+        store[5] = new TfBlockDeserializer.NativeParams { ExtensibleStorage = entities };
+        store[6] = new TfBlockDeserializer.NativeParams { ExtensibleStorage = entities };
+        Assert.Same(entities, store[5].ExtensibleStorage);
+
+        store[5] = new TfBlockDeserializer.NativeParams();
+        Assert.Null(store[5].ExtensibleStorage);
+        Assert.Same(entities, store[6].ExtensibleStorage);
+
+        store.Remove(6);
+        store[6] = new TfBlockDeserializer.NativeParams();
+        Assert.Null(store[6].ExtensibleStorage);
+
+        // A record kept in memory keeps its own entities.
+        var resident = new TfBlockDeserializer.NativeParams { ExtensibleStorage = entities, PlanNoteText = ("note", null) };
+        store[7] = resident;
+        Assert.Same(resident, store[7]);
+        store.TrimExcess();
+        Assert.Same(resident, store[7]);
+        Assert.Equal(new uint[] { 5, 6, 7 }, store.Select(entry => entry.Key));
+    }
+
     private static NativeParameterStore StoreWithFeatures(bool archived, MemoryStream scratch)
     {
         var store = new NativeParameterStore(archived ? new PartitionChunks.Backing(scratch) : null);
