@@ -55,4 +55,41 @@ public class StepWriterTests
         Assert.Equal(takenBack, w.Add("IFCPOLYLINE", "()"));
         Assert.Equal([kept], w.PolylineArcs.Keys);
     }
+
+    [Fact]
+    public void KeepsTheTextOfEveryEntityThroughRollbacksAndReplacements()
+    {
+        var w = new StepWriter();
+        int first = w.Add("IFCCARTESIANPOINT", "(0.,0.,0.)");
+        int named = w.Add("IFCWALL", "'2O2Fr$t4X7Zf8NOew3FLOH',#1,'Стена \\X2\\0410\\X0\\',$");
+        var checkpoint = w.CreateCheckpoint();
+        w.Add("IFCDIRECTION", "(1.,0.,0.)");
+        // an entity written before the checkpoint changes after it: a rollback keeps its new text
+        w.ReplaceArgs(0, "(1.,2.,3.)");
+        w.Add("IFCDIRECTION", "(0.,1.,0.)");
+        w.Rollback(checkpoint);
+        string large = "(" + string.Join(",", Enumerable.Range(1, 80_000).Select(id => $"#{id}")) + ")";
+        int relation = w.Add("IFCRELAGGREGATES", large);
+        int after = w.Add("IFCDIRECTION", "(0.,0.,1.)");
+
+        Assert.Equal(4, w.EntityCount);
+        Assert.Equal((first, "IFCCARTESIANPOINT", "(1.,2.,3.)"), w.EntityAt(0));
+        Assert.Equal((named, "IFCWALL", "'2O2Fr$t4X7Zf8NOew3FLOH',#1,'Стена \\X2\\0410\\X0\\',$"), w.EntityAt(1));
+        Assert.Equal((relation, "IFCRELAGGREGATES", large), w.EntityAt(2));
+        Assert.Equal((after, "IFCDIRECTION", "(0.,0.,1.)"), w.EntityAt(3));
+        Assert.Equal("2O2Fr$t4X7Zf8NOew3FLOH", w.LeadingStringAt(1));
+        Assert.Null(w.LeadingStringAt(0));
+        Assert.True(w.ArgsStartWithQuote(1));
+        Assert.False(w.ArgsStartWithQuote(2));
+        Assert.Equal([1], w.ReferencesAt(1));
+        Assert.Equal(Enumerable.Range(1, 80_000), w.ReferencesAt(2));
+
+        var text = new StringWriter { NewLine = "\n" };
+        w.WriteTo(text, "f", "IFC2X3", "d", "a", timestamp: DateTimeOffset.UnixEpoch);
+        string[] data = text.ToString().Split('\n').SkipWhile(line => line != "DATA;").Skip(1).Take(4).ToArray();
+        Assert.Equal($"#{first}=IFCCARTESIANPOINT((1.,2.,3.));", data[0]);
+        Assert.Equal($"#{named}=IFCWALL('2O2Fr$t4X7Zf8NOew3FLOH',#1,'Стена \\X2\\0410\\X0\\',$);", data[1]);
+        Assert.Equal($"#{relation}=IFCRELAGGREGATES({large});", data[2]);
+        Assert.Equal($"#{after}=IFCDIRECTION((0.,0.,1.));", data[3]);
+    }
 }

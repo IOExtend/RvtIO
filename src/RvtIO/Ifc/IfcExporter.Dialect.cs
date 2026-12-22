@@ -29,7 +29,13 @@ public partial class IfcExporter
         int rewritten = 0;
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (_, type, args) = w.EntityAt(i);
+            string type = w.TypeAt(i);
+            bool rooted = type is "IFCPRODUCTDEFINITIONSHAPE" or "IFCMATERIALDEFINITIONREPRESENTATION" or "IFCCOLOURRGB"
+                or "IFCSTYLEDITEM" or "IFCORGANIZATION" or "IFCPROPERTYSET" or "IFCRELDEFINESBYPROPERTIES"
+                or "IFCPROPERTYSINGLEVALUE" or "IFCELEMENTQUANTITY";
+            // the other classes change only when their text starts with a GlobalId
+            if (!rooted && !w.ArgsStartWithQuote(i)) continue;
+            string args = w.EntityAt(i).Args;
             string? replacement = type switch
             {
                 "IFCPRODUCTDEFINITIONSHAPE" or "IFCMATERIALDEFINITIONREPRESENTATION" => EmptyLeadingStrings(args, 0, 2),
@@ -118,12 +124,12 @@ public partial class IfcExporter
         var openings = new List<int>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, type, args) = w.EntityAt(i);
-            indexById[id] = i;
+            indexById[w.IdAt(i)] = i;
+            string type = w.TypeAt(i);
             if (type == "IFCOPENINGELEMENT") openings.Add(i);
             else if (type is "IFCRELVOIDSELEMENT" or "IFCRELFILLSELEMENT")
             {
-                var arguments = SplitStepArguments(args);
+                var arguments = SplitStepArguments(w.EntityAt(i).Args);
                 if (arguments.Length != 6 || !TryEntityId(arguments[4], out int relating)
                     || !TryEntityId(arguments[5], out int related))
                     continue;
@@ -189,9 +195,8 @@ public partial class IfcExporter
         var relationByMember = new Dictionary<int, int>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (_, type, args) = w.EntityAt(i);
-            if (type != "IFCRELCONTAINEDINSPATIALSTRUCTURE") continue;
-            var relation = SplitStepArguments(args);
+            if (w.TypeAt(i) != "IFCRELCONTAINEDINSPATIALSTRUCTURE") continue;
+            var relation = SplitStepArguments(w.EntityAt(i).Args);
             if (relation.Length != 6 || relation[4].Length < 3 || relation[4][0] != '(') continue;
             foreach (string member in SplitStepArguments(relation[4][1..^1]))
                 if (TryEntityId(member, out int memberId)) relationByMember.TryAdd(memberId, i);
@@ -228,13 +233,13 @@ public partial class IfcExporter
         IReadOnlyDictionary<int, int> productElementIdByEntity)
     {
         var indexById = new Dictionary<int, int>(w.EntityCount);
-        for (int i = 0; i < w.EntityCount; i++) indexById[w.EntityAt(i).Id] = i;
+        for (int i = 0; i < w.EntityCount; i++) indexById[w.IdAt(i)] = i;
 
         int rewritten = 0;
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (_, relationType, relationArgs) = w.EntityAt(i);
-            if (relationType != "IFCRELDEFINESBYTYPE") continue;
+            if (w.TypeAt(i) != "IFCRELDEFINESBYTYPE") continue;
+            string relationArgs = w.EntityAt(i).Args;
             var relation = SplitStepArguments(relationArgs);
             if (relation.Length != 6 || !TryEntityId(relation[5], out int typeEntity)
                 || !indexById.TryGetValue(typeEntity, out int typeIndex)

@@ -47,7 +47,9 @@ public partial class IfcExporter
         var hostOfOpening = new Dictionary<int, int>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, type, args) = w.EntityAt(i);
+            string type = w.TypeAt(i);
+            if (type is not ("IFCOPENINGELEMENT" or "IFCRELVOIDSELEMENT")) continue;
+            var (id, _, args) = w.EntityAt(i);
             if (type == "IFCOPENINGELEMENT")
             {
                 if (SplitStepArguments(args) is { Length: 8 } attributes) openingTags[id] = attributes[7].Trim('\'');

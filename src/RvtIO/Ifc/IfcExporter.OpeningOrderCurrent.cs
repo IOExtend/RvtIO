@@ -20,9 +20,9 @@ public partial class IfcExporter
         var filled = new HashSet<int>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (_, type, args) = w.EntityAt(i);
+            string type = w.TypeAt(i);
             if (type is not ("IFCRELVOIDSELEMENT" or "IFCRELFILLSELEMENT")) continue;
-            var references = EntityReference.Matches(args);
+            var references = EntityReference.Matches(w.EntityAt(i).Args);
             if (references.Count < 3) continue;
             int relating = int.Parse(references[^2].Groups[1].ValueSpan, CultureInfo.InvariantCulture);
             int related = int.Parse(references[^1].Groups[1].ValueSpan, CultureInfo.InvariantCulture);
@@ -33,8 +33,8 @@ public partial class IfcExporter
         var positionsByHost = new Dictionary<int, List<int>>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, type, _) = w.EntityAt(i);
-            if (type != "IFCOPENINGELEMENT" || !hostOfOpening.TryGetValue(id, out int host)) continue;
+            int id = w.IdAt(i);
+            if (w.TypeAt(i) != "IFCOPENINGELEMENT" || !hostOfOpening.TryGetValue(id, out int host)) continue;
             if (!positionsByHost.TryGetValue(host, out var positions)) positionsByHost[host] = positions = [];
             positions.Add(i);
         }
@@ -45,7 +45,7 @@ public partial class IfcExporter
             if (positions.Count < 2) continue;
             var order = positions.OrderBy(position =>
             {
-                int id = w.EntityAt(position).Id;
+                int id = w.IdAt(position);
                 if (keys.TryGetValue(id, out var key)) return (0, key.Group, key.Major, key.Minor);
                 return filled.Contains(id) ? (1, OpeningOrderDelayed, int.MaxValue, 0) : (2, 0, 0, 0);
             }).ThenBy(position => position).ToList();

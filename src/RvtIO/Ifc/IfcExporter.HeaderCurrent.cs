@@ -96,10 +96,11 @@ public partial class IfcExporter
         int thermalAt = -1, powerAt = -1;
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (_, type, args) = w.EntityAt(i);
+            string type = w.TypeAt(i);
             if (type == "IFCSPACE") spaces = true;
-            else if (type == "IFCPROPERTYSINGLEVALUE")
+            else if (type == "IFCPROPERTYSINGLEVALUE" && (thermalAt < 0 || powerAt < 0))
             {
+                string args = w.EntityAt(i).Args;
                 if (thermalAt < 0 && args.Contains("IFCTHERMALTRANSMITTANCEMEASURE(", StringComparison.Ordinal)) thermalAt = i;
                 if (powerAt < 0 && args.Contains("IFCPOWERMEASURE(", StringComparison.Ordinal)) powerAt = i;
             }

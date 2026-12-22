@@ -51,8 +51,8 @@ public partial class IfcExporter
         var setIndexes = new List<int>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, type, _) = w.EntityAt(i);
-            if (type == "IFCPROPERTYSINGLEVALUE") valueIndexById[id] = i;
+            string type = w.TypeAt(i);
+            if (type == "IFCPROPERTYSINGLEVALUE") valueIndexById[w.IdAt(i)] = i;
             else if (type == "IFCPROPERTYSET") setIndexes.Add(i);
         }
 

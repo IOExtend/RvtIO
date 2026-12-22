@@ -305,9 +305,8 @@ public partial class IfcExporter
         if (elementByEntity.Count == 0) return attributes;
         for (int i = 0; i < w.EntityCount && attributes.Count < elementByEntity.Count; i++)
         {
-            var (id, _, args) = w.EntityAt(i);
-            if (!elementByEntity.TryGetValue(id, out int elementId)) continue;
-            string[] all = SplitStepArguments(args);
+            if (!elementByEntity.TryGetValue(w.IdAt(i), out int elementId)) continue;
+            string[] all = SplitStepArguments(w.EntityAt(i).Args);
             if (all.Length > attributeIndex) attributes[elementId] = all[attributeIndex];
         }
         return attributes;

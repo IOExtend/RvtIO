@@ -100,7 +100,8 @@ public partial class IfcExporter
         var productIndexes = new List<int>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, type, _) = w.EntityAt(i);
+            int id = w.IdAt(i);
+            string type = w.TypeAt(i);
             if (type is "IFCPRODUCTDEFINITIONSHAPE" or "IFCSHAPEREPRESENTATION" or "IFCREPRESENTATIONMAP" or "IFCMAPPEDITEM")
                 indexById[id] = i;
             else if (StyledBodyItemTypes.Contains(type))

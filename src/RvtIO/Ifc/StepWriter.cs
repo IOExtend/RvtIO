@@ -9,10 +9,22 @@ namespace RvtIO.Ifc;
 /// </summary>
 internal class StepWriter
 {
-    internal readonly record struct Checkpoint(int NextId, int EntityCount);
+    internal readonly record struct Checkpoint(int NextId, int EntityCount, int TextLength = 0);
 
     private int _nextId = 1;
-    private readonly List<(int id, string type, string args)> _entities = new();
+    private readonly List<Entity> _entities = new();
+
+    // The attribute text of the entities, UTF-8 in blocks: one string per entity costs a header and two bytes a
+    // character, and the whole file is held here until it is written (several hundred MB for a large model in a
+    // 32-bit browser heap). Text longer than a block keeps its string.
+    private const int BlockSize = 256 * 1024;
+    private readonly List<byte[]> _blocks = new();
+    private int _textLength;
+    // Text of entities that were already written before a checkpoint can be replaced after it; a rollback does not
+    // give back the space before the end of such text.
+    private int _keptTextLength;
+
+    private readonly record struct Entity(int Id, string Type, int Position, int Length, string? Text);
 
     /// <summary>The circular arcs a written IfcPolyline stands for, by the id of the polyline: the chords each arc was written as.
     /// A polyline without an entry has straight sides only, as far as its writer knew.</summary>
@@ -20,16 +32,18 @@ internal class StepWriter
 
     /// <summary>Captures the append-only writer state so a caller can inspect the exact
     /// representation it produced and then discard that whole attempted product.</summary>
-    internal Checkpoint CreateCheckpoint() => new(_nextId, _entities.Count);
+    internal Checkpoint CreateCheckpoint() => new(_nextId, _entities.Count, _textLength);
 
     internal void Rollback(Checkpoint checkpoint)
     {
         if (checkpoint.NextId < 1 || checkpoint.NextId > _nextId
-            || checkpoint.EntityCount < 0 || checkpoint.EntityCount > _entities.Count)
+            || checkpoint.EntityCount < 0 || checkpoint.EntityCount > _entities.Count
+            || checkpoint.TextLength < 0 || checkpoint.TextLength > _textLength)
             throw new ArgumentOutOfRangeException(nameof(checkpoint));
 
         _entities.RemoveRange(checkpoint.EntityCount,
             _entities.Count - checkpoint.EntityCount);
+        _textLength = Math.Max(checkpoint.TextLength, _keptTextLength);
         _nextId = checkpoint.NextId;
         // the ids from here on are given out again
         foreach (int id in PolylineArcs.Keys.Where(id => id >= checkpoint.NextId).ToList()) PolylineArcs.Remove(id);
@@ -42,8 +56,10 @@ internal class StepWriter
     {
         for (int i = 0; i < _entities.Count; i++)
         {
-            var (id, type, args) = _entities[i];
-            _entities[i] = (id, type, rewrite(type, args));
+            var entity = _entities[i];
+            string args = ArgsOf(entity);
+            string rewritten = rewrite(entity.Type, args);
+            if (!ReferenceEquals(rewritten, args) && rewritten != args) ReplaceArgs(i, rewritten);
         }
     }
 
@@ -51,26 +67,91 @@ internal class StepWriter
     public int Add(string type, string args)
     {
         int id = _nextId++;
-        _entities.Add((id, type, args));
+        _entities.Add(Store(id, type, args));
         return id;
     }
 
     internal int EntityCount => _entities.Count;
 
-    internal (int Id, string Type, string Args) EntityAt(int index) => _entities[index];
+    internal (int Id, string Type, string Args) EntityAt(int index)
+    {
+        var entity = _entities[index];
+        return (entity.Id, entity.Type, ArgsOf(entity));
+    }
+
+    /// <summary>The id of the entity at a place, without its attribute text.</summary>
+    internal int IdAt(int index) => _entities[index].Id;
+
+    /// <summary>The class of the entity at a place, without its attribute text.</summary>
+    internal string TypeAt(int index) => _entities[index].Type;
+
+    /// <summary>Whether the attribute text of the entity at a place starts with a quote: a GlobalId or another string.</summary>
+    internal bool ArgsStartWithQuote(int index)
+    {
+        var entity = _entities[index];
+        return entity.Text != null ? entity.Text.Length > 0 && entity.Text[0] == '\'' : entity.Length > 0 && TextOf(entity)[0] == (byte)'\'';
+    }
+
+    /// <summary>The text between the first two quotes when the attribute text starts with a quote and has a second one,
+    /// as <c>args[1..end]</c> of the decoded text; null otherwise.</summary>
+    internal string? LeadingStringAt(int index)
+    {
+        var entity = _entities[index];
+        if (entity.Text != null)
+        {
+            string args = entity.Text;
+            return args.Length > 2 && args[0] == '\'' && args.IndexOf('\'', 1) is int end and > 0 ? args[1..end] : null;
+        }
+        var text = TextOf(entity);
+        if (text.Length <= 2 || text[0] != (byte)'\'') return null;
+        int close = text[1..].IndexOf((byte)'\'');
+        return close < 0 ? null : Encoding.UTF8.GetString(text.Slice(1, close));
+    }
+
+    /// <summary>The ids after each <c>#</c> in the attribute text of the entity at a place, in order.</summary>
+    internal List<int> ReferencesAt(int index)
+    {
+        var entity = _entities[index];
+        var references = new List<int>();
+        if (entity.Text != null)
+        {
+            string args = entity.Text;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] != '#') continue;
+                int j = i + 1, value = 0;
+                while (j < args.Length && args[j] is >= '0' and <= '9') value = value * 10 + (args[j++] - '0');
+                if (j > i + 1) references.Add(value);
+                i = j - 1;
+            }
+            return references;
+        }
+        var text = TextOf(entity);
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] != (byte)'#') continue;
+            int j = i + 1, value = 0;
+            while (j < text.Length && text[j] is >= (byte)'0' and <= (byte)'9') value = value * 10 + (text[j++] - '0');
+            if (j > i + 1) references.Add(value);
+            i = j - 1;
+        }
+        return references;
+    }
 
     /// <summary>Replaces the attribute list of an already written entity.</summary>
     internal void ReplaceArgs(int index, string args)
     {
-        var (id, type, _) = _entities[index];
-        _entities[index] = (id, type, args);
+        var entity = _entities[index];
+        _entities[index] = Store(entity.Id, entity.Type, args);
+        _keptTextLength = _textLength;
     }
 
     /// <summary>Replaces the class and the attribute list of an already written entity.</summary>
     internal void ReplaceEntity(int index, string type, string args)
     {
-        var (id, _, _) = _entities[index];
-        _entities[index] = (id, type, args);
+        var entity = _entities[index];
+        _entities[index] = Store(entity.Id, type, args);
+        _keptTextLength = _textLength;
     }
 
     /// <summary>Permutes entities among the given places: the entity now at <c>sources[k]</c> is written at <c>places[k]</c>.
@@ -84,13 +165,37 @@ internal class StepWriter
     }
 
     /// <summary>Removes the entities with the given ids; nothing may reference them any more.</summary>
-    internal void RemoveEntities(IReadOnlySet<int> ids) => _entities.RemoveAll(entity => ids.Contains(entity.id));
+    internal void RemoveEntities(IReadOnlySet<int> ids) => _entities.RemoveAll(entity => ids.Contains(entity.Id));
 
     /// <summary>Add an entity with a pre-assigned ID.</summary>
     public void AddWithId(int id, string type, string args)
     {
-        _entities.Add((id, type, args));
+        _entities.Add(Store(id, type, args));
     }
+
+    private Entity Store(int id, string type, string args)
+    {
+        int length = Encoding.UTF8.GetByteCount(args);
+        if (length > BlockSize) return new Entity(id, type, 0, length, args);
+        int offset = _textLength % BlockSize;
+        if (_textLength > 0 && offset + length > BlockSize)
+        {
+            // the text of an entity stays within one block
+            _textLength += BlockSize - offset;
+            offset = 0;
+        }
+        int block = _textLength / BlockSize;
+        if (block == _blocks.Count) _blocks.Add(new byte[BlockSize]);
+        Encoding.UTF8.GetBytes(args, _blocks[block].AsSpan(offset, length));
+        int position = _textLength;
+        _textLength += length;
+        return new Entity(id, type, position, length, null);
+    }
+
+    private ReadOnlySpan<byte> TextOf(in Entity entity) =>
+        _blocks[entity.Position / BlockSize].AsSpan(entity.Position % BlockSize, entity.Length);
+
+    private string ArgsOf(in Entity entity) => entity.Text ?? Encoding.UTF8.GetString(TextOf(entity));
 
     /// <summary>Write complete IFC STEP file to stream.</summary>
     public void WriteTo(TextWriter w, string fileName, string schema, string description, string application,
@@ -106,8 +211,20 @@ internal class StepWriter
         w.WriteLine("ENDSEC;");
         w.WriteLine("DATA;");
 
-        foreach (var (id, type, args) in _entities)
-            w.WriteLine($"#{id}={type}({args});");
+        var chars = new char[BlockSize];
+        var number = new char[11];
+        foreach (var entity in _entities)
+        {
+            w.Write('#');
+            entity.Id.TryFormat(number, out int digits, default, CultureInfo.InvariantCulture);
+            w.Write(number, 0, digits);
+            w.Write('=');
+            w.Write(entity.Type);
+            w.Write('(');
+            if (entity.Text != null) w.Write(entity.Text);
+            else w.Write(chars, 0, Encoding.UTF8.GetChars(TextOf(entity), chars));
+            w.WriteLine(");");
+        }
 
         w.WriteLine("ENDSEC;");
         w.WriteLine("END-ISO-10303-21;");

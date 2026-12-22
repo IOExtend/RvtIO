@@ -60,11 +60,12 @@ public partial class IfcExporter
         var globalIdByEntity = new Dictionary<int, string>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, type, args) = w.EntityAt(i);
+            int id = w.IdAt(i);
+            string type = w.TypeAt(i);
             classByEntity[id] = type;
-            if (args.Length > 2 && args[0] == '\'' && args.IndexOf('\'', 1) is int end and > 0) globalIdByEntity[id] = args[1..end];
+            if (w.LeadingStringAt(i) is { } globalId) globalIdByEntity[id] = globalId;
             if (type is not ("IFCRELAGGREGATES" or "IFCRELDEFINESBYTYPE")) continue;
-            string[] relation = SplitStepArguments(args);
+            string[] relation = SplitStepArguments(w.EntityAt(i).Args);
             if (relation.Length != 6) continue;
             if (type == "IFCRELDEFINESBYTYPE") typeRelations.Add(relation);
             else if (TryEntityId(relation[4], out int relating) && relation[5].Length > 2 && relation[5][0] == '(')

@@ -23,12 +23,12 @@ public partial class IfcExporter
         var openings = new List<int>();
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, type, args) = w.EntityAt(i);
-            indexById[id] = i;
+            indexById[w.IdAt(i)] = i;
+            string type = w.TypeAt(i);
             if (type == "IFCOPENINGELEMENT") openings.Add(i);
             else if (type is "IFCRELVOIDSELEMENT" or "IFCRELFILLSELEMENT")
             {
-                var relation = SplitStepArguments(args);
+                var relation = SplitStepArguments(w.EntityAt(i).Args);
                 if (relation.Length != 6 || !TryEntityId(relation[4], out int relating) || !TryEntityId(relation[5], out int related))
                     continue;
                 if (type == "IFCRELVOIDSELEMENT") context.HostByOpening[related] = relating;

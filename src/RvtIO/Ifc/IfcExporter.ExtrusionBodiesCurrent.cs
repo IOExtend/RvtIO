@@ -19,7 +19,9 @@ public partial class IfcExporter
             _w = w;
             for (int i = 0; i < w.EntityCount; i++)
             {
-                var (id, type, args) = w.EntityAt(i);
+                string type = w.TypeAt(i);
+                if (type is not ("IFCCARTESIANPOINT" or "IFCDIRECTION")) continue;
+                var (id, _, args) = w.EntityAt(i);
                 if (type == "IFCCARTESIANPOINT" && args == "(0.,0.,0.)")
                 {
                     if (_origin == 0) _origin = id;
@@ -143,14 +145,13 @@ public partial class IfcExporter
     private static void RemoveDetachedCurrent(StepWriter w, IEnumerable<int> candidates)
     {
         int maxId = 0;
-        for (int i = 0; i < w.EntityCount; i++) maxId = Math.Max(maxId, w.EntityAt(i).Id);
+        for (int i = 0; i < w.EntityCount; i++) maxId = Math.Max(maxId, w.IdAt(i));
         var counts = new int[maxId + 1];
         var indexById = new Dictionary<int, int>(w.EntityCount);
         for (int i = 0; i < w.EntityCount; i++)
         {
-            var (id, _, args) = w.EntityAt(i);
-            indexById[id] = i;
-            foreach (int reference in ReferencedIdsCurrent(args))
+            indexById[w.IdAt(i)] = i;
+            foreach (int reference in w.ReferencesAt(i))
                 if (reference <= maxId) counts[reference]++;
         }
         var remove = new HashSet<int>();
@@ -159,7 +160,7 @@ public partial class IfcExporter
         {
             int id = queue.Dequeue();
             if (id > maxId || counts[id] != 0 || !indexById.TryGetValue(id, out int index) || !remove.Add(id)) continue;
-            foreach (int child in ReferencedIdsCurrent(w.EntityAt(index).Args))
+            foreach (int child in w.ReferencesAt(index))
                 if (child <= maxId && --counts[child] == 0) queue.Enqueue(child);
         }
         if (remove.Count > 0) w.RemoveEntities(remove);
@@ -258,10 +259,10 @@ public partial class IfcExporter
     private static int[] CountReferencesCurrent(StepWriter w)
     {
         int maxId = 0;
-        for (int i = 0; i < w.EntityCount; i++) maxId = Math.Max(maxId, w.EntityAt(i).Id);
+        for (int i = 0; i < w.EntityCount; i++) maxId = Math.Max(maxId, w.IdAt(i));
         var counts = new int[maxId + 1];
         for (int i = 0; i < w.EntityCount; i++)
-            foreach (int reference in ReferencedIdsCurrent(w.EntityAt(i).Args))
+            foreach (int reference in w.ReferencesAt(i))
                 if (reference <= maxId) counts[reference]++;
         return counts;
     }
