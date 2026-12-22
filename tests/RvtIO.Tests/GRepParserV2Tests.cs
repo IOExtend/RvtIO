@@ -2064,6 +2064,66 @@ public class GRepParserV2Tests
         Assert.Equal([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], ring.Select(point => (point[0], point[1])));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void CollapsedCoedgeDoesNotSetTheDirectionOfAClosedEdge(bool collapsedReversed, bool circleReversed)
+    {
+        var parsed = ParsePlanarCoedgeLoops(
+            [(collapsedReversed, [(1, 0), (1, 0)]),
+             (circleReversed, [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 0)])]);
+
+        var face = Assert.Single(parsed.Faces);
+        Assert.Equal(4, face.Vertices!.Count);
+        Assert.Equal(circleReversed ? -1 : 1, face.XVector[2]);
+    }
+
+    private static GRepData ParsePlanarCoedgeLoops(params (bool Reversed, (double U, double V)[] Points)[][] loops)
+    {
+        const uint face = 10;
+        var c = new GRepParserV2.Cur { RootTightBoundingBox = [-1, -1, 0, 10, 10, 0] };
+        c.Queue.AddRange([(1976, 3), (2092, 7), (1589, (int)face)]);
+        c.QueueLinks.AddRange([(-1, "m_subNodes"), (-1, "m_subNodes"), (1, "m_pFaces")]);
+        c.ObjectGInfo[3] = (0, 0, -1, 0x00088004u);
+        c.ObjectGInfo[7] = (0, 0, -1, 0x0008C004u);
+        c.ObjectGInfo[(int)face] = (0, 0, -1, 0x00088204u);
+        c.FaceOrder.Add(face);
+        c.FaceHasFirstLoop[face] = true;
+        c.DirectSurfaceByFace[face] = new()
+        {
+            Kind = GRepParserV2.SurfKind.Plane, O = [0, 0, 0], X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1],
+            Env = [-1, -1, 10, 10],
+        };
+        uint handle = 201;
+        for (int index = 0; index < loops.Length; index++)
+        {
+            uint sentinel = 101 + (uint)index;
+            int queueIndex = c.Queue.Count;
+            c.Queue.Add((1254, (int)sentinel));
+            c.QueueLinks.Add((queueIndex - 1, index == 0 ? "m_pFirstLoop" : "m_nextLoop"));
+            var loop = loops[index];
+            c.SpaceEdgeLoops[queueIndex] = new() { Face = face, Next = handle, Prev = handle + (uint)loop.Length - 1 };
+            for (int i = 0; i < loop.Length; i++, handle++)
+            {
+                var (reversed, points) = loop[i];
+                var edge = new GRepParserV2.EdgeRec
+                {
+                    Handle = handle, FaceA = face, FaceB = 20, Flags = reversed ? (byte)7 : (byte)6, HasEndpoints = true,
+                    PrevA = i == 0 ? sentinel : handle - 1, NextA = i == loop.Length - 1 ? sentinel : handle + 1,
+                    Start = new() { UA = points[0].U, VA = points[0].V },
+                    EndP = new() { UA = points[^1].U, VA = points[^1].V },
+                };
+                foreach (var point in points.AsSpan(1, points.Length - 2)) edge.Interior.Add(new() { UA = point.U, VA = point.V });
+                c.Edges.Add(edge);
+            }
+        }
+        c.LastLoops.Add(c.Queue.Count - 1);
+        var build = typeof(GRepParserV2).GetMethod("BuildGeometry", BindingFlags.Static | BindingFlags.NonPublic)!;
+        return Assert.IsType<GRepData>(build.Invoke(null, [c, false, false, false, false, GRepParserV2.BodyMeasure.None]));
+    }
+
     /// <summary>Adds to a map of the reader whose value type is private to it.</summary>
     private readonly record struct MapByReflection(object Map)
     {

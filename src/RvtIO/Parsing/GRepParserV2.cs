@@ -811,14 +811,14 @@ internal static partial class GRepParserV2
             uint sentinel = (uint)c.Queue[index].V;
             uint previous = sentinel, current = loop.Next;
             int loopStart = allSegments.Count;
-            bool? firstForward = null;
+            int directionEdge = -1;
+            bool directionForward = false;
             edgeEnds.Clear();
             while (current != sentinel)
             {
                 if (!edges.TryGetValue(current, out var edge) || edge == null || !used.Add(current)
                     || edge.FaceA == edge.FaceB || edge.FaceA != face && edge.FaceB != face) return null;
                 bool sideA = edge.FaceA == face;
-                firstForward ??= MeshCoedgeForward(edge, sideA);
                 if ((sideA ? edge.PrevA : edge.PrevB) != previous) return null;
                 int pointCount = edge.Interior.Count + 2;
                 int styleId = outline != null && c.ObjectGInfo.TryGetValue((int)current, out var info)
@@ -839,6 +839,12 @@ internal static partial class GRepParserV2
                     if (c.WeldFeet > 0) world = c.Weld(world);
                     if (last != null)
                     {
+                        // A coedge that collapses on the ring lattice contributes no direction.
+                        if (directionEdge < 0 && Key(last) != Key(world))
+                        {
+                            directionEdge = edgeEnds.Count;
+                            directionForward = MeshCoedgeForward(edge, sideA);
+                        }
                         allSegments.Add((last, world));
                         if (styleId > 0) outline!.Add(new(last, world, styleId));
                     }
@@ -849,20 +855,21 @@ internal static partial class GRepParserV2
                 current = sideA ? edge.NextA : edge.NextB;
             }
             if (previous != loop.Prev) return null;
-            var ring = JoinLoopEdges(allSegments, loopStart, edgeEnds, out bool firstReversed, out bool told);
+            var ring = JoinLoopEdges(allSegments, loopStart, edgeEnds, directionEdge, out bool directionReversed, out bool told);
             if (ring == null) return null;
+            bool runsAgainstFile = directionEdge >= 0 && directionForward == directionReversed;
             // A loop whose points do not tell its way runs the way the file walks it, as every loop they tell does; the face takes
             // its normal from the way of its outer ring. The only loop of a face keeps its start: prints close the dashes of a
             // round pile at the seam of its cap. A loop beside holes is turned back to front, which keeps room profiles starting
             // where they did.
-            if (!told && firstForward == firstReversed)
+            if (!told && runsAgainstFile)
             {
                 if (loopIndices.Count == 1) ring.Reverse(1, ring.Count - 1);
                 else ring.Reverse();
-                firstReversed = !firstReversed;
+                runsAgainstFile = false;
             }
             // The ring is joined from its points, so where they tell its way it may run against the walk the file stores for the loop.
-            if (firstForward == firstReversed) againstFileWalk?.Add(ring);
+            if (runsAgainstFile) againstFileWalk?.Add(ring);
             // Consecutive lattice vertices already differ, including across the closing side.
             // A triangle therefore has three distinct sides. A quad repeats a side only at a folded corner.
             if (ring.Count == 4 && (Key(ring[0]) == Key(ring[2]) || Key(ring[1]) == Key(ring[3]))) return null;
@@ -907,12 +914,12 @@ internal static partial class GRepParserV2
         // Points of one OrderRingsW lattice bin that follow each other collapse into one vertex; a
         // ring needs three. The first edge runs the way its end that meets the next edge says; told is false where no end tells
         // (a loop of one closed edge, or of two that meet at both ends: a circle in halves).
-        static List<double[]>? JoinLoopEdges(List<(double[] A, double[] B)> segments, int start, List<int> ends, out bool firstReversed,
-            out bool told)
+        static List<double[]>? JoinLoopEdges(List<(double[] A, double[] B)> segments, int start, List<int> ends, int directionEdge,
+            out bool directionReversed, out bool told)
         {
             static double Distance(double[] a, double[] b) => Math.Sqrt((a[0] - b[0]) * (a[0] - b[0])
                 + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
-            firstReversed = false;
+            directionReversed = false;
             told = false;
             if (ends.Count == 0) return null;
             bool reverse = false;
@@ -926,7 +933,6 @@ internal static partial class GRepParserV2
                 // Three edges or more follow each other one way, even where the first one has no length to tell it by.
                 told = ends.Count > 2 || fromStart > LoopVertexTolerance || fromEnd > LoopVertexTolerance;
             }
-            firstReversed = reverse;
             var first = reverse ? segments[ends[0] - 1].B : segments[start].A;
             var ring = new List<double[]>(ends[^1] - start) { first };
             var lastKey = Key(first);
@@ -940,6 +946,7 @@ internal static partial class GRepParserV2
                     if (Math.Min(toStart, toEnd) > LoopVertexTolerance) return null;
                     reverse = toEnd < toStart;
                 }
+                if (i == directionEdge) directionReversed = reverse;
                 for (int offset = 0; offset < end - start; offset++)
                 {
                     last = reverse ? segments[end - 1 - offset].A : segments[start + offset].B;
