@@ -342,6 +342,126 @@ public class FamilySweepTests
         Assert.Equal(0.3 * 0.25 * (2 * 4 + 3 - 4 * 0.05), Volume(Faces(inside, (Width, 3), (Height, 4))), 1e-9);
     }
 
+    // The top of the profile is measured by nothing but an unlocked length from a plane outside, which holds no place of a profile:
+    // it stands where the file draws it while the plane of the path does. Nothing shows whether Revit carries it with that plane,
+    // so a type that moves the plane is refused.
+    [Fact]
+    public void ATopOfAProfileThatNothingHoldsStandsWhileThePlaneOfThePathDoes()
+    {
+        var records = LooseTop();
+
+        var faces = Faces(records, (Width, 3), (Height, 4), (Depth, 0.2), (Offset, 1));
+
+        Assert.Equal(0.3 * 0.25 * (2 * 4 + 3 - 4 * 0.05), Volume(faces), 1e-9);
+        Assert.Equal("unverified-anchor", Compute(records, (Width, 3), (Height, 4), (Depth, 0.2), (Offset, 2)).Refusal?.Code);
+    }
+
+    // The sketch holds the arc of the profile at one end and gives it neither a radius nor a centre: the arc goes with its two ends
+    // as the file draws it, and a type that moves them apart is refused.
+    [Fact]
+    public void AnArcOfTheProfileHeldAtOneEndGoesWithItsEndsAsItIsDrawn()
+    {
+        var records = HalfHeld(1.4);
+        double inside = 0.1 + 0.1 * Math.Cos(1.4);
+        double Area(double depth, double offset) => Volume(Faces(records, (Width, 40), (Height, 40), (Depth, depth), (Offset, offset)));
+
+        double drawn = Volume(Faces(Rounded(1.4), (Width, 40), (Height, 40), (Depth, 0.2)));
+        Assert.Equal(drawn, Area(0.2, inside), 1e-9);
+        // Five hundredths further in, the profile is wider by that over the height of its top, less what its mitres then lose.
+        double top = 0.15 + 0.1 * Math.Sin(1.4);
+        double added = Area(0.25, inside + 0.05) - drawn;
+        Assert.InRange(added, 0.05 * top * (120 - 4), 0.05 * top * 120);
+        Assert.NotNull(Compute(records, (Width, 40), (Height, 40), (Depth, 0.25), (Offset, inside)).Refusal);
+    }
+
+    // Whatever places both ends of an arc held at one of them gives it another radius when they move apart, which no radius of the
+    // file says and Revit was not seen to do: a length that is locked or not, or nothing but the other end.
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(0, 0)]
+    [InlineData(-1, 1)]
+    public void ATypeThatGivesAnArcHeldAtOneEndAnotherRadiusIsRefused(int flags, int heldEnd)
+    {
+        var records = HalfHeld(1.4).Without(88)
+            .Add(SyntheticFamily.Linear(88, 0, 12, [(82, 0, -1), (75, 0, 1)], [1], [-1], [0.1 + 0.1 * Math.Cos(1.4)])) with
+        {
+            ArcEndAngles = [new FamilyArcEndAngle(70, 75, heldEnd)],
+        };
+        if (flags >= 0) records = records.Add(SyntheticFamily.Linear(89, 1, 12, [(81, 0, -1), (75, 0, 0)], [flags], [-1], [0.15]));
+
+        Assert.Null(Compute(records, (Width, 2), (Height, 3), (Depth, 0.2)).Refusal);
+        Assert.NotNull(Compute(records, (Width, 2), (Height, 3), (Depth, 0.22)).Refusal);
+    }
+
+    // An arc aligned to such an arc has one radius with it, which still nothing gives, wherever the sketch holds that other arc.
+    [Theory]
+    [InlineData]
+    [InlineData(1)]
+    [InlineData(0, 1)]
+    public void AnAlignmentToAnotherArcGivesAnArcHeldAtOneEndNoRadius(params int[] otherHeldEnds)
+    {
+        var records = HalfHeldPair() with
+        {
+            ArcEndAngles = [new FamilyArcEndAngle(70, 75, 0), .. otherHeldEnds.Select(end => new FamilyArcEndAngle(70, 76, end))],
+        };
+        // Two held ends and the radius of the first arc place the second: nothing else has to.
+        if (otherHeldEnds.Length == 2) records = records.Without(87).Without(92);
+
+        Assert.Null(Compute(records, (Width, 2), (Height, 3), (Depth, 0.2)).Refusal);
+        Assert.Equal("unverified-anchor", Compute(records, (Width, 2), (Height, 3), (Depth, 0.22)).Refusal?.Code);
+    }
+
+    // A label gives the radius to the arc it measures and to the one aligned to that arc: a type that changes it is computed.
+    [Theory]
+    [InlineData(75)]
+    [InlineData(76)]
+    public void ALabelledRadiusReachesAnArcThroughAnAlignment(int labelled)
+    {
+        const long radius = 107;
+        var records = HalfHeldPair().Without(88).Without(87);
+        records = records with { RadialDimensions = [new(91, new(labelled, 0, -1), radius, 0.1, 8, 0, false, 0)] };
+
+        var model = Built(records);
+        Assert.Null(Compute(records, (Width, 2), (Height, 3), (Depth, 0.25), (radius, 0.12)).Refusal);
+        var solution = FamilySolver.Solve(model, new Dictionary<long, double> { [Width] = 2, [Height] = 3, [Depth] = 0.25, [radius] = 0.12 });
+
+        Assert.Null(solution.Refusal);
+        var arcs = Assert.Single(model.Sweeps).Arcs!.SelectMany(loop => loop).OfType<FamilyArcSegment>().ToList();
+        Assert.Equal(2, arcs.Count);
+        Assert.All(arcs, arc => Assert.Equal(0.12, solution.Positions![arc.Radius], 9));
+    }
+
+    // A label moves the bottom of the profile and nothing holds its top: whether the top goes with it is not known.
+    [Fact]
+    public void ATypeThatMovesTheProfileUnderItsLooseTopIsRefused()
+    {
+        var records = Pi().Without(84).Without(85).Add(SyntheticFamily.Linear(84, 1, 8, [(81, 0, -1), (71, 0, -1)], [0], [Offset], [0]));
+
+        Assert.Null(Compute(records, (Width, 2), (Height, 3), (Depth, 0.2), (Offset, 0)).Refusal);
+        Assert.Equal("unverified-anchor", Compute(records, (Width, 2), (Height, 3), (Depth, 0.2), (Offset, 0.1)).Refusal?.Code);
+    }
+
+    // An unlocked alignment leaves the top where it is, as it did before a loose top was held: the plane of the path may move.
+    [Fact]
+    public void ATopThatAnUnlockedAlignmentLeavesInPlaceDoesNotHoldThePlaneOfThePath()
+    {
+        var records = LooseTop().Without(41);
+        records = (records with { Planes = [.. records.Planes, new(10, "RefPlane", 12, [0, 0.25, 0], [0, 1, 0])] })
+            .Add(SyntheticFamily.Alignment(41, 1, (10, 0, -1), (73, 0, -1)) with { SegmentFlags = [0] });
+
+        Assert.Null(Compute(records, (Width, 3), (Height, 4), (Depth, 0.2), (Offset, 1.1)).Refusal);
+    }
+
+    // The inner side of the profile is an arc that reaches 0.285 inside the path between corners 0.2 inside it.
+    [Fact]
+    public void AnArcOfTheProfileThatBulgesPastItsCornersFoldsANarrowSweep()
+    {
+        double reach = 0.15 + Math.Sqrt(0.05 * 0.05 + 0.125 * 0.125);
+
+        Assert.Null(Compute(Bulged(), (Width, 2 * reach + 0.01), (Height, 2), (Depth, 0.2)).Refusal);
+        Assert.Equal("degenerate-geometry", Compute(Bulged(), (Width, 2 * reach - 0.01), (Height, 2), (Depth, 0.2)).Refusal?.Code);
+    }
+
     [Fact]
     public void OnlySideFacesAndPlanesAlongThePathTakePart()
     {
@@ -2544,6 +2664,48 @@ public class FamilySweepTests
         Assert.Null(Match(model, Stored(model, chords: true)));
     }
 
+    // An arc of the profile that is no whole quarter is cut between the corners of its loop, as in an extrusion, and its corners lie
+    // on its circle; the sweep along a straight path is no longer refused for it.
+    [Fact]
+    public void AnArcOfTheProfileThatIsNoWholeQuarterIsCutOnItsCircle()
+    {
+        double angle = 1.4, endY = 0.15 + 0.1 * Math.Sin(angle);
+        var records = Rounded(angle);
+
+        var faces = Faces(records, (Width, 2), (Height, 2), (Depth, 0.2));
+
+        // The end of the left leg at the level: its corners between the ends of the arc are on the circle about (0.1, 0.15) in the
+        // depth and the height of the profile.
+        var between = faces.SelectMany(face => face.OuterVertices!)
+            .Where(corner => Math.Abs(corner[2]) < 1e-9 && corner[0] < 0 && corner[1] > 0.15 + 1e-6 && corner[1] < endY - 1e-6)
+            .DistinctBy(corner => Math.Round(corner[1], 9)).ToList();
+        Assert.True(between.Count >= 2);
+        Assert.All(between, corner =>
+            Assert.Equal(0.1, Math.Sqrt(Math.Pow(corner[0] + 1 - 0.1, 2) + Math.Pow(corner[1] - 0.15, 2)), 1e-9));
+    }
+
+    // An arc of no whole quarters (Quarters 0) runs from the corner of its loop before it to the corner after it, as in an extrusion:
+    // the quarter of the rounded profile written so is cut into the same faces, and the faces on its cylinder are the ones of its piece.
+    [Fact]
+    public void AnArcOfNoWholeQuartersIsCutBetweenTheCornersOfItsLoopAndTakesItsStoredFaces()
+    {
+        var model = Built(Rounded());
+        var sweep = Assert.Single(model.Sweeps);
+        var positions = model.Variables.Select(variable => variable.Stored).ToArray();
+        var between = sweep with
+        {
+            Arcs = [.. sweep.Arcs!.Select(loop => (IReadOnlyList<FamilyArcSegment?>)[.. loop.Select(arc =>
+                arc is { } own ? own with { StartQuarter = 0, Quarters = 0 } : arc)])],
+        };
+
+        var (quarter, turned) = (FamilySweepBuilder.Faces(sweep, positions), FamilySweepBuilder.Faces(between, positions));
+
+        Assert.Equal(quarter.Count, turned.Count);
+        Assert.Equal(Volume(quarter), Volume(turned), 1e-12);
+        Assert.Null(Match(model with { Sweeps = [between] }, Stored(model)));
+        Assert.NotNull(Match(model with { Sweeps = [between] }, Stored(model, radius: 0.11)));
+    }
+
     private static string? Match(FamilyModel model, IReadOnlyList<GeoFace> stored) => FamilySavedState.Match(model,
         new Dictionary<long, double> { [Width] = 2, [Height] = 2, [Depth] = 0.2 }, (_, _) => 0,
         new Dictionary<int, IReadOnlyList<GeoFace>> { [Sweep] = stored }).Refusal?.Detail;
@@ -2770,6 +2932,95 @@ internal static class SyntheticSweep
                 Loops = [[new(71, false), new(72, false), new(75, false), new(73, false), new(74, false)]],
             }],
         };
+    }
+
+    /// <summary><see cref="Rounded"/> with the arc turned only <paramref name="angle"/> from its start, so that it is no whole
+    /// quarter: the sketch holds both ends at their angles, the radius 0.1 and the centre as before, and the end of the arc is
+    /// where its line 73 and the dimensions 85 and 88 put it.</summary>
+    public static FamilyRecords Rounded(double angle)
+    {
+        var records = Rounded();
+        double endX = -0.9 + 0.1 * Math.Cos(angle), endY = 0.15 + 0.1 * Math.Sin(angle);
+        var arc = new FamilyArc([-0.9, 0.15, 0], [1, 0, 0], [0, 1, 0], 0.1, 0, angle);
+        return records.WithLine(75, line => line with { End = [endX, endY, 0], Arc = arc })
+            .WithLine(73, line => line with { Start = [endX, endY, 0], End = [-1.1, endY, 0] })
+            .WithLine(74, line => line with { Start = [-1.1, endY, 0] })
+            .Without(85).Without(88).Without(89)
+            .Add(SyntheticFamily.Linear(85, 1, 12, [(81, 0, -1), (73, 0, -1)], [1], [-1], [endY]))
+            .Add(SyntheticFamily.Linear(88, 0, 12, [(82, 0, -1), (75, 0, 1)], [1], [-1], [0.1 + 0.1 * Math.Cos(angle)]))
+            .Add(SyntheticFamily.Linear(89, 1, 12, [(75, 0, 0), (73, 0, -1)], [1], [-1], [0.1 * Math.Sin(angle)]));
+    }
+
+    /// <summary><see cref="Rounded(double)"/> with the arc held at its start only, and without the radius: the parameter
+    /// <see cref="Offset"/> gives how far inside the path its other end is.</summary>
+    public static FamilyRecords HalfHeld(double angle)
+    {
+        var records = Rounded(angle);
+        return records.Without(88).Without(89)
+            .Add(SyntheticFamily.Linear(88, 0, 8, [(82, 0, -1), (75, 0, 1)], [0], [Offset], [0.1 + 0.1 * Math.Cos(angle)])) with
+        {
+            ArcEndAngles = [new FamilyArcEndAngle(70, 75, 0)],
+            RadialDimensions = [],
+        };
+    }
+
+    /// <summary><see cref="HalfHeld"/> with a second arc (76) below the first on the same circle, aligned to it: the sketch holds
+    /// both where they meet, <see cref="Depth"/> inside the path, and locked lengths place their other ends.</summary>
+    public static FamilyRecords HalfHeldPair()
+    {
+        const double angle = 1.4;
+        double inside = 0.1 + 0.1 * Math.Cos(angle), lowX = -1 + inside, lowY = 0.15 - 0.1 * Math.Sin(angle);
+        var arc = new FamilyArc([-0.9, 0.15, 0], [1, 0, 0], [0, 1, 0], 0.1, 2 * Math.PI - angle, 2 * Math.PI);
+        var records = HalfHeld(angle).Without(87).Without(88)
+            .WithLine(71, line => line with { End = [lowX, 0, 0] })
+            .WithLine(72, line => line with { Start = [lowX, 0, 0], End = [lowX, lowY, 0] })
+            .Add(SyntheticFamily.Linear(87, 0, 12, [(82, 0, -1), (72, 0, -1)], [1], [-1], [inside]))
+            .Add(SyntheticFamily.Linear(88, 0, 12, [(82, 0, -1), (75, 0, 1)], [1], [-1], [inside]))
+            .Add(SyntheticFamily.Linear(89, 1, 12, [(81, 0, -1), (75, 0, 0)], [1], [-1], [0.15]))
+            .Add(SyntheticFamily.Linear(92, 1, 12, [(81, 0, -1), (76, 0, 0)], [1], [-1], [lowY]))
+            .Add(SyntheticFamily.Linear(93, 0, 8, [(82, 0, -1), (75, 0, 0)], [0], [Depth], [0.2]));
+        return records with
+        {
+            Lines = [.. records.Lines, new(76, 70, false, [lowX, lowY, 0], [-0.8, 0.15, 0], arc)],
+            Joints = [.. records.Joints.Where(joint => (joint.LineId, joint.OtherLineId) != (72, 75)), new(72, 1, 76, 0), new(76, 1, 75, 0)],
+            ArcEndAngles = [new FamilyArcEndAngle(70, 75, 0), new FamilyArcEndAngle(70, 76, 1)],
+            ArcAlignments = [new(195, new(76, 0, -1), new(75, 0, -1), 14)],
+            SketchPlanes = new Dictionary<int, FamilySketchPlane> { [70] = new([0, 0, 1], new(80, -1, -1)) },
+            Sweeps = [records.Sweeps![0] with
+            {
+                Loops = [[new(71, false), new(72, false), new(76, false), new(75, false), new(73, false), new(74, false)]],
+            }],
+        };
+    }
+
+    /// <summary><see cref="Pi"/> with an arc of no whole quarters for the inner side of its profile (72), about a centre 0.15 inside
+    /// the path, both ends of which the sketch holds at their angles.</summary>
+    public static FamilyRecords Bulged()
+    {
+        double half = Math.Atan2(0.125, 0.05);
+        var arc = new FamilyArc([-0.85, 0.125, 0], [1, 0, 0], [0, 1, 0], Math.Sqrt(0.05 * 0.05 + 0.125 * 0.125), -half, half);
+        var records = Pi().WithLine(72, line => new(72, 70, false, line.Start, line.End, arc)).Without(87)
+            .Add(SyntheticFamily.Linear(87, 0, 8, [(82, 0, -1), (72, 0, 0)], [0], [Depth], [0.2]))
+            .Add(SyntheticFamily.Linear(88, 0, 12, [(82, 0, -1), (72, 0, 1)], [1], [-1], [0.2]));
+        return records with
+        {
+            ArcEndAngles = [new FamilyArcEndAngle(70, 72, 0), new FamilyArcEndAngle(70, 72, 1)],
+            Constraints = [.. records.Constraints, new(70, "VarSketchArcEndAngleConstrObj")],
+        };
+    }
+
+    /// <summary><see cref="Pi"/> with its path on a plane (9) the parameter <see cref="Offset"/> in front of the centre plane, and
+    /// the top of its profile measured by nothing but an unlocked length from that centre plane.</summary>
+    public static FamilyRecords LooseTop()
+    {
+        var records = Pi().Without(85);
+        return (records with
+        {
+            Planes = [.. records.Planes.Select(plane => plane.ElementId == 4 ? plane with { Origin = [0, -1, 0] } : plane),
+                new(9, "RefPlane", 12, [0, 0, 0], [0, 1, 0])],
+            Sweeps = [records.Sweeps![0] with { PathHost = new(9, -1, -1) }],
+        }).Add(SyntheticFamily.Linear(40, 1, 8, [(4, 0, -1), (9, 0, -1)], [0], [Offset], [1]))
+            .Add(SyntheticFamily.Linear(41, 1, 12, [(4, 0, -1), (73, 0, -1)], [0], [-1], [1.25]));
     }
 
     /// <summary>The tags of the end faces of <see cref="Capped"/>: the start of its path and the end.</summary>

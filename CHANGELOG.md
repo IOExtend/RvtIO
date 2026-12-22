@@ -54,6 +54,12 @@ API between minor releases.
   line meets its circle: the line may turn with the label, whether the end is on the side or a fixed offset from a point of it.
   The saved type is reproduced only when the label it saves gives the slope the file draws.
 
+- The types of a family are now computed when the profile of a sweep along a straight path has an arc of no whole quarters, and
+  when an unlocked, unlabelled length has the flags 13. Such an arc that the sketch holds at one end only goes with its two
+  ends as it is drawn, and a type that would change its radius is refused. A corner of the profile of any sweep that nothing
+  holds across the plane of the path stands where the file draws it, and a type that moves that plane or the rest of the profile
+  across it is refused. Before, such a family kept the shape of the saved type for every type.
+
 ### Fixed
 
 - IFC export, current profile: an elevator or escalator now says what it is (`ELEVATOR` or `ESCALATOR` in the
@@ -61,9 +67,21 @@ API between minor releases.
   modelled in Specialty Equipment or Generic Models is an `IfcTransportElement` instead of an
   `IfcBuildingElementProxy` when its family name or `IfcExportAs` says so (see
   [Ramps and Transport Elements](docs/ifc-export.md#ramps-and-transport-elements-current-profile)).
+- A flat face whose loop is one closed edge or two edges meeting at both ends, such as the end of a round extrusion, takes the
+  way the file walks the loop, as other loops do. Before, it followed the order of the stored points, so such ends faced into
+  the solid and the read and computed meshes were left open. A computed type now faces the ends of every circle out of the solid,
+  and a family whose stored ends face otherwise is refused; the page script no longer gets `outwardCircles`. Projects hold such
+  faces too: their triangles, normals and loop order turn in GLB, Scene and IFC output, and shaded views of a print show ends
+  that were hidden. A far edge that only showed as the rim of an end painted over its own solid no longer prints.
 - A void of a family whose types decide with a yes/no parameter ("Cuts Geometry") whether it cuts is part of the cut only in the
   types that let it cut: the others show the solid whole, and the types that were refused as unrecognized are computed. The saved
   type that lets no void cut is no longer taken for the one with the cut.
+- A family type is refused, instead of computed with a shape its relations may not settle, when it moves a group whose oldest
+  element is a line of the sketch of a form no type draws, and when the profile of a revolution has two or more slanted sides
+  and its sketch holds a right angle between two lines.
+- A hole of a face that runs along the outline stays open. Before, the mesher asked whether most of the points of a hole lie
+  inside the outline, which is chance for points on it, so such a hole could be filled in GLB and Scene output, and a family
+  type with such a face could be refused.
 
 ## [0.10.0] - 2026-12-19
 

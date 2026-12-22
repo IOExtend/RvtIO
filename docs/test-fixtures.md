@@ -50,6 +50,12 @@ needs no code of its own to skip. Tests that write diagnostic dumps write them t
 system temporary folder (`TestFiles.Scratch`), one folder per test process, so concurrent runs (both target frameworks of one
 `dotnet test`, or runs from other checkouts) never share a file; no test uses a fixed absolute path.
 
+`BlockParserResynchronizationTests` replays partition chunks from the original Autodesk Revit 2020–2023 sample files.
+Use the files from the matching release's `Samples` folder (including the Japanese samples), or the corresponding
+[Autodesk sample downloads](https://help.autodesk.com/cloudhelp/2021/ENU/Revit-GetStarted/files/GUID-61EF2F22-3A1F-4317-B925-1E85F138BE88.htm).
+Place them under their release year in `RVTIO_TEST_FILES`, without opening and resaving them. The synthetic cases
+run without the samples.
+
 ## Native short pages
 
 In the measured short pages, bit `b` (least significant bit first in each byte) belongs to lane `b mod D`, where `D` is an odd
