@@ -66,6 +66,11 @@ API between minor releases.
 
 ### Fixed
 
+- Element classes come from the element's own framed project record even if another partition cannot be framed. Blocks found
+  only by the byte scan no longer confer an own class or make a known class ambiguous. Wall location lines, railing hosts and
+  lengths, and stair inputs likewise come only from framed project records, so where a partition cannot be framed these values
+  stay empty instead of being taken from the scan, where a loaded family's record could replace the project's. A file whose
+  partitions are all framed keeps its class hints as before.
 - IFC export, current profile: an elevator or escalator now says what it is (`ELEVATOR` or `ESCALATOR` in the
   `OperationType` of an IFC2X3 `IfcTransportElement`, the `PredefinedType` of an IFC4 one and of the type), and one
   modelled in Specialty Equipment or Generic Models is an `IfcTransportElement` instead of an

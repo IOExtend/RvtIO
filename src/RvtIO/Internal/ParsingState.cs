@@ -249,6 +249,12 @@ internal class ParsingState : JsonReadFacts
     /// element id to the partition number that holds its current copy (populated even when stale-copy pruning is disabled).</summary>
     public IReadOnlyDictionary<ulong, int>? IncrementRoutedPartitions { get; set; }
 
+    /// <summary>For multi-partition files whose element table and document increment table decode: the partition each element
+    /// row's last modification routes to. Unlike <see cref="IncrementRoutedPartitions"/>, this map is also filled when a
+    /// partition stream cannot be framed and the record census is unavailable; it can prove a framed copy current, and
+    /// leaves a framed copy whose partition it does not name unproven.</summary>
+    public IReadOnlyDictionary<ulong, int>? TableRoutedPartitions { get; set; }
+
     /// <summary>How many of the first <see cref="Chunks"/> are the chunks of the partition streams (the chunks of Formats and Global follow).</summary>
     public int PartitionChunkCount { get; set; }
     /// <summary>True when the streams of a file that was rewritten into the Revit 2022 layout were let go once its element
@@ -754,13 +760,11 @@ internal class ParsingState : JsonReadFacts
     public Dictionary<uint, StairComponentSource.MembershipRoot> StairMembershipRoots { get; } = new();
     public Dictionary<uint, StairComponentSource.ElementClassRoot> OwnedElementClassRoots { get; } = new();
 
-    /// <summary>The same root count as <see cref="OwnedElementClassRoots"/>, taken from the counted roots alone (the records of the project's
-    /// block, or the stream walk when a stream is not read by its framing). A file with its own class schema is seeded in
-    /// <see cref="OwnedElementClassRoots"/> by the schema index; read by the walk, the walk then counts the same block a second time, so
-    /// every id there reads as a duplicate; the stair source reads this table instead.</summary>
+    /// <summary>Root counts taken only from framed records in the project's own block.
+    /// Unlike <see cref="OwnedElementClassRoots"/>, this table does not contain seeds from the native schema index.</summary>
     public Dictionary<uint, StairComponentSource.ElementClassRoot> WalkedElementClassRoots { get; } = new();
 
-    /// <summary>The root count of the stair source: the stream walk's own count when the walk saw the element, else the seeded one.</summary>
+    /// <summary>The framed root count when available, otherwise the native schema seed.</summary>
     internal StairComponentSource.ElementClassRoot? StairClassRoot(uint id) =>
         WalkedElementClassRoots.TryGetValue(id, out var walked) ? walked
         : OwnedElementClassRoots.TryGetValue(id, out var seeded) ? seeded : null;

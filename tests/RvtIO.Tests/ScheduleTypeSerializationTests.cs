@@ -69,13 +69,63 @@ public class ScheduleTypeSerializationTests
         Assert.Equal((long)expected, schedule.TypeElementId);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1_100_000)]
+    public void AFamilyBlockOfTheSameIdDoesNotVetoTheTypeOfFramedCopies(int padding)
+    {
+        // Two framed project copies agree on the stored type. A short block of a loaded family with the same id comes first in the
+        // stream; the scan must not decide the class of the element (the copies may be over the size the scan accepts).
+        byte[] first = Block(Owner, ScheduleClass, 2, StoredType, padding);
+        byte[] second = Block(Owner, ScheduleClass, 2, StoredType, padding);
+        byte[] target = Block(StoredType, 1020, 0, -1);
+        byte[] family = FamilyBlock(Owner, 157);
+        var state = new ParsingState
+        {
+            AllKnownIds = [Owner, StoredType],
+            ElemRecOwningElementIds = new() { [Owner] = -1, [StoredType] = -1 },
+            Chunks = [family],
+            FramedPartitions =
+            [
+                new([first], [new(102, Owner, 0, first.Length)], 4, 1),
+                new([second], [new(102, Owner, 0, second.Length)], 4, 2),
+                new([target], [new(102, StoredType, 0, target.Length)], 4, 2),
+            ],
+        };
+        var schedule = new Element { Id = Owner, TypeId = Viewer, CategoryId = -2000573 };
+        RvtFileReader.RunTfStreamWalk(state);
+        ElementBuilder.ApplyNativeParams(new RevitFileInfo { Elements = [schedule] }, state);
+
+        Assert.Equal(ScheduleClass, state.ElemClassIdx[Owner]);
+        Assert.Equal((long)StoredType, schedule.TypeElementId);
+    }
+
     private static TfBlockDeserializer.NativeParams? Read(byte[] block)
         => TfBlockDeserializer.ExtractParams(block, 0, BitConverter.ToUInt32(block, 8), ScheduleClass);
+
+    /// <summary>A short record of a loaded family's document: the same block layout the walk anchors on, a class of its own.</summary>
+    private static byte[] FamilyBlock(int owner, ushort classId)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(owner); writer.Write(0u); writer.Write(0u); writer.Write(classId);
+        for (int index = 0; index < 6; index++) writer.Write(0u);
+        writer.Write(0u); // constraints
+        writer.Write(0u); // cell list
+        writer.Write(1u); // project document
+        writer.Write(owner);
+        for (int index = 1; index < 8; index++) writer.Write(-1);
+        writer.Write(new byte[3]);
+        uint size = (uint)stream.Length - 12;
+        writer.Write(size);
+        stream.Position = 8; writer.Write(size);
+        return stream.ToArray();
+    }
 
     private static byte[] Schedule(uint colors, int storedType)
         => Block(Owner, ScheduleClass, colors, storedType);
 
-    private static byte[] Block(int owner, ushort classId, uint colors, int storedType)
+    private static byte[] Block(int owner, ushort classId, uint colors, int storedType, int padding = 0)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
@@ -118,6 +168,7 @@ public class ScheduleTypeSerializationTests
                     break;
             }
         }
+        writer.Write(new byte[padding]);
         uint size = checked((uint)stream.Length - 12);
         writer.Write(size);
         stream.Position = 8;
