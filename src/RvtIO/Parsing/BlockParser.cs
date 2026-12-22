@@ -304,7 +304,7 @@ internal static class BlockParser
                 // Don't treat its payload as more frames. An unlisted overrun has
                 // neither owner nor footer evidence: recover only framed blocks.
                 if (recoverPartitionBlocks && !listed)
-                    blockCount += RecoverFramedBlocks(chunk, pos + 1, state, pendingAll);
+                    blockCount += RecoverFramedBlocks(chunk, pos + 1, state, collectBlockOnlyIds, pendingAll);
                 break;
             }
 
@@ -324,11 +324,13 @@ internal static class BlockParser
         return blockCount > 0;
     }
 
-    private static int RecoverFramedBlocks(byte[] chunk, int start, ParsingState state, List<PendingGRep> pending)
+    private static int RecoverFramedBlocks(byte[] chunk, int start, ParsingState state,
+        bool collectBlockOnlyIds, List<PendingGRep> pending)
     {
-        // Once alignment is lost, continue checking full frames to the end of the
-        // chunk. A plausible owner or a record-looking prefix alone is not a stride.
+        // A complete frame corroborates the next boundary. Require a listed owner
+        // again if the next byte is not the start of a complete frame.
         int count = 0;
+        bool atBoundary = false;
         for (int pos = start; pos <= chunk.Length - 20;)
         {
             uint size = LittleEndianBytes.U32(chunk, pos + 8);
@@ -337,14 +339,18 @@ internal static class BlockParser
             {
                 uint owner = LittleEndianBytes.U32(chunk, pos);
                 ushort cls = LittleEndianBytes.U16(chunk, pos + 12);
-                if (owner != 0 && state.AllKnownIds.Contains(owner) && cls != 0 && TfBlockDeserializer.HasClass(cls)
-                    && ParseBlock(chunk, pos, owner, size, knownOwner: true, state, collectBlockOnlyIds: false, pending))
+                bool knownOwner = state.AllKnownIds.Contains(owner);
+                if (ElementIdEncoding.IsSupported(owner) && (knownOwner || atBoundary)
+                    && cls != 0 && TfBlockDeserializer.HasClass(cls)
+                    && ParseBlock(chunk, pos, owner, size, knownOwner, state, collectBlockOnlyIds, pending))
                 {
                     count++;
                     pos += 16 + (int)size;
+                    atBoundary = true;
                     continue;
                 }
             }
+            atBoundary = false;
             pos++;
         }
         return count;

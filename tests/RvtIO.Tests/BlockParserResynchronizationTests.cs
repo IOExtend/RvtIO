@@ -118,6 +118,48 @@ public class BlockParserResynchronizationTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoveryDiscoversBlockOnlyOwnerAtTheNextFrame(bool scratch)
+    {
+        const uint listed = 724, blockOnly = 735, decoy = 746;
+        const int size = 0x8C, frameLength = 16 + size, first = 23;
+        var chunk = new byte[first + 3 * frameLength];
+        WriteHeader(chunk, 0, 713, 600, 0x089A);
+        WriteImage(first, decoy, 256); // Footer alone does not establish alignment.
+        WriteImage(first + frameLength, listed, 512);
+        WriteImage(first + 2 * frameLength, blockOnly, 1024);
+
+        using var temporary = new MemoryStream();
+        var chunks = new PartitionChunks(scratch ? new PartitionChunks.Backing(temporary) : null);
+        chunks.Add(chunk);
+        var state = new ParsingState
+        {
+            Chunks = chunks, PartitionChunkCount = 1, StaleCopiesRemoved = true,
+            AllKnownIds = [listed], ElemTable = new() { [listed] = 0 },
+        };
+        RvtFileReader.ClassifyAndParseRecords(chunks, state, null);
+        Assert.Empty(state.Records);
+        RvtFileReader.ParseBlocks(state, null);
+        Assert.Equal((512, 768), state.ImageSizes[listed]);
+        Assert.Equal((1024, 768), state.ImageSizes[blockOnly]);
+
+        var info = new RevitFileInfo();
+        foreach (uint id in state.BlockOnlyIds) ElementBuilder.BuildBlockOnlyElement(id, state, info);
+        var row = Assert.Single(info.Elements);
+        Assert.Equal((int)blockOnly, row.Id);
+        Assert.True(row.IsBlockOnly);
+
+        void WriteImage(int position, uint owner, uint width)
+        {
+            WriteHeader(chunk, position, owner, size, 0x089A);
+            WriteWord(chunk, position + 16 + 0x80, width);
+            WriteWord(chunk, position + 16 + 0x84, 768);
+            WriteWord(chunk, position + frameLength - 4, size);
+        }
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(false, false)]
     public void RecoveryDoesNotScanSplitKnownBlocksOrNonPartitionStreams(bool listed, bool partition)
