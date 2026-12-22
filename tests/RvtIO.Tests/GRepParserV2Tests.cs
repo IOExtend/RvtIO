@@ -2065,19 +2065,35 @@ public class GRepParserV2Tests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void CollapsedCoedgeDoesNotSetTheDirectionOfAClosedEdge(bool collapsedReversed, bool circleReversed)
+    [InlineData(0, false, true)]
+    [InlineData(1, false, false)]
+    [InlineData(1, true, false)]
+    [InlineData(1, false, true)]
+    [InlineData(1, true, true)]
+    [InlineData(2, false, true)]
+    [InlineData(2, true, true)]
+    public void CollapsedCoedgeDoesNotSetTheDirectionOfAClosedEdge(int collapsedCount, bool collapsedReversed, bool circleReversed)
     {
-        var parsed = ParsePlanarCoedgeLoops(
-            [(collapsedReversed, [(1, 0), (1, 0)]),
-             (circleReversed, [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 0)])]);
+        var collapsed = (collapsedReversed, new (double U, double V)[] { (1, 0), (1, 0) });
+        (bool Reversed, (double U, double V)[] Points)[] loop =
+            [.. Enumerable.Repeat(collapsed, collapsedCount),
+             (circleReversed, [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 0)])];
+        var parsed = ParsePlanarCoedgeLoops(loop);
 
-        var face = Assert.Single(parsed.Faces);
-        Assert.Equal(4, face.Vertices!.Count);
-        Assert.Equal(circleReversed ? -1 : 1, face.XVector[2]);
+        var face = Assert.Single(ElementBuilder.BuildGeometryData(parsed)!.Faces);
+        int sign = circleReversed ? -1 : 1;
+        Assert.Equal(4, face.OuterVertices!.Count);
+        Assert.Equal(sign, face.Normal[2]);
+        var (meshes, failed) = RvtIO.Meshes.ElementMeshes.Triangulate([face], _ => 0);
+        Assert.Equal(0, failed);
+        var mesh = Assert.Single(meshes);
+        Assert.Equal(6, mesh.Indices.Length);
+        foreach (var triangle in mesh.Indices.Chunk(3))
+        {
+            int a = triangle[0] * 3, b = triangle[1] * 3, c = triangle[2] * 3;
+            var p = mesh.Positions;
+            Assert.True(sign * ((p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[b + 1] - p[a + 1]) * (p[c] - p[a])) > 0);
+        }
     }
 
     [Theory]
