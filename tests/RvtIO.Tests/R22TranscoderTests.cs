@@ -910,7 +910,7 @@ public class R22TranscoderTests
     [InlineData(true, R22Transcoder.UnknownTag)]
     [InlineData(false, 157)]
     [InlineData(true, 157)]
-    public void UnusedFramedRootDoesNotSeedAClassHintOrReadItsPayload(bool savedClass, ushort classId)
+    public void UnusedFramedRootKeepsItsClassIndexWithoutReadingItsPayload(bool savedClass, ushort classId)
     {
         var block = new byte[PartitionChunks.Backing.CacheLimit + 1];
         System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(12), classId);
@@ -925,7 +925,7 @@ public class R22TranscoderTests
 
         RvtFileReader.RecordFramedRoots(state);
 
-        Assert.False(state.ElemClassIdx.ContainsKey(owner));
+        Assert.Equal(classId, state.ElemClassIdx[owner]);
         Assert.Empty(state.OwnedElementClassRoots);
         Assert.Equal(savedClass ? 0 : 14, stream.BytesRead);
     }
@@ -1072,5 +1072,25 @@ public class R22TranscoderTests
         var (actual, start, _) = scratch.Bytes(Assert.Single(scratch.Items));
         Assert.True(expected.AsSpan(at, resident.Items[0].Length).IndexOf(hours) >= 0);
         Assert.True(expected.AsSpan(at, resident.Items[0].Length).SequenceEqual(actual.AsSpan(start, scratch.Items[0].Length)));
+    }
+
+    [Fact]
+    public void UnknownFramedRootKeepsItsClassIndexWithoutReadingItsPayload()
+    {
+        var block = new byte[PartitionChunks.Backing.CacheLimit + 1];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(12), R22Transcoder.UnknownTag);
+        using var stream = new CountingReadStream();
+        var segments = new PartitionChunks(new PartitionChunks.Backing(stream));
+        segments.Add(block);
+        const uint owner = 9;
+        var item = new PartitionFraming.ProjectItem(102, owner, 0, block.Length);
+        var frame = new PartitionFraming.Framed(segments, [item], 4);
+        var state = new ParsingState { Chunks = segments, FramedPartitions = [frame], AllKnownIds = [owner] };
+
+        RvtFileReader.RecordFramedRoots(state);
+
+        Assert.Equal(R22Transcoder.UnknownTag, state.ElemClassIdx[owner]);
+        Assert.Empty(state.OwnedElementClassRoots);
+        Assert.Equal(14, stream.BytesRead);
     }
 }

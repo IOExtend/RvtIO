@@ -57,7 +57,10 @@ API between minor releases.
 ### Fixed
 
 - Element classes come from the element's own framed project record even if another partition cannot be framed. Blocks found
-  only by the byte scan no longer confer an own class or make a known class ambiguous.
+  only by the byte scan no longer confer an own class or make a known class ambiguous. Wall location lines, railing hosts and
+  lengths, and stair inputs likewise come only from framed project records, so where a partition cannot be framed these values
+  stay empty instead of being taken from the scan, where a loaded family's record could replace the project's. A file whose
+  partitions are all framed keeps its class hints as before.
 - A void of a family whose types decide with a yes/no parameter ("Cuts Geometry") whether it cuts is part of the cut only in the
   types that let it cut: the others show the solid whole, and the types that were refused as unrecognized are computed. The saved
   type that lets no void cut is no longer taken for the one with the cut.

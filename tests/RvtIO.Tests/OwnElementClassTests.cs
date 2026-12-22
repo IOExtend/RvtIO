@@ -641,7 +641,7 @@ public class OwnElementClassTests
 
         Assert.Equal(new StairComponentSource.ElementClassRoot(2, null), state.OwnedElementClassRoots[123]);
         Assert.Equal(state.OwnedElementClassRoots[123], state.WalkedElementClassRoots[123]);
-        Assert.False(state.ElemClassIdx.ContainsKey(123));
+        Assert.Equal(3708, state.ElemClassIdx[123]);
     }
 
     [Theory]
@@ -672,6 +672,40 @@ public class OwnElementClassTests
         Assert.Equal(expectedClass, state.ElemClassIdx[123]);
         Assert.Equal(matchingOwner ? expectedClass : (ushort?)null, state.WalkedElementClassRoots[123].ClassId);
         Assert.Equal(expectedCategory, element.CategoryId);
+    }
+
+    [Theory]
+    [InlineData(2, false, true)]
+    [InlineData(2, true, true)]
+    [InlineData(1, false, false)]
+    public void AFullyFramedFileSeedsTheClassHintFromItsProjectRecordsBeforeTheScan(int copies, bool largeCopies, bool tableOwner)
+    {
+        // A family block of the same id comes first in the stream: the scan must not decide the class of the element.
+        byte[] family = Frame(1913);
+        var framed = new List<PartitionFraming.Framed?>();
+        for (int copy = 0; copy < copies; copy++)
+        {
+            byte[] wall = Frame(3524);
+            if (largeCopies)
+            {
+                const uint size = 2_000_000;
+                Array.Resize(ref wall, (int)size + 16);
+                BitConverter.TryWriteBytes(wall.AsSpan(8), size);
+                BitConverter.TryWriteBytes(wall.AsSpan(wall.Length - 4), size);
+            }
+            framed.Add(new PartitionFraming.Framed([wall], [new(102, 123, 0, wall.Length)], 4));
+        }
+        var state = new ParsingState { AllKnownIds = [123], Chunks = [family], FramedPartitions = framed };
+        if (tableOwner) state.ElemRecOwningElementIds = new() { [123] = -1 };
+
+        RvtFileReader.RunTfStreamWalk(state);
+        var element = new Element { Id = 123, CategoryId = -2000011 };
+        ElementBuilder.PostProcess(new RevitFileInfo { Elements = [element] }, state);
+
+        Assert.Equal(3524, state.ElemClassIdx[123]);
+        Assert.Equal(-2000011, element.CategoryId);
+        // the own class is still only read from a unique, verified root
+        Assert.Equal(copies == 1 && tableOwner ? (ushort?)3524 : null, state.WalkedElementClassRoots.GetValueOrDefault(123u)?.ClassId);
     }
 
     [Fact]
